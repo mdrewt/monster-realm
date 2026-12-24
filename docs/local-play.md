@@ -3076,6 +3076,81 @@ Start-up, from the host process starting to the client's first frame with its ow
   and the files were in the page cache. A desktop shell adds its own start to these. The
   one-minute load average during these runs was between 0.2 and 0.6.
 
+### Under the Electron shell
+
+Measured on 2026-12-24 with the Electron app of `desktop/electron` hosting one world: the app starts
+the host itself (`spacetimedb-standalone` 2.16.1) and the player is the real client in the app's own
+window, connected through the host gate. The profile, the windows and the sampling are those above,
+and the host is confined as there; the app's other processes run on other threads (section 7 has the
+method and the per-run numbers). Three things differ from the table above, so its rows and these are
+not a before and an after: the host is 2.16.1 where that one was 2.11.0, the module is this
+repository's at commit `3de489a5`, and the world exists before the host starts. The app does not
+create a world, so no module is published in the measured process, and the publish is what set the
+peak above.
+
+| Condition          | Runs | Window, min | Peak resident memory, MiB | Resident memory at window end, MiB | CPU, % of one thread | Commit log growth, MiB per hour | Data directory growth, MiB per hour |
+| ------------------ | ---- | ----------- | ------------------------- | ---------------------------------- | -------------------- | ------------------------------- | ----------------------------------- |
+| One idle player    | 3    | 30          | 145.4 (145.1 to 145.4)    | 129.0 (118.4 to 132.8)             | 1.02 (1.02 to 1.13)  | 1.39 (1.39 to 1.40)             | 1.41 (1.41 to 1.41)                 |
+| One walking player | 3    | 30          | 148.7 (145.6 to 149.1)    | 130.2 (120.3 to 133.2)             | 2.65 (2.64 to 2.67)  | 10.81 (10.81 to 10.82)          | 10.83 (10.82 to 10.83)              |
+
+- _One idle player_: joined, the window open, no key pressed (0 move intents sent across all six
+  idle windows). The three apps of these windows, pinned to six threads, were the load on the
+  machine: a one-minute load average of 6.37 (median), so this figure is not free of that load
+  either.
+- _The idle windows were taken twice._ The first three ran while the three walking apps and the app
+  of the section 5 capture ran, the apps on sixteen threads and each drawing in software, at a
+  one-minute load average of 16.49 (median). They read 1.54 (1.52 to 1.55) % of one thread, over the
+  1.4 % budget of section 6. That figure carries the machine's load, not the host's work: the
+  capture's host, the same binary on the same world with one idle player, used 1.72 % of a thread
+  averaged over its first 32 minutes, while those apps ran, and 0.90 % over 90 seconds once they had
+  stopped. The row above is the second three; both sets are in section 7.
+- _One walking player_: an arrow key held in the app's window, swapped for the opposite one when the
+  character stops moving. These are windows of the first set, so their CPU figure carries the same
+  load as its idle windows (a 30-second window of the same walk on the machine while it was quiet
+  read 1.59 %); the growth figures count bytes and do not. The three runs sent 5.05, 5.05 and 5.05
+  move intents a second over the window (a character walks at most 5 a second), 27,313 in all, 0
+  rejected.
+- The commit log grows faster here than in the table above at the same rate of intents: 10.81 MiB an
+  hour walking against 8.21 (8.47 for the real client), and 1.39 idle against 1.24. The host version
+  and the module both differ between the two; which accounts for it was not separated.
+- The gate runs in Electron's main process, outside the host's scope. What it costs is not in these
+  numbers and was not measured.
+- No run saw the commit log shrink. Resident memory at the end of a window was at most 0.1 % above
+  its value at the start, and no host's scope peaked above 113 MiB of the 2048 allowed. In every run
+  the peak was set before the window began. The three runs of a condition agree within 10 % on CPU
+  and within 0.1 % on commit-log growth.
+
+Against the single-player budgets of section 6, each measured figure the median of three runs:
+
+| Budget                                          | Measured | Budget | Unit            | Within |
+| ----------------------------------------------- | -------- | ------ | --------------- | ------ |
+| Memory, peak since the server started           | 148.7    | 330    | MiB             | yes    |
+| Idle CPU, the player standing still             | 1.02     | 1.4    | % of one thread | yes    |
+| Start-up to playable, opening an existing world | 573      | 800    | ms              | yes    |
+| Disk growth, the player walking without pause   | 10.83    | 12     | MiB per hour    | yes    |
+
+- _Memory_ is the higher of the two conditions' medians. The budget's peak includes creating the
+  world; this one does not, because the app creates none. A host that publishes under the app is to
+  be held to the same 330 MiB when the app can create a world.
+- _Start-up_ is the returning player's path, from the table below.
+
+Start-up under the app, from the host process starting to the client's first frame with its own
+character drawn:
+
+| Path                                     | Runs | Process start to that frame, ms |
+| ---------------------------------------- | ---- | ------------------------------- |
+| Open an existing world, returning player | 3    | 573 (563 to 591)                |
+| Open an existing world, new player       | 3    | 560 (555 to 564)                |
+
+- The clock starts when the app's child process starts, so Electron's own start is left out (about
+  142 ms from launching the app to that moment, on the median of the six runs). Everything after it
+  is in: the host answering, the app's check that the answer is its child's, a ping through the
+  gate, the window, the page loaded from the app's scheme, the connection through the gate and the
+  first frame.
+- Every run starts the app afresh, with its files in the page cache. The returning player's runs
+  share one user-data directory and each resumed the same identity; the new player's runs each use
+  an empty one. The one-minute load average was between 0.17 and 0.48.
+
 ## 5. What the host sends off the machine
 
 **Result.** In this run the standalone host attempted no connection off the machine. From before
@@ -3126,6 +3201,46 @@ about 4 packets a second).
 
 The host listens on every interface unless told otherwise (`--listen-addr` defaults to
 `0.0.0.0:3000`); a single-player world passes a loopback address.
+
+### The Electron app and the host it starts, together
+
+**Result.** In this run neither the Electron app nor the host it started attempted a connection off
+the machine. From before the app started, through its start, the host's start and 65 minutes of one
+player in the hosted world, the capture recorded no name lookup and no packet addressed off the
+machine.
+
+Measured on 2026-12-24 by the method above, with the whole app inside the namespace: Electron 45.8.2
+under a virtual display, started with `--no-sandbox` on a fresh user-data directory, every process
+it starts, and the host it started (`spacetimedb-standalone` 2.16.1 behind the gate, with module
+HTTP enabled in its `config.toml`). Nothing else ran there but the capture and a once-a-minute note
+that the host was alive. The capture started before the app. It logged every frame that was not
+loopback to loopback and every name lookup wherever addressed, and counted the rest: 65 count lines
+before the control, never more than 60 seconds apart, 27,127 loopback packets and no other frame.
+The loopback traffic was 11 address pairs: the page to the gate and the gate to the host, 13,611
+packets each by the end, and the app's own checks of its host before it opened the page. The player
+joined and stood still; the world's commit log grew through the window at an idle player's rate
+(1.36 MiB an hour), so a client was connected through the gate throughout.
+
+The positive control closed the window as above, made from inside the namespace while the app ran: a
+TCP connection to a public IPv4 address, one to a public IPv6 address and a name lookup, recorded on
+the dummy interface as 3, 8 and 4 frames (and 1 more that the kernel sent to find the IPv6 route's
+gateway). Then the app was sent SIGTERM: its host had exited and its record was gone within ten
+seconds.
+
+**What the method found first.** Before the app set its session's spell-check languages, the same
+capture recorded 28 lookups of `redirector.gvt1.com` in the first 30 seconds after the app started.
+The sockets were Electron's main process's and its network service's; the host alone, on the same
+world, sent nothing in 45 seconds. Chromium fetches a dictionary from that name for each language a
+session spell-checks in. The app's session checks in none (`setSpellCheckerLanguages([])` in
+`desktop/electron/src/main.ts`), which is the run above; `--disable-component-update`,
+`--disable-background-networking` and switching the spell checker off without clearing its languages
+each left the lookups in place.
+
+Not covered: the app on Windows and macOS, where Chromium's start differs (macOS spell-checks
+through the system); the app with Chromium's sandbox on, as it runs in play; a packaged app and one
+started from Steam; the Steam binding; a network that answers, where a lookup that succeeds can lead
+to requests this one could not show; a window longer than 65 minutes; a link the player opens in
+their browser. What the method does not see is as above.
 
 ## 6. Budgets
 
@@ -3242,6 +3357,73 @@ Start-up, per run, in milliseconds:
 | Create a world                           | 1   | 115          | 1174             | 397                      | 1718                   |
 | Create a world                           | 2   | 104          | 1186             | 315                      | 1628                   |
 | Create a world                           | 3   | 120          | 1179             | 331                      | 1651                   |
+
+**Under the Electron shell (section 4).** Measured on 2026-12-24 on the same machine (kernel
+6.18.33.2). `spacetimedb-standalone` 2.16.1 (sha256 `f38e6a8f…584c5d`); Electron 45.8.2 under
+`xvfb-run`, where the page draws in software; the app is the built `desktop/electron/dist/main.cjs`,
+started with `--mr-world=<world>`. The module is `spacetime publish --build-options="--features
+open_join"` of `server-module` at commit `3de489a5`, published once into a template world by a host
+started directly (the `open_join` build the desktop end-to-end spec uses: the app does not yet admit
+its player to a world); each run copies the template's data and keys into its own world directory.
+The client is the development-hooks build as above, loaded by the app from its own scheme.
+
+Where the app looks for its host stood a script that writes the time to a file and replaces itself
+with the confined host, so the app starts, checks and stops the host as it does in play:
+
+```sh
+date +%s%N > <world>/host-start-ns
+exec systemd-run --user --scope --quiet --unit=<run> -p MemoryMax=2G -p MemorySwapMax=0 \
+  taskset -c <a>,<a+1> spacetimedb-standalone "$@"       # the arguments the app passed
+```
+
+Two sets of runs. In the first, six apps ran at once, three idle (I1 to I3) and three walking, each
+host on its own core (threads 2 to 13) with its own world, the apps' own processes and the scripts
+driving them pinned to threads 16 to 31. In the second, three idle apps (J1 to J3) ran with their
+hosts on threads 2 to 7 and the apps pinned to threads 26 to 31, six threads as above. A run is:
+start the app with Playwright, wait for the first frame with the player's own character, wait 60
+seconds, then the window, sampled as above by the driving script, which also reads the page's counts
+of move intents sent and rejected. The walking runs hold an arrow key down in the app's window and
+swap it for the opposite key when the character's tile has not changed over two checks 400 ms apart.
+The one-minute load average was 16.49 (median) and 19.84 (highest) over the first set, read once a
+minute from the ninth minute of its windows, and 6.37 and 10.99 over the second, on 32 threads: each
+app's renderer draws in software and keeps more than one thread busy. Beside the first set ran the
+app of the section 5 capture, not pinned, and no build or test; beside the second, one run of the
+desktop unit tests and the type check, about ten seconds, and nothing else. The first set's idle
+windows are over the idle budget and the second's are the ones section 4 reports, for the reason
+given there.
+
+Start-up under the app: one start of the app per run, one after another. The time runs from the
+script's timestamp above, taken before `systemd-run` and `taskset` start the host, to the first
+animation frame at which `window.__game().rendered` contains the player's own entity, on the page's
+clock. The returning player's runs share a user-data directory, where the app keeps the reconnect
+token, and compare the identity with the first run's.
+
+The capture of the app (section 5): the namespace and the capture as above, then `xvfb-run electron
+--no-sandbox main.cjs --user-data-dir=<new> --mr-world=<world>`, the host as the app starts it, not
+confined.
+
+| Run | Condition                     | Window, s | Memory at window start, MiB | Memory at window end, MiB | Highest in window, MiB | Peak since start, MiB | Scope memory peak, MiB | CPU, % of one thread | Highest CPU over any 60 s, % | Commit log, MiB per hour | Log files, MiB per hour | Data directory, MiB per hour | Data directory at end, MiB | Move intents sent | Rejected |
+| --- | ----------------------------- | --------- | --------------------------- | ------------------------- | ---------------------- | --------------------- | ---------------------- | -------------------- | ---------------------------- | ------------------------ | ----------------------- | ---------------------------- | -------------------------- | ----------------- | -------- |
+| I1  | One idle player, first set    | 1803      | 139.8                       | 119.0                     | 139.9                  | 148.8                 | 112.9                  | 1.55                 | 1.66                         | 1.36                     | 0.001                   | 1.38                         | 24.1                       | 0                 | 0        |
+| I2  | One idle player, first set    | 1802      | 140.0                       | 132.7                     | 140.1                  | 149.3                 | 113.2                  | 1.52                 | 1.66                         | 1.36                     | 0.001                   | 1.38                         | 24.1                       | 0                 | 0        |
+| I3  | One idle player, first set    | 1802      | 139.1                       | 118.7                     | 139.2                  | 145.6                 | 109.3                  | 1.54                 | 1.67                         | 1.36                     | 0.001                   | 1.38                         | 24.1                       | 0                 | 0        |
+| W1  | One walking player, first set | 1803      | 141.0                       | 120.3                     | 141.0                  | 149.1                 | 112.9                  | 2.67                 | 2.83                         | 10.82                    | 0.001                   | 10.83                        | 29.0                       | 9107              | 0        |
+| W2  | One walking player, first set | 1802      | 140.1                       | 133.2                     | 140.2                  | 148.7                 | 112.9                  | 2.65                 | 2.83                         | 10.81                    | 0.001                   | 10.82                        | 29.0                       | 9102              | 0        |
+| W3  | One walking player, first set | 1802      | 133.6                       | 130.2                     | 133.7                  | 145.6                 | 109.6                  | 2.64                 | 2.79                         | 10.81                    | 0.001                   | 10.83                        | 29.0                       | 9104              | 0        |
+| J1  | One idle player, second set   | 1801      | 135.9                       | 129.0                     | 136.0                  | 145.4                 | 109.6                  | 1.02                 | 1.05                         | 1.40                     | 0.001                   | 1.41                         | 24.1                       | 0                 | 0        |
+| J2  | One idle player, second set   | 1801      | 132.6                       | 132.8                     | 133.0                  | 145.4                 | 109.7                  | 1.02                 | 1.06                         | 1.39                     | 0.001                   | 1.41                         | 24.1                       | 0                 | 0        |
+| J3  | One idle player, second set   | 1801      | 135.4                       | 118.4                     | 135.5                  | 145.1                 | 109.3                  | 1.13                 | 1.18                         | 1.39                     | 0.001                   | 1.41                         | 24.1                       | 0                 | 0        |
+
+Start-up under the app, per run, in milliseconds:
+
+| Path                                     | Run | Process start to frame |
+| ---------------------------------------- | --- | ---------------------- |
+| Open an existing world, returning player | 1   | 591                    |
+| Open an existing world, returning player | 2   | 563                    |
+| Open an existing world, returning player | 3   | 573                    |
+| Open an existing world, new player       | 1   | 564                    |
+| Open an existing world, new player       | 2   | 560                    |
+| Open an existing world, new player       | 3   | 555                    |
 
 **In-module signature check (section 3).** Measured on 2026-11-21 on the same machine, host binary
 and confinement: one systemd scope of 2 GiB per host, the host on the two threads of one core, the
