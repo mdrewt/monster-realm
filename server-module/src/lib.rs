@@ -4,9 +4,10 @@
 //! the only writers, beside the four account-check procedures of `account_checks.rs`,
 //! which write that module's tables and the host's allowlist. Reducers are THIN — validate `ctx.sender()` + legality, delegate
 //! the rule to `game-core` (the SSOT `apply_move`), write tables; reject with `Err`,
-//! never clamp. Movement is **server-paced and per-zone**: clients
-//! buffer intent; a per-zone scheduled `movement_tick` drains one move/character/tick
-//! and runs only for zones a player's character is in.
+//! never clamp. Movement is **server-dated and per-zone**: the reducer that
+//! accepts an input applies it to private walk state (`movement::enqueue_move`); a
+//! per-zone scheduled `movement_tick` publishes each character's state and runs only
+//! for zones a player's character is in.
 //! Time columns are `i64` ms (round-trip `game_core::Millis`). Syntax: crate 2.x.
 //!
 //! The former monolith is split into cohesive domain submodules.

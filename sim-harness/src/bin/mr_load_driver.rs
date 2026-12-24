@@ -237,7 +237,7 @@
 //! - `counter_reset` — a cumulative counter decreased (host restart).
 //! - `insufficient_samples` / `p95_indeterminate` — no usable p95.
 //!
-//! A level with `accepted == 0` but `rejected > 0` is a queue-full storm at
+//! A level with `accepted == 0` but `rejected > 0` is a storm of refused inputs at
 //! saturation. It stays **VALID** — its p95 and queue readings are real
 //! measurements of a saturated server — and gains a `rejection_storm` note.
 //!

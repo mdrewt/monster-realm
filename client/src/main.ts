@@ -7,7 +7,7 @@
 //   rAF    --> Predictor.drain --> WorldRenderer.render (own=predicted, remote=auth)
 //
 // The own character renders from its self-owned slide clock (fractional sub-tile)
-// and remotes from the interpolation buffer (now − interpDelay), via RenderResolver.
+// and each remote from its watcher on the server clock, via RenderResolver.
 // A DEV `window.__game()` snapshot lets the M5 two-window e2e
 // assert on STATE (predicted vs authoritative tiles, presence, the zone map), never
 // pixels.

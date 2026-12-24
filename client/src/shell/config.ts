@@ -51,33 +51,6 @@ export const sendLogger = makeSendLogger(DEV_LOG_LEVEL, (line) => console.log(li
 // (player free text) into the shared F9 bundle.
 export const fateLogger = makeFateLogger(DEV_LOG_LEVEL, (line) => console.log(line));
 
-/** How remotes are played back: on the per-character adaptive delay ('adaptive', the default),
- *  or on the one server clock fed by write stamps ('clock'). The watcher flag
- *  (`render/config.ts`, `REMOTE_WATCHER`) draws on that clock whatever this says. */
-export type RemotePlayback = 'clock' | 'adaptive';
-
-/** VITE_MR_REMOTE_PLAYBACK: unset or empty is 'adaptive'; any value but 'clock' or 'adaptive'
- *  throws in a dev build and, in a production build, is reported through `warn` and played back
- *  as 'adaptive'. */
-export function resolveRemotePlayback(
-  raw: string | undefined,
-  isDev: boolean,
-  warn: (msg: string) => void,
-): RemotePlayback {
-  if (raw === undefined || raw === '' || raw === 'adaptive') return 'adaptive';
-  if (raw === 'clock') return 'clock';
-  const msg = `VITE_MR_REMOTE_PLAYBACK=${JSON.stringify(raw)} is neither 'clock' nor 'adaptive'`;
-  if (isDev) throw new Error(msg);
-  warn(`${msg} — remotes play back on the adaptive delay`);
-  return 'adaptive';
-}
-// Module scope, for the DEV_LOG_LEVEL reason above.
-export const REMOTE_PLAYBACK = resolveRemotePlayback(
-  import.meta.env.VITE_MR_REMOTE_PLAYBACK as string | undefined,
-  import.meta.env.DEV,
-  (m) => console.error(m),
-);
-
 /** How the own character's movement inputs are sent: one step per acknowledgement on the own
  *  row ('ack'), or a held walk's steps at the end of the own predicted slide ('cadence', the
  *  default). */

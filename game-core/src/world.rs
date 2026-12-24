@@ -10,11 +10,8 @@ use crate::types::{
 };
 
 /// Step duration / server tick cadence: one tile per `STEP_MS` ms. Defined ONCE
-/// here; the M2 tick/queue consume it.
+/// here; the zone tick and the slot dating consume it.
 pub const STEP_MS: i64 = 200;
-
-/// Bounded move-buffer cap (M2 anti-flood; the tick cadence is the real limit).
-pub const MOVE_QUEUE_CAP: usize = 2;
 
 /// How long, in ms, an accepted press or step keeps its direction held on the server with no
 /// further press or step. A client sends a release when it lets go of its last direction; this bounds
@@ -24,13 +21,9 @@ pub const HELD_TTL_MS: i64 = 2_000;
 /// The most movement inputs a battle start admits from a battler
 /// (`lock_allowance`), and so the most tiles a battler moves after the start: the
 /// inputs a client had sent and not seen answered when the battle reached it.
+/// `lock_allowance` counts the moves a battler has accepted and not begun against
+/// this bound.
 pub const MAX_INPUTS_IN_FLIGHT: u8 = 2;
-
-// The server's queue holds exactly that many. No fewer: the intake refuses a press
-// above the cap with "queue full". No more: `lock_allowance` counts a queue kept
-// at a battle start against this bound, so a longer queue would move a battler
-// further than the bound.
-const _: () = assert!(MOVE_QUEUE_CAP == MAX_INPUTS_IN_FLIGHT as usize);
 
 /// Party size (slots 0..PARTY_SIZE) — single-sourced; the client + server consume it.
 pub const PARTY_SIZE: u8 = 6;
@@ -248,8 +241,8 @@ pub fn warp_step(prev: TilePos, next: TilePos, map: &TileMap) -> Option<&crate::
 
 /// How many more movement inputs a battle start admits from a player who has
 /// `queued` moves accepted and not yet begun (the slots that start after the
-/// battle does, `future_slots`; on the server's queue path, the queued inputs):
-/// what is left of `MAX_INPUTS_IN_FLIGHT`, and 0 once there are that many.
+/// battle does, `future_slots`): what is left of `MAX_INPUTS_IN_FLIGHT`, and 0
+/// once there are that many.
 /// Nothing past them is admitted.
 #[must_use]
 pub fn lock_allowance(queued: usize) -> u8 {
@@ -386,22 +379,6 @@ pub fn countdown_hint(c: Countdown, reveal: u32) -> Option<EncounterHint> {
 /// The latest a slot the server dated can end, measured from the server's present: a slot that
 /// starts `TOO_EARLY_MS` ahead and lasts a step.
 pub const MAX_SLOT_LEAD_MS: i64 = TOO_EARLY_MS + STEP_MS;
-
-/// When the server applies an accepted movement input to a character.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MoveApply {
-    /// The input waits in the character's queue and the zone tick applies one per tick.
-    Tick,
-    /// The reducer that accepts the input applies it, dated into a slot; the tick publishes.
-    Accept,
-}
-
-/// The mode the server runs in: `Accept`. It pairs with the client's cadence sender, which sends
-/// a held walk's steps at the end of its own slide (`VITE_MR_MOVE_SENDER`, default `cadence`);
-/// with that client no walk is drawn past its corner. The tick samples moves that arrive on the
-/// client's clock, so on a jittery link a watcher is shown more stand-stills than under `Tick`
-/// (docs/remote-timeline.md, "The cadence sender: measured, in use").
-pub const MOVE_APPLY: MoveApply = MoveApply::Accept;
 
 /// What an accepted input does, as `apply_move` resolved it (`move_kind`).
 ///
@@ -926,7 +903,7 @@ fn check_deep_water_shore(zone_id: u32, map: &TileMap) -> Result<(), String> {
 /// `Face(dir)` is a press: a character that does not face `dir` turns to it and
 /// stays on its tile, `Idle`; one that already faces `dir` takes exactly the
 /// `Step(dir)` path. The choice is made here, against the facing left by the
-/// inputs applied ahead of it, so the server's drain and the client's replay
+/// inputs applied ahead of it, so the server's accept and the client's replay
 /// decide it alike.
 #[must_use]
 pub fn apply_move(
@@ -1015,8 +992,8 @@ pub fn apply_move_coded(
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_move, map_for, spawn, validate_zone_maps, zone_0, TileMap, ZoneTileMaps,
-        MOVE_QUEUE_CAP, STEP_MS, ZONE_0_ROWS,
+        apply_move, map_for, spawn, validate_zone_maps, zone_0, TileMap, ZoneTileMaps, STEP_MS,
+        ZONE_0_ROWS,
     };
     use crate::content::{HealLocationDef, NpcDef, WarpDef, ZoneDef, ZoneMapDef};
     use crate::types::{ActionState, CharacterState, Direction, Millis, MoveInput, TilePos};
@@ -1658,7 +1635,6 @@ mod tests {
     #[test]
     fn constants_are_the_single_source() {
         assert_eq!(STEP_MS, 200);
-        assert_eq!(MOVE_QUEUE_CAP, 2);
     }
 
     /// The client keeps at most two inputs in flight.
@@ -1744,8 +1720,8 @@ mod tests {
     }
 
     /// What is left of two in-flight inputs, saturating at 0.
-    /// Kills: an allowance equal to the queue length; a wrapping subtraction; a truncating cast of
-    /// a huge queue length.
+    /// Kills: an allowance equal to the count of moves still to begin; a wrapping subtraction; a
+    /// truncating cast of a huge count.
     #[test]
     fn lock_allowance_is_what_is_left_of_two_saturating_at_zero_wr261204j() {
         for (queued, want) in [
@@ -1761,7 +1737,7 @@ mod tests {
         assert_eq!(
             super::lock_allowance(0),
             super::MAX_INPUTS_IN_FLIGHT,
-            "an empty queue admits every in-flight input"
+            "no move still to begin admits every in-flight input"
         );
     }
 
@@ -4035,9 +4011,8 @@ mod tests {
     mod slot_dating {
         use super::super::{
             apply_move, apply_move_dated, effect_due_ms, effect_is_early, future_slots, move_kind,
-            next_held_slot, next_slot, zone_0, DatedMove, MoveApply, MoveKind, Slot, TooEarly,
-            ALLOW_MS, EFFECT_LEAD_MS, LATE_STEP_SPAN_MS, MAX_SLOT_LEAD_MS, MOVE_APPLY, STEP_MS,
-            TOO_EARLY_MS, TURN_MS,
+            next_held_slot, next_slot, zone_0, DatedMove, MoveKind, Slot, TooEarly, ALLOW_MS,
+            EFFECT_LEAD_MS, LATE_STEP_SPAN_MS, MAX_SLOT_LEAD_MS, STEP_MS, TOO_EARLY_MS, TURN_MS,
         };
         use crate::types::{ActionState, CharacterState, Direction, Millis, MoveInput, TilePos};
         use proptest::prelude::*;
@@ -4104,12 +4079,6 @@ mod tests {
         #[test]
         fn late_step_span_is_200_ms_wr261204_y6_1() {
             assert_eq!(black_box(LATE_STEP_SPAN_MS), 200);
-        }
-
-        /// The build applies each accepted input at accept.
-        #[test]
-        fn the_shipped_move_apply_mode_is_accept_wr261204_x3_1() {
-            assert_eq!(black_box(MOVE_APPLY), MoveApply::Accept);
         }
 
         // --- durations -----------------------------------------------------

@@ -4678,7 +4678,6 @@ mod nh {
     /// A's latest slot starting 1 ms past the effect lead refuses the heal "moving".
     #[test]
     fn a_heal_by_a_caller_whose_slot_starts_past_the_effect_lead_is_refused_moving_wr261204_x16() {
-        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
         let late = T0 + game_core::EFFECT_LEAD_MS + 1;
         assert_eq!(
             heal_walk_case(ON_TILE, Some(heal_walk(ON_TILE, late))),
@@ -4689,7 +4688,6 @@ mod nh {
     /// A slot starting exactly at the effect lead is not moving: the heal succeeds.
     #[test]
     fn a_heal_with_a_slot_exactly_at_the_effect_lead_succeeds_wr261204_x16() {
-        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
         let edge = T0 + game_core::EFFECT_LEAD_MS;
         assert_eq!(
             heal_walk_case(ON_TILE, Some(heal_walk(ON_TILE, edge))),
@@ -4700,7 +4698,6 @@ mod nh {
     /// A pending effect on A's intent row, its slot already started, refuses the heal "moving".
     #[test]
     fn a_heal_with_a_pending_effect_is_refused_moving_wr261204_x16() {
-        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
         assert_eq!(
             heal_walk_case(ON_TILE, Some(heal_warping(ON_TILE))),
             Err(MOVING.to_string())
@@ -4711,7 +4708,6 @@ mod nh {
     /// heal gets the reach refusal.
     #[test]
     fn a_heal_is_refused_out_of_reach_on_a_far_private_tile_wr261204_x16() {
-        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
         assert_eq!(
             heal_walk_case(ON_TILE, Some(heal_walk(OFF_TILE, T0 - 100))),
             Err(HEALER_NOT_CLOSE.to_string())
@@ -4722,35 +4718,15 @@ mod nh {
     /// heal succeeds.
     #[test]
     fn a_heal_succeeds_on_a_near_private_tile_whatever_the_character_row_wr261204_x16() {
-        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
         assert_eq!(
             heal_walk_case(OFF_TILE, Some(heal_walk(ON_TILE, T0 - 100))),
             Ok(())
         );
     }
 
-    /// With the tick mode pinned, a slot past the effect lead is not moving and reach is the
-    /// `character` row's: a far private tile heals, a far `character` row is refused.
-    #[test]
-    fn under_the_tick_mode_a_heal_is_judged_on_the_character_row_wr261204_x16() {
-        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
-        let late = T0 + game_core::EFFECT_LEAD_MS + 1;
-        assert_eq!(
-            heal_walk_case(ON_TILE, Some(heal_walk(OFF_TILE, late))),
-            Ok(()),
-            "the character row on the tile"
-        );
-        assert_eq!(
-            heal_walk_case(OFF_TILE, Some(heal_walk(ON_TILE, late))),
-            Err(HEALER_NOT_CLOSE.to_string()),
-            "the character row off the tile"
-        );
-    }
-
     /// A caller with no intent row is never moving and is judged on its `character` row.
     #[test]
     fn a_heal_with_no_intent_row_is_judged_on_the_character_row_wr261204_x16() {
-        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
         assert_eq!(heal_walk_case(ON_TILE, None), Ok(()), "on the tile");
         assert_eq!(
             heal_walk_case(OFF_TILE, None),

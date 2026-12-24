@@ -12,7 +12,7 @@ use crate::schema::{
 use crate::{MAX_NAME_LEN, MAX_PARTY_SIZE, PARTY_SLOT_NONE};
 use game_core::interact::within_interact_range;
 use game_core::trading::TradeSessionOffer;
-use game_core::{effect_is_early, Direction, MoveApply, TilePos};
+use game_core::{effect_is_early, Direction, TilePos};
 use spacetimedb::{Identity, ReducerContext, Table};
 
 /// Escape a string for interpolation into a hand-built JSON log line.
@@ -207,16 +207,14 @@ pub(crate) fn validate_name(name: &str) -> Result<String, String> {
     Ok(name)
 }
 
-/// Shared ownership + monotonic-seq guard for the move reducers. Returns the
-/// caller's `move_intent` row with `last_input_seq` already advanced to `seq`,
-/// NOT yet written: the caller edits the queue and does the one
-/// `move_intent` update, so the queue and the seq are a single row write and a
-/// later `Err("queue full")` returns before any write of an existing row.
+/// Shared ownership + monotonic-seq guard for the move reducer (`enqueue_move`).
+/// Returns the caller's `move_intent` row with `last_input_seq` already advanced
+/// to `seq`, NOT yet written: the caller applies the input to the row and writes
+/// it, so the walk state and the seq are a single row write.
 ///
 /// A joined caller with no intent row gets one created from the published
-/// character row (`seed_intent`), which keeps its queued steps and its seq
-/// guard. An `Err` after that insert rolls it back with the rest of the
-/// transaction.
+/// character row (`seed_intent`), which keeps its seq guard. An `Err` after
+/// that insert rolls it back with the rest of the transaction.
 pub(crate) fn authorize_move(
     ctx: &ReducerContext,
     reducer: &str,
@@ -285,13 +283,10 @@ impl Standing {
 }
 
 /// The standing of the character `ch` whose `move_intent` row is `intent`: the private walk
-/// state when inputs are applied at accept and the row holds one, otherwise what the `character`
-/// row publishes (a character with no intent row, an NPC among them, or one whose row the queue
-/// path last wrote).
+/// state when the row holds one, otherwise what the `character` row publishes (a character
+/// with no intent row, an NPC among them, or one whose row holds no walk state yet).
 pub(crate) fn standing(ch: &Character, intent: Option<&MoveIntent>) -> Standing {
-    let walk = intent
-        .filter(|_| crate::movement::move_apply() == MoveApply::Accept)
-        .and_then(|intent| intent.pos.map(|pos| (intent, pos)));
+    let walk = intent.and_then(|intent| intent.pos.map(|pos| (intent, pos)));
     match walk {
         Some((intent, pos)) => Standing {
             zone_id: intent.zone_id,

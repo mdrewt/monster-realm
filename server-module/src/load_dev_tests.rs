@@ -11,9 +11,9 @@
 //! tables, plus exactly one structured reject line. The reject-log sink is process-wide (one
 //! `log::set_logger` per process): NEXTEST-ONLY, like `dev_clock_tests.rs`'s.
 //!
-//! Every joined player is seeded mid-walk on purpose — a non-empty private queue, a stale
-//! published queue, `acked_seq != last_input_seq`, a non-default facing and `Walking` — so a
-//! placement that forgets any one of its writes leaves a visible difference.
+//! Every joined player is seeded mid-walk on purpose — `acked_seq != last_input_seq`, a
+//! non-default facing and `Walking` or `Jumping` — so a placement that forgets any one of its
+//! writes leaves a visible difference.
 
 #[cfg(feature = "load_test_zones")]
 mod nh {
@@ -56,7 +56,7 @@ mod nh {
     // Rows
     // -----------------------------------------------------------------------
 
-    /// A's character: zone 0 at (5, 3), facing East, walking, a stale published queue.
+    /// A's character: zone 0 at (5, 3), facing East, walking, a stale published seq.
     fn a_character() -> Character {
         Character {
             entity_id: A_ENTITY,
@@ -67,7 +67,7 @@ mod nh {
             action: ActionState::Walking,
             move_started_at_ms: 123,
             sprite_id: 7,
-            move_queue: vec![MoveInput::Step(Direction::North)],
+            move_queue: Vec::new(),
             acked_seq: 5,
             written_at_ms: 0,
             held: false,
@@ -75,15 +75,11 @@ mod nh {
         }
     }
 
-    /// A's private intent: three queued inputs, seq guard 9 (ahead of the published 5).
+    /// A's private intent: seq guard 9 (ahead of the published 5).
     fn a_intent() -> MoveIntent {
         MoveIntent {
             entity_id: A_ENTITY,
-            queue: vec![
-                MoveInput::Step(Direction::East),
-                MoveInput::Jump,
-                MoveInput::Face(Direction::West),
-            ],
+            queue: Vec::new(),
             last_input_seq: 9,
             lock_allowance: 0,
             pending_relocation: None,
@@ -105,7 +101,7 @@ mod nh {
         }
     }
 
-    /// B's character: zone 0 at (7, 4), facing West, jumping, a stale published queue.
+    /// B's character: zone 0 at (7, 4), facing West, jumping, a stale published seq.
     fn b_character() -> Character {
         Character {
             entity_id: B_ENTITY,
@@ -116,7 +112,7 @@ mod nh {
             action: ActionState::Jumping,
             move_started_at_ms: 456,
             sprite_id: 3,
-            move_queue: vec![MoveInput::Jump],
+            move_queue: Vec::new(),
             acked_seq: 2,
             written_at_ms: 0,
             held: false,
@@ -124,14 +120,11 @@ mod nh {
         }
     }
 
-    /// B's private intent: two queued steps, seq guard 4.
+    /// B's private intent: seq guard 4 (ahead of the published 2).
     fn b_intent() -> MoveIntent {
         MoveIntent {
             entity_id: B_ENTITY,
-            queue: vec![
-                MoveInput::Step(Direction::South),
-                MoveInput::Step(Direction::South),
-            ],
+            queue: Vec::new(),
             last_input_seq: 4,
             lock_allowance: 0,
             pending_relocation: None,
@@ -495,13 +488,13 @@ mod nh {
 
     /// B (seeded SECOND, mid-walk) places itself in zone 10042: B's character is on (1, 1) of
     /// 10042, Idle, facing and sprite kept, `move_started_at_ms` = the call's time, nothing
-    /// published as queued and `acked_seq` = its intent's seq; B's intent queue is empty with
-    /// the seq kept; zone 10042 gains exactly one `STEP_MS` schedule row and zone 0's row (A
+    /// published as queued and `acked_seq` = its intent's seq; B's intent keeps its seq; zone
+    /// 10042 gains exactly one `STEP_MS` schedule row and zone 0's row (A
     /// still stands there) is untouched; A's character and intent rows and every `player` row
     /// are byte-identical, and no `player` row is written.
     ///
-    /// WRONG IMPL KILLED: the sender ignored (the first player, A, is moved); the queue not
-    /// cleared (private or published); `acked_seq` left stale or the seq guard reset; the facing
+    /// WRONG IMPL KILLED: the sender ignored (the first player, A, is moved);
+    /// `acked_seq` left stale or the seq guard reset; the facing
     /// reset; the action left Walking/Jumping; another spawn tile; another zone (10000, or the
     /// id minus the band base); `move_started_at` not stamped, or stamped in micros; the tick
     /// not armed, armed at another interval, or zone 0's row removed; a `player` write.
@@ -525,12 +518,12 @@ mod nh {
         assert_eq!(
             cols(&w.character(B_ENTITY)),
             placed(&b_character(), 10_042, T1, 4),
-            "B's character: on the spawn of 10042, Idle, re-stamped, queue published empty"
+            "B's character: on the spawn of 10042, Idle, re-stamped, its seq published"
         );
         assert_eq!(
             w.intent(B_ENTITY),
             (B_ENTITY, vec![], 4),
-            "B's queued moves are cleared and its seq guard kept"
+            "B's seq guard is kept"
         );
         assert_eq!(w.rows_of(A_ENTITY), a_before, "A's rows are untouched");
         assert!(
@@ -617,9 +610,9 @@ mod nh {
         }
     }
 
-    /// Through the zone's own tick: after A is placed in 10000, a step North queued by the
-    /// shipped `enqueue_move` (seq 10, one above the kept guard 9) is drained by the shipped
-    /// `movement_tick` fired through 10000's armed row, onto (1, 0) — a border tile only an
+    /// Through the zone's own tick: after A is placed in 10000, a step North accepted by the
+    /// shipped `enqueue_move` (seq 10, one above the kept guard 9) is published by the shipped
+    /// `movement_tick` fired through 10000's armed row, on (1, 0) — a border tile only an
     /// all-walkable load map has.
     ///
     /// WRONG IMPL KILLED: the seq guard reset or advanced by the placement (seq 10 refused or
@@ -627,8 +620,6 @@ mod nh {
     /// logged no-op and A never moves); a walled load map.
     #[test]
     fn a_placed_character_walks_when_its_load_zones_tick_fires_sr9b_2() {
-        // The tick drains the queued step: the queue path's mode.
-        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
         let fx = fixture();
         let w = world(&fx);
         w.join(a(), &a_character(), &a_intent());
@@ -659,9 +650,8 @@ mod nh {
         assert_eq!(
             (ch.zone_id, ch.tile_x, ch.tile_y, ch.facing),
             (10_000, 1, 0, Direction::North),
-            "the step North drained on 10000's map"
+            "the step North is applied on 10000's map"
         );
-        assert_eq!(ch.move_queue, vec![], "the drained queue is published");
         assert_eq!(ch.acked_seq, 10, "the accepted seq is published");
         assert_eq!(w.intent(A_ENTITY), (A_ENTITY, vec![], 10));
     }
@@ -676,7 +666,7 @@ mod nh {
     ///
     /// WRONG IMPL KILLED: no band check (a general teleport, into a shipped zone too); an
     /// inclusive upper bound (10100 admitted); a lower bound at 9999; a check that only bounds
-    /// one side; a refusal that clears the queue or arms a tick before it errs.
+    /// one side; a refusal that writes a row or arms a tick before it errs.
     #[test]
     fn ids_outside_the_load_band_are_refused_sr9b_2() {
         let fx = fixture();

@@ -1460,8 +1460,8 @@ mod walk_rejoin {
         PlayerConversation, PlayerDialogueStateRow, PlayerHandle, PlayerSession, Relocation,
     };
     use game_core::{
-        ActionState, Direction, EncounterKind, MoveApply, MoveEventKind, MoveInput, MoveKind,
-        TilePos, EFFECT_LEAD_MS, HELD_TTL_MS, STEP_MS,
+        ActionState, Direction, EncounterKind, MoveEventKind, MoveInput, MoveKind, TilePos,
+        EFFECT_LEAD_MS, HELD_TTL_MS, STEP_MS,
     };
     use spacetimedb::sats::bsatn::to_vec;
     use spacetimedb::{ConnectionId, Identity, Timestamp};
@@ -1765,7 +1765,6 @@ mod walk_rejoin {
     /// tile and facing and the latest slot's end, and deletes the presence rows.
     #[test]
     fn a_last_out_disconnect_saves_the_private_tile_facing_and_slot_end_wr261204_x15() {
-        let _mode = crate::movement::pin_move_apply(MoveApply::Accept);
         let (step, _) = step_start();
         let shown = plain_besides(ZONE, &[step]);
         let fx = fixture();
@@ -1790,7 +1789,6 @@ mod walk_rejoin {
     /// zone and facing.
     #[test]
     fn a_rejoin_stands_the_character_and_its_intent_row_on_the_private_tile_wr261204_x15() {
-        let _mode = crate::movement::pin_move_apply(MoveApply::Accept);
         let (step, _) = step_start();
         let shown = plain_besides(ZONE, &[step]);
         let fx = fixture();
@@ -1817,7 +1815,6 @@ mod walk_rejoin {
     /// rejoin, half a step later, is dated no earlier than the saved slot end.
     #[test]
     fn the_first_step_after_a_rejoin_is_dated_no_earlier_than_the_saved_slot_end_wr261204_x15() {
-        let _mode = crate::movement::pin_move_apply(MoveApply::Accept);
         let (step, dir) = step_start();
         let shown = plain_besides(ZONE, &[step]);
         let fx = fixture();
@@ -1846,7 +1843,6 @@ mod walk_rejoin {
     /// the relocation's, not the private walk's.
     #[test]
     fn after_a_whiteout_the_saved_and_rejoined_tile_is_the_relocations_wr261204_x15() {
-        let _mode = crate::movement::pin_move_apply(MoveApply::Accept);
         let (step, _) = step_start();
         let shown = plain_besides(ZONE, &[step]);
         let heal = plain_besides(ZONE, &[step, shown]);
@@ -1884,7 +1880,6 @@ mod walk_rejoin {
     /// pending), the saved and rejoined tile is the step's, never the warp's destination.
     #[test]
     fn with_a_warp_deferred_the_saved_and_rejoined_tile_is_the_steps_wr261204_x15() {
-        let _mode = crate::movement::pin_move_apply(MoveApply::Accept);
         let (zone, warp_tile, to_zone, to_tile) = shipped_warp();
         assert_ne!(
             (to_zone, to_tile),
@@ -1927,7 +1922,6 @@ mod walk_rejoin {
     /// keeps the private walk (the pending warp included) byte for byte and saves nothing.
     #[test]
     fn a_disconnect_with_a_second_connection_live_deletes_and_saves_nothing_wr261204_x15() {
-        let _mode = crate::movement::pin_move_apply(MoveApply::Accept);
         let (step, _) = step_start();
         let shown = plain_besides(ZONE, &[step]);
         let fx = fixture();
@@ -1967,26 +1961,6 @@ mod walk_rejoin {
             t.sessions.rows().len(),
             1,
             "the second connection's session stays"
-        );
-    }
-
-    /// With the tick mode pinned the saved tile and facing are the `character` row's (the
-    /// private walk is ignored) and no slot end is saved.
-    #[test]
-    fn under_the_tick_mode_the_saved_tile_is_the_character_rows_wr261204_x15() {
-        let _mode = crate::movement::pin_move_apply(MoveApply::Tick);
-        let (step, _) = step_start();
-        let shown = plain_besides(ZONE, &[step]);
-        let fx = fixture();
-        let t = tables(&fx);
-        in_game(&t, published(ZONE, shown), walked(ZONE, step));
-
-        disconnect(&fx, CONN_ME);
-
-        assert_eq!(
-            saved(&t),
-            Some((ZONE, shown, Direction::South, 0)),
-            "the published tile and facing, ready at 0"
         );
     }
 
@@ -2076,7 +2050,6 @@ mod walk_rejoin {
     /// character's zone, read from its row (not the private walk), dated the disconnect's time.
     #[test]
     fn a_last_out_disconnect_publishes_one_leave_from_the_row_wr261204_y13_1() {
-        let _mode = crate::movement::pin_move_apply(MoveApply::Accept);
         let fx = fixture();
         let t = tables(&fx);
         let shown = in_game_ahead(&t);
@@ -2094,7 +2067,6 @@ mod walk_rejoin {
     /// event, and the character row stays.
     #[test]
     fn a_disconnect_with_another_session_live_publishes_no_leave_wr261204_y13_1() {
-        let _mode = crate::movement::pin_move_apply(MoveApply::Accept);
         let fx = fixture();
         let t = tables(&fx);
         in_game_ahead(&t);
@@ -2114,7 +2086,6 @@ mod walk_rejoin {
     /// which publishes nothing: one event in total.
     #[test]
     fn a_reconnect_into_another_zone_publishes_one_leave_in_the_zone_left_wr261204_y13_1() {
-        let _mode = crate::movement::pin_move_apply(MoveApply::Accept);
         let (step, _) = step_start();
         let shown = plain_besides(ZONE, &[step]);
         let fx = fixture();
@@ -2146,7 +2117,6 @@ mod walk_rejoin {
     #[test]
     fn erasing_the_character_rows_publishes_one_leave_and_the_later_disconnect_none_wr261204_y13_1()
     {
-        let _mode = crate::movement::pin_move_apply(MoveApply::Accept);
         let fx = fixture();
         let t = tables(&fx);
         let shown = in_game_ahead(&t);
@@ -2172,7 +2142,6 @@ mod walk_rejoin {
     /// y13.1: a last-out disconnect of an identity with no `player` row publishes nothing.
     #[test]
     fn a_last_out_disconnect_with_no_player_row_publishes_nothing_wr261204_y13_1() {
-        let _mode = crate::movement::pin_move_apply(MoveApply::Accept);
         let fx = fixture();
         let t = tables(&fx);
         t.sessions.seed(&PlayerSession {

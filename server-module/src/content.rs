@@ -461,7 +461,7 @@ fn npc_row_from_def(def: &game_core::NpcDef, entity_id: u64) -> Npc {
 }
 
 /// Fresh spawn-state character row derived from a def: def spawn
-/// tile, facing South, Idle, empty queue, `move_started_at_ms` 0.
+/// tile, facing South, Idle, `move_started_at_ms` 0.
 fn spawn_character_from_def(def: &game_core::NpcDef, entity_id: u64) -> Character {
     Character {
         entity_id,
@@ -472,7 +472,7 @@ fn spawn_character_from_def(def: &game_core::NpcDef, entity_id: u64) -> Characte
         action: ActionState::Idle,
         move_started_at_ms: 0,
         sprite_id: def.sprite_id,
-        move_queue: vec![],
+        move_queue: Vec::new(),
         acked_seq: 0,
         written_at_ms: 0,
         held: false,
@@ -498,8 +498,8 @@ fn npc_sync_action_id(action: &NpcSyncAction) -> &str {
 /// - live pair with def-derived drift → `Update` preserving `entity_id`; the
 ///   npc row takes def home/wander/dialogue/zone and the character takes the
 ///   def sprite_id ALWAYS; zone CHANGED → respawn at the def spawn tile
-///   (cleared queue, facing South, Idle, `move_started_at_ms` 0); zone SAME →
-///   tile/facing/action/queue/timestamps preserved verbatim (a same-zone home
+///   (facing South, Idle, `move_started_at_ms` 0); zone SAME →
+///   tile/facing/action/timestamps preserved verbatim (a same-zone home
 ///   move can leave the live tile outside the new wander radius — convergence
 ///   from an out-of-radius start is npc_decide's concern, not sync's);
 /// - live wander state is NOT a diff: sync runs on every content-version bump
@@ -541,8 +541,8 @@ pub(crate) fn plan_npc_sync(
                 }
                 let character = if ch.zone_id != def.zone_id {
                     // Zone changed: respawn at the NEW def spawn with reset
-                    // live state (a preserved tile/queue would replay movement
-                    // intents against the wrong zone's collision map).
+                    // live state (a preserved tile would stand on the wrong
+                    // zone's collision map).
                     spawn_character_from_def(def, npc.entity_id)
                 } else {
                     Character {
@@ -554,7 +554,7 @@ pub(crate) fn plan_npc_sync(
                         action: ch.action,
                         move_started_at_ms: ch.move_started_at_ms,
                         sprite_id: def.sprite_id, // sprite ALWAYS takes the def
-                        move_queue: ch.move_queue.clone(),
+                        move_queue: Vec::new(),
                         acked_seq: ch.acked_seq,
                         written_at_ms: 0,
                         held: false,

@@ -5,20 +5,14 @@
 // normalized shapes first); never by the renderer or the predictor (one-way data
 // flow — `server -> store -> render`). Keyed Maps make a reconnect re-insert
 // idempotent (overwrite, never the v1 array-store duplication). Each character
-// records `receivedAt` + up to INTERP_MAX_DEPTH=4 authoritative snapshots
-// so the M4b remote interpolation buffer can render between them. A per-transaction
+// keeps its newest row, and a feed of its rows and move events in arrival order, which the
+// renderer's watchers read (`feed`). A per-transaction
 // **batch-applied** signal (`flushBatch`) lets the loop reconcile once on a coherent
 // snapshot rather than mid-update (the rubberband race) — the live SDK exposes only
 // per-row callbacks, so the adapter coalesces them within a microtask and calls
 // `flushBatch` once per transaction burst.
 import type { WasmAction, WasmDirection, WasmMoveInput } from '../convert/convert';
 import type { EventPayload, MoveEventKind as SdkMoveEventKind } from '../module_bindings/types';
-import {
-  BURST_EPSILON_MS,
-  INTERP_JITTER_ALPHA,
-  INTERP_MAX_DEPTH,
-  JITTER_IDLE_GAP_STEPS,
-} from '../shared/interpConfig';
 import type { QueuedActionRule, RuleSide, UnitRow } from '../tactics/wasm';
 // Type-only, therefore erased: no runtime import edge, no cycle. `AffinityName` is
 // derived from the SDK-boundary registry (contract A7); `TrustTierName` comes from the
@@ -475,8 +469,6 @@ export interface StoreSpeciesRow {
   readonly learnableSkillIds: readonly number[];
 }
 
-/** A positional snapshot stamped with local receive time (remote interpolation). */
-
 // --- bt-12 (BT12.1): the seven tactical views, normalized -------------------------------------
 // API FREEZE (plan §3.2 + REV 2 A13): identities as hex strings, u64/i64 as bigint, unit-variant
 // enums as their names, the unit's rules-facing fields as the ONE bt-11 `UnitRow` join
@@ -551,56 +543,12 @@ export type StoreFormation = {
   readonly monsterIds: readonly bigint[];
 };
 
-export interface Snapshot {
-  readonly tileX: number;
-  readonly tileY: number;
-  readonly receivedAt: number; // performance.now()
-  /** The row's `writtenAtMs`, as a number: where the row sits on the server timeline. */
-  readonly writtenAtMs: number;
-}
-
-/** One authoritative position change of a character, as it arrived. */
-export interface PositionChange {
-  /** Tile delta from the tile before it; a walked step is 1 on exactly one axis. */
-  readonly dx: number;
-  readonly dy: number;
-  /** Wall-clock arrival (ms). */
-  readonly arrivedAt: number;
-}
-
 export interface StoredCharacter {
-  /** The newest row. A same-tile update replaces it, sets `rowReceivedAt` and may set
-   *  `turnedInPlace`, and changes nothing else here. */
+  /** The newest row. */
   readonly row: StoreCharacter;
   /** Wall-clock arrival (ms) of the newest row, `row`. Every row sets it, a same-tile row too.
    *  Absent on a hand-built character. */
   readonly rowReceivedAt?: number;
-  /** Wall-clock arrival of the newest snapshot: the base the next jitter sample is measured
-   *  from. */
-  readonly receivedAt: number;
-  /** Newest authoritative snapshot. Alias for snapshots[last]. */
-  readonly latest: Snapshot;
-  /** Second-newest snapshot; undefined on first sight. Alias for snapshots[last-1].
-   *  Kept for backward compat with RenderResolver (which falls back to interpolate
-   *  when snapshots is absent) and existing test fixtures. */
-  readonly prev: Snapshot | undefined;
-  /** Ordered oldest-first; newest = latest; length ≤ INTERP_MAX_DEPTH.
-   *  Deeper than the former 2-snapshot cap to keep the pre-burst snapshot alive
-   *  for interpolateHistory to bracket against during burst delivery. */
-  readonly snapshots: readonly Snapshot[];
-  /** EWMA of inter-arrival deviation from STEP_MS (ms); 0 = smooth/no history.
-   *  Fed to adaptiveInterpDelayMs in RenderResolver. */
-  readonly jitterEwma: number;
-  /** The last two position changes, older first; empty after first sight and after a snap,
-   *  which are not steps. RenderResolver reads a remote's walk from it. Absent on a
-   *  hand-built character, which reads as no position change. */
-  readonly positionChanges?: readonly PositionChange[];
-  /** True once the character has turned since its last step: a same-tile row faced another
-   *  way than the row before it, or the row that stepped does not face along its step (the
-   *  server published a step and the turn after it as one row). False again at the next
-   *  position change that faces along its step. A character that turned is not walking on,
-   *  even if it turns back. */
-  readonly turnedInPlace?: boolean;
 }
 
 /** The tile a step in each direction moves by. */
@@ -610,17 +558,6 @@ export const FACING_STEP: Readonly<Record<WasmDirection, readonly [number, numbe
   East: [1, 0],
   West: [-1, 0],
 };
-
-/** Whether `row` faces along the move that brought it from `before`'s tile. A facing this page
- *  does not know (rows are not checked against the four) faces along no step. */
-function facesAlongStep(row: StoreCharacter, before: StoreCharacter): boolean {
-  const step = Object.hasOwn(FACING_STEP, row.facing) ? FACING_STEP[row.facing] : undefined;
-  return (
-    step !== undefined &&
-    Math.sign(row.tileX - before.tileX) === step[0] &&
-    Math.sign(row.tileY - before.tileY) === step[1]
-  );
-}
 
 /** The last profiles version handed out, by any store: versions are unique across instances, so a
  *  memo keyed on one can never mistake one store's profiles for another's. */
@@ -701,14 +638,7 @@ export class AuthoritativeStore {
   #ownEvolutionNotices: StorePendingEvolutionNotice | undefined;
   readonly #batchListeners = new Set<() => void>();
   #dirty = false;
-  /** Nominal server step interval (ms), used for burst detection + jitter EWMA.
-   *  0 = disabled (tests that don't need adaptive behavior; backward compat). */
-  readonly #stepMs: number;
 
-  /**
-   * @param stepMs - Server tick interval from wasm `step_ms()` export. When 0
-   *   (default), burst detection and jitter estimation are disabled — existing
-   *   tests that construct `new AuthoritativeStore()` are unaffected. */
   // bt-12 (BT12.1): the seven tactical views (keys: battleId / unitId / unitId / deployId / clockId /
   // eventId; the formation is the own Option-view slot).
   #tacticalBattles = new Map<bigint, StoreTacticalBattle>();
@@ -719,149 +649,20 @@ export class AuthoritativeStore {
   #battleEvents = new Map<bigint, StoreBattleEvent>();
   #ownFormation: StoreFormation | undefined;
 
-  constructor(stepMs = 0) {
-    this.#stepMs = stepMs;
-  }
+  /** @param _stepMs - The server tick interval (ms). The store reads nothing from it. */
+  // biome-ignore lint/complexity/noUselessConstructor: the shell, the replay and the tests build a store with the tick interval
+  constructor(_stepMs = 0) {}
 
   // --- ingest (adapter-only; truth in) ------------------------------------------
 
   upsertCharacter(row: StoreCharacter, now: number): void {
-    const existing = this.#chars.get(row.entityId);
     this.#departed.delete(row.entityId);
     this.#feed(row.entityId, (n) => ({ n, kind: 'row', row }));
 
-    // Snap (drop prev) on zone change or large tile delta: interpolating
-    // across a zone transition or a >1-tile jump smears the sprite through walls.
-    const shouldSnap =
-      existing !== undefined &&
-      (row.zoneId !== existing.row.zoneId ||
-        Math.abs(row.tileX - existing.row.tileX) > 1 ||
-        Math.abs(row.tileY - existing.row.tileY) > 1);
-
-    // A same-tile update is no position sample. The server writes one whenever a tick finds
-    // the queue empty (`action` Idle), between the steps of a walk as well as after it, so
-    // appending it would fill the ring with repeats of a tile and read as delivery jitter.
-    // The row is still replaced: `facing`, `action`, the published queue and the ack stay
-    // current.
-    if (
-      existing !== undefined &&
-      !shouldSnap &&
-      row.tileX === existing.row.tileX &&
-      row.tileY === existing.row.tileY
-    ) {
-      this.#chars.set(row.entityId, {
-        ...existing,
-        row,
-        rowReceivedAt: now,
-        turnedInPlace: existing.turnedInPlace === true || row.facing !== existing.row.facing,
-      });
-      this.#dirty = true;
-      return;
-    }
-
-    // Burst detection: when two snapshots for the same entity arrive
-    // within BURST_EPSILON_MS of each other (same WebSocket flush), attempt to
-    // assign a synthetic receivedAt one nominal step after the existing latest.
-    // WHY: burst co-arrivals can share the same receivedAt millisecond, collapsing
-    // the interpolation span to zero → instant position pop. A synthetic timestamp
-    // spreads them temporally so interpolateHistory can bracket between them.
-    // NOTE: the B-2 guard below prevents synthetic when stepMs >> BURST_EPSILON_MS
-    // (typical production tick rates). In that case both snapshots keep their real
-    // wall-clock receivedAt values, which are close-but-distinct (differ by the true
-    // burst gap, typically < BURST_EPSILON_MS=20ms). The ring buffer's depth-4 history
-    // handles this via its oldest pre-burst snapshot; the span≤0 guard in
-    // interpolateHistory covers the rare true-zero-span case.
-    let receivedAt = now;
-    if (
-      this.#stepMs > 0 &&
-      existing !== undefined &&
-      !shouldSnap &&
-      now - existing.latest.receivedAt < BURST_EPSILON_MS
-    ) {
-      const synthetic = existing.latest.receivedAt + this.#stepMs;
-      // B-2 guard: synthetic must stay within BURST_EPSILON_MS of wall-clock now.
-      // WHY: if existing.latest.receivedAt is itself a chained synthetic far in the
-      // future, an uncapped synthetic would push further ahead, breaking the ring-buffer
-      // ordering invariant — the next genuine arrival (at wall-clock now) would land
-      // BEFORE the over-extended synthetic, producing an unsorted ring that confuses
-      // interpolateHistory. Trade-off: for large stepMs this guard prevents synthetic
-      // entirely, which is acceptable (see NOTE above).
-      //
-      // Reachability: this synthetic assignment fires ONLY when `stepMs <
-      // 2*BURST_EPSILON_MS` (= 40 ms). Proof:
-      // the outer guard forces `d = now - existing.latest.receivedAt < BURST_EPSILON_MS`,
-      // and this inner guard is `existing.latest.receivedAt + stepMs <= now + BURST_EPSILON_MS`
-      // ⟺ `stepMs <= BURST_EPSILON_MS + d < 2*BURST_EPSILON_MS`. At the production
-      // STEP_MS=200 the branch is UNREACHABLE (burst smoothness is carried by the
-      // depth-4 ring buffer). store.test.ts pins this + BITES below the bound.
-      if (synthetic <= now + BURST_EPSILON_MS) {
-        receivedAt = synthetic;
-      }
-    }
-
-    const latest: Snapshot = {
-      tileX: row.tileX,
-      tileY: row.tileY,
-      receivedAt,
-      writtenAtMs: Number(row.writtenAtMs),
-    };
-
-    // Build the snapshot ring buffer (oldest-first, max INTERP_MAX_DEPTH).
-    // WHY: keeping more than 2 snapshots preserves the genuine pre-burst snapshot
-    // so interpolateHistory has a real anchor when the render window is widened.
-    let newSnapshots: readonly Snapshot[];
-    if (existing === undefined || shouldSnap) {
-      newSnapshots = [latest];
-    } else {
-      const base =
-        existing.snapshots.length >= INTERP_MAX_DEPTH
-          ? existing.snapshots.slice(1) // evict oldest to make room
-          : existing.snapshots;
-      newSnapshots = [...base, latest];
-    }
-
-    // Update jitter EWMA.
-    // WHY: the estimate informs adaptiveInterpDelayMs in RenderResolver, which widens
-    // the render window during bursty delivery so the pre-burst snapshot is bracketed.
-    let newJitter = existing?.jitterEwma ?? 0;
-    if (this.#stepMs > 0 && existing !== undefined && !shouldSnap) {
-      // Use wall-clock now (not synthetic receivedAt) for the true interval measure.
-      const interval = now - existing.receivedAt;
-      // Idle-gap gate; the estimate is carried across the gap UNCHANGED,
-      // never reset — the pre-idle value is the best available prior (D-C).
-      if (interval <= JITTER_IDLE_GAP_STEPS * this.#stepMs) {
-        const deviation = Math.abs(interval - this.#stepMs);
-        newJitter = INTERP_JITTER_ALPHA * deviation + (1 - INTERP_JITTER_ALPHA) * newJitter;
-      }
-    }
-
-    const positionChanges: readonly PositionChange[] =
-      existing === undefined || shouldSnap
-        ? []
-        : [
-            ...(existing.positionChanges ?? []).slice(-1),
-            {
-              dx: row.tileX - existing.row.tileX,
-              dy: row.tileY - existing.row.tileY,
-              arrivedAt: now,
-            },
-          ];
-
-    this.#chars.set(row.entityId, {
-      row,
-      rowReceivedAt: now,
-      // Always real wall-clock time — the jitter base for the NEXT update, written
-      // even when the gate skips: gating this baseline would freeze the
-      // estimator forever after any idle (each next interval, measured from the stale
-      // base, would exceed the gate again, all session).
-      receivedAt: now,
-      latest,
-      prev: newSnapshots.length >= 2 ? newSnapshots[newSnapshots.length - 2] : undefined,
-      snapshots: newSnapshots,
-      jitterEwma: newJitter,
-      positionChanges,
-      turnedInPlace: existing !== undefined && !shouldSnap && !facesAlongStep(row, existing.row),
-    });
+    // Every row replaces the entry, a same-tile one too: `facing`, `action`, the published queue
+    // and the ack stay current. A new entry object for each row is how a reader of two frames
+    // tells that a row arrived between them.
+    this.#chars.set(row.entityId, { row, rowReceivedAt: now });
     this.#dirty = true;
   }
 
@@ -891,7 +692,7 @@ export class AuthoritativeStore {
    *  character that left and whose feed is kept, it joins the feed alone: the events of the
    *  transaction that removed a character can arrive after its removal. For any other character
    *  it is dropped: its zone's rows have not arrived. It changes no other state and raises no
-   *  batch signal (the watcher, when its flag is on, reads the feed every frame). */
+   *  batch signal (a remote's watcher reads the feed every frame). */
   addMoveEvent(event: StoreMoveEvent, arrivalMs: number): void {
     const held = this.#chars.has(event.entityId);
     if (!held && !this.#departed.has(event.entityId)) return;

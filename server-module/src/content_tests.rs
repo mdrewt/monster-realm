@@ -741,10 +741,7 @@ fn m13_5c_plan_npc_sync_twice_with_changed_ron_upserts_and_removes() {
             assert_eq!(character.facing, Direction::East);
             assert_eq!(character.action, ActionState::Walking);
             assert_eq!(character.move_started_at_ms, 555);
-            assert_eq!(
-                character.move_queue,
-                vec![MoveInput::Step(Direction::North), MoveInput::Jump]
-            );
+            assert!(character.move_queue.is_empty(), "the unused column");
             // ... except sprite_id, which always takes the def.
             assert_eq!(character.sprite_id, 9, "sprite_id = NEW def value");
         }
@@ -841,7 +838,7 @@ fn m13_5c_plan_npc_sync_zone_change_respawns_at_def_spawn() {
 }
 
 /// def changed but zone SAME
-/// -> tile/facing/action/queue/move_started_at_ms preserved verbatim.
+/// -> tile/facing/action/move_started_at_ms preserved verbatim.
 ///
 /// the new home (90,91) radius 1 leaves the live tile (20,21) OUTSIDE the
 /// wander radius — convergence from an out-of-radius start is the wander
@@ -889,7 +886,7 @@ fn m13_5c_plan_npc_sync_same_zone_preserves_live_tile() {
             assert_eq!(character.facing, Direction::East);
             assert_eq!(character.action, ActionState::Walking);
             assert_eq!(character.move_started_at_ms, 555);
-            assert_eq!(character.move_queue, vec![MoveInput::Jump]);
+            assert!(character.move_queue.is_empty(), "the unused column");
             assert_eq!(character.sprite_id, 7, "sprite unchanged in this def");
         }
         other => panic!("expected Update, got {}", m13_5c_action_kind(other)),

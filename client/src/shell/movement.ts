@@ -44,7 +44,6 @@ import type { StoreCharacter, StoredCharacter } from '../net/store';
 import { revealAfterScopeEdge } from '../net/worldScope';
 import { shouldReportZoneSyncFailure } from '../net/zoneSyncGuard';
 import { createFrameWindow, frameTick } from '../observability/frameWindow';
-import { maxRemoteGapMs } from '../observability/interpGap';
 import { type ClientTelemetry, NOOP_TELEMETRY } from '../observability/telemetry';
 import { reissueDir } from '../prediction/heldKeys';
 import { OwedInputs } from '../prediction/owedInputs';
@@ -55,7 +54,7 @@ import {
   DatedPredictor,
   Predictor,
 } from '../prediction/predictor';
-import { INTERP_FLAT_BUFFER_MS, REMOTE_WATCHER } from '../render/config';
+import { INTERP_FLAT_BUFFER_MS } from '../render/config';
 import { type RawWarpDef, TileMap } from '../render/map';
 import { RenderResolver, remoteTimeline, walkableIn, warpIn } from '../render/renderResolver';
 import type { RenderEntity, WorldRenderer } from '../render/world';
@@ -67,7 +66,6 @@ import {
   fateLogger,
   MOVE_SENDER,
   QUEUE_CAP,
-  REMOTE_PLAYBACK,
   STEP_MS,
   TOO_EARLY_MS,
   TURN_MS,
@@ -104,14 +102,12 @@ export let predictor: Predictor | DatedPredictor = makePredictor();
 // part of `resetPredictionState`: an input on the wire when a warp rebuilds the predictor is
 // still owed, and this is the only place that still counts it. Cleared on reconnect.
 export const owed = new OwedInputs();
-// Routes own (slide clock) vs remote (interpolation buffer) renders (M8.6b).
-// With the watcher flag on, remotes are drawn by their watchers, fed from the store.
-const resolver = new RenderResolver(
-  STEP_MS,
-  REMOTE_WATCHER === 'on'
-    ? { turnMs: TURN_MS, feed: (id) => store.feed(id), stopBound: remoteStopBound }
-    : undefined,
-);
+// Routes own (slide clock) vs remote (its watcher, fed from the store) renders (M8.6b).
+const resolver = new RenderResolver(STEP_MS, {
+  turnMs: TURN_MS,
+  feed: (id) => store.feed(id),
+  stopBound: remoteStopBound,
+});
 // renderer is module-scope so switchZone (below) can call setMap without
 // being inside main(). Defined here; main() mounts it once (adoptRenderer) before its async init.
 export let renderer: WorldRenderer | undefined;
@@ -1124,15 +1120,9 @@ function drawWorldFrame(now: number, snapped: boolean): void {
     if (frameIntervals.length > FRAME_INTERVALS) frameIntervals.shift();
   }
   lastFrameAt = now;
-  // Remotes play back on the adaptive delay unless a flag selects the server clock (the playback
-  // flag, or the watcher flag, which reads no other clock); on the clock, with no write sample
-  // yet, they are drawn on their tiles.
-  const timeline = remoteTimeline(
-    REMOTE_WATCHER === 'on' ? 'clock' : REMOTE_PLAYBACK,
-    serverClock,
-    frameMs(),
-    now,
-  );
+  // Remotes are drawn by their watchers on the server clock; with no write sample yet
+  // (`timeline` null) they are drawn on their tiles.
+  const timeline = remoteTimeline(serverClock, frameMs(), now);
   const entities = resolver.resolve({
     characters:
       pendingZone !== undefined && ownEntityId !== undefined
@@ -1150,9 +1140,9 @@ function drawWorldFrame(now: number, snapped: boolean): void {
   });
   lastRendered = entities;
   // Sticky latch: count ONLY fractional motion from the slide-clock path — the own
-  // entity WITH a predicted state (same predicate as RenderResolver's `isOwn`), never
-  // the interpolation fallback. This keeps the e2e proving the slide clock specifically,
-  // not remote-interp leaking onto the own entity during the login/reconnect gap. The
+  // entity WITH a predicted state (same predicate as RenderResolver's `ownDrawn`), never
+  // the remote path. This keeps the e2e proving the slide clock specifically,
+  // not a watcher's draw of the own entity during the login/reconnect gap. The
   // sole non-integer source on this path is the slide clock (predicted tiles are integers).
   // Find own entity for fractional-motion latch and follow-camera.
   const ownEntity =
@@ -1183,14 +1173,17 @@ function drawWorldFrame(now: number, snapped: boolean): void {
   if (obsTick.sample !== undefined) {
     telemetry.recordFrameSample(obsTick.sample);
     const remotes = Array.from(store.characters()).filter((c) => c.row.entityId !== ownEntityId);
-    // The adaptive delay is per remote (the worst one counts). On the server clock every remote is
-    // read Delta + STEP_MS behind the server: how far behind it a remote reaches its tile. A
-    // watcher starts a move at its slot, so its remotes are Delta and the flat buffer behind.
+    // How far in the past the remotes on screen are drawn: a watcher starts a move at its slot,
+    // so every remote of the zone is Delta and the flat buffer behind the server. No gap
+    // (undefined) before login resolves the own entity, with no remote in the zone, and on a
+    // frame with no clock reading, which draws each remote on its newest tile.
     let gapMs: number | undefined;
-    if (ownEntityId === undefined) gapMs = undefined;
-    else if (timeline === undefined) gapMs = maxRemoteGapMs(remotes, rawMap.zone_id, STEP_MS);
-    else if (timeline !== null && remotes.some((c) => c.row.zoneId === rawMap.zone_id))
-      gapMs = timeline.deltaMs + (REMOTE_WATCHER === 'on' ? INTERP_FLAT_BUFFER_MS : STEP_MS);
+    if (
+      ownEntityId !== undefined &&
+      timeline !== null &&
+      remotes.some((c) => c.row.zoneId === rawMap.zone_id)
+    )
+      gapMs = timeline.deltaMs + INTERP_FLAT_BUFFER_MS;
     telemetry.recordInterpGap(gapMs);
   }
 }

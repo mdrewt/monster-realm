@@ -180,7 +180,6 @@ describe('i18n-no-html-sink (M24 S0, ADR-0255)', () => {
       'observability/attributes.ts',
       'prediction/heldKeys.ts',
       'render/camera.ts',
-      'shared/interpConfig.ts',
     ];
     const { files, stripped } = scan();
     for (const f of roster) {

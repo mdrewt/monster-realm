@@ -2632,7 +2632,6 @@ fn pv_walk_case(caller: PvParty, target: PvParty) -> Result<(), String> {
 /// The caller's latest slot starting 1 ms past the effect lead refuses the challenge "moving".
 #[test]
 fn a_challenge_by_a_caller_whose_slot_starts_past_the_effect_lead_is_refused_moving_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     let late = PV_T0 + game_core::EFFECT_LEAD_MS + 1;
     assert_eq!(
         pv_walk_case(
@@ -2646,7 +2645,6 @@ fn a_challenge_by_a_caller_whose_slot_starts_past_the_effect_lead_is_refused_mov
 /// The target's latest slot starting 1 ms past the effect lead refuses the challenge "moving".
 #[test]
 fn a_challenge_to_a_target_whose_slot_starts_past_the_effect_lead_is_refused_moving_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     let late = PV_T0 + game_core::EFFECT_LEAD_MS + 1;
     assert_eq!(
         pv_walk_case(
@@ -2661,7 +2659,6 @@ fn a_challenge_to_a_target_whose_slot_starts_past_the_effect_lead_is_refused_mov
 /// is accepted.
 #[test]
 fn a_challenge_with_slots_starting_exactly_at_the_effect_lead_is_not_refused_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     let edge = PV_T0 + game_core::EFFECT_LEAD_MS;
     assert_eq!(
         pv_walk_case(
@@ -2676,7 +2673,6 @@ fn a_challenge_with_slots_starting_exactly_at_the_effect_lead_is_not_refused_wr2
 /// challenge "moving".
 #[test]
 fn a_pending_effect_on_either_party_refuses_the_challenge_moving_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     assert_eq!(
         pv_walk_case(
             (PV_HERE, Some(pv_warping(pv_a(), PV_HERE))),
@@ -2699,7 +2695,6 @@ fn a_pending_effect_on_either_party_refuses_the_challenge_moving_wr261204_x16() 
 /// 3 tiles away: the challenge gets the out-of-range refusal.
 #[test]
 fn a_challenge_is_refused_out_of_range_on_a_far_private_tile_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     let (zone, x, y) = PV_HERE;
     let far: PvTile = (zone, x + 3, y);
     let started = PV_T0 - 100;
@@ -2725,7 +2720,6 @@ fn a_challenge_is_refused_out_of_range_on_a_far_private_tile_wr261204_x16() {
 /// the same tile: the challenge is accepted.
 #[test]
 fn a_challenge_is_accepted_on_near_private_tiles_whatever_the_character_rows_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     let (zone, x, y) = PV_HERE;
     let far: PvTile = (zone, x + 3, y);
     let started = PV_T0 - 100;
@@ -2747,36 +2741,9 @@ fn a_challenge_is_accepted_on_near_private_tiles_whatever_the_character_rows_wr2
     );
 }
 
-/// With the tick mode pinned, a slot past the effect lead is not moving and range is the
-/// `character` rows': far private tiles are accepted, a far `character` row is refused.
-#[test]
-fn under_the_tick_mode_a_challenge_is_judged_on_the_character_rows_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
-    let (zone, x, y) = PV_HERE;
-    let far: PvTile = (zone, x + 3, y);
-    let late = PV_T0 + game_core::EFFECT_LEAD_MS + 1;
-    assert_eq!(
-        pv_walk_case(
-            (PV_HERE, Some(pv_walk(pv_a(), far, late))),
-            (PV_HERE, Some(pv_walk(pv_b(), far, late))),
-        ),
-        pv_guest_verdict(),
-        "late slots, private tiles far, character rows near"
-    );
-    assert_eq!(
-        pv_walk_case(
-            (PV_HERE, Some(pv_walk(pv_a(), PV_HERE, late))),
-            (far, Some(pv_walk(pv_b(), PV_HERE, late))),
-        ),
-        Err(PV_OUT_OF_RANGE.to_string()),
-        "late slots, private tiles near, the target's character row far"
-    );
-}
-
 /// A caller with no intent row is never moving and is judged on its `character` row.
 #[test]
 fn a_caller_with_no_intent_row_is_judged_on_its_character_row_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     let (zone, x, y) = PV_HERE;
     let far: PvTile = (zone, x + 3, y);
     assert_eq!(

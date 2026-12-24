@@ -2187,7 +2187,7 @@ fn load_side_party(
 /// `battle_deploy` staging row per side (empty, unlocked), plus the 45 s deploy window row.
 /// Nothing is written before the last guard (reject, never clamp). The two side lists must be
 /// DISJOINT (Practice splits one party): every per-side rule then works over its own list.
-/// A started battle keeps both battlers' queued moves and sets each one's lock allowance
+/// A started battle keeps both battlers' accepted moves and sets each one's lock allowance
 /// (`movement::grant_lock_allowance`).
 /// The ONE live writer of a PvP battle, called by `pvp::accept_challenge` (bt-16); EVERY caller
 /// must draw `seed` from `ctx.random()` — the public `map_id` derives from it.

@@ -26,11 +26,9 @@ import type {
   StorePlayer,
   StoreTacticalBattle,
 } from '../net/store';
-import { maxRemoteGapMs } from '../observability/interpGap';
 import type { ClientTelemetry } from '../observability/telemetry';
 import type { OwedInputs } from '../prediction/owedInputs';
 import type { DatedPredictor, Predictor } from '../prediction/predictor';
-import { adaptiveInterpDelayMs } from '../render/interpolation';
 import type { RawTileMap, RawWarpDef } from '../render/map';
 import type { RenderEntity, WorldRenderer } from '../render/world';
 import type { FrameOpen } from './frames';
@@ -558,7 +556,6 @@ describe('shell/movement', () => {
     await import('../net/worldScope');
     await import('../net/zoneSyncGuard');
     await import('../observability/frameWindow');
-    await import('../observability/interpGap');
     await import('../observability/telemetry');
     await import('../prediction/heldKeys');
     await import('../prediction/owedInputs');
@@ -854,47 +851,6 @@ describe('shell/movement', () => {
       expect(m.mv.sawFractionalOwnMotion).toBe(true);
     });
 
-    // kills: a fractional-motion latch that reads any entity, not only the own one
-    it('does not latch for a remote drawn between tiles', async () => {
-      // The adaptive playback, with the watcher off, draws the remote between tiles at an
-      // arrival-time frame.
-      vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
-      vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
-      const m = await fresh();
-      join(m);
-      const stepMs = m.config.STEP_MS;
-      m.session.store.upsertCharacter(remote(), T0);
-      m.session.store.upsertCharacter(remote({ tileX: 6 }), T0 + stepMs);
-      m.mv.stepWorldFrame(T0 + stepMs / 2 + adaptiveInterpDelayMs(0, stepMs));
-      expect(entity(m.mv.lastRendered, REMOTE)?.x, 'fixture: the remote is between tiles').toBe(
-        5.5,
-      );
-      expect(m.mv.sawFractionalOwnMotion).toBe(false);
-    });
-
-    // kills: a fractional-motion latch that counts the own entity drawn without a predicted state
-    it('does not latch for the own entity drawn between tiles before the predictor holds a state', async () => {
-      // The adaptive playback, with the watcher off, draws the unpredicted own entity between
-      // tiles at an arrival-time frame.
-      vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
-      vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
-      const m = await fresh();
-      connect(m);
-      const stepMs = m.config.STEP_MS;
-      m.session.store.upsertPlayer(PLAYER);
-      m.session.store.upsertCharacter(character(), T0);
-      m.session.store.upsertCharacter(character({ tileX: 2 }), T0 + stepMs);
-      m.mv.stepWorldFrame(T0 + stepMs / 2 + adaptiveInterpDelayMs(0, stepMs));
-      expect(
-        m.mv.predictor.predicted,
-        'fixture: no reconcile seeded the predictor',
-      ).toBeUndefined();
-      expect(entity(m.mv.lastRendered, OWN)?.x, 'fixture: the own entity is between tiles').toBe(
-        1.5,
-      );
-      expect(m.mv.sawFractionalOwnMotion).toBe(false);
-    });
-
     // kills: a camera that stays at the origin, or follows another entity than the own one
     it('the camera follows the own entity as it slides', async () => {
       const m = await fresh();
@@ -940,26 +896,6 @@ describe('shell/movement', () => {
         { fps: 4, maxFrameMs: 499 },
         { fps: 2, maxFrameMs: 500 },
       ]);
-    });
-
-    // kills: an interpolation gap recorded without an own entity, or not recorded with one
-    it("on a completed window records no interpolation gap without an own entity, and the remotes' gap with one", async () => {
-      // The adaptive playback, with the watcher off, records the remotes' arrival gap.
-      vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
-      vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
-      const m = await fresh();
-      const t = fakeTelemetry();
-      m.mv.adoptTelemetry(t.telemetry);
-      m.session.store.upsertCharacter(remote(), T0);
-      m.mv.stepWorldFrame(T0 + 1000);
-      expect(t.args('recordInterpGap')).toStrictEqual([undefined]);
-      join(m);
-      m.mv.stepWorldFrame(T0 + 2000);
-      const stored = m.session.store.character(REMOTE);
-      expect(stored, 'fixture: the remote is stored').toBeDefined();
-      const gap = maxRemoteGapMs(stored === undefined ? [] : [stored], 0, m.config.STEP_MS);
-      expect(gap, 'fixture: the remote has a gap').toBeTypeOf('number');
-      expect(t.args('recordInterpGap')).toStrictEqual([undefined, gap]);
     });
   });
 
@@ -1130,14 +1066,12 @@ describe('shell/movement', () => {
     });
   });
 
-  describe('stepWorldFrame remote playback', () => {
+  describe('stepWorldFrame remote timeline', () => {
     /** A server epoch instant no seeded field equals. */
     const S = 1_700_000_000_000;
 
-    /** A fresh registry on `playback`, with the watcher off (it would draw remotes instead). */
-    async function load(playback: 'clock' | 'adaptive') {
-      vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', playback);
-      vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
+    /** A fresh registry, with the modules that hold the server clock and the remote accounts. */
+    async function loadClock() {
       const m = await fresh();
       const bf = await import('./battleFrame');
       const rr = await import('../render/renderResolver');
@@ -1168,6 +1102,7 @@ describe('shell/movement', () => {
       for (const now of nows) m.mv.stepWorldFrame(now);
     };
 
+    /** The delay of the remote's account of the last frame. */
     function remoteDelay(
       m: Loaded,
       rr: typeof import('../render/renderResolver'),
@@ -1176,130 +1111,50 @@ describe('shell/movement', () => {
       return drawn === undefined ? undefined : rr.whyRemote(drawn)?.delayMs;
     }
 
-    /** Two rows of a remote stepping (5,5) -> (6,5), stamped S and S + 200, arriving at 9000 and
-     *  9200. */
-    function remoteStep(m: Loaded): void {
-      m.session.store.upsertCharacter(remote({ tileX: 5, writtenAtMs: BigInt(S) }), 9_000);
-      m.session.store.upsertCharacter(remote({ tileX: 6, writtenAtMs: BigInt(S + 200) }), 9_200);
+    /** The Delta the last frame's timeline carried, as the remote's watcher account reports it. */
+    function remoteDelta(
+      m: Loaded,
+      rr: typeof import('../render/renderResolver'),
+    ): number | undefined {
+      const drawn = entity(m.mv.lastRendered, REMOTE);
+      return drawn === undefined ? undefined : rr.whyRemote(drawn)?.watcher?.deltaMs;
     }
 
-    /** Nine frames 33 ms apart from T0, then the frame at T0 + 297 (median interval 33 ms). */
-    const FRAMES_33 = Array.from({ length: 10 }, (_, i) => T0 + 33 * i);
-
-    // kills: a remote drawn on arrival time, or on the server clock without Delta or without the step lag
-    it('clock playback draws a remote at its write stamps, read at the server clock less Delta less one step', async () => {
-      const { m, bf, rr } = await load('clock');
-      // serverClock.now(T0 + 297) = S + 333, Delta = the 33 ms frame, so t = S + 300 and the
-      // bracket is read at S + 100: half way between the two rows.
-      feedClock(bf, S + 333 - (T0 + 297));
-      frames(m, FRAMES_33.slice(0, 9));
-      remoteStep(m);
-      m.mv.stepWorldFrame(T0 + 297);
-      const drawn = entity(m.mv.lastRendered, REMOTE);
-      expect(drawn?.x).toBe(5.5);
-      expect(drawn?.y).toBe(5);
-      expect(remoteDelay(m, rr)).toBe(33);
-    });
-
-    // positive control: the adaptive flag keeps the per-character delay on arrival times
-    it('adaptive playback draws the same remote on its arrival times with the adaptive delay', async () => {
-      const { m, bf, rr } = await load('adaptive');
-      feedClock(bf, S + 333 - (T0 + 297));
-      frames(m, FRAMES_33.slice(0, 9));
-      remoteStep(m);
-      m.mv.stepWorldFrame(T0 + 297);
-      const stored = m.session.store.character(REMOTE);
-      expect(stored, 'fixture: the remote is stored').toBeDefined();
-      expect(entity(m.mv.lastRendered, REMOTE)?.x).toBe(6);
-      expect(remoteDelay(m, rr)).toBe(
-        adaptiveInterpDelayMs(stored?.jitterEwma ?? Number.NaN, m.config.STEP_MS),
-      );
-    });
-
-    // The playback variable unset and the watcher off: no timeline reaches resolve though the clock
-    // has samples; the remote is drawn exactly as an adaptive-delay resolver fed the same store draws it.
-    it('with the variable unset the world step passes no timeline though the clock has write samples, and draws a remote as an adaptive resolver does [wr261204-p.8]', async () => {
-      expect(import.meta.env.VITE_MR_REMOTE_PLAYBACK, 'the variable is unset').toBeUndefined();
-      vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
-      const m = await fresh();
-      const bf = await import('./battleFrame');
-      const rr = await import('../render/renderResolver');
-      expect(m.config.STEP_MS, 'fixture: STEP_MS').toBe(200);
-      expect(m.screenContext.motionPreference.reduceMotion, 'fixture: motion is not reduced').toBe(
-        false,
-      );
-      feedClock(bf, S + 333 - (T0 + 297));
-      expect(bf.serverClock.sampleCount(), 'fixture: the clock has write samples').toBe(10);
-      const resolve = vi.spyOn(rr.RenderResolver.prototype, 'resolve');
-      const reference = new rr.RenderResolver(200);
-      const walkable = rr.walkableIn(m.mv.rawMap);
-      let referenceOut: RenderEntity[] = [];
-      const step = (now: number): void => {
-        m.mv.stepWorldFrame(now);
-        referenceOut = reference.resolve({
-          characters: m.session.store.characters(),
-          ownEntityId: undefined,
-          predicted: undefined,
-          snapped: false,
-          now,
-          currentZoneId: 0,
-          reduceMotion: false,
-          walkable,
-        });
-      };
-      for (const now of FRAMES_33.slice(0, 9)) step(now);
-      remoteStep(m);
-      step(T0 + 297);
-
-      const worldCalls = resolve.mock.calls.filter(
-        (_, i) => resolve.mock.contexts[i] !== reference,
-      );
-      expect(worldCalls, 'one resolve per world frame').toHaveLength(10);
-      expect(worldCalls.map(([input]) => input.timeline)).toEqual(Array(10).fill(undefined));
-      expect(m.mv.lastRendered).toEqual(referenceOut);
-      const drawn = entity(m.mv.lastRendered, REMOTE);
-      expect(drawn?.x, 'on its newest tile, where the clock playback draws 5.5').toBe(6);
-      const stored = m.session.store.character(REMOTE);
-      expect(stored, 'fixture: the remote is stored').toBeDefined();
-      expect(drawn === undefined ? undefined : rr.whyRemote(drawn)?.delayMs).toBe(
-        adaptiveInterpDelayMs(stored?.jitterEwma ?? Number.NaN, 200),
-      );
-    });
-
-    // kills: an adaptive fallback while the clock has no write sample
-    it('clock playback with no write sample draws a remote on its newest row with no delay', async () => {
-      const { m, rr } = await load('clock');
+    // kills: a remote drawn anywhere but on its newest row while the clock has no write sample
+    it('with no write sample the world frame draws a remote on its newest row with no delay', async () => {
+      const { m, rr } = await loadClock();
       m.session.store.upsertCharacter(remote({ tileX: 5, writtenAtMs: BigInt(S) }), 9_000);
       m.session.store.upsertCharacter(remote({ tileX: 6, writtenAtMs: BigInt(S + 200) }), T0 + 250);
       m.mv.stepWorldFrame(T0 + 300);
       expect(entity(m.mv.lastRendered, REMOTE)?.x).toBe(6);
       expect(remoteDelay(m, rr)).toBe(0);
+      expect(remoteDelta(m, rr), 'no watcher account').toBeUndefined();
     });
 
     // kills: a frame floor other than one 60 Hz frame before any interval
     it('the first frame floors Delta at 1000/60 ms', async () => {
-      const { m, bf, rr } = await load('clock');
+      const { m, bf, rr } = await loadClock();
       feedClock(bf, S - 9_000);
       m.session.store.upsertCharacter(remote({ writtenAtMs: BigInt(S) }), 9_000);
       m.mv.stepWorldFrame(T0);
       expect(m.mv.frameMs()).toBe(1000 / 60);
-      expect(remoteDelay(m, rr)).toBe(1000 / 60);
+      expect(remoteDelta(m, rr)).toBe(1000 / 60);
     });
 
     // kills: a floor from the mean, the newest or the largest interval
     it('the frame floor is the median frame interval', async () => {
-      const { m, bf, rr } = await load('clock');
+      const { m, bf, rr } = await loadClock();
       feedClock(bf, S - 9_000);
       m.session.store.upsertCharacter(remote({ writtenAtMs: BigInt(S) }), 9_000);
       // Intervals 10, 10, 10, 50, 50: median 10, mean 26, newest and largest 50.
       frames(m, [T0, T0 + 10, T0 + 20, T0 + 30, T0 + 80, T0 + 130]);
       expect(m.mv.frameMs()).toBe(10);
-      expect(remoteDelay(m, rr)).toBe(10);
+      expect(remoteDelta(m, rr)).toBe(10);
     });
 
     // kills: a floor over every interval since import instead of the last eight
     it('the frame floor reads the last eight intervals only', async () => {
-      const { m, bf, rr } = await load('clock');
+      const { m, bf, rr } = await loadClock();
       feedClock(bf, S - 9_000);
       m.session.store.upsertCharacter(remote({ writtenAtMs: BigInt(S) }), 9_000);
       // Eight intervals of 100 ms, then seven of 20 ms: the last eight are one 100 and seven 20s.
@@ -1308,48 +1163,33 @@ describe('shell/movement', () => {
       for (let i = 0; i < 7; i += 1) nows.push((nows.at(-1) ?? T0) + 20);
       frames(m, nows);
       expect(m.mv.frameMs()).toBe(20);
-      expect(remoteDelay(m, rr)).toBe(20);
+      expect(remoteDelta(m, rr)).toBe(20);
     });
 
     // kills: a zero interval (two frames on one clock reading) counted toward the floor
     it('the frame floor counts positive intervals only', async () => {
-      const { m, bf, rr } = await load('clock');
+      const { m, bf, rr } = await loadClock();
       feedClock(bf, S - 9_000);
       m.session.store.upsertCharacter(remote({ writtenAtMs: BigInt(S) }), 9_000);
       // Intervals 40, 0, 0, 0, 40: the positive ones are 40 and 40.
       frames(m, [T0, T0 + 40, T0 + 40, T0 + 40, T0 + 40, T0 + 80]);
       expect(m.mv.frameMs()).toBe(40);
-      expect(remoteDelay(m, rr)).toBe(40);
+      expect(remoteDelta(m, rr)).toBe(40);
     });
 
     // kills: a timeline whose Delta is the frame floor alone, ignoring the clock's lateness estimate
-    it('a raw Delta above the frame floor is the delay', async () => {
-      const { m, bf, rr } = await load('clock');
+    it('a raw Delta above the frame floor is the Delta the remote is drawn with', async () => {
+      const { m, bf, rr } = await loadClock();
       // The last update arrives 80 ms late: the p95 lateness of ten samples is 80.
       feedClock(bf, S - 9_000, { 9: 80 });
       m.session.store.upsertCharacter(remote({ writtenAtMs: BigInt(S) }), 9_000);
       m.mv.stepWorldFrame(T0);
-      expect(remoteDelay(m, rr)).toBe(80);
-    });
-
-    // kills: an interpolation gap recorded from arrival gaps, or as the bare Delta without STEP_MS
-    it("clock playback records the frame's Delta + STEP_MS as the interpolation gap on a completed window", async () => {
-      const { m, bf } = await load('clock');
-      const t = fakeTelemetry();
-      m.mv.adoptTelemetry(t.telemetry);
-      join(m);
-      feedClock(bf, S - 9_000);
-      m.session.store.upsertCharacter(remote({ writtenAtMs: BigInt(S) }), 9_000);
-      frames(
-        m,
-        Array.from({ length: 26 }, (_, i) => T0 + 40 * i),
-      );
-      expect(t.args('recordInterpGap')).toStrictEqual([40 + 200]); // Delta 40 + STEP_MS 200
+      expect(remoteDelta(m, rr)).toBe(80);
     });
 
     // kills: a gap recorded from arrival gaps before the clock has a write sample
-    it('clock playback with no write sample records no interpolation gap', async () => {
-      const { m } = await load('clock');
+    it('with no write sample the world frame records no interpolation gap', async () => {
+      const { m } = await loadClock();
       const t = fakeTelemetry();
       m.mv.adoptTelemetry(t.telemetry);
       join(m);
@@ -1363,8 +1203,8 @@ describe('shell/movement', () => {
     });
 
     // kills: a Delta recorded for a zone with no remote
-    it('clock playback records no interpolation gap for a zone without a remote', async () => {
-      const { m, bf } = await load('clock');
+    it('records no interpolation gap for a zone without a remote', async () => {
+      const { m, bf } = await loadClock();
       const t = fakeTelemetry();
       m.mv.adoptTelemetry(t.telemetry);
       join(m);
@@ -1387,8 +1227,10 @@ describe('shell/movement', () => {
       'reduced-motion',
     ];
 
+    /** A frame time of `heldWalk` at which its walker is drawn between its two tiles. */
+    const BETWEEN_TILES_AT = T0 + 340;
+
     async function loadWatcher() {
-      vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'on');
       const m = await fresh();
       const bf = await import('./battleFrame');
       const rr = await import('../render/renderResolver');
@@ -1437,13 +1279,9 @@ describe('shell/movement', () => {
       }
     }
 
-    // kills: a watcher built only when the playback flag selects the clock, or a resolver without the store feed
-    it('with VITE_MR_REMOTE_WATCHER=on and the playback variable unset, the world frame draws a remote through the watcher on a clock reading', async () => {
-      expect(import.meta.env.VITE_MR_REMOTE_PLAYBACK, 'the variable is unset').toBeUndefined();
+    // kills: a resolver without the store feed, or a world frame that passes resolve no clock reading
+    it('the world frame draws a remote through the watcher on a clock reading', async () => {
       const { m, bf, rr } = await loadWatcher();
-      expect(m.config.REMOTE_PLAYBACK, 'fixture: the playback flag is the default').toBe(
-        'adaptive',
-      );
       sampleClock(bf, 0);
       const resolve = vi.spyOn(rr.RenderResolver.prototype, 'resolve');
       heldWalk(m, 0, { x: 5, y: 5 }, { x: 6, y: 5 }, 'East', T0 + 400);
@@ -1463,39 +1301,6 @@ describe('shell/movement', () => {
       expect(typeof input?.isWarp).toBe('function');
       expect(input?.isWarp?.(1, 5), 'zone 0`s warp tile').toBe(true);
       expect(input?.isWarp?.(2, 5)).toBe(false);
-    });
-
-    // The default build (both variables unset) draws a remote through the watcher on a clock reading.
-    it('with both the watcher and the playback variables unset, the world frame draws a remote through the watcher on a clock reading [wr261204-y8.1]', async () => {
-      expect(
-        import.meta.env.VITE_MR_REMOTE_WATCHER,
-        'the watcher variable is unset',
-      ).toBeUndefined();
-      expect(
-        import.meta.env.VITE_MR_REMOTE_PLAYBACK,
-        'the playback variable is unset',
-      ).toBeUndefined();
-      const m = await fresh();
-      const bf = await import('./battleFrame');
-      const rr = await import('../render/renderResolver');
-      expect(m.config.REMOTE_PLAYBACK, 'fixture: the playback flag is the default').toBe(
-        'adaptive',
-      );
-      sampleClock(bf, 0);
-      const resolve = vi.spyOn(rr.RenderResolver.prototype, 'resolve');
-      heldWalk(m, 0, { x: 5, y: 5 }, { x: 6, y: 5 }, 'East', T0 + 400);
-      const drawn = entity(m.mv.lastRendered, REMOTE);
-      expect(drawn, 'the remote is drawn').toBeDefined();
-      const why = rr.whyRemote(drawn!);
-      expect(why?.watcher, 'a watcher account').toBeDefined();
-      expect(WATCHER_BRANCHES).toContain(why?.branch);
-      expect(why?.watcher?.stamps.rowSlotMs).toBe(T0 + 200);
-      expect(why?.watcher?.stamps.rowWrittenAtMs).toBe(T0 + 250);
-      const input = resolve.mock.calls.at(-1)?.[0];
-      expect(input?.timeline, 'a clock reading reaches resolve').toEqual({
-        serverNowMs: T0 + 400,
-        deltaMs: m.mv.frameMs(),
-      });
     });
 
     // The removed variables select nothing: a remote is still drawn through its watcher.
@@ -1539,6 +1344,64 @@ describe('shell/movement', () => {
       const drawn = entity(m.mv.lastRendered, REMOTE);
       expect(drawn?.x).toBe(1);
       expect(drawn?.y).toBeCloseTo(5, 9);
+    });
+
+    // kills: a fractional-motion latch that reads any entity, not only the own one
+    it('does not latch fractional own motion for a remote its watcher draws between tiles', async () => {
+      const { m, bf } = await loadWatcher();
+      join(m);
+      sampleClock(bf, 0);
+      heldWalk(m, 0, { x: 5, y: 5 }, { x: 6, y: 5 }, 'East', BETWEEN_TILES_AT);
+      const x = entity(m.mv.lastRendered, REMOTE)?.x ?? Number.NaN;
+      expect(x, 'fixture: the remote is past (5,5)').toBeGreaterThan(5);
+      expect(x, 'fixture: the remote is short of (6,5)').toBeLessThan(6);
+      expect(m.mv.sawFractionalOwnMotion).toBe(false);
+    });
+
+    // kills: a fractional-motion latch that counts the own entity drawn without a predicted state
+    it('does not latch for the own entity its watcher draws between tiles before the predictor holds a state', async () => {
+      const { m, bf } = await loadWatcher();
+      connect(m);
+      m.session.store.upsertPlayer(PLAYER);
+      sampleClock(bf, 0);
+      const row = (tileX: number, slot: number, written: number): StoreCharacter =>
+        character({
+          tileX,
+          facing: 'East',
+          action: 'Walking',
+          held: true,
+          moveStartedAtMs: BigInt(slot),
+          writtenAtMs: BigInt(written),
+        });
+      m.session.store.upsertCharacter(row(1, T0 - 200, T0 - 150), T0);
+      for (let now = T0; now <= BETWEEN_TILES_AT; now += 20) {
+        if (now === T0 + 280) {
+          m.session.store.upsertCharacter(row(2, T0 + 200, T0 + 250), T0 + 270);
+        }
+        m.mv.stepWorldFrame(now);
+      }
+      expect(
+        m.mv.predictor.predicted,
+        'fixture: no reconcile seeded the predictor',
+      ).toBeUndefined();
+      const x = entity(m.mv.lastRendered, OWN)?.x ?? Number.NaN;
+      expect(x, 'fixture: the own entity is past (1,1)').toBeGreaterThan(1);
+      expect(x, 'fixture: the own entity is short of (2,1)').toBeLessThan(2);
+      expect(m.mv.sawFractionalOwnMotion).toBe(false);
+    });
+
+    // kills: an interpolation gap recorded without an own entity, or not recorded with one
+    it('on a completed window records no interpolation gap without an own entity, and Delta + the flat buffer with one', async () => {
+      const { m, bf } = await loadWatcher();
+      const t = fakeTelemetry();
+      m.mv.adoptTelemetry(t.telemetry);
+      sampleClock(bf, 0);
+      m.session.store.upsertCharacter(remote({ writtenAtMs: BigInt(T0 - 1_000) }), T0 - 1_000);
+      for (let i = 0; i < 26; i += 1) m.mv.stepWorldFrame(T0 + 40 * i);
+      expect(t.args('recordInterpGap')).toStrictEqual([undefined]);
+      join(m);
+      for (let i = 26; i < 51; i += 1) m.mv.stepWorldFrame(T0 + 40 * i);
+      expect(t.args('recordInterpGap')).toStrictEqual([undefined, 120]); // Delta 40 + 80
     });
 
     // kills: the interpolation gap recorded as Delta + STEP_MS under the watcher

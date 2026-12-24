@@ -21,18 +21,19 @@ use spacetimedb::{ConnectionId, Identity, ReducerContext, Table};
 
 // --- Tables (additive; world tables carry an indexed zone_id) ---
 
-/// One renderable entity. The enum/queue columns are the EXACT M1 `game-core`
-/// types (the shared type IS the schema, never re-declared). `move_queue` and
-/// `acked_seq` are the owner's reconciliation pair: the undrained queue and the
-/// highest accepted input seq, both copied from the private `move_intent` row in
-/// the same update that carries the position, so the three cannot be torn. Their
-/// writers are `movement_tick` and an arrival (`movement::arrive`: a warp, a
-/// relocation, a dev placement). Remote clients ignore both.
+/// One renderable entity. The enum columns are the EXACT M1 `game-core`
+/// types (the shared type IS the schema, never re-declared). `acked_seq` is the
+/// owner's reconciliation ack: the highest accepted input seq, copied from the
+/// private `move_intent` row in the same update that carries the position, so the
+/// two cannot be torn. Its writers are `movement_tick` and an arrival
+/// (`movement::arrive`: a warp, a relocation) and the load build's placement.
+/// Remote clients ignore it. `move_queue` is unused and always empty: no reducer
+/// writes an input to it and none reads it.
 ///
-/// `move_started_at_ms` is the time of the tick that moved the character from its
-/// queue; for a character whose inputs are applied at accept it is the start of
-/// the slot of its latest move (`game_core::next_slot` or `next_held_slot`), which
-/// may lie a little before or after the write that publishes it.
+/// `move_started_at_ms` is, for a player's character, the start of the slot of
+/// its latest move (`game_core::next_slot` or `next_held_slot`), which may lie a
+/// little before or after the write that publishes it; for an NPC it is the time
+/// of the tick that stepped it.
 #[spacetimedb::table(accessor = character, public)]
 pub struct Character {
     #[primary_key]
@@ -46,6 +47,7 @@ pub struct Character {
     pub action: ActionState,
     pub move_started_at_ms: i64,
     pub sprite_id: u32,
+    /// Unused and always empty.
     pub move_queue: Vec<MoveInput>,
     #[default(0u64)]
     pub acked_seq: u64,
@@ -82,8 +84,8 @@ pub struct Character {
 ///
 /// A row is created by a player's first costed step. It is written by the countdown of an
 /// accepted input (`movement::count_down`), which the zone tick runs for a step whose
-/// countdown waited (`EffectKind::Encounter`), for a warp that waited and for a step it drains
-/// from a queue; and an account move or claim rekeys it (`movement::rekey_encounter_budget`).
+/// countdown waited (`EffectKind::Encounter`) and for a warp that waited; and an account move
+/// or claim rekeys it (`movement::rekey_encounter_budget`).
 #[spacetimedb::table(accessor = encounter_budget)]
 pub struct EncounterBudget {
     #[primary_key]
@@ -141,11 +143,12 @@ pub struct PlayerHandle {
     pub discriminator: u32,
 }
 
-/// One player character's movement: the monotonic seq guard, the authoritative
-/// walk state and, on the queue path, the undrained input queue. PRIVATE, so an
+/// One player character's movement: the monotonic seq guard and the authoritative
+/// walk state. PRIVATE, so an
 /// accepted input changes no row any client subscribes to; `movement_tick`
 /// publishes it onto the `character` row. Keyed by `character.entity_id`; NPCs
-/// have no row.
+/// have no row. `queue` is unused and always empty: no reducer writes an input to
+/// it and none reads it.
 ///
 /// The walk state is where the character is once every accepted input is
 /// applied (`movement::apply_at_accept`): `pos`, `zone_id`, `facing`, `action`,
@@ -153,24 +156,23 @@ pub struct PlayerHandle {
 /// `prev_kind` (`None`: no move since the state was seeded; `Jump` after a jump and also
 /// after an arrival through a warp or a relocation, which no step continues). `prev_slot_start_ms`
 /// is the start of the slot before that one. `pos` is `None` while the row holds
-/// no walk state and the `character` row is the position: a row never seeded, or
-/// one the queue path last wrote, which under `game_core::MOVE_APPLY = Tick` is
-/// every row. `pending_effect` is a warp or an encounter countdown the latest step
+/// no walk state and the `character` row is the position: a row never seeded.
+/// `pending_effect` is a warp or an encounter countdown the latest step
 /// owes and has not taken, because its slot starts more than
 /// `game_core::EFFECT_LEAD_MS` ahead.
 /// `zone_id` is indexed as every table's `zone_id` column is; nothing reads the
 /// index.
 ///
-/// `lock_allowance` is how many more inputs the intake reducers admit while the
+/// `lock_allowance` is how many more inputs `enqueue_move` admits while the
 /// player is in an ongoing battle: a battle start sets it from the slots that
-/// start after it, or from the queue's length on the queue path
+/// start after it
 /// (`movement::grant_lock_allowance`), and each admitted input takes one. It is
 /// read only during a battle and never published.
 ///
 /// `pending_relocation` is a tile the zone tick is asked to put the character on
 /// (`movement::request_relocation`; a whiteout asks for a heal location's). The
 /// next tick of the character's zone applies it before anything else it does for
-/// the character and clears it, along with the queue, the lock allowance and a
+/// the character and clears it, along with the lock allowance and a
 /// pending effect, and leaves no slot starting later than that tick; a
 /// character deleted first while its account lives on has the tile saved as its
 /// position (`movement::save_last_position`). Never published.
@@ -187,6 +189,7 @@ pub struct PlayerHandle {
 pub struct MoveIntent {
     #[primary_key]
     pub entity_id: u64,
+    /// Unused and always empty.
     pub queue: Vec<MoveInput>,
     pub last_input_seq: u64,
     #[default(0u8)]
@@ -231,11 +234,9 @@ pub struct MoveIntent {
 /// or by the tick that takes a warp that waited. It is a move that is not a steady one, a turn,
 /// a jump, the first bump against a wall, or a stop (`game_core::move_event`). An EVENT table:
 /// a row is delivered to the subscribers of its zone with the transaction that inserts it and
-/// is never stored, so no client cache and no later subscriber holds one. A change of input is
-/// written only for a character whose inputs are applied at accept; under
-/// `game_core::MOVE_APPLY = Tick` none is inserted.
+/// is never stored, so no client cache and no later subscriber holds one.
 ///
-/// A `Leave` row is the other thing published here, under either mode: a character left its
+/// A `Leave` row is the other thing published here: a character left its
 /// zone other than through a door (a relocation into another zone, or its row deleted: a
 /// sign-out, an erased or moved account), in the transaction that took it out
 /// (`movement::leave_event`). Its `zone_id` is the zone left; `seq`, `from_x`, `from_y`, `dir`
@@ -2524,11 +2525,11 @@ pub const DATA_LIFECYCLE_MANIFEST: &[DataLifecycleEntry] = &[
     DataLifecycleEntry {
         table: "move_intent",
         policy: DeletionPolicy::ViaJoin("player"),
-        basis: "no Identity column; the character's undrained input queue, seq guard, \
+        basis: "no Identity column; the character's seq guard, walk state, \
                 battle lock allowance, pending relocation and held direction with its lapse \
                 time, erased beside the character via the owning player row's entity_id \
                 join; never exported: the character row already carries the published \
-                queue, seq and held flag, the allowance is the server's own count for a \
+                position, seq and held flag, the allowance is the server's own count for a \
                 running battle, and a pending relocation is a heal location's tile the next \
                 tick applies or the saved position takes",
         exportable: false,

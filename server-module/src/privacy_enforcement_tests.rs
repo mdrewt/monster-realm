@@ -1435,7 +1435,6 @@ const EXPECTED_GATED: &[&str] = &[
     "cancel_queue",
     "care",
     "challenge_pvp",
-    "clear_queue",
     "complete_guest_claim",
     "confirm_trade_session",
     "consume_crystalized_essence",
@@ -1458,7 +1457,6 @@ const EXPECTED_GATED: &[&str] = &[
     "request_data_export",
     "sell",
     "set_host_identity",
-    "set_move",
     "set_nickname",
     "set_party_slot",
     "set_profile_name",
@@ -1488,11 +1486,11 @@ const EXPECTED_NO_WRITES: &[&str] = &[
 /// `DATA_LIFECYCLE_MANIFEST`, so this only refuses a manifest that shrank.
 const CLASSIFIED_TABLE_FLOOR: usize = 47;
 
-/// Reducer floor for the real corpus: the 70 reducer attributes it carries
+/// Reducer floor for the real corpus: the 69 reducer attributes it carries
 /// (the five trade-session reducers, the eight world-binding reducers and the
 /// owner's host-identity reducer included), so the per-reducer verdict pin cannot
 /// be satisfied by an engine that finds almost none of them.
-const REDUCER_FLOOR: usize = 70;
+const REDUCER_FLOOR: usize = 69;
 
 // ---------------------------------------------------------------------------
 // Pure comparison helpers (test-side, never part of the engine)
@@ -2708,9 +2706,6 @@ mod admission_roster {
             probe("challenge_pvp", Player, |ctx| {
                 crate::pvp::challenge_pvp(ctx, nobody(), Vec::new())
             }),
-            probe("clear_queue", Player, |ctx| {
-                crate::movement::clear_queue(ctx, 0)
-            }),
             probe("complete_guest_claim", Player, |ctx| {
                 crate::accounts::complete_guest_claim(ctx, String::new())
             }),
@@ -2783,9 +2778,6 @@ mod admission_roster {
             probe("sell", Player, |ctx| crate::economy::sell(ctx, 0, 0)),
             probe("set_host_identity", OwnerOnly, |ctx| {
                 crate::account_checks::set_host_identity(ctx, nobody())
-            }),
-            probe("set_move", Player, |ctx| {
-                crate::movement::set_move(ctx, game_core::MoveInput::Jump, 0)
             }),
             probe("set_nickname", Player, |ctx| {
                 crate::monster_mgmt::set_nickname(ctx, 0, String::new())
@@ -2990,12 +2982,8 @@ mod admission_roster {
         );
         assert_eq!(
             generated.len(),
-            52,
-            "the generated roster: 41 reducers before lpw-9 plus `set_world_access`, plus the \
-             eight world-binding reducers (`request_bind_nonce`, `request_bind_nonce_for`, \
-             `bind_world_account`, `bind_world_account_for`, `set_world_names`, \
-             `set_world_allowlist`, `unbind_world_account`, `drop_world_binding`), plus the \
-             owner's `set_host_identity`, plus `release_move`"
+            50,
+            "the generated roster: fifty client-callable reducers"
         );
     }
 
@@ -3041,8 +3029,8 @@ mod admission_roster {
             );
         }
         assert_eq!(
-            checked, 43,
-            "forty-three player reducers are probed (`request_bind_nonce` and \
+            checked, 41,
+            "forty-one player reducers are probed (`request_bind_nonce` and \
              `bind_world_account` among them)"
         );
         assert_eq!(
@@ -3234,7 +3222,7 @@ mod admission_roster {
     const UNGATED: [&str; 1] = ["unbind_world_account"];
 
     /// The gated set, pinned by name.
-    const GATED: [&str; 38] = [
+    const GATED: [&str; 36] = [
         "accept_challenge",
         "ack_evolution_notices",
         "advance_dialogue",
@@ -3246,7 +3234,6 @@ mod admission_roster {
         "cancel_trade_session",
         "care",
         "challenge_pvp",
-        "clear_queue",
         "confirm_trade",
         "confirm_trade_session",
         "consume_crystalized_essence",
@@ -3265,7 +3252,6 @@ mod admission_roster {
         "request_bind_nonce",
         "respond_trade",
         "sell",
-        "set_move",
         "set_nickname",
         "set_party_slot",
         "set_profile_name",
@@ -3294,7 +3280,7 @@ mod admission_roster {
 
     /// Every reducer of the generated bindings is in exactly one of the four ownership kinds:
     /// the account's own five, the owner-only eight and `unbind_world_account` by name, and the
-    /// gated set the rest, thirty-eight, each pinned by name. Each reducer's ownership kind agrees
+    /// gated set the rest, thirty-six, each pinned by name. Each reducer's ownership kind agrees
     /// with its admission probe's kind.
     ///
     /// kills: a reducer added to the bindings outside the gated set with no pin naming it; an
@@ -3352,7 +3338,7 @@ mod admission_roster {
             names(&GATED),
             "the gated set is every generated reducer no exempt pin names"
         );
-        assert_eq!(gated.len(), 38, "thirty-eight gated reducers");
+        assert_eq!(gated.len(), 36, "thirty-six gated reducers");
         assert_eq!(
             ACCOUNTS_OWN.len() + OWNER_ONLY.len() + UNGATED.len() + gated.len(),
             generated.len(),
@@ -3520,10 +3506,7 @@ mod admission_roster {
                     "`{name}` refusing {case} writes nothing"
                 );
             }
-            assert_eq!(
-                checked, 38,
-                "{case}: thirty-eight gated reducers are probed"
-            );
+            assert_eq!(checked, 36, "{case}: thirty-six gated reducers are probed");
         }
 
         /// kills: a gated reducer that makes no ownership check (it runs on, answers its own
@@ -3817,10 +3800,7 @@ mod admission_roster {
                     "`{name}` called by {case}: exactly one reject line, under `{name}`"
                 );
             }
-            assert_eq!(
-                checked, 38,
-                "{case}: thirty-eight gated reducers are checked"
-            );
+            assert_eq!(checked, 36, "{case}: thirty-six gated reducers are checked");
         }
 
         /// Each shipped gated reducer logs its ownership refusal exactly once, under its own
@@ -3966,7 +3946,6 @@ mod reducer_arguments {
         declare_reducer!(d, CLIENT, crate::trading_session::cancel_trade_session);
         declare_reducer!(d, CLIENT, crate::raising::care);
         declare_reducer!(d, CLIENT, crate::pvp::challenge_pvp);
-        declare_reducer!(d, CLIENT, crate::movement::clear_queue);
         declare_reducer!(d, CLIENT, crate::accounts::complete_guest_claim);
         declare_reducer!(d, CLIENT, crate::trading::confirm_trade);
         declare_reducer!(d, CLIENT, crate::trading_session::confirm_trade_session);
@@ -3991,7 +3970,6 @@ mod reducer_arguments {
         declare_reducer!(d, CLIENT, crate::trading::respond_trade);
         declare_reducer!(d, CLIENT, crate::economy::sell);
         declare_reducer!(d, CLIENT, crate::account_checks::set_host_identity);
-        declare_reducer!(d, CLIENT, crate::movement::set_move);
         declare_reducer!(d, CLIENT, crate::monster_mgmt::set_nickname);
         declare_reducer!(d, CLIENT, crate::monster_mgmt::set_party_slot);
         declare_reducer!(d, CLIENT, crate::ranking::set_profile_name);

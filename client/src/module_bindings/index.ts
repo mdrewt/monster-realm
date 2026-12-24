@@ -47,7 +47,6 @@ import CancelTradeReducer from "./cancel_trade_reducer";
 import CancelTradeSessionReducer from "./cancel_trade_session_reducer";
 import CareReducer from "./care_reducer";
 import ChallengePvpReducer from "./challenge_pvp_reducer";
-import ClearQueueReducer from "./clear_queue_reducer";
 import CompleteGuestClaimReducer from "./complete_guest_claim_reducer";
 import ConfirmTradeReducer from "./confirm_trade_reducer";
 import ConfirmTradeSessionReducer from "./confirm_trade_session_reducer";
@@ -72,7 +71,6 @@ import RequestDataExportReducer from "./request_data_export_reducer";
 import RespondTradeReducer from "./respond_trade_reducer";
 import SellReducer from "./sell_reducer";
 import SetHostIdentityReducer from "./set_host_identity_reducer";
-import SetMoveReducer from "./set_move_reducer";
 import SetNicknameReducer from "./set_nickname_reducer";
 import SetPartySlotReducer from "./set_party_slot_reducer";
 import SetProfileNameReducer from "./set_profile_name_reducer";
@@ -544,7 +542,6 @@ const reducersSchema = __reducers(
   __reducerSchema("cancel_trade_session", CancelTradeSessionReducer),
   __reducerSchema("care", CareReducer),
   __reducerSchema("challenge_pvp", ChallengePvpReducer),
-  __reducerSchema("clear_queue", ClearQueueReducer),
   __reducerSchema("complete_guest_claim", CompleteGuestClaimReducer),
   __reducerSchema("confirm_trade", ConfirmTradeReducer),
   __reducerSchema("confirm_trade_session", ConfirmTradeSessionReducer),
@@ -569,7 +566,6 @@ const reducersSchema = __reducers(
   __reducerSchema("respond_trade", RespondTradeReducer),
   __reducerSchema("sell", SellReducer),
   __reducerSchema("set_host_identity", SetHostIdentityReducer),
-  __reducerSchema("set_move", SetMoveReducer),
   __reducerSchema("set_nickname", SetNicknameReducer),
   __reducerSchema("set_party_slot", SetPartySlotReducer),
   __reducerSchema("set_profile_name", SetProfileNameReducer),
