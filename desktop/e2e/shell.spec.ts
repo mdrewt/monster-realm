@@ -812,7 +812,7 @@ test('[lpw-11.6] closing the game window brings the launcher back, the app keeps
       expect(
         await launcher.evaluate<string[]>('Object.keys(__MR_LAUNCHER__)'),
         "hand-over: the new launcher's bridge answers",
-      ).toEqual(['openWorld']);
+      ).toEqual(shellDriver().shell === 'electron' ? ['openWorld', 'worlds'] : ['openWorld']);
       await holdFor(HOLD_MS, async (read) => {
         const at = `hand-over: read ${read + 1}`;
         expect(await app.count('launcher'), `${at}, one launcher`).toBe(1);

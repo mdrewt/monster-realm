@@ -554,3 +554,78 @@ describe('world list: deleting', () => {
     expect(status(page.root).textContent).toBe('');
   });
 });
+
+describe('world list: the focus after the list is read again', () => {
+  const refuse: Answer = () => Promise.resolve({ ok: false, reason: 'not now (test)' });
+
+  /** The focus is on `control`, and `control` is on the page. */
+  function expectFocusOn(control: HTMLElement): void {
+    expect(document.activeElement).toBe(control);
+    expect(control.isConnected).toBe(true);
+  }
+
+  // A world listed before it moves the focused one down, so its old position is not enough.
+  it("[lpw-13.3] stays on a world's button when that world is still listed", async () => {
+    const page = await shown({ open: refuse });
+    worldButton(page.root, MOSS.id).focus();
+    page.listing.unshift(BROKEN);
+    press('Enter');
+    await settle();
+    expect(shownIds(page.root)).toEqual([BROKEN.id, FERN.id, MOSS.id]);
+    expectFocusOn(worldButton(page.root, MOSS.id));
+  });
+
+  it("[lpw-13.3] stays on a world's delete button when that world is still listed", async () => {
+    const page = await shown({ remove: refuse });
+    deleteButton(page.root, MOSS.id).focus();
+    page.listing.unshift(BROKEN);
+    press('Enter');
+    await settle();
+    expect(shownIds(page.root)).toEqual([BROKEN.id, FERN.id, MOSS.id]);
+    expectFocusOn(deleteButton(page.root, MOSS.id));
+  });
+
+  it.each([
+    { label: "the removed world's button", target: worldButton, key: 'Delete' },
+    { label: "the removed world's delete button", target: deleteButton, key: 'Enter' },
+  ])('[lpw-13.3] goes from $label to the world now in its place', async ({ target, key }) => {
+    const page = await shown({ worlds: [FERN, MOSS, BROKEN] });
+    target(page.root, MOSS.id).focus();
+    press(key);
+    await settle();
+    expect(shownIds(page.root)).toEqual([FERN.id, BROKEN.id]);
+    expectFocusOn(worldButton(page.root, BROKEN.id));
+  });
+
+  it('[lpw-13.3] goes to the new last world when the last world is removed', async () => {
+    const page = await shown({ worlds: [FERN, MOSS, BROKEN] });
+    worldButton(page.root, BROKEN.id).focus();
+    press('Delete');
+    await settle();
+    expect(shownIds(page.root)).toEqual([FERN.id, MOSS.id]);
+    expectFocusOn(worldButton(page.root, MOSS.id));
+  });
+
+  it('[lpw-13.3] goes to the name field when the only world is removed', async () => {
+    const page = await shown({ worlds: [FERN] });
+    worldButton(page.root, FERN.id).focus();
+    press('Delete');
+    await settle();
+    expect(shownIds(page.root)).toEqual([]);
+    expectFocusOn(nameField(page.root));
+  });
+
+  it.each([
+    { label: 'the name field holding text', target: nameField },
+    { label: 'Create', target: createButton },
+  ])('[lpw-13.3] does not move from $label', async ({ target }) => {
+    const page = await shown({ create: refuse });
+    nameField(page.root).value = 'Dew Point';
+    target(page.root).focus();
+    page.listing.push(BROKEN);
+    press('Enter');
+    await settle();
+    expect(shownIds(page.root)).toEqual([FERN.id, MOSS.id, BROKEN.id]);
+    expectFocusOn(target(page.root));
+  });
+});

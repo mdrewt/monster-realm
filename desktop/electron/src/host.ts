@@ -384,7 +384,7 @@ const unrecordedRefusal = (pid: number): WorldRefusal =>
 const portRefusal = (port: number, error: unknown): WorldRefusal =>
   (error as NodeJS.ErrnoException).code === 'EADDRINUSE'
     ? new WorldRefusal(
-        `port ${port} is in use by another program, or this world is already open; close that program and open the world again`,
+        `port ${port} is in use by another program, or this world is already open; close that program and try again`,
       )
     : new WorldRefusal(`port ${port} could not be opened: ${messageOf(error)}`);
 

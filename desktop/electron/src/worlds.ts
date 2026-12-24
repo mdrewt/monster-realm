@@ -453,8 +453,8 @@ export function embeddedModule(dir: string): EmbeddedModule {
   };
 }
 
-/** The mutating file operations of an upgrade, a restore and a removal, so a test can end the
- *  process at any of them. */
+/** The mutating file operations of an upgrade, a restore and a removal: each is a point the
+ *  process can die at, and what is on disk between any two of them is a state an open repairs. */
 export interface WorldFiles {
   /** Copy a tree of regular files and directories to `to` (which must not exist), flushed to
    *  disk; rejects, leaving what it wrote, when it meets a link or any other kind of file. */
@@ -580,7 +580,8 @@ const writeState = (dir: string, state: WorldState, files: WorldFiles): Promise<
  *  its database and its content. A world on another module is marked as upgrading, then
  *  published over and its content loaded, then recorded as on this build's module in the one
  *  write that also clears the mark. A refusal between those two writes leaves the mark, and the
- *  next open restores. `abort` closes the session in use. */
+ *  next open restores. `abort` closes the session in use, and one still being opened is closed
+ *  as soon as it is and sends nothing. */
 export function worldSteps(paths: WorldPaths, id: string, deps: PrepareDeps): OpenSteps {
   const { files } = deps;
   const dir = join(paths.worlds, id);
@@ -590,6 +591,7 @@ export function worldSteps(paths: WorldPaths, id: string, deps: PrepareDeps): Op
   const backup = join(paths.backups, id);
   const partial = `${backup}.partial`;
   let session: OwnerSession | undefined;
+  let aborted = false;
 
   const restore = async (state: WorldState): Promise<void> => {
     if (!isDirectory(backup)) {
@@ -665,6 +667,7 @@ export function worldSteps(paths: WorldPaths, id: string, deps: PrepareDeps): Op
         const opened = await deps.session(host, key);
         session = opened;
         try {
+          if (aborted) throw new WorldRefusal('the world was closed while it was opening');
           if (creating) {
             let token = readOwnerToken(dir, deps.tokens);
             if (token === undefined) {
@@ -697,7 +700,10 @@ export function worldSteps(paths: WorldPaths, id: string, deps: PrepareDeps): Op
         );
       }
     },
-    abort: () => session?.close(),
+    abort: () => {
+      aborted = true;
+      session?.close();
+    },
   };
 }
 

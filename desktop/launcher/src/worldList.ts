@@ -23,8 +23,9 @@ const NAME_MAX_CHARS = 40;
  * Create, wrapping (a delete button is reached with Tab); Enter opens the focused world, creates
  * from the name field or Create, and asks for the removal on a delete button; Delete on a focused
  * world asks for its removal; Escape closes. One call to the shell at a time: while it is pending
- * the status line says what is happening and every other action is ignored. The list is read
- * again after every call, and the focus stays on the world it was on, or on its neighbour.
+ * the status line says what is happening and every other action is ignored, Escape too (closing
+ * the launcher ends the app, and would cut short what the shell is doing). The list is read again
+ * after every call, and the focus stays on the world it was on, or on its neighbour.
  */
 export function mountWorldList(root: HTMLElement, deps: WorldListDeps): void {
   const doc = root.ownerDocument;
@@ -202,7 +203,7 @@ export function mountWorldList(root: HTMLElement, deps: WorldListDeps): void {
         break;
       case 'Escape':
         event.preventDefault();
-        deps.close();
+        if (!pending) deps.close();
         break;
     }
   });

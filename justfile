@@ -198,12 +198,12 @@ desktop-build module="": wasm desktop-install desktop-wasm
         "") ;;
         open_join)
             spacetime build --module-path server-module --features open_join
-            wasm="$target/wasm32-unknown-unknown/release/monster_realm_module.wasm"
+            wasm="$(realpath "$target/wasm32-unknown-unknown/release/monster_realm_module.wasm")"
             embed=(--module="$wasm" --module-sha256="$(sha256sum "$wasm" | cut -d' ' -f1)" --module-profile=test)
             ;;
         world)
             just release-module world
-            wasm="$target/release-module/monster-realm-world.wasm"
+            wasm="$(realpath "$target/release-module/monster-realm-world.wasm")"
             embed=(--module="$wasm" --module-sha256="$(cut -d' ' -f1 "$wasm.sha256")" --module-profile=world)
             ;;
         *) echo "desktop-build: '$module' is not a module to embed: give open_join or world, or nothing" >&2; exit 64 ;;
@@ -211,7 +211,8 @@ desktop-build module="": wasm desktop-install desktop-wasm
     (cd client && npm run build)
     cd desktop
     npx vite build
-    node electron/build.mjs "${embed[@]}"
+    # Written this way because bash before 4.4 calls an empty array unset under `set -u`.
+    node electron/build.mjs ${embed[@]+"${embed[@]}"}
 
 # The Tauri app (desktop/tauri/src-tauri, a Cargo workspace of its own with its own lock file).
 # It links the system webview: on Linux that is WebKitGTK 4.1 (Debian and Ubuntu:
@@ -245,8 +246,8 @@ desktop-tauri-package: desktop-build
 # The desktop end-to-end spec through one shell's driver (`electron` or `tauri`), against a
 # loopback SpacetimeDB the spec's setup starts on a free port with its own data directory and stops
 # again; it needs the `spacetime` CLI and nothing running. The Electron app is built with the
-# `open_join` module embedded, which the worlds it creates in the spec are published with. `args` go to Playwright. On Linux with
-# no display it runs under `xvfb-run`. Electron's window is sandboxed: where the kernel refuses
+# `open_join` module embedded, which the worlds it creates in the spec are published with. `args`
+# go to Playwright. On Linux with no display it runs under `xvfb-run`. Electron's window is sandboxed: where the kernel refuses
 # unprivileged user namespaces (Ubuntu 24.04's AppArmor default) Electron exits at start, and
 # `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` allows them. The Tauri driver
 # runs on Linux and needs `tauri-driver` (`cargo install tauri-driver --locked`) and

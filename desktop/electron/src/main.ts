@@ -44,6 +44,7 @@ import {
   type OpeningWorld,
   type OpenSteps,
   openWorld,
+  parseWorld,
   takeWorld,
   worldUri,
 } from './host';
@@ -55,6 +56,7 @@ import { chromiumSwitches } from './switches';
 import { gameWindowOptions, hardenContents, hardenSession, launcherWindowOptions } from './windows';
 import {
   admitPlayer,
+  chromiumRefusesPort,
   createWorldDirectory,
   embeddedModule,
   listWorlds,
@@ -94,14 +96,18 @@ const ADMIT_LIMIT_MS = 60_000;
 /** The isolated world of the game page the token is read in: the page's own scripts cannot
  *  reach into it. */
 const ADMIT_WORLD_ID = 1_000;
-/** The page's stored strings that are shaped like a token, 16 at most. Which one is the player's
- *  is decided by its signature (./worlds `admitPlayer`), so no storage key of the client's is
- *  named here. */
-const STORED_TOKENS = `(() => {
+/** Script for the game page of the listed world `id`: the stored strings shaped like a token,
+ *  16 at most, kept under a key that holds the world's id. Every world's page has the one origin
+ *  and so the one storage, where a deleted world's token stays; a world's database is named after
+ *  its id, and the page keeps a token under its database's name. Which string is the player's
+ *  token is decided by its signature (./worlds `admitPlayer`), so no storage key of the client's
+ *  is named here. */
+const storedTokens = (id: string): string => `(() => {
   const found = [];
   try {
     for (let i = 0; i < localStorage.length && found.length < 16; i += 1) {
-      const value = localStorage.getItem(localStorage.key(i) ?? '');
+      const key = localStorage.key(i) ?? '';
+      const value = key.includes(${JSON.stringify(id)}) ? localStorage.getItem(key) : null;
       if (
         typeof value === 'string' &&
         value.length <= 4096 &&
@@ -298,6 +304,16 @@ function openNamed(dir: string): void {
     refused("it is one of this app's own worlds; open it from the world list");
     return;
   }
+  let port: number | undefined;
+  try {
+    port = parseWorld(readFileSync(join(dir, 'world.json'), 'utf8')).port;
+  } catch {
+    // The opening says what is wrong with the file.
+  }
+  if (port !== undefined && chromiumRefusesPort(port)) {
+    refused(`its port ${port} is one no page is allowed to reach; give the world another port`);
+    return;
+  }
   openHosted(dir, { limitMs: OPEN_LIMIT_MS }).catch((error: unknown) => refused(messageOf(error)));
 }
 
@@ -318,22 +334,26 @@ function prepareDeps(): PrepareDeps {
 }
 
 /** Admit the player of the listed world `id` once its page holds the token it plays with: the
- *  page is asked until `admitPlayer` finds that token, the window closes or the limit passes. */
+ *  page is asked until `admitPlayer` finds that token, the window closes or the limit passes.
+ *  Nothing is asked before `after` settles: the admission and what `after` stands for each
+ *  rewrite the world's `state.json`, one at a time. */
 function admitWhenConnected(
   win: BrowserWindow,
   id: string,
   host: Endpoint,
   deps: PrepareDeps,
+  after: Promise<void>,
 ): void {
   const until = Date.now() + ADMIT_LIMIT_MS;
   let told = false;
   const look = async (): Promise<void> => {
+    await after;
     if (win.isDestroyed() || Date.now() > until) return;
     let admitted: string | undefined;
     try {
       const stored: unknown = await win.webContents.executeJavaScriptInIsolatedWorld(
         ADMIT_WORLD_ID,
-        [{ code: STORED_TOKENS }],
+        [{ code: storedTokens(id) }],
       );
       const candidates = Array.isArray(stored) ? stored : [];
       admitted = await admitPlayer(worldPaths(), id, host, candidates, deps);
@@ -352,8 +372,10 @@ function admitWhenConnected(
 function openListed(id: string): Promise<void> {
   const paths = worldPaths();
   const deps = prepareDeps();
+  // A quit that has begun has already asked what there is to stop.
+  if (quitting) return Promise.reject(new Error('the app is closing'));
   const steps = worldSteps(paths, id, deps);
-  // Where the host listens is known only here, in memory, for as long as the world is open.
+  // Where the host listens comes from the opening itself, never from the world's directory.
   let host: Endpoint | undefined;
   return openHosted(join(paths.worlds, id), {
     limitMs: LISTED_OPEN_LIMIT_MS,
@@ -366,11 +388,11 @@ function openListed(id: string): Promise<void> {
       abort: steps.abort,
     },
     opened: (win) => {
-      const at = host;
-      if (at !== undefined) admitWhenConnected(win, id, at, deps);
-      touchPlayed(paths, id, Date.now(), deps.files).catch((error: unknown) => {
+      const touched = touchPlayed(paths, id, Date.now(), deps.files).catch((error: unknown) => {
         console.error(`the time this world was played was not recorded: ${messageOf(error)}`);
       });
+      const at = host;
+      if (at !== undefined) admitWhenConnected(win, id, at, deps, touched);
     },
   });
 }
@@ -435,11 +457,13 @@ function main(): void {
   });
 
   let stopping = false;
+  let stopped = false;
   app.on('before-quit', (event) => {
     quitting = true;
-    if (hosted === undefined && !worlds.working()) return;
+    if (stopped || (hosted === undefined && !worlds.working())) return;
     // The host stops, and a removal under way ends, before the app goes: the quit is held, and
-    // asked again once they have. An upgrade cut short here is undone at the world's next open.
+    // asked again once they have or the limit has passed, and that second quit is not held. An
+    // upgrade cut short here is undone at the world's next open.
     event.preventDefault();
     if (stopping) return;
     stopping = true;
@@ -447,6 +471,7 @@ function main(): void {
       setTimeout(done, QUIT_STOP_MS);
     });
     void Promise.race([Promise.all([hosted?.close(), worlds.idle()]), limit]).then(() => {
+      stopped = true;
       hosted = undefined;
       app.quit();
     });
