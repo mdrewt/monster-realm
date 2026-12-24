@@ -12,7 +12,7 @@ import { whyRemote } from '../render/renderResolver';
 import { activeUnitOf } from '../tactics/storeMap';
 import { ownSessions } from '../ui/tradeSessionModel';
 import { deployPanel, resultsPanel, serverClock, tacticsBattle } from './battleFrame';
-import { QUEUE_CAP, STEP_MS } from './config';
+import { STEP_MS } from './config';
 import { contextStack } from './frames';
 import { menuState } from './menu';
 import {
@@ -38,7 +38,6 @@ export function snapshot() {
     ready,
     identity,
     stepMs: STEP_MS,
-    queueCap: QUEUE_CAP,
     map: rawMap,
     presenceCount: store.playerCount,
     ownEntityId: store.ownEntityId(identity)?.toString() ?? null,

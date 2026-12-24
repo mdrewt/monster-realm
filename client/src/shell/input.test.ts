@@ -43,6 +43,7 @@ const EXPORTS = [
 ];
 
 const ME = 'a1'.repeat(32);
+const OWN = 1n;
 const PEER = 'b2'.repeat(32);
 
 /** The frame clock the stubbed performance clock answers. */
@@ -297,8 +298,6 @@ function listen(input: InputModule): void {
 
 async function fresh(opts: { readonly worldAccess?: boolean } = {}): Promise<Loaded> {
   vi.resetModules();
-  // Every test here drives the ack-paced sender.
-  vi.stubEnv('VITE_MR_MOVE_SENDER', 'ack');
   await import('../../../client-wasm/pkg/client_wasm.js');
   const session = await import('./session');
   const views = await import('./views');
@@ -326,6 +325,36 @@ async function fresh(opts: { readonly worldAccess?: boolean } = {}): Promise<Loa
   const toast = createToast(document, document.body);
   feedback.mountFeedback({ toastChrome: toast });
   const link = adoptRecordingLink(session);
+  // The own character stands on an open tile of zone 0: the predictor sends an input only once
+  // an own row has seeded it.
+  const movement = await import('./movement');
+  session.adoptIdentity(ME);
+  session.store.upsertPlayer({
+    identity: ME,
+    entityId: OWN,
+    name: 'me',
+    online: true,
+    discriminator: 1,
+    leadLevel: 0,
+  });
+  session.store.upsertCharacter(
+    {
+      entityId: OWN,
+      zoneId: 0,
+      tileX: 1,
+      tileY: 1,
+      facing: 'South',
+      action: 'Idle',
+      moveStartedAtMs: 0n,
+      moveQueue: [],
+      ackedSeq: 0n,
+      writtenAtMs: 0n,
+      held: false,
+    },
+    performance.now(),
+  );
+  movement.reconcileFromStore();
+  expect(movement.predictor.predicted, 'fixture: the own row seeds the predictor').toBeDefined();
   listen(input);
   return {
     input,

@@ -31,11 +31,10 @@ import {
 //                   closes (opening a frame clears the held keys); pressing again walks. Still
 //                   kills the whole-gate `|| true` fold, which no source scan can see. Replaces
 //                   the old C, whose "resumes on close" arm ctl-2 deliberately reversed.
-//   D  RED TODAY    a sustained hold stays inside a send budget and is never rejected.
-//                   the only tooth that kills the narrow `&& true ||` outstandingSteps
-//                   mutant, because ADR-0148 MEASURED the reject-storm world at unchanged
-//                   5.00 tiles/s — tile positions cannot separate the two worlds, only a
-//                   send-budget observable can.
+//   D               a sustained hold stays inside a send budget and is never rejected.
+//                   The tooth that kills a held step sent on every frame: the server dates
+//                   travel at one step per STEP_MS however fast the client sends, so only a
+//                   send-budget observable separates the two worlds.
 //
 // WORLD FACTS THIS SUITE DEPENDS ON (all re-asserted at runtime by corridorEastWest, which
 // throws loudly rather than skipping): zone 0 is 28x20 and its row y=1 starts "#........#" —
@@ -440,9 +439,9 @@ test.describe
     // A — GREEN GUARD (passes pre-fix; a runtime guard, not a defect tooth)
     // -------------------------------------------------------------------------------
     test('A GREEN GUARD: a single-code 90ms tap moves EXACTLY one tile (kills committedActive/HOLD_COMMIT_MS reverts at runtime)', async () => {
-      // WRONG IMPL KILLED (1): `held.committedActive(now)` reverted to `held.active()` at
-      //   either continuation emitter — the frame after the server's drain snapshot lands
-      //   re-issues a step while the tap key is still physically down, and the tap moves 2
+      // WRONG IMPL KILLED (1): `held.committedActive(now)` reverted to `held.active()` in the
+      //   frame loop's held step — a frame at the end of the tap's own slide sends a Step
+      //   while the tap key is still physically down, and the tap moves 2
       //   tiles. The source scans (W-MVI-COMMITTED-WIRED) see the TEXT of that revert; this
       //   sees the BEHAVIOUR, including revert shapes the scanners cannot spell.
       // WRONG IMPL KILLED (2): HOLD_COMMIT_MS tuned to 0 (or a constructor arg forking it) —
@@ -534,7 +533,7 @@ test.describe
     test('B RED PROOF: a dual-code overlap tap (ArrowRight+KeyD / ArrowLeft+KeyA) moves EXACTLY one tile — EARS-1', async () => {
       // WRONG IMPL KILLED (a): the dedup absent — 2 tiles.
       // WRONG IMPL KILLED (b): the dedup written as `held.active() === dir` — survives THIS
-      //   scenario (only one dir is held here) but dies at U-DK2 / movementSim S11.
+      //   scenario (only one dir is held here) but dies at U-DK2.
       // WRONG IMPL KILLED (c): the dedup over-applied so the FIRST press stops emitting —
       //   0 tiles, and this same assertion reds from the other side.
       //
@@ -762,19 +761,16 @@ test.describe
     // -------------------------------------------------------------------------------
     // D — the send-budget tooth
     // -------------------------------------------------------------------------------
-    test('D: a sustained 1s hold stays inside the send budget and is NEVER rejected (kills the narrow `&& true ||` outstandingSteps mutant)', async () => {
-      // ★ WHY A COUNTER AND NOT TILES (the whole reason these fields exist): ADR-0148
-      // MEASURED the broken-gate world at UNCHANGED 5.00 tiles/s. The server paces travel
-      // at one step per STEP_MS no matter how fast the client sends, so a
-      // client re-issuing every frame the local queue is empty (~60+/s at 60fps) travels at
-      // exactly the same speed as a correctly gated one. Tile assertions are structurally
-      // blind to it; a send-budget observable is the minimal sufficient instrument.
+    test('D: a sustained 1s hold stays inside the send budget and is NEVER rejected (kills a held step sent on every frame)', async () => {
+      // ★ WHY A COUNTER AND NOT TILES (the whole reason these fields exist): the server dates
+      // travel at one step per STEP_MS no matter how fast the client sends, so tile assertions
+      // do not see a client that sends a held step on every frame. A send-budget observable is
+      // the minimal sufficient instrument.
       //
-      // THE BUDGET: a gated 1s hold issues ~1 first step + ~5 continuations = ~6 sends. 12 is
-      // 2x headroom for jitter and the reconcile-divergence emitter, and still ~5x below the
-      // storm the narrow mutant produces. `ΔmoveRejectCount === 0` is the healthy-contract
-      // half: a client that only sends when the server owes nothing is NEVER refused, so any
-      // rejection at all means the gate is leaking.
+      // THE BUDGET: a 1s hold issues its Face + ~5 held Steps = ~6 sends. 12 is 2x headroom for
+      // jitter, and still ~5x below a step per frame. `ΔmoveRejectCount === 0` is the
+      // healthy-contract half: a client that sends each held Step as the slide before it ends
+      // is NEVER refused, so any rejection at all means the gate is leaking.
       await recenter(page, 1);
       const g0 = await snap(page);
       expect(
@@ -812,17 +808,14 @@ test.describe
       const rejectDelta = (g1.moveRejectCount ?? Number.NaN) - reject0;
       expect(
         sendDelta,
-        `a gated 1s hold issues ~6 movement intents (1 first step + ~5 continuations); observed ` +
-          `${sendDelta}. A continuation guard that re-issues on every frame the LOCAL queue is ` +
-          'empty (the narrow `outstandingSteps === 0 && true || !anyOverlayVisible()` mutant — ' +
-          'which survives every source scan AND scenarios A-C) floods to 60+/s while travelling ' +
-          'at the identical 5.00 tiles/s. 12 is 2x headroom over the gated cadence and ~5x below ' +
-          'the storm',
+        `a 1s hold issues ~6 movement intents (its Face + ~5 held Steps); observed ` +
+          `${sendDelta}. A held Step sent on every frame (which survives scenarios A-C) floods ` +
+          'to 60+/s. 12 is 2x headroom over the cadence and ~5x below that flood',
       ).toBeLessThanOrEqual(12);
       expect(
         rejectDelta,
-        'a gate-respecting client is NEVER queue-full rejected: it only sends while the server ' +
-          'owes nothing, so the server can always accept. Any rejection during an ordinary hold ' +
+        'a gate-respecting client is NEVER rejected: it sends each held Step as the slide ' +
+          'before it ends, so the server can always accept. Any rejection during an ordinary hold ' +
           'means the client is over-sending — the same leak the budget above bounds, observed ' +
           'from the server side',
       ).toBe(0);

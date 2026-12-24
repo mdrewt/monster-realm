@@ -27,8 +27,7 @@ import type {
   StoreTacticalBattle,
 } from '../net/store';
 import type { ClientTelemetry } from '../observability/telemetry';
-import type { OwedInputs } from '../prediction/owedInputs';
-import type { DatedPredictor, Predictor } from '../prediction/predictor';
+import type { DatedPredictor } from '../prediction/predictor';
 import type { RawTileMap, RawWarpDef } from '../render/map';
 import type { RenderEntity, WorldRenderer } from '../render/world';
 import type { FrameOpen } from './frames';
@@ -54,19 +53,15 @@ interface Loaded {
 /** The registry of the running test, so the cleanup resets the wasm active zone the module set. */
 let loaded: Loaded | undefined;
 
-/** A fresh registry on the ack-paced sender (every test written for it loads through this). */
+/** A fresh registry. */
 async function fresh(): Promise<Loaded> {
-  return load('ack');
+  return load();
 }
 
-/** A fresh registry on the cadence sender. */
-async function freshCadence(): Promise<Loaded> {
-  return load('cadence');
-}
-
-async function load(sender: 'ack' | 'cadence'): Promise<Loaded> {
+/** A fresh registry, with `VITE_MR_MOVE_SENDER` set to `sender` when one is given. */
+async function load(sender?: 'ack' | 'cadence'): Promise<Loaded> {
   vi.resetModules();
-  vi.stubEnv('VITE_MR_MOVE_SENDER', sender);
+  if (sender !== undefined) vi.stubEnv('VITE_MR_MOVE_SENDER', sender);
   const wasm = await import('../../../client-wasm/pkg/client_wasm.js');
   const session = await import('./session');
   const feedback = await import('./feedback');
@@ -111,7 +106,6 @@ const EXPORTS = [
   'moveRejectCount',
   'moveSendCount',
   'noteRejoinHydrated',
-  'owed',
   'predictor',
   'rawMap',
   'reconcileFromStore',
@@ -459,7 +453,7 @@ describe('shell/movement', () => {
     vi.resetModules();
   });
 
-  it('exports exactly the thirty-two runtime names, with the owner functions typed as contracted', async () => {
+  it('exports exactly the thirty-one runtime names, with the owner functions typed as contracted', async () => {
     // expectTypeOf is checked by tsc over the test files and does nothing at run time.
     expectTypeOf<keyof MovementModule>().toEqualTypeOf<
       | 'adoptRenderer'
@@ -473,7 +467,6 @@ describe('shell/movement', () => {
       | 'moveRejectCount'
       | 'moveSendCount'
       | 'noteRejoinHydrated'
-      | 'owed'
       | 'predictor'
       | 'rawMap'
       | 'reconcileFromStore'
@@ -518,8 +511,7 @@ describe('shell/movement', () => {
     expectTypeOf<MovementModule['renderer']>().toEqualTypeOf<WorldRenderer | undefined>();
     expectTypeOf<MovementModule['telemetry']>().toEqualTypeOf<ClientTelemetry>();
     expectTypeOf<MovementModule['lastRendered']>().toEqualTypeOf<readonly RenderEntity[]>();
-    expectTypeOf<MovementModule['predictor']>().toEqualTypeOf<Predictor | DatedPredictor>();
-    expectTypeOf<MovementModule['owed']>().toEqualTypeOf<OwedInputs>();
+    expectTypeOf<MovementModule['predictor']>().toEqualTypeOf<DatedPredictor>();
     expectTypeOf<MovementModule['sawFractionalOwnMotion']>().toEqualTypeOf<boolean>();
     expectTypeOf<MovementModule['moveSendCount']>().toEqualTypeOf<number>();
     expectTypeOf<MovementModule['moveRejectCount']>().toEqualTypeOf<number>();
@@ -558,7 +550,6 @@ describe('shell/movement', () => {
     await import('../observability/frameWindow');
     await import('../observability/telemetry');
     await import('../prediction/heldKeys');
-    await import('../prediction/owedInputs');
     await import('../prediction/predictor');
     await import('../render/map');
     await import('../render/renderResolver');
@@ -621,7 +612,7 @@ describe('shell/movement', () => {
     }
   });
 
-  it('a fresh module draws zone 0 and holds no renderer, the no-op telemetry, zero counters, nothing drawn and nothing owed', async () => {
+  it('a fresh module draws zone 0 and holds no renderer, the no-op telemetry, zero counters and nothing drawn', async () => {
     const m = await fresh();
     expect(m.mv.rawMap.zone_id).toBe(0);
     expect(m.mv.renderer).toBeUndefined();
@@ -630,7 +621,6 @@ describe('shell/movement', () => {
     expect(m.mv.moveRejectCount).toBe(0);
     expect(m.mv.sawFractionalOwnMotion).toBe(false);
     expect(m.mv.lastRendered).toEqual([]);
-    expect(m.mv.owed.count).toBe(0);
     expect(m.mv.predictor.predicted).toBeUndefined();
   });
 
@@ -735,45 +725,23 @@ describe('shell/movement', () => {
   });
 
   describe('stepWorldFrame', () => {
-    // kills: a world step that drains after the held re-issue, advancing the Step it just issued
-    it('drains before the held re-issue: the Step it issues stays undrained until the next frame', async () => {
+    // kills: a held step that skips the movement gate
+    it('sends no Step for a held direction while a frame is on the stack, and sends it once the frame closes', async () => {
       const m = await fresh();
       const link = join(m);
-      m.inputState.held.press('East', T0 - 200);
-      expect(m.frames.movementGate(), 'fixture: the bare world takes movement').toBe(true);
+      // The own avatar is drawn: from the next frame a committed hold may step.
       m.mv.stepWorldFrame(T0);
-      expect(link.calls.map((c) => c.input)).toEqual([moveInputToSdk({ Step: 'East' })]);
-      expect(m.mv.predictor.outstandingSteps).toBe(1);
-      expect(m.mv.predictor.predicted?.pos).toEqual({ x: 1, y: 1 });
-      m.mv.stepWorldFrame(T0 + 16);
-      expect(m.mv.predictor.predicted?.pos, 'the next frame drains it').toEqual({ x: 2, y: 1 });
-      expect(link.calls, 'nothing more is issued while the step is outstanding').toHaveLength(1);
-    });
-
-    // kills: a held re-issue that skips the movement gate
-    it('re-issues nothing for a held direction while a frame is on the stack', async () => {
-      const m = await fresh();
-      const link = join(m);
       openHelp(m);
       m.inputState.held.press('East', T0 - 200);
       expect(m.frames.movementGate(), 'fixture: the frame shuts the movement gate').toBe(false);
-      m.mv.stepWorldFrame(T0);
+      m.mv.stepWorldFrame(T0 + 16);
       expect(link.calls).toEqual([]);
       expect(m.mv.predictor.queueDepth).toBe(0);
-    });
-
-    // kills: a held re-issue that ignores the inputs still owed across a predictor rebuild
-    it('re-issues nothing for a held direction while a sent input is still owed', async () => {
-      const m = await fresh();
-      const link = join(m);
-      m.mv.step('East');
-      m.mv.resetPredictionState();
-      m.inputState.held.press('East', T0 - 200);
-      expect(m.mv.predictor.outstandingSteps, 'fixture: the rebuilt predictor owes nothing').toBe(
-        0,
-      );
-      m.mv.stepWorldFrame(T0);
-      expect(link.calls).toHaveLength(1);
+      m.frames.hideFrame('helpView');
+      m.frames.syncStack();
+      expect(m.frames.movementGate(), 'fixture: the frame is closed').toBe(true);
+      m.mv.stepWorldFrame(T0 + 32);
+      expect(link.calls.map((c) => c.input)).toEqual([moveInputToSdk({ Step: 'East' })]);
     });
 
     // kills: a world step that hands the renderer other entities, camera or clock than it resolved, or draws another zone
@@ -807,7 +775,7 @@ describe('shell/movement', () => {
       const m = await fresh();
       join(m);
       m.mv.step('East');
-      // The seeded baseline puts the queued step due at T0 - 200 on the frame clock.
+      // The step is sent at T0, so its slot starts at T0 on the frame clock.
       clock.t = T0 + 1000;
       m.mv.stepWorldFrame(T0 - 300);
       expect(m.mv.predictor.predicted?.pos, 'not yet due at the frame clock').toEqual({
@@ -1576,10 +1544,18 @@ describe('shell/movement', () => {
       const link = join(m);
       m.mv.step('East');
       m.mv.jump();
+      // One late frame begins both moves; the tile it first draws starts no slide, so the switch
+      // is committed at once.
+      clock.t = T0 + 1000;
+      m.mv.stepWorldFrame(clock.t);
+      const predictor = m.mv.predictor;
       m.mv.switchZone(1);
+      expect(m.mv.predictor, 'fixture: the switch rebuilt the predictor').not.toBe(predictor);
+      // The rebuilt predictor sends once the row of the zone entered seeds it.
+      m.session.store.upsertCharacter(character({ zoneId: 1 }), clock.t);
+      m.mv.reconcileFromStore();
       m.mv.step('South');
       expect(link.calls.map((c) => c.seq)).toEqual([1n, 2n, 3n]);
-      expect(m.mv.owed.count, 'the inputs sent before the switch are still owed').toBe(3);
     });
 
     // kills: a switch that commits any state before its draw succeeds
@@ -1749,14 +1725,13 @@ describe('shell/movement', () => {
   });
 
   describe('reconcileFromStore', () => {
-    // kills: a reconcile that does not floor the seq to the row's ack or settle the inputs it covers
-    it('after a reconcile against an ack of 7 the next intent is seq 8, and the inputs it covers are settled', async () => {
+    // kills: a reconcile that does not floor the seq to the row's ack
+    it('after a reconcile against an ack of 7 the next intent is seq 8', async () => {
       const m = await fresh();
       const link = join(m);
       m.mv.step('East');
       m.session.store.upsertCharacter(character({ ackedSeq: 7n }), clock.t);
       m.mv.reconcileFromStore();
-      expect(m.mv.owed.count).toBe(0);
       m.mv.step('South');
       expect(link.calls.map((c) => c.seq)).toEqual([1n, 8n]);
     });
@@ -1785,12 +1760,11 @@ describe('shell/movement', () => {
     });
 
     // kills: a reconcile that narrows an ack past the safe-integer bound instead of skipping the batch
-    it('skips a batch whose ack is past the safe-integer bound: nothing seeded, nothing settled', async () => {
+    it('skips a batch whose ack is past the safe-integer bound: nothing seeded', async () => {
       const m = await fresh();
       const t = fakeTelemetry();
       m.mv.adoptTelemetry(t.telemetry);
       connect(m);
-      m.mv.step('East');
       m.session.store.upsertPlayer(PLAYER);
       m.session.store.upsertCharacter(
         character({ ackedSeq: BigInt(Number.MAX_SAFE_INTEGER) + 1n }),
@@ -1798,27 +1772,28 @@ describe('shell/movement', () => {
       );
       expect(() => m.mv.reconcileFromStore()).not.toThrow();
       expect(m.mv.predictor.predicted).toBeUndefined();
-      expect(m.mv.owed.count).toBe(1);
       expect(t.args('recordReconcile')).toEqual([]);
       m.session.store.upsertCharacter(character({ ackedSeq: 1n }), clock.t);
       m.mv.reconcileFromStore();
-      expect(m.mv.owed.count, 'positive control: an ack in bound settles it').toBe(0);
-      expect(m.mv.predictor.predicted?.pos).toEqual({ x: 1, y: 1 });
+      expect(m.mv.predictor.predicted?.pos, 'positive control: an ack in bound seeds it').toEqual({
+        x: 1,
+        y: 1,
+      });
     });
 
     // kills: a reconcile that reads an own character without the own player row
     it('does nothing for an own character row with no player row', async () => {
       const m = await fresh();
       connect(m);
-      m.mv.step('East');
       m.session.store.upsertCharacter(character({ ackedSeq: 5n }), clock.t);
       m.mv.reconcileFromStore();
       expect(m.mv.predictor.predicted).toBeUndefined();
-      expect(m.mv.owed.count).toBe(1);
       m.session.store.upsertPlayer(PLAYER);
       m.mv.reconcileFromStore();
-      expect(m.mv.owed.count, 'positive control: with the player row it settles').toBe(0);
-      expect(m.mv.predictor.predicted?.pos).toEqual({ x: 1, y: 1 });
+      expect(
+        m.mv.predictor.predicted?.pos,
+        'positive control: with the player row it seeds',
+      ).toEqual({ x: 1, y: 1 });
     });
 
     // kills: a reconcile recorded other than once, or a correction recorded without a divergence
@@ -1866,7 +1841,7 @@ describe('shell/movement', () => {
       expect(m.mv.moveSendCount).toBe(2);
     });
 
-    // kills: a frozen link that still predicts, sends, counts or owes the intent
+    // kills: a frozen link that still predicts, sends or counts the intent
     it('a frozen link sends nothing and predicts nothing; once live, the next intent is seq 1', async () => {
       const m = await fresh();
       const link = join(m);
@@ -1875,7 +1850,6 @@ describe('shell/movement', () => {
       expect(link.calls).toEqual([]);
       expect(m.mv.predictor.queueDepth).toBe(0);
       expect(m.mv.moveSendCount).toBe(0);
-      expect(m.mv.owed.count).toBe(0);
       link.state.frozen = false;
       m.mv.step('East');
       expect(link.calls.map((c) => c.seq)).toEqual([1n]);
@@ -1884,25 +1858,22 @@ describe('shell/movement', () => {
     // kills: a send with no connection mounted that still predicts the intent
     it('with no connection mounted sends nothing and predicts nothing', async () => {
       const m = await fresh();
+      // The rows seed the predictor with no connection mounted: only the missing link holds the step.
       m.session.adoptIdentity(ME);
+      m.session.store.upsertPlayer(PLAYER);
+      m.session.store.upsertCharacter(character(), clock.t);
+      m.mv.reconcileFromStore();
+      expect(m.mv.predictor.predicted?.pos, 'fixture: the predictor is seeded').toEqual({
+        x: 1,
+        y: 1,
+      });
       m.mv.step('East');
       expect(m.mv.predictor.queueDepth).toBe(0);
       expect(m.mv.moveSendCount).toBe(0);
-      const link = connect(m);
+      const link = fakeLink();
+      m.session.adoptConnection(link.link);
       m.mv.step('East');
       expect(link.calls.map((c) => c.seq)).toEqual([1n]);
-    });
-
-    // kills: an input marked owed only after its reducer call is made
-    it('the seq is owed before the reducer call is made', async () => {
-      const m = await fresh();
-      const link = join(m);
-      const owedAtCall: number[] = [];
-      link.state.onSend = () => {
-        owedAtCall.push(m.mv.owed.count);
-      };
-      m.mv.step('East');
-      expect(owedAtCall).toEqual([1]);
     });
 
     // kills: a round trip timed from another reading than the send, or recorded more than once
@@ -1932,24 +1903,8 @@ describe('shell/movement', () => {
       link.settles[0]?.resolve();
       await flush();
       expect(m.mv.moveRejectCount).toBe(0);
-      expect(m.mv.owed.count).toBe(1);
       expect(m.mv.predictor.pendingCount).toBe(1);
       expect(t.args('recordReconcile')).toHaveLength(1);
-    });
-
-    // kills: an intent declined at the queue cap that is still sent, counted, or moves the seq floor
-    it('an intent the predictor declines at the queue cap sends nothing, counts nothing and moves no seq floor', async () => {
-      const m = await fresh();
-      const link = join(m);
-      const cap = m.config.QUEUE_CAP;
-      for (let i = 0; i < cap; i += 1) m.mv.step('East');
-      expect(link.calls, 'fixture: the queue is full').toHaveLength(cap);
-      m.mv.step('East');
-      expect(link.calls).toHaveLength(cap);
-      expect(m.mv.moveSendCount).toBe(cap);
-      m.mv.resetPredictionState();
-      m.mv.step('East');
-      expect(link.calls.at(-1)?.seq).toBe(BigInt(cap + 1));
     });
   });
 
@@ -1975,16 +1930,22 @@ describe('shell/movement', () => {
       return link;
     }
 
-    /** With no hint, ME joined on (11,9) facing East; three Steps sent, the move queue drained
-     *  by frames between them. */
-    function threeStepsSent(m: Loaded): FakeLink {
+    /** With no hint, ME joined on (11,9) facing East; `n` Steps sent 200 ms apart, each call
+     *  answered, the clock left where the last one's slot ends. */
+    async function stepsSentAndAnswered(m: Loaded, n: number): Promise<FakeLink> {
       const link = join(m, { tileX: 11, tileY: 9, facing: 'East' });
-      m.mv.step('East');
-      m.mv.step('East');
-      m.mv.stepWorldFrame(T0 + 1000);
-      m.mv.step('East');
-      m.mv.stepWorldFrame(T0 + 2000);
-      expect(link.calls, 'fixture: three Steps are sent').toHaveLength(3);
+      await inSequence(n, async (i) => {
+        clock.t = T0 + i * 200;
+        m.mv.step('East');
+        link.settles[i]?.resolve();
+        await flush();
+      });
+      clock.t = T0 + n * 200;
+      expect(link.calls, `fixture: ${n} Steps are sent`).toHaveLength(n);
+      expect(
+        m.mv.unsettledStepCount(),
+        'fixture: every call is answered, so no cap on unsettled calls holds the next input',
+      ).toBe(0);
       return link;
     }
 
@@ -1994,9 +1955,9 @@ describe('shell/movement', () => {
       m.mv.sendIntent({ Step: 'East' });
       expect(link.calls).toEqual([{ input: moveInputToSdk({ Step: 'East' }), seq: 1n }]);
       expect(
-        m.mv.predictor.queueDepth,
-        'fixture: the move queue has room, so its cap does not hold the next Step',
-      ).toBeLessThan(m.config.QUEUE_CAP);
+        m.mv.unsettledStepCount(),
+        'fixture: one Step is unsettled, so the cap of two does not hold the next Step',
+      ).toBe(1);
       m.mv.sendIntent({ Step: 'East' });
       expect(link.calls).toEqual([{ input: moveInputToSdk({ Step: 'East' }), seq: 1n }]);
     });
@@ -2014,11 +1975,7 @@ describe('shell/movement', () => {
 
     it('with no hint a fourth Step is not sent while three are unacknowledged, and goes once a row acknowledges one [wr261204-m.1]', async () => {
       const m = await fresh();
-      const link = threeStepsSent(m);
-      expect(
-        m.mv.predictor.queueDepth,
-        'fixture: the move queue has room, so its cap does not hold the next Step',
-      ).toBeLessThan(m.config.QUEUE_CAP);
+      const link = await stepsSentAndAnswered(m, 3);
       m.mv.sendIntent({ Step: 'East' });
       expect(link.calls).toHaveLength(3);
       m.session.store.upsertCharacter(
@@ -2026,37 +1983,28 @@ describe('shell/movement', () => {
         clock.t,
       );
       m.mv.reconcileFromStore();
-      expect(m.mv.predictor.queueDepth, 'fixture: the move queue has room').toBeLessThan(
-        m.config.QUEUE_CAP,
-      );
       m.mv.sendIntent({ Step: 'East' });
       expect(link.calls.at(-1)).toEqual({ input: moveInputToSdk({ Step: 'East' }), seq: 4n });
     });
 
     it('with no hint a turn in place is sent while three are unacknowledged [wr261204-m.1]', async () => {
       const m = await fresh();
-      const link = threeStepsSent(m);
+      const link = await stepsSentAndAnswered(m, 3);
       m.mv.sendIntent({ Face: 'North' });
       expect(link.calls.at(-1)).toEqual({ input: moveInputToSdk({ Face: 'North' }), seq: 4n });
     });
 
     it('with no hint and two unacknowledged a Step is sent [wr261204-m.1]', async () => {
       const m = await fresh();
-      const link = join(m, { tileX: 11, tileY: 9, facing: 'East' });
-      m.mv.step('East');
-      m.mv.step('East');
-      m.mv.stepWorldFrame(T0 + 1000);
-      expect(m.mv.predictor.queueDepth, 'fixture: the move queue has room').toBeLessThan(
-        m.config.QUEUE_CAP,
-      );
+      const link = await stepsSentAndAnswered(m, 2);
       m.mv.sendIntent({ Step: 'East' });
       expect(link.calls.map((c) => c.seq)).toEqual([1n, 2n, 3n]);
     });
   });
 
   describe('a rejected send', () => {
-    // kills: a rejection that keeps the seq owed, records a round trip, or does not re-reconcile after the drop
-    it('releases the owed seq, drops the op and re-reconciles from the store', async () => {
+    // kills: a rejection that keeps the input pending, records a round trip, or does not re-reconcile after the drop
+    it('drops the input and re-reconciles from the store', async () => {
       const m = await fresh();
       const t = fakeTelemetry();
       m.mv.adoptTelemetry(t.telemetry);
@@ -2064,9 +2012,8 @@ describe('shell/movement', () => {
       m.mv.step('East');
       link.settles[0]?.reject(new Error('rejected'));
       await flush();
-      expect(m.mv.owed.count).toBe(0);
       expect(m.mv.predictor.pendingCount).toBe(0);
-      expect(m.mv.predictor.queueDepth, 'the reconcile rebuilt the queue').toBe(0);
+      expect(m.mv.predictor.queueDepth, 'the reconcile dropped the move not yet drawn').toBe(0);
       expect(t.args('recordReconcile'), 'the seed and the forced reconcile').toHaveLength(2);
       expect(t.args('recordIntentReject')).toHaveLength(1);
       expect(m.mv.moveRejectCount).toBe(1);
@@ -2074,7 +2021,7 @@ describe('shell/movement', () => {
     });
 
     // kills: a rejection that re-reconciles (or counts an intent reject) when the live predictor never held the op
-    it('of an op the live predictor does not hold releases the seq, triggers no reconcile and is a dropped=0 breadcrumb', async () => {
+    it('of an input the live predictor does not hold triggers no reconcile and is a dropped=0 breadcrumb', async () => {
       const m = await fresh();
       const t = fakeTelemetry();
       m.mv.adoptTelemetry(t.telemetry);
@@ -2083,7 +2030,6 @@ describe('shell/movement', () => {
       m.mv.resetPredictionState();
       link.settles[0]?.reject(new Error('rejected'));
       await flush();
-      expect(m.mv.owed.count).toBe(0);
       expect(t.args('recordReconcile'), 'the seed only').toHaveLength(1);
       expect(m.mv.predictor.predicted).toBeUndefined();
       expect(t.args('recordIntentReject')).toEqual([]);
@@ -2132,27 +2078,6 @@ describe('shell/movement', () => {
       expect(m.mv.moveRejectCount).toBe(17);
     });
 
-    // kills: a rejection that re-reconciles before it releases the owed seq, so the pullback cannot re-issue
-    it('a dropped rejection whose forced reconcile diverges re-issues the held direction', async () => {
-      const m = await fresh();
-      const link = join(m);
-      m.inputState.held.press('East', T0 - 200);
-      m.mv.step('East');
-      m.mv.stepWorldFrame(T0 + 16);
-      expect(m.mv.predictor.predicted?.pos, 'fixture: the step is predicted').toEqual({
-        x: 2,
-        y: 1,
-      });
-      expect(link.calls, 'fixture: the frame re-issues nothing while it is owed').toHaveLength(1);
-      clock.t = T0 + 32;
-      link.settles[0]?.reject(new Error('rejected'));
-      await flush();
-      expect(link.calls).toEqual([
-        { input: moveInputToSdk({ Step: 'East' }), seq: 1n },
-        { input: moveInputToSdk({ Step: 'East' }), seq: 2n },
-      ]);
-    });
-
     // kills: a rejection with no fate line on the dev log, or one naming another seq or drop
     it('with the dev log on, each rejection writes one fate line naming its seq and whether it dropped', async () => {
       vi.stubEnv('VITE_MR_DEVLOG', 'send');
@@ -2188,6 +2113,8 @@ describe('shell/movement', () => {
       expect(m.mv.predictor).not.toBe(predictor);
       expect(m.mv.predictor.predicted).toBeUndefined();
       expect(m.inputState.held.active()).toBeUndefined();
+      // The rebuilt predictor sends once a reconcile seeds it.
+      m.mv.reconcileFromStore();
       m.mv.step('South');
       expect(link.calls.map((c) => c.seq)).toEqual([1n, 2n, 3n]);
     });
@@ -2200,6 +2127,8 @@ describe('shell/movement', () => {
       m.mv.jump();
       m.mv.resetPredictionState();
       m.mv.resetPredictionState();
+      // The rebuilt predictor sends once a reconcile seeds it.
+      m.mv.reconcileFromStore();
       m.mv.step('South');
       expect(link.calls.map((c) => c.seq)).toEqual([1n, 2n, 3n]);
     });
@@ -2399,7 +2328,7 @@ describe('shell/movement', () => {
     function publishAcceptedRow(m: Loaded, link: FakeLink): void {
       const own = m.session.store.ownCharacter(ME);
       const p = m.mv.predictor;
-      const head = 'head' in p ? p.head : undefined;
+      const head = p.head;
       const last = link.calls.at(-1)?.seq;
       if (own === undefined || head === undefined || last === undefined) return;
       if (own.row.ackedSeq >= last) return;
@@ -2495,7 +2424,7 @@ describe('shell/movement', () => {
 
     describe('held steps at the slide end', () => {
       it('a held key at 60 Hz sends its Face at the press and one Step on the first frame at or after each 200 ms slot end, the predicted tile advancing on that frame [wr261204-x2.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const run = floorRun(zoneOf(m, 0), 5);
         const link = seed(m, run.from, run.dir);
         const s = { base: T0, period: HZ60 };
@@ -2519,7 +2448,7 @@ describe('shell/movement', () => {
       });
 
       it('a held key at 30 Hz sends one Step on the first frame at or after each 200 ms slot end, the predicted tile advancing on that frame [wr261204-x2.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const run = floorRun(zoneOf(m, 0), 5);
         const link = seed(m, run.from, run.dir);
         const s = { base: T0, period: HZ30 };
@@ -2542,7 +2471,7 @@ describe('shell/movement', () => {
       });
 
       it('with no call settled two Steps follow the Face and no third goes on any later frame; the Face settling sends none, a Step settling sends the next on the frame after [wr261204-x2.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const run = floorRun(zoneOf(m, 0), 5);
         const link = seed(m, run.from, run.dir);
         const s = { base: T0, period: HZ60 };
@@ -2576,7 +2505,7 @@ describe('shell/movement', () => {
       });
 
       it('a tap released before 150 ms sends only its Face [wr261204-x2.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const run = floorRun(zoneOf(m, 0), 3);
         const link = seed(m, run.from, run.dir);
         const s = { base: T0, period: HZ60 };
@@ -2590,7 +2519,7 @@ describe('shell/movement', () => {
       });
 
       it('a held press of an unfaced direction turns for 150 ms, then its Step goes on the first frame at or after the press plus 150 [wr261204-x2.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const run = floorRun(zoneOf(m, 0), 2);
         const link = seed(m, run.from, across(run.dir));
         const s = { base: T0, period: HZ60 };
@@ -2610,7 +2539,7 @@ describe('shell/movement', () => {
       });
 
       it('a key pressed mid-slide sends its Face at once, turns on the first frame at or after the running slot end, and steps on the first frame at or after that end plus 150 [wr261204-x2.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const turn = corner(zoneOf(m, 0));
         const link = seed(m, turn.from, turn.d1);
         const s = { base: T0, period: HZ60 };
@@ -2641,7 +2570,7 @@ describe('shell/movement', () => {
       });
 
       it('reconcileFromStore sends nothing on rows that agree with the prediction while a committed hold is past the slide end; a frame at that reading sends the Step [wr261204-x2.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const run = floorRun(zoneOf(m, 0), 2);
         const link = seed(m, run.from, run.dir);
         m.mv.stepWorldFrame(T0);
@@ -2677,7 +2606,7 @@ describe('shell/movement', () => {
       });
 
       it('reconcileFromStore sends nothing on a row that corrects the tile while a committed hold is past the slide end [wr261204-x2.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const t = fakeTelemetry();
         m.mv.adoptTelemetry(t.telemetry);
         const run = floorRun(zoneOf(m, 0), 2);
@@ -2700,7 +2629,7 @@ describe('shell/movement', () => {
       });
 
       it('sendIntent refuses a Step while two Steps are unsettled: nothing predicted, sent or counted; once one settles the Step goes [wr261204-x2.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const run = floorRun(zoneOf(m, 0), 3);
         const link = seed(m, run.from, run.dir);
         m.mv.step(run.dir);
@@ -2725,7 +2654,7 @@ describe('shell/movement', () => {
       });
 
       it('sendIntent refuses any input while three inputs are unsettled; once one settles it goes [wr261204-x2.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const link = join(m);
         // Turns in place on (1,1), each dated when sent.
         m.mv.sendIntent({ Face: 'East' });
@@ -2746,7 +2675,7 @@ describe('shell/movement', () => {
       });
 
       it('a held Step goes on the frame whose time equals the slot end [wr261204-x2.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const run = floorRun(zoneOf(m, 0), 3);
         const link = seed(m, run.from, run.dir);
         const s = { base: T0, period: 10 };
@@ -2759,11 +2688,11 @@ describe('shell/movement', () => {
       });
 
       it('a held Step the unsettled cap holds until 101 ms after the own chain end is dated 50 ms before it is sent, the next goes on the first frame at or after that new end, and the own avatar slides onto each tile [wr261204-y6.5]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const run = floorRun(zoneOf(m, 0), 6);
         const link = seed(m, run.from, run.dir);
         const s = { base: T0, period: P16 };
-        const chainEnd = (): number => (m.mv.predictor as DatedPredictor).chainEndMs;
+        const chainEnd = (): number => m.mv.predictor.chainEndMs;
         const drawnAt = (e: RenderEntity | undefined, at: Tile, label: string): void => {
           expect(e?.x, `${label}: x`).toBeCloseTo(at.x, 6);
           expect(e?.y, `${label}: y`).toBeCloseTo(at.y, 6);
@@ -2858,14 +2787,14 @@ describe('shell/movement', () => {
       }
 
       it('estimatedLeadMs is 0 with nothing sent [wr261204-x2.8]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         join(m);
         expect(m.mv.estimatedLeadMs(T0)).toBe(0);
         expect(m.mv.estimatedLeadMs(T0 + 5000)).toBe(0);
       });
 
       it('estimatedLeadMs replays the server`s dating over the sent inputs, a settled one accepted at its settle less half the round trip and an unsettled one at its send plus half [wr261204-x2.8]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         await twoSteps(m);
         // rt = 10: slots [T0+5, T0+205] and [T0+205, T0+405]; the lead at T0+30 is 405 - 35.
         expect(m.mv.estimatedLeadMs(T0 + 30)).toBe(370);
@@ -2894,14 +2823,14 @@ describe('shell/movement', () => {
       }
 
       it('estimatedLeadMs dates a held Step estimated 120 ms after the Step before it ends 50 ms before its estimated acceptance [wr261204-y6.3]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         await sentLateAfterAStep(m, (dir) => m.mv.step(dir));
         // Estimated [T0+275, T0+475]; the lead at T0+330 is 475 - 335.
         expect(m.mv.estimatedLeadMs(T0 + 330)).toBe(140);
       });
 
       it('estimatedLeadMs dates a press estimated 120 ms after the Step before it at its estimated acceptance [wr261204-y6.3]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         // The run's direction is faced: the press steps along it.
         await sentLateAfterAStep(m, (dir) => m.mv.sendIntent({ Face: dir }));
         // Estimated [T0+325, T0+525]; the lead at T0+330 is 525 - 335.
@@ -2920,7 +2849,7 @@ describe('shell/movement', () => {
       }
 
       it('estimatedLeadMs dates the first held Step after a committed zone switch, estimated 120 ms after the warp step ends, at its estimated acceptance [wr261204-y6.3]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const door = doorPath(zoneOf(m, 0));
         const link = seed(m, door.c, door.dir);
         const s = { base: T0, period: P16 };
@@ -2961,10 +2890,9 @@ describe('shell/movement', () => {
           moveInputToSdk({ Step: door.dir }),
           moveInputToSdk({ Step: door.dir }),
         ]);
-        expect(
-          (m.mv.predictor as DatedPredictor).head?.pos,
-          'fixture: it steps along the new zone',
-        ).toEqual(ahead(at, door.dir));
+        expect(m.mv.predictor.head?.pos, 'fixture: it steps along the new zone').toEqual(
+          ahead(at, door.dir),
+        );
         // The lead at T0+330 is 525 - 335.
         expect(m.mv.estimatedLeadMs(T0 + 330)).toBe(190);
       });
@@ -2981,7 +2909,7 @@ describe('shell/movement', () => {
       }
 
       it('estimatedLeadMs back-dates the second held Step after a committed zone switch, estimated 120 ms after the first one ends [wr261204-y6.3]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const door = doorPath(zoneOf(m, 0));
         const link = seed(m, door.c, door.dir);
         const s = { base: T0, period: P16 };
@@ -3028,16 +2956,15 @@ describe('shell/movement', () => {
           moveInputToSdk({ Step: door.dir }),
           moveInputToSdk({ Step: door.dir }),
         ]);
-        expect(
-          (m.mv.predictor as DatedPredictor).head?.pos,
-          'fixture: it steps along the new zone',
-        ).toEqual(ahead(at, door.dir, 2));
+        expect(m.mv.predictor.head?.pos, 'fixture: it steps along the new zone').toEqual(
+          ahead(at, door.dir, 2),
+        );
         // The lead at T0+650 is 795 - 655 (undated, [T0+645, T0+845], it would be 190).
         expect(m.mv.estimatedLeadMs(T0 + 650)).toBe(140);
       });
 
       it('estimatedLeadMs is unchanged by own and remote rows fed to the store and reconciled [wr261204-x2.8]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         await twoSteps(m);
         const before = m.mv.estimatedLeadMs(T0 + 30);
         expect(before, 'fixture: the lead is not 0').toBeGreaterThan(0);
@@ -3087,7 +3014,7 @@ describe('shell/movement', () => {
       }
 
       it('a held Step onto a warp tile waits while the estimated lead is over 100 ms and goes on the first frame it is at or under [wr261204-x2.8]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const door = doorPath(zoneOf(m, 0));
         const { link, s, t0, toC } = await doorApproach(m, door);
         expect(toC.sentAt, 'the Step to C goes when the slide onto B ends').toEqual([
@@ -3110,7 +3037,7 @@ describe('shell/movement', () => {
       });
 
       it('in the same situation a held Step that lands on no warp tile goes on the first frame at or after the slide onto C ends [wr261204-x2.8]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const run = floorRun(zoneOf(m, 0), 3);
         const { link, s, t0, toC } = await doorApproach(m, { a: run.from, dir: run.dir });
         expect(toC.sentAt).toEqual([firstFrameAtOrAfter(s, t0 + 200)]);
@@ -3122,7 +3049,7 @@ describe('shell/movement', () => {
       });
 
       it('a held Step onto a warp tile goes on the frame whose estimated lead is exactly 100, the chain already ended [wr261204-x2.8]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const door = doorPath(zoneOf(m, 0));
         const link = seed(m, door.b, across(door.dir));
         const s = { base: T0, period: 10 };
@@ -3175,7 +3102,7 @@ describe('shell/movement', () => {
       }
 
       it('a press at an estimated lead of exactly 490 is sent at once [wr261204-x2.8]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, press } = await leadEndsAt570(m);
         expect(m.mv.estimatedLeadMs(T0 + 60)).toBe(490);
         clock.t = T0 + 60;
@@ -3185,7 +3112,7 @@ describe('shell/movement', () => {
       });
 
       it('a press at an estimated lead of 491 is kept, and the frame at a lead of 490 sends it [wr261204-x2.8]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, press } = await leadEndsAt570(m);
         expect(m.mv.estimatedLeadMs(T0 + 59)).toBe(491);
         clock.t = T0 + 59;
@@ -3198,7 +3125,7 @@ describe('shell/movement', () => {
       });
 
       it('a press that goes at once drops the press kept before it: the kept one is never sent after it [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, press, dir } = await leadEndsAt570(m);
         clock.t = T0 + 59;
         m.mv.sendIntent({ Face: press });
@@ -3269,7 +3196,7 @@ describe('shell/movement', () => {
       }
 
       it('the estimate replays every input sent: 580 ms after each Step of the walk is answered and 390 ms before the next, for all ten Steps after the stall [wr261204-x2.5]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const afterSettle: number[] = [];
         const beforeNext: number[] = [];
         await stallThenWalk(
@@ -3291,7 +3218,7 @@ describe('shell/movement', () => {
       });
 
       it('a press after the walk is kept while the estimate is over 490 ms and sent once by the first frame at or after T0 + 3100 [wr261204-x2.5]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, dir } = await stallThenWalk(m);
         clock.t = T0 + 3023;
         expect(m.mv.estimatedLeadMs(clock.t), 'fixture: the lead at the press').toBe(567);
@@ -3308,7 +3235,7 @@ describe('shell/movement', () => {
       });
 
       it('the offset the stall left runs out with the chain: 1 ms at T0 + 3589, 0 at T0 + 3590, and a Step after an idle gap is dated from its own acceptance [wr261204-x2.5]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, dir } = await stallThenWalk(m);
         expect(m.mv.estimatedLeadMs(T0 + 3589)).toBe(1);
         expect(m.mv.estimatedLeadMs(T0 + 3590)).toBe(0);
@@ -3333,7 +3260,7 @@ describe('shell/movement', () => {
       }
 
       it('resetSenderForReconnect clears the unsettled count, and after a fresh seed a held press walks as on a first connection [wr261204-x2.11]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const run = floorRun(zoneOf(m, 0), 3);
         const old = seed(m, run.from, run.dir);
         m.mv.step(run.dir);
@@ -3364,7 +3291,7 @@ describe('shell/movement', () => {
       });
 
       it('a call made before resetSenderForReconnect that settles after it changes no unsettled count [wr261204-x2.11]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const run = floorRun(zoneOf(m, 0), 3);
         const old = seed(m, run.from, run.dir);
         m.mv.step(run.dir);
@@ -3387,7 +3314,7 @@ describe('shell/movement', () => {
       });
 
       it('noteRejoinHydrated with no reset before it sends no releaseMove (a first connection, a second tab) [wr261204-x2.11]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const link = join(m);
         m.mv.noteRejoinHydrated(true);
         expect(link.releases).toEqual([]);
@@ -3395,7 +3322,7 @@ describe('shell/movement', () => {
       });
 
       it('noteRejoinHydrated after a same-identity reset, rows alive and nothing pressed, sends exactly one releaseMove; a second call sends none [wr261204-x2.11]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         join(m);
         const link = rejoin(m, true);
         m.mv.noteRejoinHydrated(true);
@@ -3407,7 +3334,7 @@ describe('shell/movement', () => {
       });
 
       it('noteRejoinHydrated after a reset under another identity sends no releaseMove [wr261204-x2.11]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         join(m);
         const link = rejoin(m, false);
         m.mv.noteRejoinHydrated(true);
@@ -3416,7 +3343,7 @@ describe('shell/movement', () => {
       });
 
       it('noteRejoinHydrated with no rows alive sends no releaseMove [wr261204-x2.11]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         join(m);
         const link = rejoin(m, true);
         m.mv.noteRejoinHydrated(false);
@@ -3425,7 +3352,7 @@ describe('shell/movement', () => {
       });
 
       it('noteRejoinHydrated after a press has gone out on the new link sends no releaseMove [wr261204-x2.11]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         join(m);
         const link = rejoin(m, true);
         m.mv.reconcileFromStore();
@@ -3436,7 +3363,7 @@ describe('shell/movement', () => {
       });
 
       it('a Step sent with nothing held owes a release the next frame sends [wr261204-x2.11]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const link = join(m);
         m.mv.step('East');
         m.mv.stepWorldFrame(T0 + 16);
@@ -3444,7 +3371,7 @@ describe('shell/movement', () => {
       });
 
       it('resetSenderForReconnect forgets an owed release: no frame after it sends one [wr261204-x2.11]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const old = join(m);
         m.mv.step('East');
         const link = rejoin(m, false);
@@ -3455,7 +3382,7 @@ describe('shell/movement', () => {
       });
 
       it('resetSenderForReconnect drops a held zone switch: no later frame switches [wr261204-x2.11]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const run = floorRun(zoneOf(m, 0), 2);
         const link = seed(m, run.from, run.dir);
         const s = { base: T0, period: P16 };
@@ -3474,7 +3401,7 @@ describe('shell/movement', () => {
       });
 
       it('resetSenderForReconnect drops a kept press: no frame on the new link sends it [wr261204-x2.11]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const door = doorPath(zoneOf(m, 0));
         const old = seed(m, door.c, door.dir);
         const s = { base: T0, period: P16 };
@@ -3495,7 +3422,7 @@ describe('shell/movement', () => {
       });
 
       it('noteRejoinHydrated after a same-identity reset sends no releaseMove while the link is frozen [wr261204-x2.11]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         join(m);
         const link = rejoin(m, true);
         link.state.frozen = true;
@@ -3505,7 +3432,7 @@ describe('shell/movement', () => {
       });
 
       it('a press sent on the dropped link leaves the release noteRejoinHydrated sends after a same-identity reset [wr261204-x2.11]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const old = join(m);
         m.mv.sendIntent({ Face: 'East' });
         expect(old.calls, 'fixture: the press went on the first link').toHaveLength(1);
@@ -3514,16 +3441,6 @@ describe('shell/movement', () => {
         expect(link.releases).toEqual([{}]);
         expect(old.releases).toEqual([]);
         expect(m.mv.releaseSendCount).toBe(1);
-      });
-
-      it('on the ack sender a same-identity reset arms no release: noteRejoinHydrated with the rows alive sends no releaseMove [wr261204-x2.11]', async () => {
-        const m = await fresh();
-        join(m);
-        const before = m.mv.releaseSendCount;
-        const link = rejoin(m, true);
-        m.mv.noteRejoinHydrated(true);
-        expect(link.releases).toEqual([]);
-        expect(m.mv.releaseSendCount - before).toBe(0);
       });
     });
 
@@ -3558,7 +3475,7 @@ describe('shell/movement', () => {
       }
 
       it('a zone switch while the own slide is drawn is held, and happens on the first frame at or after the tile change plus 200 plus one frame [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, s, landed } = await slideStarted(m);
         const at = rowInZone1(m, landed, T0 + 52);
         expect(m.mv.zoneSwapHeld()).toBe(true);
@@ -3573,7 +3490,7 @@ describe('shell/movement', () => {
       });
 
       it('while a zone switch is held the own entity is drawn every frame from the prediction [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, s, landed } = await slideStarted(m);
         rowInZone1(m, landed, T0 + 52);
         const walk = await walkFrames(m, link, s, 4, 14, true);
@@ -3589,7 +3506,7 @@ describe('shell/movement', () => {
       });
 
       it('while a zone switch is held reconcileFromStore does not reseed from the row [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { landed } = await slideStarted(m);
         rowInZone1(m, landed, T0 + 52);
         clock.t = T0 + 60;
@@ -3599,7 +3516,7 @@ describe('shell/movement', () => {
       });
 
       it('switchZone of the drawn zone drops a held switch: no later frame switches [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, s } = await slideStarted(m);
         clock.t = T0 + 52;
         m.mv.switchZone(1);
@@ -3612,7 +3529,7 @@ describe('shell/movement', () => {
       });
 
       it('with no slide running a zone switch is immediate [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const link = join(m);
         const s = { base: T0, period: P16 };
         await walkFrames(m, link, s, 0, 20, true);
@@ -3623,7 +3540,7 @@ describe('shell/movement', () => {
       });
 
       it('a held zone switch happens by the first frame at or after the row plus 200 plus 150 plus two frames, the slide still running [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const run = floorRun(zoneOf(m, 0), 3);
         const link = seed(m, run.from, run.dir);
         const s = { base: T0, period: P16 };
@@ -3650,7 +3567,7 @@ describe('shell/movement', () => {
       });
 
       it('after the own step onto a warp tile a held key sends no Step until 1,000 ms after that slot ends [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const door = doorPath(zoneOf(m, 0));
         const link = seed(m, door.c, door.dir);
         const s = { base: T0, period: P16 };
@@ -3713,7 +3630,7 @@ describe('shell/movement', () => {
       }
 
       it('a press made while the warp is awaited is kept, a later press replaces it, and it is sent once on a frame after the switch [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, walk, dir, second, sendsBefore } = await pressDuringWarp(m);
         expect(sendsBefore).toBe(1);
         const switched = firstFrameIn(walk, m.mv.rawMap.zone_id);
@@ -3732,7 +3649,7 @@ describe('shell/movement', () => {
       });
 
       it('a refusal of a kept press sent after the switch raises holdReplayRejectCount by one [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link } = await pressDuringWarp(m);
         expect(link.calls, 'fixture: the kept press is sent').toHaveLength(2);
         expect(m.mv.holdReplayRejectCount).toBe(0);
@@ -3742,14 +3659,14 @@ describe('shell/movement', () => {
       });
 
       it('introHeld is false with no slide running [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const link = join(m);
         await walkFrames(m, link, { base: T0, period: P16 }, 0, 20, true);
         expect(m.mv.introHeld(T0 + 330)).toBe(false);
       });
 
       it('introHeld is true until the tile change plus 200 plus one frame, then false [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const run = floorRun(zoneOf(m, 0), 2);
         const link = seed(m, run.from, run.dir);
         const s = { base: T0, period: P16 };
@@ -3767,7 +3684,7 @@ describe('shell/movement', () => {
       });
 
       it('introHeld turns false at the first ask plus 200 plus 150 plus two frames although moves are still to begin [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const run = floorRun(zoneOf(m, 0), 2);
         const link = seed(m, run.from, run.dir);
         await walkFrames(m, link, { base: T0, period: P16 }, 0, 1, true);
@@ -3782,7 +3699,7 @@ describe('shell/movement', () => {
       });
 
       it('a battle whose first show the intro hold kept back is shown by the frame on which the hold ends, with no batch after it [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const bf = await import('./battleFrame');
         const cp = await import('./commandPort');
         cp.installCommandPort({ dispatch: () => Promise.resolve(), applyStack: () => undefined });
@@ -3888,7 +3805,7 @@ describe('shell/movement', () => {
       });
 
       it('a reconcile of a row that agrees with the prediction keeps the warp wait: no Step goes until 1,000 ms after the slot onto the warp tile ends [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const t = fakeTelemetry();
         m.mv.adoptTelemetry(t.telemetry);
         const door = doorPath(zoneOf(m, 0));
@@ -3912,7 +3829,7 @@ describe('shell/movement', () => {
       });
 
       it('a reconcile of a row that corrects the prediction ends the warp wait: the held key steps again on the first frame at or after the reconcile plus 200 [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const t = fakeTelemetry();
         m.mv.adoptTelemetry(t.telemetry);
         const door = doorPath(zoneOf(m, 0));
@@ -3961,7 +3878,7 @@ describe('shell/movement', () => {
       }
 
       it('a held zone switch with a move still to begin is not made on the frame at the asking plus 366 and is made on the frame at the asking plus 382 [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, s, asked } = await switchHeldBehindTurn(m);
         expect(frameTime(s, 25), 'fixture: frame 25 is at the asking plus 366').toBe(asked + 366);
         expect(frameTime(s, 26), 'fixture: frame 26 is at the asking plus 382').toBe(asked + 382);
@@ -3976,7 +3893,7 @@ describe('shell/movement', () => {
       });
 
       it('a second switchZone to the pending zone later in the hold keeps the cap of the first asking [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, s, asked } = await switchHeldBehindTurn(m);
         await walkFrames(m, link, s, 3, 12, false);
         clock.t = T0 + 200;
@@ -3991,7 +3908,7 @@ describe('shell/movement', () => {
       });
 
       it('introHeld is true at the first ask plus 381 and false at plus 382 with moves still to begin [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const run = floorRun(zoneOf(m, 0), 2);
         const link = seed(m, run.from, run.dir);
         await walkFrames(m, link, { base: T0, period: P16 }, 0, 1, true);
@@ -4039,13 +3956,13 @@ describe('shell/movement', () => {
       }
 
       it('introHeld asked for a new walk after a hold its cap ended holds again [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const ask = await introHoldEndedByCap(m);
         expect(m.mv.introHeld(ask)).toBe(true);
       });
 
       it('a second intro hold ends at its own asking plus 382 with moves still to begin [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const ask = await introHoldEndedByCap(m);
         expect(m.mv.introHeld(ask)).toBe(true);
         expect(m.mv.introHeld(ask + 381)).toBe(true);
@@ -4075,7 +3992,7 @@ describe('shell/movement', () => {
       }
 
       it('a press while three inputs are unsettled and the lead is at most 490 is neither sent nor predicted, and goes once on the first frame after a call settles [wr261204-x2.8]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, s, dir, turn } = await threeTurnsUnsettled(m);
         const pending = m.mv.predictor.pendingCount;
         clock.t = T0 + 4;
@@ -4098,7 +4015,7 @@ describe('shell/movement', () => {
       });
 
       it('a later press while three inputs are unsettled replaces the one kept: only the latest goes once a call settles [wr261204-x2.8]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, s, dir, turn } = await threeTurnsUnsettled(m);
         clock.t = T0 + 4;
         m.mv.sendIntent({ Face: OPPOSITE[dir] });
@@ -4119,7 +4036,7 @@ describe('shell/movement', () => {
       });
 
       it('a kept press whose wait ends while three inputs are unsettled stays kept and goes once on the first frame after a call settles [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const run = floorRun(zoneOf(m, 0), 2);
         const link = seed(m, run.from, run.dir);
         const s = { base: T0, period: P16 };
@@ -4151,7 +4068,7 @@ describe('shell/movement', () => {
       });
 
       it('a press kept while three inputs are unsettled is dropped once older than 2,000 ms: a settle after that sends nothing [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, s, dir } = await threeTurnsUnsettled(m);
         clock.t = T0 + 4;
         m.mv.sendIntent({ Face: OPPOSITE[dir] });
@@ -4168,7 +4085,7 @@ describe('shell/movement', () => {
       });
 
       it('a kept press is dropped while a frame closes the movement gate: nothing is sent past its wait, nor once the frame closes [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const door = doorPath(zoneOf(m, 0));
         const link = seed(m, door.c, door.dir);
         const s = { base: T0, period: P16 };
@@ -4212,7 +4129,7 @@ describe('shell/movement', () => {
       }
 
       it('a kept press whose first sendable frame is exactly 2,000 ms after it is sent on that frame [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, press } = await pressKeptAt50(m);
         const walk = await walkFrames(m, link, { base: T0 + 50 + 2000, period: P16 }, 0, 5, true);
         expect(walk.sentAt).toEqual([0]);
@@ -4221,7 +4138,7 @@ describe('shell/movement', () => {
       });
 
       it('a kept press whose first sendable frame is 2,001 ms after it is never sent [wr261204-x2.12]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link } = await pressKeptAt50(m);
         const walk = await walkFrames(m, link, { base: T0 + 50 + 2001, period: P16 }, 0, 5, true);
         expect(walk.sentAt).toEqual([]);
@@ -4303,7 +4220,7 @@ describe('shell/movement', () => {
       }
 
       it('the step onto the predicted stop tile goes at a lead of 0, and no Step follows it over 2 s of a held key, every call answered [wr261204-m.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, s, walk } = await heldIntoStop(m, 130, true);
         expect(frameTime(s, 130) - frameTime(s, 1), 'fixture: over 2 s of frames').toBeGreaterThan(
           2000,
@@ -4314,14 +4231,14 @@ describe('shell/movement', () => {
       });
 
       it('the step onto the predicted stop tile goes, and no Step follows it over 2 s of a held key with that call unanswered [wr261204-m.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, walk } = await heldIntoStop(m, 130, false);
         expect(walk.sentAt).toEqual([1]);
         expect(link.calls).toEqual([stepCall('East', 1n)]);
       });
 
       it('with a grace of 2 the first grass step cannot start a battle: the second is the stop step and no Step follows it [wr261204-m.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const link = seatWithLead(m, GRASS_EDGE, 'East', {
           encounterHint: { left: GRASS_STEP, grace: 2 },
         });
@@ -4348,28 +4265,28 @@ describe('shell/movement', () => {
       }
 
       it('a press that steps past a pending stop is not sent [wr261204-m.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const link = await stopStepAnswered(m);
         m.mv.sendIntent({ Face: 'East' });
         expect(link.calls).toEqual([stepCall('East', 1n)]);
       });
 
       it('a Jump while a stop is pending is not sent [wr261204-m.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const link = await stopStepAnswered(m);
         m.mv.jump();
         expect(link.calls).toEqual([stepCall('East', 1n)]);
       });
 
       it('a turn in place while a stop is pending is sent [wr261204-m.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const link = await stopStepAnswered(m);
         m.mv.sendIntent({ Face: 'North' });
         expect(link.calls).toEqual([stepCall('East', 1n), faceCall('North', 2n)]);
       });
 
       it('with no hint a held Step waits while three inputs are unacknowledged, all answered, and goes on the frame after a row acknowledges one [wr261204-m.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         expect(
           m.wasm.encounter_horizon(),
           'the unacknowledged inputs a moving one waits behind',
@@ -4415,7 +4332,7 @@ describe('shell/movement', () => {
       }
 
       it('with no hint a press that steps waits while three inputs are unacknowledged, all answered, and the frame after a row acknowledges one sends it [wr261204-m.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const link = await threeStepsAnswered(m);
         m.mv.sendIntent({ Face: 'East' });
         expect(link.calls).toHaveLength(3);
@@ -4427,7 +4344,7 @@ describe('shell/movement', () => {
       });
 
       it('with no hint a Jump while three inputs are unacknowledged, all answered, is not sent, nor later [wr261204-m.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const link = await threeStepsAnswered(m);
         m.mv.jump();
         expect(link.calls).toHaveLength(3);
@@ -4438,7 +4355,7 @@ describe('shell/movement', () => {
       });
 
       it('with no hint a turn in place is sent while three inputs are unacknowledged [wr261204-m.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const link = await threeStepsAnswered(m);
         m.mv.sendIntent({ Face: 'North' });
         expect(link.calls).toHaveLength(4);
@@ -4446,7 +4363,7 @@ describe('shell/movement', () => {
       });
 
       it('with no hint a press that steps is sent while two inputs are unacknowledged [wr261204-m.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const link = seed(m, { x: 11, y: 9 }, 'East');
         frameOf(m, { base: T0, period: P16 }, 0);
         m.mv.step('East');
@@ -4464,7 +4381,7 @@ describe('shell/movement', () => {
       });
 
       it('with a player row and no own row nothing is sent, and the own row lets the held Step go [wr261204-m.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const link = connect(m);
         m.session.store.upsertPlayer({ ...PLAYER, leadLevel: IN_BAND_LEAD });
         holdKey(m, 'East');
@@ -4482,7 +4399,7 @@ describe('shell/movement', () => {
       });
 
       it('with an own row and no player row nothing is sent, and the player row lets the held Step go [wr261204-m.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const link = connect(m);
         ownRowOn(m, 11, 9, 'East');
         holdKey(m, 'East');
@@ -4503,7 +4420,7 @@ describe('shell/movement', () => {
       /** The held walk from the grass edge with one grass step of budget and a lead level of
        *  `leadLevel`, frames every 16 ms to T0 + 320, every call answered. */
       async function heldWalkAtLead(leadLevel: number): Promise<FakeLink> {
-        const m = await freshCadence();
+        const m = await fresh();
         const link = seatWithLead(
           m,
           GRASS_EDGE,
@@ -4529,7 +4446,7 @@ describe('shell/movement', () => {
       });
 
       it('a newer own row with no hint, the stop step still unacknowledged, lets the next held Step go on the next frame [wr261204-m.1]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, s } = await heldIntoStop(m, 40, true);
         expect(inputs(link), 'fixture: the stop step alone is sent').toEqual([
           moveInputToSdk({ Step: 'East' }),
@@ -4578,7 +4495,7 @@ describe('shell/movement', () => {
       }
 
       it('the held Step onto the predicted stop tile is not sent on any frame whose estimated lead is over 100 and goes on the first frame at or under it [wr261204-m.6]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, s, t0 } = await approachGrassEdge(m, { encounterHint: ONE_STEP_LEFT });
         expect(m.mv.estimatedLeadMs(t0 + 679)).toBe(101);
         expect(m.mv.estimatedLeadMs(t0 + 680)).toBe(100);
@@ -4601,7 +4518,7 @@ describe('shell/movement', () => {
       });
 
       it('at a lead over 100 a held Step that is not the stop step goes as the slide ends: one more grass step of budget [wr261204-m.6]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, s, t0 } = await approachGrassEdge(m, {
           encounterHint: { left: GRASS_STEP + 1, grace: 0 },
         });
@@ -4615,7 +4532,7 @@ describe('shell/movement', () => {
       });
 
       it('at a lead over 100 a held Step goes as the slide ends when the row has no hint [wr261204-m.6]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, s, t0 } = await approachGrassEdge(m, {});
         expect(
           m.mv.estimatedLeadMs(frameTime(s, 48)),
@@ -4627,7 +4544,7 @@ describe('shell/movement', () => {
       });
 
       it('the held Step onto the predicted stop tile goes on the frame whose estimated lead is exactly 100 [wr261204-m.6]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         expect(m.config.EFFECT_SEND_LEAD_MS).toBe(100);
         const link = seatWithLead(m, { x: 16, y: 9 }, 'North', { encounterHint: ONE_STEP_LEFT });
         const s = { base: T0, period: 10 };
@@ -4659,7 +4576,7 @@ describe('shell/movement', () => {
       });
 
       it('a press that steps onto the predicted stop tile at a lead over 100 is kept and sent once by the first frame at a lead of 100 [wr261204-m.6]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const link = seatWithLead(m, GRASS_EDGE, 'North', { encounterHint: ONE_STEP_LEFT });
         const s = { base: T0, period: 10 };
         frameOf(m, s, 0);
@@ -4680,7 +4597,7 @@ describe('shell/movement', () => {
       });
 
       it('a row that acknowledges the stop step on the stop tile with no hint lets the next held Step go on the very next frame [wr261204-m.2]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, s } = await heldIntoStop(m, 40, true);
         expect(inputs(link), 'fixture: the stop step alone is sent').toEqual([
           moveInputToSdk({ Step: 'East' }),
@@ -4692,7 +4609,7 @@ describe('shell/movement', () => {
       });
 
       it('a row that acknowledges the stop step on the stop tile with a relatched budget lets the next held Step go on the very next frame [wr261204-m.2]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, s } = await heldIntoStop(m, 40, true);
         expect(inputs(link), 'fixture: the stop step alone is sent').toEqual([
           moveInputToSdk({ Step: 'East' }),
@@ -4704,7 +4621,7 @@ describe('shell/movement', () => {
       });
 
       it('a newer row that does not yet acknowledge the stop step, with the same hint, lets no Step go [wr261204-m.2]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, s } = await heldIntoStop(m, 40, true);
         expect(inputs(link), 'fixture: the stop step alone is sent').toEqual([
           moveInputToSdk({ Step: 'East' }),
@@ -4734,7 +4651,7 @@ describe('shell/movement', () => {
       }
 
       it('while the acknowledged stop step owes its battle no held Step goes, and a row with no hint resumes the walk on the next frame [wr261204-m.6]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, s } = await stopOwed(m, true);
         holdKey(m, 'East');
         const owedWalk = await walkFrames(m, link, s, 21, 80, true);
@@ -4746,14 +4663,14 @@ describe('shell/movement', () => {
       });
 
       it('while the acknowledged stop step owes its battle a turn in place is not sent [wr261204-m.6]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link } = await stopOwed(m, true);
         m.mv.sendIntent({ Face: 'North' });
         expect(link.calls).toEqual([stepCall('East', 1n)]);
       });
 
       it('a row on a grass tile with budget and grace spent owes nothing when the input it acknowledges is a turn: a held floor Step goes [wr261204-m.6]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const link = seatWithLead(m, { x: 18, y: 9 }, 'East');
         const s = { base: T0, period: P16 };
         frameOf(m, s, 0);
@@ -4770,7 +4687,7 @@ describe('shell/movement', () => {
       });
 
       it('a prediction reset drops the owed stop: on the same row a held floor Step refused before it goes after it [wr261204-m.6]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, s } = await stopOwed(m, true);
         holdKey(m, 'West');
         const owedWalk = await walkFrames(m, link, s, 21, 30, true);
@@ -4784,7 +4701,7 @@ describe('shell/movement', () => {
       });
 
       it('a reconnect drops the owed stop: a held floor Step refused before it goes after it [wr261204-m.6]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, s } = await stopOwed(m, true);
         holdKey(m, 'West');
         const owedWalk = await walkFrames(m, link, s, 21, 30, true);
@@ -4796,7 +4713,7 @@ describe('shell/movement', () => {
       });
 
       it('the rejection of the stop step drops the owed stop: on the next row a held floor Step refused before it goes [wr261204-m.6]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, s } = await stopOwed(m, false);
         holdKey(m, 'West');
         const owedWalk = await walkFrames(m, link, s, 21, 30, false);
@@ -4810,7 +4727,7 @@ describe('shell/movement', () => {
       });
 
       it('a frame drawn with the movement gate closed drops the owed stop: once it reopens a held floor Step refused before goes [wr261204-m.6]', async () => {
-        const m = await freshCadence();
+        const m = await fresh();
         const { link, s } = await stopOwed(m, true);
         holdKey(m, 'West');
         const owedWalk = await walkFrames(m, link, s, 21, 30, true);

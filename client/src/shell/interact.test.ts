@@ -789,7 +789,6 @@ describe('shell/interact: the world interaction, reached through the module', ()
     ]);
     m.movement.predictor.reconcile(
       { pos: { x: 5, y: 6 }, facing: 'North', action: 'Idle', move_started_at: 0 },
-      [],
       0,
       clock.now,
     );

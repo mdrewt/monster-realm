@@ -2,9 +2,9 @@
 //
 // Binds the tested pure cores into the live one-way flow:
 //   server --(SDK rows)--> connection adapter --> AuthoritativeStore  (truth in)
-//   input  --> Predictor (predict via the SAME wasm rule) + send intent reducers
-//   batch-applied --> Predictor.reconcile (4-step against a coherent snapshot)
-//   rAF    --> Predictor.drain --> WorldRenderer.render (own=predicted, remote=auth)
+//   input  --> DatedPredictor (predict via the SAME wasm rule) + send intent reducers
+//   batch-applied --> DatedPredictor.reconcile (against a coherent snapshot)
+//   rAF    --> DatedPredictor.drain --> WorldRenderer.render (own=predicted, remote=auth)
 //
 // The own character renders from its self-owned slide clock (fractional sub-tile)
 // and each remote from its watcher on the server clock, via RenderResolver.
@@ -156,7 +156,6 @@ import {
   adoptTelemetry,
   introHeld,
   noteRejoinHydrated,
-  owed,
   rawMap,
   reconcileFromStore,
   releaseOnFocusLoss,
@@ -917,9 +916,6 @@ async function main(): Promise<void> {
       resetPredictionState();
       // The server clock is per connection: this one's write stamps start the estimate over.
       serverClock.forgetWrites();
-      // A reducer call issued on the dropped socket may never settle, so nothing sent on it
-      // can still be owed on this one.
-      owed.clear();
       resetSenderForReconnect(sameIdentity);
       // The stack closes what the reset drops (so-1): synced first, so an overlay shown since the
       // last sync is a frame too, then every frame `reconnectSweep` names is popped and closed

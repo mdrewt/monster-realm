@@ -157,9 +157,7 @@ function recordListeners(target: EventTarget): void {
 
 let opts: ConnectionOptions;
 
-/** Boot main.ts on the movement sender `sender` (the ack-paced one unless a test names another). */
-async function boot(sender: 'ack' | 'cadence' = 'ack'): Promise<void> {
-  vi.stubEnv('VITE_MR_MOVE_SENDER', sender);
+async function boot(): Promise<void> {
   H.connectOpts = null;
   H.sends = [];
   H.calls = [];
@@ -182,8 +180,8 @@ async function boot(sender: 'ack' | 'cadence' = 'ack'): Promise<void> {
   );
 }
 
-async function bootReady(sender: 'ack' | 'cadence' = 'ack'): Promise<void> {
-  await boot(sender);
+async function bootReady(): Promise<void> {
+  await boot();
   opts.onReady(H.identity);
 }
 
@@ -469,7 +467,6 @@ describe('main.ts reconnect closes through the stack (runtime, so-1)', { sequent
     while (restorers.length > 0) restorers.pop()?.();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
     raf.cb = null;
     window.history.replaceState(null, '', '/');
     document.body.replaceChildren();
@@ -1267,14 +1264,13 @@ describe('main.ts rejoin release on the cadence sender', { sequential: true }, (
     while (restorers.length > 0) restorers.pop()?.();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
     raf.cb = null;
     window.history.replaceState(null, '', '/');
     document.body.replaceChildren();
   });
 
   it('the first connection sends no releaseMove when its snapshot holds the own player row [wr261204-x2.11]', async () => {
-    await bootReady('cadence');
+    await bootReady();
     server(1000);
     opts.onHydrated();
     await flush();
@@ -1282,7 +1278,7 @@ describe('main.ts rejoin release on the cadence sender', { sequential: true }, (
   });
 
   it('a reconnect of the same identity whose snapshot holds the own player row sends exactly one releaseMove, and a later hydration none [wr261204-x2.11]', async () => {
-    await bootReady('cadence');
+    await bootReady();
     server(1000);
     opts.onHydrated();
     opts.store.reset();
@@ -1298,7 +1294,7 @@ describe('main.ts rejoin release on the cadence sender', { sequential: true }, (
   });
 
   it('a reconnect whose snapshot holds no own player row sends no releaseMove [wr261204-x2.11]', async () => {
-    await bootReady('cadence');
+    await bootReady();
     server(1000);
     opts.onHydrated();
     opts.store.reset();
@@ -1309,7 +1305,7 @@ describe('main.ts rejoin release on the cadence sender', { sequential: true }, (
   });
 
   it('a reconnect under another identity sends no releaseMove although its player row is in the snapshot [wr261204-x2.11]', async () => {
-    await bootReady('cadence');
+    await bootReady();
     server(1000);
     opts.onHydrated();
     opts.store.reset();
@@ -1328,7 +1324,7 @@ describe('main.ts rejoin release on the cadence sender', { sequential: true }, (
   });
 
   it('main installs the intro hold: a battle arriving while the own slide is drawn shows on the first frame at or after the slide end plus one frame [wr261204-x2.12]', async () => {
-    await bootReady('cadence');
+    await bootReady();
     server(1000);
     // Frames every 16 ms from 1000.
     const frameAt = (k: number): void => frame(1000 + 16 * k);

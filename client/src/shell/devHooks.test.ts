@@ -550,11 +550,10 @@ describe('shell/devHooks: snapshot()', () => {
     vi.unstubAllEnvs();
   });
 
-  it('reports the step interval and the queue cap of the config', async () => {
+  it('reports the step interval of the config', async () => {
     const m = await fresh();
     const snap = m.hooks.snapshot();
     expect(snap.stepMs).toBe(m.config.STEP_MS);
-    expect(snap.queueCap).toBe(m.config.QUEUE_CAP);
   });
 
   it('reads the identity live: a later adoptIdentity shows in the next snapshot', async () => {

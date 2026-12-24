@@ -1,13 +1,12 @@
 // heldKeys.ts — tiny pure held-direction tracking for the integrated loop (M8.6c),
 // plus the hold-commit tap/hold discrimination: a stack-top dir is only
 // eligible for CONTINUATION once it has been physically held for the commit threshold,
-// which is what closes the r2 "one tap moves 2 tiles" defect. The keydown's FIRST step
-// stays ungated — the threshold gates CONTINUATION only (the two main.ts re-issue
-// emitters), never the immediate step.
+// which is what closes the r2 "one tap moves 2 tiles" defect. The keydown's FIRST input
+// stays ungated — the threshold gates CONTINUATION only (the frame loop's held step in
+// shell/movement.ts), never the press.
 //
-// Extracted so the held-key fallback + re-issue dedup are
-// unit-testable — main.ts is the thin e2e-only wiring. No DOM, no clock: both times
-// (press stamp and decision instant) are injected parameters.
+// Extracted so the held-key fallback is unit-testable — the shell is the thin wiring.
+// No DOM, no clock: both times (press stamp and decision instant) are injected parameters.
 import type { WasmDirection } from '../convert/convert';
 
 /** One captured held entry (dir + its ORIGINAL press stamp). Not exported: callers
@@ -108,16 +107,4 @@ export class HeldDirections {
     if (top === undefined) return undefined;
     return nowMs - top.pressedAtMs >= this.#holdCommitMs ? top.dir : undefined;
   }
-}
-
-/**
- * Pure dedup decision for the frame-loop CONTINUATION re-issue: returns `active`
- * iff a held dir exists AND it is not already the queue tail (else undefined → do
- * not enqueue).
- */
-export function reissueDir(
-  active: WasmDirection | undefined,
-  lastQueuedDir: WasmDirection | undefined,
-): WasmDirection | undefined {
-  return active !== undefined && active !== lastQueuedDir ? active : undefined;
 }
