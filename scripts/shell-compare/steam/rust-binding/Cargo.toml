@@ -1,0 +1,15 @@
+# What the Tauri app's Steamworks binding gives under the Steam client (src/main.rs). A probe of
+# scripts/shell-compare, built only where it is run (Windows, beside Steam); the empty workspace
+# table keeps it out of the repository's Cargo workspace, whose gate must not need Steam's library.
+[package]
+name = "shell-compare-steam-binding"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[dependencies]
+# The version desktop/tauri/src-tauri pins.
+steamworks = "=0.13.1"

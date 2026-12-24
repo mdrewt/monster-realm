@@ -2665,31 +2665,49 @@ access).
 sandboxed, context-isolated window exposes the shell document as a read-only `__MR_SHELL_CONFIG__` before
 the page's first script runs. The shell starts the bundled server as a child of Electron's main process
 and stops it when the app quits. Steamworks calls stay in the main process, which calls `steamworks.js`'s
-`electronEnableSteamOverlay()` before the app is ready. The Electron app is `desktop/electron`; it does not
-start a server yet.
+`electronEnableSteamOverlay()` before the app is ready. On Windows the page draws through Direct3D 11:
+the app passes no `--use-angle` switch. The Electron app is `desktop/electron`; it does not start a
+server yet.
 
-**Why.** The shell must not fork the client, and the engine it renders in decides whether the e2e suite's
-coverage carries over. Electron ships Chromium, the only engine family the suite runs; Tauri renders in
-WebView2 on Windows but in WKWebView on macOS and WebKitGTK on Linux and the Steam Deck. Early access
-is the Steam build, and the Steam overlay must work in it. On Windows the overlay draws over an Electron
-window, opens on Shift+Tab and takes a click with that one call. Over a Tauri window no WebView2 argument
-tried gave an overlay that Shift+Tab opens or closes; the one route found is a transparent Direct3D
-window that the Tauri process keeps over the page, opens the overlay for when the page relays Shift+Tab,
-and hands the keyboard to while it is open. A launcher that opens the system browser has no window to draw
-it over. Weighting the engine and Steam highest, and scoring the overlay from documentation, a judge ranked
-Electron first of the three; unweighted the launcher leads by a point. What Electron pays is size, and what
-its `--in-process-gpu` costs is not measured.
+**Why.** The shell must not fork the client, the engine it renders in decides whether the suites'
+coverage carries over, and the player it is chosen for may have a less powerful machine than the one
+it is built on. The Electron app and the Tauri app were measured like for like on one Windows machine
+(2026-12-23), with no cap and with the app's whole process tree held to four logical processors, one
+processor's time and 1 GiB. Both drew every frame of a 144 Hz display either way, and neither reached
+either cap. Under the cap Electron's tree used 22.1% of a processor and 130 MiB and showed its first
+frame 598 ms after starting, the time at the address form left out; Tauri's used 25.2% and 151 MiB and
+took 1,092 ms. Tauri's one lead is size, 2.9 MiB to download against 119 MiB, because it draws in the
+system's engine (WebView2, WebKitGTK, WKWebView). The measured figures do not decide it: scored by a
+rule fixed before the counted runs, they favour Tauri by two points of 75, Electron ahead on what runs
+under the cap and Tauri further ahead on the download. Two judged criteria decide it, what the choice
+costs the work still to build and the engine the page runs on: the small download is paid with engines
+no suite here has run on, no Steam binding outside Windows, and the bundled server's child process, the
+worlds and the sign-in hand-off built again in Rust. Of 135 points, Electron on every system scores 104,
+Tauri on every system scores 89, Tauri on Windows, Electron on Linux and macOS scores 92. Read as
+hard on Electron as the rule allows, the totals are 98, 91 and 96. On Linux with no GPU the two engines took different
+paths: Chromium refused WebGL and the Electron app drew the client's 2D canvas at 60 frames a second for
+14% of a processor; WebKitGTK drew WebGL in software and the Tauri app took two and a half processors to
+hold 60 and fell to 47 under the cap. The Steam overlay opens and closes over both apps on Windows, over
+Electron with the one call above and over Tauri through a second window the app keeps over the page.
+The cap withholds this machine's processors and memory and does not slow them: no slower processor,
+integrated GPU, 60 Hz display, Steam Deck or Mac was measured, and installed size, 363 MiB against 11
+beside an engine the system supplies, is in no criterion.
 
-**Rules out.** A system-webview shell (Tauri) while the e2e suite runs Chromium only; shipping the Steam
-build as a launcher plus the player's own browser; delivering the shell document in the desktop build by
-a fetch, by editing the bundle's `index.html`, or with context isolation off; Steamworks or Node APIs
-in the page; an Electron shell that starts without both switches `electronEnableSteamOverlay()` sets
-(`--in-process-gpu`, `--disable-direct-composition`): in the starts measured no other combination gave an
-overlay that Shift+Tab opens, and `--in-process-gpu` alone left the window empty. On Windows the overlay
-does not rule Tauri out. A like-for-like comparison of the two shells that also measures the Steam Deck can
-reverse this entry; the shell is Electron until one does.
+**Rules out.** A system-webview shell (Tauri) as the Steam build, on every system or on Windows alone;
+shipping the Steam build as a launcher plus the player's own browser, which has no window for the
+overlay or Steam Input; delivering the shell document in
+the desktop build by a fetch, by editing the bundle's `index.html`, or with context isolation off;
+Steamworks or Node APIs in the page; an Electron shell that starts without both switches
+`electronEnableSteamOverlay()` sets (`--in-process-gpu`, `--disable-direct-composition`): in the starts
+measured no other combination gave an overlay that Shift+Tab opens, and `--in-process-gpu` alone left
+the window empty; `--use-angle=vulkan` in the Electron app on Windows, under which, in the one start
+that opened it, Steam's overlay drew nothing and the page all but stopped while it was open. What would
+reverse this entry: the operator weighing download and installed size above the two judged criteria; or
+the same comparison on a machine where frame time, CPU or memory separates the apps the other way (a
+slower processor, an integrated GPU, the Steam Deck), with the Tauri app's suite passing on each engine
+it would ship on and a Steam binding where Steam runs.
 
-The judge's scores, the measurements and their conditions: `docs/local-play.md` section 2.
+The rule, the scores, the measurements and their conditions: `docs/local-play.md` section 2.
 
 ## A desktop shell's rules are one Rust crate; Electron's main process runs it as wasm
 
@@ -2715,9 +2733,9 @@ nothing that decides. A judge scored this layout first of four from one dossier
 launcher or the game) that the shell's process then trusts; a policy built from text that did not
 come through `world_origin`; copying the resolver into Rust. A shell's own part may refuse more (a
 request for another host on its scheme, a call from a frame that is not its window's) and decides
-nothing the crate decides. If the comparison keeps Electron and the crate is ported to TypeScript, the
-vectors are the port's oracle. A packaged Electron app that cannot load wasm in its main process
-would reverse this entry; no packaged start exists yet.
+nothing the crate decides. If the crate is ported to TypeScript, the vectors are the port's oracle. A packaged Electron app that cannot load wasm in its main process
+would reverse this entry. Packaged as a plain tree it loads it, on Windows and on Linux
+(`docs/local-play.md` section 2); no start of an app packed into an archive exists yet.
 
 ## The game page's policy allows `'unsafe-eval'`, and names the world's server over `ws` and `http`
 

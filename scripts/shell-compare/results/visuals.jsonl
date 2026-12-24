@@ -1,0 +1,10 @@
+{"platform":"windows","picture":"screen capture of the client area","a":"electron-first-unconstrained-1","b":"tauri-first-unconstrained-1","sizeA":"1280x720","sizeB":"1280x720","meanPerChannel":0.2396,"changedShare":0.00564}
+{"platform":"windows","picture":"the page through its driver","a":"electron-first-unconstrained-1","b":"tauri-first-unconstrained-1","sizeA":"1280x720","sizeB":"1280x720","meanPerChannel":0.2392,"changedShare":0.0056}
+{"platform":"windows","picture":"screen capture of the client area","a":"electron-first-low-end-1","b":"tauri-first-low-end-1","sizeA":"1280x720","sizeB":"1280x720","meanPerChannel":0.3026,"changedShare":0.0068}
+{"platform":"windows","picture":"the page through its driver","a":"electron-first-low-end-1","b":"tauri-first-low-end-1","sizeA":"1280x720","sizeB":"1280x720","meanPerChannel":0.2857,"changedShare":0.00635}
+{"platform":"windows","picture":"screen capture of the client area","a":"electron-first-unconstrained-1","b":"electron-first-unconstrained-2","sizeA":"1280x720","sizeB":"1280x720","meanPerChannel":0,"changedShare":0}
+{"platform":"windows","picture":"the page through its driver","a":"electron-first-unconstrained-1","b":"electron-first-unconstrained-2","sizeA":"1280x720","sizeB":"1280x720","meanPerChannel":0,"changedShare":0}
+{"platform":"windows","picture":"screen capture of the client area","a":"tauri-first-unconstrained-1","b":"tauri-first-unconstrained-2","sizeA":"1280x720","sizeB":"1280x720","meanPerChannel":0.2345,"changedShare":0.00479}
+{"platform":"windows","picture":"the page through its driver","a":"tauri-first-unconstrained-1","b":"tauri-first-unconstrained-2","sizeA":"1280x720","sizeB":"1280x720","meanPerChannel":0.2342,"changedShare":0.00476}
+{"platform":"linux","picture":"the page through its driver","a":"electron-first-unconstrained-1","b":"tauri-first-unconstrained-1","sizeA":"1280x720","sizeB":"1280x720","meanPerChannel":0.7676,"changedShare":0.01114}
+{"platform":"linux","picture":"the page through its driver","a":"electron-first-low-end-1","b":"tauri-first-low-end-1","sizeA":"1280x720","sizeB":"1280x720","meanPerChannel":0.7947,"changedShare":0.01177}
