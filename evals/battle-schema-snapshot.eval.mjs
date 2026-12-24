@@ -23,7 +23,8 @@
 //     "consolidation" key holding one of DECLARED_CONSOLIDATIONS that neither the
 //     merge-base baseline nor the merge-base copy of DECLARED_CONSOLIDATIONS
 //     holds. A marker that merge-base list already holds is spent: layer 2 runs
-//     and the marker is reported. `--write` never writes the key, so the slice
+//     and the marker is reported, unless the baseline equals its merge-base copy,
+//     marker included. `--write` never writes the key, so the slice
 //     that consolidates adds it by hand, in both baselines, and the next schema
 //     change drops it.
 //
@@ -286,8 +287,9 @@ export function consolidationOf(prev, next, prevDeclared) {
 
 // Layer 2 for a whole baseline file: nothing for a consolidation this branch declares, else
 // `appendOnly` over the two files' entries. A marker is also a violation when it names no declared
-// consolidation, when the merge-base list cannot be read, when that list already holds it (spent),
-// and when it is the merge-base copy's own once the entries differ.
+// consolidation, when the merge-base list cannot be read, when that list already holds it (spent)
+// unless `next` equals `prev` marker included, and when it is the merge-base copy's own once the
+// entries differ.
 export function mergeBaseViolations(prev, next, appendOnly, prevDeclared) {
   if (consolidationOf(prev, next, prevDeclared) !== null) return [];
   const p = splitConsolidation(prev);
@@ -335,8 +337,8 @@ function git(args) {
   return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
 }
 
-// The commit both merge-base reads come from: merge-base(HEAD, origin/master), else
-// origin/master, else null.
+// The commit a merge-base read comes from: merge-base(HEAD, origin/master), else origin/master,
+// else null.
 function prevRef() {
   for (const args of [
     ['merge-base', 'HEAD', 'origin/master'],
