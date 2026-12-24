@@ -1,0 +1,62 @@
+[
+  {
+    "id": 7,
+    "label": "What works under Steam on Windows",
+    "weight": 3,
+    "scores": {
+      "E": 3,
+      "T": 3,
+      "S": 3
+    }
+  },
+  {
+    "id": 8,
+    "label": "Visuals",
+    "weight": 1,
+    "scores": {
+      "E": 5,
+      "T": 5,
+      "S": 5
+    }
+  },
+  {
+    "id": 9,
+    "label": "The graphics backend on Windows",
+    "weight": 1,
+    "scores": {
+      "E": 3,
+      "T": 3,
+      "S": 3
+    }
+  },
+  {
+    "id": 10,
+    "label": "Playable on Linux and macOS",
+    "weight": 3,
+    "scores": {
+      "E": 2,
+      "T": 1,
+      "S": 2
+    }
+  },
+  {
+    "id": 11,
+    "label": "What the choice costs the work still to build and keep",
+    "weight": 2,
+    "scores": {
+      "E": 4,
+      "T": 1,
+      "S": 1
+    }
+  },
+  {
+    "id": 12,
+    "label": "The engine the page runs on",
+    "weight": 2,
+    "scores": {
+      "E": 5,
+      "T": 1,
+      "S": 1
+    }
+  }
+]

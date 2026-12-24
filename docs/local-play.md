@@ -107,9 +107,9 @@ This section quotes the licence files, records the licensor's clarification the 
 ## 2. Desktop shell
 
 Chosen shell: Electron. The decision and what it rules out are in `DECISIONS.md`; this section is
-the evidence. An Electron app and a Tauri app are both built, to be compared like for like
-(operator, monster-realm#1063); their layout, shared core and render surfaces are in
-`docs/refactors/desktop-shells.md`.
+the evidence. An Electron app and a Tauri app are both built, and the last part of this section
+compares them like for like (operator, monster-realm#1063) and keeps Electron; their layout,
+shared core and render surfaces are in `docs/refactors/desktop-shells.md`.
 
 A judge scored three candidates from one evidence dossier, 1 (poor) to 5 (excellent) per criterion.
 The weights (in brackets) were fixed before scoring: the engine the client renders in and the Steam
@@ -699,7 +699,8 @@ by these anchors; a score between two anchors is the judge's to give with its re
 
 The split design takes the Tauri app's scores for criteria 1 to 9, which are Windows', and its
 own for 10 to 12. The weights sum to 27, so the most a design can score is 135. A tie goes to the
-higher sum over criteria 1 to 5, the less powerful machine's, and then to the smaller download.
+higher sum over criteria 1 to 5, the capped figures' and the download's, and then to the smaller
+download.
 Where the evidence for a judged criterion is not measured for a design, the design scores the
 lowest anchor that evidence does not exclude.
 
@@ -850,7 +851,9 @@ ship Vulkan on Windows today, and both draw through Direct3D 11.
 | Tauri | 14 of 14 | 14 of 14 | 14 of 14 | 14 of 14 | 14 of 14 | 5 | 14 of 14 |
 
 An app keeps one identity for a profile directory: Electron's six are its four first starts, its
-runs and its Vulkan runs, Tauri's five its four first starts and its runs. Each app's own
+runs and its Vulkan runs, Tauri's five its four first starts and its runs. The Electron app in
+every start is a packaged tree, Electron's own files with the app under `resources/app` and no
+archive, and its main process loads the shared core's wasm from there on Windows and on Linux. Each app's own
 Steamworks binding was asked, outside the app, for what neither app asks yet (`steamworks.js`
 0.4.0 from Node, the `steamworks` crate 0.13.1 from a Rust program, Steam signed in under app id
 480):
@@ -954,7 +957,61 @@ a crowd of players or any load but one player walking beside two standing charac
 longer than 60 seconds, so memory growth. The apps installed from their installers or started
 from the Steam library. Power draw and battery life. The Steam Deck, Linux with a GPU, and Linux
 under Steam. macOS. Windows 10, and a Windows without the WebView2 runtime. Each app's package
-signed. The bundled server beside either app, which neither starts yet.
+signed. The bundled server beside either app, which neither starts yet. The Electron app packed
+into an archive. A click inside the open overlay (the earlier parts sent one, to the Tauri app
+and to the Electron probe's shell). A Linux start of the Electron app on a GPU, which is what
+would decide whether it passes its Vulkan switches there: the app passes none.
+
+**The score.** Criteria 1 to 6 are `score.mjs`'s, from the Windows rows and sizes. Criteria 7 to
+12 are a judge's, given this part with no score and no choice in it.
+
+| Criterion | Weight | Electron | Tauri | E | T | S |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1. Low-end: frame time, 95th percentile (ms) | 3 | 7.00 | 7.00 | 5 | 5 | 5 |
+| 2. Low-end: CPU of the process tree (% of one processor) | 3 | 22.1 | 25.2 | 5 | 4 | 4 |
+| 3. Low-end: memory of the process tree (MiB) | 3 | 130 | 151 | 5 | 4 | 4 |
+| 4. Download: the app as one zstd-19 stream (MiB) | 3 | 119.1 | 2.9 | 1 | 5 | 5 |
+| 5. Low-end: start to first frame (ms) | 2 | 598 | 1092 | 5 | 3 | 3 |
+| 6. No cap: the four figures of 1, 2, 3 and 5, their scores averaged | 1 | 7.00 / 21.7 / 143 / 426 | 7.00 / 26.2 / 155 / 583 | 5 | 5 | 5 |
+| 7. What works under Steam on Windows | 3 | read | read | 3 | 3 | 3 |
+| 8. Visuals | 1 | read | read | 5 | 5 | 5 |
+| 9. The graphics backend on Windows | 1 | read | read | 3 | 3 | 3 |
+| 10. Playable on Linux and macOS | 3 | read | read | 2 | 1 | 2 |
+| 11. What the choice costs the work still to build and keep | 2 | read | read | 4 | 1 | 1 |
+| 12. The engine the page runs on | 2 | read | read | 5 | 1 | 1 |
+| Total, of 135 |  |  |  | 104 | 89 | 92 |
+
+What decided each judged criterion, and what the judge named as open:
+
+- _7, under Steam._ Everything in the top anchor holds for both apps, and each holds the overlay
+  only through something the other does not need: Electron through
+  `--disable-direct-composition`, which turns a drawing path off, Tauri through a surface of its
+  own and a Shift+Tab its page relays. Both score 3, so the criterion separates nothing.
+- _8, visuals._ The same canvas, and captures 0.24 and 0.30 apart against the anchor's 3.
+- _9, the backend._ Both ship Direct3D 11 on the GPU. Vulkan breaks the overlay under Electron
+  and composites in software under WebView2.
+- _10, Linux and macOS._ For every design no macOS app was built, no engine was measured drawing
+  on a Linux GPU, and no suite runs on macOS: three points off. The Tauri app also links no Steam
+  binding outside Windows, a fourth.
+- _11, the cost._ The slices still to build are written for an Electron main process, and under
+  Electron change in their paths alone (4; 5 if paths every design owes do not count, 3 if an
+  archive-packed app cannot load the shared core). Under Tauri the bundled server's child process
+  and gate, the worlds and the sign-in hand-off move into the Rust process, more than three
+  slices, and an overlay surface on Linux and macOS is work nobody has shown feasible (1; 2 if it
+  is). The split design builds each of them twice and keeps two apps (1).
+- _12, the engine._ Electron ships one Chromium, the one its desktop suite runs on (5). The Tauri
+  app's suite has never run on WebView2 or on WKWebView (1), which holds for the split design's
+  Windows half too (1; 3 once that suite passes on WebView2).
+
+Of 135 points, Electron on every system scores 104, Tauri on every system scores 89, Tauri on Windows, Electron on Linux and macOS scores 92. The shell stays Electron.
+
+The figures alone favour Tauri by two points, 65 against 63 of 75: its download is a fortieth of
+Electron's, which outweighs a seventh more CPU, a sixth more memory and a first frame that takes
+nearly twice as long under the cap. The readings turn it. The small download is paid for with
+engines no suite here has run on, no Steam binding off Windows, and the later slices built again
+in Rust. What the judge left open does not change the order: at its worst for Electron and best
+for the others (criterion 11 at 3 for Electron and 2 for Tauri, criterion 12 at 3 for the split
+design) the totals are 102, 91 and 96.
 
 ## 3. Sign-in
 

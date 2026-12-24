@@ -11,7 +11,7 @@ holds its Steamworks binding and overlay surface on Windows alone (section 6).
 It stands on the overlay record and the two measurements of `docs/local-play.md` section 2, on the
 host seam and the shell bridge of `docs/refactors/client-platform.md`, and on two decisions in
 `docs/DECISIONS.md`: "The desktop shell is Electron; a preload script hands the client its
-connection", which stands until the comparison records its result, and "The client reaches its
+connection", which the comparison kept (`docs/local-play.md` section 2), and "The client reaches its
 host through ports cut where a second host needs one; a shell supplies them through one page
 global". A claim about a shell that was not run here says "read" and names its source, or says
 "not measured". What is read of Tauri's source is its `dev` branch, which is not necessarily the
@@ -338,7 +338,7 @@ section's backend record.
 
 | Shell, system | The page draws through | The overlay draws on | Why, and what is not measured |
 |---|---|---|---|
-| Electron, Windows | **Vulkan**, through ANGLE (`--use-angle=vulkan` beside the two overlay switches), on the condition below; else Direct3D 11 through ANGLE | the window's own swap chain, in the main process | The shell can use Vulkan: with the three switches the page's WebGL 2 context and the compositor run on ANGLE's Vulkan backend in the main process (b2), and Steam's Vulkan overlay layer is installed for the GPU. Not measured: the overlay on that swap chain (Steam was closed and the host in use), and frame time against Direct3D 11. Seen in b2: no WebGPU adapter, and GPU rasterization reported unavailable, which would put the rasterizing of the page's HTML on the CPU (not measured) |
+| Electron, Windows | Direct3D 11 through ANGLE; Vulkan (`--use-angle=vulkan` beside the two overlay switches) failed the condition below | the window's own swap chain, in the main process | The shell can use Vulkan: with the three switches the page's WebGL 2 context and the compositor run on ANGLE's Vulkan backend in the main process (b2), and Steam's Vulkan overlay layer is installed for the GPU. Measured by the comparison: the same frame time as through Direct3D 11, and an overlay that draws nothing on that swap chain. Seen in b2: no WebGPU adapter, and GPU rasterization reported unavailable, which would put the rasterizing of the page's HTML on the CPU (not measured) |
 | Electron, Linux | **Vulkan**, through ANGLE on X11 (`--use-angle=vulkan` with the features `Vulkan`, `DefaultANGLEVulkan` and `VulkanFromANGLE`), on the condition below; else Chromium's default backend for Linux. Either way `--ozone-platform=x11 --in-process-gpu` | the window's own swap chain, in the main process | Chromium carries the backend on Linux (read: the feature names are in Chromium's `ui/gl/gl_switches.cc`; the set of three is the Arch wiki's Chromium page, written for Chromium 126). Steam's Linux overlay hooks Vulkan on X11 surfaces and GLX, not EGL and not Wayland surfaces (read: steam-for-linux issue 8020), so the window is an X11 one, and the GPU runs in the main process as the Windows overlay needed. Nothing is measured on Linux, the two switches included, and a CI run on a virtual display draws in software, which shows nothing about this. In the Steam Deck's game mode the overlay is a window of Steam's own that gamescope composites over the game (read: gamescope's `steamcompmgr.cpp`), so it does not depend on this |
 | Electron, macOS | **Metal**, through ANGLE, with `--in-process-gpu` | the window's Metal layer, in the main process | macOS has no Vulkan driver; a Vulkan layer over Metal would put a translation between ANGLE and the API it already targets. Valve's overlay documentation lists Metal among the APIs it supports (read: Steamworks' overlay page). Not measured: the backend Electron takes there, the switch, the overlay |
 | Tauri, Windows | **Direct3D 11**, through ANGLE, WebView2's default: the app passes no browser argument | a transparent **Direct3D 11** swap chain on a window the Tauri process owns, over the game window's client area | Measured in the app (`docs/local-play.md` section 2, "The Tauri app on Windows"). The page: with the three switches of b2 as browser arguments the page reads a Vulkan renderer, but WebView2 composites in software with WebGL read back, so the condition below fails and no argument is passed. The surface: it must be transparent, and of the host's two GPUs the NVIDIA one reports a pre-multiplied alpha mode for a Vulkan window surface while the integrated AMD one reports opaque only. One surface for every GPU is chosen, and Direct3D 11 is the only one measured to work (on the NVIDIA GPU). It carries an empty frame, so it does not decide what the page draws through. Not measured: a WebView2 hosting mode other than the windowed one `wry` uses, in which the app would own the swap chain the page is drawn into and need no second window |
@@ -352,11 +352,11 @@ backend.
 **How the Vulkan-first cells are settled.** In each app the page's backend is one switch set, so
 nothing is built twice.
 
-- *Electron, Windows.* The Electron app's slice runs two starts of the overlay probe with
-  `--use-angle=vulkan` (`tools\vulkan-overlay.ps1` beside the probes on the Windows host). If the
-  overlay opens with Shift+Tab, takes a click and closes, the app ships the switch; if it does
-  not, or the host cannot be driven, the app ships Direct3D 11 and the row is recorded with what
-  was seen.
+- *Electron, Windows.* Settled: Direct3D 11, and no backend switch. The condition was a start
+  with `--use-angle=vulkan` beside the two overlay switches in which the overlay opens with
+  Shift+Tab and closes. The comparison ran it with the app: Shift+Tab changed nothing on screen
+  and the page drew 24 frames in the four seconds after it (`docs/local-play.md` section 2, "The
+  Electron and Tauri apps compared like for like").
 - *Tauri, Windows.* Settled: Direct3D 11, and no argument. The condition was a start with
   `--use-angle=vulkan --in-process-gpu --disable-direct-composition` as browser arguments that
   reads a Vulkan renderer with GPU compositing on, and the two surface starts of the overlay
@@ -364,13 +364,15 @@ nothing is built twice.
   The renderer is Vulkan and both surface starts work, but WebView2 composites in software with
   GPU rasterization unavailable, and Steam attaches a second overlay interface to the WebView2
   browser process (`docs/local-play.md` section 2, "The Tauri app on Windows").
-- *The comparison* measures each app under both backends on Windows (frame time, CPU, and the
-  rasterization of the page's HTML) and states which one its decision keeps. A backend that costs
-  a player's weaker machine frame time is the reason the operator's preference yields.
+- *The comparison* measured Electron through Vulkan on Windows under its low-end profile: the same
+  frame time and CPU as through Direct3D 11, more memory, GPU rasterization unavailable, and a
+  Steam overlay that draws nothing (`docs/local-play.md` section 2, "The Electron and Tauri apps
+  compared like for like"). Its decision keeps Direct3D 11 in both apps: the overlay not working
+  is the reason the operator's preference yields.
 - *Electron, Linux.* The condition is a start on a Linux machine with a GPU that reads a Vulkan
   renderer with GPU compositing on, and, with a Linux Steam client, the overlay opening and
-  closing on it. The comparison owns it: it measures Linux where it can reach a machine and may
-  ask the operator for a probe on one. Until that start exists the Electron app passes
+  closing on it. The comparison reached no Linux machine with a GPU and records the start as not
+  measured. Until that start exists the Electron app passes
   `--ozone-platform=x11 --in-process-gpu` on Linux and no backend switch.
 
 **The Tauri app's overlay on Windows.** The surface of `docs/local-play.md` section 2 covers the
@@ -494,10 +496,9 @@ Findings for the work that follows; each is recorded with the plan's notes for t
 
 Each line names who measures it, where a build depends on the answer.
 
-- The Steam overlay over an Electron window that draws through Vulkan: the two starts of section 6
-  have not been run (they need the Windows host), so the app
-  passes no backend switch and draws through Direct3D 11 there; the comparison runs them. Frame
-  time, CPU and memory under either backend, in either shell (the comparison).
+- Frame time, CPU and memory of the Tauri app through Vulkan on Windows, where WebView2
+  composites in software; and of the Electron app through Vulkan with no cap (the comparison
+  measured it under its low-end profile, with the overlay over it, which does not work there).
 - Anything on Linux or macOS with a GPU: the backend, the overlay, a package. (The Electron app
   and the Tauri app start and play on Linux under a virtual display, drawing in software.)
 - Why WebView2 composites in software under the Vulkan arguments where Electron does not; a
@@ -526,5 +527,5 @@ Each line names who measures it, where a build depends on the answer.
   notification's; what a page can send through WebRTC, which the app switches off in WebKitGTK
   alone.
 - The Tauri app's save dialog, which no run has driven (the spec stops at the refusals before it).
-- wasm in a packaged Electron app's main process: no slice packages the Electron app before the
-  comparison, which is where the judge's first reversal would otherwise be met.
+- wasm in the main process of an Electron app packed into an archive: the comparison started the
+  app packaged as a plain tree, which loads it; no slice packs an archive.
