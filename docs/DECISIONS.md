@@ -1042,11 +1042,12 @@ uneven links at 60 Hz draws 2.79 points more of its moves compressed; and after 
 the clock is back within a frame at 17.1 s at the latest, where the A/B night's was by 16.1 s.
 
 **Consequences.** The leave event appended a variant to a type a public table carries, which
-breaks the wire-contract entries that hold the type, 13 and 14: the protocol and the oldest served protocol became 15 (they are 16 since the reducers `set_move` and `clear_queue` were removed). A
-leave event that does not reach the watcher leaves the delete-only date: one whose `zone_id` is
-not the drawn zone is not read, and a watcher restarted because its feed lost the items it had
-read does not read the event either. An NPC's character removed by a content sync publishes no
-leave event. More than 32 later events, or more than 64 later departures, before the next frame lose a
+breaks the wire-contract entries that hold the type, 13 and 14, so the oldest served protocol has
+to be above both: it is 16, as is the protocol ("Movement is public; only the input guard and the
+walk state are private"). A leave event that does not reach the watcher leaves the delete-only
+date: one whose `zone_id` is not the drawn zone is not read, and a watcher restarted because its
+feed lost the items it had read does not read the event either. An NPC's character removed by a
+content sync publishes no leave event. More than 32 later events, or more than 64 later departures, before the next frame lose a
 departed remote's walk to the door: it is then dropped at the server time. The three constants (2
 steps, 4 steps, 64 feeds) are bounds against a wrong stamp or an unbounded store, not tuned
 values.
