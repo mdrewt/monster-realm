@@ -15,6 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   consolidationOf,
+  DECLARED_CONSOLIDATIONS,
   itemAt,
   matchClose,
   mergeBaseViolations,
@@ -109,8 +110,15 @@ function selfTeeth() {
       extra[0].includes(marker)
     );
   };
-  const marked = (entries, marker = 'lpw-32') => freeze({ ...entries, consolidation: marker });
-  const merge = (prev, next) => mergeBaseViolations(prev, next, appendOnlyViolations);
+  // `got` is `want` plus exactly one more violation, naming `marker` and calling it spent.
+  const plusSpent = (got, want, marker) =>
+    plusMarker(got, want, marker) && got.filter((v) => !want.includes(v))[0].includes('spent');
+  const UNREADABLE = 'cannot read DECLARED_CONSOLIDATIONS';
+  // The merge-base list as it stood before wr261204-r merged: the existing fixtures' marker is new.
+  const BEFORE_R = freeze(['lpw-32']);
+  const marked = (entries, marker = 'wr261204-r') => freeze({ ...entries, consolidation: marker });
+  const merge = (prev, next, prevDeclared = BEFORE_R) =>
+    mergeBaseViolations(prev, next, appendOnlyViolations, prevDeclared);
 
   const PREV = freeze({
     Head: { kind: 'enum', variants: ['On', 'Off'] },
@@ -150,7 +158,7 @@ function selfTeeth() {
       return same(merge(PREV, marked(next)), []);
     });
     check(`a marker kept from the merge-base still reports ${label}, plus the marker`, () => {
-      return plusMarker(merge(marked(PREV), marked(next)), breaks, 'lpw-32');
+      return plusMarker(merge(marked(PREV), marked(next)), breaks, 'wr261204-r');
     });
     check(
       `with the marker removed, ${label} is reported as appendOnlyViolations reports it`,
@@ -167,7 +175,7 @@ function selfTeeth() {
     for (const marker of UNDECLARED) {
       for (const [side, prev] of [
         ['an unmarked merge-base', PREV],
-        ['a merge-base marked lpw-32', marked(PREV)],
+        ['a merge-base marked wr261204-r', marked(PREV)],
       ]) {
         check(
           `the undeclared marker ${JSON.stringify(marker)} over ${side} reports ${label} and names the marker`,
@@ -180,7 +188,7 @@ function selfTeeth() {
     for (const value of NOT_STRINGS) {
       for (const [side, prev] of [
         ['an unmarked merge-base', PREV],
-        ['a merge-base marked lpw-32', marked(PREV)],
+        ['a merge-base marked wr261204-r', marked(PREV)],
       ]) {
         check(
           `a non-string consolidation ${JSON.stringify(value)} over ${side} reports ${label}`,
@@ -193,8 +201,8 @@ function selfTeeth() {
   }
   for (const [what, prev, next] of [
     ['both unmarked', PREV, LEGAL],
-    ['a merge-base marked lpw-32 and an unmarked baseline', marked(PREV), LEGAL],
-    ['an unmarked merge-base and a baseline marked lpw-32', PREV, marked(LEGAL)],
+    ['a merge-base marked wr261204-r and an unmarked baseline', marked(PREV), LEGAL],
+    ['an unmarked merge-base and a baseline marked wr261204-r', PREV, marked(LEGAL)],
   ]) {
     check(
       `a tail-appended variant with ${what} has no violation and none names consolidation`,
@@ -204,21 +212,21 @@ function selfTeeth() {
       },
     );
   }
-  check('an unchanged baseline marked lpw-32 on both sides has no violation', () => {
+  check('an unchanged baseline marked wr261204-r on both sides has no violation', () => {
     return same(merge(marked(PREV), marked(PREV)), []);
   });
   check(
     'a tail-appended variant that kept the inherited marker has exactly one violation, naming it',
     () => {
       const got = merge(marked(PREV), marked(LEGAL));
-      return got.length === 1 && got[0].includes('lpw-32');
+      return got.length === 1 && got[0].includes('wr261204-r');
     },
   );
   // An undeclared marker is a violation on its own, with every entry unchanged.
   for (const marker of UNDECLARED) {
     for (const [side, prev] of [
       ['an unmarked merge-base', PREV],
-      ['a merge-base marked lpw-32', marked(PREV)],
+      ['a merge-base marked wr261204-r', marked(PREV)],
     ]) {
       check(
         `the undeclared marker ${JSON.stringify(marker)} over ${side} with nothing else changed has exactly one violation, naming it`,
@@ -230,10 +238,11 @@ function selfTeeth() {
     }
   }
 
-  const failures = (parsed, baseline, prev) => typeSnapshotFailures({ parsed, baseline, prev });
+  const failures = (parsed, baseline, prev, prevDeclared = BEFORE_R) =>
+    typeSnapshotFailures({ parsed, baseline, prev, prevDeclared });
   for (const [what, baseline] of [
     ['unmarked', PREV],
-    ['marked lpw-32', marked(PREV)],
+    ['marked wr261204-r', marked(PREV)],
   ]) {
     check(
       `typeSnapshotFailures fails when the merge-base baseline is unreadable (baseline ${what})`,
@@ -262,6 +271,182 @@ function selfTeeth() {
     const got = failures(PREV, marked(PREV), marked(PREV));
     return same(got, []) && !got.some((v) => v.includes('consolidation'));
   });
+
+  // A spent marker: the merge-base copy of DECLARED_CONSOLIDATIONS already lists it.
+  const ALL = freeze([...DECLARED_CONSOLIDATIONS]);
+  for (const [label, next] of BREAKS) {
+    const breaks = appendOnlyViolations(PREV, next);
+    check(
+      `a spent lpw-32 over an unmarked merge-base reports ${label}, plus the spent marker`,
+      () => {
+        return plusSpent(merge(PREV, marked(next, 'lpw-32'), ['lpw-32']), breaks, 'lpw-32');
+      },
+    );
+    check(
+      `a spent lpw-32 over a merge-base marked wr261204-r reports ${label}, plus the spent marker`,
+      () => {
+        return plusSpent(merge(marked(PREV), marked(next, 'lpw-32'), ALL), breaks, 'lpw-32');
+      },
+    );
+    check(
+      `a spent wr261204-r over an unmarked merge-base listing it reports ${label}, plus the spent marker`,
+      () => {
+        return plusSpent(merge(PREV, marked(next), ALL), breaks, 'wr261204-r');
+      },
+    );
+    check(
+      `a spent lpw-32 kept from the merge-base still reports ${label}, plus the spent marker`,
+      () => {
+        return plusSpent(
+          merge(marked(PREV, 'lpw-32'), marked(next, 'lpw-32'), ['lpw-32']),
+          breaks,
+          'lpw-32',
+        );
+      },
+    );
+    check(
+      `a marker this branch adds to the list skips ${label} over an empty merge-base list`,
+      () => {
+        return same(merge(PREV, marked(next), []), []);
+      },
+    );
+    check(`consolidationOf names wr261204-r, new on this branch, over ${label}`, () => {
+      return consolidationOf(PREV, marked(next), ['lpw-32']) === 'wr261204-r';
+    });
+    check(`consolidationOf names no spent lpw-32 over ${label}`, () => {
+      return consolidationOf(PREV, marked(next, 'lpw-32'), ['lpw-32']) === null;
+    });
+    // An unreadable merge-base list never skips.
+    for (const marker of ['wr261204-r', 'lpw-32']) {
+      check(
+        `with the merge-base list unreadable, a baseline marked ${marker} reports ${label}, plus that the list cannot be read`,
+        () => {
+          return plusMarker(merge(PREV, marked(next, marker), null), breaks, UNREADABLE);
+        },
+      );
+    }
+    check(`with the merge-base list unreadable, consolidationOf over ${label} is null`, () => {
+      return consolidationOf(PREV, marked(next), null) === null;
+    });
+    check(
+      `with the merge-base list unreadable, an unmarked ${label} is reported as appendOnlyViolations reports it`,
+      () => {
+        return same(merge(PREV, next, null), breaks);
+      },
+    );
+    check(
+      `with the merge-base list unreadable, the undeclared marker lpw-33 reports ${label} and names it`,
+      () => {
+        return plusMarker(merge(PREV, marked(next, 'lpw-33'), null), breaks, 'lpw-33');
+      },
+    );
+    check(
+      `typeSnapshotFailures reports ${label} under a spent lpw-32, plus the spent marker`,
+      () => {
+        const got = failures(next, marked(next, 'lpw-32'), PREV, ['lpw-32']);
+        return (
+          mentions(got, breaks) && got.some((v) => v.includes('lpw-32') && v.includes('spent'))
+        );
+      },
+    );
+    check(
+      `typeSnapshotFailures passes ${label} under a marker new on this branch, empty list`,
+      () => {
+        return same(failures(next, marked(next), PREV, []), []);
+      },
+    );
+    check(
+      `typeSnapshotFailures reports ${label} under a marker when the merge-base list is unreadable`,
+      () => {
+        const got = failures(next, marked(next), PREV, null);
+        return mentions(got, breaks) && got.some((v) => v.includes(UNREADABLE));
+      },
+    );
+    check(
+      `typeSnapshotFailures reports an unmarked ${label} when the merge-base list is unreadable`,
+      () => {
+        const got = failures(next, next, PREV, null);
+        return got.length > 0 && mentions(got, breaks) && !got.some((v) => v.includes(UNREADABLE));
+      },
+    );
+  }
+  for (const [what, prev, next, declared, marker] of [
+    ['an unmarked merge-base', PREV, marked(PREV, 'lpw-32'), ['lpw-32'], 'lpw-32'],
+    ['a merge-base marked wr261204-r', marked(PREV), marked(PREV, 'lpw-32'), ALL, 'lpw-32'],
+    ['an unmarked merge-base listing wr261204-r', PREV, marked(PREV), ALL, 'wr261204-r'],
+    [
+      'an unmarked merge-base, tail-appended variant',
+      PREV,
+      marked(LEGAL, 'lpw-32'),
+      ['lpw-32'],
+      'lpw-32',
+    ],
+    [
+      'the same spent marker on the merge-base, tail-appended variant',
+      marked(PREV, 'lpw-32'),
+      marked(LEGAL, 'lpw-32'),
+      ['lpw-32'],
+      'lpw-32',
+    ],
+  ]) {
+    check(`a spent ${marker} over ${what} has exactly one violation, naming it as spent`, () => {
+      const got = merge(prev, next, declared);
+      return got.length === 1 && got[0].includes(marker) && got[0].includes('spent');
+    });
+  }
+  check(
+    'a spent marker equal to the merge-base marker with entries unchanged has no violation',
+    () => {
+      return same(merge(marked(PREV, 'lpw-32'), marked(PREV, 'lpw-32'), ['lpw-32']), []);
+    },
+  );
+  check('consolidationOf is null for a marker equal to the merge-base marker', () => {
+    return consolidationOf(marked(PREV), marked(LEGAL), ['lpw-32']) === null;
+  });
+  check('consolidationOf names a declared marker new to the merge-base list', () => {
+    return consolidationOf(PREV, marked(LEGAL, 'lpw-32'), []) === 'lpw-32';
+  });
+  for (const [what, prev, next] of [
+    ['an unmarked baseline', PREV, PREV],
+    ['an unmarked tail-appended variant', PREV, LEGAL],
+  ]) {
+    check(`with the merge-base list unreadable, ${what} has no violation`, () => {
+      return same(merge(prev, next, null), []);
+    });
+  }
+  check(
+    'with the merge-base list unreadable, an unchanged marked baseline has exactly one violation, saying so',
+    () => {
+      const got = merge(PREV, marked(PREV), null);
+      return got.length === 1 && got[0].includes(UNREADABLE);
+    },
+  );
+  check(
+    'typeSnapshotFailures fails a marked unchanged baseline when the merge-base list is unreadable',
+    () => {
+      return failures(PREV, marked(PREV), PREV, null).length > 0;
+    },
+  );
+  check(
+    'typeSnapshotFailures passes an unmarked tail-appended variant when the merge-base list is unreadable',
+    () => {
+      return same(failures(LEGAL, LEGAL, PREV, null), []);
+    },
+  );
+  for (const [what, value] of [
+    ['undefined', undefined],
+    ['the string lpw-32', 'lpw-32'],
+    ['an object', {}],
+  ]) {
+    check(`consolidationOf throws a TypeError for a merge-base list that is ${what}`, () => {
+      try {
+        consolidationOf(PREV, marked(PREV, 'lpw-32'), value);
+      } catch (err) {
+        return err instanceof TypeError;
+      }
+      return false;
+    });
+  }
   return bad;
 }
 
