@@ -21,6 +21,7 @@ import {
   mergeBaseViolations,
   parseField,
   prevBaseline,
+  prevDeclaredConsolidations,
   readRustTree,
   splitConsolidation,
   splitTop,
@@ -452,9 +453,9 @@ function selfTeeth() {
 
 const parseTree = () => parseSpacetimeTypes(readRustTree('server-module/src', 'game-core/src'));
 
-// Every failure of the eval for one parsed source, working baseline and merge-base baseline
-// (null when git cannot read it).
-export function typeSnapshotFailures({ parsed, baseline, prev }) {
+// Every failure of the eval for one parsed source, working baseline, merge-base baseline and
+// merge-base DECLARED_CONSOLIDATIONS (each merge-base read null when git cannot read it).
+export function typeSnapshotFailures({ parsed, baseline, prev, prevDeclared }) {
   const { entries } = splitConsolidation(baseline);
   const failures = [];
   for (const t of new Set([...Object.keys(parsed), ...Object.keys(entries)])) {
@@ -465,7 +466,7 @@ export function typeSnapshotFailures({ parsed, baseline, prev }) {
     failures.push('[append-only] cannot resolve the committed baseline (git fetch origin master)');
   else
     failures.push(
-      ...mergeBaseViolations(prev, baseline, appendOnlyViolations).map((v) =>
+      ...mergeBaseViolations(prev, baseline, appendOnlyViolations, prevDeclared).map((v) =>
         v.startsWith('[') ? v : `[append-only] ${v}`,
       ),
     );
@@ -479,8 +480,9 @@ export default async function spacetimeTypeSnapshotEval() {
   const parsed = parseTree();
   const baseline = JSON.parse(readFileSync(BASELINE, 'utf8'));
   const prev = prevBaseline(BASELINE);
-  const failures = typeSnapshotFailures({ parsed, baseline, prev });
-  const consolidation = prev === null ? null : consolidationOf(prev, baseline);
+  const prevDeclared = prevDeclaredConsolidations();
+  const failures = typeSnapshotFailures({ parsed, baseline, prev, prevDeclared });
+  const consolidation = prev === null ? null : consolidationOf(prev, baseline, prevDeclared);
   const layerTwo =
     consolidation === null
       ? 'append-only vs merge-base holds'

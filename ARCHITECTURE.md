@@ -1351,9 +1351,14 @@ with a wipe of every database (`docs/runbooks/playtest-ops.md`, "A schema consol
 raises `MIN_CLIENT_PROTOCOL` to the new `PROTOCOL_VERSION`. The two schema evals compare each
 baseline with its copy at the merge base and refuse a removal, a reorder or a type change; they
 skip that comparison only when the working baseline carries a top-level `consolidation` key
-whose value is in the evals' own `DECLARED_CONSOLIDATIONS` list and which the merge-base copy
-lacks. `--write` never writes the key, so the next schema change drops it, and a key kept past
-that change fails the eval.
+whose value is in the evals' own `DECLARED_CONSOLIDATIONS` list and which neither the merge-base
+copy of the baseline nor the merge-base copy of that list holds. A key whose id the merge-base
+list already holds is spent: the comparison runs and the eval fails naming it, except on a
+baseline unchanged from its merge-base copy that carries the same key, which is the state right
+after a consolidation merges. So one id is one merge: a consolidation adds its id and writes the
+key into both baselines in the same PR. When the merge-base list cannot be read, a marked
+baseline fails and an unmarked one is compared as usual. `--write` never writes the key, so the
+next schema change drops it, and a key kept past that change fails the eval.
 
 The private `encounter` row holds its zone's rates as a list read by position against
 `game_core::EncounterKind::RATED` (`marshal::table_from_encounter_row`), so a new encounter kind

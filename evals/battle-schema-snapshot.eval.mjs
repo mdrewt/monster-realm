@@ -20,9 +20,12 @@
 //     migration) exempts that table from layer 2.
 //     A consolidation (a declared break shipped with a wipe of every database)
 //     skips layer 2 for the whole file: the working baseline carries a top-level
-//     "consolidation" key holding one of DECLARED_CONSOLIDATIONS that the
-//     merge-base copy lacks. `--write` never writes the key, so the slice that
-//     consolidates adds it by hand and the next schema change drops it.
+//     "consolidation" key holding one of DECLARED_CONSOLIDATIONS that neither the
+//     merge-base baseline nor the merge-base copy of DECLARED_CONSOLIDATIONS
+//     holds. A marker that merge-base list already holds is spent: layer 2 runs
+//     and the marker is reported. `--write` never writes the key, so the slice
+//     that consolidates adds it by hand, in both baselines, and the next schema
+//     change drops it.
 //
 // Plus the zoning rule: a non-scheduled table carrying zone_id or
 // map_id (or tile_x/tile_y) must have that zone field as its pk or indexed, so
@@ -35,6 +38,7 @@ import { stripRustSource } from './rust-scan.mjs';
 
 const BASELINE = 'evals/baselines/table-schemas.json';
 const TABLE_ATTR = '#[spacetimedb::table(';
+const SELF = 'evals/battle-schema-snapshot.eval.mjs';
 
 // Every .rs file under `dirs`, comments and string payloads blanked.
 export function readRustTree(...dirs) {
@@ -243,7 +247,9 @@ export function appendOnlyViolations(prev, next) {
   return out;
 }
 
-// The slices whose spec declares a consolidation, each by its exact id.
+// The slices whose spec declares a consolidation, each by its exact id. The eval reads this line
+// from its own merge-base copy (declaredConsolidationsIn), so it stays one line-start declaration
+// of single-quoted ids.
 export const DECLARED_CONSOLIDATIONS = ['lpw-32', 'wr261204-r'];
 
 // A baseline file's marker and its entries. A string under the key is the marker and leaves the
@@ -253,26 +259,58 @@ export function splitConsolidation(baseline) {
   return typeof marker === 'string' ? { marker, entries } : { marker: null, entries: baseline };
 }
 
-// The declared consolidation `next` names and `prev` does not, else null.
-export function consolidationOf(prev, next) {
-  const marker = splitConsolidation(next).marker;
-  const declared = marker !== null && DECLARED_CONSOLIDATIONS.includes(marker);
-  return declared && marker !== splitConsolidation(prev).marker ? marker : null;
+// The ids of the one line-start DECLARED_CONSOLIDATIONS declaration in `source`, else null: no
+// such declaration, more than one, or anything in its brackets beyond single-quoted ids, commas
+// and whitespace.
+export function declaredConsolidationsIn(source) {
+  const found = [...source.matchAll(/^export const DECLARED_CONSOLIDATIONS = \[([^\]]*)\];/gm)];
+  if (found.length !== 1) return null;
+  const body = found[0][1];
+  if (!/^\s*(?:'[^'\\\r\n]*'\s*(?:,\s*|$))*$/.test(body)) return null;
+  return [...body.matchAll(/'([^']*)'/g)].map((m) => m[1]);
 }
 
-// Layer 2 for a whole baseline file: nothing for a consolidation, else `appendOnly` over the two
-// files' entries. A marker that names no declared consolidation is a violation and skips
-// nothing; so is a declared one the merge-base copy already holds once the entries differ.
-export function mergeBaseViolations(prev, next, appendOnly) {
-  if (consolidationOf(prev, next) !== null) return [];
+// The declared consolidation `next` names, unless `prev` names it too or the merge-base copy of
+// DECLARED_CONSOLIDATIONS (`prevDeclared`) already lists it; null when that list is unreadable.
+export function consolidationOf(prev, next, prevDeclared) {
+  if (prevDeclared !== null && !Array.isArray(prevDeclared))
+    throw new TypeError('prevDeclared must be the merge-base list of consolidations or null');
+  const marker = splitConsolidation(next).marker;
+  const fresh =
+    marker !== null &&
+    DECLARED_CONSOLIDATIONS.includes(marker) &&
+    prevDeclared !== null &&
+    !prevDeclared.includes(marker);
+  return fresh && marker !== splitConsolidation(prev).marker ? marker : null;
+}
+
+// Layer 2 for a whole baseline file: nothing for a consolidation this branch declares, else
+// `appendOnly` over the two files' entries. A marker is also a violation when it names no declared
+// consolidation, when the merge-base list cannot be read, when that list already holds it (spent),
+// and when it is the merge-base copy's own once the entries differ.
+export function mergeBaseViolations(prev, next, appendOnly, prevDeclared) {
+  if (consolidationOf(prev, next, prevDeclared) !== null) return [];
   const p = splitConsolidation(prev);
   const n = splitConsolidation(next);
+  const changed = JSON.stringify(p.entries) !== JSON.stringify(n.entries);
   const out = [];
   if (n.marker !== null && !DECLARED_CONSOLIDATIONS.includes(n.marker))
     out.push(
       `[consolidation] marker '${n.marker}' names no declared consolidation (declared: ${DECLARED_CONSOLIDATIONS.join(', ')})`,
     );
-  else if (n.marker !== null && JSON.stringify(p.entries) !== JSON.stringify(n.entries))
+  else if (n.marker !== null && prevDeclared === null)
+    out.push(
+      `[consolidation] marker '${n.marker}': cannot read DECLARED_CONSOLIDATIONS from the merge-base copy of ${SELF} (git fetch origin master)`,
+    );
+  else if (
+    n.marker !== null &&
+    prevDeclared.includes(n.marker) &&
+    (n.marker !== p.marker || changed)
+  )
+    out.push(
+      `[consolidation] marker '${n.marker}' is spent: the merge-base copy of DECLARED_CONSOLIDATIONS already lists it`,
+    );
+  else if (n.marker !== null && changed)
     out.push(
       `[consolidation] marker '${n.marker}' is the merge-base baseline's own: the first schema change after a consolidation removes it`,
     );
@@ -293,19 +331,49 @@ export function zoningViolations(tables) {
   return out;
 }
 
-// The committed baseline at merge-base(HEAD, origin/master), else origin/master, else null.
-export function prevBaseline(gitPath) {
-  const git = (args) =>
-    execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  for (const ref of [
-    () => git(['merge-base', 'HEAD', 'origin/master']).trim(),
-    () => 'origin/master',
+function git(args) {
+  return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+}
+
+// The commit both merge-base reads come from: merge-base(HEAD, origin/master), else
+// origin/master, else null.
+function prevRef() {
+  for (const args of [
+    ['merge-base', 'HEAD', 'origin/master'],
+    ['rev-parse', '--verify', 'origin/master'],
   ]) {
     try {
-      return JSON.parse(git(['show', `${ref()}:${gitPath}`]));
+      return git(args).trim();
     } catch {}
   }
   return null;
+}
+
+// `gitPath` as committed at prevRef(), else null.
+function prevSource(gitPath) {
+  const ref = prevRef();
+  if (ref === null) return null;
+  try {
+    return git(['show', `${ref}:${gitPath}`]);
+  } catch {
+    return null;
+  }
+}
+
+// The committed baseline at prevRef(), else null.
+export function prevBaseline(gitPath) {
+  const source = prevSource(gitPath);
+  try {
+    return source === null ? null : JSON.parse(source);
+  } catch {
+    return null;
+  }
+}
+
+// DECLARED_CONSOLIDATIONS as committed at prevRef(), else null.
+export function prevDeclaredConsolidations() {
+  const source = prevSource(SELF);
+  return source === null ? null : declaredConsolidationsIn(source);
 }
 
 function selfTeeth() {
@@ -822,16 +890,16 @@ function selfTeeth() {
   return bad;
 }
 
-// Every failure of the eval for one parsed source, working baseline and merge-base baseline
-// (null when git cannot read it).
-export function snapshotFailures({ parsed, baseline, prev }) {
+// Every failure of the eval for one parsed source, working baseline, merge-base baseline and
+// merge-base DECLARED_CONSOLIDATIONS (each merge-base read null when git cannot read it).
+export function snapshotFailures({ parsed, baseline, prev, prevDeclared }) {
   const failures = [
     ...driftViolations(parsed, splitConsolidation(baseline).entries),
     ...zoningViolations(parsed),
   ];
   if (prev === null)
     failures.push('[append-only] cannot resolve the committed baseline (git fetch origin master)');
-  else failures.push(...mergeBaseViolations(prev, baseline, appendOnlyViolations));
+  else failures.push(...mergeBaseViolations(prev, baseline, appendOnlyViolations, prevDeclared));
   return failures;
 }
 
@@ -842,8 +910,9 @@ export default async function battleSchemaSnapshotEval() {
   const parsed = parseTables(readRustTree('server-module/src'));
   const baseline = JSON.parse(readFileSync(BASELINE, 'utf8'));
   const prev = prevBaseline(BASELINE);
-  const failures = snapshotFailures({ parsed, baseline, prev });
-  const consolidation = prev === null ? null : consolidationOf(prev, baseline);
+  const prevDeclared = prevDeclaredConsolidations();
+  const failures = snapshotFailures({ parsed, baseline, prev, prevDeclared });
+  const consolidation = prev === null ? null : consolidationOf(prev, baseline, prevDeclared);
   const layerTwo =
     consolidation === null
       ? 'append-only vs merge-base and zoning hold'
