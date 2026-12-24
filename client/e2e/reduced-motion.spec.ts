@@ -240,12 +240,17 @@ test('with the preference off, the same rule animates (the guard is conditional,
 // `client/src/main.ts:2793-2814` runs the same regardless of how the intent was
 // sent), so it isolates the renderer claim from the input layer entirely.
 //
-// ANTI-VACUITY: `rendererArmReady()` requires a non-empty `identity` and a
-// non-null `ownAuthTile` (the `movement-input.spec.ts` idiom, capped at the
-// same 30s) before either test proceeds, and each test additionally asserts
-// the own tile's x actually advanced by exactly one after `step('East')`.
-// Without that second check, "sawFractionalOwnMotion is false" is exactly what
-// "the character — or the whole game — never moved at all" would also report.
+// ANTI-VACUITY: `rendererArmReady()` requires a non-empty `identity` and a frame
+// that has drawn the own character at rest: its `rendered` entry and
+// `ownPredictedTile` both exactly on `ownAuthTile` (capped at 30s). The first
+// frame that draws the own character creates its slide clock on the predicted
+// tile, and `step()` does not wait for that frame as a key press does, so a step
+// sent earlier starts the clock on the destination and draws no slide under
+// either preference. Each test asserts the drawn start again on its `before`
+// snapshot, and asserts that the own tile's x advanced by exactly one after
+// `step('East')`. Without that last check, "sawFractionalOwnMotion is false" is
+// exactly what "the character — or the whole game — never moved at all" would
+// also report.
 //
 // WORLD FACT this pair depends on (same as `movement-input.spec.ts`, checked
 // LOUD at runtime rather than assumed): zone 0's spawn tile is (1,1), and the
@@ -272,8 +277,11 @@ interface RendererArmSnap {
   identity: string;
   stepMs: number;
   map: RendererArmMap;
+  ownEntityId: string | null;
   ownAuthTile: RendererArmTile | null;
   ownPredictedTile: RendererArmTile | null;
+  /** Where the last world frame drew each character, in tiles. */
+  rendered: { entityId: string; x: number; y: number }[];
   sawFractionalOwnMotion: boolean;
 }
 
@@ -289,11 +297,25 @@ const rendererArmSnap = (p: RendererArmPage): Promise<RendererArmSnap> =>
       identity: g.identity,
       stepMs: g.stepMs,
       map: g.map,
+      ownEntityId: g.ownEntityId,
       ownAuthTile: g.ownAuthTile,
       ownPredictedTile: g.ownPredictedTile,
+      rendered: g.rendered,
       sawFractionalOwnMotion: g.sawFractionalOwnMotion,
     };
   });
+
+/** Hard precondition of both tests: the snapshot shows the own character drawn
+ *  exactly on its authoritative tile. */
+function expectOwnDrawnAtRest(snap: RendererArmSnap): void {
+  const drawn = snap.rendered.find((e) => e.entityId === snap.ownEntityId);
+  expect(
+    drawn && { x: drawn.x, y: drawn.y },
+    'ANTI-VACUITY precondition: no frame has drawn the own character on its authoritative tile ' +
+      '(undefined means it is not drawn at all). A step sent before the first drawn frame draws ' +
+      'no slide, so the sawFractionalOwnMotion reading after the step would prove nothing',
+  ).toEqual(snap.ownAuthTile);
+}
 
 async function rendererArmReady(p: RendererArmPage): Promise<void> {
   await p.waitForFunction(
@@ -301,7 +323,13 @@ async function rendererArmReady(p: RendererArmPage): Promise<void> {
       const w = window as unknown as { __game?: () => RendererArmSnap };
       if (!w.__game) return false;
       const g = w.__game();
-      return g.identity !== '' && g.ownAuthTile !== null;
+      const a = g.ownAuthTile;
+      const q = g.ownPredictedTile;
+      if (g.identity === '' || g.ownEntityId === null || a === null || q === null) return false;
+      const drawn = g.rendered.find((e) => e.entityId === g.ownEntityId);
+      return (
+        drawn !== undefined && drawn.x === a.x && drawn.y === a.y && q.x === a.x && q.y === a.y
+      );
     },
     null,
     { timeout: 30_000 },
@@ -398,6 +426,7 @@ test('RENDERER ARM (E1): under the reduced-motion project, the own character NEV
     'ANTI-VACUITY precondition: window.__game().ownAuthTile was null after readiness — the own ' +
       'character row must be live before this test can claim anything about how it renders',
   ).not.toBeNull();
+  expectOwnDrawnAtRest(before);
   expect(
     before.sawFractionalOwnMotion,
     'sawFractionalOwnMotion was already true on a FRESH page/context before any move was ' +
@@ -500,6 +529,7 @@ test('RENDERER ARM mirror image: with the OS preference OFF, the own character D
     before.ownAuthTile,
     'ANTI-VACUITY precondition: window.__game().ownAuthTile was null after readiness',
   ).not.toBeNull();
+  expectOwnDrawnAtRest(before);
   expect(
     before.sawFractionalOwnMotion,
     'sawFractionalOwnMotion was already true on a FRESH page/context before any move was issued',
