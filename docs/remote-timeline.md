@@ -132,16 +132,16 @@ records a build as it stood on the section's date, and its figures are true of t
   confirmation night met.
 - The build with the move queue, the ack-paced sender and the ring renderer deleted has a night of
   its own ("The deletion's night"), paired walk for walk with the 80 ms night and read while it was
-  still walking, at 66 of its 94 cell groups, by the operator's answer in decision issue
-  <https://github.com/mdrewt/monster-realm/issues/1089>. No comparison of excess stand-stills and
-  recoils is worse. A remote's first pixel differs by −0.95 to 2.48 ms a pool of links and rate.
-  The compressed-move bound is not met in ten cells where the 80 ms night misses eight, and by row
-  the compressed share differs by −1.25 to 1.00 points with no interval wholly above zero. A
-  press's first pixel and the tap-turn's wait are over their bounds as on the 80 ms night, and are
-  held to that night by the bound that section states. Not walked when read: the encounter rows and
-  the crowd. Walked in part: the door walk and the door rows. The walker's own pause before a door
-  step reads 9.5 ms and 9.4 ms longer on `door:after6` and `door:turn`, where no criterion bounds
-  it; m.6 bounds it on the encounter rows.
+  still walking, at 66 of its 94 cell groups (it stopped at 68), by the operator's answer in
+  decision issue <https://github.com/mdrewt/monster-realm/issues/1089>. No comparison of excess
+  stand-stills and recoils is worse. A remote's first pixel differs by −0.95 to 2.48 ms a pool of
+  links and rate. The compressed-move bound is not met in ten cells where the 80 ms night misses
+  eight, and by row the compressed share differs by −1.25 to 1.00 points with no interval wholly
+  above zero. A press's first pixel and the tap-turn's wait are over their bounds as on the 80 ms
+  night, and are held to that night by the bound that section states. Not walked when read: the
+  encounter rows and the crowd. Walked in part: the door walk and the door rows. The walker's own
+  pause before a door step reads 9.5 ms and 9.4 ms longer on `door:after6` and `door:turn`, where
+  no criterion bounds it; m.6 bounds it on the encounter rows.
 - `DELTA_PERCENTILE` is kept at 95 by the pilot of "The overnight run": P75 and P90 lower the 95th-percentile
   first pixel by 10 ms or more on four and on two of the six jittery links, and the rule asks for
   all six.
@@ -5063,8 +5063,9 @@ above with this night's figures in view:
   of two straight moves, so 2 % is two moves. Which cells miss changes from one night to the next
   on one build: of the eight the 80 ms night misses, the confirmation night met five.
 - **A row the night had not walked when it was read** is read from the 80 ms night's walks of it
-  and from the dry run on this commit, and is named as not walked. The runner scores the whole
-  night when it ends, and the scripts that wrote this section read that record the same way.
+  and from the dry run on this commit, and is named as not walked. The night stopped before it
+  walked them ("The night"). Resumed and ended, it is scored whole by the runner, and the scripts
+  that wrote this section read that record the same way.
 
 As the criteria state them: what each one measures, the comparison's family and its test, and that
 a bound read as missed stops the merge.
@@ -5075,7 +5076,11 @@ Started 2026-12-24 18:02 UTC at commit `993d6f14`, run directory `20261224T18013
 outside the repository), as `just net-experiment night --against <the 80 ms night> --lanes 4`. Read
 at 2026-12-24 23:00 UTC from a copy of its rows: the runner's `record --out` on the copy, by the
 commit the night runs on (`scored_sha` is the night's), with the comparison's resampling seeded by
-the run's id. Nothing was written to the run directory and the night was not stopped.
+the run's id. Nothing was written to the run directory. The night stopped at 2026-12-24 23:05 UTC,
+at 68 of its 94 cell groups: the commit of this section moved the checkout the night runs from (to
+`07b812bb`), and the runner ends a run whose checkout moves (`docs/net-experiment.md`, "How a night
+runs"). Its rows after the read are not in this section. `just net-experiment night --run-dir
+<dir>` from a checkout at `993d6f14` resumes it at the first cell not finished.
 
 - **The plan.** The 80 ms night's: 94 cell groups, 250 cells, the same plan hash in both manifests;
   the runner refuses a pair that is not the same walk in both nights.
@@ -5473,9 +5478,10 @@ this slice deletes neither rule.
 
 ### Limits on record
 
-- The night was read before it ended. 28 of 94 cell groups had not ended; a figure here is of the
-  walks counted by 2026-12-24 23:00 UTC, and a row named as not walked has no figure of this build
-  but the dry run's.
+- The night was read before it ended, and it stopped 5 minutes later with 26 cell groups not walked
+  ("The night"). 28 of 94 cell groups had not ended at the read; a figure here is of the walks
+  counted by 2026-12-24 23:00 UTC, and a row named as not walked has no figure of this build but
+  the dry run's.
 - The four differences in the bound were set with this night's figures in view, under the
   operator's answer. The allowances are y14.2's and the calibration's, and the figures they are
   read on are in the tables; on z.4 as its text states it, y2.8, y2.12 and x2.3 are over on this
