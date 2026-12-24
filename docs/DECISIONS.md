@@ -3657,8 +3657,8 @@ already open keeps calling and reading after its admission is removed, and a mod
 connection. Hence the check in every reducer and the admission of open connections when the rule
 changes. An unadmitted identity can call nothing but its own unbind, so it cannot reach its own
 admission, and the owner has to
-relay the door: the host gate (designed, not built), holding the owner credential, admits a joiner
-who gave the password. Turning the list on must not
+relay the door: the host gate, holding the owner credential, admits a joiner who gave the password
+(that part of the gate is designed, not built). Turning the list on must not
 lock out the people playing, the host first, so the list keeps an account's handle, not an
 identity: the handle is the same whichever identity the account plays under. The `world_account`
 and admission rows already say who the rule let in, so the list is made from them with no new

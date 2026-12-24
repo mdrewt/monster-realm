@@ -1250,7 +1250,7 @@ scored figure, which is the median of seven readings of the whole tree:
   went unread (`memoryUnread` is 0 in each of the 37 rows of `results/windows.jsonl`); a process
   that ended between a listing and its reading would be missed, and every counted start's last
   reading holds the same three and seven. In both apps the launcher's window is closed once the game
-  page has loaded (`desktop/electron/src/main.ts:126-127`, `main.rs:283-285`), so each last reading
+  page has loaded (`desktop/electron/src/main.ts:144-146`, `main.rs:283-285`), so each last reading
   holds one renderer.
 
 Under both profiles the three Tauri processes that do what Electron's one process does (the app, the
@@ -1296,8 +1296,10 @@ unmeasured.
 - This Electron app runs three processes because the overlay needs the GPU in the main process;
   without the switch Electron has a GPU process of its own (b0 above). WebView2's GPU process holds
   30 MiB (the table), which is about what a separate one would add to Electron (inferred).
-- The app is small: one window and a main process of 223 lines (`desktop/electron/src/main.ts`).
-  What a larger Electron app holds says little about this one (inferred).
+- The measured app is small: one window and a main process of 223 lines
+  (`desktop/electron/src/main.ts`; with the bundled host of section 4 the main process is three
+  files of about 1,500 lines). What a larger Electron app holds says little about this one
+  (inferred).
 
 **Limits.** One machine, 60-second starts, one scene with three characters. No growth over a long
 session was measured. On Linux the figure is proportional set size, each shared page divided among
@@ -1306,9 +1308,10 @@ drawing in software: Electron's main process holds about 165 MiB, its renderer 1
 processes 38 and a utility process 30; the Tauri app's process holds about 100, WebKit's web
 process 325 and its network process 24 (measured: `results/linux.jsonl`, last readings). WebKit's
 web process is where the software drawing of WebGL happens, so those say nothing of a Linux machine
-with a GPU. And once either app starts the bundled server, the server holds 156 to 192 MiB at the
-end of a window (section 4, measured on Linux, resident memory): a 22 MiB difference between the
-shells is then a small part of what the game holds (inferred: two systems and two counters).
+with a GPU. And with the bundled server beside either app, the server, started directly, holds 156
+to 192 MiB at the end of a window (section 4, first table; on Linux, resident memory): a 22 MiB
+difference between the shells is then a small part of what the game holds (inferred: two systems
+and two counters).
 
 #### Whether the other figures were taken properly
 
@@ -1465,8 +1468,9 @@ each app's own code does, next.
 **What each shell's own code does while the game runs** (read).
 
 - _Electron_: nothing every frame. The main process serves files, answers three bridge calls and
-  holds Steam (`desktop/electron/src/main.ts`, 223 lines). The binding's 60-a-second redraw touches
-  only windows that are not painting.
+  holds Steam (`desktop/electron/src/main.ts`); for a world it hosts it also carries the page's
+  connection to the host through the gate (`hostGate.ts`), which these measurements did not
+  include. The binding's 60-a-second redraw touches only windows that are not painting.
 - _Tauri_: a thread that clears and presents the overlay surface at every refresh of the display
   (`overlay.rs:348-366`, `:566`), 144 times a second here whatever the page does, and a thread that
   runs Steam's callbacks every 16 ms (`overlay.rs:124-128`).
@@ -1524,7 +1528,7 @@ Every size below is an estimate with its ground stated; none is a measurement.
 | --- | --- | --- | --- | --- |
 | Trim the distribution: locale files for languages the game lacks, the software Vulkan files | `package-electron.mjs:52-54` copies all of `electron/dist` and removes the sample app alone | Installed size and download down | Tens of MiB of 362.5; unmeasured | One public report puts the locale files at 33 MB of a 241 MB build, about a seventh (read: source 25; a user's report, its Electron version not given). The licence file, 8.6 MB there, is left out: whether the components' licences let it go was not read. No published floor was found. Each removal has a behaviour to check |
 | Pack the app's files into an archive | `package-electron.mjs:13-14` | Start down a little | Small; start is 426 ms with no cap already. No saving in size is stated | Read: Electron says an archive improves the reading of files and eases long paths on Windows (source 17). The main process reads its wasm file and loads its native module from disk, which an archive must leave outside |
-| Clear the application menu before the app is ready | `main.ts:197` clears it after | Start down | Small; Electron gives no figure | Read: Electron's performance guide (source 17) |
+| Clear the application menu before the app is ready | `main.ts:288` clears it after | Start down | Small; Electron gives no figure | Read: Electron's performance guide (source 17) |
 | Pass `true` to the binding's overlay call | `steam.ts:25`, and the interface at `steam.ts:7` | CPU down while a page is not painting | Likely nothing during play | Measured in the probe (e03, e10: one start each); the gain unmeasured |
 | A separate GPU process | None | None | None | Measured: the overlay needs the GPU in the main process (e02, e09, e12; e16 to e18 in part) |
 
@@ -3066,7 +3070,7 @@ Start-up, from the host process starting to the client's first frame with its ow
 
 - _Open an existing world, returning player_: the data directory already holds the world and the
   page starts with the player's reconnect token in session storage, so the same identity resumes
-  (each run checked that it did). This is the launch a player repeats once a shell carries the
+  (each run checked that it did). This is the launch a player repeats under a shell that keeps the
   token (section 3).
 - _Open an existing world, new player_: the same world, a fresh browser context, so a new player
   joins.
@@ -3095,19 +3099,19 @@ peak above.
 
 - _One idle player_: joined, the window open, no key pressed (0 move intents sent across all six
   idle windows). The three apps of these windows, pinned to six threads, were the load on the
-  machine: a one-minute load average of 6.37 (median), so this figure is not free of that load
-  either.
+  machine: a one-minute load average of 6.37 (median), so the idle row's CPU figure is not free of
+  that load either.
 - _The idle windows were taken twice._ The first three ran while the three walking apps and the app
   of the section 5 capture ran, the apps on sixteen threads and each drawing in software, at a
   one-minute load average of 16.49 (median). They read 1.54 (1.52 to 1.55) % of one thread, over the
   1.4 % budget of section 6. That figure carries the machine's load, not the host's work: the
-  capture's host, the same binary on the same world with one idle player, used 1.72 % of a thread
+  capture's host, the same binary on a copy of the same world with one idle player, used 1.72 % of a thread
   averaged over its first 32 minutes, while those apps ran, and 0.90 % over 90 seconds once they had
   stopped. The row above is the second three; both sets are in section 7.
 - _One walking player_: an arrow key held in the app's window, swapped for the opposite one when the
-  character stops moving. These are windows of the first set, so their CPU figure carries the same
-  load as its idle windows (a 30-second window of the same walk on the machine while it was quiet
-  read 1.59 %); the growth figures count bytes and do not. The three runs sent 5.05, 5.05 and 5.05
+  character stops moving. These windows ran beside the first three idle ones, so their CPU figure
+  carries the same load as those (a 30-second window of the same walk on the machine while it was
+  quiet read 1.59 %); the growth figures count bytes and do not. The three runs sent 5.05, 5.05 and 5.05
   move intents a second over the window (a character walks at most 5 a second), 27,313 in all, 0
   rejected.
 - The commit log grows faster here than in the table above at the same rate of intents: 10.81 MiB an
@@ -3115,10 +3119,10 @@ peak above.
   and the module both differ between the two; which accounts for it was not separated.
 - The gate runs in Electron's main process, outside the host's scope. What it costs is not in these
   numbers and was not measured.
-- No run saw the commit log shrink. Resident memory at the end of a window was at most 0.1 % above
-  its value at the start, and no host's scope peaked above 113 MiB of the 2048 allowed. In every run
-  the peak was set before the window began. The three runs of a condition agree within 10 % on CPU
-  and within 0.1 % on commit-log growth.
+- No run saw the commit log shrink. Resident memory at the end of a window was at most 0.2 % above
+  its value at the start, and no host's scope peaked above 114 MiB of the 2048 allowed. In every run
+  the peak was set before the window began. The three runs of a condition agree within 11 % on CPU
+  and within 0.2 % on commit-log growth.
 
 Against the single-player budgets of section 6, each measured figure the median of three runs:
 
@@ -3210,8 +3214,8 @@ player in the hosted world, the capture recorded no name lookup and no packet ad
 machine.
 
 Measured on 2026-12-24 by the method above, with the whole app inside the namespace: Electron 45.8.2
-under a virtual display, started with `--no-sandbox` on a fresh user-data directory, every process
-it starts, and the host it started (`spacetimedb-standalone` 2.16.1 behind the gate, with module
+under a virtual display, started with `--no-sandbox` on a fresh user-data directory, with every
+process it starts, among them the host (`spacetimedb-standalone` 2.16.1 behind the gate, with module
 HTTP enabled in its `config.toml`). Nothing else ran there but the capture and a once-a-minute note
 that the host was alive. The capture started before the app. It logged every frame that was not
 loopback to loopback and every name lookup wherever addressed, and counted the rest: 65 count lines
@@ -3227,12 +3231,12 @@ the dummy interface as 3, 8 and 4 frames (and 1 more that the kernel sent to fin
 gateway). Then the app was sent SIGTERM: its host had exited and its record was gone within ten
 seconds.
 
-**What the method found first.** Before the app set its session's spell-check languages, the same
-capture recorded 28 lookups of `redirector.gvt1.com` in the first 30 seconds after the app started.
-The sockets were Electron's main process's and its network service's; the host alone, on the same
+**What the default spell-check languages send.** With the session's languages left at their default,
+the same capture recorded 28 lookups of `redirector.gvt1.com` in the first 30 seconds after the app
+started. The sockets were Electron's main process's and its network service's; the host alone, on the same
 world, sent nothing in 45 seconds. Chromium fetches a dictionary from that name for each language a
 session spell-checks in. The app's session checks in none (`setSpellCheckerLanguages([])` in
-`desktop/electron/src/main.ts`), which is the run above; `--disable-component-update`,
+`desktop/electron/src/main.ts`), as in the run above; `--disable-component-update`,
 `--disable-background-networking` and switching the spell checker off without clearing its languages
 each left the lookups in place.
 
@@ -3391,6 +3395,11 @@ app of the section 5 capture, not pinned, and no build or test; beside the secon
 desktop unit tests and the type check, about ten seconds, and nothing else. The first set's idle
 windows are over the idle budget and the second's are the ones section 4 reports, for the reason
 given there.
+
+The two readings of the capture's host that section 4 quotes (1.72 % and 0.90 %) are user and
+system time from `/proc/<pid>/stat`, read a minute after the first set's apps had closed and again
+90 seconds later; that host was not confined. The quiet walk it quotes (1.59 %) is a 30-second
+window of one trial run made before the sets, by the same script.
 
 Start-up under the app: one start of the app per run, one after another. The time runs from the
 script's timestamp above, taken before `systemd-run` and `taskset` start the host, to the first
