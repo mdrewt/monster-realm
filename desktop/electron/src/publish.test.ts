@@ -426,6 +426,23 @@ describe('the requests of an owner session', () => {
     ]);
   });
 
+  // The host prints the token's hash without its leading zeros.
+  it.each([
+    { label: '63 digits', planToken: `0x${PLAN_TOKEN.slice(3)}` },
+    { label: 'one digit', planToken: '0x7' },
+    { label: '64 digits', planToken: PLAN_TOKEN },
+  ])('[lpw-13.4] upgradeDatabase sends back a token of $label as the host gave it', async ({
+    planToken,
+  }) => {
+    const plan = { AutoMigrate: { ...PLAN.AutoMigrate, token: planToken } };
+    const host = fakeHost({ [PRE_PUBLISH_PATH]: async () => ok(plan) });
+    await (await openOn(host)).upgradeDatabase(DB, OWNER_TOKEN, WASM);
+    expect(host.sent.slice(1).map(shown)).toEqual([
+      asOwner('POST', PRE_PUBLISH_PATH, 'application/wasm', WASM),
+      asOwner('PUT', `${DB_PATH}?policy=BreakClients&token=${planToken}`, 'application/wasm', WASM),
+    ]);
+  });
+
   it.each([
     { label: 'a 403', answer: { ...ok(PLAN), status: 403 } },
     { label: 'a 201', answer: { ...ok(PLAN), status: 201 } },
@@ -439,11 +456,16 @@ describe('the requests of an owner session', () => {
     { label: 'an empty plan', answer: ok({ AutoMigrate: null }) },
     { label: 'a plan with no token', answer: ok({ AutoMigrate: { break_clients: false } }) },
     { label: 'a numeric token', answer: ok({ AutoMigrate: { token: 7 } }) },
-    {
-      label: 'a token of 63 digits',
-      answer: ok({ AutoMigrate: { token: PLAN_TOKEN.slice(0, -1) } }),
-    },
+    { label: 'a token of no digit', answer: ok({ AutoMigrate: { token: '0x' } }) },
     { label: 'a token of 65 digits', answer: ok({ AutoMigrate: { token: `${PLAN_TOKEN}c` } }) },
+    {
+      label: 'a token with an uppercase digit',
+      answer: ok({ AutoMigrate: { token: `${PLAN_TOKEN.slice(0, -1)}C` } }),
+    },
+    {
+      label: 'a token with a letter that is not hex',
+      answer: ok({ AutoMigrate: { token: `${PLAN_TOKEN.slice(0, -1)}g` } }),
+    },
     { label: 'a token with no 0x', answer: ok({ AutoMigrate: { token: PLAN_TOKEN.slice(2) } }) },
     {
       label: 'a token that adds a parameter',

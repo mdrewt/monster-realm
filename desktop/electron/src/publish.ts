@@ -108,7 +108,9 @@ const TOKEN_SHAPE = new RegExp(`^${SEGMENT}\\.${SEGMENT}\\.${SEGMENT}$`);
 /** Anything shaped like a token inside a longer text. */
 const TOKEN_RUN = /[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g;
 const IDENTITY = /^[0-9a-f]{64}$/;
-const MIGRATION_TOKEN = /^0x[0-9a-f]{64}$/;
+/** The token a plan carries: a hash the host prints with its leading zeros dropped, so one world
+ *  in sixteen has fewer than 64 digits, and the host takes it back as it printed it. */
+const MIGRATION_TOKEN = /^0x[0-9a-f]{1,64}$/;
 /** An ES256 signature as a JWT carries it: r and s, 32 bytes each. */
 const SIGNATURE_BYTES = 64;
 
