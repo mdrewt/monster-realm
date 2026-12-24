@@ -139,7 +139,6 @@ export async function webDriver(application, args, origins) {
     close: () => undefined,
   });
   return {
-    kind: 'webdriver',
     page: async (kind, timeoutMs = 30_000) => {
       const until = Date.now() + timeoutMs;
       for (;;) {

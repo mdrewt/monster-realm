@@ -6,7 +6,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const SEND_TIMEOUT_MS = 30_000;
 
 /** One protocol connection: `send` answers with the method's result or rejects with its error. */
-export class CdpSession {
+class CdpSession {
   #socket;
   #nextId = 1;
   #pending = new Map();
@@ -129,7 +129,6 @@ export function cdpDriver(port, origins) {
     return (await response.json()).filter((target) => target.type === 'page');
   };
   return {
-    kind: 'cdp',
     /** The open page of `kind` (`launcher` or `game`), waiting up to `timeoutMs` for it. */
     page: async (kind, timeoutMs = 30_000) => {
       const deadline = Date.now() + timeoutMs;

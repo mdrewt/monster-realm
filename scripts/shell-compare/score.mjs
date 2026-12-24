@@ -13,7 +13,7 @@ import { fixed, median, mib } from './stats.mjs';
 
 /** The designs scored: a letter, a name, the shell each runs on Windows, and the words the
  *  decision's heading must begin with when that design has the highest total. */
-export const ALTERNATIVES = [
+const ALTERNATIVES = [
   {
     key: 'E',
     name: 'Electron on every system',
