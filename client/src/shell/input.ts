@@ -156,8 +156,8 @@ export const applyRouterEffect = (effect: RouterEffect): void => {
   switch (effect.kind) {
     case 'dirDown':
       // A press is a Face, sent at once and ungated by the hold threshold: game-core turns a
-      // character that does not face the direction and steps one that does, when the input drains
-      // (the client never works out which). Dual-key dedup: the router reports every press at the
+      // character that does not face the direction and steps one that does, when it applies the
+      // input (the client never works out which). Dual-key dedup: the router reports every press at the
       // world, so a second key or source for an already-held dir sends nothing (pure not-emit).
       if (!held.isHeld(effect.dir)) sendIntent({ Face: effect.dir });
       held.press(effect.dir, performance.now()); // mark held (stamped) so the frame loop continues it with a Step once hold-committed
@@ -378,7 +378,7 @@ const onKeyDown = (e: KeyboardEvent): void => {
   // no preventDefault. Before every hotkey below, so no letter branch can claim one.
   if (isChord(e)) return;
   if (e.repeat) {
-    // ignore OS key-repeat (the frame loop re-issues held keys) — but still cancel its default
+    // ignore OS key-repeat (the frame loop sends a held key's steps) — but still cancel its default
     suppressNativeMovementDefault(e);
     if (navHeldCodes.has(e.code)) e.preventDefault();
     return;

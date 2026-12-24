@@ -139,7 +139,8 @@ const CORRIDOR_MAX_X = 8;
 const SPAWN: Tile = { x: 1, y: 1 };
 /** np-c2.6's turn window, in steps: how long the watcher page keeps sampling the remote after
  *  it saw the turn, before the remote's second tap. Every frame of it must draw the remote on
- *  its tile. */
+ *  its tile. 6.5 steps in all, several times the one step a slide lasts, so a slide the turn
+ *  started is drawn inside it; the terms bound nothing one by one. */
 const TURN_WINDOW_STEPS = 3 + 2.5 + 1;
 /** "Drawn on the tile": remote-walk.spec.ts's `toBeCloseTo(tile, 6)`, i.e. |drawn - tile| < 5e-7. */
 const ON_TILE_EPS = 5e-7;

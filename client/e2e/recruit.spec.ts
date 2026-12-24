@@ -78,8 +78,9 @@ import {
 //
 // MOVEMENT PROTOCOL
 // =================
-// The server drains one queued move per 200 ms (STEP_MS); the client queue cap is 2. We send
-// one step at a time and wait for (ownAuthTile changed OR ongoingBattle appeared) before the next.
+// The server dates each step it accepts into a slot of 200 ms (STEP_MS) and refuses one whose
+// slot would start too far ahead (`TOO_EARLY_MS`). We send one step at a time and wait for
+// (ownAuthTile changed OR ongoingBattle appeared) before the next.
 // NEVER call step() while ongoingBattle is non-null.
 
 // ---------------------------------------------------------------------------
@@ -149,7 +150,7 @@ const MAX_WIN_HUNTS = 3;
 const MAX_HEALS = 2;
 /** Max pre-encounter HP-restoration heals (flee-damage recovery, separate from KO-recovery). */
 const MAX_FLEE_HEALS = 30;
-/** Step-wait timeout per move in ms (200 ms drain + network + margin). */
+/** Step-wait timeout per move in ms (a 200 ms step + network + margin). */
 const STEP_WAIT_MS = 8_000;
 /** One wait for the next own live turn in a wild battle (the AI's turns plus the pad). */
 const TURN_WAIT_MS = 15_000;

@@ -1181,7 +1181,7 @@ async function main(): Promise<void> {
       // A toast expires on the frame clock even while the session terminal owns the screen.
       tickToast(performance.now());
       // the session terminal also outranks the render/dispatch loop —
-      // skip this frame's held-key re-issue so the predictor never ghost-walks into a dead link.
+      // skip this frame's held step so the predictor never ghost-walks into a dead link.
       // The rAF re-arm lives in this loop's finally, so an early return skips work, not the loop.
       if (sessionGateBlocks()) {
         // The session terminal means the store is no longer a live view of this account, and the
@@ -1226,8 +1226,8 @@ async function main(): Promise<void> {
       // on purpose — a recurring throw below is swallowed by this frame's catch, and a frozen legal
       // deadline is worse than a blank one.
       pumpPrivacyCountdown({ renderPrivacyCountdown });
-      // The world step (shell/movement.ts): drain, re-issue, resolve, latch, camera, draw and
-      // the frame sample.
+      // The world step (shell/movement.ts): drain, the cadence sender's sends, resolve, latch,
+      // camera, draw and the frame sample.
       stepWorldFrame(now);
       // Positioned via renderer.screenFor — the exact camera offset + stageScale the stage
       // applied THIS frame.

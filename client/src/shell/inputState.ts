@@ -22,8 +22,8 @@ import { HeldDirections } from '../prediction/heldKeys';
 // defaults (CTL12.4). Read at import; Controls replaces it live (`applyTables`).
 export let bindings = loadBindings(browserStorage());
 
-// Held movement keys (most-recently-pressed stack) — drives the frame-loop
-// continuation re-issue so a held key keeps walking.
+// Held movement keys (most-recently-pressed stack) — drives the frame loop's held step
+// (`cadenceFrame` in shell/movement.ts) so a held key keeps walking.
 export const held = new HeldDirections();
 
 // The input pipeline (design §12): the keyboard source maps keys through the ONE binding

@@ -1,10 +1,11 @@
 // render/slideClock.ts — the OWN-character self-owned slide clock.
 // PURE. The own character animates on a LOCAL visual clock keyed to TARGET-TILE
 // changes — it deliberately ignores the server's `move_started_at`. This is the
-// core anti-stutter decision: a no-divergence reconcile re-stamps `move_started_at`
-// every server tick, so a renderer that animated off it would restart the slide on
-// every update (jitter/stutter). Keyed to the target tile instead, a redundant
-// re-affirmation of the same tile is a NO-OP, so the slide runs out smoothly.
+// core anti-stutter decision: the tick publishes `move_started_at` as the start of the
+// latest slot the server dated, and its row arrives after the predicted slide has begun,
+// so a renderer that animated off it would restart the slide (stutter). Keyed to the
+// target tile instead, a redundant re-affirmation of the same tile is a NO-OP, so the
+// slide runs out smoothly.
 //
 // Two clocks: the predictor advances logical tiles on STEP_MS; THIS
 // clock advances the visual sub-tile slide on its own local time. Never stores or

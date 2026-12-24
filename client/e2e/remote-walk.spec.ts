@@ -22,9 +22,11 @@ import {
 // Remote-walk e2e: one browser context WATCHES another walk a straight line: two walks by a held
 // key, then a short leg by acknowledged steps.
 //
-// The server writes a walking character's public `character` row once per step, and again on
-// the same tile (action Idle) whenever a tick finds its move queue empty. The row is the tick's
-// sample, so two steps inside one tick show as one row change. The watcher's store keeps the
+// The server applies a step in the `enqueue_move` call that accepts it and dates it into a slot
+// one step long. The zone tick writes the public `character` row when what it publishes
+// changed: the tile of the latest accepted step with action Walking while that step's slot
+// runs, and the same tile with action Idle from the slot's end. The row is the tick's sample,
+// so two steps accepted between two ticks show as one row change. The watcher's store keeps the
 // newest row (a same-tile row replaces it too). The build draws each remote with its watcher,
 // which continues a held straight walk past the newest tile it holds, at most one tile, and
 // brings the remote to rest on the walker's last tile once the key's release (`release_move`)
@@ -32,19 +34,20 @@ import {
 // proved on an injected clock in the unit suites.
 //
 // 1. HELD walk (east). The walker's steps (its `enqueue_move` calls) are held, and each of the
-//    walker's own Idle rows releases one. The tick that drains a step writes the row with
-//    action Walking, and the NEXT tick, finding the queue empty (the step after it is held),
-//    writes the same-tile Idle row. Released on that Idle row, the held step reaches the server
-//    just after that tick and well before the next (the release costs one walker frame and a
-//    call into the test process), so every step misses exactly one tick, and the watcher
-//    receives the stream players reported: position change, a same-tile Idle row one step
-//    later, the next position change two steps after the previous one. One step per Idle row,
-//    because the client sends a step behind an unanswered one once the held replies make its
-//    link measure slow (`frameLoopMaySend` in shell/movement.ts): two steps released together
-//    are drained on consecutive ticks. Asserted as a precondition, so a run where the hold did
-//    not shape the stream, where a step missed two ticks, or where two steps came on
-//    consecutive ticks, cannot pass. The release crosses the test process, which a loaded machine
-//    can hold up past the next tick: a held walk whose stream fails a precondition, when the
+//    walker's own Idle rows releases one. The tick after the server accepts a step writes the
+//    row with the step's tile and action Walking, and the NEXT tick, the step's slot over (the
+//    step after it is held), writes the same-tile Idle row. Released on that Idle row, the held
+//    step reaches the server just after that tick and well before the next (the release costs
+//    one walker frame and a call into the test process), so every step misses exactly one
+//    tick, and the watcher receives the stream players reported: position change, a same-tile
+//    Idle row one step later, the next position change two steps after the previous one. One
+//    step per Idle row, because the client sends a held walk's next step at the end of its own
+//    predicted slide, behind an unanswered one too (`heldStepMayGo` in shell/movement.ts): two
+//    steps released together are accepted before one tick, which publishes one row two tiles
+//    on. Asserted as a precondition, so a run where the hold did not shape the stream, where a
+//    step missed two ticks, or where two steps came on consecutive ticks, cannot pass. The
+//    release crosses the test process, which a loaded machine can hold up past the next tick:
+//    a held walk whose stream fails a precondition, when the
 //    server's dating shows a step that reached it late on the tiles the failed check names (or
 //    anywhere in the walk, for a check that names none: `explainingStep` in heldStream.ts), is
 //    recorded (a `setup-repeated` annotation with the walk's held steps), walked back unheld to
@@ -122,8 +125,7 @@ const REST_FRAMES = 10;
  * a walker-page observer releases one held step `RELEASE_DELAY_MS` after each of the walker's
  * own same-tile Idle rows, so the step lands on the server between 50 ms and one step after the
  * tick that wrote that row. The observer waits for the Idle row rather than a timer alone: a
- * timer alone adds the walker's frame time, so on a slow machine a step misses two ticks and
- * arrives a whole continuation window after the one before.
+ * timer alone adds the walker's frame time, so on a slow machine a step misses two ticks.
  */
 let holdWalkerSends = false;
 
@@ -361,9 +363,9 @@ test.describe
     /**
      * From rest, hold `key` until the walker's predicted tile is `steps` tiles from where it
      * stands, release, let everything settle, and return the watcher's frames. The key goes down
-     * only after the walker has stood on its start tile, held by the watcher, for longer than the
-     * continuation window. The release is read on the watcher's clock just BEFORE the key goes
-     * up, so the checked span can only be shorter.
+     * only after the walker has stood on its start tile, held by the watcher, for `REST_STEPS`
+     * steps and one more of slack. The release is read on the watcher's clock just BEFORE the
+     * key goes up, so the checked span can only be shorter.
      */
     async function walk(key: 'ArrowRight' | 'ArrowLeft', steps: number): Promise<Walk> {
       const dir = key === 'ArrowRight' ? 1 : -1;
@@ -544,17 +546,17 @@ test.describe
       // RELEASE_DELAY_MS later. The server dates a held step that reaches it soon after the
       // tick that wrote that Idle row up to 50 ms before its arrival, so the step must arrive
       // more than 50 ms after that tick for the tick that publishes it to still find it
-      // walking; it arrives within one step of that tick, so the next tick publishes it. With
-      // one step in flight the client sends its next step only after the row acknowledging the
-      // previous one arrives, and the tick that drained that step wrote it with action Walking;
-      // a held step cannot reach the server, so only the next tick, finding the queue empty,
-      // writes Idle. A row that is Idle and unused when the step goes out releases it after the
-      // same delay: the press at the standing start (the row is Idle at rest) and the step
-      // after a turn in place (the turn's row is Idle). Once two held replies have made the
-      // link measure slow (`frameLoopMaySend` in shell/movement.ts) the client sends a step
-      // behind the unanswered one, while the row is still the Idle row that released that one.
-      // That step waits for the next Idle row, so from there the walker has two steps in flight
-      // and each still misses exactly one tick.
+      // walking; it arrives within one step of that tick, so the next tick publishes it. That
+      // tick writes the step's tile with action Walking, the step's slot still running; the
+      // step behind it is held and cannot reach the server, so the tick after it, the slot
+      // over, writes Idle. A row that is Idle and unused when the step goes out releases it
+      // after the same delay: the press at the standing start (the row is Idle at rest) and the
+      // step after a turn in place (the turn's row is Idle). The client sends the walk's next
+      // step at the end of its own predicted slide, up to two steps unanswered
+      // (`heldStepMayGo`, `UNSETTLED_STEP_CAP` in shell/movement.ts), so a step goes out while
+      // the row is Walking or is the Idle row a release has used. That step waits for the next
+      // Idle row, so the walker comes to have two steps in flight and each still misses exactly
+      // one tick.
       // The key's release (`release_move`) is not a step: it goes with the step it was sent
       // behind.
       heldWalkerSends.length = 0;
@@ -594,8 +596,8 @@ test.describe
             if (!win.__holdObserving) return;
             const g = win.__game();
             const me = g.characters.find((c) => c.entityId === g.ownEntityId);
-            // The row a release used stays the walker's row until the server drains an input
-            // or a tick finds the queue empty, and either changes one of these.
+            // The row a release used stays the walker's row until a tick publishes an input
+            // the server accepted or the end of the latest slot, and either changes one of these.
             const row =
               me === undefined
                 ? ''

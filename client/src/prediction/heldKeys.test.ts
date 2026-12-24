@@ -333,11 +333,11 @@ describe('[mvi] HeldDirections.committedActive: the hold-commit threshold', () =
   it('U-H8 BUDGET PIN: 140 <= HOLD_COMMIT_MS and HOLD_COMMIT_MS + 1000/30 + 1 < STEP_MS (wasm)', () => {
     // The threshold is squeezed from BOTH sides and neither bound is arbitrary:
     //
-    // CEILING (< STEP_MS, 200 today): after the first step drains, the continuation must reach the
-    // server before the NEXT movement_tick 200ms later, or a deliberate walk stutters a
-    // whole slot on start. The worst-case budget is the threshold plus one frame at the
-    // slowest supported refresh rate (1000/30 ≈ 33.3ms) plus a millisecond of jitter =
-    // 184.3ms.
+    // CEILING (< STEP_MS, 200 today): the frame loop sends a walk's second step on the frame the
+    // first predicted slide ends, and only for a committed direction, so a commit later than
+    // that frame leaves a deliberate walk standing between its first slide and its second. The
+    // pin keeps a margin under STEP_MS: the threshold plus one frame at the slowest supported
+    // refresh rate (1000/30 ≈ 33.3ms) plus a millisecond = 184.3ms.
     //
     // FLOOR (>= 140): a tap must be fully covered or the r2 defect survives. The sweep
     // measured taps up to 140ms as safe in EVERY (fps × tickPhase × scenario) cell, so
@@ -480,7 +480,7 @@ describe('[13r-f] HeldDirections.snapshot/restore (ADR-0192)', () => {
   it('U-W1: round-trip — a held dir survives clear() when it was captured first', () => {
     // Kills: the DEFECT ITSELF as a unit (no seam at all), and a `restore` that is a no-op
     // stub — after the rebuild the player is holding East and the tracker says nothing is
-    // held, so no continuation can ever be re-issued and movement halts at the boundary.
+    // held, so no held step can ever be sent and movement halts at the boundary.
     const held = new HeldDirections();
     held.press('East', 1000);
     const snap = held.snapshot();

@@ -1661,9 +1661,9 @@ describe('main.ts Options > Controls: capture and live rebinding over the real s
     // swap discards: the new source never reports its keyup, and the ROUTER's holder count for
     // Right stays at 1 for good. Opening the menu clears `held` but not that count, which is why
     // the key is held ACROSS the swap. The next tap then counts 2 on its press and 1 on its
-    // release: the release is swallowed, no dirUp reaches `held`, and East stays held, re-issued
-    // by the frame loop on every acked frame once the hold-commit delay has passed (one step per
-    // frame below, versus the single step of the tap).
+    // release: the release is swallowed, no dirUp reaches `held`, and East stays held: the frame
+    // loop sends a step of it once the hold-commit delay has passed (one step per frame below,
+    // versus the single step of the tap).
     await bootReady();
     server(1000);
     fire('keydown', 'KeyD', pressAt); // held: its keyup comes only after the remap

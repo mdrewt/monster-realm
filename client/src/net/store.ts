@@ -659,8 +659,8 @@ export class AuthoritativeStore {
     this.#departed.delete(row.entityId);
     this.#feed(row.entityId, (n) => ({ n, kind: 'row', row }));
 
-    // Every row replaces the entry, a same-tile one too: `facing`, `action`, the published queue
-    // and the ack stay current. A new entry object for each row is how a reader of two frames
+    // Every row replaces the entry, a same-tile one too: `facing`, `action`, `held` and the ack
+    // stay current. A new entry object for each row is how a reader of two frames
     // tells that a row arrived between them.
     this.#chars.set(row.entityId, { row, rowReceivedAt: now });
     this.#dirty = true;

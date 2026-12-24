@@ -3838,7 +3838,7 @@ describe('shell/movement', () => {
         frameOf(m, s, 0);
         pressAt(m, door.dir, T0 + 3);
         await walkFrames(m, link, s, 1, 10, true);
-        // The server has the character still on C, the Face acked and its queue empty.
+        // The server's row: the character still on C, facing the door, the Face acked.
         m.session.store.upsertCharacter(
           character({ tileX: door.c.x, tileY: door.c.y, facing: door.dir, ackedSeq: 1n }),
           clock.t,

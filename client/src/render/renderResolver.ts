@@ -12,8 +12,9 @@
 //
 // One-way flow: `server -> store -> resolve -> render`. The own
 // character animates on a LOCAL slide clock keyed to the predicted TARGET-TILE (never
-// the server's `move_started_at` — that re-stamps every tick and would restart the
-// slide, the v1 stutter).
+// the server's `move_started_at`: the tick publishes it as the start of the latest slot the
+// server dated, and its row arrives after the predicted slide has begun, so a slide keyed to
+// it would restart, the v1 stutter).
 //
 // A frame with a clock reading draws its remotes from `remoteTimeline.ts`: each remote has a
 // `RemoteWatcher` fed the rows and move events that arrived since the frame before
@@ -78,8 +79,8 @@ export interface ResolveInput {
    *  S5 wires the live value at that call site and may then tighten it to required. */
   readonly reduceMotion?: boolean;
   /** Whether a character may stand on a tile of the current zone; false outside the map
-   *  (`walkableIn`). A remote's walk is continued only toward a tile this allows, so without
-   *  it no remote is drawn past its newest authoritative tile. */
+   *  (`walkableIn`). A watcher draws its one implied step only onto a tile this allows, so
+   *  without it no remote is drawn past its newest authoritative tile. */
   readonly walkable?: (tileX: number, tileY: number) => boolean;
   /** This frame's reading of the server clock, which the remotes' watchers draw on. Null or
    *  absent: the clock has no write sample yet, and each remote is drawn on its row's tile. */

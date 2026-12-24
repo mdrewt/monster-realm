@@ -726,8 +726,8 @@ describe('InputRouter under a nav frame (ctl-5)', () => {
   });
 
   it('CTL5-5-NO-REPEAT-WORLD-OR-COVERED: nothing repeats at the world, with no nav ctx, under a covered frame, or for A, B and Y', () => {
-    // WRONG IMPL KILLED: a tick that repeats the world's walk (the frame loop already re-issues
-    // held directions, so this would double-step), one that ignores `covered` (the hidden menu
+    // WRONG IMPL KILLED: a tick that repeats the world's walk (the frame loop already sends a held
+    // direction's steps, so this would double-step), one that ignores `covered` (the hidden menu
     // would scroll under a child), one that repeats without a nav ctx at all, one that arms on a
     // press made while covered, and one that arms on A, B or Y (an Enter held on the menu would
     // open the child over and over).

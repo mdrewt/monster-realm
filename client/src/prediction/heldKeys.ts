@@ -20,13 +20,13 @@ interface HeldEntry {
 export type HeldSnapshot = readonly HeldEntry[];
 
 /**
- * The hold-commit threshold (ms): a held dir earns CONTINUATION re-issues only after
+ * The hold-commit threshold (ms): a held dir earns the frame loop's held step only after
  * being down this long. Squeezed from BOTH sides:
  *
- * CEILING — `X + framePeriod(30fps) + latency < STEP_MS(200)`: after the ungated first
- * step drains, walk-start step-2 must reach the server before the next movement_tick
- * 200ms later, or the server goes Idle for a slot = visible stutter on every deliberate
- * walk start. Measured min step-2 slack: 22.9ms at X=150, −0.6ms at X=175.
+ * CEILING — `X < STEP_MS(200)`: the frame loop sends a walk's second step on the frame the
+ * press's own predicted slide ends (`heldStepMayGo` in shell/movement.ts), and only for a
+ * committed dir. A commit later than that frame leaves the avatar standing between the
+ * first slide and the second = visible stutter on every deliberate walk start.
  *
  * FLOOR — `>= 140`: tap coverage. maxSafeTap(X)=X measured across every
  * (fps × tickPhase × scenario) cell, and human taps run 50–150ms, so dropping below

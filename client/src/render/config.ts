@@ -74,7 +74,8 @@ export const UI_SCALE_MAX = 3;
  *  the candidate values"). Replayed on two recorded nights, the watcher at 80 ms draws fewer
  *  walk-backs on the slow and uneven links than at 20 ms (the 250 ms link's recoils 7.4 against
  *  19.4 per 100 events at 60 Hz) and starts a remote about 58 ms later on every link. The decision
- *  is recorded in docs/DECISIONS.md, "The watcher" (Its values) and "Remote interpolation". */
+ *  is recorded in docs/DECISIONS.md, "The watcher" (Its values) and "The server clock: write
+ *  stamps, `Delta` and the offset". */
 export const INTERP_FLAT_BUFFER_MS = 80;
 
 /** Distance (Manhattan tiles) from where a remote is drawn at which its watcher places it

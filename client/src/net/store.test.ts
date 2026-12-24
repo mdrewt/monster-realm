@@ -105,10 +105,10 @@ describe('AuthoritativeStore: keyed-Map idempotency (no array-store duplication)
 // =============================================================================
 // Every character row replaces the entry.
 //
-// A walking character's server row is written once per step, and again on the same tile with
-// `action: 'Idle'` whenever a tick finds its move queue empty. Each row, a same-tile one too,
-// becomes the entry's `row` (facing, action, queue and ack stay current) in a new entry object
-// stamped with its arrival.
+// The zone tick writes a walking character's server row when what it publishes changed: the
+// tile of the latest accepted step, and the same tile again with `action: 'Idle'` from the end
+// of that step's slot. Each row, a same-tile one too, becomes the entry's `row` (facing, action,
+// held and ack stay current) in a new entry object stamped with its arrival.
 // =============================================================================
 describe('AuthoritativeStore: every character row replaces the entry', () => {
   /** A row with every field an update must keep current set to a distinguishable value. */

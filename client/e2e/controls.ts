@@ -311,7 +311,7 @@ export const readWorld = (page: Page): Promise<WorldSnap> =>
     };
   });
 
-/** How long one step may take to show on the authoritative tile (200 ms drain + network). */
+/** How long one step may take to show on the authoritative tile (a 200 ms step + network). */
 const STEP_SETTLE_MS = 8_000;
 
 /** Walks `dirs` one step at a time, waiting for the AUTHORITATIVE tile to become the expected
