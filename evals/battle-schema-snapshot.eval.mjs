@@ -20,9 +20,13 @@
 //     migration) exempts that table from layer 2.
 //     A consolidation (a declared break shipped with a wipe of every database)
 //     skips layer 2 for the whole file: the working baseline carries a top-level
-//     "consolidation" key holding one of DECLARED_CONSOLIDATIONS that the
-//     merge-base copy lacks. `--write` never writes the key, so the slice that
-//     consolidates adds it by hand and the next schema change drops it.
+//     "consolidation" key holding one of DECLARED_CONSOLIDATIONS that neither the
+//     merge-base baseline nor the merge-base copy of DECLARED_CONSOLIDATIONS
+//     holds. A marker that merge-base list already holds is spent: layer 2 runs
+//     and the marker is reported, unless the baseline equals its merge-base copy,
+//     marker included. `--write` never writes the key, so the slice
+//     that consolidates adds it by hand, in both baselines, and the next schema
+//     change drops it.
 //
 // Plus the zoning rule: a non-scheduled table carrying zone_id or
 // map_id (or tile_x/tile_y) must have that zone field as its pk or indexed, so
@@ -35,6 +39,7 @@ import { stripRustSource } from './rust-scan.mjs';
 
 const BASELINE = 'evals/baselines/table-schemas.json';
 const TABLE_ATTR = '#[spacetimedb::table(';
+const SELF = 'evals/battle-schema-snapshot.eval.mjs';
 
 // Every .rs file under `dirs`, comments and string payloads blanked.
 export function readRustTree(...dirs) {
@@ -243,7 +248,9 @@ export function appendOnlyViolations(prev, next) {
   return out;
 }
 
-// The slices whose spec declares a consolidation, each by its exact id.
+// The slices whose spec declares a consolidation, each by its exact id. The eval reads this line
+// from its own merge-base copy (declaredConsolidationsIn), so it stays one line-start declaration
+// of single-quoted ids.
 export const DECLARED_CONSOLIDATIONS = ['lpw-32', 'wr261204-r'];
 
 // A baseline file's marker and its entries. A string under the key is the marker and leaves the
@@ -253,26 +260,59 @@ export function splitConsolidation(baseline) {
   return typeof marker === 'string' ? { marker, entries } : { marker: null, entries: baseline };
 }
 
-// The declared consolidation `next` names and `prev` does not, else null.
-export function consolidationOf(prev, next) {
-  const marker = splitConsolidation(next).marker;
-  const declared = marker !== null && DECLARED_CONSOLIDATIONS.includes(marker);
-  return declared && marker !== splitConsolidation(prev).marker ? marker : null;
+// The ids of the one line-start DECLARED_CONSOLIDATIONS declaration in `source`, else null: no
+// such declaration, more than one, or anything in its brackets beyond single-quoted ids, commas
+// and whitespace.
+export function declaredConsolidationsIn(source) {
+  const found = [...source.matchAll(/^export const DECLARED_CONSOLIDATIONS = \[([^\]]*)\];/gm)];
+  if (found.length !== 1) return null;
+  const body = found[0][1];
+  if (!/^\s*(?:'[^'\\\r\n]*'\s*(?:,\s*|$))*$/.test(body)) return null;
+  return [...body.matchAll(/'([^']*)'/g)].map((m) => m[1]);
 }
 
-// Layer 2 for a whole baseline file: nothing for a consolidation, else `appendOnly` over the two
-// files' entries. A marker that names no declared consolidation is a violation and skips
-// nothing; so is a declared one the merge-base copy already holds once the entries differ.
-export function mergeBaseViolations(prev, next, appendOnly) {
-  if (consolidationOf(prev, next) !== null) return [];
+// The declared consolidation `next` names, unless `prev` names it too or the merge-base copy of
+// DECLARED_CONSOLIDATIONS (`prevDeclared`) already lists it; null when that list is unreadable.
+export function consolidationOf(prev, next, prevDeclared) {
+  if (prevDeclared !== null && !Array.isArray(prevDeclared))
+    throw new TypeError('prevDeclared must be the merge-base list of consolidations or null');
+  const marker = splitConsolidation(next).marker;
+  const fresh =
+    marker !== null &&
+    DECLARED_CONSOLIDATIONS.includes(marker) &&
+    prevDeclared !== null &&
+    !prevDeclared.includes(marker);
+  return fresh && marker !== splitConsolidation(prev).marker ? marker : null;
+}
+
+// Layer 2 for a whole baseline file: nothing for a consolidation this branch declares, else
+// `appendOnly` over the two files' entries. A marker is also a violation when it names no declared
+// consolidation, when the merge-base list cannot be read, when that list already holds it (spent)
+// unless `next` equals `prev` marker included, and when it is the merge-base copy's own once the
+// entries differ.
+export function mergeBaseViolations(prev, next, appendOnly, prevDeclared) {
+  if (consolidationOf(prev, next, prevDeclared) !== null) return [];
   const p = splitConsolidation(prev);
   const n = splitConsolidation(next);
+  const changed = JSON.stringify(p.entries) !== JSON.stringify(n.entries);
   const out = [];
   if (n.marker !== null && !DECLARED_CONSOLIDATIONS.includes(n.marker))
     out.push(
       `[consolidation] marker '${n.marker}' names no declared consolidation (declared: ${DECLARED_CONSOLIDATIONS.join(', ')})`,
     );
-  else if (n.marker !== null && JSON.stringify(p.entries) !== JSON.stringify(n.entries))
+  else if (n.marker !== null && prevDeclared === null)
+    out.push(
+      `[consolidation] marker '${n.marker}': cannot read DECLARED_CONSOLIDATIONS from the merge-base copy of ${SELF} (git fetch origin master)`,
+    );
+  else if (
+    n.marker !== null &&
+    prevDeclared.includes(n.marker) &&
+    (n.marker !== p.marker || changed)
+  )
+    out.push(
+      `[consolidation] marker '${n.marker}' is spent: the merge-base copy of DECLARED_CONSOLIDATIONS already lists it`,
+    );
+  else if (n.marker !== null && changed)
     out.push(
       `[consolidation] marker '${n.marker}' is the merge-base baseline's own: the first schema change after a consolidation removes it`,
     );
@@ -293,19 +333,49 @@ export function zoningViolations(tables) {
   return out;
 }
 
-// The committed baseline at merge-base(HEAD, origin/master), else origin/master, else null.
-export function prevBaseline(gitPath) {
-  const git = (args) =>
-    execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  for (const ref of [
-    () => git(['merge-base', 'HEAD', 'origin/master']).trim(),
-    () => 'origin/master',
+function git(args) {
+  return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+}
+
+// The commit a merge-base read comes from: merge-base(HEAD, origin/master), else origin/master,
+// else null.
+function prevRef() {
+  for (const args of [
+    ['merge-base', 'HEAD', 'origin/master'],
+    ['rev-parse', '--verify', 'origin/master'],
   ]) {
     try {
-      return JSON.parse(git(['show', `${ref()}:${gitPath}`]));
+      return git(args).trim();
     } catch {}
   }
   return null;
+}
+
+// `gitPath` as committed at prevRef(), else null.
+function prevSource(gitPath) {
+  const ref = prevRef();
+  if (ref === null) return null;
+  try {
+    return git(['show', `${ref}:${gitPath}`]);
+  } catch {
+    return null;
+  }
+}
+
+// The committed baseline at prevRef(), else null.
+export function prevBaseline(gitPath) {
+  const source = prevSource(gitPath);
+  try {
+    return source === null ? null : JSON.parse(source);
+  } catch {
+    return null;
+  }
+}
+
+// DECLARED_CONSOLIDATIONS as committed at prevRef(), else null.
+export function prevDeclaredConsolidations() {
+  const source = prevSource(SELF);
+  return source === null ? null : declaredConsolidationsIn(source);
 }
 
 function selfTeeth() {
@@ -410,8 +480,15 @@ function selfTeeth() {
       extra[0].includes(marker)
     );
   };
-  const marked = (entries, marker = 'lpw-32') => freeze({ ...entries, consolidation: marker });
-  const merge = (prev, next) => mergeBaseViolations(prev, next, appendOnlyViolations);
+  // `got` is `want` plus exactly one more violation, naming `marker` and calling it spent.
+  const plusSpent = (got, want, marker) =>
+    plusMarker(got, want, marker) && got.filter((v) => !want.includes(v))[0].includes('spent');
+  const UNREADABLE = 'cannot read DECLARED_CONSOLIDATIONS';
+  // The merge-base list as it stood before wr261204-r merged: the existing fixtures' marker is new.
+  const BEFORE_R = freeze(['lpw-32']);
+  const marked = (entries, marker = 'wr261204-r') => freeze({ ...entries, consolidation: marker });
+  const merge = (prev, next, prevDeclared = BEFORE_R) =>
+    mergeBaseViolations(prev, next, appendOnlyViolations, prevDeclared);
 
   const PREV = freeze({
     first: e(['id', 'a'], { visibility: 'public' }),
@@ -450,7 +527,7 @@ function selfTeeth() {
       return same(merge(PREV, marked(next)), []);
     });
     check(`a marker kept from the merge-base still reports ${label}, plus the marker`, () => {
-      return plusMarker(merge(marked(PREV), marked(next)), breaks, 'lpw-32');
+      return plusMarker(merge(marked(PREV), marked(next)), breaks, 'wr261204-r');
     });
     check(
       `with the marker removed, ${label} is reported as appendOnlyViolations reports it`,
@@ -467,7 +544,7 @@ function selfTeeth() {
     for (const marker of UNDECLARED) {
       for (const [side, prev] of [
         ['an unmarked merge-base', PREV],
-        ['a merge-base marked lpw-32', marked(PREV)],
+        ['a merge-base marked wr261204-r', marked(PREV)],
       ]) {
         check(
           `the undeclared marker ${JSON.stringify(marker)} over ${side} reports ${label} and names the marker`,
@@ -480,7 +557,7 @@ function selfTeeth() {
     for (const value of NOT_STRINGS) {
       for (const [side, prev] of [
         ['an unmarked merge-base', PREV],
-        ['a merge-base marked lpw-32', marked(PREV)],
+        ['a merge-base marked wr261204-r', marked(PREV)],
       ]) {
         check(
           `a non-string consolidation ${JSON.stringify(value)} over ${side} reports ${label}`,
@@ -493,29 +570,29 @@ function selfTeeth() {
   }
   for (const [what, prev, next] of [
     ['both unmarked', PREV, LEGAL],
-    ['a merge-base marked lpw-32 and an unmarked baseline', marked(PREV), LEGAL],
-    ['an unmarked merge-base and a baseline marked lpw-32', PREV, marked(LEGAL)],
+    ['a merge-base marked wr261204-r and an unmarked baseline', marked(PREV), LEGAL],
+    ['an unmarked merge-base and a baseline marked wr261204-r', PREV, marked(LEGAL)],
   ]) {
     check(`a legal tail append with ${what} has no violation and none names consolidation`, () => {
       const got = merge(prev, next);
       return same(got, []) && !got.some((v) => v.includes('consolidation'));
     });
   }
-  check('an unchanged baseline marked lpw-32 on both sides has no violation', () => {
+  check('an unchanged baseline marked wr261204-r on both sides has no violation', () => {
     return same(merge(marked(PREV), marked(PREV)), []);
   });
   check(
     'a legal tail append that kept the inherited marker has exactly one violation, naming it',
     () => {
       const got = merge(marked(PREV), marked(LEGAL));
-      return got.length === 1 && got[0].includes('lpw-32');
+      return got.length === 1 && got[0].includes('wr261204-r');
     },
   );
   // An undeclared marker is a violation on its own, with every entry unchanged.
   for (const marker of UNDECLARED) {
     for (const [side, prev] of [
       ['an unmarked merge-base', PREV],
-      ['a merge-base marked lpw-32', marked(PREV)],
+      ['a merge-base marked wr261204-r', marked(PREV)],
     ]) {
       check(
         `the undeclared marker ${JSON.stringify(marker)} over ${side} with nothing else changed has exactly one violation, naming it`,
@@ -570,10 +647,11 @@ function selfTeeth() {
     return true;
   });
 
-  const failures = (parsed, baseline, prev) => snapshotFailures({ parsed, baseline, prev });
+  const failures = (parsed, baseline, prev, prevDeclared = BEFORE_R) =>
+    snapshotFailures({ parsed, baseline, prev, prevDeclared });
   for (const [what, baseline] of [
     ['unmarked', PREV],
-    ['marked lpw-32', marked(PREV)],
+    ['marked wr261204-r', marked(PREV)],
   ]) {
     check(
       `snapshotFailures fails when the merge-base baseline is unreadable (baseline ${what})`,
@@ -608,19 +686,222 @@ function selfTeeth() {
     const got = failures(PREV, marked(PREV), marked(PREV));
     return same(got, []) && !got.some((v) => v.includes('consolidation'));
   });
+
+  // A spent marker: the merge-base copy of DECLARED_CONSOLIDATIONS already lists it.
+  const ALL = freeze([...DECLARED_CONSOLIDATIONS]);
+  for (const [label, next] of BREAKS) {
+    const breaks = appendOnlyViolations(PREV, next);
+    check(
+      `a spent lpw-32 over an unmarked merge-base reports ${label}, plus the spent marker`,
+      () => {
+        return plusSpent(merge(PREV, marked(next, 'lpw-32'), ['lpw-32']), breaks, 'lpw-32');
+      },
+    );
+    check(
+      `a spent lpw-32 over a merge-base marked wr261204-r reports ${label}, plus the spent marker`,
+      () => {
+        return plusSpent(merge(marked(PREV), marked(next, 'lpw-32'), ALL), breaks, 'lpw-32');
+      },
+    );
+    check(
+      `a spent wr261204-r over an unmarked merge-base listing it reports ${label}, plus the spent marker`,
+      () => {
+        return plusSpent(merge(PREV, marked(next), ALL), breaks, 'wr261204-r');
+      },
+    );
+    check(
+      `a spent lpw-32 kept from the merge-base still reports ${label}, plus the spent marker`,
+      () => {
+        return plusSpent(
+          merge(marked(PREV, 'lpw-32'), marked(next, 'lpw-32'), ['lpw-32']),
+          breaks,
+          'lpw-32',
+        );
+      },
+    );
+    check(
+      `a marker this branch adds to the list skips ${label} over an empty merge-base list`,
+      () => {
+        return same(merge(PREV, marked(next), []), []);
+      },
+    );
+    check(`consolidationOf names wr261204-r, new on this branch, over ${label}`, () => {
+      return consolidationOf(PREV, marked(next), ['lpw-32']) === 'wr261204-r';
+    });
+    check(`consolidationOf names no spent lpw-32 over ${label}`, () => {
+      return consolidationOf(PREV, marked(next, 'lpw-32'), ['lpw-32']) === null;
+    });
+    // An unreadable merge-base list never skips.
+    for (const marker of ['wr261204-r', 'lpw-32']) {
+      check(
+        `with the merge-base list unreadable, a baseline marked ${marker} reports ${label}, plus that the list cannot be read`,
+        () => {
+          return plusMarker(merge(PREV, marked(next, marker), null), breaks, UNREADABLE);
+        },
+      );
+    }
+    check(`with the merge-base list unreadable, consolidationOf over ${label} is null`, () => {
+      return consolidationOf(PREV, marked(next), null) === null;
+    });
+    check(
+      `with the merge-base list unreadable, an unmarked ${label} is reported as appendOnlyViolations reports it`,
+      () => {
+        return same(merge(PREV, next, null), breaks);
+      },
+    );
+    check(
+      `with the merge-base list unreadable, the undeclared marker lpw-33 reports ${label} and names it`,
+      () => {
+        return plusMarker(merge(PREV, marked(next, 'lpw-33'), null), breaks, 'lpw-33');
+      },
+    );
+    check(`snapshotFailures reports ${label} under a spent lpw-32, plus the spent marker`, () => {
+      const got = failures(next, marked(next, 'lpw-32'), PREV, ['lpw-32']);
+      return mentions(got, breaks) && got.some((v) => v.includes('lpw-32') && v.includes('spent'));
+    });
+    check(`snapshotFailures passes ${label} under a marker new on this branch, empty list`, () => {
+      return same(failures(next, marked(next), PREV, []), []);
+    });
+    check(
+      `snapshotFailures reports ${label} under a marker when the merge-base list is unreadable`,
+      () => {
+        const got = failures(next, marked(next), PREV, null);
+        return mentions(got, breaks) && got.some((v) => v.includes(UNREADABLE));
+      },
+    );
+    check(
+      `snapshotFailures reports an unmarked ${label} when the merge-base list is unreadable`,
+      () => {
+        const got = failures(next, next, PREV, null);
+        return got.length > 0 && mentions(got, breaks) && !got.some((v) => v.includes(UNREADABLE));
+      },
+    );
+  }
+  for (const [what, prev, next, declared, marker] of [
+    ['an unmarked merge-base', PREV, marked(PREV, 'lpw-32'), ['lpw-32'], 'lpw-32'],
+    ['a merge-base marked wr261204-r', marked(PREV), marked(PREV, 'lpw-32'), ALL, 'lpw-32'],
+    ['an unmarked merge-base listing wr261204-r', PREV, marked(PREV), ALL, 'wr261204-r'],
+    [
+      'an unmarked merge-base, legal tail append',
+      PREV,
+      marked(LEGAL, 'lpw-32'),
+      ['lpw-32'],
+      'lpw-32',
+    ],
+    [
+      'the same spent marker on the merge-base, legal tail append',
+      marked(PREV, 'lpw-32'),
+      marked(LEGAL, 'lpw-32'),
+      ['lpw-32'],
+      'lpw-32',
+    ],
+  ]) {
+    check(`a spent ${marker} over ${what} has exactly one violation, naming it as spent`, () => {
+      const got = merge(prev, next, declared);
+      return got.length === 1 && got[0].includes(marker) && got[0].includes('spent');
+    });
+  }
+  check(
+    'a spent marker equal to the merge-base marker with entries unchanged has no violation',
+    () => {
+      return same(merge(marked(PREV, 'lpw-32'), marked(PREV, 'lpw-32'), ['lpw-32']), []);
+    },
+  );
+  check('consolidationOf is null for a marker equal to the merge-base marker', () => {
+    return consolidationOf(marked(PREV), marked(LEGAL), ['lpw-32']) === null;
+  });
+  check('consolidationOf names a declared marker new to the merge-base list', () => {
+    return consolidationOf(PREV, marked(LEGAL, 'lpw-32'), []) === 'lpw-32';
+  });
+  for (const [what, prev, next] of [
+    ['an unmarked baseline', PREV, PREV],
+    ['an unmarked legal tail append', PREV, LEGAL],
+  ]) {
+    check(`with the merge-base list unreadable, ${what} has no violation`, () => {
+      return same(merge(prev, next, null), []);
+    });
+  }
+  check(
+    'with the merge-base list unreadable, an unchanged marked baseline has exactly one violation, saying so',
+    () => {
+      const got = merge(PREV, marked(PREV), null);
+      return got.length === 1 && got[0].includes(UNREADABLE);
+    },
+  );
+  check(
+    'snapshotFailures fails a marked unchanged baseline when the merge-base list is unreadable',
+    () => {
+      return failures(PREV, marked(PREV), PREV, null).length > 0;
+    },
+  );
+  check(
+    'snapshotFailures passes an unmarked legal append when the merge-base list is unreadable',
+    () => {
+      return same(failures(LEGAL, LEGAL, PREV, null), []);
+    },
+  );
+  for (const [what, value] of [
+    ['undefined', undefined],
+    ['the string lpw-32', 'lpw-32'],
+    ['an object', {}],
+  ]) {
+    check(`consolidationOf throws a TypeError for a merge-base list that is ${what}`, () => {
+      try {
+        consolidationOf(PREV, marked(PREV, 'lpw-32'), value);
+      } catch (err) {
+        return err instanceof TypeError;
+      }
+      return false;
+    });
+  }
+
+  // declaredConsolidationsIn reads the list from a copy of this file's source.
+  const DECL = ['export', 'const', 'DECLARED_CONSOLIDATIONS', '=', '['].join(' ');
+  check('declaredConsolidationsIn reads this file to exactly DECLARED_CONSOLIDATIONS', () => {
+    const own = readFileSync(fileURLToPath(import.meta.url), 'utf8');
+    return same(declaredConsolidationsIn(own), DECLARED_CONSOLIDATIONS);
+  });
+  const multiLine = ['// head', DECL, "  'b-2',", "  'a-1',", '];', 'export const X = 1;', ''];
+  for (const [what, source, want] of [
+    ['a one-line list, in order', `const y = 1;\n${DECL}'b-2', 'a-1'];\n`, ['b-2', 'a-1']],
+    ['a multi-line list with a trailing comma', multiLine.join('\n'), ['b-2', 'a-1']],
+    ['a multi-line list with CRLF line ends', multiLine.join('\r\n'), ['b-2', 'a-1']],
+    ['an empty list', `${DECL}];\n`, []],
+  ]) {
+    check(`declaredConsolidationsIn reads ${what}`, () => {
+      return same(declaredConsolidationsIn(source), want);
+    });
+  }
+  for (const [what, source] of [
+    ['a double-quoted item', `${DECL}'a-1', "b-2"];\n`],
+    ['an identifier', `${DECL}'a-1', B];\n`],
+    ['a spread', `${DECL}...OTHER, 'a-1'];\n`],
+    ['a line comment inside', `${DECL}\n  'a-1', // note\n  'b-2',\n];\n`],
+    ['a block comment inside', `${DECL}'a-1', /* x */ 'b-2'];\n`],
+    ['a declaration only inside a line comment', `// ${DECL}'a-1'];\n`],
+    ['a declaration after other text on its line', `const y = 1; ${DECL}'a-1'];\n`],
+    ['two declarations', `${DECL}'a-1'];\n${DECL}'b-2'];\n`],
+    ['no declaration', "export const OTHER = ['a-1'];\n"],
+    ['an empty source', ''],
+    ['an item holding a backslash', `${DECL}'a\\-1'];\n`],
+  ]) {
+    check(`declaredConsolidationsIn returns null for ${what}`, () => {
+      return declaredConsolidationsIn(source) === null;
+    });
+  }
   return bad;
 }
 
-// Every failure of the eval for one parsed source, working baseline and merge-base baseline
-// (null when git cannot read it).
-export function snapshotFailures({ parsed, baseline, prev }) {
+// Every failure of the eval for one parsed source, working baseline, merge-base baseline and
+// merge-base DECLARED_CONSOLIDATIONS (each merge-base read null when git cannot read it).
+export function snapshotFailures({ parsed, baseline, prev, prevDeclared }) {
   const failures = [
     ...driftViolations(parsed, splitConsolidation(baseline).entries),
     ...zoningViolations(parsed),
   ];
   if (prev === null)
     failures.push('[append-only] cannot resolve the committed baseline (git fetch origin master)');
-  else failures.push(...mergeBaseViolations(prev, baseline, appendOnlyViolations));
+  else failures.push(...mergeBaseViolations(prev, baseline, appendOnlyViolations, prevDeclared));
   return failures;
 }
 
@@ -631,8 +912,9 @@ export default async function battleSchemaSnapshotEval() {
   const parsed = parseTables(readRustTree('server-module/src'));
   const baseline = JSON.parse(readFileSync(BASELINE, 'utf8'));
   const prev = prevBaseline(BASELINE);
-  const failures = snapshotFailures({ parsed, baseline, prev });
-  const consolidation = prev === null ? null : consolidationOf(prev, baseline);
+  const prevDeclared = prevDeclaredConsolidations();
+  const failures = snapshotFailures({ parsed, baseline, prev, prevDeclared });
+  const consolidation = prev === null ? null : consolidationOf(prev, baseline, prevDeclared);
   const layerTwo =
     consolidation === null
       ? 'append-only vs merge-base and zoning hold'
