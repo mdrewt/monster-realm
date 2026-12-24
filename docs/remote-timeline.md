@@ -130,6 +130,18 @@ records a build as it stood on the section's date, and its figures are true of t
   confirmation night has none, and 1.65 points more of a walk's straight moves are drawn
   compressed. The compressed-move bound is not met in eight cells, five of which the
   confirmation night met.
+- The build with the move queue, the ack-paced sender and the ring renderer deleted has a night of
+  its own ("The deletion's night"), paired walk for walk with the 80 ms night and read while it was
+  still walking, at 66 of its 94 cell groups, by the operator's answer in decision issue
+  <https://github.com/mdrewt/monster-realm/issues/1089>. No comparison of excess stand-stills and
+  recoils is worse. A remote's first pixel differs by −0.95 to 2.48 ms a pool of links and rate.
+  The compressed-move bound is not met in ten cells where the 80 ms night misses eight, and by row
+  the compressed share differs by −1.25 to 1.00 points with no interval wholly above zero. A
+  press's first pixel and the tap-turn's wait are over their bounds as on the 80 ms night, and are
+  held to that night by the bound that section states. Not walked when read: the encounter rows and
+  the crowd. Walked in part: the door walk and the door rows. The walker's own pause before a door
+  step reads 9.5 ms and 9.4 ms longer on `door:after6` and `door:turn`, where no criterion bounds
+  it; m.6 bounds it on the encounter rows.
 - `DELTA_PERCENTILE` is kept at 95 by the pilot of "The overnight run": P75 and P90 lower the 95th-percentile
   first pixel by 10 ms or more on four and on two of the six jittery links, and the rule asks for
   all six.
@@ -1870,7 +1882,8 @@ operator's ruling M11
 (the movement design, 2026-12-20 and 2026-12-21), made on the A/B night's figures after its
 verdict did not favour it, and weighted by "Keep in mind that while optimizing all the metrics is important, the walkbacks, pauses, and locasl response times are slightly more noticable to players than the remote player's response times, and are more likely to be disruptive to a player's experience with the game. The highest priority is the overall player experience." No number in this section is a measurement on a
 link; those are in "The overnight run", "The A/B night: three renderers on the rig's rows",
-"The confirmation night" and "The 80 ms buffer", with the rows that are over their bounds there.
+"The confirmation night", "The 80 ms buffer" and "The deletion's night", with the rows that are
+over their bounds there.
 The decision is in `docs/DECISIONS.md`, "The watcher: remotes drawn from dated moves"; the rows
 the rig has not run are in "Not measured".
 
@@ -5003,6 +5016,492 @@ The checks not met:
   deleted.
 - The rig walks no remote out of a zone other than by a door ("Not measured").
 
+## The deletion's night
+
+**What this records.** One night of the one-build runner (`docs/net-experiment.md`) on commit
+`993d6f14`, the build with one server rule, one sender and one renderer: the move queue with its
+two columns and two reducers, the ack-paced sender and the ring renderer are deleted (harness slice
+`wr261204-z`). Its walks are the walks of "The 80 ms buffer", and each measure is paired with that
+night (`20261222T203802-f58cec62`) by the runner's `--against`. The night is read here while it was
+still walking, at 2026-12-24 23:00 UTC: 66 of its 94 cell groups had ended and 8,116 walk records
+were counted. The operator's answer in decision issue
+<https://github.com/mdrewt/monster-realm/issues/1089>: "you should use the data that it has
+gathered so far instead of waiting for it to finish. Use your best judgement to extrapolate results
+and determine next steps. You may make changes to the bounds if you determine that it is best." The
+bound is z.4 of harness spec `M-weekly-review-2026-12-04`, with the changes made under that answer.
+
+### The bound this night is read on
+
+z.4: "WHEN the A0 rig and the bot rerun the measured rows of `wr261204-x2`, `wr261204-y`,
+`wr261204-y2` and `wr261204-m` on this slice's build, THE SYSTEM SHALL hold every bound of
+x2.2–x2.5, x2.9, x2.10, x2.12, y.5, y2.8–y2.13, y2.15, y2.16, l.8, m.4 and m.6." Ruling M11 made
+the rerun a night of the one-build runner, and a row over its bound on the A/B night's arm W2 is
+held to that figure ("W2's rows over their bounds"). z.4 is the slice's kill criterion: missed, the
+deletion does not merge.
+
+This night is read on z.4 with four differences from that text, set by the builder under the answer
+above with this night's figures in view:
+
+- **A bound the 80 ms night is over is held to that night.** z.4 is met when no comparison of the
+  family is worse than the 80 ms night (y14.2's rule: `excess_stand` and `recoils_3px` over the
+  three pools of links at both rates, worse at a Holm-adjusted one-sided p below 0.05), and each
+  bound it names is either met as its criterion states it or, where the 80 ms night is over it too,
+  no higher than that night's. "No higher": over the bound's row, by pool of links and frame rate,
+  a share or a count has a paired 95 % interval that reaches zero or below, and a time either has
+  such an interval or differs by under 5 ms at the mean (y14.2's allowance on the first pixel, and
+  the lane calibration's tolerance). A door or encounter kind has eight walks a cell and is read
+  over every cell walked. The reason: y2.8's and y2.12's figures were set for a 20 ms buffer. The
+  build this slice deletes from draws with 80 ms by the operator's rulings (decision issues
+  <https://github.com/mdrewt/monster-realm/issues/1068> and
+  <https://github.com/mdrewt/monster-realm/issues/1078>), and on its night a press's first pixel is
+  over y2.8 in 10 of 10 cells, by 43.7 to 101.0 ms, and B6 is not met in eight cells. A bound that
+  build is over cannot say whether the deletion changed what it draws.
+- **The press at 60 Hz on the even links is read by the same rule,** in place of ruling M11's
+  allowance, "no more than y9's confirmation night records". The 80 ms night is itself over that on
+  the local link (4.00 % against 2.00 %).
+- **B6 is read by row, not by cell, where it is held to the 80 ms night.** A press cell is 50 walks
+  of two straight moves, so 2 % is two moves. Which cells miss changes from one night to the next
+  on one build: of the eight the 80 ms night misses, the confirmation night met five.
+- **A row the night had not walked when it was read** is read from the 80 ms night's walks of it
+  and from the dry run on this commit, and is named as not walked. The runner scores the whole
+  night when it ends, and the scripts that wrote this section read that record the same way.
+
+As the criteria state them: what each one measures, the comparison's family and its test, and that
+a bound read as missed stops the merge.
+
+### The night
+
+Started 2026-12-24 18:02 UTC at commit `993d6f14`, run directory `20261224T180135-993d6f14` (kept
+outside the repository), as `just net-experiment night --against <the 80 ms night> --lanes 4`. Read
+at 2026-12-24 23:00 UTC from a copy of its rows: the runner's `record --out` on the copy, by the
+commit the night runs on (`scored_sha` is the night's), with the comparison's resampling seeded by
+the run's id. Nothing was written to the run directory and the night was not stopped.
+
+- **The plan.** The 80 ms night's: 94 cell groups, 250 cells, the same plan hash in both manifests;
+  the runner refuses a pair that is not the same walk in both nights.
+- **How far it had walked.** 66 cell groups ended, the last at 2026-12-24 22:41 UTC; 82 of 250
+  cells have a counted walk. Walked whole: a press from rest, the walk with a turn, the stall rows,
+  the switch of delay, the tap-turn followed by a tap and the tap walk. In part: the door walk and
+  the door rows. Not started: the encounter rows and the crowd.
+- **Walks counted.** 8,116 walk records, 7,774 of them in groups that had ended; the 80 ms night
+  has 10,523 over the whole plan.
+- **Lanes.** 4, by `--lanes` (`lanesSource`: `operator (--lanes)`), the 80 ms night's count, on
+  CPUs 20 to 31, three a lane.
+- **Cells, walks and rows.** No cell failed or was run again (every row is of attempt 1), no walk
+  was aborted and no page reloaded; no measure of any walk is flagged. No row replayed its `Delta`
+  from B's message log outside the runner's tolerance: `delta_replay_ok` is true in 8,316 of 8,334
+  rows, warm-ups included, and the other 18 are rows of `door:burst`, which hold no replay in
+  either night. 14 walks of the tap-turn followed by a tap (x2.3) at 60 Hz went off plan and are
+  not counted (5 on the local link, 3 on 100 ms, 6 on 150 ms; the 80 ms night 7, 4 and 6). 18
+  counted walks had a long frame in B; the 80 ms night has 6 over its whole plan.
+
+| Row | Cell groups ended | Walking when read | Not started |
+|---|---|---|---|
+| a press from rest | 12 of 12 | 0 | 0 |
+| the walk with a turn | 12 of 12 | 0 | 0 |
+| the stall rows | 10 of 10 | 0 | 0 |
+| the switch of delay | 8 of 8 | 0 | 0 |
+| the tap-turn followed by a tap | 6 of 6 | 0 | 0 |
+| the tap walk | 6 of 6 | 0 | 0 |
+| the door walk | 10 of 12 | 2 | 0 |
+| the door rows | 2 of 12 | 0 | 10 |
+| the encounter rows | 0 of 12 | 0 | 12 |
+| the crowd | 0 of 4 | 0 | 4 |
+
+**Other work on the machine.** A night needs the machine left alone. From 18:11:56 to 18:19:30 and
+from 18:21:25 to 18:24:40 UTC another build session on the same machine installed dependencies,
+built a WebAssembly package and ran type checks, a linter and unit tests, on CPUs outside the
+lanes' and the host's. The night's own samples read 12.1 % of the machine busy at the mean inside
+the two windows, 26.3 % at most, and 9.2 % outside them. 391 counted walks have their first keydown
+inside a window: press with 150 ms each way, press with 250 ms each way, press with 20 to 140 ms
+each way, press with 40 to 120 ms each way, turn with 100 ms each way and turn with no added delay.
+
+| Walks | Count | With a long frame in B | Straight moves drawn compressed | The same walks on the 80 ms night: with a long frame in B, compressed | Compressed share a walk, this night less the 80 ms night's | 95 % interval | First pixel, this night less the 80 ms night's | 95 % interval |
+|---|---|---|---|---|---|---|---|---|
+| inside the two windows | 391 | 3 | 74 of 3,046 | 0, 49 of 3,047 | 1.63 points | 0.42 to 2.89 points | 0.06 ms | −0.83 to 0.96 ms |
+| the same cells, outside them | 809 | 2 | 170 of 10,550 | — | −0.09 points | −0.72 to 0.55 points | −0.42 ms | −1.24 to 0.41 ms |
+
+The walks inside the windows drew 25 more straight moves compressed than the same walks on the 80
+ms night, and the walks of the same cells outside the windows did not. The figures below are the
+record's, over every walk; the comparisons a bound is read on are given again with those 391 walks
+left out:
+
+| Measure | Added delay each way | Rate | Pairs | This night less the 80 ms night's | 95 % interval |
+|---|---|---|---|---|---|
+| excess stand-stills a walk | none, 100 ms, 150 ms | 60 Hz | 2,459 | 0.0000 | 0.0000 to 0.0000 |
+| excess stand-stills a walk | none, 100 ms, 150 ms | 30 Hz | 2,458 | 0.0000 | 0.0000 to 0.0000 |
+| excess stand-stills a walk | 40 to 120 ms, 20 to 140 ms | 60 Hz | 813 | −0.0012 | −0.0135 to 0.0111 |
+| excess stand-stills a walk | 40 to 120 ms, 20 to 140 ms | 30 Hz | 809 | −0.0012 | −0.0148 to 0.0124 |
+| a press's compressed share | none, 100 ms, 150 ms | 60 Hz | 143 | 0.70 points | −0.70 points to 2.10 points |
+| a press's compressed share | none, 100 ms, 150 ms | 30 Hz | 143 | 0.35 points | −2.80 points to 3.15 points |
+| first pixel | none, 100 ms, 150 ms | 60 Hz | 2,586 | 0.32 ms | 0.15 ms to 0.48 ms |
+| first pixel | none, 100 ms, 150 ms | 30 Hz | 2,608 | −0.09 ms | −0.63 ms to 0.44 ms |
+| first pixel | 40 to 120 ms, 20 to 140 ms | 60 Hz | 813 | −0.56 ms | −1.38 ms to 0.25 ms |
+| first pixel | 40 to 120 ms, 20 to 140 ms | 30 Hz | 809 | −1.03 ms | −2.17 ms to 0.14 ms |
+
+### Against the 80 ms night
+
+The family, from the record (`against.comparisons`: this night less the 80 ms night over the pairs
+with a value in both nights, 10,000 resamples of whole walks within each cell; `excess_stand` is
+extra stand-stills a walk and `recoils_3px` is per 100 stops):
+
+| Measure | Added delay each way | Rate | Pairs | This night less the 80 ms night's | 95 % interval | One-sided p | Holm-adjusted p | Worse (below 0.05) |
+|---|---|---|---|---|---|---|---|---|
+| `excess_stand` | none, 100 ms, 150 ms | 60 Hz | 2,546 | 0.0000 a walk | 0.0000 to 0.0000 a walk | 1.0000 | 1.0000 | no |
+| `excess_stand` | none, 100 ms, 150 ms | 30 Hz | 2,546 | 0.0000 a walk | 0.0000 to 0.0000 a walk | 1.0000 | 1.0000 | no |
+| `excess_stand` | 40 to 120 ms, 20 to 140 ms | 60 Hz | 913 | −0.0022 a walk | −0.0131 to 0.0088 a walk | 0.6807 | 1.0000 | no |
+| `excess_stand` | 40 to 120 ms, 20 to 140 ms | 30 Hz | 909 | 0.0000 a walk | −0.0121 to 0.0121 a walk | 0.5444 | 1.0000 | no |
+| `excess_stand` | 250 ms | 60 Hz | 450 | 0.0000 a walk | 0.0000 to 0.0000 a walk | 1.0000 | 1.0000 | no |
+| `excess_stand` | 250 ms | 30 Hz | 450 | 0.0000 a walk | 0.0000 to 0.0000 a walk | 1.0000 | 1.0000 | no |
+| `recoils_3px` | none, 100 ms, 150 ms | 60 Hz | 2,673 | 0.00 per 100 | 0.00 to 0.00 per 100 | 1.0000 | 1.0000 | no |
+| `recoils_3px` | none, 100 ms, 150 ms | 30 Hz | 2,696 | 0.00 per 100 | 0.00 to 0.00 per 100 | 1.0000 | 1.0000 | no |
+| `recoils_3px` | 40 to 120 ms, 20 to 140 ms | 60 Hz | 913 | 0.00 per 100 | 0.00 to 0.00 per 100 | 1.0000 | 1.0000 | no |
+| `recoils_3px` | 40 to 120 ms, 20 to 140 ms | 30 Hz | 909 | 0.00 per 100 | 0.00 to 0.00 per 100 | 1.0000 | 1.0000 | no |
+| `recoils_3px` | 250 ms | 60 Hz | 450 | 0.56 per 100 | 0.11 to 1.22 per 100 | 0.0188 | 0.2256 | no |
+| `recoils_3px` | 250 ms | 30 Hz | 450 | −0.89 per 100 | −2.22 to 0.44 per 100 | 0.9188 | 1.0000 | no |
+
+No comparison of the family is worse; the least Holm-adjusted p is 0.2256. The record's other
+measures, each a single comparison with no adjustment:
+
+| Measure | Added delay each way | Rate | Pairs | This night less the 80 ms night's | 95 % interval | One-sided p (not adjusted) |
+|---|---|---|---|---|---|---|
+| `first_px_ms` | none, 100 ms, 150 ms | 60 Hz | 2,673 | 0.31 ms | 0.15 to 0.48 ms | 0.0003 |
+| `first_px_ms` | none, 100 ms, 150 ms | 30 Hz | 2,696 | −0.08 ms | −0.61 to 0.44 ms | 0.6278 |
+| `first_px_ms` | 40 to 120 ms, 20 to 140 ms | 60 Hz | 913 | −0.48 ms | −1.20 to 0.26 ms | 0.8898 |
+| `first_px_ms` | 40 to 120 ms, 20 to 140 ms | 30 Hz | 909 | −0.95 ms | −2.00 to 0.12 ms | 0.9570 |
+| `first_px_ms` | 250 ms | 60 Hz | 450 | 0.25 ms | −0.41 to 0.88 ms | 0.2283 |
+| `first_px_ms` | 250 ms | 30 Hz | 450 | 2.48 ms | 1.02 to 3.97 ms | 0.0001 |
+| `compressed_share` | none, 100 ms, 150 ms | 60 Hz | 1,998 | 0.04 points | −0.27 to 0.35 points | 0.4076 |
+| `compressed_share` | none, 100 ms, 150 ms | 30 Hz | 1,998 | −0.34 points | −0.74 to 0.05 points | 0.9528 |
+| `compressed_share` | 40 to 120 ms, 20 to 140 ms | 60 Hz | 913 | 0.08 points | −0.66 to 0.81 points | 0.4229 |
+| `compressed_share` | 40 to 120 ms, 20 to 140 ms | 30 Hz | 909 | 1.04 points | −0.08 to 2.18 points | 0.0330 |
+| `compressed_share` | 250 ms | 60 Hz | 450 | 0.18 points | −0.83 to 1.18 points | 0.3623 |
+| `compressed_share` | 250 ms | 30 Hz | 450 | −0.64 points | −2.31 to 0.99 points | 0.7793 |
+| `off_tile` | none, 100 ms, 150 ms | 60 Hz | 2,673 | 0.0000 | 0.0000 to 0.0000 | 1.0000 |
+| `off_tile` | none, 100 ms, 150 ms | 30 Hz | 2,696 | 0.0000 | 0.0000 to 0.0000 | 1.0000 |
+| `off_tile` | 40 to 120 ms, 20 to 140 ms | 60 Hz | 913 | 0.0000 | 0.0000 to 0.0000 | 1.0000 |
+| `off_tile` | 40 to 120 ms, 20 to 140 ms | 30 Hz | 909 | 0.0000 | 0.0000 to 0.0000 | 1.0000 |
+| `off_tile` | 250 ms | 60 Hz | 450 | 0.0000 | 0.0000 to 0.0000 | 1.0000 |
+| `off_tile` | 250 ms | 30 Hz | 450 | 0.0000 | 0.0000 to 0.0000 | 1.0000 |
+| `lead_outside` | none, 100 ms, 150 ms | 60 Hz | 664 | 0.0000 | 0.0000 to 0.0000 | 1.0000 |
+| `lead_outside` | none, 100 ms, 150 ms | 30 Hz | 664 | 0.0000 | 0.0000 to 0.0000 | 1.0000 |
+| `lead_outside` | 40 to 120 ms, 20 to 140 ms | 60 Hz | 373 | 0.0000 | 0.0000 to 0.0000 | 1.0000 |
+| `lead_outside` | 40 to 120 ms, 20 to 140 ms | 30 Hz | 369 | 0.0000 | 0.0000 to 0.0000 | 1.0000 |
+| `lead_outside` | 250 ms | 60 Hz | 200 | 0.0000 | 0.0000 to 0.0000 | 1.0000 |
+| `lead_outside` | 250 ms | 30 Hz | 200 | 0.0000 | 0.0000 to 0.0000 | 1.0000 |
+| `withdraw_px` | none, 100 ms, 150 ms | 60 Hz | 500 | 0.0000 px | 0.0000 to 0.0000 px | 1.0000 |
+| `withdraw_px` | none, 100 ms, 150 ms | 30 Hz | 500 | 0.0000 px | 0.0000 to 0.0000 px | 1.0000 |
+| `withdraw_start_ms` | none, 100 ms, 150 ms | 60 Hz | 200 | −0.08 ms | −7.03 to 6.43 ms | 0.5098 |
+| `withdraw_start_ms` | none, 100 ms, 150 ms | 30 Hz | 200 | −0.42 ms | −8.89 to 7.97 ms | 0.5466 |
+
+- **The family's least p** is `recoils_3px` on 250 ms each way at 60 Hz: 0.56 per 100, a one-sided
+  p of 0.0188 before adjustment and 0.2256 after. The same pool at 30 Hz reads −0.89 per 100. No
+  criterion bounds a recoil with 250 ms each way.
+- **The first pixel** differs by −0.95 to 2.48 ms a pool of links and rate.
+- `off_tile`, `lead_outside` and `withdraw_px` differ in no pair.
+- **Unadjusted p below 0.05:** `first_px_ms` on the even links at 60 Hz (0.31 ms, p 0.0003),
+  `first_px_ms` on 250 ms each way at 30 Hz (2.48 ms, p 0.0001) and `compressed_share` on the
+  uneven links at 30 Hz (1.04 points, p 0.0330). None is of the family, and each is one of 28
+  comparisons read with no adjustment. The press cells of both uneven links at 30 Hz were walked
+  whole inside the first window of "The night".
+
+### The rows against their bounds
+
+B1 to B8 (`docs/net-experiment.md`, "The bound checks"), each walked cell's figure as the record
+lists it, beside the 80 ms night's measured again from its frames. For each of the 1,158 cell
+measures the record re-scores, the 80 ms night's rows as its own runner recorded them give the same
+count and mean.
+
+| Check | Measure | Cells | Walked | Met | Not met | With no value | Values, least to largest | The 80 ms night, the walked cells |
+|---|---|---|---|---|---|---|---|---|
+| B1 | `excess_stand` | 22 | 22 | 22 | 0 | 0 | 0.00 % to 0.00 % | 22 met, 0 not, 0 with no value |
+| B2 | `excess_stand` | 2 | 2 | 2 | 0 | 0 | 0.00 to 0.00 | 2 met, 0 not, 0 with no value |
+| B3 | `withdraw_px` | 2 | 2 | 2 | 0 | 0 | 0.00 to 0.00 | 2 met, 0 not, 0 with no value |
+| B4 | `withdraw_px` | 4 | 4 | 4 | 0 | 0 | 32.0 px to 32.0 px | 4 met, 0 not, 0 with no value |
+| B5 | `withdraw_start_ms` | 4 | 4 | 4 | 0 | 0 | 2170.5 ms to 2199.0 ms | 4 met, 0 not, 0 with no value |
+| B6 | `compressed_share` | 34 | 34 | 18 | 10 | 6 | 0.00 % to 9.00 % | 20 met, 8 not, 6 with no value |
+| B7 | `excess_stand` | 4 | 0 | 0 | 0 | 0 | — | — |
+| B8 | `recoils_3px` | 4 | 0 | 0 | 0 | 0 | — | — |
+
+Every cell of either night that does not meet its check:
+
+| Check | Row | Added delay each way | Rate | Walks | This night | Bound | The 80 ms night | Met: this night, that night |
+|---|---|---|---|---|---|---|---|---|
+| B6 | press | none | 60 Hz | 50 | 5.00 % | ≤ 2.00 % | 4.00 % | no, no |
+| B6 | press | none | 30 Hz | 50 | 5.00 % | ≤ 4.00 % | 6.00 % | no, no |
+| B6 | press | 100 ms | 60 Hz | 50 | 4.00 % | ≤ 2.00 % | 2.00 % | no, yes |
+| B6 | press | 100 ms | 30 Hz | 50 | 9.00 % | ≤ 4.00 % | 6.00 % | no, no |
+| B6 | press | 150 ms | 60 Hz | 50 | 5.00 % | ≤ 2.00 % | 6.00 % | no, no |
+| B6 | press | 150 ms | 30 Hz | 50 | 8.00 % | ≤ 4.00 % | 7.00 % | no, no |
+| B6 | door-walk | none | 60 Hz | 200 | 2.25 % | ≤ 2.00 % | 2.25 % | no, no |
+| B6 | door-walk | 100 ms | 60 Hz | 200 | 2.67 % | ≤ 2.00 % | 1.42 % | no, yes |
+| B6 | door-walk | 100 ms | 30 Hz | 200 | 4.08 % | ≤ 4.00 % | 5.00 % | no, no |
+| B6 | door-walk | 150 ms | 60 Hz | 200 | 2.25 % | ≤ 2.00 % | 3.83 % | no, no |
+
+B6 is not met in ten cells where the 80 ms night misses eight; eight are the same cells. By row
+over the even links, the walks with a value in both nights:
+
+| Row | Rate | Pairs | Straight moves: this night, the 80 ms night | Drawn compressed: this night, the 80 ms night | Share a walk: this night, the 80 ms night | This night less the 80 ms night's | 95 % interval | Pairs that differ |
+|---|---|---|---|---|---|---|---|---|
+| press | 60 Hz | 150 | 300, 300 | 14, 12 | 4.67 %, 4.00 % | 0.67 points | −0.67 to 2.00 points | 4 |
+| press | 30 Hz | 150 | 300, 300 | 22, 19 | 7.33 %, 6.33 % | 1.00 points | −2.00 to 4.00 points | 21 |
+| turn | 60 Hz | 600 | 9,651, 9,647 | 113, 105 | 1.17 %, 1.09 % | 0.08 points | −0.07 to 0.24 points | 50 |
+| turn | 30 Hz | 600 | 9,694, 9,694 | 177, 192 | 1.82 %, 1.98 % | −0.16 points | −0.51 to 0.19 points | 156 |
+| switch | 60 Hz | 40 | 644, 646 | 7, 8 | 1.08 %, 1.23 % | −0.15 points | −0.74 to 0.29 points | 3 |
+| switch | 30 Hz | 40 | 644, 645 | 16, 14 | 2.46 %, 2.14 % | 0.32 points | −0.90 to 1.55 points | 9 |
+| tap | 60 Hz | 600 | 3,600, 3,600 | 0, 0 | 0.00 %, 0.00 % | 0.00 points | 0.00 to 0.00 points | 0 |
+| tap | 30 Hz | 600 | 3,600, 3,600 | 0, 0 | 0.00 %, 0.00 % | 0.00 points | 0.00 to 0.00 points | 0 |
+| door-walk | 60 Hz | 600 | 1,248, 1,250 | 29, 31 | 2.39 %, 2.50 % | −0.11 points | −1.06 to 0.86 points | 38 |
+| door-walk | 30 Hz | 600 | 1,299, 1,298 | 38, 57 | 2.89 %, 4.14 % | −1.25 points | −2.31 to −0.25 points | 51 |
+
+A press's first pixel (y2.8: "a mean of at most 65 ms on the local link, 270 ms at 100 ms, 370 ms
+at 150 ms, and 220 ms on the 40–120 ms and 20–140 ms links with a p95 of at most 275 ms and 305 ms,
+each bound 20 ms higher at 30 Hz"), each night's rows as recorded:
+
+| Added delay each way | Rate | Walks | This night: mean, p95 | The 80 ms night: mean, p95 | The confirmation night: mean | The A/B night's W2: mean | y2.8 | This night less the 80 ms night's | 95 % interval |
+|---|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 50 | 111.7, 120.3 ms | 111.5, 120.4 ms | 55.2 ms | 56.3 ms | ≤ 65 ms | 0.13 ms | −0.88 to 1.18 ms |
+| none | 30 Hz | 50 | 134.2, 152.8 ms | 139.4, 152.1 ms | 78.5 ms | 82.8 ms | ≤ 85 ms | −5.15 ms | −9.40 to −0.54 ms |
+| 100 ms | 60 Hz | 50 | 313.5, 323.1 ms | 313.7, 323.0 ms | 258.1 ms | 258.6 ms | ≤ 270 ms | −0.20 ms | −1.41 to 0.94 ms |
+| 100 ms | 30 Hz | 50 | 341.4, 354.9 ms | 340.9, 353.8 ms | 277.0 ms | 280.8 ms | ≤ 290 ms | 0.47 ms | −1.25 to 2.24 ms |
+| 150 ms | 60 Hz | 50 | 414.8, 422.4 ms | 414.2, 422.2 ms | 358.1 ms | 359.1 ms | ≤ 370 ms | 0.60 ms | −0.21 to 1.64 ms |
+| 150 ms | 30 Hz | 50 | 438.5, 455.5 ms | 440.0, 455.2 ms | 381.1 ms | 382.5 ms | ≤ 390 ms | −1.43 ms | −6.11 to 3.26 ms |
+| 250 ms | 60 Hz | 50 | 614.4, 622.4 ms | 614.2, 622.0 ms | 555.9 ms | 556.6 ms | no bound | 0.21 ms | −1.09 to 1.54 ms |
+| 250 ms | 30 Hz | 50 | 637.6, 655.2 ms | 639.6, 653.4 ms | 580.9 ms | 584.7 ms | no bound | −1.99 ms | −6.57 to 2.67 ms |
+| 40 to 120 ms | 60 Hz | 50 | 295.0, 342.1 ms | 294.8, 335.7 ms | 233.6 ms | 237.6 ms | ≤ 220 ms, p95 ≤ 275 ms | 0.13 ms | −2.23 to 2.43 ms |
+| 40 to 120 ms | 30 Hz | 50 | 300.1, 339.8 ms | 300.7, 338.7 ms | 243.7 ms | 244.2 ms | ≤ 240 ms, p95 ≤ 295 ms | −0.63 ms | −3.64 to 2.26 ms |
+| 20 to 140 ms | 60 Hz | 50 | 321.3, 372.3 ms | 321.0, 373.3 ms | 259.9 ms | 260.8 ms | ≤ 220 ms, p95 ≤ 305 ms | 0.30 ms | −1.84 to 2.45 ms |
+| 20 to 140 ms | 30 Hz | 50 | 327.6, 377.4 ms | 327.6, 376.5 ms | 266.1 ms | 265.2 ms | ≤ 240 ms, p95 ≤ 325 ms | −0.01 ms | −2.67 to 2.62 ms |
+
+| Added delay each way | Rate | Pairs | This night less the 80 ms night's | 95 % interval |
+|---|---|---|---|---|
+| none, 100 ms, 150 ms | 60 Hz | 150 | 0.18 ms | −0.43 to 0.78 ms |
+| none, 100 ms, 150 ms | 30 Hz | 150 | −2.03 ms | −4.21 to 0.29 ms |
+| 40 to 120 ms, 20 to 140 ms | 60 Hz | 100 | 0.22 ms | −1.36 to 1.78 ms |
+| 40 to 120 ms, 20 to 140 ms | 30 Hz | 100 | −0.32 ms | −2.26 to 1.60 ms |
+| 250 ms | 60 Hz | 50 | 0.21 ms | −1.09 to 1.54 ms |
+| 250 ms | 30 Hz | 50 | −1.99 ms | −6.57 to 2.67 ms |
+
+The uneven links (y2.9: "at most 0.2 per walk on the 40–120 ms link, at most 0.5 on the 20–140 ms
+link"; y2.12: "at most 45% of moves compressed on the 40–120 ms and 20–140 ms links"). The A/B
+night's runner counted the door walk's stands and moves over what B cannot draw ("The door walk"),
+so W2's door-walk figures are not on this night's definition:
+
+| Row | Added delay each way | Rate | Walks | Excess stand-stills a walk: this night, the 80 ms night, the confirmation night, W2 | y2.9 | Compressed share: this night, the 80 ms night, the confirmation night, W2 | y2.12 |
+|---|---|---|---|---|---|---|---|
+| press | 40 to 120 ms | 60 Hz | 50 | 0.000, 0.000, 0.000, 0.000 | ≤ 0.2 | 4.0 %, 4.0 %, 4.0 %, 6.0 % | ≤ 45 % |
+| press | 40 to 120 ms | 30 Hz | 50 | 0.020, 0.000, 0.020, 0.020 | ≤ 0.2 | 10.0 %, 7.0 %, 8.0 %, 6.0 % | ≤ 45 % |
+| press | 20 to 140 ms | 60 Hz | 50 | 0.020, 0.040, 0.020, 0.020 | ≤ 0.5 | 2.0 %, 0.0 %, 1.0 %, 0.0 % | ≤ 45 % |
+| press | 20 to 140 ms | 30 Hz | 50 | 0.040, 0.040, 0.040, 0.020 | ≤ 0.5 | 9.0 %, 5.0 %, 6.0 %, 13.0 % | ≤ 45 % |
+| turn | 40 to 120 ms | 60 Hz | 200 | 0.010, 0.005, 0.010, 0.000 | ≤ 0.2 | 2.2 %, 2.7 %, 3.2 %, 3.2 % | ≤ 45 % |
+| turn | 40 to 120 ms | 30 Hz | 200 | 0.030, 0.035, 0.070, 0.050 | ≤ 0.2 | 9.9 %, 9.7 %, 10.6 %, 9.2 % | ≤ 45 % |
+| turn | 20 to 140 ms | 60 Hz | 200 | 0.085, 0.110, 0.100, 0.115 | ≤ 0.5 | 2.7 %, 2.8 %, 3.4 %, 3.5 % | ≤ 45 % |
+| turn | 20 to 140 ms | 30 Hz | 200 | 0.140, 0.140, 0.175, 0.160 | ≤ 0.5 | 11.1 %, 9.9 %, 10.5 %, 10.0 % | ≤ 45 % |
+| switch | 40 to 120 ms | 60 Hz | 20 | 0.000, 0.000, 0.000, 0.000 | ≤ 0.2 | 3.1 %, 4.0 %, 2.8 %, 2.5 % | ≤ 45 % |
+| switch | 40 to 120 ms | 30 Hz | 20 | 0.100, 0.000, 0.100, 0.050 | ≤ 0.2 | 9.2 %, 10.7 %, 11.4 %, 10.5 % | ≤ 45 % |
+| switch | 20 to 140 ms | 60 Hz | 20 | 0.100, 0.050, 0.100, 0.100 | ≤ 0.5 | 2.5 %, 4.0 %, 3.4 %, 1.9 % | ≤ 45 % |
+| switch | 20 to 140 ms | 30 Hz | 20 | 0.200, 0.150, 0.150, 0.000 | ≤ 0.5 | 9.6 %, 11.1 %, 10.2 %, 10.1 % | ≤ 45 % |
+| door-walk | 40 to 120 ms | 60 Hz | 200 | 0.000, 0.000, 0.000, 0.435 | ≤ 0.2 | 3.0 %, 4.3 %, 7.4 %, 62.9 % | ≤ 45 % |
+| door-walk | 40 to 120 ms | 30 Hz | 200 | 0.000, 0.000, 0.005, 0.005 | ≤ 0.2 | 6.9 %, 5.7 %, 7.3 %, 62.8 % | ≤ 45 % |
+| door-walk | 20 to 140 ms | 60 Hz | 173 | 0.029, 0.020, 0.010, 0.150 | ≤ 0.5 | 4.8 %, 3.0 %, 3.8 %, 62.4 % | ≤ 45 % |
+| door-walk | 20 to 140 ms | 30 Hz | 169 | 0.012, 0.025, 0.010, 0.020 | ≤ 0.5 | 7.5 %, 6.6 %, 7.8 %, 63.8 % | ≤ 45 % |
+
+Recoils (y2.10) are none in 7,962 stops and turns of the ordinary rows on the links with a bound,
+in this night and in the 80 ms night's same cells. With 250 ms each way, which y2.10 leaves without
+a bound:
+
+| Row | Rate | Stops and turns: this night, the 80 ms night | Recoils of 3 px or more per 100: this night, the 80 ms night | Of 8 px or more per 100: this night, the 80 ms night | Longest backward run at the stop: this night, the 80 ms night |
+|---|---|---|---|---|---|
+| press | 60 Hz | 50, 50 | 0.00, 0.00 | 0.00, 0.00 | 0.0, 0.0 px |
+| press | 30 Hz | 50, 50 | 0.00, 0.00 | 0.00, 0.00 | 0.0, 0.0 px |
+| turn | 60 Hz | 400, 400 | 9.50, 8.75 | 6.75, 6.50 | 18.7, 18.7 px |
+| turn | 30 Hz | 400, 400 | 2.50, 6.00 | 0.75, 1.00 | 10.7, 10.7 px |
+| door-walk | 60 Hz | 200, 200 | 0.50, 0.00 | 0.00, 0.00 | 5.2, 2.7 px |
+| door-walk | 30 Hz | 200, 200 | 2.00, 0.50 | 0.00, 0.00 | 3.2, 3.2 px |
+
+`Delta` (y2.15: "at or under one frame plus 5 ms on the local, 100 ms and 150 ms links, 90 ms on
+the 40–120 ms link and 130 ms on the 20–140 ms link, AND after a delay switch … within them by 35 s
+after the switch"), read on each walk's median of B's floored `Delta` as its row records it:
+
+| Added delay each way | Rate | Walks | Of them after a switch, from 35 s | A walk's median `Delta`, largest: this night, the 80 ms night | y2.15 |
+|---|---|---|---|---|---|
+| none | 60 Hz | 1,251 | 0 | 16.7, 16.7 ms | ≤ 21.7 ms |
+| none | 30 Hz | 1,256 | 0 | 33.4, 33.4 ms | ≤ 38.3 ms |
+| 100 ms | 60 Hz | 712 | 15 | 16.7, 16.7 ms | ≤ 21.7 ms |
+| 100 ms | 30 Hz | 715 | 15 | 33.4, 33.4 ms | ≤ 38.3 ms |
+| 150 ms | 60 Hz | 709 | 15 | 16.7, 16.7 ms | ≤ 21.7 ms |
+| 150 ms | 30 Hz | 715 | 15 | 33.4, 33.4 ms | ≤ 38.3 ms |
+| 250 ms | 60 Hz | 450 | 0 | 16.7, 16.7 ms | no bound |
+| 250 ms | 30 Hz | 450 | 0 | 33.4, 33.4 ms | no bound |
+| 40 to 120 ms | 60 Hz | 465 | 15 | 88.8, 84.0 ms | ≤ 90.0 ms |
+| 40 to 120 ms | 30 Hz | 464 | 14 | 85.7, 88.1 ms | ≤ 90.0 ms |
+| 20 to 140 ms | 60 Hz | 438 | 15 | 129.8, 128.0 ms | ≤ 130.0 ms |
+| 20 to 140 ms | 30 Hz | 434 | 15 | 125.2, 124.7 ms | ≤ 130.0 ms |
+
+The tap-turn followed by a tap (x2.3: "at most `TURN_MS` plus one frame after the turn began (167
+ms at 60 Hz, 184 ms at 30 Hz"), A's keydown to its first pixel off the start tile:
+
+| Added delay each way | Rate | Pairs counted | Median, most: this night | the 80 ms night | x2.3 | Over it: this night, the 80 ms night, the confirmation night, W2 | This night less the 80 ms night's | 95 % interval |
+|---|---|---|---|---|---|---|---|---|
+| none | 60 Hz | 45 | 174.8, 180.2 ms | 173.9, 180.0 ms | ≤ 167 ms | 43 of 45, 40 of 43, 42 of 43, 36 of 39 | 0.49 ms | −0.02 to 1.20 ms |
+| none | 30 Hz | 50 | 194.4, 215.0 ms | 195.6, 215.3 ms | ≤ 184 ms | 49 of 50, 48 of 50, 48 of 50, 48 of 50 | −0.07 ms | −0.37 to 0.21 ms |
+| 100 ms | 60 Hz | 47 | 174.5, 180.7 ms | 174.0, 179.8 ms | ≤ 167 ms | 45 of 47, 45 of 46, 46 of 47, 44 of 45 | 0.33 ms | −0.12 to 0.79 ms |
+| 100 ms | 30 Hz | 50 | 196.1, 220.7 ms | 195.4, 221.0 ms | ≤ 184 ms | 47 of 50, 47 of 50, 46 of 50, 47 of 50 | 0.06 ms | −0.12 to 0.25 ms |
+| 150 ms | 60 Hz | 44 | 174.1, 180.3 ms | 174.4, 180.3 ms | ≤ 167 ms | 42 of 44, 42 of 44, 42 of 44, 40 of 41 | 0.07 ms | −0.39 to 0.50 ms |
+| 150 ms | 30 Hz | 50 | 203.8, 225.0 ms | 204.0, 224.9 ms | ≤ 184 ms | 50 of 50, 50 of 50, 50 of 50, 50 of 50 | 0.07 ms | −0.19 to 0.33 ms |
+
+The door and encounter rows (x2.9, x2.10, x2.12, l.8, m.4, m.6, quoted in "The door and encounter
+rows"), this night's walks beside the same walks of the 80 ms night:
+
+| Row | Cells walked | Walks in both nights | Effect acted: this night, the 80 ms night | Lead outside −60 to 150 ms | Lead, this night: least to most | the 80 ms night | Deferred effect steps | "effect pending" refusals | A's own pause before the effect step, this night: p95, most | the 80 ms night | Recoils of 3 px or more at B's stop | Slide before the swap, least |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| door-walk | 12 of 12 | 2342 | 2342, 2342 | 0, 0 | −50 to 66 ms | −50 to 64 ms | 0, 0 | 0, 0 | 67, 167 ms | 83, 167 ms | 5, 1 of 2342 | 0.998, 0.998 |
+| door:after1 | 2 of 12 | 16 | 16, 16 | 0, 0 | 0 to 0 ms | 0 to 0 ms | 0, 0 | 0, 0 | 34, 34 ms | 33, 33 ms | 0, 0 of 16 | 1.000, 1.000 |
+| door:after2 | 2 of 12 | 16 | 16, 16 | 0, 0 | −27 to 130 ms | −41 to 150 ms | 16, 16 | 0, 0 | 34, 34 ms | 34, 34 ms | 0, 0 of 16 | 1.000, 1.000 |
+| door:after3 | 2 of 12 | 16 | 16, 16 | 0, 0 | 62 to 92 ms | 61 to 94 ms | 0, 0 | 0, 0 | 867, 867 ms | 883, 883 ms | 0, 0 of 16 | 0.999, 1.000 |
+| door:after6 | 2 of 12 | 16 | 16, 16 | 0, 0 | 61 to 92 ms | 58 to 92 ms | 0, 0 | 0, 0 | 334, 334 ms | 333, 333 ms | 0, 0 of 16 | 1.000, 0.999 |
+| door:turn | 2 of 12 | 16 | 16, 16 | 0, 0 | 66 to 90 ms | 67 to 92 ms | 0, 0 | 0, 0 | 433, 433 ms | 417, 417 ms | 0, 0 of 16 | 0.999, 1.000 |
+| door:stall25 | 2 of 12 | 16 | 16, 16 | 0, 0 | 0 to 0 ms | 0 to 0 ms | 0, 0 | 0, 0 | 33, 33 ms | 33, 33 ms | 16, 16 of 16 | 1.000, 1.000 |
+| door:ends | 2 of 12 | 16 | 16, 16 | 0, 0 | −31 to 3 ms | −32 to 3 ms | 0, 0 | 0, 0 | 34, 34 ms | 34, 34 ms | 0, 0 of 16 | 0.999, 1.000 |
+| door:burst | 2 of 12 | 16 | 16, 16 | 0, 0 | 54 to 140 ms | 53 to 141 ms | 0, 0 | 52, 52 | — | — | — | — |
+
+A's own pause before the door step, pair by pair. x2.10 bounds it where the door step follows a 1 s
+stall (`door:after1`); no criterion z.4 names bounds it on the other door kinds, and m.6 bounds it
+before every firing step of the encounter rows, which were not walked. A pause is a whole number of
+the walker's frames, 16.7 ms at 60 Hz and 33.3 ms at 30 Hz:
+
+| Row | Pairs | Walks with a pause over 300 ms: this night, the 80 ms night | Longest: this night, the 80 ms night | This night less the 80 ms night's, mean | 95 % interval | Bound |
+|---|---|---|---|---|---|---|
+| door:after1 | 16 | 0, 0 | 34, 33 ms | 2.21 ms | −8.19 to 11.64 ms | x2.10: at most 300 ms |
+| door:after2 | 16 | 0, 0 | 34, 34 ms | 1.04 ms | −7.07 to 8.46 ms | none |
+| door:after3 | 16 | 16, 16 | 867, 883 ms | 2.11 ms | −5.29 to 9.44 ms | none |
+| door:after6 | 16 | 14, 10 | 334, 333 ms | 9.50 ms | 0.14 to 17.86 ms | none |
+| door:turn | 16 | 14, 13 | 433, 417 ms | 9.43 ms | 2.10 to 16.73 ms | none |
+| door:stall25 | 16 | 0, 0 | 33, 33 ms | 5.12 ms | −3.19 to 13.39 ms | none |
+| door:ends | 16 | 0, 0 | 34, 34 ms | 2.07 ms | −8.27 to 11.44 ms | none |
+| door-walk | 2,342 | 0, 0 | 167, 167 ms | −0.16 ms | −1.02 to 0.72 ms | none |
+
+`door:after6` and `door:turn` read 9.5 ms and 9.4 ms longer at the mean than the same walks of the
+80 ms night, with intervals wholly above zero: by the rule above they would read as higher than
+that night's if a criterion bounded them. The longest pause is within one frame of that night's on
+each, and the door walk's 2,342 pairs differ by −0.16 ms. The encounter kinds of the same names are
+the rows m.6 bounds, and they were not walked: a like difference there would read as a bound
+missed.
+
+The crowd (y2.16: "at most 3 walks in 100 with an excess stand-still … and no recoil of 3 px or
+more"), one record a walk for each undelayed walker:
+
+| Row | Rate | Records, this night | With an excess stand-still, with a recoil of 3 px or more | The 80 ms night: records, with an excess, with a recoil | The dry run on this head: records, with an excess, with a recoil |
+|---|---|---|---|---|---|
+| crowd:1 | 60 Hz | 0 | not walked | 280, 0, 0 | 42, 0, 0 |
+| crowd:1 | 30 Hz | 0 | not walked | 280, 0, 0 | none |
+| crowd:3 | 60 Hz | 0 | not walked | 240, 0, 0 | 36, 0, 0 |
+| crowd:3 | 30 Hz | 0 | not walked | 240, 0, 0 | none |
+
+### z.4, criterion by criterion
+
+| Criterion | Rows | Bound | This night, as far as walked | The 80 ms night | Reading |
+|---|---|---|---|---|---|
+| x2.2 | the own first pixel of a tap | a median of at most 43 ms at 60 Hz and 85 ms at 30 Hz | — | — | not a row of the runner |
+| x2.3 | the tap-turn followed by a tap | 167 ms at 60 Hz, 184 ms at 30 Hz | over in 276 of 286 pairs | over in 272 of 283 | held to the 80 ms night: 0.29 ms at 60 Hz, 0.02 ms at 30 Hz |
+| x2.4 | the send-pipeline probe | its own counts | — | — | not a row of the runner |
+| x2.5 | every row | 0 inputs refused "too early" | 0 refusals in 8,116 walks | refusals in the bursts only | met in the rows walked; the stalled door and encounter kinds are not all walked |
+| x2.9 | the door rows and the door walk | the lead between −60 and 150 ms; 0 "effect pending" in the honest rows; at most 2 % of door steps deferred | lead inside in 2,470 of 2,470 walks; 0 refusals; 0 of 96 deferred (0.0 %) | 0 of 96 deferred in the same walks (0.0 %) | met in the cells walked |
+| x2.10 | the door step after a 1 s stall; own stand-stills on the uneven links | a pause of at most 300 ms; no more own stand-stills than recorded | pause at most 34 ms; 1.00 own stand-stills a walk | pause at most 100 ms; 1.00 a walk | met in the cells walked |
+| x2.12 | the door rows and the door walk | at least 0.9 of the slide before the swap | at least 0.998 in 2,454 walks | at least 0.998 | met in the cells walked |
+| y.5 | the bot's download | at most 6.5 and 19 KB/s a subscriber | — | — | not a row of the runner |
+| y2.8 | a press from rest | 65, 270 and 370 ms on the even links, 220 ms on the uneven, 20 ms more at 30 Hz | over in 10 of 10 cells, by 43.5 to 101.3 ms | over in 10 of 10, by 43.7 to 101.0 ms | held to the 80 ms night: −2.03 to 0.22 ms a pool and rate |
+| y2.9 | the walk with a turn, the switch, the tap walk, the door walk, the 1 s stall | B1, B2; 0.2 and 0.5 a walk on the uneven links | B1 22 of 22 cells, B2 2 of 2; at most 0.200 a walk on the uneven links | B1 22 of 22, B2 2 of 2 | met |
+| y2.10 | stops and turns of the ordinary rows | 0 of 3 px or more on the even links; 4 and 5 per 100 on the uneven | 0 in 7,962 stops and turns | 0 | met |
+| y2.11 | the stall rows | B2 to B5 | met in 12 of 12 checks | met in 12 | met |
+| y2.12 | B6's rows on the even links; the uneven links | 2 % at 60 Hz and 4 % at 30 Hz; 45 % on the uneven links | B6 not met in 10 of 28 cells with a value; at most 11.1 % on the uneven links | B6 not met in 8 | the uneven links met; the even links held to the 80 ms night: −1.25 to 1.00 points a row and rate, no interval wholly above zero |
+| y2.13 | the two-context e2e | no backward move at a walk's end | — | — | not a row of the runner; in z.3's e2e run |
+| y2.15 | every row with a `Delta` | one frame plus 5 ms on the even links, 90 and 130 ms on the uneven | no walk over, of 8,059 | no walk over | met in the cells walked |
+| y2.16 | the crowd | B7, B8 | not walked | 1,040 records, none | not walked: read from the 80 ms night and the dry run |
+| l.8 | the encounter rows | the battle between 60 ms after and 150 ms before the slot start | not walked | inside in 672 of 672 | not walked: read from the 80 ms night and the dry run |
+| m.4 | B's encounter stops | a recoil of 3 px or more in 0 of 100 stops a link | not walked | 0 outside the 2.5 s stall, of 480 | not walked: read from the 80 ms night and the dry run |
+| m.6 | the encounter rows | 0 "effect pending" in the honest rows; at most 2 % of firing steps deferred; a pause of at most 300 ms | not walked | 27 of 480 deferred (5.6 %); a pause over 300 ms on after3, after6 and turn | not walked: read from the 80 ms night and the dry run |
+
+- **Not rows of the runner** (x2.2, x2.4, y.5 and y2.13): the own first pixel of a tap, the
+  send-pipeline probe and the bot's download are measured by the tools of "How to repeat", and none
+  was run on this build. y2.13 is asserted by two-context e2e tests in `remote-walk`, `tap-to-turn`
+  and `pvp-accept-mid-walk`, three of the files the slice runs ten times over.
+- **x2.5** also asks that "the walker's and the server's end tile SHALL agree in every walk". The
+  rows hold the refusals (none in an honest row) and whether B's screen ends on the walker's tile
+  (it does in every walk); the server's end tile is not a column of them.
+- **Held to the 80 ms night** (x2.3, y2.8 and y2.12): each is over its bound as stated on both
+  nights, and no higher on this one by the rule above.
+- **Not walked when read** (y2.16, l.8, m.4 and m.6): the tables above give the 80 ms night's
+  figures for those rows, and the dry run on this commit walked 122 counted walks over 28 cells,
+  one of each row kind, with no bound check unmet (16 checks, 3 with no value).
+- **The reading.** No bound z.4 names is read as missed in the rows walked: no comparison of the
+  family is worse, every bound the 80 ms night meets is met, and every bound that night is over is
+  no higher here.
+- **The open risk in that reading** is m.6's own pause. It is over 300 ms on the 80 ms night's
+  `encounter:after3`, `encounter:after6` and `encounter:turn`, the encounter rows were not walked,
+  and the door kinds that were walked pause 9.5 ms and 9.4 ms longer on `door:after6` and
+  `door:turn` in 16 pairs each ("The rows against their bounds").
+
+### The rows not walked
+
+The door and encounter cells this night had not walked when it was read, as the 80 ms night's walks
+of them stand against the same criteria, with the dry run's walks on this commit:
+
+| Row | Cells not walked | The 80 ms night, every cell: walks | Lead outside −60 to 150 ms | Lead: least to most | Deferred effect steps | "effect pending" refusals | A's own pause: p95, most | Walks with a pause over 300 ms | Recoils of 3 px or more at B's stop | Slide before the swap, least | The dry run on this head: walks, lead, deferred, pause |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| door:after1 | 10 of 12 | 96 | 0 | 0 to 0 ms | 0 | 0 | 66, 100 ms | 0 | 0 of 96 | 1.000 | 1, 0 to 0 ms, 0, 33 ms |
+| door:after2 | 10 of 12 | 96 | 0 | −48 to 150 ms | 94 | 0 | 167, 167 ms | 0 | 0 of 96 | 1.000 | 1, 59 to 59 ms, 1, 33 ms |
+| door:after3 | 10 of 12 | 96 | 0 | −50 to 132 ms | 12 | 0 | 966, 1049 ms | 95 | 0 of 96 | 0.999 | 1, 88 to 88 ms, 0, 800 ms |
+| door:after6 | 10 of 12 | 96 | 0 | −50 to 94 ms | 0 | 0 | 317, 333 ms | 10 | 0 of 96 | 0.999 | 1, 62 to 62 ms, 0, 0 ms |
+| door:turn | 10 of 12 | 96 | 0 | −50 to 94 ms | 0 | 0 | 400, 417 ms | 26 | 0 of 96 | 1.000 | 1, 59 to 59 ms, 0, 33 ms |
+| door:stall25 | 10 of 12 | 96 | 0 | 0 to 0 ms | 0 | 0 | 100, 133 ms | 0 | 96 of 96 | 1.000 | 1, 0 to 0 ms, 0, 0 ms |
+| door:ends | 10 of 12 | 96 | 0 | −50 to 15 ms | 0 | 0 | 67, 117 ms | 0 | 0 of 96 | 0.999 | 1, −31 to −31 ms, 0, 33 ms |
+| door:burst | 10 of 12 | 96 | 0 | −44 to 150 ms | 0 | 314 | — | — | — | — | 1, 141 to 141 ms, 0 |
+| encounter:after1 | 12 of 12 | 96 | 0 | 0 to 0 ms | 0 | 0 | 66, 100 ms | 0 | 0 of 96 | — | 1, 0 to 0 ms, 0, 16 ms |
+| encounter:after2 | 12 of 12 | 96 | 0 | −49 to 150 ms | 92 | 0 | 166, 167 ms | 0 | 0 of 96 | — | 1, 29 to 29 ms, 1, 16 ms |
+| encounter:after3 | 12 of 12 | 96 | 0 | −50 to 145 ms | 25 | 0 | 983, 1067 ms | 95 | 0 of 96 | — | 1, 89 to 89 ms, 0, 800 ms |
+| encounter:after6 | 12 of 12 | 96 | 0 | −50 to 94 ms | 0 | 0 | 333, 334 ms | 9 | 0 of 96 | — | 1, 88 to 88 ms, 0, 317 ms |
+| encounter:turn | 12 of 12 | 96 | 0 | 0 to 143 ms | 2 | 0 | 1133, 1233 ms | 96 | 0 of 96 | — | 1, 83 to 83 ms, 0, 1084 ms |
+| encounter:stall25 | 12 of 12 | 96 | 0 | 0 to 0 ms | 0 | 0 | 67, 100 ms | 0 | 96 of 96 | — | 1, 0 to 0 ms, 0, 17 ms |
+| encounter:burst | 12 of 12 | 96 | 0 | −44 to 149 ms | 0 | 306 | — | — | — | — | 1, 140 to 140 ms, 0 |
+
+On the 80 ms night the deferred share of door steps other than the second step sent before the
+stall is 2.1 % (12 of 576) and of firing steps 5.6 % (27 of 480), each over 2 %, and the own pause
+is over 300 ms on `encounter:after3`, `encounter:after6` and `encounter:turn`: the baselines of
+"W2's rows over their bounds". The server defers the step and the own screen waits out the stall;
+this slice deletes neither rule.
+
+### Limits on record
+
+- The night was read before it ended. 28 of 94 cell groups had not ended; a figure here is of the
+  walks counted by 2026-12-24 23:00 UTC, and a row named as not walked has no figure of this build
+  but the dry run's.
+- The four differences in the bound were set with this night's figures in view, under the
+  operator's answer. The allowances are y14.2's and the calibration's, and the figures they are
+  read on are in the tables; on z.4 as its text states it, y2.8, y2.12 and x2.3 are over on this
+  night and on the 80 ms night alike.
+- Two nights on one machine, two days apart, not interleaved. A difference between them is of the
+  two builds and of the two nights; no measurement here separates the two.
+- Other work ran on the machine during two windows of the night ("The night"). 391 walks are inside
+  them and their compressed share is 1.63 points over the 80 ms night's (interval 0.42 to 2.89);
+  the cause is not established. Reading this section's own figures took single-threaded passes of
+  some seconds on a CPU outside the lanes'.
+- The builds differ by more than the deletion: this night's also holds every other change merged
+  between the two commits. By design the deletion changes one drawn case, a remote on a frame with
+  no clock reading, which stands on its newest row's tile; this section does not look for such
+  frames.
+- `Delta` is read on each walk's median as its row records it, not frame by frame, and the clock's
+  own check (y9.10) is not computed for this night.
+- x2.2, x2.4 and y.5 are bounds z.4 names that the runner does not walk; no figure of them exists
+  for this build ("Not measured").
+- The record's model column for the first pixel carries a 20 ms buffer; no bound or comparison here
+  reads it.
+- No command of the runner computes the figures outside its record: the criterion tables, the
+  comparisons by row and the windows' walks are computed from the two run directories by scripts
+  kept with the harness slice's gate files (`z4.mjs`, `z4-section.mjs`), which call this
+  repository's `countedRows`, `toWalkRecords` and `clusterBootstrap`; the family and B1 to B8 are
+  the record's own, figure for figure.
+
 ## How to repeat
 
 "The overnight run" is repeated with the runner of its commit, `ca510a9d` (its `stage1`
@@ -5193,6 +5692,10 @@ bundled against the slice's `client/src/module_bindings`.
 
 ## Not measured
 
+- **The own first pixel of a tap, the send-pipeline probe and the bot's download, with the queue
+  deleted.** z.4 of harness slice `wr261204-z` names their bounds (x2.2, x2.4 and y.5). The
+  overnight runner walks none of them, and none was run on the build of "The deletion's night": no
+  figure of them exists for a build without the move queue.
 - **What a lower `Delta` percentile costs in glitches.** `DELTA_PERCENTILE` is 95. The pilot of
   "The overnight run" gives the first pixel under 75, 90 and 95 on the six jittery links, at
   60 Hz, on the tuning traces, in one pass of 120 walks a cell. The first night's second
