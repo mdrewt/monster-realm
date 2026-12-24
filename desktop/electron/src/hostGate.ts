@@ -326,6 +326,7 @@ const asked = (request: http.IncomingMessage, upgrade: boolean, head: number): G
 /** End `socket` after `last` and what is already queued for it; a peer that does not read it in
  *  time is cut off. */
 function endSoon(socket: Duplex, last?: string): void {
+  if (socket.destroyed) return;
   socket.end(last);
   const linger = setTimeout(() => socket.destroy(), LINGER_MS);
   socket.once('close', () => clearTimeout(linger));

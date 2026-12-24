@@ -2745,46 +2745,43 @@ would reverse this entry. Packaged as a plain tree it loads it, on Windows and o
 ## The host gate is the only door to a bundled host; its rules are TypeScript in the shell that runs it
 
 **Decision.** A world the desktop shell hosts runs in a `spacetimedb-standalone` child process that
-keeps its data and its keys in the world's directory and listens on a loopback address and port
-drawn anew at every open and written nowhere. The page dials the world's own fixed loopback port,
-where the shell's host gate listens. The gate forwards four requests and refuses every other: a ping,
-the pinned SDK's token exchange (`POST /v1/identity/websocket-token`; the gate answers that request's
-preflight itself) and the WebSocket upgrade of the world's `subscribe` route. Each must carry the
-gate's own `Host`, the game page's `Origin` (a ping with neither an `Origin` nor a `Sec-Fetch-Site`
-is the shell's own), no body, and no token but one that names the issuer `localhost` under every
-reading of its text. The gate sends the host a request it wrote itself from the parts it checked, on
-a connection of its own, one request to a client connection; an upgrade is joined to the host only
-after the host's own 101. The shell opens the page only after the child answered with the world's
-public key and a ping came back through the gate. It stops the child when the page's window closes
-or the app quits; at a start it stops a host an earlier run left behind only when the process
-holding the recorded pid has the recorded executable and start time. The gate's rules are TypeScript
-in Electron's main process, not functions of `desktop/shell-core`.
+keeps its data and keys in the world's directory and listens on a loopback address and port drawn
+anew at every open, which the shell gives to no page. The page dials the world's own fixed loopback
+port, where the shell's host gate listens. The gate accepts four requests and refuses every other:
+a ping, the pinned SDK's token exchange (`POST /v1/identity/websocket-token`), that request's
+preflight, which the gate answers itself, and the WebSocket upgrade of the world's `subscribe`
+route. Each must carry the gate's own `Host`, the game page's `Origin` (the shell's own ping carries
+neither an `Origin` nor a `Sec-Fetch-Site`), no body, and no token but one that names the issuer
+`localhost` under every reading of its text. The host is sent a request the gate wrote from the
+parts it checked, on a connection of the gate's own, one to a client connection; an upgrade is
+joined to the host only after the host's own 101. The shell opens the page only after the child
+answered with the world's public key and a ping came back through the gate, and stops the child
+when the page's window closes or the app quits; a host an earlier run left behind is stopped only
+when the process holding the recorded pid has the recorded executable and start time. The gate's
+rules are TypeScript in Electron's main process, not functions of `desktop/shell-core`.
 
 **Why.** The host answers every origin and keeps no list of issuers: handed a token that names any
 `http` or `https` issuer it fetches that issuer's keys, and its HTTP API mints identities, publishes
 modules and runs SQL for whoever reaches it (`docs/local-play.md` section 5). Any page open in the
-player's browser can send requests to a loopback port. The pinned SDK puts a kept token in two
-places, the `Authorization` header of the token exchange and the `token` parameter of the upgrade,
-and a returning player does not reconnect without the exchange, so both are the WebSocket route and
-both are checked. A token is read as the strictest reader would read it (one spelling of each
-segment, no escape, one `iss`), because the gate and the host are two parsers and a token they read
-differently is a token the gate lets through. The gate takes the world's port before anything else
-is touched, so a second shell on one world stops there and leaves the first one's host and record
-alone. A pid alone names whatever process the system gave it to next; the executable and the start
-time together name one process. The rules are TypeScript because the gate is a listener and the code
-that runs one is Node's: the crate ("A desktop shell's rules are one Rust crate") exists so that two
-shells do not each write a rule, Electron is the shell (monster-realm#1085), the Tauri app hosts no
-world, and a pure function called through wasm for every request would have one caller.
+player's browser can send requests to a loopback port. The SDK sends a kept token to the exchange
+and the token it gets back in the upgrade's query, so a returning player needs both requests and
+both tokens are checked; the gate and the host are two parsers, so a token is refused unless it has
+one reading. The gate takes the world's port before anything else is touched, so a second shell on
+one world stops there and leaves the first one's host and record alone. The rules are TypeScript
+because the gate is a listener in Node: the crate ("A desktop shell's rules are one Rust crate")
+exists so that two shells do not each write a rule, Electron is the shell (monster-realm#1085), the
+Tauri app hosts no world, and a pure function called through wasm for every request would have one
+caller.
 
 **Rules out.** Handing a page the host's own address; forwarding by copying the client's request or
-any header of it; a route added to the gate without a check of everything the route carries; a
-looser reading of a token than the one above; opening the page before the ping through the gate;
-signalling a recorded pid on the pid alone. Not defended: a program running as the player, and a
-page that finds the host's address and port, reach the host without the gate (the address is one of
-sixteen million and the port one the system chose; whether that is enough is open,
-monster-realm#1090). The gate does not verify a token's signature: the host does. A second shell that
-hosts worlds reverses the TypeScript part: the gate's rules then move into the crate, with the
-gate's tests as the oracle.
+any header of it; a route added to the gate without a check of everything it carries; opening the
+page before the ping through the gate; signalling a recorded pid on the pid alone. Not defended: a
+program on the machine, under any account, reaches the host without the gate once it has the
+address, which is in the host's log in the world's directory and in its command line. A page has
+neither and would have to find one address of sixteen million (on macOS, which routes only
+`127.0.0.1`, just the port); whether that is enough is open (monster-realm#1090). The gate does not
+verify a token's signature: the host does. A second shell that hosts worlds moves the gate's rules
+into the crate.
 
 ## The game page's policy allows `'unsafe-eval'`, and names the world's server over `ws` and `http`
 

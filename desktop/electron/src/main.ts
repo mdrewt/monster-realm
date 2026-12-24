@@ -178,8 +178,9 @@ function openHosted(dir: string): void {
   void opening.ended.then(() => {
     if (hosted === opening) hosted = undefined;
     if (win === undefined || win.isDestroyed()) return;
-    // The host stopped under its open page, which now has nothing to reach.
-    win.close();
+    // The host stopped under its open page, which now has nothing to reach. Destroyed, not
+    // closed: a page still loading must not go on to close the launcher that says why.
+    win.destroy();
     if (!quitting) tellPlayer('this world has closed', 'its host stopped; open the world again');
   });
   opening.opened
@@ -198,7 +199,7 @@ function openHosted(dir: string): void {
       // A quit during the opening ends it; nobody is waiting to be told.
       if (quitting) return;
       const why = late
-        ? `its host did not start within ${OPEN_LIMIT_MS / 1000} seconds`
+        ? `it did not open within ${OPEN_LIMIT_MS / 1000} seconds`
         : error instanceof Error
           ? error.message
           : String(error);

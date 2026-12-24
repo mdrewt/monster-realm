@@ -1,6 +1,6 @@
 // The bundled host of a world this shell opens: a `spacetimedb-standalone` child process that
-// keeps its data and keys in the world's directory and listens where only this shell knows, behind
-// the host gate on the world's own port. A page is given the world only after the child answered
+// keeps its data and keys in the world's directory and listens on a loopback address the shell
+// gives to no page, behind the host gate on the world's own port. A page is given the world only after the child answered
 // with the world's key and a ping came back through the gate; the host is stopped with the world.
 //
 // docs/DECISIONS.md "The host gate is the only door to a bundled host".
@@ -437,7 +437,7 @@ export function openWorld(
     mkdirSync(join(dir, 'data'), { recursive: true });
     const config = textOf(configPath);
     if (config === undefined && existsSync(configPath)) {
-      // Replacing it would lose settings its author can no longer be asked about.
+      // Replacing it would lose settings this shell could not read.
       throw new WorldRefusal("the host's config.toml cannot be read");
     }
     const wanted = hostConfig(config);
