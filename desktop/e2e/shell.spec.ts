@@ -559,9 +559,9 @@ test('[lpw-11.3] the launcher page sees only openWorld, which refuses an address
           '[typeof __MR_SHELL_HOST__, typeof __MR_SHELL_CONFIG__, typeof require, typeof process]',
         ),
       ).toEqual(['undefined', 'undefined', 'undefined', 'undefined']);
-      expect(await launcher.evaluate<string[]>('Object.keys(__MR_LAUNCHER__)')).toEqual([
-        'openWorld',
-      ]);
+      expect(await launcher.evaluate<string[]>('Object.keys(__MR_LAUNCHER__)')).toEqual(
+        shellDriver().shell === 'electron' ? ['openWorld', 'worlds'] : ['openWorld'],
+      );
       const value = JSON.stringify({ uri, db, kind: 'official' });
       const answer = await launcher.evaluate<{ ok: unknown; reason?: unknown }>(
         `__MR_LAUNCHER__.openWorld(${value})`,
