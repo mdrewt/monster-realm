@@ -29,9 +29,10 @@ import {
 } from 'node:fs';
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from 'node:http';
 import * as https from 'node:https';
-import { type AddressInfo, connect, createServer, type Socket } from 'node:net';
+import { type AddressInfo, connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Duplex } from 'node:stream';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -3092,7 +3093,7 @@ describe('nodeAcmeDeps, a request', () => {
       arrive();
       handler(request, response);
     });
-    const sockets: Socket[] = [];
+    const sockets: Duplex[] = [];
     server.on('connection', (socket) => {
       sockets.push(socket);
     });

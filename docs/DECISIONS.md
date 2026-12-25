@@ -4317,7 +4317,8 @@ start with no certificate to serve that cannot obtain one is refused with the au
 Every order is recorded before its first request and counts as failed until it yields a certificate
 for that name and key: after n failures in a row the running server waits
 `min(24 h, 15 min * 2^(n-1))`, a start with nothing to serve asks once in 15 minutes at most, an
-order has 120 s, and after an issue the next is an hour away at least. A renewal is due at two
+order has 120 s, and after an issue the next is `min(1 h, a third of the certificate's life)` away,
+or 24 h when the certificate was due already as it was issued (a clock far ahead). A renewal is due at two
 thirds of the certificate's life. A renewal that fails leaves the certificate held being served,
 past its expiry too, and never plaintext; the world's `dns:` name is removed when the authority
 refuses the name and when the certificate expires. The challenge answerer is open only while an

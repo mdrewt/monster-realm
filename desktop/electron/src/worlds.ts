@@ -73,7 +73,7 @@ const HASH = /^[0-9a-f]{64}$/;
 const isOrdinal = (value: unknown): value is number =>
   Number.isSafeInteger(value) && (value as number) >= 1;
 /** More than either of a world's two records ever holds. */
-const RECORD_MAX_BYTES = 65_536;
+export const RECORD_MAX_BYTES = 65_536;
 
 /** The text of one of a world's records at `path` (`state.json`, `world.json`, a certificate),
  *  or `undefined` unless it is a plain file of at most 64 KiB. Opened without following a link

@@ -33,6 +33,7 @@ import { ECDSA_SHA256, ensureWorldCert, p256Key, sequence, tlv } from './worldCe
 import {
   type KeptFile,
   keptFileRefusal,
+  RECORD_MAX_BYTES,
   readForUserAlone,
   recordOf,
   type TokenDeps,
@@ -132,16 +133,18 @@ function dnsNamesOf(certificate: X509Certificate): string[] {
 
 /** Why the certificate file text `certPem` (its first certificate is the leaf) is not one to
  *  serve for `identifier` with the key `keyPem` at the wall-clock time `nowMs`; `undefined` when
- *  it is. Refused: text with no PEM certificate; a leaf over another key; a leaf whose
- *  subjectAltName has no DNS entry equal to the name (a wildcard does not count, nor a common
- *  name); a leaf that has expired; a pair the listener's TLS 1.3 server cannot be made from
- *  (./hostGate `listenBeyond`). A leaf that is not valid yet is served: the authority's clock may
- *  run ahead. Never throws, and quotes neither the key nor the certificate. */
+ *  it is. Refused: text of more bytes than a record kept in the world's directory is read back
+ *  with (./worlds `recordOf`); text with no PEM certificate; a leaf over another key; a leaf
+ *  whose subjectAltName has no DNS entry equal to the name (a wildcard does not count, nor a
+ *  common name); a leaf that has expired; a pair the listener's TLS 1.3 server cannot be made
+ *  from (./hostGate `listenBeyond`). A leaf that is not valid yet is served: the authority's
+ *  clock may run ahead. Never throws, and quotes neither the key nor the certificate. */
 export function certificateRefusal(
   certPem: string,
   expected: { readonly identifier: Identifier; readonly keyPem: string; readonly nowMs: number },
 ): string | undefined {
   const { identifier, keyPem, nowMs } = expected;
+  if (Buffer.byteLength(certPem) > RECORD_MAX_BYTES) return 'it is too large to keep';
   let leaf: X509Certificate;
   try {
     leaf = new X509Certificate(certPem);
@@ -791,7 +794,8 @@ const minutes = (ms: number): number => Math.max(1, Math.ceil(ms / 60_000));
  *  a failure until it gives a certificate, and is not placed when that cannot be written. After n
  *  failed asks in a row the next is no sooner than `min(RETRY_MAX_MS, RETRY_FIRST_MS * 2^(n-1))`
  *  after the last; after a certificate, no sooner than `min(ISSUED_WAIT_MAX_MS, a third of its
- *  life)`. A start with no certificate to serve waits `RETRY_FIRST_MS` at most. A record made at
+ *  life)`, or `RETRY_MAX_MS` for a certificate that was due already when it was asked for (which
+ *  is warned). A start with no certificate to serve waits `RETRY_FIRST_MS` at most. A record made at
  *  a time the clock has since gone back behind counts from now. One order is given
  *  `ORDER_LIMIT_MS`. An order ended by `stop` stays counted as a failure, and a certificate it
  *  still gives is kept.
@@ -947,6 +951,7 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
         );
       }
       deps.say(`certificate for ${name} renewed, valid until ${day(next.to)}`);
+      warnOfClock(next);
       await tell();
     } catch (error) {
       if (stopped) return;
@@ -958,12 +963,27 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
     }
   };
 
+  /** Whether `certificate` was due already when it was asked for: this computer's clock is far
+   *  ahead, or the authority gave the dates of the one before again. */
+  const dueWhenAsked = (certificate: Held, made: Asks): boolean =>
+    made.failures === 0 && made.askedAt >= dueAt(certificate);
+  const warnOfClock = (certificate: Held): void => {
+    if (asks === undefined || !dueWhenAsked(certificate, asks)) return;
+    warn(
+      `the certificate for ${name} was due for renewal the moment it was issued: is this computer's clock right? The next is asked for in ${RETRY_MAX_MS / 3_600_000} hours`,
+    );
+  };
+
+  /** How long after an ask the next may follow. */
+  const spacing = (certificate: Held, made: Asks): number => {
+    if (made.failures >= 1)
+      return Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** (made.failures - 1));
+    if (dueWhenAsked(certificate, made)) return RETRY_MAX_MS;
+    return Math.min(ISSUED_WAIT_MAX_MS, Math.floor((certificate.to - certificate.from) / 3));
+  };
   /** The earliest wall-clock time the next order may be placed. */
   const allowedAt = (certificate: Held, made: Asks): number =>
-    made.askedAt +
-    (made.failures >= 1
-      ? Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** (made.failures - 1))
-      : Math.min(ISSUED_WAIT_MAX_MS, Math.floor((certificate.to - certificate.from) / 3)));
+    made.askedAt + spacing(certificate, made);
 
   /** Arm the next wake: at the next time something could change (the certificate due or
    *  expired, an order allowed), at once when an order could be placed now. */
@@ -1040,6 +1060,7 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
     held = await keepIssued(issued);
     if (!stopped) deps.say(`certificate for ${name} issued, valid until ${day(held.to)}`);
     sayTerms(issued.terms);
+    warnOfClock(held);
     return { certPem: issued.certPem, keyPem, named: true };
   };
 
@@ -1077,8 +1098,8 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
 const REQUEST_MS = 30_000;
 /** More than a directory, an order or a certificate chain holds. */
 const ANSWER_MAX_BYTES = 262_144;
-/** The connections the challenge answerer holds: one more drops the oldest, so the authority's
- *  own is never the one turned away. */
+/** The connections the challenge answerer holds. One more drops the oldest of the address that
+ *  holds the most, so an address that floods pushes out its own and not the authority's. */
 const ANSWERER_MAX = 16;
 /** How long one connection to the answerer lasts, whatever it sends. */
 const EXCHANGE_MS = 5_000;
@@ -1154,6 +1175,18 @@ function nodeRequest({ method, url, headers, body, signal }: AcmeAsk): Promise<A
   });
 }
 
+/** Take out of `sockets` (oldest first, not empty) the oldest among those whose remote address
+ *  holds the most of them. */
+function crowded(sockets: Socket[]): Socket {
+  const held = new Map<string | undefined, number>();
+  for (const { remoteAddress } of sockets) {
+    held.set(remoteAddress, (held.get(remoteAddress) ?? 0) + 1);
+  }
+  const most = Math.max(...held.values());
+  const at = sockets.findIndex(({ remoteAddress }) => held.get(remoteAddress) === most);
+  return sockets.splice(at, 1)[0];
+}
+
 function nodeListen(
   address: string,
   port: number,
@@ -1182,7 +1215,7 @@ function nodeListen(
         .end(body);
     });
     server.on('connection', (socket) => {
-      if (sockets.length >= ANSWERER_MAX) sockets.shift()?.destroy();
+      if (sockets.length >= ANSWERER_MAX) crowded(sockets).destroy();
       sockets.push(socket);
       const limit = setTimeout(() => socket.destroy(), EXCHANGE_MS);
       socket.on('error', () => undefined);
@@ -1219,7 +1252,8 @@ function nodeListen(
 /** The real transport and answerer. A request is an `https:` one, its certificate checked
  *  against the system's authorities (and `NODE_EXTRA_CA_CERTS`), with 30 s for its whole answer
  *  of at most 256 KiB; no redirect is followed. The answerer holds at most 16 connections (one
- *  more drops the oldest), gives each 5 s, and sends nothing Node would send by itself. */
+ *  more drops the oldest of the address holding the most), gives each 5 s, and sends nothing
+ *  Node would send by itself. */
 export function nodeAcmeDeps(): AcmeDeps {
   return {
     request: nodeRequest,
