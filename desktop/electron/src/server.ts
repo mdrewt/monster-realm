@@ -125,6 +125,10 @@ export interface Serving {
    *  opening, except that a publish in flight (the step with the host: a creation, an upgrade)
    *  is waited for first. Safe to call more than once; resolves when `ended` does. */
   stop(): Promise<void>;
+  /** Stop at once, for a command that is failing: as `stop`, but a publish in flight is cut, not
+   *  waited for (the next start undoes an upgrade cut this way). Safe to call more than once,
+   *  and after `stop`; resolves when `ended` does. */
+  abort(): Promise<void>;
 }
 
 /** Why an opening ended, when `stop` ended it and nothing of it failed. */
@@ -227,8 +231,7 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
   let cancelLimit: () => void = () => undefined;
 
   const closeAll = async (): Promise<void> => {
-    // A listener that could not close in order has still destroyed what it held.
-    const door = (friends?.close() ?? Promise.resolve()).catch(() => undefined);
+    const door = friends?.close() ?? Promise.resolve();
     // An opening to friends in flight may be waiting for the host's answer: stopping the host
     // ends that wait. A world that is open has its listener closed first.
     if (!toFriends) await door;
@@ -406,6 +409,7 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
   opened.catch(() => undefined);
 
   let stopping: Promise<void> | undefined;
+  let aborting: Promise<void> | undefined;
   return {
     opened,
     ended,
@@ -418,6 +422,15 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
         await ended;
       })();
       return stopping;
+    },
+    abort: () => {
+      aborting ??= (async () => {
+        stopAsked = true;
+        tellStop();
+        await closeAll().catch(() => undefined);
+        await ended;
+      })();
+      return aborting;
     },
   };
 }
@@ -534,8 +547,8 @@ function unsettledOrNewer(
  *  Then, with the world's port held (./host `takeWorld`), the state and the newer build's refusal
  *  are read again and the backup's data is copied in beside the world's (./worlds `copyBeside`):
  *  a copy that cannot be made is refused and leaves the world's data and state as they were. In
- *  a directory a cut restore left with its data set aside and none in place, the data set aside
- *  is put back first, so no later failure loses it.
+ *  a directory a cut restore left with no state, its data set aside and none in place, the data
+ *  set aside is put back first, so no later failure loses it.
  *  Only then is `state.json` removed, so that until the restore has finished no start opens the
  *  world; the data is put in place and the state written last (`swapIn`): the backup's, with the
  *  choice of who may join and the player the directory had. A restore cut short while it copied
@@ -607,10 +620,11 @@ export async function restore(deps: ServerDeps, id: string, from: string): Promi
     const had = present(join(dir, 'state.json')) ? stateOf(dir) : undefined;
     const since = newerRefusalAt(dir, prepare.module);
     if (since !== undefined) throw new WorldRefusal(since);
-    // A restore cut between its two renames left the data it was replacing as `data.failed`
-    // and none in place: back it goes, for the copy below removes what is set aside.
+    // A restore cut between its two renames left no state, the data it was replacing as
+    // `data.failed` and none in place: back it goes, for the copy below removes what is set
+    // aside. With a state, what is set aside is an upgrade's that the next start undoes.
     const [data, aside] = [join(dir, 'data'), join(dir, 'data.failed')];
-    if (!present(data) && present(aside)) await files.rename(aside, data);
+    if (had === undefined && !present(data) && present(aside)) await files.rename(aside, data);
     await copyBeside(dir, join(source, 'data'), files).catch((error: unknown) => {
       if (!(error instanceof CopyRefusal)) throw error;
       // With no state the directory is one a cut restore left: it stays one `start` refuses.

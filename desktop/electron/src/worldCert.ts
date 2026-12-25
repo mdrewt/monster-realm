@@ -248,34 +248,25 @@ export function readCertificateFile(path: string): string {
   }
 }
 
-/** The kinds of key a TLS 1.3 server signs its handshake with, and of the curves the ones it has
- *  a signature for. */
-const TLS13_KEYS: ReadonlySet<string | undefined> = new Set([
-  'rsa',
-  'rsa-pss',
-  'ec',
-  'ed25519',
-  'ed448',
-]);
-const TLS13_CURVES: ReadonlySet<string | undefined> = new Set([
-  'prime256v1',
-  'secp384r1',
-  'secp521r1',
-]);
+/** The curves of the EC keys every client of the game connects to; of the other kinds of key, it
+ *  is an RSA key alone. A TLS 1.3 server signs with more (an RSA-PSS key, Ed25519, P-521), and
+ *  the shells' web views offer no signature for those. */
+const CLIENT_CURVES: ReadonlySet<string | undefined> = new Set(['prime256v1', 'secp384r1']);
 
-/** The kind of `key` when no TLS 1.3 server signs with it. */
+/** The kind of `key` when a client of the game cannot connect to a server that signs with it. */
 function unservedKind(key: KeyObject): string | undefined {
   const kind = key.asymmetricKeyType;
-  if (!TLS13_KEYS.has(kind)) return String(kind);
+  if (kind === 'rsa') return undefined;
+  if (kind !== 'ec') return String(kind);
   const curve = key.asymmetricKeyDetails?.namedCurve;
-  return kind === 'ec' && !TLS13_CURVES.has(curve) ? `ec ${curve}` : undefined;
+  return CLIENT_CURVES.has(curve) ? undefined : `ec ${curve}`;
 }
 
 /** The certificate and key a host gave by path, to serve in place of the world's own: each file
  *  read once through `read`, and returned as read (a chain file whole). Throws a `WorldRefusal`
  *  that quotes neither file when one cannot be read, the first is not a PEM certificate, the
- *  second is not a private key that loads with no passphrase, the key is of a kind no TLS 1.3
- *  server signs with, the first certificate of the file is not over that key, `nowMs()` (the
+ *  second is not a private key that loads with no passphrase, the key is neither an RSA key nor
+ *  an EC key on P-256 or P-384 (the kinds the game's clients connect to), the first certificate of the file is not over that key, `nowMs()` (the
  *  wall clock) is outside that certificate's dates, or the two make no TLS 1.3 server (a key too
  *  short, a chain that cannot be parsed). No name is checked: the host says which name friends
  *  dial. */
@@ -310,7 +301,7 @@ export function givenCertificate(
   const unserved = unservedKind(key);
   if (unserved !== undefined) {
     throw new WorldRefusal(
-      `the key in ${keyPath} is of a kind TLS 1.3 does not serve with (${unserved})`,
+      `the key in ${keyPath} is of a kind the game does not connect to (${unserved}): give an RSA key, or an EC key on P-256 or P-384`,
     );
   }
   let pair = false;

@@ -102,8 +102,10 @@ world is being created or upgraded waits for that step to finish, so the next `s
 world as it is; if that step failed, the command says why and exits 1. An opening that has not
 finished in 300 seconds is given up. The command stops the same way when a line it prints cannot be
 written (a pipe whose reader has left), which it finds out only at its next line. On a fault of its
-own it stops the host before it exits, waiting at most 30 seconds; a host still running then is
-stopped by the next command on the world.
+own it stops the host at once and exits 1, without waiting for a create or an upgrade in flight:
+the next `start` creates the world again, or undoes the upgrade from the copy made before it. It
+waits at most 30 seconds for the host; a host still running then is stopped by the next command on
+the world.
 
 Run as a service, the command has no terminal: choose who may join, and set the password, with one
 `start` in a terminal first, and stop it. Both are kept, and later starts ask nothing. Under
@@ -132,8 +134,9 @@ certificate.
 certificate (a chain file is served whole) and its PEM private key, with no passphrase. Give
 `--name` with the name the certificate is for. The command refuses to start, saying which, when a
 file cannot be read, the first is not a certificate, the second is not a usable private key, the
-certificate is not for that key, the key is of a kind or a length TLS 1.3 does not serve with, the
-chain cannot be parsed, it has expired or it is not valid yet. It does not check the name.
+certificate is not for that key, the key is neither an RSA key nor an EC key on P-256 or P-384 (the
+kinds every app of the game connects to), the key is too short for TLS 1.3, the chain cannot be
+parsed, it has expired or it is not valid yet. It does not check the name.
 Under `Open` the invite then carries no fingerprint and a friend's app checks the certificate as a
 browser does. Under `Password` the invite carries the fingerprint of the certificate you gave: the
 app sends a password only to a server it has pinned. A renewed certificate over the same key keeps

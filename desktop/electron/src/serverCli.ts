@@ -360,8 +360,9 @@ function realDeps(command: Command, here: string, ask: Asker): ServerDeps {
 interface Running {
   /** Stop as a signal asks: the command then says the world stopped and exits with 0. */
   asked(): void;
-  /** Stop the world's host; resolves once nothing of the serving is left. */
-  stopped(): Promise<void>;
+  /** The command is failing: stop the world's host at once, and say nothing of the stop.
+   *  Resolves once nothing of the serving is left. */
+  failed(): Promise<void>;
 }
 
 /** Do `command` and resolve with the exit code; rejects with why it was refused. `started` is
@@ -394,7 +395,15 @@ async function done(
         ask.close();
         void serving.stop();
       };
-      started({ asked: stop, stopped: () => serving.stop() });
+      let failed = false;
+      started({
+        asked: stop,
+        failed: () => {
+          failed = true;
+          ask.close();
+          return serving.abort();
+        },
+      });
       for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'] as const) {
         process.on(signal, stop);
       }
@@ -405,7 +414,7 @@ async function done(
       ask.close();
       await serving.ended;
       // A step that failed by itself is said, whatever asked for a stop meanwhile.
-      if (asked && (refused === undefined || refused.error instanceof StopRefusal)) {
+      if (asked && !failed && (refused === undefined || refused.error instanceof StopRefusal)) {
         deps.say(`world ${command.id} stopped`);
         return 0;
       }
@@ -434,14 +443,14 @@ export function run(argv: readonly string[] = process.argv.slice(2)): void {
   let running: Running | undefined;
   let failing = false;
   // A fault says its message and nothing else: no stack, and no value that was typed. The
-  // world's host is stopped before the exit.
+  // world's host is stopped at once, before the exit, and the stop is not said.
   const refused = (error: unknown): void => {
     if (failing) return;
     failing = true;
     process.stderr.write(`${NAME}: ${messageOf(error)}\n`);
     const leave = (): void => exit(1);
     const late = setTimeout(leave, FAULT_STOP_MS);
-    void (running?.stopped() ?? Promise.resolve()).then(() => {
+    void (running?.failed() ?? Promise.resolve()).then(() => {
       clearTimeout(late);
       leave();
     });
