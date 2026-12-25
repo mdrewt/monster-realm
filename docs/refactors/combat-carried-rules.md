@@ -304,9 +304,6 @@ The Poison and Burn numbers are `apply_post_turn_effects`' own output at `485e8b
 | Where | What names it | Line |
 |---|---|---|
 | `.cargo/mutants.toml` | Entry 2 and its `exclude_re` row, pinned to `ability.rs:170:60` in `apply_entry_ability`. A line that changes the line count of `ability.rs` above line 170 re-pins it in the same slice | 6 removes it |
-| `game-core/benches/hot_paths.rs` | The `resolve_turn` bench, with the fixtures only it uses: the `BattleState`, the `TurnVariance`, the `battle_monster` helper, the type chart and their imports | 2 |
-| `game-core/benches/budgets.rs` | The `resolve_turn` row (ceiling 2,000 ns) | 2 |
-| `game-core/benches/budget_check_tests.rs` | `"resolve_turn"` in `EXPECTED_IDS`, which shrinks from 8 ids to 7, and the comments that count the hot paths | 2 |
 | `game-core/src/content.rs` (test module) | `include_str!("combat/ability.rs")` and `include_str!("combat/types.rs")`: a ban on `serde(skip)` in the files that define `StatusKind` and `StatusEffect` | Stays valid: both files stay and keep those types (rule 5) |
 | `ARCHITECTURE.md`, `docs/DECISIONS.md` ("Determinism: integer math, injected time and randomness", "Integer damage formula with a seeded variance roll"), `.claude/skills/game-core-testing/SKILL.md`, `.claude/skills/spacetimedb-reducer/SKILL.md`, `.claude/agents/desync-guard.md` | Prose that names `TurnVariance` or `TurnVariance::from_ctx_random` | 4 |
 | `ARCHITECTURE.md` | The `combat` row of the module table (turn resolution, abilities, weather, AI) and the sentence that names `StatusVariance` among the pre-rolled values | each line corrects the row; 7 corrects the sentence |
@@ -414,9 +411,9 @@ tables above. The slice that lands last deletes every section but "Values the re
 and ability rules produce", rewrites this file's opening to say what is left, and takes the
 list of what is being removed out of the decision entry.
 
-- **Order.** Lines 2, 3 and 8 depend on nothing. Line 4 needs lines 1, 2 and 3; line 5 needs
-  lines 1 and 4; line 6 needs lines 4 and 5; line 7 needs line 6. Line 8 edits test files that
-  lines 3 to 7 also edit, so it is not built at the same time as one of them.
+- **Order.** Lines 3 and 8 depend on nothing. Line 4 needs lines 1 and 3; line 5 needs lines 1
+  and 4; line 6 needs lines 4 and 5; line 7 needs line 6. Line 8 edits test files that lines 3
+  to 7 also edit, so it is not built at the same time as one of them.
 - **Kinds.** A **deletion** removes whole `pub` items with the whole tests that name them; the
   product code that stays does not change. A **test change** edits tests only and is written
   by a tester, as is the 1v1 comparison lines 4 and 5 cut out of a tactics test. The
@@ -429,7 +426,9 @@ list of what is being removed out of the decision entry.
   "The tests" before the merge.
 
 1. Test change. `tactics/resolve_tests.rs`, `tactics/queue_tests.rs` and `tactics/upkeep_tests.rs` gain the literal expected values of "What the four tactics tests compare against", beside the 1v1 comparisons they keep until lines 4 and 5. It removes nothing. The tester runs the mutants of `status_of`, `status_blocks_turn` and `status_tick_damage` against each changed test with its 1v1 comparison switched off for that run, and every one is caught.
-2. Deletion. `game-core/benches/hot_paths.rs` loses the `resolve_turn` bench, `benches/budgets.rs` its row and `benches/budget_check_tests.rs` its `EXPECTED_IDS` entry.
+
+<!-- Splits the list, so that a renderer keeps the numbers below as written. -->
+
 3. Deletion. `resolve_player_swap`, `resolve_recruit_failure`, `resolve_enemy_turn` and `pick_best_skill` go: the three functions from `combat/resolve.rs` with their 15 inline tests, and all of `combat/ai.rs`. Test files: one test each in `combat/battle_core_tests.rs`, `combat/weather_tests.rs` and `monster/battle_redteam_tests.rs`, three in `combat/status_tests.rs`.
 4. Deletion. `resolve_full_turn`, `resolve_turn` and `advance_turn` (the rest of `combat/resolve.rs`, which is deleted), `TurnChoice`, `TurnVariance`, `PvpAction::into_turn_choice`, `StatusVariance::from_ctx_random` and `BattleSide::has_conscious_member` go. Test files: 14 tests in `combat/battle_core_tests.rs`, 4 in `combat/battle_0hp_tests.rs`, 4 in `combat/weather_tests.rs`, 2 in `combat/ability_tests.rs`, 27 in `combat/status_tests.rs`, the inline tests named above in `status.rs`, `types.rs` and `pvp.rs`, and the `resolve_turn` comparison (`carried_status`) in `tactics/resolve_tests.rs`.
 5. Deletion. `apply_pre_turn_effects` and `apply_post_turn_effects` go, with their private helpers. Test files: 14 tests in `combat/status_tests.rs`, and the 1v1 comparisons in `tactics/queue_tests.rs` (`carried_can_act`) and `tactics/upkeep_tests.rs`.

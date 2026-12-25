@@ -14,17 +14,15 @@
 mod budgets;
 
 use budgets::BUDGETS;
-use criterion::{BatchSize, Criterion};
+use criterion::Criterion;
 use game_core::tactics::{
     build_kits, deploy_unit, load_battle_maps, load_tactics_skills, load_tactics_species,
     load_tactics_tuning, plan, BattleKind, QueuedAction, Side, Stance, TacticalState, UnitKit,
 };
 use game_core::{
     apply_move, build_monster, derive_stats, eligible_evolution_paths, evolve, load_encounters,
-    load_evolution_paths, load_skills, load_species, load_type_chart, load_zone_maps, map_for,
-    resolve_encounter, resolve_turn, spawn, ActionState, BattleMonster, BattleOutcome, BattleSide,
-    BattleState, CharacterState, Direction, EncounterKind, Level, Millis, MoveInput, Species,
-    TurnChoice, TurnVariance, TypeChart,
+    load_evolution_paths, load_skills, load_species, load_zone_maps, map_for, resolve_encounter,
+    spawn, ActionState, CharacterState, Direction, EncounterKind, Level, Millis, MoveInput,
 };
 use std::hint::black_box;
 use std::path::PathBuf;
@@ -50,23 +48,6 @@ fn criterion_home() -> PathBuf {
     PathBuf::from("target").join("criterion")
 }
 
-/// Project a species into a battle monster at level 50 with one known skill.
-/// Individuality comes from `build_monster` (seeded, deterministic).
-fn battle_monster(species: &Species, seed: u32, skill_id: u32) -> BattleMonster {
-    let level = Level::new(50).expect("50 is a valid level");
-    let m = build_monster(seed, species, level);
-    BattleMonster {
-        species_id: m.species_id,
-        affinity: species.affinity,
-        level: m.level.as_u8(),
-        current_hp: m.current_hp,
-        max_hp: m.derived_stats.hp,
-        stats: m.derived_stats,
-        known_skill_ids: vec![skill_id],
-        status: None,
-    }
-}
-
 fn main() {
     let ids: Vec<&str> = BUDGETS.iter().map(|b| b.id).collect();
     let home = criterion_home();
@@ -86,8 +67,6 @@ fn main() {
     // closures (plan §6e). Content-load failures are content bugs — fail loud.
     let species = load_species().expect("species content must load");
     let skills = load_skills().expect("skills content must load");
-    let relations = load_type_chart().expect("type-chart content must load");
-    let chart = TypeChart::new(&relations);
     let paths = load_evolution_paths().expect("evolution-paths content must load");
     let encounters = load_encounters().expect("encounters content must load");
     let zone_maps = load_zone_maps().expect("zone-maps content must load");
@@ -101,18 +80,6 @@ fn main() {
     };
 
     let base_species = species.first().expect("species registry is non-empty");
-    let foe_species = species.get(1).unwrap_or(base_species);
-    let skill_id = skills.first().expect("skills registry is non-empty").id;
-    let battle = BattleState {
-        side_a: BattleSide::with_lead(vec![battle_monster(base_species, 1, skill_id)])
-            .expect("side A has a conscious lead"),
-        side_b: BattleSide::with_lead(vec![battle_monster(foe_species, 2, skill_id)])
-            .expect("side B has a conscious lead"),
-        outcome: BattleOutcome::Ongoing,
-        turn_number: 0,
-        weather: None,
-    };
-    let variance = TurnVariance::from_ctx_random(7);
 
     let table = encounters
         .iter()
@@ -246,26 +213,6 @@ fn main() {
                 black_box(stat_level),
             )
         })
-    });
-
-    // AM5: resolve_turn mutates in place; iterating on one state drives the
-    // battle terminal in a few iterations and the early-return would dominate
-    // the measurement. Clone a fresh state per iteration, outside the timing.
-    c.bench_function("resolve_turn", |b| {
-        b.iter_batched(
-            || battle.clone(),
-            |mut s| {
-                resolve_turn(
-                    black_box(&mut s),
-                    black_box(TurnChoice::Attack { skill_id }),
-                    black_box(TurnChoice::Attack { skill_id }),
-                    black_box(&skills),
-                    black_box(&chart),
-                    black_box(&variance),
-                )
-            },
-            BatchSize::SmallInput,
-        )
     });
 
     c.bench_function("resolve_encounter", |b| {
