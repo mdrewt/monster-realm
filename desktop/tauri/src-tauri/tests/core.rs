@@ -2,6 +2,7 @@
 //! opens, the profile directory a start names, and when a relayed Shift+Tab is passed on to Steam.
 
 use std::ffi::OsString;
+use std::iter::empty;
 use std::path::PathBuf;
 use std::sync::{Arc, Barrier};
 use std::thread;
@@ -9,9 +10,11 @@ use std::time::Duration;
 
 use monster_realm_desktop::OverlayGate;
 use monster_realm_desktop::{
-    is_own_url, page_url, user_data_dir, world_for, APP_HOST, GAME_LABEL, LAUNCHER_LABEL,
+    is_own_url, page_url, user_data_dir, world_for, Entry, APP_HOST, GAME_LABEL, LAUNCHER_LABEL,
 };
 use proptest::prelude::*;
+use serde::de::value::{Error as ValueError, MapDeserializer, SeqDeserializer};
+use serde::de::{Deserialize, Deserializer, IntoDeserializer, Visitor};
 use shell_core::OPEN_OVERLAY_GAP_MS;
 use shell_core::{
     content_security_policy, document_script, private_document, world_origin, GAME_SCHEME,
@@ -291,6 +294,117 @@ fn lpw_18_3_world_for_opens_the_same_address_without_a_pin() {
             document_script(&private_document(uri, "realm_x"))
         ),
         Err(reason) => panic!("{uri:?} was refused: {reason}"),
+    }
+}
+
+/// One value of the launcher's message, read as a JSON value is.
+#[derive(Clone, Copy, Debug)]
+enum Member {
+    Text(&'static str),
+    Null,
+    Bool(bool),
+    Number(u64),
+    List,
+    Map,
+}
+
+impl<'de> IntoDeserializer<'de, ValueError> for Member {
+    type Deserializer = Self;
+
+    fn into_deserializer(self) -> Self {
+        self
+    }
+}
+
+impl<'de> Deserializer<'de> for Member {
+    type Error = ValueError;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ValueError> {
+        match self {
+            Member::Text(text) => visitor.visit_str(text),
+            Member::Null => visitor.visit_unit(),
+            Member::Bool(value) => visitor.visit_bool(value),
+            Member::Number(value) => visitor.visit_u64(value),
+            Member::List => visitor.visit_seq(SeqDeserializer::new(empty::<Member>())),
+            Member::Map => visitor.visit_map(MapDeserializer::new(empty::<(Member, Member)>())),
+        }
+    }
+
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ValueError> {
+        match self {
+            Member::Null => visitor.visit_none(),
+            present => visitor.visit_some(present),
+        }
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf unit unit_struct newtype_struct seq tuple
+        tuple_struct map struct enum identifier ignored_any
+    }
+}
+
+/// The address the entry tests send.
+const ENTRY_URI: &str = "wss://203.0.113.5:24000";
+
+/// The entry the launcher's message holds: the address, a database and the members in `more`.
+fn entry(more: &[(&'static str, Member)]) -> Result<Entry, ValueError> {
+    let mut members = vec![
+        ("uri", Member::Text(ENTRY_URI)),
+        ("db", Member::Text("realm_x")),
+    ];
+    members.extend_from_slice(more);
+    Entry::deserialize(MapDeserializer::new(members.into_iter()))
+}
+
+/// A fingerprint, and what else a `fingerprint` member can hold.
+const FINGERPRINTS: [Member; 8] = [
+    Member::Text("a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4"),
+    Member::Text(""),
+    Member::Null,
+    Member::Bool(false),
+    Member::Bool(true),
+    Member::Number(0),
+    Member::List,
+    Member::Map,
+];
+
+/// An entry with no `fingerprint` member is not pinned, and its address opens.
+#[test]
+fn lpw_18_3_entry_without_a_fingerprint_is_not_pinned() {
+    let entry = entry(&[]).expect("an address and a database are an entry");
+    assert_eq!(entry.uri, ENTRY_URI);
+    assert_eq!(entry.db, "realm_x");
+    assert!(!entry.pinned);
+    assert!(world_for(&entry.uri, &entry.db, entry.pinned).is_ok());
+}
+
+/// A `fingerprint` member pins the entry whatever it holds, and its address is refused.
+#[test]
+fn lpw_18_3_entry_with_any_fingerprint_member_is_pinned_and_refused() {
+    for held in FINGERPRINTS {
+        match entry(&[("fingerprint", held)]) {
+            Ok(entry) => {
+                assert!(entry.pinned, "fingerprint {held:?}");
+                assert_eq!(
+                    world_for(&entry.uri, &entry.db, entry.pinned).err(),
+                    Some(PINNED_REASON),
+                    "fingerprint {held:?}"
+                );
+            }
+            Err(error) => panic!("fingerprint {held:?} was not read: {error}"),
+        }
+    }
+}
+
+/// A member the entry does not know is an error, never dropped.
+#[test]
+fn lpw_18_3_entry_refuses_an_unknown_member() {
+    for name in ["extra", "pinned", "Fingerprint"] {
+        assert!(
+            entry(&[(name, Member::Text("x"))]).is_err(),
+            "member {name:?}"
+        );
     }
 }
 

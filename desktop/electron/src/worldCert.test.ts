@@ -36,6 +36,24 @@ import {
 } from './worldCert';
 import { nodeTokenDeps, type TokenDeps } from './worlds';
 
+const FAULTS = vi.hoisted(() => ({
+  /** The path a look at (`lstatSync`) fails, and the code it fails with. */
+  lstat: undefined as { readonly path: string; readonly code: string } | undefined,
+}));
+
+/** The real file system, but for the one fault a test sets. */
+vi.mock('node:fs', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs')>();
+  const lstat = (...args: Parameters<typeof real.lstatSync>) => {
+    const fault = FAULTS.lstat;
+    if (fault !== undefined && args[0] === fault.path) {
+      throw Object.assign(new Error(`${fault.code}: lstat '${fault.path}'`), { code: fault.code });
+    }
+    return real.lstatSync(...args);
+  };
+  return { ...real, lstatSync: lstat as typeof real.lstatSync };
+});
+
 const POSIX = process.platform !== 'win32';
 const posixIt = it.skipIf(!POSIX);
 const KEY_MAX_BYTES = 8192;
@@ -52,6 +70,7 @@ const TOKENS: TokenDeps = POSIX
 const cleanups: (() => void | Promise<void>)[] = [];
 
 afterEach(async () => {
+  FAULTS.lstat = undefined;
   vi.unstubAllEnvs();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
@@ -339,6 +358,25 @@ describe('ensureWorldCert, a key it cannot use', () => {
 
   it('[lpw-18.1] refuses a certificate whose key is gone, and draws no new key', () => {
     refusedAfter((dir) => rmSync(keyPath(dir)));
+  });
+
+  it.each([
+    'EACCES',
+    'EIO',
+    'ELOOP',
+  ])('[lpw-18.1] refuses a key it cannot look at (%s) and writes no new one', (code) => {
+    const { dir, pair } = made();
+    // With no certificate there, a key taken for absent would be drawn again over this one.
+    rmSync(certPath(dir));
+    const before = tree(dir);
+    FAULTS.lstat = { path: keyPath(dir), code };
+    const message = refusalOf(() => ensureWorldCert(dir, TOKENS));
+    FAULTS.lstat = undefined;
+    expect(message.startsWith(KEY_REFUSED)).toBe(true);
+    expect(message).not.toContain(dir);
+    expectNoKey(message, pair.keyPem);
+    expect(tree(dir)).toEqual(before);
+    expect(ensureWorldCert(dir, TOKENS).fingerprint).toBe(pair.fingerprint);
   });
 
   it('[lpw-18.1] never writes a second key over one it cannot use', () => {

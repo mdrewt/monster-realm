@@ -56,6 +56,24 @@ import {
   writeOwnerToken,
 } from './worlds';
 
+const FAULTS = vi.hoisted(() => ({
+  /** The path a look at (`lstatSync`) fails, and the code it fails with. */
+  lstat: undefined as { readonly path: string; readonly code: string } | undefined,
+}));
+
+/** The real file system, but for the one fault a test sets. */
+vi.mock('node:fs', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs')>();
+  const lstat = (...args: Parameters<typeof real.lstatSync>) => {
+    const fault = FAULTS.lstat;
+    if (fault !== undefined && args[0] === fault.path) {
+      throw Object.assign(new Error(`${fault.code}: lstat '${fault.path}'`), { code: fault.code });
+    }
+    return real.lstatSync(...args);
+  };
+  return { ...real, lstatSync: lstat as typeof real.lstatSync };
+});
+
 const POSIX = process.platform !== 'win32';
 const posixIt = it.skipIf(!POSIX);
 const ID = '0123456789abcdef';
@@ -68,6 +86,7 @@ const REASON = 'the host answered 530: only the owner may do this';
 const cleanups: (() => void | Promise<void>)[] = [];
 
 afterEach(async () => {
+  FAULTS.lstat = undefined;
   vi.unstubAllEnvs();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
@@ -740,6 +759,28 @@ describe('the owner token file', () => {
     expect(readOwnerToken(dir, TOKENS)).toBe(OWNER_TOKEN);
     writeFileSync(file, OWNER_TOKEN.padEnd(8193));
     expect(thrownRefusal(() => readOwnerToken(dir, TOKENS))).toContain('it is not a token');
+  });
+
+  it.each([
+    'EACCES',
+    'EIO',
+    'ELOOP',
+  ])('[lpw-18.1] is refused, not absent, when a look at it fails with %s', (code) => {
+    const dir = temporaryDirectory();
+    writeOwnerToken(dir, OWNER_TOKEN, TOKENS);
+    FAULTS.lstat = { path: join(dir, 'owner-token'), code };
+    const message = thrownRefusal(() => readOwnerToken(dir, TOKENS));
+    expect(message.startsWith("the world's owner token cannot be used: ")).toBe(true);
+    expect(message).not.toContain(dir);
+    FAULTS.lstat = undefined;
+    expect(readOwnerToken(dir, TOKENS)).toBe(OWNER_TOKEN);
+  });
+
+  it('[lpw-18.1] is absent when a look at it fails with ENOENT', () => {
+    const dir = temporaryDirectory();
+    writeOwnerToken(dir, OWNER_TOKEN, TOKENS);
+    FAULTS.lstat = { path: join(dir, 'owner-token'), code: 'ENOENT' };
+    expect(readOwnerToken(dir, TOKENS)).toBeUndefined();
   });
 });
 

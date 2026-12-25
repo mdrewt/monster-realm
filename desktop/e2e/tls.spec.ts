@@ -55,6 +55,11 @@ const QUIT_MS = 20_000;
 const HOLD_MS = 3_000;
 /** How long a page Chromium's own check stops is watched for a join. */
 const UNPINNED_HOLD_MS = 10_000;
+/** How long a pinned server stays away under an open page: several of the client's tries. */
+const AWAY_MS = 12_000;
+/** How long a page may take to rejoin a server that is back: past the client's longest wait
+ *  between two tries (30 s). */
+const REJOIN_MS = 45_000;
 /** How long one connection may take. */
 const REQUEST_MS = 15_000;
 
@@ -83,8 +88,8 @@ interface Rig {
   readonly gate: HostGate;
   readonly forwarder: Forwarder;
   readonly cert: WorldCert;
-  /** The fingerprint of a certificate this gate does not have. */
-  readonly otherFingerprint: string;
+  /** Another key pair and certificate: not the world's. */
+  readonly other: WorldCert;
   /** The reason a refused pin is told with. */
   readonly pinRefused: string;
   /** The names of the client bundle's files. */
@@ -202,9 +207,13 @@ async function startForwarder(target: number): Promise<Forwarder> {
 
 /** Have the gate listen beyond loopback on a port it has not just had, with the one certificate. */
 async function listenAnew(): Promise<void> {
-  const { gate, cert, files } = rig();
   // Drawn while the earlier listener still holds its own, so the address does change.
-  const port = await freePort(ADDR);
+  await listenAt(await freePort(ADDR));
+}
+
+/** Have the gate listen beyond loopback on `port` alone, with `cert`. */
+async function listenAt(port: number, cert: WorldCert = rig().cert): Promise<void> {
+  const { gate, files } = rig();
   await stopListening();
   const listener = await gate.listenBeyond({
     address: ADDR,
@@ -417,7 +426,12 @@ const refusalsTold = ({ stderr }: RunningApp): number =>
 /** Paste an invite whose pin is wrong: the app names the refusal for the `times`th time and is back
  *  at the launcher. */
 async function expectPinRefused(running: RunningApp, times: number, label: string): Promise<void> {
-  await paste(running, pinned(rig().otherFingerprint), label);
+  await paste(running, pinned(rig().other.fingerprint), label);
+  await expectRefusalTold(running, times, label);
+}
+
+/** The app names the refusal for the `times`th time and the launcher is its one window. */
+async function expectRefusalTold(running: RunningApp, times: number, label: string): Promise<void> {
   await expect
     .poll(() => refusalsTold(running), {
       message: `${label}: the refusal is told by name`,
@@ -448,7 +462,7 @@ test.beforeAll(async () => {
   mkdirSync(certDir);
   mkdirSync(otherDir);
   const cert = ensureWorldCert(certDir, nodeTokenDeps());
-  const { fingerprint: otherFingerprint } = ensureWorldCert(otherDir, nodeTokenDeps());
+  const other = ensureWorldCert(otherDir, nodeTokenDeps());
 
   const forwarder = await startForwarder(world().port);
   cleanups.push(forwarder.close);
@@ -464,7 +478,7 @@ test.beforeAll(async () => {
     gate,
     forwarder,
     cert,
-    otherFingerprint,
+    other,
     pinRefused: PIN_REFUSED,
     files: listBundleFiles(CLIENT_DIST),
   };
@@ -656,6 +670,94 @@ test('[lpw-18.6] the same certificate at another address resumes the same player
     await openInvite(running, pinned(), 'moved, fresh directory');
     expect(await joinedIdentity(before, 'moved, fresh directory')).not.toBe(identity);
   });
+});
+
+test('[lpw-18.3] a certificate that changes under an open window closes it with the named refusal', async () => {
+  test.setTimeout(240_000);
+  const label = 'changed certificate';
+  const before = await players();
+  try {
+    await withApp(freshDir('app'), before, label, async (running) => {
+      const game = await openInvite(running, pinned(), label);
+      await joinedIdentity(before, label);
+      expect(refusalsTold(running), 'the first certificate is not refused').toBe(0);
+
+      const reached = rig().forwarder.subscribes();
+      await listenAt(beyond().port, rig().other);
+      await expectRefusalTold(running, 1, label);
+      expect(game.isClosed(), 'the game window is closed').toBe(true);
+      await expectNoPlayerLeft(before, label);
+      await expectNobodyJoins(HOLD_MS, before, label, (at) => {
+        expect(windowCounts(running), `${at}, the launcher alone`).toEqual({
+          game: 0,
+          launcher: 1,
+        });
+      });
+      expect(rig().forwarder.subscribes(), 'no WebSocket since the change').toBe(reached);
+      expect(refusalsTold(running), 'told once').toBe(1);
+    });
+  } finally {
+    await listenAnew();
+  }
+});
+
+test('[lpw-18.3] a pinned server that is away is no refusal, and the same window rejoins when it is back', async () => {
+  test.setTimeout(240_000);
+  const label = 'away';
+  const before = await players();
+  const { port } = beyond();
+  try {
+    await withApp(freshDir('app'), before, label, async (running) => {
+      const game = await openInvite(running, pinned(), label);
+      const identity = await joinedIdentity(before, label);
+
+      await stopListening();
+      await expectNoPlayerLeft(before, label);
+      await expectNobodyJoins(AWAY_MS, before, label, (at) => {
+        expect(windowCounts(running).game, `${at}, the game window stays open`).toBe(1);
+        expect(refusalsTold(running), `${at}, nothing is refused`).toBe(0);
+      });
+
+      await listenAt(port);
+      await expect
+        .poll(() => newPlayers(before), {
+          message: `${label}: the same player is back`,
+          timeout: REJOIN_MS,
+        })
+        .toEqual([identity]);
+      expect(game.isClosed(), 'in the same window').toBe(false);
+      expect(refusalsTold(running), 'nothing was refused').toBe(0);
+    });
+  } finally {
+    await listenAnew();
+  }
+});
+
+// A page that has joined asks over https: first, with its token. One that never has holds no token,
+// so its every try is a WebSocket alone.
+test('[lpw-18.3] a server away when the window opens is refused once it shows another certificate', async () => {
+  test.setTimeout(240_000);
+  const label = 'never joined';
+  const before = await players();
+  const { port } = beyond();
+  const invite = pinned();
+  try {
+    await withApp(freshDir('app'), before, label, async (running) => {
+      const reached = rig().forwarder.subscribes();
+      await stopListening();
+      await openInvite(running, invite, label);
+      await expectNobodyJoins(HOLD_MS, before, label, (at) => {
+        expect(windowCounts(running).game, `${at}, the game window stays open`).toBe(1);
+        expect(refusalsTold(running), `${at}, nothing is refused`).toBe(0);
+      });
+
+      await listenAt(port, rig().other);
+      await expectRefusalTold(running, 1, label);
+      expect(rig().forwarder.subscribes(), 'no WebSocket reached the server').toBe(reached);
+    });
+  } finally {
+    await listenAnew();
+  }
 });
 
 // --- A browser ------------------------------------------------------------------------------

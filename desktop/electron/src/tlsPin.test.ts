@@ -10,6 +10,7 @@ import {
   pinPartition,
   pinSession,
   pinVerdict,
+  toPinnedServer,
 } from './tlsPin';
 import { certificateFingerprint, selfSignedCertificate } from './worldCert';
 
@@ -197,5 +198,65 @@ describe('pinCheck', () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(answer).toBe('unreachable');
     expect(signal?.aborted).toBe(true);
+  });
+
+  it.each([
+    '',
+    'not a url',
+    'wss://',
+  ])('[lpw-18.3] answers unreachable for the address "%s" and asks nobody', async (uri) => {
+    const fetch = vi.fn<PinFetch>(async () => undefined);
+    await expect(pinCheck(fetch, uri, TIMEOUT_MS)).resolves.toBe('unreachable');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each<{ verdict: string; answer: () => Promise<unknown> }>([
+    { verdict: 'ok', answer: () => Promise.resolve(undefined) },
+    {
+      verdict: 'refused',
+      answer: () => Promise.reject(new Error('net::ERR_CERT_INVALID')),
+    },
+    {
+      verdict: 'unreachable',
+      answer: () => Promise.reject(new Error('net::ERR_CONNECTION_REFUSED')),
+    },
+  ])('[lpw-18.3] ends its request once the verdict is $verdict', async ({ verdict, answer }) => {
+    let release: () => void = () => undefined;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetch = vi.fn<PinFetch>(() => released.then(answer));
+    const check = pinCheck(fetch, URI, TIMEOUT_MS);
+    const signal = fetch.mock.calls[0]?.[1].signal;
+    expect(signal?.aborted).toBe(false);
+    release();
+    expect(await check).toBe(verdict);
+    expect(signal?.aborted).toBe(true);
+  });
+});
+
+describe('toPinnedServer', () => {
+  const SERVER_URI = 'wss://a.example:4443';
+
+  it.each([
+    { url: 'wss://a.example:4443/v1/database/x/subscribe' },
+    { url: 'https://a.example:4443/v1/ping' },
+  ])('[lpw-18.3] takes $url as a request to the server', ({ url }) => {
+    expect(toPinnedServer(url, SERVER_URI)).toBe(true);
+  });
+
+  it.each([
+    { label: 'another port', url: 'wss://a.example:4444/', uri: SERVER_URI },
+    { label: 'the default port', url: 'wss://a.example/', uri: SERVER_URI },
+    { label: 'another hostname', url: 'wss://b.example:4443/', uri: SERVER_URI },
+    { label: 'a longer hostname', url: 'wss://a.example.evil.test:4443/', uri: SERVER_URI },
+    { label: 'a hostname with a prefix', url: 'wss://xa.example:4443/', uri: SERVER_URI },
+    { label: 'an empty url', url: '', uri: SERVER_URI },
+    { label: 'a url that is a word', url: 'x', uri: SERVER_URI },
+    { label: 'an empty address', url: SERVER_URI, uri: '' },
+    { label: 'an address that is a word', url: SERVER_URI, uri: 'x' },
+    { label: 'the same word twice', url: 'x', uri: 'x' },
+  ])('[lpw-18.3] does not take $label', ({ url, uri }) => {
+    expect(toPinnedServer(url, uri)).toBe(false);
   });
 });

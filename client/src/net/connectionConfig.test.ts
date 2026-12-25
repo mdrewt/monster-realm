@@ -12,6 +12,7 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { resolveConnectionConfig } from './connectionConfig';
 import { TARGET_KINDS } from './shellDocument';
+import { worldNameFor } from './worldTicket';
 
 const DEV_URI = 'ws://127.0.0.1:3000';
 const DEV_DB = 'monster-realm';
@@ -808,6 +809,64 @@ describe('resolveConnectionConfig: a ws: uri needs a loopback host', () => {
           } else {
             expect(refusalMessage(doc, isDev)).toBe(PLAIN_WS_MESSAGE);
           }
+        },
+      ),
+    );
+  });
+});
+
+describe('resolveConnectionConfig and worldNameFor share one loopback rule', () => {
+  const HOSTS: readonly (readonly [host: string, loopback: boolean])[] = [
+    ['localhost', true],
+    ['LOCALHOST', true],
+    ['127.0.0.1', true],
+    ['127.0.0.2', true],
+    ['127.255.255.254', true],
+    ['[::1]', true],
+    ['0.0.0.0', false],
+    ['10.0.0.5', false],
+    ['192.168.1.20', false],
+    ['169.254.1.1', false],
+    ['example.com', false],
+    ['localhost.example.com', false],
+    ['127.0.0.1.example.com', false],
+    ['[::ffff:127.0.0.1]', false],
+    ['[fe80::1]', false],
+  ];
+
+  /** Whether worldTicket.ts takes `host` for loopback: only there has a `local` world a name. */
+  const namedAsLocal = (host: string): boolean =>
+    worldNameFor({ kind: 'local', uri: `ws://${host}:3000`, db: GOOD.db, fingerprint: PIN }) !==
+    undefined;
+
+  /** Assert a `ws:` uri to `host` is accepted exactly when `loopback`, and a `wss:` one always. */
+  function expectTransport(host: string, loopback: boolean, isDev: boolean): void {
+    const plain = `ws://${host}:3000`;
+    const doc = withField('uri', plain);
+    if (loopback) expect(resolveConnectionConfig(doc, isDev).uri).toBe(plain);
+    else expect(refusalMessage(doc, isDev)).toBe(PLAIN_WS_MESSAGE);
+    const secure = `wss://${host}:3000`;
+    expect(resolveConnectionConfig(withField('uri', secure), isDev).uri).toBe(secure);
+  }
+
+  it.each(HOSTS)('[lpw-18.4] host %s: loopback is %s to both, in both builds', (host, loopback) => {
+    expect(namedAsLocal(host)).toBe(loopback);
+    for (const isDev of [true, false]) expectTransport(host, loopback, isDev);
+  });
+
+  it('[lpw-18.4] for any of those hosts and any IPv4 address, both give the same answer', () => {
+    const octet = fc.integer({ min: 0, max: 255 });
+    fc.assert(
+      fc.property(
+        fc.oneof(
+          fc.constantFrom(...HOSTS.map(([host]) => host)),
+          fc
+            .tuple(fc.oneof(fc.constantFrom(126, 127, 128), octet), octet, octet, octet)
+            .map((quad) => quad.join('.')),
+        ),
+        fc.boolean(),
+        (host, isDev) => {
+          expectTransport(host, namedAsLocal(host), isDev);
         },
       ),
     );
