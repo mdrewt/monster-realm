@@ -1078,7 +1078,7 @@ export async function admitPlayer(
  *
  *  When the set or the record holds a further name, the record is removed before the call: were
  *  the world to take the set and the record never be written, the record would name a set the
- *  world no longer has, and a later call for that set would find nothing to send. With no record
+ *  world does not have, and a later call for that set would find nothing to send. With no record
  *  every later call sends its set. Rejects, recording nothing, without the owner token or when
  *  the host refuses. */
 export async function nameWorld(

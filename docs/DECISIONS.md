@@ -4330,7 +4330,7 @@ only while an authorization is pending and answers one path for one `Host`.
 name, and polling, all of which Node's `crypto` does. The maintained libraries bring an HTTP client
 and an ASN.1 and X.509 stack into a process that holds a world's keys and answers the internet, for
 code this small. `http-01` needs only the port the authority dials; `tls-alpn-01` would put a second
-certificate path on the world's own listener, and `dns-01` needs a DNS provider's credentials. A
+certificate path on the world's own listener, and the DNS challenge needs a DNS provider's credentials. A
 host that restarts in a loop, a firewall that closes port 80, or a name that stopped resolving must
 not spend the authority's rate limits (Let's Encrypt allows an account five failed validations an
 hour for a name), so the count is kept on disk and written before the request, where a crash cannot

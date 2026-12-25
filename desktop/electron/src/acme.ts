@@ -61,7 +61,7 @@ export const WAKE_MAX_MS = 60_000;
 
 const POLL_MIN_MS = 250;
 const POLL_DEFAULT_MS = 1_000;
-/** How often one request is sent again for a nonce the authority no longer takes. */
+/** How often one request is sent again for a nonce the authority calls stale. */
 const NONCE_RESENDS = 3;
 /** How much of the authority's own words one message holds. */
 const WORDS_MAX = 200;
@@ -360,7 +360,7 @@ function certificateRequest(keyPem: string, identifier: Identifier): Buffer {
  *  waits the answer's `retry-after` seconds (1 to 9 digits), else 1 s; never over `POLL_MAX_MS`,
  *  never under 250 ms.
  *
- *  Whatever happens, an answerer that was started is closed before this settles, and no request
+ *  Whatever happens, an answerer that was started is closed by the time this settles, and no request
  *  is made after `signal` aborts. It checks nothing of the certificate it is given. An order that
  *  fails after it registered a new account rejects with the terms' address (`AcmeError.terms`). */
 export async function order(deps: AcmeDeps, request: OrderRequest): Promise<Issued> {
