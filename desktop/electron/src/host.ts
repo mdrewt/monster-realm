@@ -327,7 +327,7 @@ const START_POLLS = 1500;
 const sameProcess = (a: ProcessIdentity | undefined, b: ProcessIdentity): boolean =>
   a !== undefined && a.executable === b.executable && a.startedAt === b.startedAt;
 
-const messageOf = (error: unknown): string =>
+export const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
 /** Write `path` whole or not at all (a half-written record names no process), and in place of a
@@ -339,7 +339,8 @@ function writeWhole(path: string, text: string): void {
   renameSync(scratch, path);
 }
 
-const textOf = (path: string): string | undefined => {
+/** The text of the file at `path`, or `undefined` when it cannot be read. */
+export const textOf = (path: string): string | undefined => {
   try {
     return readFileSync(path, 'utf8');
   } catch {

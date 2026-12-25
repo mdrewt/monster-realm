@@ -40,6 +40,7 @@ import {
 import { content_security_policy, game_scheme, launcher_policy, launcher_scheme } from './core';
 import {
   localDocument,
+  messageOf,
   nodeHostDeps,
   type OpeningWorld,
   type OpenSteps,
@@ -236,9 +237,6 @@ function tellPlayer(what: string, why: string): void {
     })
     .catch(() => undefined);
 }
-
-const messageOf = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
 
 interface HostedOptions {
   readonly limitMs: number;

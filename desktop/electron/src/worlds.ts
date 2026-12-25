@@ -28,7 +28,7 @@ import { copyFile, lstat, mkdir, open, readdir, rename, rm } from 'node:fs/promi
 import * as net from 'node:net';
 import { dirname, join, win32 } from 'node:path';
 import type { WorldSummary } from '../../launcher/src/bridge';
-import { type OpenSteps, parseWorld, type World, WorldRefusal } from './host';
+import { messageOf, type OpenSteps, parseWorld, textOf, type World, WorldRefusal } from './host';
 import type { Endpoint } from './hostGate';
 import { isTokenShaped, type OwnerSession, PublishRefusal, tokenIdentity } from './publish';
 
@@ -74,17 +74,6 @@ export function worldNameRefusal(value: unknown): string | undefined {
   if (UNSHOWABLE.test(name)) return "a world's name may hold only characters that can be shown";
   return undefined;
 }
-
-const textOf = (path: string): string | undefined => {
-  try {
-    return readFileSync(path, 'utf8');
-  } catch {
-    return undefined;
-  }
-};
-
-const messageOf = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
 
 /** The state `state.json`'s text holds, or `undefined` for anything but a JSON object of exactly
  *  `name`, `module` (64 lowercase hex or null), `lastPlayed` (a non-negative safe integer or
