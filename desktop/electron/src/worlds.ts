@@ -649,6 +649,30 @@ export function publicKeyOf(dir: string): string {
   return key;
 }
 
+/** Why the build of `embedded` does not open a world whose record is `state`: a later release
+ *  recorded it. `undefined` when it does: an equal or lower ordinal, or none on record. */
+function laterRelease(state: WorldState, embedded: EmbeddedModule): string | undefined {
+  if ((state.ordinal ?? 0) <= embedded.ordinal) return undefined;
+  return `${CANNOT_OPEN}: it was last played on a newer version of the game. Its saved data was left as it was; update the game to open it`;
+}
+
+/** Why the listed world `id` is not opened by the build of `module`: a later release recorded it
+ *  (`laterRelease`). Asked ahead of an opening, before a port is held, a host stopped or a file
+ *  made in the world's directory; it only reads. `undefined` also when `state.json` or the
+ *  build's module record cannot be read: the opening's own steps refuse those. */
+export function newerRefusal(
+  paths: WorldPaths,
+  id: string,
+  module: () => EmbeddedModule,
+): string | undefined {
+  try {
+    return laterRelease(stateOf(join(paths.worlds, id)), module());
+  } catch (error) {
+    if (!(error instanceof WorldRefusal)) throw error;
+    return undefined;
+  }
+}
+
 const writeState = (dir: string, state: WorldState, files: WorldFiles): Promise<void> =>
   files.writeWhole(join(dir, 'state.json'), JSON.stringify(state));
 
@@ -886,11 +910,8 @@ export function worldSteps(paths: WorldPaths, id: string, deps: PrepareDeps): Op
       hostWorldOf(dir);
       const embedded = embeddedOnce();
       // First of all: nothing of a world from a later release is put back, removed or copied.
-      if ((state.ordinal ?? 0) > embedded.ordinal) {
-        throw new WorldRefusal(
-          `${CANNOT_OPEN}: it was last played on a newer version of the game. Its saved data was left as it was; update the game to open it`,
-        );
-      }
+      const newer = laterRelease(state, embedded);
+      if (newer !== undefined) throw new WorldRefusal(newer);
       if (state.upgrading !== undefined) {
         await restore(state);
         if (state.module !== embedded.sha256) {

@@ -100,6 +100,7 @@ import {
   embeddedModule,
   listWorlds,
   nameWorld,
+  newerRefusal,
   nodeCreateDeps,
   nodeTokenDeps,
   nodeWorldFiles,
@@ -713,6 +714,11 @@ function openListed(id: string, forFriends = false): Promise<void> {
   const deps = prepareDeps();
   // A quit that has begun has already asked what there is to stop.
   if (quitting) return Promise.reject(new Error('the app is closing'));
+  // Asked before the opening starts: an opening holds the world's port, stops a host an earlier
+  // shell left and makes a missing certificate, all ahead of the refusal in ./worlds' own steps.
+  // A world from a later release is left whole, with whatever host still runs for it.
+  const newer = newerRefusal(paths, id, deps.module);
+  if (newer !== undefined) return Promise.reject(new Error(newer));
   const dir = join(paths.worlds, id);
   // A world with no certificate gets one here.
   let certified = true;
@@ -788,7 +794,7 @@ function main(): void {
           ? playing.friends.status()
           : friendsSettings(worldPaths(), id, nodeTokenDeps(), lanAddresses()),
       refusal: (id, request) =>
-        openRefusal(worldPaths(), id, request, nodeTokenDeps(), lanAddresses()),
+        openRefusal(worldPaths(), id, request, prepareDeps(), lanAddresses()),
       start: (id) => openListed(id, true),
       open: async (request) => {
         const world = playing;
