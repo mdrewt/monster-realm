@@ -382,7 +382,8 @@ function certifierFor(
   });
 }
 
-/** What the host asked for, checked: what a start needs beyond the world's own files. */
+/** What a start was asked for, checked, with what the world's record and the host's answers
+ *  settle. */
 interface SettledOptions {
   /** The world's name. */
   readonly name: string;
