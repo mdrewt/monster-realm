@@ -163,8 +163,8 @@ Known gaps, each open to anyone who can reach the port:
   minutes.
 - A friend who joins in a browser is never asked for the password: under `Password` the page loads
   and the world refuses them. Under `Password`, friends join with the desktop app.
-- Changing the password removes nobody who was already admitted: a player let in under the old
-  one stays let in.
+- Changing the password removes nobody who was already admitted: a player let in by a password
+  that has since been changed stays let in.
 
 Under `Open` there is no check at all of who connects. The gate does not hide the host's address
 from the people it serves, and it does not filter traffic: a firewall or a provider's protection
