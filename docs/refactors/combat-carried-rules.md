@@ -10,10 +10,11 @@ produce, and lists the extractions still to make. The decision and what it rules
 a toggle"). `server-module/src/marshal.rs` and `content_cache.rs` hold no 1v1 helper, under
 `cfg(test)` or otherwise, so the plan has no server line.
 
-Every count and caller in this file is measured at commit `485e8bca`. "Production" is Rust
-outside test files and outside `#[cfg(test)]` items, in `game-core/src`, `server-module/src`,
-`client-wasm/src` and `sim-harness`. Callers are the union of both code graphs and a
-whole-word search of every tracked file.
+Every count and caller in this file is measured at commit `485e8bca`, except the test counts in
+the headings of "The tests", which each slice that removes tests brings in line. "Production" is
+Rust outside test files and outside `#[cfg(test)]` items, in `game-core/src`,
+`server-module/src`, `client-wasm/src` and `sim-harness`. Callers are the union of both code
+graphs and a whole-word search of every tracked file.
 
 ## Rules
 
