@@ -2440,10 +2440,9 @@ own software authenticated it:
   reached by address"). That flow is designed and not built; until it is, such a page tells the
   player to bind from the desktop app.
 - _Before the shell exists._ The only target a build can bind is a `local` one whose shell document
-  carries a fingerprint. That optional field is therefore needed by the first slice that binds
-  (lpw-15); the pin that enforces it for a `private` target is built. A development
-  world's fingerprint is whatever value its recipe writes into both the document and the world's
-  names.
+  carries a fingerprint. That optional field is therefore needed by the first slice that binds;
+  the pin that enforces it for a `private` target is built. A development world's fingerprint is
+  whatever value its recipe writes into both the document and the world's names.
 - _Stored tokens._ An invite, a shell document or the address form carries a `uri`, a `db` and a
   fingerprint and nothing else. A reconnect token planted for a world would let a genuine
   connection to that world bind the planter's identity to the player's account.
