@@ -1,12 +1,17 @@
 // The shell's pin: which certificate a pinned connection takes, what the session's proc answers,
 // and the check that tells a refused certificate from a server that is away.
 import { generateKeyPairSync } from 'node:crypto';
+import type * as http from 'node:http';
+import * as https from 'node:https';
+import * as net from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CERT_REFUSED,
+  PIN_REFUSED,
   type PinFetch,
   type PinnableSession,
   pinCheck,
+  pinnedPost,
   pinPartition,
   pinSession,
   pinVerdict,
@@ -258,5 +263,142 @@ describe('toPinnedServer', () => {
     { label: 'the same word twice', url: 'x', uri: 'x' },
   ])('[lpw-18.3] does not take $label', ({ url, uri }) => {
     expect(toPinnedServer(url, uri)).toBe(false);
+  });
+});
+
+describe('pinnedPost', () => {
+  const PATH = '/v1/door';
+  const LIMITS = { timeoutMs: 4_000, maxBytes: 100 };
+  const cleanups: (() => Promise<void>)[] = [];
+
+  afterEach(async () => {
+    for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  });
+
+  interface Asked {
+    readonly method: string | undefined;
+    readonly url: string | undefined;
+    readonly headers: http.IncomingHttpHeaders;
+    readonly body: string;
+  }
+
+  const listen = (server: net.Server): Promise<number> =>
+    new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', () => {
+        resolve((server.address() as net.AddressInfo).port);
+      });
+    });
+
+  /** A real server with a certificate of its own; `asked` holds every request that reached it. */
+  async function serve(
+    answer: (response: http.ServerResponse) => void,
+    options: https.ServerOptions = {},
+  ): Promise<{ authority: string; uri: string; pin: string; asked: Asked[] }> {
+    const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const key = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const cert = selfSignedCertificate(key);
+    const asked: Asked[] = [];
+    const server = https.createServer({ key, cert, ...options }, (request, response) => {
+      const { method, url, headers } = request;
+      const chunks: Buffer[] = [];
+      request.on('data', (chunk: Buffer) => {
+        chunks.push(chunk);
+      });
+      request.on('end', () => {
+        asked.push({ method, url, headers, body: Buffer.concat(chunks).toString() });
+        answer(response);
+      });
+    });
+    const authority = `127.0.0.1:${await listen(server)}`;
+    cleanups.push(async () => {
+      const closed = new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+      server.closeAllConnections();
+      await closed;
+    });
+    const pin = certificateFingerprint(cert) ?? '';
+    return { authority, uri: `wss://${authority}`, pin, asked };
+  }
+
+  const refuse = (response: http.ServerResponse): void => {
+    response.writeHead(403).end('{"error":"x"}');
+  };
+
+  it('[lpw-14.10] posts to the pinned server and gives its status and body', async () => {
+    const { uri, pin, asked } = await serve(refuse);
+    const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer a.b.c' };
+    const answer = await pinnedPost(uri, PATH, pin, headers, '{"a":1}', LIMITS);
+    expect(answer).toEqual({ status: 403, body: '{"error":"x"}' });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({ method: 'POST', url: PATH, body: '{"a":1}' });
+    expect(asked[0]?.headers).toMatchObject({
+      'content-type': 'application/json',
+      authorization: 'Bearer a.b.c',
+    });
+  });
+
+  it('[lpw-14.10] sends nothing to a server with another certificate', async () => {
+    const { uri, pin, asked } = await serve(refuse);
+    await expect(pinnedPost(uri, PATH, OTHER.pin, {}, 'secret', LIMITS)).rejects.toMatchObject({
+      message: PIN_REFUSED,
+    });
+    // A whole later exchange: a request the refused one had sent would be here by now.
+    await pinnedPost(uri, PATH, pin, {}, 'later', LIMITS);
+    expect(asked.map(({ body }) => body)).toEqual(['later']);
+  });
+
+  it('[lpw-14.10] speaks no TLS older than 1.3', async () => {
+    const { uri, pin, asked } = await serve(refuse, { maxVersion: 'TLSv1.2' });
+    await expect(pinnedPost(uri, PATH, pin, {}, '', LIMITS)).rejects.toThrow();
+    expect(asked).toEqual([]);
+  });
+
+  it.each(['ws:', 'https:', 'http:'])('[lpw-14.10] posts to no %s address', async (scheme) => {
+    const { authority, uri, pin, asked } = await serve(refuse);
+    await expect(
+      pinnedPost(`${scheme}//${authority}`, PATH, pin, {}, 'no', LIMITS),
+    ).rejects.toThrow();
+    await pinnedPost(uri, PATH, pin, {}, 'later', LIMITS);
+    expect(asked.map(({ body }) => body)).toEqual(['later']);
+  });
+
+  it('[lpw-14.10] takes an answer of the largest size and refuses one byte more', async () => {
+    let size = LIMITS.maxBytes;
+    const { uri, pin } = await serve((response) => {
+      response.end('x'.repeat(size));
+    });
+    const largest = await pinnedPost(uri, PATH, pin, {}, '', LIMITS);
+    expect(largest.body).toBe('x'.repeat(size));
+    size += 1;
+    await expect(pinnedPost(uri, PATH, pin, {}, '', LIMITS)).rejects.toThrow();
+  });
+
+  it('[lpw-14.10] gives up on a server that never answers', async () => {
+    const { uri, pin } = await serve(() => undefined);
+    const answer = pinnedPost(uri, PATH, pin, {}, '', { ...LIMITS, timeoutMs: 300 });
+    await expect(answer).rejects.toThrow();
+  });
+
+  it('[lpw-14.10] gives up on a server that never shakes hands', async () => {
+    const sockets: net.Socket[] = [];
+    const server = net.createServer((socket) => {
+      socket.on('error', () => undefined);
+      socket.resume();
+      sockets.push(socket);
+    });
+    const port = await listen(server);
+    cleanups.push(async () => {
+      const closed = new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+      for (const socket of sockets) socket.destroy();
+      await closed;
+    });
+    const uri = `wss://127.0.0.1:${port}`;
+    const answer = pinnedPost(uri, PATH, SERVER.pin, {}, '', { ...LIMITS, timeoutMs: 300 });
+    await expect(answer).rejects.toThrow();
+    expect(sockets).toHaveLength(1);
   });
 });

@@ -57,6 +57,7 @@ interface MountOptions {
   readonly open?: Answer;
   readonly create?: Answer;
   readonly remove?: Answer;
+  readonly friends?: (world: WorldSummary) => void;
 }
 
 /** Options whose one action `what` is answered by `answer`. */
@@ -90,7 +91,12 @@ function mount(options: MountOptions = {}) {
   const worlds: WorldsBridge = { list, open, create, remove };
   const root = document.createElement('div');
   document.body.appendChild(root);
-  const mounted = mountWorldList(root, { worlds, close, formatTime });
+  const mounted = mountWorldList(root, {
+    worlds,
+    close,
+    formatTime,
+    ...(options.friends === undefined ? {} : { friends: options.friends }),
+  });
   return { root, mounted, listing, list, open, create, remove, close };
 }
 
@@ -678,5 +684,72 @@ describe('world list: closing while a call is in progress', () => {
     worldButton(page.root, FERN.id).focus();
     press('Escape');
     expect(page.close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('world list: the way to the friends settings', () => {
+  const friendsButton = (root: HTMLElement, id: string): HTMLButtonElement | null =>
+    root.querySelector<HTMLButtonElement>(`[data-world-list] button[data-friends="${id}"]`);
+
+  /** Mounted with a `friends` function that records the worlds it is given. */
+  async function withFriends(worlds: readonly WorldSummary[] = [FERN, MOSS]) {
+    const friends = vi.fn((_world: WorldSummary): void => undefined);
+    return { friends, ...(await shown({ worlds, friends })) };
+  }
+
+  it('[lpw-14.1] gives each readable world a Friends button, and an unreadable one none', async () => {
+    const { root } = await withFriends([FERN, BROKEN, MOSS]);
+    expect(friendsButton(root, FERN.id)?.textContent).toBe(`Friends${ELLIPSIS}`);
+    expect(friendsButton(root, MOSS.id)?.textContent).toBe(`Friends${ELLIPSIS}`);
+    expect(friendsButton(root, BROKEN.id)).toBeNull();
+  });
+
+  it('[lpw-14.1] a click on Friends hands over that world and asks the shell nothing', async () => {
+    const page = await withFriends();
+    friendsButton(page.root, MOSS.id)!.click();
+    await settle();
+    expect(page.friends.mock.calls).toEqual([[MOSS]]);
+    expectNothingAsked(page);
+    expect(page.list).toHaveBeenCalledTimes(1);
+  });
+
+  it('[lpw-14.1] Enter on Friends hands over that world once, its default click prevented', async () => {
+    const page = await withFriends();
+    friendsButton(page.root, MOSS.id)!.focus();
+    expect(press('Enter').defaultPrevented).toBe(true);
+    await settle();
+    expect(page.friends.mock.calls).toEqual([[MOSS]]);
+    expectNothingAsked(page);
+  });
+
+  it('[lpw-14.1] the arrow keys pass over the Friends buttons, which Tab reaches', async () => {
+    const { root } = await withFriends();
+    for (const world of [FERN, MOSS]) {
+      expect(friendsButton(root, world.id)).not.toBeNull();
+      expect(friendsButton(root, world.id)?.getAttribute('tabindex')).not.toBe('-1');
+    }
+    const order = [
+      worldButton(root, FERN.id),
+      worldButton(root, MOSS.id),
+      nameField(root),
+      createButton(root),
+    ];
+    order[0]!.focus();
+    for (const expected of [...order.slice(1), order[0]]) {
+      press('ArrowDown');
+      expect(document.activeElement).toBe(expected);
+    }
+    for (const expected of [...order].reverse()) {
+      press('ArrowUp');
+      expect(document.activeElement).toBe(expected);
+    }
+  });
+
+  it('[lpw-14.1] each row holds only its two buttons when there is no friends function', async () => {
+    const { root } = await shown();
+    const rows = Array.from(root.querySelectorAll('[data-world-row]'));
+    expect(rows.map((row) => Array.from(row.querySelectorAll('button')))).toEqual(
+      [FERN, MOSS].map((world) => [worldButton(root, world.id), deleteButton(root, world.id)]),
+    );
   });
 });

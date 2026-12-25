@@ -29,13 +29,17 @@ import type { Endpoint } from './hostGate';
 import { type OwnerSession, PublishRefusal } from './publish';
 import { ensureWorldCert, type WorldCert, withWorldCert } from './worldCert';
 import {
+  type AccessRule,
   admitPlayer,
   CANNOT_OPEN,
   type CreateDeps,
+  changeRule,
   chromiumRefusesPort,
   createWorldDirectory,
   type EmbeddedModule,
   embeddedModule,
+  inTurn,
+  type KeptFile,
   listWorlds,
   nameWorld,
   nodeCreateDeps,
@@ -43,16 +47,20 @@ import {
   nodeWorldFiles,
   type PrepareDeps,
   parseWorldState,
+  readForUserAlone,
   readOwnerToken,
   removeWorld,
+  ruleInForce,
   type TokenDeps,
   touchPlayed,
   WORLD_ID,
   type WorldFiles,
   type WorldPaths,
   type WorldState,
+  withOwner,
   worldNameRefusal,
   worldSteps,
+  writeForUserAlone,
   writeOwnerToken,
 } from './worlds';
 
@@ -226,14 +234,21 @@ const programOf = (world: Fixture): string =>
 
 // --- the host, its owner session and an open --------------------------------------------------
 
-type CallName = 'createDatabase' | 'upgradeDatabase' | 'syncContent' | 'admit' | 'nameWorld';
+type CallName =
+  | 'createDatabase'
+  | 'upgradeDatabase'
+  | 'syncContent'
+  | 'setAccess'
+  | 'ruleInForce'
+  | 'nameWorld';
 
 interface Call {
   readonly name: CallName;
   readonly db: string;
   readonly token: string;
   readonly wasm?: string;
-  readonly identity?: string;
+  readonly rule?: AccessRule;
+  readonly admit?: readonly string[];
   readonly names?: readonly string[];
 }
 
@@ -253,9 +268,12 @@ function fakeHost(
     readonly hang?: CallName;
     /** Sees each call before it takes effect. */
     readonly onCall?: (call: Call) => void;
+    /** The rule the host says it holds, whatever it was told. */
+    readonly holds?: AccessRule | 'allowlist';
   } = {},
 ): FakeHost {
   const calls: Call[] = [];
+  const held: AccessRule = 'open';
   const opened: { host: Endpoint; pem: string }[] = [];
   let closed = 0;
   let endHang: () => void = () => undefined;
@@ -281,7 +299,17 @@ function fakeHost(
     upgradeDatabase: (db, token, wasm) =>
       answer({ name: 'upgradeDatabase', db, token, wasm: text(wasm) }, publish(wasm)),
     syncContent: (db, token) => answer({ name: 'syncContent', db, token }),
-    admit: (db, token, identity) => answer({ name: 'admit', db, token, identity }),
+    setAccess: (db, token, rule, admit) =>
+      answer({ name: 'setAccess', db, token, rule, admit }, () => {
+        held = rule;
+      }),
+    ruleInForce: async (db, token) => {
+      await answer({ name: 'ruleInForce', db, token });
+      return options.holds ?? held;
+    },
+    holdsAdmission: async () => false,
+    liveIdentities: async () => [],
+    checkAccountFor: async () => false,
     nameWorld: (db, token, names) => answer({ name: 'nameWorld', db, token, names }),
     close: () => {
       closed += 1;
@@ -500,6 +528,14 @@ describe('parseWorldState', () => {
 
   it.each(['', '{', 'My world'])('[lpw-13.3] refuses the text %j', (text) => {
     expect(parseWorldState(text)).toBeUndefined();
+  });
+
+  it.each(['open', 'password'])('[lpw-14.8] reads the choice %s', (access) => {
+    expect(parseWorldState(JSON.stringify({ ...LEAST, access }))).toEqual({ ...LEAST, access });
+  });
+
+  it.each(['allowlist', 'Open', '', null, 1])('[lpw-14.8] refuses the choice %j', (access) => {
+    expect(parseWorldState(JSON.stringify({ ...LEAST, access }))).toBeUndefined();
   });
 });
 
@@ -1115,7 +1151,13 @@ describe('admitPlayer', () => {
     await expect(admit(world, host, candidates)).resolves.toBe(PLAYER);
     expect(host.opened).toEqual([{ host: HOST_AT, pem: PEM }]);
     expect(host.calls).toEqual([
-      { name: 'admit', db: `world-${ID}`, token: OWNER_TOKEN, identity: PLAYER },
+      {
+        name: 'setAccess',
+        db: `world-${ID}`,
+        token: OWNER_TOKEN,
+        rule: 'open',
+        admit: [PLAYER],
+      },
     ]);
   });
 
@@ -1137,7 +1179,7 @@ describe('admitPlayer', () => {
     const world = makeWorld();
     const host = fakeHost(world);
     await expect(admit(world, host, [FOREIGN_TOKEN, SECOND_TOKEN])).resolves.toBe(SECOND_PLAYER);
-    expect(host.calls.map(({ identity }) => identity)).toEqual([SECOND_PLAYER]);
+    expect(host.calls.map(({ rule, admit }) => [rule, admit])).toEqual([['open', [SECOND_PLAYER]]]);
   });
 
   it('[lpw-13.1] reads the 16th candidate', async () => {
@@ -1176,7 +1218,7 @@ describe('admitPlayer', () => {
     const world = makeWorld({ player: PLAYER });
     const host = fakeHost(world);
     await expect(admit(world, host, [SECOND_TOKEN])).resolves.toBe(SECOND_PLAYER);
-    expect(host.calls.map(({ identity }) => identity)).toEqual([SECOND_PLAYER]);
+    expect(host.calls.map(({ rule, admit }) => [rule, admit])).toEqual([['open', [SECOND_PLAYER]]]);
     expect(stateOf(world).player).toBe(SECOND_PLAYER);
   });
 
@@ -1194,7 +1236,7 @@ describe('admitPlayer', () => {
     const world = makeWorld();
     const before = tree(world.dir);
     const failure = await failureOf(
-      admit(world, fakeHost(world, { refuse: 'admit' }), [PLAYER_TOKEN]),
+      admit(world, fakeHost(world, { refuse: 'setAccess' }), [PLAYER_TOKEN]),
     );
     expect(failure).toBeInstanceOf(Error);
     expect((failure as Error).message).toContain(REASON);
@@ -1644,7 +1686,7 @@ describe('a refused upgrade', () => {
       'syncContent',
       'upgradeDatabase',
       'syncContent',
-      'admit',
+      'setAccess',
     ]);
   });
 });
@@ -2311,6 +2353,485 @@ describe('the steps of one open', () => {
 
   it('[lpw-13.4] abort while the session is opening ends an upgrade with nothing sent or marked', async () => {
     await abortWhileOpening(makeWorld());
+  });
+});
+
+// --- one call at a time, naming the rule in force ----------------------------------------------
+
+interface Waiting {
+  readonly promise: Promise<void>;
+  resolve(): void;
+}
+
+function waiting(): Waiting {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+/** Let everything that waits on nothing outside run. */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 20; i += 1) {
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+  }
+}
+
+const refusedWith = (message: string) => async (): Promise<never> => {
+  throw new Error(message);
+};
+
+describe('inTurn', () => {
+  it('[lpw-14.8] starts a second work only once the first has settled', async () => {
+    const dir = temporaryDirectory();
+    const first = waiting();
+    const order: string[] = [];
+    const one = inTurn(dir, async () => {
+      order.push('first starts');
+      await first.promise;
+      order.push('first ends');
+    });
+    const two = inTurn(dir, async () => {
+      order.push('second starts');
+    });
+    await settle();
+    expect(order).toEqual(['first starts']);
+    first.resolve();
+    await Promise.all([one, two]);
+    expect(order).toEqual(['first starts', 'first ends', 'second starts']);
+  });
+
+  it('[lpw-14.8] runs three works in call order', async () => {
+    const dir = temporaryDirectory();
+    const first = waiting();
+    const order: number[] = [];
+    const works = [
+      inTurn(dir, async () => {
+        await first.promise;
+        order.push(1);
+      }),
+      inTurn(dir, async () => {
+        await settle();
+        order.push(2);
+      }),
+      inTurn(dir, async () => {
+        order.push(3);
+      }),
+    ];
+    first.resolve();
+    await Promise.all(works);
+    expect(order).toEqual([1, 2, 3]);
+  });
+
+  it('[lpw-14.8] a rejection reaches its own caller and the next work still runs', async () => {
+    const dir = temporaryDirectory();
+    const refused = failureOf(inTurn(dir, refusedWith('the first failed (test)')));
+    const next = inTurn(dir, async () => 'the second ran');
+    expect(await refused).toEqual(new Error('the first failed (test)'));
+    expect(await next).toBe('the second ran');
+  });
+
+  it('[lpw-14.8] a work on one directory does not wait for one on another', async () => {
+    const first = waiting();
+    const held = inTurn(temporaryDirectory(), () => first.promise);
+    expect(await inTurn(temporaryDirectory(), async () => 7)).toBe(7);
+    first.resolve();
+    await held;
+  });
+});
+
+describe('withOwner', () => {
+  const DB = `world-${ID}`;
+
+  it("[lpw-14.8] hands over the world's database and owner token, then closes the session", async () => {
+    const world = makeWorld();
+    const host = fakeHost(world);
+    const seen: unknown[] = [];
+    const answer = await withOwner(
+      world.paths,
+      world.id,
+      HOST_AT,
+      prepareDeps(OLD, host),
+      async (session, db, token) => {
+        seen.push(db, token, host.closed());
+        await session.syncContent(db, token);
+        return 'done';
+      },
+    );
+    expect(answer).toBe('done');
+    expect(seen).toEqual([DB, OWNER_TOKEN, 0]);
+    expect(host.opened).toEqual([{ host: HOST_AT, pem: PEM }]);
+    expect(host.calls).toEqual([{ name: 'syncContent', db: DB, token: OWNER_TOKEN }]);
+    expect(host.closed()).toBe(1);
+  });
+
+  it('[lpw-14.8] closes the session when the work rejects, and says why', async () => {
+    const world = makeWorld();
+    const host = fakeHost(world);
+    const failure = await failureOf(
+      withOwner(
+        world.paths,
+        world.id,
+        HOST_AT,
+        prepareDeps(OLD, host),
+        refusedWith('the work failed (test)'),
+      ),
+    );
+    expect((failure as Error).message).toContain('the work failed (test)');
+    expect(host.closed()).toBe(1);
+  });
+
+  it('[lpw-14.8] refuses without the owner token and does no work', async () => {
+    const world = makeWorld();
+    rmSync(join(world.dir, 'owner-token'));
+    const work = vi.fn(async (): Promise<void> => undefined);
+    await refusalOf(
+      withOwner(world.paths, world.id, HOST_AT, prepareDeps(OLD, fakeHost(world)), work),
+    );
+    expect(work).not.toHaveBeenCalled();
+  });
+});
+
+describe('the rule in force', () => {
+  const change = (
+    world: Fixture,
+    host: Pick<FakeHost, 'session'>,
+    rule: AccessRule,
+    admit: readonly string[] = [],
+  ): Promise<void> =>
+    changeRule(world.paths, world.id, HOST_AT, rule, admit, prepareDeps(OLD, host));
+  const admit = (
+    world: Fixture,
+    host: Pick<FakeHost, 'session'>,
+    token: string = PLAYER_TOKEN,
+  ): Promise<string | undefined> =>
+    admitPlayer(world.paths, world.id, HOST_AT, [token], prepareDeps(OLD, host));
+
+  interface HeldCall {
+    readonly rule: AccessRule;
+    readonly admit: readonly string[];
+    finish(): void;
+    fail(): void;
+  }
+
+  /** A host whose every `set_world_access` waits for the test to finish it. */
+  function heldHost(world: Fixture) {
+    const calls: HeldCall[] = [];
+    let inFlight = 0;
+    let most = 0;
+    let rule: AccessRule = 'open';
+    const host = fakeHost(world);
+    const session: PrepareDeps['session'] = async (at, pem) => ({
+      ...(await host.session(at, pem)),
+      setAccess: (_db, _token, named, admitted) =>
+        new Promise<void>((resolve, reject) => {
+          inFlight += 1;
+          most = Math.max(most, inFlight);
+          calls.push({
+            rule: named,
+            admit: admitted,
+            finish: () => {
+              inFlight -= 1;
+              rule = named;
+              resolve();
+            },
+            fail: () => {
+              inFlight -= 1;
+              reject(new PublishRefusal(REASON));
+            },
+          });
+        }),
+      ruleInForce: async () => rule,
+    });
+    return {
+      calls,
+      session,
+      most: () => most,
+      /** The rule the world holds. */
+      rule: () => rule,
+      named: () => calls.map((call) => call.rule),
+      sent: (count: number) =>
+        vi.waitFor(() => expect(calls).toHaveLength(count), { timeout: 3_000, interval: 5 }),
+    };
+  }
+
+  it('[lpw-14.8] is open for a world never told one, and then what it was told', async () => {
+    const world = makeWorld();
+    const host = fakeHost(world);
+    expect(ruleInForce(world.dir)).toBe('open');
+    await change(world, host, 'password');
+    expect(ruleInForce(world.dir)).toBe('password');
+    await change(world, host, 'open');
+    expect(ruleInForce(world.dir)).toBe('open');
+  });
+
+  it('[lpw-14.8] of one world is not that of another', async () => {
+    const paths = newPaths();
+    const world = makeWorld({}, paths, ID);
+    const other = makeWorld({}, paths, OTHER_ID);
+    await change(world, fakeHost(world), 'password');
+    expect(ruleInForce(other.dir)).toBe('open');
+  });
+
+  it('[lpw-14.8] is told to the world as its owner, then read back', async () => {
+    const world = makeWorld();
+    const host = fakeHost(world);
+    await change(world, host, 'password', [PLAYER]);
+    const call = { db: `world-${ID}`, token: OWNER_TOKEN };
+    expect(host.calls).toEqual([
+      { name: 'setAccess', ...call, rule: 'password', admit: [PLAYER] },
+      { name: 'ruleInForce', ...call },
+    ]);
+  });
+
+  it.each([
+    'open',
+    'allowlist',
+  ] as const)('[lpw-14.8] a change to password the host answers with %s is refused', async (holds) => {
+    const world = makeWorld();
+    await refusalOf(change(world, fakeHost(world, { holds }), 'password'));
+  });
+
+  it('[lpw-14.8] is what an admission names', async () => {
+    const world = makeWorld();
+    const host = fakeHost(world);
+    await change(world, host, 'password');
+    await admit(world, host);
+    expect(host.calls.at(-1)).toMatchObject({
+      name: 'setAccess',
+      rule: 'password',
+      admit: [PLAYER],
+    });
+  });
+
+  it('[lpw-14.8] a change waits for the admission before it, and the world ends on it', async () => {
+    const world = makeWorld();
+    const host = heldHost(world);
+    const admitted = admit(world, host);
+    await host.sent(1);
+    const changed = change(world, host, 'password');
+    await settle();
+    expect(host.named()).toEqual(['open']);
+    host.calls[0].finish();
+    await host.sent(2);
+    host.calls[1].finish();
+    await Promise.all([admitted, changed]);
+    expect(host.named()).toEqual(['open', 'password']);
+    expect(host.rule()).toBe('password');
+  });
+
+  it('[lpw-14.8] an admission waits for the change before it and names the new rule', async () => {
+    const world = makeWorld();
+    const host = heldHost(world);
+    const changed = change(world, host, 'password');
+    await host.sent(1);
+    const admitted = admit(world, host);
+    await settle();
+    expect(host.calls).toHaveLength(1);
+    host.calls[0].finish();
+    await host.sent(2);
+    host.calls[1].finish();
+    await Promise.all([admitted, changed]);
+    expect(host.calls[1]).toMatchObject({ rule: 'password', admit: [PLAYER] });
+  });
+
+  it('[lpw-14.8] two admissions and a change started together reach the host one at a time', async () => {
+    const world = makeWorld();
+    const host = heldHost(world);
+    const works = [
+      admit(world, host),
+      change(world, host, 'password'),
+      admit(world, host, SECOND_TOKEN),
+    ];
+    for (let count = 1; count <= 3; count += 1) {
+      await host.sent(count);
+      await settle();
+      host.calls[count - 1].finish();
+    }
+    await Promise.all(works);
+    expect(host.most()).toBe(1);
+    const named = host.named();
+    const from = named.indexOf('password');
+    expect(from).toBeGreaterThanOrEqual(0);
+    expect(new Set(named.slice(from))).toEqual(new Set(['password']));
+    expect(host.calls.flatMap((call) => call.admit).sort()).toEqual([PLAYER, SECOND_PLAYER]);
+    expect(host.rule()).toBe('password');
+  });
+
+  it('[lpw-14.8] a refused change does not hold up the next admission', async () => {
+    const world = makeWorld();
+    const host = heldHost(world);
+    const changed = failureOf(change(world, host, 'password'));
+    const admitted = admit(world, host);
+    await host.sent(1);
+    host.calls[0].fail();
+    expect(await changed).toBeInstanceOf(Error);
+    await host.sent(2);
+    host.calls[1].finish();
+    expect(await admitted).toBe(PLAYER);
+  });
+
+  it('[lpw-14.8] touchPlayed waits its turn and keeps what the work before it wrote', async () => {
+    const world = makeWorld();
+    const before = stateOf(world);
+    const first = waiting();
+    const held = inTurn(world.dir, async () => {
+      await first.promise;
+      writeFileSync(
+        join(world.dir, 'state.json'),
+        JSON.stringify({ ...before, access: 'password' }),
+      );
+    });
+    const { files, ops } = notedFiles();
+    const touched = touchPlayed(world.paths, world.id, NOW, files);
+    await settle();
+    expect(ops).toEqual([]);
+    first.resolve();
+    await Promise.all([held, touched]);
+    expect(stateOf(world)).toEqual({ ...before, access: 'password', lastPlayed: NOW });
+  });
+
+  it('[lpw-14.8] an admission writes its record in the turn of its call', async () => {
+    const world = makeWorld();
+    const before = stateOf(world);
+    const writing = waiting();
+    const reached = waiting();
+    const real = nodeWorldFiles();
+    const slow: WorldFiles = {
+      ...real,
+      writeWhole: async (path, text) => {
+        reached.resolve();
+        await writing.promise;
+        await real.writeWhole(path, text);
+      },
+    };
+    const admitted = admitPlayer(
+      world.paths,
+      world.id,
+      HOST_AT,
+      [PLAYER_TOKEN],
+      prepareDeps(OLD, fakeHost(world), slow),
+    );
+    await reached.promise;
+    const { files, ops } = notedFiles();
+    const touched = touchPlayed(world.paths, world.id, NOW, files);
+    await settle();
+    expect(ops).toEqual([]);
+    writing.resolve();
+    await Promise.all([admitted, touched]);
+    expect(stateOf(world)).toEqual({ ...before, player: PLAYER, lastPlayed: NOW });
+  });
+
+  // --- the next open ---
+
+  const accessCalls = (host: FakeHost): Call[] =>
+    host.calls.filter(({ name }) => name === 'setAccess');
+
+  it('[lpw-14.8] a world left on password is told open before its page may load', async () => {
+    const world = makeWorld({ access: 'password' });
+    const host = heldHost(world);
+    let opened = false;
+    const opening = open(world, prepareDeps(OLD, host)).then(() => {
+      opened = true;
+    });
+    await host.sent(1);
+    await settle();
+    expect(opened).toBe(false);
+    expect(host.calls[0]).toMatchObject({ rule: 'open', admit: [] });
+    host.calls[0].finish();
+    await opening;
+    expect(host.calls).toHaveLength(1);
+    expect(stateOf(world).access).toBe('password');
+  });
+
+  it("[lpw-14.8] a world left on password is told open after its upgrade's publish", async () => {
+    const world = makeWorld({ access: 'password' });
+    const host = fakeHost(world);
+    await open(world, prepareDeps(NEW, host));
+    expect(host.calls.map(({ name }) => name).slice(0, 3)).toEqual([
+      'upgradeDatabase',
+      'syncContent',
+      'setAccess',
+    ]);
+    expect(accessCalls(host).map(({ rule }) => rule)).toEqual(['open']);
+  });
+
+  it('[lpw-14.8] an admission after the next open names open again', async () => {
+    const world = makeWorld({ access: 'password' });
+    const host = fakeHost(world);
+    await change(world, host, 'password');
+    await open(world, prepareDeps(OLD, host));
+    expect(ruleInForce(world.dir)).toBe('open');
+    await admit(world, host);
+    expect(accessCalls(host).map(({ rule }) => rule)).toEqual(['password', 'open', 'open']);
+  });
+
+  it.each([
+    { label: 'open', access: 'open' as const },
+    { label: 'no choice', access: undefined },
+  ])('[lpw-14.8] a world with $label is told no rule when it opens', async ({ access }) => {
+    const world = makeWorld(access === undefined ? {} : { access });
+    const host = fakeHost(world);
+    await open(world, prepareDeps(OLD, host));
+    expect(accessCalls(host)).toEqual([]);
+  });
+
+  it('[lpw-14.8] a world that cannot be told open does not open', async () => {
+    const world = makeWorld({ access: 'password' });
+    const host = fakeHost(world, { refuse: 'setAccess' });
+    const failure = await failureOf(open(world, prepareDeps(OLD, host)));
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toContain(REASON);
+  });
+});
+
+describe('writeForUserAlone', () => {
+  const KEPT: KeptFile = { name: 'kept', called: 'kept text', a: 'a text', maxBytes: 100 };
+
+  /** A directory whose kept file holds `old`. */
+  function kept(): string {
+    const dir = temporaryDirectory();
+    writeForUserAlone(dir, KEPT, 'old', TOKENS);
+    return dir;
+  }
+
+  it('[lpw-14.6] with replace puts the new text in the place of the old', () => {
+    const dir = kept();
+    writeForUserAlone(dir, KEPT, 'new', TOKENS, { replace: true });
+    expect(readForUserAlone(dir, KEPT, TOKENS)).toBe('new');
+    expect(readdirSync(dir)).toEqual(['kept']);
+  });
+
+  posixIt('[lpw-14.6] with replace leaves a file for the user alone, whatever it replaced', () => {
+    const dir = kept();
+    chmodSync(join(dir, 'kept'), 0o644);
+    writeForUserAlone(dir, KEPT, 'new', TOKENS, { replace: true });
+    expect(modeOf(join(dir, 'kept'))).toBe(0o600);
+  });
+
+  it('[lpw-14.6] with replace keeps the old file when the new one cannot be closed to others', () => {
+    const dir = kept();
+    const failing: TokenDeps = {
+      platform: 'win32',
+      run: () => {
+        throw new Error('Access is denied.');
+      },
+    };
+    thrownRefusal(() => writeForUserAlone(dir, KEPT, 'new', failing, { replace: true }));
+    expect(readFileSync(join(dir, 'kept'), 'utf8')).toBe('old');
+    expect(readdirSync(dir)).toEqual(['kept']);
+  });
+
+  it.each([
+    { label: 'no options', options: undefined },
+    { label: 'replace false', options: { replace: false } },
+  ])('[lpw-14.6] with $label refuses a file that is there', ({ options }) => {
+    const dir = kept();
+    thrownRefusal(() => writeForUserAlone(dir, KEPT, 'new', TOKENS, options));
+    expect(readFileSync(join(dir, 'kept'), 'utf8')).toBe('old');
   });
 });
 

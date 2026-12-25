@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import * as http from 'node:http';
 import type * as net from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AccessRule } from '../../launcher/src/bridge';
 import type { Endpoint } from './hostGate';
 import {
   type Connect,
@@ -219,10 +220,51 @@ const UPGRADE_PATH = `${DB_PATH}?policy=BreakClients&token=${PLAN_TOKEN}`;
 const SYNC_PATH = `${DB_PATH}/call/sync_content`;
 const ADMIT_PATH = `${DB_PATH}/call/set_world_access`;
 const NAMES_PATH = `${DB_PATH}/call/set_world_names`;
+const SQL_PATH = `${DB_PATH}/sql`;
+const CHECK_PATH = `${DB_PATH}/call/check_account_for`;
 const NAME = `spki:${'a1'.repeat(32)}/${DB}`;
+/** A stand-in for a joiner's ticket: 43 base64url characters. */
+const TICKET = 'Tk-1_'.padEnd(43, 'x');
 
 const ok = (value: unknown): HostAnswer => ({ status: 200, body: JSON.stringify(value) });
 const MINT = ok({ identity: IDENTITY, token: MINTED_TOKEN });
+
+/** The host's answer to `SELECT rule FROM world_access`, its rule a sum of `variants`. */
+const ruleRows = (
+  rows: unknown,
+  variants: readonly string[] = ['open', 'password', 'allowlist'],
+): HostAnswer =>
+  ok([
+    {
+      schema: {
+        elements: [
+          {
+            name: { some: 'rule' },
+            algebraic_type: {
+              Sum: {
+                variants: variants.map((name) => ({
+                  name: { some: name },
+                  algebraic_type: { Product: { elements: [] } },
+                })),
+              },
+            },
+          },
+        ],
+      },
+      rows,
+      total_duration_micros: 7,
+    },
+  ]);
+
+/** The host's answer to a query for identities. */
+const identityRows = (...identities: readonly string[]): HostAnswer =>
+  ok([
+    {
+      schema: { elements: [{ name: { some: 'identity' }, algebraic_type: {} }] },
+      rows: identities.map((identity) => [[`0x${identity}`]]),
+      total_duration_micros: 7,
+    },
+  ]);
 
 interface FakeHost {
   readonly connect: Connect;
@@ -249,6 +291,8 @@ function fakeHost(answers: Record<string, () => Promise<HostAnswer>> = {}): Fake
           if (replaced !== undefined) return replaced();
           if (request.path === IDENTITY_PATH) return MINT;
           if (request.path.endsWith('/pre_publish')) return ok(PLAN);
+          if (request.path.endsWith('/sql')) return ruleRows([]);
+          if (request.path.endsWith('/call/check_account_for')) return ok([0, true]);
           return ok({ Success: { op: 'created' } });
         },
         close: () => {
@@ -413,9 +457,9 @@ describe('the requests of an owner session', () => {
     ]);
   });
 
-  it('[lpw-13.1] admit adds the identity through set_world_access', async () => {
+  it('[lpw-13.1] setAccess adds the identity through set_world_access', async () => {
     const host = fakeHost();
-    await (await openOn(host)).admit(DB, OWNER_TOKEN, PLAYER);
+    await (await openOn(host)).setAccess(DB, OWNER_TOKEN, 'open', [PLAYER]);
     expect(host.sent.slice(1).map(shown)).toEqual([
       asOwner(
         'POST',
@@ -514,7 +558,7 @@ describe('the requests of an owner session', () => {
     await session.createDatabase(db, OWNER_TOKEN, WASM);
     await session.upgradeDatabase(db, OWNER_TOKEN, WASM);
     await session.syncContent(db, OWNER_TOKEN);
-    await session.admit(db, OWNER_TOKEN, PLAYER);
+    await session.setAccess(db, OWNER_TOKEN, 'open', [PLAYER]);
     expect(host.sent).toHaveLength(6);
     for (const { path } of host.sent) {
       const { pathname, search } = new URL(path, 'http://host');
@@ -530,7 +574,7 @@ describe('the requests of an owner session', () => {
     await session.createDatabase(DB, OWNER_TOKEN, WASM);
     await session.upgradeDatabase(DB, OWNER_TOKEN, WASM);
     await session.syncContent(DB, OWNER_TOKEN);
-    await session.admit(DB, OWNER_TOKEN, PLAYER);
+    await session.setAccess(DB, OWNER_TOKEN, 'open', [PLAYER]);
     expect(host.sent).toHaveLength(6);
     for (const { path } of host.sent) {
       expectNoToken(path, OWNER_TOKEN);
@@ -541,19 +585,43 @@ describe('the requests of an owner session', () => {
 
 // --- arguments a session refuses ---------------------------------------------------------------
 
-type Call = (session: OwnerSession, db: string, token: string) => Promise<void>;
+type Call = (session: OwnerSession, db: string, token: string) => Promise<unknown>;
 
-const METHODS: readonly { readonly name: string; readonly call: Call }[] = [
-  { name: 'createDatabase', call: (s, db, token) => s.createDatabase(db, token, WASM) },
-  { name: 'upgradeDatabase', call: (s, db, token) => s.upgradeDatabase(db, token, WASM) },
-  { name: 'syncContent', call: (s, db, token) => s.syncContent(db, token) },
-  { name: 'admit', call: (s, db, token) => s.admit(db, token, PLAYER) },
-  { name: 'nameWorld', call: (s, db, token) => s.nameWorld(db, token, [NAME]) },
+const METHODS: readonly { readonly tag: string; readonly name: string; readonly call: Call }[] = [
+  {
+    tag: 'lpw-13.1',
+    name: 'createDatabase',
+    call: (s, db, token) => s.createDatabase(db, token, WASM),
+  },
+  {
+    tag: 'lpw-13.1',
+    name: 'upgradeDatabase',
+    call: (s, db, token) => s.upgradeDatabase(db, token, WASM),
+  },
+  { tag: 'lpw-13.1', name: 'syncContent', call: (s, db, token) => s.syncContent(db, token) },
+  {
+    tag: 'lpw-13.1',
+    name: 'setAccess',
+    call: (s, db, token) => s.setAccess(db, token, 'open', [PLAYER]),
+  },
+  { tag: 'lpw-13.1', name: 'nameWorld', call: (s, db, token) => s.nameWorld(db, token, [NAME]) },
+  { tag: 'lpw-14.6', name: 'ruleInForce', call: (s, db, token) => s.ruleInForce(db, token) },
+  {
+    tag: 'lpw-14.6',
+    name: 'holdsAdmission',
+    call: (s, db, token) => s.holdsAdmission(db, token, PLAYER),
+  },
+  { tag: 'lpw-14.6', name: 'liveIdentities', call: (s, db, token) => s.liveIdentities(db, token) },
+  {
+    tag: 'lpw-14.7',
+    name: 'checkAccountFor',
+    call: (s, db, token) => s.checkAccountFor(db, token, PLAYER, TICKET),
+  },
 ];
 
 const LONGEST_TOKEN = `a.b.${'c'.repeat(4092)}`;
 
-describe.each(METHODS)('the arguments of $name', ({ call }) => {
+describe.each(METHODS)('the arguments of $name', ({ tag, call }) => {
   it.each([
     '',
     'my world',
@@ -562,7 +630,7 @@ describe.each(METHODS)('the arguments of $name', ({ call }) => {
     'w?clear=true',
     'w%2f',
     'a'.repeat(65),
-  ])('[lpw-13.1] sends nothing for the database name %j', async (db) => {
+  ])(`[${tag}] sends nothing for the database name %j`, async (db) => {
     const host = fakeHost();
     const session = await openOn(host);
     await refusalOf(call(session, db, OWNER_TOKEN));
@@ -578,7 +646,7 @@ describe.each(METHODS)('the arguments of $name', ({ call }) => {
     { label: 'that adds a header', token: 'a.b.c\r\nX-Other: 1' },
     { label: 'with padding', token: 'a.b.cc==' },
     { label: 'of 4097 bytes', token: `${LONGEST_TOKEN}c` },
-  ])('[lpw-13.1] sends nothing for a token $label', async ({ token }) => {
+  ])(`[${tag}] sends nothing for a token $label`, async ({ token }) => {
     const host = fakeHost();
     const session = await openOn(host);
     const message = await refusalOf(call(session, DB, token));
@@ -586,7 +654,7 @@ describe.each(METHODS)('the arguments of $name', ({ call }) => {
     expect(host.sent).toHaveLength(1);
   });
 
-  it('[lpw-13.1] accepts the longest name and the longest token', async () => {
+  it(`[${tag}] accepts the longest name and the longest token`, async () => {
     const host = fakeHost();
     const session = await openOn(host);
     await call(session, 'a'.repeat(64), LONGEST_TOKEN);
@@ -594,7 +662,7 @@ describe.each(METHODS)('the arguments of $name', ({ call }) => {
   });
 });
 
-describe('the identity admit takes', () => {
+describe('the identities setAccess takes', () => {
   it.each([
     '',
     PLAYER.slice(1),
@@ -605,7 +673,7 @@ describe('the identity admit takes', () => {
   ])('[lpw-13.1] sends nothing for %j', async (identity) => {
     const host = fakeHost();
     const session = await openOn(host);
-    await refusalOf(session.admit(DB, OWNER_TOKEN, identity));
+    await refusalOf(session.setAccess(DB, OWNER_TOKEN, 'open', [identity]));
     expect(host.sent).toHaveLength(1);
   });
 });
@@ -674,7 +742,7 @@ const REQUESTS: readonly {
   {
     tag: 'lpw-13.1',
     name: 'set_world_access',
-    call: (s) => s.admit(DB, OWNER_TOKEN, PLAYER),
+    call: (s) => s.setAccess(DB, OWNER_TOKEN, 'open', [PLAYER]),
     path: ADMIT_PATH,
   },
   {
@@ -766,7 +834,7 @@ describe('a refusal, its step', () => {
     const messages = [
       await said(DB_PATH, (s) => s.createDatabase(DB, OWNER_TOKEN, WASM)),
       await said(SYNC_PATH, (s) => s.syncContent(DB, OWNER_TOKEN)),
-      await said(ADMIT_PATH, (s) => s.admit(DB, OWNER_TOKEN, PLAYER)),
+      await said(ADMIT_PATH, (s) => s.setAccess(DB, OWNER_TOKEN, 'open', [PLAYER])),
     ];
     expect(new Set(messages).size).toBe(3);
   });
@@ -785,6 +853,277 @@ describe('a refusal, its step', () => {
     const session = await openOn(host);
     const message = await refusalOf(session.upgradeDatabase(DB, OWNER_TOKEN, WASM));
     expect(message).not.toContain('eyJ');
+  });
+});
+
+// --- the access rule, admissions and the ticket ------------------------------------------------
+
+/** What a refused call sent after the session's proof. */
+async function sentByRefused(call: (session: OwnerSession) => Promise<unknown>): Promise<number> {
+  const host = fakeHost();
+  const session = await openOn(host);
+  await refusalOf(call(session));
+  return host.sent.length - 1;
+}
+
+/** The one request `call` sent, as the owner, whatever content type it named. */
+async function askedOf(
+  host: FakeHost,
+  call: (session: OwnerSession) => Promise<unknown>,
+): Promise<{ method: string; path: string; authorization: unknown; body: unknown }> {
+  await call(await openOn(host));
+  expect(host.sent).toHaveLength(2);
+  const sent = host.sent[1];
+  if (sent === undefined) throw new Error('nothing was sent');
+  const headers = Object.entries(sent.headers ?? {});
+  return {
+    method: sent.method,
+    path: sent.path,
+    authorization: headers.find(([name]) => name.toLowerCase() === 'authorization')?.[1],
+    body: Buffer.from(sent.body ?? '').toString(),
+  };
+}
+
+const NOT_IDENTITIES = [
+  { label: 'empty text', identity: '' },
+  { label: '63 digits', identity: PLAYER.slice(1) },
+  { label: '65 digits', identity: `${PLAYER}a` },
+  { label: 'uppercase digits', identity: PLAYER.toUpperCase() },
+  { label: 'a 0x in front', identity: `0x${PLAYER}` },
+  { label: 'a quote and a space', identity: `${PLAYER.slice(3)}' o` },
+];
+
+describe('setAccess', () => {
+  it('[lpw-14.8] names the password rule and every identity it admits', async () => {
+    const host = fakeHost();
+    await (await openOn(host)).setAccess(DB, OWNER_TOKEN, 'password', [PLAYER, IDENTITY]);
+    expect(host.sent.slice(1).map(shown)).toEqual([
+      asOwner(
+        'POST',
+        ADMIT_PATH,
+        'application/json',
+        Buffer.from(`[{"password":[]},[["0x${PLAYER}"],["0x${IDENTITY}"]]]`),
+      ),
+    ]);
+  });
+
+  it('[lpw-14.8] names the open rule and admits nobody for an empty list', async () => {
+    const host = fakeHost();
+    await (await openOn(host)).setAccess(DB, OWNER_TOKEN, 'open', []);
+    expect(host.sent.at(-1)?.body).toBe('[{"open":[]},[]]');
+  });
+
+  it.each([
+    { label: 'allowlist', rule: 'allowlist' },
+    { label: 'empty text', rule: '' },
+    { label: 'a capital letter', rule: 'Open' },
+    { label: 'an object', rule: { open: [] } },
+    { label: 'null', rule: null },
+  ])('[lpw-14.8] sends nothing for a rule that is $label', async ({ rule }) => {
+    const sent = await sentByRefused((s) =>
+      s.setAccess(DB, OWNER_TOKEN, rule as unknown as AccessRule, [PLAYER]),
+    );
+    expect(sent).toBe(0);
+  });
+
+  it.each(NOT_IDENTITIES)('[lpw-14.8] sends nothing for a second identity of $label', async ({
+    identity,
+  }) => {
+    const sent = await sentByRefused((s) =>
+      s.setAccess(DB, OWNER_TOKEN, 'password', [PLAYER, identity]),
+    );
+    expect(sent).toBe(0);
+  });
+});
+
+describe('ruleInForce', () => {
+  const ruleOf = async (answer: HostAnswer): Promise<string> =>
+    (await openOn(fakeHost({ [SQL_PATH]: async () => answer }))).ruleInForce(DB, OWNER_TOKEN);
+
+  it('[lpw-14.6] asks for the rule over SQL as the owner', async () => {
+    expect(await askedOf(fakeHost(), (s) => s.ruleInForce(DB, OWNER_TOKEN))).toEqual({
+      method: 'POST',
+      path: SQL_PATH,
+      authorization: `Bearer ${OWNER_TOKEN}`,
+      body: 'SELECT rule FROM world_access',
+    });
+  });
+
+  it.each([
+    { label: 'no row', rows: [], rule: 'open' },
+    { label: 'variant 0', rows: [[[0, []]]], rule: 'open' },
+    { label: 'variant 1', rows: [[[1, []]]], rule: 'password' },
+    { label: 'variant 2', rows: [[[2, []]]], rule: 'allowlist' },
+  ])('[lpw-14.6] reads $label as $rule', async ({ rows, rule }) => {
+    expect(await ruleOf(ruleRows(rows))).toBe(rule);
+  });
+
+  it.each([
+    { index: 0, rule: 'allowlist' },
+    { index: 1, rule: 'open' },
+    { index: 2, rule: 'password' },
+  ])("[lpw-14.6] reads variant $index by the answer's own schema", async ({ index, rule }) => {
+    const answer = ruleRows([[[index, []]]], ['allowlist', 'open', 'password']);
+    expect(await ruleOf(answer)).toBe(rule);
+  });
+
+  const good = ruleRows([[[1, []]]]);
+  it.each([
+    { label: 'an index past the variants', answer: ruleRows([[[3, []]]]) },
+    { label: 'a negative index', answer: ruleRows([[[-1, []]]]) },
+    { label: 'an index that is text', answer: ruleRows([[['1', []]]]) },
+    { label: 'a cell that is no list', answer: ruleRows([[1]]) },
+    { label: 'rows that are no list', answer: ruleRows('none') },
+    { label: 'a rule of another name', answer: ruleRows([[[0, []]]], ['closed']) },
+    { label: 'no schema', answer: ok([{ rows: [[[1, []]]] }]) },
+    { label: 'no statement', answer: ok([]) },
+    { label: 'an object', answer: ok({}) },
+    { label: 'null', answer: ok(null) },
+    { label: 'text that is not JSON', answer: { status: 200, body: 'password' } },
+    { label: 'nothing', answer: { status: 200, body: '' } },
+    { label: 'a good answer with a 500', answer: { ...good, status: 500 } },
+    { label: 'a good answer with a 401', answer: { ...good, status: 401 } },
+  ])('[lpw-14.6] refuses $label', async ({ answer }) => {
+    await refusalOf(ruleOf(answer));
+  });
+});
+
+describe('holdsAdmission', () => {
+  it('[lpw-14.6] asks for the row of the identity as the owner', async () => {
+    const asked = await askedOf(fakeHost(), (s) => s.holdsAdmission(DB, OWNER_TOKEN, PLAYER));
+    expect(asked).toMatchObject({
+      method: 'POST',
+      path: SQL_PATH,
+      authorization: `Bearer ${OWNER_TOKEN}`,
+    });
+    expect(asked.body).toContain('world_admission');
+    expect(asked.body).toMatch(new RegExp(`\\b0x${PLAYER}\\b`));
+  });
+
+  it.each([
+    { label: 'a row', answer: identityRows(PLAYER), holds: true },
+    { label: 'no row', answer: identityRows(), holds: false },
+  ])('[lpw-14.6] is $holds for $label', async ({ answer, holds }) => {
+    const session = await openOn(fakeHost({ [SQL_PATH]: async () => answer }));
+    expect(await session.holdsAdmission(DB, OWNER_TOKEN, PLAYER)).toBe(holds);
+  });
+
+  it.each(NOT_IDENTITIES)('[lpw-14.6] sends nothing for an identity of $label', async ({
+    identity,
+  }) => {
+    expect(await sentByRefused((s) => s.holdsAdmission(DB, OWNER_TOKEN, identity))).toBe(0);
+  });
+});
+
+describe('liveIdentities', () => {
+  it('[lpw-14.6] asks for the live connections as the owner', async () => {
+    expect(await askedOf(fakeHost(), (s) => s.liveIdentities(DB, OWNER_TOKEN))).toEqual({
+      method: 'POST',
+      path: SQL_PATH,
+      authorization: `Bearer ${OWNER_TOKEN}`,
+      body: 'SELECT identity FROM player_session',
+    });
+  });
+
+  it('[lpw-14.6] names each identity once, without its 0x', async () => {
+    const answer = identityRows(PLAYER, OWNER, PLAYER);
+    const session = await openOn(fakeHost({ [SQL_PATH]: async () => answer }));
+    const live = await session.liveIdentities(DB, OWNER_TOKEN);
+    expect([...live].sort()).toEqual([OWNER, PLAYER].sort());
+  });
+
+  it('[lpw-14.6] is empty when nobody is connected', async () => {
+    const session = await openOn(fakeHost({ [SQL_PATH]: async () => identityRows() }));
+    expect(await session.liveIdentities(DB, OWNER_TOKEN)).toEqual([]);
+  });
+});
+
+describe.each([
+  { name: 'ruleInForce', call: (s: OwnerSession) => s.ruleInForce(DB, OWNER_TOKEN) },
+  { name: 'holdsAdmission', call: (s: OwnerSession) => s.holdsAdmission(DB, OWNER_TOKEN, PLAYER) },
+  { name: 'liveIdentities', call: (s: OwnerSession) => s.liveIdentities(DB, OWNER_TOKEN) },
+])('a refused query of $name', ({ call }) => {
+  it.each([
+    {
+      label: 'an answer of 500 that echoes it',
+      answer: async (): Promise<HostAnswer> => ({ status: 500, body: `Bearer ${OWNER_TOKEN}` }),
+    },
+    {
+      label: 'a lost connection that echoes it',
+      answer: async (): Promise<HostAnswer> => {
+        throw new Error(`write ECONNRESET Authorization: Bearer ${OWNER_TOKEN}`);
+      },
+    },
+  ])('[lpw-14.6] shows no token after $label', async ({ answer }) => {
+    const session = await openOn(fakeHost({ [SQL_PATH]: answer }));
+    expectNoToken(await refusalOf(call(session)), OWNER_TOKEN);
+  });
+});
+
+describe('checkAccountFor', () => {
+  const HANDLE = 'h_abc123';
+  const checkOn = async (answer: () => Promise<HostAnswer>): Promise<boolean> =>
+    (await openOn(fakeHost({ [CHECK_PATH]: answer }))).checkAccountFor(
+      DB,
+      OWNER_TOKEN,
+      PLAYER,
+      TICKET,
+    );
+
+  it('[lpw-14.7] relays the ticket for the identity through check_account_for', async () => {
+    const host = fakeHost();
+    await (await openOn(host)).checkAccountFor(DB, OWNER_TOKEN, PLAYER, TICKET);
+    expect(host.sent.slice(1).map(shown)).toEqual([
+      asOwner('POST', CHECK_PATH, 'application/json', Buffer.from(`[["0x${PLAYER}"],"${TICKET}"]`)),
+    ]);
+  });
+
+  it.each([true, false])('[lpw-14.7] resolves with the %s the module answered', async (checked) => {
+    expect(await checkOn(async () => ok([0, checked]))).toBe(checked);
+  });
+
+  it.each([
+    {
+      label: 'the module refuses',
+      answer: async (): Promise<HostAnswer> =>
+        ok([1, `some reason holding ${TICKET} and handle ${HANDLE}`]),
+    },
+    {
+      label: 'the host answers 500',
+      answer: async (): Promise<HostAnswer> => ({
+        status: 500,
+        body: `some reason holding ${TICKET} and handle ${HANDLE} ${OWNER_TOKEN}`,
+      }),
+    },
+    {
+      label: 'the answer is not JSON',
+      answer: async (): Promise<HostAnswer> => ({
+        status: 200,
+        body: `some reason holding ${TICKET} and handle ${HANDLE}`,
+      }),
+    },
+    {
+      label: 'the connection fails',
+      answer: async (): Promise<HostAnswer> => {
+        throw new Error(`some reason holding ${TICKET} and handle ${HANDLE} ${OWNER_TOKEN}`);
+      },
+    },
+  ])('[lpw-14.7] rejects, quoting nothing, when $label', async ({ answer }) => {
+    const message = await refusalOf(checkOn(answer));
+    expect(message).not.toContain(TICKET);
+    expect(message).not.toContain(HANDLE);
+    expect(message).not.toContain('some reason');
+    expectNoToken(message, OWNER_TOKEN);
+  });
+
+  it.each([
+    { label: 'no bool', value: [0] },
+    { label: 'a bool as text', value: [0, 'true'] },
+    { label: 'a third variant', value: [2, true] },
+    { label: 'a bare bool', value: true },
+    { label: 'null', value: null },
+  ])('[lpw-14.7] rejects an answer of $label', async ({ value }) => {
+    await refusalOf(checkOn(async () => ok(value)));
   });
 });
 

@@ -20,7 +20,7 @@ const entryAt = (i: number): WorldEntry => ({
 interface HarnessOptions {
   readonly stored?: string;
   readonly getItem?: (key: string) => string | null;
-  readonly answer?: (entry: WorldEntry) => Promise<OpenWorldResult>;
+  readonly answer?: (entry: WorldEntry, password?: string) => Promise<OpenWorldResult>;
 }
 
 function harness(options: HarnessOptions = {}) {
@@ -32,7 +32,7 @@ function harness(options: HarnessOptions = {}) {
   const setItem = vi.fn((key: string, value: string): void => {
     store.set(key, value);
   });
-  const answer: (entry: WorldEntry) => Promise<OpenWorldResult> =
+  const answer: (entry: WorldEntry, password?: string) => Promise<OpenWorldResult> =
     options.answer ?? (() => Promise.resolve({ ok: true }));
   const openWorld = vi.fn(answer);
   const close = vi.fn((): void => undefined);
@@ -40,7 +40,7 @@ function harness(options: HarnessOptions = {}) {
   document.body.appendChild(root);
   const deps: AddressFormDeps = { openWorld, storage: { getItem, setItem }, close };
   mountAddressForm(root, deps);
-  return { root, store, openWorld, close };
+  return { root, store, setItem, openWorld, close };
 }
 
 function storedList(...entries: readonly unknown[]): string {
@@ -595,5 +595,193 @@ describe('address form: addresses with a fingerprint', () => {
     await settle();
     expect(status(root).textContent).toBe(resolverReason(uri, DB));
     expect(openWorld).not.toHaveBeenCalled();
+  });
+});
+
+describe('address form: a world that asks for its password', () => {
+  const PINNED: WorldEntry = {
+    uri: 'wss://203.0.113.5:24000',
+    db: DB,
+    fingerprint: 'a1b2c3d4'.repeat(8),
+  };
+  const OTHER_PINNED: WorldEntry = { ...PINNED, db: 'realm-y' };
+  const TYPED = 'three green frogs';
+  type Why = 'required' | 'wrong' | 'locked';
+
+  const passwordField = (root: HTMLElement): HTMLInputElement | null =>
+    root.querySelector<HTMLInputElement>('input[data-field="password"]');
+
+  const asks = (password: Why): Promise<OpenWorldResult> =>
+    Promise.resolve({ ok: false, reason: 'x', password });
+
+  /** A shell that lets in whoever sends the right password. */
+  const guarded = (_entry: WorldEntry, password?: string): Promise<OpenWorldResult> =>
+    password === TYPED ? Promise.resolve({ ok: true }) : asks('required');
+
+  function type(input: HTMLInputElement, text: string): void {
+    input.value = text;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  /** The form after a pasted invite was answered. */
+  async function joined(options: HarnessOptions = {}) {
+    const page = harness({ answer: guarded, ...options });
+    fill(page.root, JSON.stringify(PINNED), '');
+    action(page.root, 'join').click();
+    await settle();
+    return page;
+  }
+
+  it('[lpw-14.10] has no password field before a world asks for one', async () => {
+    const { root } = harness({ answer: guarded });
+    expect(passwordField(root)).toBeNull();
+    fill(root, JSON.stringify(PINNED), '');
+    action(root, 'join').click();
+    await settle();
+    expect(passwordField(root)?.type).toBe('password');
+  });
+
+  it.each([
+    { why: 'required', text: 'this world needs its password' },
+    { why: 'wrong', text: "that is not the world's password" },
+    { why: 'locked', text: 'too many wrong passwords: try again in ten minutes' },
+  ] as const)('[lpw-14.10] shows the field and says so when the password is $why', async (row) => {
+    const { root } = await joined({ answer: () => asks(row.why) });
+    expect(passwordField(root)).not.toBeNull();
+    expect(status(root).textContent).toBe(row.text);
+  });
+
+  it('[lpw-14.10] keeps the field and says so when the sent password is wrong', async () => {
+    const { root } = await joined({
+      answer: (_entry, password) => asks(password === undefined ? 'required' : 'wrong'),
+    });
+    type(passwordField(root)!, TYPED);
+    action(root, 'join').click();
+    await settle();
+    expect(passwordField(root)).not.toBeNull();
+    expect(status(root).textContent).toBe("that is not the world's password");
+  });
+
+  it('[lpw-14.10] the first call for an address carries no password', async () => {
+    const { openWorld } = await joined();
+    expect(openWorld).toHaveBeenCalledTimes(1);
+    expect(openWorld.mock.calls[0]![0]).toEqual(PINNED);
+    expect(openWorld.mock.calls[0]![1]).toBeUndefined();
+  });
+
+  it.each([
+    { how: 'Join', submit: (root: HTMLElement) => action(root, 'join').click() },
+    {
+      how: 'Enter in the password field',
+      submit: (root: HTMLElement) => {
+        passwordField(root)!.focus();
+        press('Enter');
+      },
+    },
+  ])('[lpw-14.10] $how sends the same address with the typed password', async ({ submit }) => {
+    const { root, openWorld } = await joined();
+    type(passwordField(root)!, TYPED);
+    submit(root);
+    await settle();
+    expect(openWorld).toHaveBeenCalledTimes(2);
+    expect(openWorld.mock.lastCall).toEqual([PINNED, TYPED]);
+  });
+
+  it('[lpw-14.10] a refusal that asks for no password shows its reason and no field', async () => {
+    const reason = 'a world is already open';
+    const { root } = await joined({ answer: () => Promise.resolve({ ok: false, reason }) });
+    expect(status(root).textContent).toBe(reason);
+    expect(passwordField(root)).toBeNull();
+  });
+
+  it.each([
+    {
+      where: 'uri',
+      text: JSON.stringify(OTHER_PINNED),
+      next: OTHER_PINNED,
+    },
+    { where: 'db', text: 'realm-z', next: PINNED },
+  ] as const)('[lpw-14.10] typing in the $where field drops the password and its field', async (row) => {
+    const { root, openWorld } = await joined();
+    type(passwordField(root)!, TYPED);
+    type(field(root, row.where), row.text);
+    expect(passwordField(root)).toBeNull();
+    action(root, 'join').click();
+    await settle();
+    expect(openWorld).toHaveBeenCalledTimes(2);
+    expect(openWorld.mock.lastCall![0]).toEqual(row.next);
+    expect(openWorld.mock.lastCall![1]).toBeUndefined();
+  });
+
+  it('[lpw-14.10] opening a stored address drops the password and its field', async () => {
+    const { root, openWorld } = await joined({
+      stored: storedList(entryAt(0)),
+      answer: (entry) =>
+        entry.fingerprint === undefined ? Promise.resolve({ ok: true }) : asks('required'),
+    });
+    type(passwordField(root)!, TYPED);
+    storedButtons(root)[0]!.click();
+    await settle();
+    expect(passwordField(root)).toBeNull();
+    expect(openWorld.mock.lastCall![0]).toEqual(entryAt(0));
+    expect(openWorld.mock.lastCall![1]).toBeUndefined();
+
+    action(root, 'join').click();
+    await settle();
+    expect(openWorld).toHaveBeenCalledTimes(3);
+    expect(openWorld.mock.lastCall![0]).toEqual(PINNED);
+    expect(openWorld.mock.lastCall![1]).toBeUndefined();
+  });
+
+  // The address field still holds the first invite, so it cannot say whose password is asked for.
+  it('[lpw-14.10] a stored address that asks gets an empty field and its own password', async () => {
+    const { root, openWorld } = await joined({ stored: storedList(OTHER_PINNED) });
+    type(passwordField(root)!, 'for the first world');
+    storedButtons(root)[0]!.click();
+    await settle();
+    expect(openWorld.mock.lastCall![1]).toBeUndefined();
+    expect(passwordField(root)?.value).toBe('');
+    type(passwordField(root)!, TYPED);
+    action(root, 'join').click();
+    await settle();
+    expect(openWorld.mock.lastCall).toEqual([OTHER_PINNED, TYPED]);
+  });
+
+  it('[lpw-14.10] stores nothing while asking, then the address without its password', async () => {
+    const { root, store, setItem } = await joined();
+    type(passwordField(root)!, TYPED);
+    expect(setItem).not.toHaveBeenCalled();
+    action(root, 'join').click();
+    await settle();
+    expect(savedEntries(store)).toEqual([PINNED]);
+    expect(JSON.stringify(setItem.mock.calls)).not.toContain(TYPED);
+  });
+
+  it.each([
+    'ArrowDown',
+    'ArrowUp',
+  ])('[lpw-14.10] %s reaches the password field among the other controls', async (key) => {
+    const { root } = await joined();
+    const controls = [
+      field(root, 'uri'),
+      field(root, 'db'),
+      passwordField(root)!,
+      action(root, 'join'),
+      action(root, 'close'),
+    ];
+    field(root, 'uri').focus();
+    const visited = new Set<Element | null>();
+    for (let i = 0; i < controls.length; i += 1) {
+      press(key);
+      visited.add(document.activeElement);
+    }
+    expect(controls.map((control) => visited.has(control))).toEqual(controls.map(() => true));
+    expect(document.activeElement).toBe(field(root, 'uri'));
+  });
+
+  it('[lpw-14.10] sets no style attribute while the password field is shown', async () => {
+    const { root } = await joined();
+    expect(passwordField(root)).not.toBeNull();
+    expect(root.querySelectorAll('[style]')).toHaveLength(0);
   });
 });
