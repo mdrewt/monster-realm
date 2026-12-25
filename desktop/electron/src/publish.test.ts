@@ -218,6 +218,8 @@ const PRE_PUBLISH_PATH = `${DB_PATH}/pre_publish`;
 const UPGRADE_PATH = `${DB_PATH}?policy=BreakClients&token=${PLAN_TOKEN}`;
 const SYNC_PATH = `${DB_PATH}/call/sync_content`;
 const ADMIT_PATH = `${DB_PATH}/call/set_world_access`;
+const NAMES_PATH = `${DB_PATH}/call/set_world_names`;
+const NAME = `spki:${'a1'.repeat(32)}/${DB}`;
 
 const ok = (value: unknown): HostAnswer => ({ status: 200, body: JSON.stringify(value) });
 const MINT = ok({ identity: IDENTITY, token: MINTED_TOKEN });
@@ -424,6 +426,19 @@ describe('the requests of an owner session', () => {
     ]);
   });
 
+  it('nameWorld gives the names through set_world_names as the owner', async () => {
+    const host = fakeHost();
+    await (await openOn(host)).nameWorld(DB, OWNER_TOKEN, [NAME, 'ip:192.0.2.1:24000']);
+    expect(host.sent.slice(1).map(shown)).toEqual([
+      asOwner(
+        'POST',
+        NAMES_PATH,
+        'application/json',
+        Buffer.from(`[["${NAME}","ip:192.0.2.1:24000"]]`),
+      ),
+    ]);
+  });
+
   it('[lpw-13.4] upgradeDatabase asks for the plan, then publishes with its token', async () => {
     const host = fakeHost();
     await (await openOn(host)).upgradeDatabase(DB, OWNER_TOKEN, WASM);
@@ -533,6 +548,7 @@ const METHODS: readonly { readonly name: string; readonly call: Call }[] = [
   { name: 'upgradeDatabase', call: (s, db, token) => s.upgradeDatabase(db, token, WASM) },
   { name: 'syncContent', call: (s, db, token) => s.syncContent(db, token) },
   { name: 'admit', call: (s, db, token) => s.admit(db, token, PLAYER) },
+  { name: 'nameWorld', call: (s, db, token) => s.nameWorld(db, token, [NAME]) },
 ];
 
 const LONGEST_TOKEN = `a.b.${'c'.repeat(4092)}`;
@@ -594,6 +610,34 @@ describe('the identity admit takes', () => {
   });
 });
 
+describe('the names nameWorld takes', () => {
+  it.each([
+    { label: 'an empty name', names: [''] },
+    { label: 'a name of 257 characters', names: ['a'.repeat(257)] },
+    { label: 'a name with a space', names: ['a b'] },
+    { label: 'a name ending in a line break', names: ['a\n'] },
+    { label: 'a name with DEL', names: [`a${String.fromCharCode(0x7f)}`] },
+    { label: 'a name beyond ASCII', names: [`a${String.fromCharCode(0xe9)}`] },
+    { label: 'a numeric name', names: [7] },
+    { label: 'a bad name after a good one', names: [NAME, 'a b'] },
+    { label: 'a bare name', names: NAME },
+    { label: 'null', names: null },
+    { label: 'an object', names: { 0: NAME, length: 1 } },
+  ])('sends nothing for $label', async ({ names }) => {
+    const host = fakeHost();
+    const session = await openOn(host);
+    await refusalOf(session.nameWorld(DB, OWNER_TOKEN, names as unknown as string[]));
+    expect(host.sent).toHaveLength(1);
+  });
+
+  it('sends the first and the last visible character and a name of 256', async () => {
+    const names = ['!', '~', 'a'.repeat(256)];
+    const host = fakeHost();
+    await (await openOn(host)).nameWorld(DB, OWNER_TOKEN, names);
+    expect(host.sent.at(-1)?.body).toBe(JSON.stringify([names]));
+  });
+});
+
 // --- what a refusal says -----------------------------------------------------------------------
 
 /** Each request a session sends as the owner: the call that sends it, and its path. */
@@ -632,6 +676,12 @@ const REQUESTS: readonly {
     name: 'set_world_access',
     call: (s) => s.admit(DB, OWNER_TOKEN, PLAYER),
     path: ADMIT_PATH,
+  },
+  {
+    tag: 'lpw-13.1',
+    name: 'set_world_names',
+    call: (s) => s.nameWorld(DB, OWNER_TOKEN, [NAME]),
+    path: NAMES_PATH,
   },
 ];
 
@@ -719,6 +769,15 @@ describe('a refusal, its step', () => {
       await said(ADMIT_PATH, (s) => s.admit(DB, OWNER_TOKEN, PLAYER)),
     ];
     expect(new Set(messages).size).toBe(3);
+  });
+
+  it('a refused nameWorld names its step and shows neither token', async () => {
+    const body = `${OWNER_TOKEN} and ${MINTED_TOKEN}`;
+    const host = fakeHost({ [NAMES_PATH]: async () => ({ status: 530, body }) });
+    const message = await refusalOf((await openOn(host)).nameWorld(DB, OWNER_TOKEN, [NAME]));
+    expect(message.startsWith('naming the world:')).toBe(true);
+    expectNoToken(message, OWNER_TOKEN);
+    expectNoToken(message, MINTED_TOKEN);
   });
 
   it('[lpw-13.2] quotes no unreadable plan through a parser message', async () => {

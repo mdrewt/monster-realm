@@ -465,7 +465,7 @@ describe('address form: stored addresses', () => {
   });
 
   it('[lpw-11.5] shows a stored uri holding markup as text, creating no img', () => {
-    const uri = 'ws://h/<img/src=x/onerror=alert(1)>/';
+    const uri = 'wss://h/<img/src=x/onerror=alert(1)>/';
     expect(() => resolveConnectionConfig({ connection: { uri, db: DB } }, false)).not.toThrow();
     const { root } = harness({ stored: storedList({ uri, db: DB }) });
     const buttons = storedButtons(root);
@@ -521,5 +521,79 @@ describe('address form: stored addresses', () => {
       { uri: URI, db: DB },
       { uri: URI, db: 'realm-a' },
     ]);
+  });
+});
+
+describe('address form: addresses with a fingerprint', () => {
+  const MIDDLE_DOT = String.fromCharCode(0x00b7);
+  const TLS_URI = 'wss://203.0.113.5:24000';
+  const PIN = 'a1b2c3d4'.repeat(8);
+  const OTHER_PIN = '0f'.repeat(32);
+  const UNPINNED: WorldEntry = { uri: TLS_URI, db: DB };
+  const PINNED: WorldEntry = { ...UNPINNED, fingerprint: PIN };
+  const OTHER_PINNED: WorldEntry = { ...UNPINNED, fingerprint: OTHER_PIN };
+
+  const labelOf = (...parts: readonly string[]): string => parts.join(` ${MIDDLE_DOT} `);
+  const PINNED_LABEL = labelOf(TLS_URI, DB, `pinned ${PIN.slice(0, 8)}`);
+  const labels = (root: HTMLElement): string[] =>
+    storedButtons(root).map((b) => b.textContent ?? '');
+
+  it('[lpw-18.3] a pasted invite opens its uri, db and fingerprint', async () => {
+    const { root, openWorld } = harness();
+    fill(root, JSON.stringify(PINNED), '');
+    press('Enter');
+    await settle();
+    expect(openWorld.mock.calls).toEqual([[PINNED]]);
+  });
+
+  it('[lpw-18.3] an opened invite is stored first with its fingerprint and labelled pinned', async () => {
+    const { root, store } = harness({ stored: storedList(entryAt(0)) });
+    fill(root, JSON.stringify(PINNED), '');
+    press('Enter');
+    await settle();
+    expect(savedEntries(store)).toEqual([PINNED, entryAt(0)]);
+    expect(labels(root)).toEqual([PINNED_LABEL, labelOf(entryAt(0).uri, entryAt(0).db)]);
+  });
+
+  it('[lpw-18.3] a stored pinned address opens with its fingerprint', async () => {
+    const { root, openWorld } = harness({ stored: storedList(PINNED) });
+    storedButtons(root)[0]!.click();
+    await settle();
+    expect(openWorld.mock.calls).toEqual([[PINNED]]);
+  });
+
+  it('[lpw-18.3] the same uri and db with two fingerprints and with none are three addresses', async () => {
+    const { root, store } = harness({ stored: storedList(UNPINNED, PINNED, OTHER_PINNED) });
+    expect(labels(root)).toEqual([
+      labelOf(TLS_URI, DB),
+      PINNED_LABEL,
+      labelOf(TLS_URI, DB, `pinned ${OTHER_PIN.slice(0, 8)}`),
+    ]);
+    storedButtons(root)[1]!.click();
+    await settle();
+    expect(savedEntries(store)).toEqual([PINNED, UNPINNED, OTHER_PINNED]);
+  });
+
+  it('[lpw-18.3] a stored address whose fingerprint is not 64 lowercase hex is dropped', () => {
+    const { root } = harness({
+      stored: storedList(
+        { ...UNPINNED, fingerprint: PIN.toUpperCase() },
+        { ...UNPINNED, fingerprint: PIN.slice(1) },
+        { ...UNPINNED, fingerprint: '' },
+        { ...UNPINNED, fingerprint: null },
+        PINNED,
+      ),
+    });
+    expect(labels(root)).toEqual([PINNED_LABEL]);
+  });
+
+  it('[lpw-18.4] a typed ws: address on the LAN shows the client`s reason and opens nothing', async () => {
+    const uri = 'ws://192.168.1.5:3000';
+    const { root, openWorld } = harness();
+    fill(root, uri, DB);
+    press('Enter');
+    await settle();
+    expect(status(root).textContent).toBe(resolverReason(uri, DB));
+    expect(openWorld).not.toHaveBeenCalled();
   });
 });

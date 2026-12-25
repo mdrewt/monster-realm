@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 
+use serde::Deserialize;
 use shell_core::{
     content_security_policy, document_script, overlay_open_allowed, private_document, world_origin,
     OPEN_OVERLAY_GAP_MS,
@@ -60,15 +61,44 @@ pub struct World {
     pub script: String,
 }
 
+/// Why this app opens no address that carries a certificate fingerprint.
+const PIN_NOT_ENFORCED: &str =
+    "this app cannot check a server's certificate fingerprint; join this server with the app that can";
+
 /// The world at `uri` and `db`, or the reason `shell_core::world_origin` refuses the address.
 /// This process cannot run the client's resolver, so an address the resolver refuses and
 /// `world_origin` accepts opens a window whose client refuses the document at boot.
-pub fn world_for(uri: &str, db: &str) -> Result<World, &'static str> {
+///
+/// `pinned` says the address came with a certificate fingerprint. The system webview gives this
+/// app no say over which certificate a connection takes, so it cannot hold a server to one: a
+/// pinned address is refused whatever it is, never opened with the fingerprint left out.
+pub fn world_for(uri: &str, db: &str, pinned: bool) -> Result<World, &'static str> {
+    if pinned {
+        return Err(PIN_NOT_ENFORCED);
+    }
     let origin = world_origin(uri).map_err(|refusal| refusal.reason())?;
     Ok(World {
         policy: content_security_policy(&origin),
         script: document_script(&private_document(uri, db)),
     })
+}
+
+/// A typed address as the launcher sends it: these two strings, and whether it came with a
+/// certificate fingerprint. Any other member is refused.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    pub uri: String,
+    pub db: String,
+    /// Whether the entry has a `fingerprint` member, whatever its value: `null` and a malformed
+    /// one count, so no spelling of a pinned address is opened as an unpinned one.
+    #[serde(default, rename = "fingerprint", deserialize_with = "member_present")]
+    pub pinned: bool,
+}
+
+/// `true` for a member that is there, read past whatever it holds.
+fn member_present<'de, D: serde::Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
+    serde::de::IgnoredAny::deserialize(value).map(|_| true)
 }
 
 /// The directory the last `--user-data-dir=<path>` argument names, when its path is not empty.

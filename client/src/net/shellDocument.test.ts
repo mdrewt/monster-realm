@@ -118,15 +118,17 @@ const HARD_STRINGS: readonly string[] = [
 const docOf = (uri: string, db: string, kind?: TargetKind): ShellDocument =>
   kind === undefined ? { connection: { uri, db } } : { connection: { uri, db, kind } };
 
-const arbScheme = fc.constantFrom('ws', 'wss', 'WS', 'Wss');
-const arbAuthority = fc.constantFrom(
-  '127.0.0.1:3000',
-  'play.example',
-  'play.example:443',
-  '[::1]:3000',
-  'localhost:3000',
-  'Play.Example',
-);
+const LOOPBACK_AUTHORITIES = ['127.0.0.1:3000', '[::1]:3000', 'localhost:3000'] as const;
+/** An origin the resolver accepts: `ws:` to a loopback host, `wss:` to any host. */
+const arbOrigin = fc
+  .oneof(
+    fc.tuple(fc.constantFrom('ws', 'WS'), fc.constantFrom(...LOOPBACK_AUTHORITIES)),
+    fc.tuple(
+      fc.constantFrom('wss', 'Wss'),
+      fc.constantFrom(...LOOPBACK_AUTHORITIES, 'play.example', 'play.example:443', 'Play.Example'),
+    ),
+  )
+  .map(([scheme, authority]) => `${scheme}://${authority}`);
 const arbSegment = fc
   .array(
     fc.oneof(
@@ -156,8 +158,8 @@ const arbPath = fc.option(
 );
 const arbPad = fc.constantFrom('', ' ', '  ', '\t', '\n ');
 const arbUri = fc
-  .tuple(arbPad, arbScheme, arbAuthority, arbPath, arbPad)
-  .map(([a, s, h, p, b]) => `${a}${s}://${h}${p}${b}`);
+  .tuple(arbPad, arbOrigin, arbPath, arbPad)
+  .map(([a, o, p, b]) => `${a}${o}${p}${b}`);
 const arbDb = fc
   .tuple(
     arbPad,

@@ -74,6 +74,12 @@ interface PrivateDocumentCase extends NamedCase {
   readonly db: string;
   readonly expect: string;
 }
+interface PinnedDocumentCase extends NamedCase {
+  readonly uri: string;
+  readonly db: string;
+  readonly fingerprint: string;
+  readonly expect: { readonly document: string } | { readonly refused: string };
+}
 interface ExternalCase extends NamedCase {
   readonly url: string;
   readonly expect: boolean;
@@ -124,6 +130,18 @@ describe('shell-core vectors through the wasm build', () => {
     expectAllPass<PrivateDocumentCase>('private_document', (c) =>
       same(c.expect, core.private_document(c.uri, c.db)),
     );
+  });
+
+  it('[lpw-18.3] pinned_document is the exact document with its fingerprint or throws the exact reason', () => {
+    expectAllPass<PinnedDocumentCase>('pinned_document', (c) => {
+      let got: { document: string } | { refused: string };
+      try {
+        got = { document: core.pinned_document(c.uri, c.db, c.fingerprint) };
+      } catch (error) {
+        got = { refused: reasonOf(error) };
+      }
+      return same(JSON.stringify(c.expect), JSON.stringify(got));
+    });
   });
 
   it('[lpw-11.3] external_allowed admits only the store page', () => {

@@ -1,6 +1,6 @@
-// The launcher's address check: an address is an object holding `uri` and `db` alone, checked
-// in a fixed order, then handed to the client's own resolver; what comes out is a `{ uri, db }`
-// entry and nothing else, so a typed or pasted address can never pick its own kind.
+// The launcher's address check: an address is an object holding `uri`, `db` and, from an invite,
+// `fingerprint`, checked in a fixed order, then handed to the client's own resolver; what comes
+// out holds those and nothing else, so a typed or pasted address can never pick its own kind.
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { resolveConnectionConfig } from '../../../client/src/net/connectionConfig';
@@ -12,10 +12,15 @@ const DB = 'realm-x';
 const NOT_OBJECT = 'an address must be an object holding uri and db';
 const KIND_FIELD = 'an address may not carry a kind field';
 const TELEMETRY_FIELD = 'an address may not carry a telemetry field';
-const ONLY_URI_DB = 'an address may hold only uri and db';
+const UNKNOWN_KEY = 'an address may hold only uri, db and a fingerprint';
 const AS_TEXT = 'an address must hold uri and db as text';
 const TOO_LONG = 'the address is too long';
 const NOT_PASTE = 'the pasted text is not an address: paste a JSON object holding uri and db';
+const BAD_PIN = 'the fingerprint must be 64 characters of 0-9 and a-f, as an invite prints it';
+const PIN_NEEDS_TLS = 'an address with a fingerprint must start with wss://';
+
+const TLS_URI = 'wss://203.0.113.5:24000';
+const PIN = 'a1b2c3d4'.repeat(8);
 
 /** The message the client's resolver throws for this uri and db in a production build. */
 function resolverReason(uri: string, db: string): string {
@@ -42,10 +47,13 @@ function withOwn(
   return obj;
 }
 
-/** Any answer is a non-empty reason, or an entry holding exactly two own string keys. */
+/** Any answer is a non-empty reason, or an entry holding exactly uri, db and a given fingerprint. */
 function expectWellFormed(input: unknown, result: WorldEntryResult): void {
   if (result.ok) {
-    expect(Reflect.ownKeys(result.entry).sort()).toEqual(['db', 'uri']);
+    const pinned = Object.hasOwn(input as object, 'fingerprint');
+    expect(Reflect.ownKeys(result.entry).sort()).toEqual(
+      pinned ? ['db', 'fingerprint', 'uri'] : ['db', 'uri'],
+    );
     expect(typeof result.entry.uri).toBe('string');
     expect(typeof result.entry.db).toBe('string');
   } else {
@@ -80,7 +88,7 @@ describe('worldEntryFromValue: accepting an address', () => {
   });
 
   it('[lpw-11.5] accepts a uri of exactly 2048 characters and a db of exactly 128', () => {
-    const uri = `ws://hh/${'a/'.repeat(1020)}`;
+    const uri = `wss://h/${'a/'.repeat(1020)}`;
     const db = 'd'.repeat(128);
     expect(uri.length).toBe(2048);
     expect(worldEntryFromValue({ uri, db })).toEqual({ ok: true, entry: { uri, db } });
@@ -129,9 +137,8 @@ describe('worldEntryFromValue: refusing an address', () => {
     expect(worldEntryFromValue({ kind: 'private' })).toEqual(refusal(KIND_FIELD));
   });
 
-  // fingerprint and host are fields the resolver itself accepts; the launcher does not.
+  // host is a field the resolver itself accepts; the launcher does not.
   it.each([
-    { label: 'fingerprint', obj: withOwn('fingerprint', 'abcDEF_123') },
     { label: 'host', obj: withOwn('host', 'desktop') },
     { label: 'connection', obj: withOwn('connection', { uri: URI, db: DB }) },
     { label: 'a symbol key', obj: withOwn(Symbol('extra'), 1) },
@@ -142,11 +149,23 @@ describe('worldEntryFromValue: refusing an address', () => {
       obj: JSON.parse(`{"uri":"${URI}","db":"${DB}","__proto__":{}}`) as unknown,
     },
   ])('[lpw-11.5] refuses an address holding $label besides uri and db', ({ obj }) => {
-    expect(worldEntryFromValue(obj)).toEqual(refusal(ONLY_URI_DB));
+    expect(worldEntryFromValue(obj)).toEqual(refusal(UNKNOWN_KEY));
+  });
+
+  it('[lpw-11.5] gives an unknown key a reason of its own', () => {
+    expect([
+      NOT_OBJECT,
+      KIND_FIELD,
+      TELEMETRY_FIELD,
+      AS_TEXT,
+      TOO_LONG,
+      BAD_PIN,
+      PIN_NEEDS_TLS,
+    ]).not.toContain(UNKNOWN_KEY);
   });
 
   it('[lpw-11.5] checks other keys before the uri and db types', () => {
-    expect(worldEntryFromValue({ uri: 5, db: DB, extra: 'x' })).toEqual(refusal(ONLY_URI_DB));
+    expect(worldEntryFromValue({ uri: 5, db: DB, extra: 'x' })).toEqual(refusal(UNKNOWN_KEY));
   });
 
   it.each([
@@ -171,7 +190,7 @@ describe('worldEntryFromValue: refusing an address', () => {
   });
 
   it('[lpw-11.5] refuses a uri of 2049 characters the resolver would accept', () => {
-    const uri = `ws://hhh/${'a/'.repeat(1020)}`;
+    const uri = `wss://hh/${'a/'.repeat(1020)}`;
     expect(uri.length).toBe(2049);
     expect(() => resolveConnectionConfig({ connection: { uri, db: DB } }, false)).not.toThrow();
     expect(worldEntryFromValue({ uri, db: DB })).toEqual(refusal(TOO_LONG));
@@ -254,7 +273,7 @@ describe('worldEntryFromText', () => {
 
   it('[lpw-11.5] refuses pasted JSON whose __proto__ key hides a kind', () => {
     const text = `{"__proto__":{"kind":"official"},"uri":"${URI}","db":"${DB}"}`;
-    expect(worldEntryFromText(text)).toEqual(refusal(ONLY_URI_DB));
+    expect(worldEntryFromText(text)).toEqual(refusal(UNKNOWN_KEY));
   });
 
   it('[lpw-11.5] refuses pasted JSON the resolver refuses, with its reason', () => {
@@ -263,8 +282,105 @@ describe('worldEntryFromText', () => {
   });
 });
 
-const EXTRA_KEYS = ['kind', 'telemetry', 'fingerprint', 'host', 'connection', '__proto__'] as const;
-const VALID_URIS = [URI, 'wss://realm.example/', 'ws://localhost:3000/', ' ws://h:1 '] as const;
+describe('worldEntry: an address with a fingerprint', () => {
+  it('[lpw-18.3] accepts a wss: address with a fingerprint as exactly those three values', () => {
+    expect(worldEntryFromValue({ uri: TLS_URI, db: DB, fingerprint: PIN })).toStrictEqual({
+      ok: true,
+      entry: { uri: TLS_URI, db: DB, fingerprint: PIN },
+    });
+  });
+
+  it('[lpw-18.3] answers an address without a fingerprint with no fingerprint key', () => {
+    expect(worldEntryFromValue({ uri: TLS_URI, db: DB })).toStrictEqual({
+      ok: true,
+      entry: { uri: TLS_URI, db: DB },
+    });
+  });
+
+  it('[lpw-18.3] accepts the pasted JSON of an invite', () => {
+    const text = `{"uri":"${TLS_URI}","db":"${DB}","fingerprint":"${PIN}"}`;
+    expect(worldEntryFromText(text)).toStrictEqual({
+      ok: true,
+      entry: { uri: TLS_URI, db: DB, fingerprint: PIN },
+    });
+  });
+
+  it.each([
+    { label: '63 characters', fingerprint: PIN.slice(1) },
+    { label: '65 characters', fingerprint: `${PIN}0` },
+    { label: 'upper-case hex', fingerprint: PIN.toUpperCase() },
+    { label: 'a g', fingerprint: `g${PIN.slice(1)}` },
+    { label: 'a leading space', fingerprint: ` ${PIN}` },
+    { label: 'a trailing newline', fingerprint: `${PIN}\n` },
+    { label: 'no characters', fingerprint: '' },
+    { label: 'a number', fingerprint: 7 },
+    { label: 'null', fingerprint: null },
+    { label: 'undefined as an own property', fingerprint: undefined },
+    { label: 'an array holding a good one', fingerprint: [PIN] },
+  ])('[lpw-18.3] refuses a fingerprint that is $label', ({ fingerprint }) => {
+    expect(worldEntryFromValue({ uri: TLS_URI, db: DB, fingerprint })).toEqual(refusal(BAD_PIN));
+  });
+
+  it('[lpw-18.3] refuses a fingerprint on a ws: address, loopback included', () => {
+    expect(worldEntryFromValue({ uri: URI, db: DB }).ok, 'control: accepted unpinned').toBe(true);
+    expect(worldEntryFromValue({ uri: URI, db: DB, fingerprint: PIN })).toEqual(
+      refusal(PIN_NEEDS_TLS),
+    );
+  });
+
+  it('[lpw-18.3] accepts a pinned address whose scheme is upper case', () => {
+    const uri = 'WSS://play.example/';
+    expect(worldEntryFromValue({ uri, db: DB, fingerprint: PIN })).toEqual({
+      ok: true,
+      entry: { uri, db: DB, fingerprint: PIN },
+    });
+  });
+
+  it.each([
+    { key: 'kind', value: 'private', reason: KIND_FIELD },
+    { key: 'telemetry', value: true, reason: TELEMETRY_FIELD },
+    { key: 'host', value: 'desktop', reason: UNKNOWN_KEY },
+  ])('[lpw-18.3] still refuses $key beside a fingerprint', ({ key, value, reason }) => {
+    const pinned = { uri: TLS_URI, db: DB, fingerprint: PIN, [key]: value };
+    expect(worldEntryFromValue(pinned)).toEqual(refusal(reason));
+  });
+
+  it('[lpw-18.3] accepts any fingerprint value exactly when it is 64 lowercase hex characters', () => {
+    fc.assert(
+      fc.property(
+        fc.oneof(
+          fc.stringMatching(/^[0-9a-f]{64}$/),
+          fc.stringMatching(/^[0-9a-fA-F]{62,66}$/),
+          fc.anything(),
+        ),
+        (fingerprint) => {
+          const good = typeof fingerprint === 'string' && /^[0-9a-f]{64}$/.test(fingerprint);
+          expect(worldEntryFromValue({ uri: TLS_URI, db: DB, fingerprint })).toEqual(
+            good ? { ok: true, entry: { uri: TLS_URI, db: DB, fingerprint } } : refusal(BAD_PIN),
+          );
+        },
+      ),
+    );
+  });
+});
+
+describe('worldEntry: a ws: address beyond loopback', () => {
+  it.each([
+    'ws://192.168.1.5:3000',
+    'ws://play.example/',
+    'ws://127.0.0.1.example.com/',
+  ])('[lpw-18.4] refuses %s with the client`s own reason, and accepts it over wss:', (uri) => {
+    expect(worldEntryFromValue({ uri, db: DB })).toEqual(refusal(resolverReason(uri, DB)));
+    const secure = uri.replace('ws:', 'wss:');
+    expect(worldEntryFromValue({ uri: secure, db: DB })).toEqual({
+      ok: true,
+      entry: { uri: secure, db: DB },
+    });
+  });
+});
+
+const EXTRA_KEYS = ['kind', 'telemetry', 'host', 'connection', '__proto__'] as const;
+const VALID_URIS = [URI, 'wss://realm.example/', 'ws://localhost:3000/', ' wss://h:1 '] as const;
 const validDb = fc
   .stringMatching(/^[A-Za-z0-9_-]{1,40}$/)
   .filter((db) => db.toLowerCase() !== 'monster-realm');
@@ -316,7 +432,7 @@ describe('worldEntry properties', () => {
           } else if (extras.includes('telemetry')) {
             expect(result).toEqual(refusal(TELEMETRY_FIELD));
           } else if (extras.length > 0) {
-            expect(result).toEqual(refusal(ONLY_URI_DB));
+            expect(result).toEqual(refusal(UNKNOWN_KEY));
           } else {
             expect(result).toEqual({ ok: true, entry: { uri: uri.trim(), db } });
           }

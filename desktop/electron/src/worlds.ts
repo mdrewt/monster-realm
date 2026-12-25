@@ -2,8 +2,9 @@
 // shell drew. `world.json` is the host's (./host); `state.json` holds the name the player gave,
 // the module the data was last published with and, while an upgrade is unfinished, the module it
 // was moving to; `owner-token` is the credential that published the world, kept for the user
-// alone. The copy of a world's data made before an upgrade lives beside the worlds, never inside
-// one, and never holds the token.
+// alone; `tls/` holds the world's key and certificate (./worldCert) and `tls/named` the
+// fingerprint the world was last told its name by. The copy of a world's data made before an
+// upgrade lives beside the worlds, never inside one, and holds neither the token nor the key.
 //
 // docs/DECISIONS.md "A world's upgrade is undone from a copy, by one file's say".
 import { execFileSync } from 'node:child_process';
@@ -61,10 +62,11 @@ const HASH = /^[0-9a-f]{64}$/;
 /** More than either of a world's two records ever holds. */
 const RECORD_MAX_BYTES = 65_536;
 
-/** The text of a world's `state.json` or `world.json` at `path`, or `undefined` unless it is a
- *  plain file of at most 64 KiB. Opened without following a link and without waiting: a pipe or
- *  an endless file put there must not hold up the process that lists the worlds. */
-function recordOf(path: string): string | undefined {
+/** The text of one of a world's records at `path` (`state.json`, `world.json`, a certificate),
+ *  or `undefined` unless it is a plain file of at most 64 KiB. Opened without following a link
+ *  and without waiting: a pipe or an endless file put there must not hold up the process that
+ *  lists the worlds. */
+export function recordOf(path: string): string | undefined {
   let fd: number | undefined;
   try {
     fd = openSync(
@@ -239,7 +241,7 @@ function flushDirectory(path: string): void {
 }
 
 /** Write `path` whole or not at all, for the user alone, and have it on disk before returning. */
-function writeWholeSync(path: string, text: string): void {
+export function writeWholeSync(path: string, text: string): void {
   const scratch = `${path}.tmp`;
   rmSync(scratch, { force: true });
   const fd = openSync(scratch, 'wx', 0o600);
@@ -336,10 +338,24 @@ export function nodeTokenDeps(): TokenDeps {
   };
 }
 
-const TOKEN_FILE = 'owner-token';
-const TOKEN_SCRATCH = 'owner-token.new';
-/** More than any token: a larger file is not read. */
-const TOKEN_FILE_MAX_BYTES = 8192;
+/** A file of a world's directory kept for the user alone. */
+export interface KeptFile {
+  /** Its name in the directory. */
+  readonly name: string;
+  /** What a refusal calls it: "the world's <called>". */
+  readonly called: string;
+  /** What a file that is too large is not: "it is not <a>". */
+  readonly a: string;
+  /** A larger file is not read. */
+  readonly maxBytes: number;
+}
+
+const OWNER_TOKEN: KeptFile = {
+  name: 'owner-token',
+  called: 'owner token',
+  a: 'a token',
+  maxBytes: 8192,
+};
 const SID = /S-1-\d+(?:-\d+)+/;
 
 /** A Windows system tool by its full path, so nothing on the search path stands in for it. */
@@ -348,14 +364,24 @@ function systemTool(name: string): string {
   return win32.join(root, 'System32', `${name}.exe`);
 }
 
-/** Write `<dir>/owner-token` for the user alone, whole or not at all, never over an existing
+/** The refusal of a kept file that is there and cannot be used. */
+export function keptFileRefusal(file: KeptFile, why: string): WorldRefusal {
+  return new WorldRefusal(`the world's ${file.called} cannot be used: ${why}`);
+}
+
+/** Write `<dir>/<file.name>` for the user alone, whole or not at all, never over an existing
  *  one. The file is closed to others while it is still empty: created 0600 on POSIX (and refused
  *  unless it reads back so); on Windows given an access list of the user's SID alone before the
- *  token is written. The token is in no command's argument and no error's message. */
-export function writeOwnerToken(dir: string, token: string, deps: TokenDeps): void {
-  const path = join(dir, TOKEN_FILE);
-  if (present(path)) throw new WorldRefusal('this world already has an owner token');
-  const scratch = join(dir, TOKEN_SCRATCH);
+ *  text is written. The text is in no command's argument and no error's message. */
+export function writeForUserAlone(
+  dir: string,
+  file: KeptFile,
+  text: string,
+  deps: TokenDeps,
+): void {
+  const path = join(dir, file.name);
+  if (present(path)) throw new WorldRefusal(`this world already has its ${file.called}`);
+  const scratch = `${path}.new`;
   rmSync(scratch, { force: true });
   try {
     closeSync(openSync(scratch, 'wx', 0o600));
@@ -369,7 +395,7 @@ export function writeOwnerToken(dir: string, token: string, deps: TokenDeps): vo
       if (deps.platform !== 'win32' && (fstatSync(fd).mode & 0o077) !== 0) {
         throw new Error('open to others');
       }
-      writeFileSync(fd, token);
+      writeFileSync(fd, text);
       fsyncSync(fd);
     } finally {
       closeSync(fd);
@@ -378,25 +404,25 @@ export function writeOwnerToken(dir: string, token: string, deps: TokenDeps): vo
     flushDirectory(dir);
   } catch {
     rmSync(scratch, { force: true });
-    throw new WorldRefusal("the world's owner token could not be kept for this user alone");
+    throw new WorldRefusal(`the world's ${file.called} could not be kept for this user alone`);
   }
 }
 
-/** The owner token of the world in `dir`, or `undefined` when there is no file. Throws a
- *  `WorldRefusal`, never quoting the file, when it is a link or not a regular file, when (POSIX)
- *  another user owns it or anyone else may read or write it, or when its text is not a token. */
-export function readOwnerToken(dir: string, deps: TokenDeps): string | undefined {
-  const path = join(dir, TOKEN_FILE);
+/** The text of `<dir>/<file.name>`, or `undefined` when there is no file. Throws a
+ *  `WorldRefusal`, never quoting the file, when it is a link or not a regular file, when it is
+ *  larger than `file.maxBytes`, or when (POSIX) another user owns it or anyone else may read or
+ *  write it. */
+export function readForUserAlone(dir: string, file: KeptFile, deps: TokenDeps): string | undefined {
+  const path = join(dir, file.name);
+  const refuse = (why: string): WorldRefusal => keptFileRefusal(file, why);
   let found: ReturnType<typeof lstatSync>;
   try {
     found = lstatSync(path);
-  } catch {
-    return undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw refuse('the file cannot be read');
   }
-  const refuse = (why: string): WorldRefusal =>
-    new WorldRefusal(`the world's owner token cannot be used: ${why}`);
   if (!found.isFile()) throw refuse('it is not a plain file');
-  let text: string;
   try {
     // Opened without following a link put there since the look above, and without waiting on one.
     const fd = openSync(
@@ -405,22 +431,34 @@ export function readOwnerToken(dir: string, deps: TokenDeps): string | undefined
     );
     try {
       const opened = fstatSync(fd);
-      if (!opened.isFile() || opened.size > TOKEN_FILE_MAX_BYTES) throw refuse('it is not a token');
+      if (!opened.isFile() || opened.size > file.maxBytes) throw refuse(`it is not ${file.a}`);
       if (deps.platform !== 'win32') {
         if (opened.uid !== process.getuid?.()) throw refuse('another user owns the file');
         if ((opened.mode & 0o077) !== 0) {
           throw refuse('other users can read the file; make it readable by you alone (mode 600)');
         }
       }
-      text = readFileSync(fd, 'utf8');
+      return readFileSync(fd, 'utf8');
     } finally {
       closeSync(fd);
     }
   } catch (error) {
     throw error instanceof WorldRefusal ? error : refuse('the file cannot be read');
   }
-  const token = text.trim();
-  if (!isTokenShaped(token)) throw refuse('it is not a token');
+}
+
+/** Write `<dir>/owner-token` (`writeForUserAlone`). */
+export function writeOwnerToken(dir: string, token: string, deps: TokenDeps): void {
+  writeForUserAlone(dir, OWNER_TOKEN, token, deps);
+}
+
+/** The owner token of the world in `dir`, or `undefined` when there is no file. Throws a
+ *  `WorldRefusal`, never quoting the file, when the file cannot be read for the user alone
+ *  (`readForUserAlone`) or its text is not a token. */
+export function readOwnerToken(dir: string, deps: TokenDeps): string | undefined {
+  const token = readForUserAlone(dir, OWNER_TOKEN, deps)?.trim();
+  if (token === undefined) return undefined;
+  if (!isTokenShaped(token)) throw keptFileRefusal(OWNER_TOKEN, 'it is not a token');
   return token;
 }
 
@@ -778,6 +816,33 @@ export async function admitPlayer(
   }
   await writeState(dir, { ...stateOf(dir), player: identity }, deps.files);
   return identity;
+}
+
+/** Tell the listed world `id` the name its certificate gives it, `spki:<fingerprint>/<db>`, as
+ *  its owner: the name a ticket or a binding made out to this world carries. The call replaces
+ *  the world's whole set of names, so it is sent once for a certificate: `<world>/tls/named`
+ *  records the fingerprint the world was last told, and nothing is sent while it holds this one.
+ *  Rejects, recording nothing, without the owner token or when the host refuses. */
+export async function nameWorld(
+  paths: WorldPaths,
+  id: string,
+  host: Endpoint,
+  fingerprint: string,
+  deps: PrepareDeps,
+): Promise<void> {
+  const dir = join(paths.worlds, id);
+  const named = join(dir, 'tls', 'named');
+  if (recordOf(named) === fingerprint) return;
+  const token = readOwnerToken(dir, deps.tokens);
+  if (token === undefined) throw new WorldRefusal("this world's owner token is missing");
+  const { db } = hostWorldOf(dir);
+  const session = await deps.session(host, publicKeyOf(dir));
+  try {
+    await session.nameWorld(db, token, [`spki:${fingerprint}/${db}`]);
+  } finally {
+    session.close();
+  }
+  await deps.files.writeWhole(named, fingerprint);
 }
 
 /** Remove the world `id`: the copies of its data first, its directory last, so a removal cut

@@ -186,7 +186,7 @@ const DOC_A: ShellDocument = {
 };
 /** A second target differing from DOC_A in both `uri` and `db`. */
 const DOC_B: ShellDocument = {
-  connection: { uri: 'ws://bravo.example:5050/', db: 'realm-bravo', kind: 'test' },
+  connection: { uri: 'wss://bravo.example:5050/', db: 'realm-bravo', kind: 'test' },
 };
 
 /** Put `doc` on the page global the way `/shell-config.js` does. */

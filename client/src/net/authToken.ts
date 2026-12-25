@@ -28,8 +28,9 @@
 // A non-auth failure (an unreachable or flaky host) never advances the counter at all, so
 // an outage can never cost the player their identity.
 
+import { resolveConnectionConfig } from './connectionConfig';
 import { storageKeys, storageMethod, targetKey } from './hostAccess';
-import type { TargetKind } from './shellDocument';
+import { readShellDocument, type TargetKind } from './shellDocument';
 
 /**
  * Credential rejections tolerated since the last successful connect before the stored token
@@ -107,13 +108,50 @@ export function isStoredCredentialRejected(err: unknown): boolean {
 }
 
 /**
- * Per-target storage key. Two axes because `uri` is the token's VALIDITY domain (the JWT is
+ * The storage key of a target's reconnect token.
+ *
+ * Without a fingerprint: two axes, because `uri` is the token's VALIDITY domain (the JWT is
  * verified host-level, so a token minted by one host is refused by another) and `db` its
  * USEFULNESS domain (state is per-database). hostAccess.ts's `targetKey` percent-encodes each
  * segment, which keeps two distinct targets on two distinct keys, and preserves case.
+ *
+ * With one (a server whose certificate the shell pinned): `spki:<fingerprint>` stands in the
+ * uri's place, so the key is the certificate's and the database's and a server that moves to
+ * another address keeps its returning players. No uri the resolver accepts spells that segment
+ * (each starts `ws://` or `wss://`), so a pinned key is never an unpinned target's.
  */
-function storageKey(uri: string, db: string): string {
-  return targetKey(KEY_PREFIX, uri, db);
+export function reconnectKey(uri: string, db: string, fingerprint: string | undefined): string {
+  return targetKey(KEY_PREFIX, fingerprint === undefined ? uri : `spki:${fingerprint}`, db);
+}
+
+/**
+ * The fingerprint the reconnect token of `(uri, db)` is keyed on, read from the page's own shell
+ * document on `host`; `undefined` keeps the token on `(uri, db)`.
+ *
+ * A fingerprint counts only where it was enforced: the document says the page runs in the desktop
+ * shell (a browser checks no pin, so there the address alone names the server), it names this
+ * same `uri` and `db`, and the `uri` is `wss:` (a pin is checked in a TLS handshake). No document,
+ * one that throws when read and one the resolver refuses all keep `(uri, db)`. The document was
+ * judged for this build when the client started; here it is resolved as a development build
+ * would, because only those three fields are read and the answer for an absent document is the
+ * same.
+ */
+function pinnedFingerprint(
+  host: TokenStorageHost | undefined,
+  uri: string,
+  db: string,
+): string | undefined {
+  if (typeof host !== 'object' || host === null) return undefined;
+  try {
+    const doc = readShellDocument(host);
+    if (doc === undefined) return undefined;
+    const target = resolveConnectionConfig(doc, true);
+    const pinned =
+      target.desktop && target.uri === uri && target.db === db && new URL(uri).protocol === 'wss:';
+    return pinned ? target.fingerprint : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -166,9 +204,11 @@ export function forgetDeviceTokens(host: TokenStorageHost | undefined): void {
 /**
  * Build the per-connection-target credential gate.
  *
- * `host` is the object that may expose the two storage areas, and `persistence` picks the one
- * this gate uses. It never reads or writes the other: a blocked area is an anonymous connect,
- * never a fall back to the other area.
+ * `host` is the object that may expose the two storage areas and the page's shell document, and
+ * `persistence` picks the area this gate uses. The token is kept under `reconnectKey` of the
+ * target, with the fingerprint of a server the desktop shell pinned (`pinnedFingerprint`) and
+ * with none for every other target. It never reads or writes the other area: a blocked area is an
+ * anonymous connect, never a fall back to the other one.
  *
  * `'tab'` is `sessionStorage`: the token survives a reload, and a second tab is an independent
  * identity (identity hygiene, and one token per tab bounds the open token-wedge residual).
@@ -184,7 +224,7 @@ export function createAuthTokenGate(
   host: TokenStorageHost | undefined,
   persistence: TokenPersistence,
 ): AuthTokenGate {
-  const key = storageKey(uri, db);
+  const key = reconnectKey(uri, db, pinnedFingerprint(host, uri, db));
   // `=== 'device'` is the fail-closed side: any other value keeps the token per tab.
   const area = persistence === 'device' ? 'localStorage' : 'sessionStorage';
   let rejectionsSinceSuccess = 0;

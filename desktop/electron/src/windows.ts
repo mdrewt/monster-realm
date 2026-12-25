@@ -33,10 +33,17 @@ function windowOptions(
 }
 
 /** The game window: hardened, with the world's document handed to its preload as one argument
- *  (percent-encoded, so no character of an address is read as a switch or splits the argument). */
-export function gameWindowOptions(preload: string, documentJson: string): WindowOptions {
+ *  (percent-encoded, so no character of an address is read as a switch or splits the argument).
+ *  `partition` names the session the window's page runs in when it is not the default one: a
+ *  pinned world's (./tlsPin). */
+export function gameWindowOptions(
+  preload: string,
+  documentJson: string,
+  partition?: string,
+): WindowOptions {
   return windowOptions(preload, 'Monster Realm', {
     additionalArguments: [SHELL_DOC_ARG + encodeURIComponent(documentJson)],
+    ...(partition === undefined ? {} : { partition }),
   });
 }
 

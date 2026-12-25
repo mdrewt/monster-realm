@@ -27,6 +27,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WorldRefusal } from './host';
 import type { Endpoint } from './hostGate';
 import { type OwnerSession, PublishRefusal } from './publish';
+import { ensureWorldCert, type WorldCert, withWorldCert } from './worldCert';
 import {
   admitPlayer,
   CANNOT_OPEN,
@@ -36,6 +37,7 @@ import {
   type EmbeddedModule,
   embeddedModule,
   listWorlds,
+  nameWorld,
   nodeCreateDeps,
   nodeTokenDeps,
   nodeWorldFiles,
@@ -54,6 +56,24 @@ import {
   writeOwnerToken,
 } from './worlds';
 
+const FAULTS = vi.hoisted(() => ({
+  /** The path a look at (`lstatSync`) fails, and the code it fails with. */
+  lstat: undefined as { readonly path: string; readonly code: string } | undefined,
+}));
+
+/** The real file system, but for the one fault a test sets. */
+vi.mock('node:fs', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs')>();
+  const lstat = (...args: Parameters<typeof real.lstatSync>) => {
+    const fault = FAULTS.lstat;
+    if (fault !== undefined && args[0] === fault.path) {
+      throw Object.assign(new Error(`${fault.code}: lstat '${fault.path}'`), { code: fault.code });
+    }
+    return real.lstatSync(...args);
+  };
+  return { ...real, lstatSync: lstat as typeof real.lstatSync };
+});
+
 const POSIX = process.platform !== 'win32';
 const posixIt = it.skipIf(!POSIX);
 const ID = '0123456789abcdef';
@@ -66,6 +86,7 @@ const REASON = 'the host answered 530: only the owner may do this';
 const cleanups: (() => void | Promise<void>)[] = [];
 
 afterEach(async () => {
+  FAULTS.lstat = undefined;
   vi.unstubAllEnvs();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
@@ -205,7 +226,7 @@ const programOf = (world: Fixture): string =>
 
 // --- the host, its owner session and an open --------------------------------------------------
 
-type CallName = 'createDatabase' | 'upgradeDatabase' | 'syncContent' | 'admit';
+type CallName = 'createDatabase' | 'upgradeDatabase' | 'syncContent' | 'admit' | 'nameWorld';
 
 interface Call {
   readonly name: CallName;
@@ -213,6 +234,7 @@ interface Call {
   readonly token: string;
   readonly wasm?: string;
   readonly identity?: string;
+  readonly names?: readonly string[];
 }
 
 interface FakeHost {
@@ -260,6 +282,7 @@ function fakeHost(
       answer({ name: 'upgradeDatabase', db, token, wasm: text(wasm) }, publish(wasm)),
     syncContent: (db, token) => answer({ name: 'syncContent', db, token }),
     admit: (db, token, identity) => answer({ name: 'admit', db, token, identity }),
+    nameWorld: (db, token, names) => answer({ name: 'nameWorld', db, token, names }),
     close: () => {
       closed += 1;
       endHang();
@@ -736,6 +759,28 @@ describe('the owner token file', () => {
     expect(readOwnerToken(dir, TOKENS)).toBe(OWNER_TOKEN);
     writeFileSync(file, OWNER_TOKEN.padEnd(8193));
     expect(thrownRefusal(() => readOwnerToken(dir, TOKENS))).toContain('it is not a token');
+  });
+
+  it.each([
+    'EACCES',
+    'EIO',
+    'ELOOP',
+  ])('[lpw-18.1] is refused, not absent, when a look at it fails with %s', (code) => {
+    const dir = temporaryDirectory();
+    writeOwnerToken(dir, OWNER_TOKEN, TOKENS);
+    FAULTS.lstat = { path: join(dir, 'owner-token'), code };
+    const message = thrownRefusal(() => readOwnerToken(dir, TOKENS));
+    expect(message.startsWith("the world's owner token cannot be used: ")).toBe(true);
+    expect(message).not.toContain(dir);
+    FAULTS.lstat = undefined;
+    expect(readOwnerToken(dir, TOKENS)).toBe(OWNER_TOKEN);
+  });
+
+  it('[lpw-18.1] is absent when a look at it fails with ENOENT', () => {
+    const dir = temporaryDirectory();
+    writeOwnerToken(dir, OWNER_TOKEN, TOKENS);
+    FAULTS.lstat = { path: join(dir, 'owner-token'), code: 'ENOENT' };
+    expect(readOwnerToken(dir, TOKENS)).toBeUndefined();
   });
 });
 
@@ -1601,6 +1646,188 @@ describe('a refused upgrade', () => {
       'syncContent',
       'admit',
     ]);
+  });
+});
+
+// --- the world's certificate ------------------------------------------------------------------
+
+describe("[lpw-18.1] a world's certificate", () => {
+  const pairOf = (world: Fixture): Record<string, string> => tree(join(world.dir, 'tls'));
+
+  /** Fails when a file under `root` is a key file or holds a line of the key's PEM body. */
+  function expectNoKeyUnder(root: string, { keyPem }: WorldCert): void {
+    const lines = keyPem.split('\n').filter((line) => line !== '' && !line.startsWith('-----'));
+    expect(lines.length).toBeGreaterThan(0);
+    for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
+      expect(entry.name).not.toBe('key.pem');
+      if (!entry.isFile()) continue;
+      const text = readFileSync(join(entry.parentPath, entry.name), 'latin1');
+      expect(lines.filter((line) => text.includes(line))).toEqual([]);
+    }
+  }
+
+  /** A world with its pair whose upgrade to `NEW` was refused, and the pair before that. */
+  async function refusedWithPair(): Promise<{
+    world: Fixture;
+    pair: WorldCert;
+    before: Record<string, string>;
+  }> {
+    const world = makeWorld();
+    const pair = ensureWorldCert(world.dir, TOKENS);
+    const before = pairOf(world);
+    await refusalOf(open(world, prepareDeps(NEW, fakeHost(world, { refuse: 'syncContent' }))));
+    return { world, pair, before };
+  }
+
+  it('[lpw-18.1] is made by the open that creates the world, before its host starts', async () => {
+    const paths = newPaths();
+    const id = await createWorldDirectory(paths, 'My world', {
+      randomId: () => ID,
+      randomPort: () => PORT,
+      portFree: async () => true,
+    });
+    const world = fixtureAt(paths, id);
+    const report = vi.fn((_message: string): void => undefined);
+    const steps = withWorldCert(
+      world.dir,
+      worldSteps(paths, id, prepareDeps(NEW, fakeHost(world))),
+      TOKENS,
+      report,
+    );
+    await steps.beforeHost?.();
+    const made = pairOf(world);
+    expect(Object.keys(made)).toEqual(['.', './cert.pem', './key.pem']);
+    startHost(world);
+    await steps.withHost?.(HOST_AT);
+    expect(stateOf(world).module).toBe(NEW.sha256);
+    expect(pairOf(world)).toEqual(made);
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('[lpw-18.1] is byte for byte the same after an upgrade', async () => {
+    const world = makeWorld();
+    const pair = ensureWorldCert(world.dir, TOKENS);
+    const before = pairOf(world);
+    await openClean(world, NEW);
+    expect(stateOf(world).module).toBe(NEW.sha256);
+    expect(pairOf(world)).toEqual(before);
+    expect(ensureWorldCert(world.dir, TOKENS)).toEqual(pair);
+  });
+
+  it('[lpw-18.1] is byte for byte the same after a restore from the backup', async () => {
+    const { world, pair, before } = await refusedWithPair();
+    await refusalOf(beforeHost(world, prepareDeps(NEW, fakeHost(world))));
+    expect(stateOf(world).upgrading).toBeUndefined();
+    expect(programOf(world)).toBe(OLD.sha256);
+    expect(pairOf(world)).toEqual(before);
+    expect(ensureWorldCert(world.dir, TOKENS)).toEqual(pair);
+  });
+
+  it('[lpw-18.1] has no key in the backups after an upgrade', async () => {
+    const world = makeWorld();
+    const pair = ensureWorldCert(world.dir, TOKENS);
+    await openClean(world, NEW);
+    expect(existsSync(join(world.backup, 'program-bytes'))).toBe(true);
+    expectNoKeyUnder(world.paths.backups, pair);
+  });
+
+  it('[lpw-18.1] has no key in the backups after a restore', async () => {
+    const { world, pair } = await refusedWithPair();
+    await refusalOf(beforeHost(world, prepareDeps(NEW, fakeHost(world))));
+    expect(existsSync(join(world.backup, 'program-bytes'))).toBe(true);
+    expectNoKeyUnder(world.paths.backups, pair);
+  });
+});
+
+describe('nameWorld', () => {
+  const OTHER_FINGERPRINT = 'b2'.repeat(32);
+
+  /** A world with its certificate, not named yet. */
+  function certified(): { world: Fixture; fingerprint: string; named: string } {
+    const world = makeWorld();
+    const { fingerprint } = ensureWorldCert(world.dir, TOKENS);
+    return { world, fingerprint, named: join(world.dir, 'tls', 'named') };
+  }
+
+  const name = (
+    world: Fixture,
+    host: Pick<FakeHost, 'session'>,
+    fingerprint: string,
+  ): Promise<void> =>
+    nameWorld(world.paths, world.id, HOST_AT, fingerprint, prepareDeps(OLD, host));
+
+  it('names the world by its certificate and database, as the owner, in one session', async () => {
+    const { world, fingerprint } = certified();
+    const host = fakeHost(world);
+    await name(world, host, fingerprint);
+    const db = `world-${ID}`;
+    expect(host.opened).toEqual([{ host: HOST_AT, pem: PEM }]);
+    expect(host.calls).toEqual([
+      { name: 'nameWorld', db, token: OWNER_TOKEN, names: [`spki:${fingerprint}/${db}`] },
+    ]);
+    expect(host.closed()).toBe(1);
+  });
+
+  it('records exactly the fingerprint and changes no other file', async () => {
+    const { world, fingerprint, named } = certified();
+    const before = tree(world.dir);
+    await name(world, fakeHost(world), fingerprint);
+    expect(readFileSync(named, 'utf8')).toBe(fingerprint);
+    const { './tls/named': _named, ...rest } = tree(world.dir);
+    expect(rest).toEqual(before);
+  });
+
+  it('records nothing before the host has taken the name', async () => {
+    const { world, fingerprint, named } = certified();
+    const seen: boolean[] = [];
+    const host = fakeHost(world, {
+      onCall: () => {
+        seen.push(existsSync(named));
+      },
+    });
+    await name(world, host, fingerprint);
+    expect(seen).toEqual([false]);
+  });
+
+  it('opens no session when the fingerprint is already on record', async () => {
+    const { world, fingerprint, named } = certified();
+    writeFileSync(named, fingerprint);
+    const before = tree(world.dir);
+    const host = fakeHost(world);
+    await name(world, host, fingerprint);
+    expect(host.opened).toEqual([]);
+    expect(tree(world.dir)).toEqual(before);
+  });
+
+  it('sends again when another fingerprint is on record, and replaces it', async () => {
+    const { world, fingerprint, named } = certified();
+    writeFileSync(named, OTHER_FINGERPRINT);
+    const host = fakeHost(world);
+    await name(world, host, fingerprint);
+    expect(host.calls.map(({ names }) => names)).toEqual([[`spki:${fingerprint}/world-${ID}`]]);
+    expect(readFileSync(named, 'utf8')).toBe(fingerprint);
+  });
+
+  it('refuses without the owner token, sending and recording nothing', async () => {
+    const { world, fingerprint } = certified();
+    rmSync(join(world.dir, 'owner-token'));
+    const before = tree(world.dir);
+    const host = fakeHost(world);
+    await refusalOf(name(world, host, fingerprint));
+    expect(host.calls).toEqual([]);
+    expect(tree(world.dir)).toEqual(before);
+  });
+
+  it('rejects, closes the session and records nothing when the host refuses', async () => {
+    const { world, fingerprint } = certified();
+    const before = tree(world.dir);
+    const host = fakeHost(world, { refuse: 'nameWorld' });
+    const failure = await failureOf(name(world, host, fingerprint));
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toContain(REASON);
+    expectNoSecret((failure as Error).message);
+    expect(host.closed()).toBe(1);
+    expect(tree(world.dir)).toEqual(before);
   });
 });
 

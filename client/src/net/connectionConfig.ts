@@ -11,6 +11,7 @@ import {
   TARGET_KINDS,
   type TargetKind,
 } from './shellDocument';
+import { isLoopback } from './worldTicket';
 
 /** The local dev loop's target: SpacetimeDB at 127.0.0.1:3000, database `monster-realm`. */
 const DEV_URI = 'ws://127.0.0.1:3000';
@@ -104,6 +105,15 @@ function uriOf(connection: Fields): string {
         'a path, if it has one, must end in "/" and hold no "." or ".." segment',
     );
   }
+  // Read from the parsed URL, as the browser will dial it: the scheme in any letter case, the
+  // host in the parser's one spelling of it.
+  const { protocol, hostname } = new URL(uri);
+  if (protocol === 'ws:' && !isLoopback(hostname)) {
+    throw refusal(
+      'connection.uri',
+      'must be wss: unless its host is a loopback address; a ws: connection is not encrypted',
+    );
+  }
   return uri;
 }
 
@@ -167,7 +177,9 @@ function desktopOf(doc: Fields): boolean {
  *
  * Present: `doc` must be an object holding `connection` and optionally `host` and nothing else;
  * `connection` an object holding `uri`, `db` and optionally `kind` and `fingerprint` and nothing
- * else, each an own property read once. `uri` must pass `isWsUrl`; `db` must match
+ * else, each an own property read once. `uri` must pass `isWsUrl` and, unless its host is a
+ * loopback address (`localhost`, `[::1]`, an IPv4 address in 127.0.0.0/8), be `wss:`: nothing
+ * a player types or is sent travels unencrypted to another machine; `db` must match
  * `[A-Za-z0-9_-]+`; `kind` must be one of `TARGET_KINDS`; `fingerprint` must be 1 to 128
  * characters of `[A-Za-z0-9_-]`; `host` must be `'desktop'`, which the desktop shell writes and a
  * browser page's document leaves out. Both are accepted with every kind. A production build also

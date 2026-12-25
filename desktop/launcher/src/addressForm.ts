@@ -11,14 +11,26 @@ export interface AddressFormDeps {
   readonly close: () => void;
 }
 
-/** Where the page keeps the addresses it has opened: a JSON array of `{ uri, db }`, most recent
- *  first. */
+/** Where the page keeps the addresses it has opened: a JSON array of `{ uri, db }`, each with the
+ *  `fingerprint` its invite gave, most recent first. */
 export const STORED_WORLDS_KEY = 'mr.launcher.worlds.v1';
 
 /** How many opened addresses are kept. */
 const MAX_STORED = 8;
 
-const sameEntry = (a: WorldEntry, b: WorldEntry): boolean => a.uri === b.uri && a.db === b.db;
+const sameEntry = (a: WorldEntry, b: WorldEntry): boolean =>
+  a.uri === b.uri && a.db === b.db && a.fingerprint === b.fingerprint;
+
+/** How many characters of a fingerprint a stored address shows: enough to tell two invites to
+ *  one address apart. */
+const SHOWN_PIN_CHARS = 8;
+
+const labelOf = ({ uri, db, fingerprint }: WorldEntry): string =>
+  [
+    uri,
+    db,
+    ...(fingerprint === undefined ? [] : [`pinned ${fingerprint.slice(0, SHOWN_PIN_CHARS)}`]),
+  ].join(' · ');
 
 /** The stored addresses the address check still accepts; anything else is dropped. */
 function readStored(storage: AddressFormDeps['storage']): WorldEntry[] {
@@ -117,7 +129,7 @@ export function mountAddressForm(root: HTMLElement, deps: AddressFormDeps): void
   function renderStored(): void {
     storedList.replaceChildren(
       ...stored.map((entry) => {
-        const control = button(doc, `${entry.uri} · ${entry.db}`);
+        const control = button(doc, labelOf(entry));
         control.dataset.stored = '';
         control.addEventListener('click', () => open(entry));
         return control;

@@ -7,6 +7,7 @@ import { worldEntryFromValue } from '../../launcher/src/worldEntry';
 import {
   content_security_policy,
   external_allowed,
+  pinned_document,
   private_document,
   saved_file_refusal,
 } from './core';
@@ -95,28 +96,43 @@ export function saveFileHandler(deps: {
   };
 }
 
+/** What `openWorld` opens: the document for the game page, the page's policy, the address the
+ *  document names and, for an invite that carried a fingerprint, the pin its window is held to. */
+export interface OpenedAddress {
+  readonly documentJson: string;
+  readonly policy: string;
+  readonly uri: string;
+  readonly pin?: string;
+}
+
 /**
  * `openWorld`: resolves the address again in this process, takes the world's origin for its
- * policy, and opens a document that `private_document` wrote. Any refusal opens nothing and
- * answers with its reason.
+ * policy, and opens a document that `private_document` wrote, or `pinned_document` for an
+ * address with a fingerprint, which is opened with that fingerprint as its `pin`. Any refusal
+ * opens nothing and answers with its reason. It answers before it returns: nothing is awaited
+ * between the busy check and the open.
  */
 export function openWorldHandler(deps: {
   busy(): boolean;
-  open(world: { readonly documentJson: string; readonly policy: string }): void;
+  open(world: OpenedAddress): void;
 }): (trusted: boolean, value: unknown) => OpenWorldResult {
   return (trusted, value) => {
     if (!trusted) return { ok: false, reason: 'refused' };
     if (deps.busy()) return { ok: false, reason: 'a world is already open' };
     const resolved = worldEntryFromValue(value);
     if (!resolved.ok) return resolved;
-    const { uri, db } = resolved.entry;
-    let policy: string;
+    const { uri, db, fingerprint } = resolved.entry;
+    let opened: OpenedAddress;
     try {
-      policy = content_security_policy(uri);
+      const policy = content_security_policy(uri);
+      opened =
+        fingerprint === undefined
+          ? { documentJson: private_document(uri, db), policy, uri }
+          : { documentJson: pinned_document(uri, db, fingerprint), policy, uri, pin: fingerprint };
     } catch (error) {
       return { ok: false, reason: error instanceof Error ? error.message : 'refused' };
     }
-    deps.open({ documentJson: private_document(uri, db), policy });
+    deps.open(opened);
     return { ok: true };
   };
 }

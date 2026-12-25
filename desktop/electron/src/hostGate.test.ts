@@ -1,13 +1,23 @@
 // The host gate: which tokens and requests it lets through to the bundled host, and what it does
 // with them on real loopback sockets.
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import * as http from 'node:http';
+import * as https from 'node:https';
 import * as net from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
+import * as tls from 'node:tls';
 import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { renderShellConfigScript } from '../../../client/src/net/shellDocument';
+import { content_security_policy, content_type, permissions_policy } from './core';
 import {
+  type BeyondFace,
+  type BeyondListener,
+  type BeyondOptions,
   type Endpoint,
   type GateAnswer,
   type GateOptions,
@@ -18,6 +28,7 @@ import {
   TOKEN_MAX_BYTES,
   tokenRefusal,
 } from './hostGate';
+import { certificateFingerprint, selfSignedCertificate } from './worldCert';
 
 const APP_ORIGIN = 'mr://app';
 const DB = 'my-world';
@@ -734,6 +745,350 @@ describe('gateAnswer, the order of the checks', () => {
   });
 });
 
+// --- gateAnswer, for a request that arrived at the listener beyond loopback -------------------
+
+const NO_STORE: Headers = { 'Cache-Control': 'no-store' };
+const NAME = 'friends.example:40124';
+const LAN_NAME = '192.168.1.20:40124';
+/** A listener on port 443: a browser leaves the port out. */
+const BARE_NAME = 'play.example';
+const FACE: BeyondFace = {
+  names: [NAME, LAN_NAME, BARE_NAME],
+  files: ['assets/app.js', 'assets/game.wasm', 'index.html', 'shell-config.js'],
+};
+const NUL = String.fromCharCode(0);
+const SCRIPT_TYPE = 'text/javascript; charset=utf-8';
+
+const beyondTo = ({ headers, ...rest }: Sent, face: BeyondFace = FACE): GateAnswer =>
+  gateAnswer({ ...rest, rawHeaders: headers.flat() }, WORLD, face);
+
+const at = (sent: Sent, name = NAME): Sent => swap(sent, 'Host', name);
+
+/** A browser's plain GET: it carries no Origin. */
+const visit = (target: string, name = NAME): Sent => ({
+  method: 'GET',
+  target,
+  upgrade: false,
+  head: 0,
+  headers: [['Host', name]],
+});
+
+const corsOf = (origin: string): Headers => ({
+  'Access-Control-Allow-Origin': origin,
+  Vary: 'Origin',
+});
+
+const servedHeaders = (name: string, type: string | undefined) => ({
+  'Cache-Control': 'no-store',
+  'Content-Security-Policy': content_security_policy(`wss://${name}`),
+  'X-Content-Type-Options': 'nosniff',
+  'Permissions-Policy': permissions_policy(),
+  'Content-Type': type,
+});
+
+const documentFor = (name: string): string =>
+  renderShellConfigScript({ connection: { uri: `wss://${name}`, db: DB, kind: 'private' } });
+
+/** The headers of a page or document answer; anything else fails the test. */
+function headersServed(answer: GateAnswer): Headers {
+  if (answer.kind !== 'page' && answer.kind !== 'document') {
+    throw new Error(`expected a served file, got ${JSON.stringify(answer)}`);
+  }
+  return answer.headers;
+}
+
+/** The directives of `policy` whose text starts with `start`. */
+const directives = (policy: string | undefined, start: string): string[] =>
+  (policy ?? '')
+    .split(';')
+    .map((directive) => directive.trim())
+    .filter((directive) => directive.startsWith(start));
+
+describe.each(PASSING)('gateAnswer beyond loopback, the checks on $label', ({ sent }) => {
+  it('[lpw-18.2] decides it as the loopback listener does', () => {
+    const loopback = answerTo(sent);
+    const expected =
+      loopback.kind === 'forward'
+        ? {
+            ...loopback,
+            responseHeaders: expect.objectContaining({ ...loopback.responseHeaders }),
+          }
+        : { ...loopback, headers: expect.objectContaining({ ...loopback.headers }) };
+    expect(loopback.kind).not.toBe('refuse');
+    expect(beyondTo(at(sent))).toEqual(expected);
+  });
+
+  it.each(FACE.names)('[lpw-18.2] answers to the Host %s', (name) => {
+    expect(beyondTo(at(sent, name)).kind).toBe(answerTo(sent).kind);
+  });
+
+  it("[lpw-18.2] refuses the loopback listener's Host unless it is one of the names", () => {
+    expect(beyondTo(sent)).toEqual(refusal(403, NO_STORE));
+    expect(beyondTo(sent, { ...FACE, names: [HOST[1]] }).kind).toBe(answerTo(sent).kind);
+  });
+
+  it.each([
+    { label: 'another letter case', hosts: ['Friends.example:40124'] },
+    { label: 'a trailing dot', hosts: ['friends.example.:40124'] },
+    { label: 'userinfo', hosts: [`user@${NAME}`] },
+    { label: 'another port', hosts: ['friends.example:40125'] },
+    { label: 'no port', hosts: ['friends.example'] },
+    { label: 'a port the name does not have', hosts: [`${BARE_NAME}:443`] },
+    { label: 'the right one twice', hosts: [NAME, NAME] },
+    { label: 'two of the names', hosts: [NAME, LAN_NAME] },
+    { label: 'no Host', hosts: [] },
+  ])('[lpw-18.2] refuses the Host: $label', ({ hosts }) => {
+    expect(beyondTo(at(sent)).kind).not.toBe('refuse');
+    expect(beyondTo(swap(sent, 'Host', ...hosts))).toEqual(refusal(403, NO_STORE));
+  });
+
+  it.each(FACE.names)('[lpw-18.2] accepts the Origin of the page served at %s', (name) => {
+    const answer = beyondTo(swap(at(sent, name), 'Origin', `https://${name}`));
+    expect(answer.kind).toBe(answerTo(sent).kind);
+  });
+
+  it.each([
+    { label: 'the plaintext origin of the Host', origins: [`http://${NAME}`] },
+    { label: 'another of the names', origins: [`https://${LAN_NAME}`] },
+    { label: 'the right one with a path', origins: [`https://${NAME}/index.html`] },
+    { label: 'the right one with a trailing slash', origins: [`https://${NAME}/`] },
+    { label: 'the socket origin of the Host', origins: [`wss://${NAME}`] },
+    { label: 'null', origins: ['null'] },
+    { label: 'a foreign page', origins: ['https://evil.test'] },
+    { label: 'both accepted ones at once', origins: [APP_ORIGIN, `https://${NAME}`] },
+  ])('[lpw-18.2] refuses the Origin: $label', ({ origins }) => {
+    expect(beyondTo(swap(at(sent), 'Origin', `https://${NAME}`)).kind).not.toBe('refuse');
+    expect(beyondTo(swap(at(sent), 'Origin', ...origins))).toEqual(refusal(403, NO_STORE));
+  });
+});
+
+describe.each(PASSING)('gateAnswer on loopback, the https origin of its Host on $label', ({
+  sent,
+}) => {
+  it('[lpw-18.7] is refused: only the listener beyond loopback serves a page', () => {
+    const fromHost = swap(sent, 'Origin', `https://${HOST[1]}`);
+    expect(answerTo(fromHost)).toEqual(refusal(403));
+    expect(beyondTo(fromHost, { ...FACE, names: [HOST[1]] }).kind).toBe(answerTo(sent).kind);
+  });
+});
+
+describe('gateAnswer beyond loopback, what it refuses', () => {
+  const route = (method: string, target: string): Sent => ({ ...PING, method, target });
+
+  it.each([
+    { label: 'an unknown route', sent: route('GET', '/v1/other'), status: 404 },
+    { label: 'a new identity', sent: route('POST', '/v1/identity'), status: 404 },
+    { label: 'a publish', sent: route('PUT', `/v1/database/${DB}`), status: 404 },
+    { label: 'a publish with no name', sent: route('POST', '/v1/database'), status: 404 },
+    { label: 'sql', sent: route('POST', `/v1/database/${DB}/sql`), status: 404 },
+    { label: 'the logs', sent: route('GET', `/v1/database/${DB}/logs`), status: 404 },
+    { label: 'a call', sent: route('POST', `/v1/database/${DB}/call/spawn`), status: 404 },
+    { label: 'a ping with a query', sent: route('GET', '/v1/ping?x=1'), status: 404 },
+    { label: 'a query token of another issuer', sent: withQuery(`token=${EVIL}`), status: 401 },
+    { label: 'a bad subscribe query', sent: withQuery('light=1'), status: 400 },
+    { label: 'a ping with a body', sent: plus(PING, ['Content-Length', '5']), status: 400 },
+  ])('[lpw-18.2] refuses $label with $status, as on loopback', ({ sent, status }) => {
+    expect(answerTo(sent)).toEqual(refusal(status));
+    expect(beyondTo(at(sent))).toEqual(refusal(status, NO_STORE));
+  });
+
+  it('[lpw-18.2] forwards a ping with neither Origin nor Sec-Fetch-Site', () => {
+    expect(beyondTo(swap(at(PING), 'Origin'))).toMatchObject({
+      kind: 'forward',
+      target: '/v1/ping',
+    });
+  });
+
+  it('[lpw-18.2] refuses a ping with a Sec-Fetch-Site and no Origin', () => {
+    const ping = plus(swap(at(PING), 'Origin'), ['Sec-Fetch-Site', 'same-origin']);
+    expect(beyondTo(ping)).toEqual(refusal(403, NO_STORE));
+  });
+});
+
+describe.each([
+  { label: 'the desktop shell', origin: APP_ORIGIN },
+  { label: 'the page the gate served', origin: `https://${NAME}` },
+])('gateAnswer beyond loopback, CORS for $label', ({ origin }) => {
+  const from = (sent: Sent): Sent => swap(at(sent), 'Origin', origin);
+
+  it('[lpw-18.2] names its own Origin on the token exchange', () => {
+    expect(beyondTo(from(EXCHANGE))).toMatchObject({
+      kind: 'forward',
+      responseHeaders: corsOf(origin),
+    });
+  });
+
+  it('[lpw-18.2] names its own Origin on the preflight', () => {
+    expect(beyondTo(from(PREFLIGHT))).toMatchObject({
+      kind: 'preflight',
+      headers: corsOf(origin),
+    });
+  });
+
+  it("[lpw-18.2] names its own Origin when it refuses another issuer's token", () => {
+    const evil = swap(from(EXCHANGE), 'Authorization', `Bearer ${EVIL}`);
+    expect(beyondTo(evil)).toEqual(refusal(401, { ...NO_STORE, ...corsOf(origin) }));
+  });
+});
+
+describe('gateAnswer beyond loopback, the shell document', () => {
+  it.each(FACE.names)("[lpw-18.7] names the gate's own wss: origin at %s", (name) => {
+    expect(beyondTo(visit('/shell-config.js', name))).toEqual({
+      kind: 'document',
+      body: documentFor(name),
+      headers: servedHeaders(name, SCRIPT_TYPE),
+    });
+  });
+
+  it('[lpw-18.7] is generated when the bundle lists no such file', () => {
+    const face = { ...FACE, files: ['index.html'] };
+    expect(beyondTo(visit('/shell-config.js'), face)).toMatchObject({
+      kind: 'document',
+      body: documentFor(NAME),
+    });
+  });
+
+  it('[lpw-18.7] is answered whatever the query', () => {
+    expect(beyondTo(visit('/shell-config.js?v=1'))).toEqual(beyondTo(visit('/shell-config.js')));
+    expect(beyondTo(visit('/shell-config.js?v=1')).kind).toBe('document');
+  });
+});
+
+describe('gateAnswer beyond loopback, the page', () => {
+  it.each([
+    { target: '/', file: 'index.html' },
+    { target: '/?invite=1', file: 'index.html' },
+    { target: '/index.html', file: 'index.html' },
+    { target: '/assets/app.js', file: 'assets/app.js' },
+    { target: '/assets/app.js?v=1', file: 'assets/app.js' },
+    { target: '/assets/app.js?a=/../b?c', file: 'assets/app.js' },
+    { target: '/assets/game.wasm', file: 'assets/game.wasm' },
+  ])('[lpw-18.7] serves $file for $target', ({ target, file }) => {
+    expect(beyondTo(visit(target))).toEqual({
+      kind: 'page',
+      file,
+      headers: servedHeaders(NAME, content_type(file)),
+    });
+  });
+
+  it.each([
+    '/',
+    '/assets/app.js',
+    '/shell-config.js',
+  ])('[lpw-18.7] serves %s whatever its Origin', (target) => {
+    const plain = beyondTo(visit(target));
+    expect(headersServed(plain)).toMatchObject(NO_STORE);
+    for (const origin of [`https://${NAME}`, 'https://evil.test']) {
+      expect(beyondTo(plus(visit(target), ['Origin', origin]))).toEqual(plain);
+    }
+  });
+
+  it.each([
+    '/',
+    '/assets/app.js',
+    '/shell-config.js',
+  ])('[lpw-18.7] refuses %s for a Host that is not one of the names', (target) => {
+    expect(headersServed(beyondTo(visit(target)))).toMatchObject(NO_STORE);
+    expect(beyondTo(visit(target, 'rebind.evil:40124'))).toEqual(refusal(403, NO_STORE));
+  });
+
+  describe.each(['/', '/assets/app.js', '/shell-config.js'])('at %s', (target) => {
+    it.each([
+      { label: 'a POST', changes: { method: 'POST' } },
+      { label: 'a HEAD', changes: { method: 'HEAD' } },
+      { label: 'an OPTIONS', changes: { method: 'OPTIONS' } },
+      { label: 'an upgrade', changes: { upgrade: true } },
+    ])('[lpw-18.7] refuses $label with 404', ({ changes }) => {
+      expect(beyondTo({ ...visit(target), ...changes })).toEqual(refusal(404, NO_STORE));
+    });
+
+    it.each([
+      { label: 'a body length', header: ['Content-Length', '5'] as const },
+      { label: 'a Transfer-Encoding', header: ['Transfer-Encoding', 'chunked'] as const },
+    ])('[lpw-18.7] refuses $label with 400', ({ header }) => {
+      const empty = plus(visit(target), ['Content-Length', '0']);
+      expect(headersServed(beyondTo(empty))).toMatchObject(NO_STORE);
+      expect(beyondTo(plus(visit(target), header))).toEqual(refusal(400, NO_STORE));
+    });
+  });
+
+  it.each([
+    '/missing.js',
+    '/../index.html',
+    '/%2e%2e/x',
+    '/assets/../index.html',
+    '/assets/%2e%2e%2findex.html',
+    '//index.html',
+    `/assets${BACKSLASH}app.js`,
+    '/index.html/',
+    '/shell-config.js/',
+    '/%73hell-config.js',
+    'https://evil/',
+    `https://${NAME}/index.html`,
+    'index.html',
+    '',
+    `/index.html${NUL}`,
+    '/index.html ',
+    ' /index.html',
+  ])('[lpw-18.7] names no file for the target %j', (target) => {
+    expect(beyondTo(visit(target))).toEqual(refusal(404, NO_STORE));
+  });
+
+  it('[lpw-18.7] serves only a listed file, under exactly its own name', () => {
+    const face: BeyondFace = { ...FACE, files: ['../secret', ...FACE.files] };
+    const known = fc.constantFrom(
+      '/',
+      '/../secret',
+      '/assets/',
+      ...face.files.map((file) => `/${file}`),
+    );
+    const target = fc.oneof(
+      fc.string(),
+      fc.string().map((text) => `/${text}`),
+      known,
+      fc.tuple(known, fc.string()).map(([a, b]) => a + b),
+      fc.tuple(known, fc.string()).map(([a, b]) => `${a}?${b}`),
+    );
+    let pages = 0;
+    fc.assert(
+      fc.property(target, (asked) => {
+        const answer = beyondTo(visit(asked), face);
+        if (answer.kind !== 'page') return;
+        pages += 1;
+        expect(face.files).toContain(answer.file);
+        const path = asked.split('?')[0];
+        expect(path === '/' ? '/index.html' : path).toBe(`/${answer.file}`);
+      }),
+      { numRuns: 300, examples: [['/'], ['/assets/app.js?v=1'], ['/../secret']] },
+    );
+    expect(pages).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe.each([
+  '/',
+  '/assets/app.js',
+  '/shell-config.js',
+])('the headers beyond loopback of %s', (target) => {
+  it('[lpw-18.8] forbid keeping it', () => {
+    expect(headersServed(beyondTo(visit(target)))['Cache-Control']).toBe('no-store');
+  });
+
+  it('[lpw-18.8] allow a worker from blob: and nowhere else', () => {
+    const policy = headersServed(beyondTo(visit(target)))['Content-Security-Policy'];
+    expect(directives(policy, 'worker-src')).toEqual(['worker-src blob:']);
+  });
+
+  it.each(FACE.names)('[lpw-18.8] allow connections to %s and no other origin', (name) => {
+    const policy = headersServed(beyondTo(visit(target, name)))['Content-Security-Policy'];
+    const [connect, ...others] = directives(policy, 'connect-src');
+    expect(others).toEqual([]);
+    expect(connect?.split(/\s+/).slice(1).sort()).toEqual(
+      ["'self'", `https://${name}`, `wss://${name}`].sort(),
+    );
+  });
+});
+
 // --- startGate, over real loopback sockets ----------------------------------------------------
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -885,6 +1240,7 @@ async function standInHost(script: UpstreamScript = {}): Promise<Upstream> {
 interface OpenGate {
   readonly port: number;
   close(): Promise<void>;
+  listenBeyond(options: BeyondOptions): Promise<BeyondListener>;
 }
 
 async function openGate(host: Endpoint, options: Partial<GateOptions> = {}): Promise<OpenGate> {
@@ -896,62 +1252,71 @@ async function openGate(host: Endpoint, options: Partial<GateOptions> = {}): Pro
     return closing;
   };
   cleanups.push(close);
-  return { port, close };
+  return { port, close, listenBeyond: (beyond) => gate.listenBeyond(beyond) };
 }
 
 interface Reply {
   readonly status: number;
   readonly headers: readonly Header[];
   readonly body: string;
+  readonly bytes: Buffer;
 }
 
-/** One whole plain request to the gate on its own connection. */
-function ask(
-  port: number,
-  method: string,
-  path: string,
-  headers: http.OutgoingHttpHeaders = {},
-): Promise<Reply> {
+/** Send `request`, which has no body, and give its whole answer. */
+function replyTo(request: http.ClientRequest): Promise<Reply> {
   return new Promise((resolve, reject) => {
-    const request = http.request(
-      {
-        host: '127.0.0.1',
-        port,
-        method,
-        path,
-        agent: false,
-        headers: { Host: `127.0.0.1:${port}`, Origin: APP_ORIGIN, ...headers },
-      },
-      (response) => {
-        const chunks: Buffer[] = [];
-        response.on('data', (chunk: Buffer) => {
-          chunks.push(chunk);
+    request.on('response', (response) => {
+      const chunks: Buffer[] = [];
+      response.on('data', (chunk: Buffer) => {
+        chunks.push(chunk);
+      });
+      response.on('error', reject);
+      response.on('end', () => {
+        const bytes = Buffer.concat(chunks);
+        resolve({
+          status: response.statusCode ?? 0,
+          headers: pairs(response.rawHeaders),
+          body: bytes.toString(),
+          bytes,
         });
-        response.on('error', reject);
-        response.on('end', () => {
-          resolve({
-            status: response.statusCode ?? 0,
-            headers: pairs(response.rawHeaders),
-            body: Buffer.concat(chunks).toString(),
-          });
-        });
-      },
-    );
+      });
+    });
     request.on('error', reject);
     request.end();
   });
 }
 
-interface RawClient {
-  readonly socket: net.Socket;
+/** One whole plain request to the gate on its own connection. */
+const ask = (
+  port: number,
+  method: string,
+  path: string,
+  headers: http.OutgoingHttpHeaders = {},
+): Promise<Reply> =>
+  replyTo(
+    http.request({
+      host: '127.0.0.1',
+      port,
+      method,
+      path,
+      agent: false,
+      headers: { Host: `127.0.0.1:${port}`, Origin: APP_ORIGIN, ...headers },
+    }),
+  );
+
+interface RawClient<S extends net.Socket = net.Socket> {
+  readonly socket: S;
   text(): string;
   /** The bytes after the answer's head. */
   body(): Buffer;
   closed(): boolean;
 }
 
-async function connect(port: number): Promise<RawClient> {
-  const socket = net.connect({ host: '127.0.0.1', port });
+const connect = (port: number): Promise<RawClient> =>
+  recorded(net.connect({ host: '127.0.0.1', port }), 'connect');
+
+/** `socket` once it has emitted `ready`, with everything it receives. */
+async function recorded<S extends net.Socket>(socket: S, ready: string): Promise<RawClient<S>> {
   const chunks: Buffer[] = [];
   let closed = false;
   socket.on('data', (chunk: Buffer) => {
@@ -963,7 +1328,7 @@ async function connect(port: number): Promise<RawClient> {
   cleanups.push(() => {
     socket.destroy();
   });
-  await once(socket, 'connect');
+  await once(socket, ready);
   socket.on('error', () => undefined);
   const all = () => Buffer.concat(chunks);
   return {
@@ -999,8 +1364,8 @@ const replyHeaders = (client: RawClient): Header[] =>
       return [line.slice(0, colon).toLowerCase(), line.slice(colon + 1).trim()];
     });
 
-async function upgraded(port: number): Promise<RawClient> {
-  const client = await connect(port);
+async function upgraded(port: number, open = connect): Promise<RawClient> {
+  const client = await open(port);
   client.socket.write(upgradeText(port));
   await soon(() => {
     expect(client.text()).toMatch(/^HTTP\/1\.1 101 [\s\S]*\r\n\r\n/);
@@ -1501,6 +1866,14 @@ describe('startGate, a client that does not wait its turn', () => {
   });
 });
 
+/** Only timeouts are faked, so sockets stay real. `soon` advances a fake clock: do not use it. */
+function fakeTimeouts(): void {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  cleanups.push(() => {
+    vi.useRealTimers();
+  });
+}
+
 describe('startGate, the limits on what the host answers', () => {
   /** The largest answer body the gate carries. */
   const LARGEST_BODY = 65_536;
@@ -1529,14 +1902,6 @@ describe('startGate, the limits on what the host answers', () => {
     expect(reply.status).toBe(203);
     expect(reply.body === 'x'.repeat(LARGEST_BODY)).toBe(true);
   });
-
-  /** Only timeouts are faked, so sockets stay real. `soon` advances a fake clock: do not use it. */
-  function fakeTimeouts(): void {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    cleanups.push(() => {
-      vi.useRealTimers();
-    });
-  }
 
   it('[lpw-12.2] answers 502 when the host leaves a request unanswered for 10 s', async () => {
     let arrive: () => void = () => undefined;
@@ -1749,5 +2114,761 @@ describe('startGate, how a joined upgrade ends', () => {
       });
     }
     expect(client.closed()).toBe(true);
+  });
+});
+
+// --- listenBeyond: the TLS listener, on 127.0.0.1 here ----------------------------------------
+
+interface Pair {
+  readonly certPem: string;
+  readonly keyPem: string;
+}
+
+function newPair(): Pair {
+  const keyPem = generateKeyPairSync('ec', {
+    namedCurve: 'P-256',
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  }).privateKey;
+  return { keyPem, certPem: selfSignedCertificate(keyPem) };
+}
+
+let made: Pair | undefined;
+/** The world's pair, made once for the file. */
+function worldPair(): Pair {
+  made ??= newPair();
+  return made;
+}
+
+const INDEX_HTML = '<!doctype html><title>world</title>';
+/** Longer than the largest answer the gate carries from the host. */
+const APP_JS = `export const text = '${'0123456789'.repeat(30_000)}';`;
+const GAME_WASM = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+const MARKER = 'the-document-on-disk';
+
+function bundle(): BeyondOptions['page'] {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-gate-page-'));
+  cleanups.push(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+  mkdirSync(join(dir, 'assets'));
+  writeFileSync(join(dir, 'index.html'), INDEX_HTML);
+  writeFileSync(join(dir, 'assets', 'app.js'), APP_JS);
+  writeFileSync(join(dir, 'assets', 'game.wasm'), GAME_WASM);
+  writeFileSync(join(dir, 'shell-config.js'), MARKER);
+  return { dir, files: FACE.files };
+}
+
+async function beyondOptions(): Promise<BeyondOptions> {
+  const port = await freePort();
+  return {
+    address: '127.0.0.1',
+    port,
+    names: [`127.0.0.1:${port}`],
+    ...worldPair(),
+    page: bundle(),
+  };
+}
+
+interface OpenBeyond {
+  readonly gate: OpenGate;
+  readonly listener: BeyondListener;
+  readonly port: number;
+  readonly name: string;
+  readonly dir: string;
+}
+
+async function openBeyond(host: Endpoint, served?: BeyondOptions['page']): Promise<OpenBeyond> {
+  const gate = await openGate(host);
+  const options = await beyondOptions();
+  const page = served ?? options.page;
+  const listener = await gate.listenBeyond({ ...options, page });
+  const { port } = options;
+  return { gate, listener, port, name: `127.0.0.1:${port}`, dir: page.dir };
+}
+
+/** One whole request over TLS on its own connection, with no Origin unless one is given. */
+const askTls = (
+  port: number,
+  path: string,
+  headers: http.OutgoingHttpHeaders = {},
+  options: https.RequestOptions = {},
+): Promise<Reply> =>
+  replyTo(
+    https.request({
+      host: '127.0.0.1',
+      port,
+      path,
+      agent: false,
+      rejectUnauthorized: false,
+      headers: { Host: `127.0.0.1:${port}`, ...headers },
+      ...options,
+    }),
+  );
+
+const connectTls = (port: number): Promise<RawClient<tls.TLSSocket>> =>
+  recorded(tls.connect({ host: '127.0.0.1', port, rejectUnauthorized: false }), 'secureConnect');
+
+const expectNoListener = (port: number): Promise<void> =>
+  expect(connect(port)).rejects.toMatchObject({ code: 'ECONNREFUSED' });
+
+async function expectEcho(client: RawClient, text: string): Promise<void> {
+  client.socket.write(text);
+  await soon(() => {
+    expect(client.body().toString()).toBe(text);
+  });
+}
+
+describe('listenBeyond, the TLS handshake', () => {
+  it("[lpw-18.2] presents the world's certificate over TLS 1.3", async () => {
+    const host = await standInHost();
+    const { port } = await openBeyond(host.endpoint);
+    const { certPem } = worldPair();
+    const { socket } = await connectTls(port);
+    const peer = socket.getPeerX509Certificate();
+    expect(socket.getProtocol()).toBe('TLSv1.3');
+    expect(peer?.raw.equals(new X509Certificate(certPem).raw)).toBe(true);
+    const spki = peer?.publicKey.export({ type: 'spki', format: 'der' }) ?? '';
+    expect(certificateFingerprint(certPem)).toBe(createHash('sha256').update(spki).digest('hex'));
+  });
+
+  it('[lpw-18.2] refuses a client that offers at most TLS 1.2', async () => {
+    const host = await standInHost();
+    const { port } = await openBeyond(host.endpoint);
+    await expect(askTls(port, '/v1/ping', {}, { maxVersion: 'TLSv1.2' })).rejects.toThrow();
+    expect(host.requests).toEqual([]);
+    expect((await askTls(port, '/v1/ping')).status).toBe(200);
+    expect(host.requests).toHaveLength(1);
+  });
+
+  it('[lpw-18.2] a plaintext request gets no byte', async () => {
+    const host = await standInHost();
+    const { port, name } = await openBeyond(host.endpoint);
+    const client = await connect(port);
+    client.socket.write(wire('GET', '/v1/ping', [['Host', name]]));
+    await soon(() => {
+      expect(client.closed()).toBe(true);
+    });
+    expect(client.text()).toBe('');
+    expect(host.requests).toEqual([]);
+    expect((await askTls(port, '/v1/ping')).status).toBe(200);
+    expect(host.requests).toHaveLength(1);
+  });
+
+  it.each([
+    { label: 'a malformed head', text: 'not http\r\n\r\n' },
+    {
+      label: 'an oversized header',
+      text: `GET /v1/ping HTTP/1.1\r\nX-Long: ${'a'.repeat(100_000)}\r\n\r\n`,
+    },
+  ])('[lpw-18.2] drops a connection that sends $label, unanswered', async ({ text }) => {
+    const host = await standInHost();
+    const { port } = await openBeyond(host.endpoint);
+    const client = await connectTls(port);
+    client.socket.write(text);
+    await soon(() => {
+      expect(client.closed()).toBe(true);
+    });
+    expect(client.text()).toBe('');
+    expect(host.requests).toEqual([]);
+  });
+});
+
+describe('listenBeyond, the requests it carries', () => {
+  it.each([
+    { label: "the app's page", originOf: () => APP_ORIGIN },
+    { label: 'the page it served', originOf: (name: string) => `https://${name}` },
+  ])('[lpw-18.2] carries an upgrade from $label both ways', async ({ originOf }) => {
+    const host = await standInHost();
+    const { port, name } = await openBeyond(host.endpoint);
+    const client = await connectTls(port);
+    client.socket.write(upgradeText(port, '', originOf(name)));
+    await soon(() => {
+      expect(client.text()).toMatch(/^HTTP\/1\.1 101 [\s\S]*\r\n\r\n/);
+    });
+    await expectEcho(client, 'over-tls');
+    expect(host.received().toString()).toBe('over-tls');
+  });
+
+  it('[lpw-18.2] refuses an upgrade from a foreign Origin', async () => {
+    const host = await standInHost();
+    const { port } = await openBeyond(host.endpoint);
+    const client = await connectTls(port);
+    client.socket.write(upgradeText(port, '', 'https://evil.test'));
+    await soon(() => {
+      expect(client.closed()).toBe(true);
+    });
+    expect(client.text()).toMatch(/^HTTP\/1\.1 403 /);
+    expect(valuesOf(replyHeaders(client), 'cache-control')).toEqual(['no-store']);
+    expect(host.upgrades).toEqual([]);
+  });
+
+  it.each([
+    { method: 'POST', path: '/v1/identity' },
+    { method: 'POST', path: `/v1/database/${DB}/sql` },
+  ])('[lpw-18.2] refuses $method $path and sends the host nothing', async ({ method, path }) => {
+    const host = await standInHost();
+    const { port } = await openBeyond(host.endpoint);
+    expect((await askTls(port, path, { Origin: APP_ORIGIN }, { method })).status).toBe(404);
+    expect(host.requests).toEqual([]);
+  });
+
+  it('[lpw-18.2] answers a request with no Host with its own refusal, then closes', async () => {
+    const host = await standInHost();
+    const { port } = await openBeyond(host.endpoint);
+    const client = await connectTls(port);
+    client.socket.write(wire('GET', '/', []));
+    await soon(() => {
+      expect(client.closed()).toBe(true);
+    });
+    expect(client.text()).toMatch(/^HTTP\/1\.1 403 /);
+    expect(valuesOf(replyHeaders(client), 'cache-control')).toEqual(['no-store']);
+    expect(valuesOf(replyHeaders(client), 'connection')).toEqual(['close']);
+    expect(client.body().length).toBe(0);
+  });
+
+  it.each([
+    '100-continue',
+    'something-else',
+  ])('[lpw-18.2] drops a token exchange that expects %s, unanswered', async (expectation) => {
+    const host = await standInHost();
+    const { port, name } = await openBeyond(host.endpoint);
+    const exchange = async (...more: Header[]): Promise<string> => {
+      const client = await connectTls(port);
+      client.socket.write(
+        wire('POST', EXCHANGE_PATH, [
+          ['Host', name],
+          ['Origin', APP_ORIGIN],
+          ['Authorization', `Bearer ${GOOD}`],
+          ['Content-Length', '0'],
+          ...more,
+        ]),
+      );
+      await soon(() => {
+        expect(client.closed()).toBe(true);
+      });
+      return client.text();
+    };
+    expect(await exchange(['Expect', expectation])).toBe('');
+    expect(host.requests).toEqual([]);
+    expect(await exchange()).toMatch(/^HTTP\/1\.1 200 /);
+  });
+});
+
+describe('listenBeyond, the time a connection has', () => {
+  /** For the handshake, and for a whole request head after it. */
+  const LIMIT_MS = 10_000;
+  /** For the reader of a page file to take a further piece of it. */
+  const PAGE_LIMIT_MS = 30_000;
+  const realSetTimeout = setTimeout;
+
+  /** Wait until `check` holds with the faked clock standing still. */
+  async function until(check: () => boolean): Promise<void> {
+    const end = performance.now() + 3_000;
+    while (!check()) {
+      expect(performance.now()).toBeLessThan(end);
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+    }
+  }
+
+  /** A whole other connection, which asks the host nothing: what the gate got from the
+   *  connections before it, and any close it began, has taken effect by the time this answers. */
+  async function settled(port: number): Promise<void> {
+    expect((await askTls(port, '/')).status).toBe(200);
+  }
+
+  async function expectDroppedAtLimit(port: number, client: RawClient): Promise<void> {
+    await settled(port);
+    vi.advanceTimersByTime(LIMIT_MS - 1);
+    await settled(port);
+    expect(client.closed()).toBe(false);
+    vi.advanceTimersByTime(1);
+    await until(client.closed);
+    expect(client.text()).toBe('');
+  }
+
+  it.each([
+    { label: 'nothing', bytes: [] },
+    { label: 'part of a ClientHello', bytes: [0x16, 0x03, 0x01] },
+  ])('[lpw-18.2] drops a connection that sent $label for 10 s, unanswered', async ({ bytes }) => {
+    const host = await standInHost();
+    const { port } = await openBeyond(host.endpoint);
+    fakeTimeouts();
+    const client = await connect(port);
+    if (bytes.length > 0) client.socket.write(Buffer.from(bytes));
+    await expectDroppedAtLimit(port, client);
+  });
+
+  it.each([
+    { label: 'nothing', head: '' },
+    { label: 'half a request head', head: 'GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n' },
+  ])('[lpw-18.2] drops a connection that sent $label 10 s after its handshake', async ({
+    head,
+  }) => {
+    const host = await standInHost();
+    const { port } = await openBeyond(host.endpoint);
+    fakeTimeouts();
+    const client = await connectTls(port);
+    if (head !== '') client.socket.write(head);
+    await expectDroppedAtLimit(port, client);
+  });
+
+  it('[lpw-18.2] lets a request sent 6 s after the handshake wait on its host', async () => {
+    let arrived = false;
+    let answer: () => void = () => undefined;
+    const host = await standInHost({
+      onRequest: (request, response) => {
+        arrived = true;
+        answer = () => {
+          answerRequest(request, response);
+        };
+      },
+    });
+    const { port, name } = await openBeyond(host.endpoint);
+    fakeTimeouts();
+    const client = await connectTls(port);
+    await settled(port);
+    vi.advanceTimersByTime(6_000);
+    client.socket.write(wire('GET', '/v1/ping', [['Host', name]]));
+    await until(() => arrived);
+    // Past both limits of the connection, and still inside the time the host has to answer.
+    vi.advanceTimersByTime(LIMIT_MS - 1);
+    answer();
+    await until(client.closed);
+    expect(client.text()).toMatch(/^HTTP\/1\.1 200 /);
+  });
+
+  it('[lpw-18.2] leaves an upgraded connection open past every limit', async () => {
+    const host = await standInHost();
+    const { port } = await openBeyond(host.endpoint);
+    fakeTimeouts();
+    const client = await connectTls(port);
+    client.socket.write(upgradeText(port));
+    await until(() => client.text().includes('\r\n\r\n'));
+    expect(client.text()).toMatch(/^HTTP\/1\.1 101 /);
+    vi.advanceTimersByTime(3 * LIMIT_MS);
+    vi.useRealTimers();
+    await expectEcho(client, 'still-here');
+  });
+
+  /** More than the system buffers for a client that does not read. */
+  const BIG_FILE_BYTES = 64 * 1024 * 1024;
+
+  /** A client that asked for a file of BIG_FILE_BYTES and stopped reading at its first bytes. The
+   *  faked clock has not moved since the connection opened. */
+  async function stalledReader(): Promise<{ port: number; client: RawClient }> {
+    const page = bundle();
+    writeFileSync(join(page.dir, 'assets', 'big.js'), Buffer.alloc(BIG_FILE_BYTES, ' '));
+    const host = await standInHost();
+    const { port, name } = await openBeyond(host.endpoint, {
+      dir: page.dir,
+      files: [...page.files, 'assets/big.js'],
+    });
+    fakeTimeouts();
+    const client = await connectTls(port);
+    client.socket.once('data', () => {
+      client.socket.pause();
+    });
+    client.socket.write(wire('GET', '/assets/big.js', [['Host', name]]));
+    await until(() => client.text() !== '');
+    expect(client.text()).toMatch(/^HTTP\/1\.1 200 /);
+    // The gate reads on until the buffers are full: real time lets it come to a stop.
+    await new Promise<void>((resolve) => {
+      realSetTimeout(resolve, 200);
+    });
+    return { port, client };
+  }
+
+  it('[lpw-18.2] drops a reader that takes nothing of a page file for 30 s', async () => {
+    const { port, client } = await stalledReader();
+    vi.advanceTimersByTime(PAGE_LIMIT_MS);
+    await settled(port);
+    // A paused socket does not see its close.
+    client.socket.resume();
+    await until(client.closed);
+    expect(client.body().length).toBeLessThan(BIG_FILE_BYTES / 2);
+  });
+
+  it('[lpw-18.2] sends the whole page file to a reader that pauses for just under 30 s', async () => {
+    const { client } = await stalledReader();
+    const closed = new Promise<void>((resolve) => {
+      client.socket.once('close', () => resolve());
+    });
+    vi.advanceTimersByTime(PAGE_LIMIT_MS - 1);
+    // The clock stands still from here, so no limit can end the connection while it reads.
+    client.socket.resume();
+    await closed;
+    expect(client.body().length).toBe(BIG_FILE_BYTES);
+  }, 15_000);
+});
+
+describe('listenBeyond, the files it opens', () => {
+  const linkIt = it.skipIf(process.platform === 'win32');
+  const SCRIPT = 'export const kept = "off the page";';
+
+  /** A bundle directory holding only its index, and the directory it is in. */
+  function layOut(): { outer: string; dir: string } {
+    const outer = mkdtempSync(join(tmpdir(), 'mr-gate-files-'));
+    cleanups.push(() => {
+      rmSync(outer, { recursive: true, force: true });
+    });
+    const dir = join(outer, 'page');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'index.html'), INDEX_HTML);
+    return { outer, dir };
+  }
+
+  const openPage = async (dir: string, ...files: string[]): Promise<number> => {
+    const host = await standInHost();
+    return (await openBeyond(host.endpoint, { dir, files: ['index.html', ...files] })).port;
+  };
+
+  async function expectNotServed(port: number, path: string): Promise<void> {
+    const reply = await askTls(port, path);
+    expect(reply.status).toBe(404);
+    expect(valuesOf(reply.headers, 'cache-control')).toEqual(['no-store']);
+    expect(reply.body).toBe('');
+    expect((await askTls(port, '/')).body).toBe(INDEX_HTML);
+  }
+
+  linkIt.each([
+    { label: 'outside the bundle', inside: false },
+    { label: 'inside the bundle', inside: true },
+  ])('[lpw-18.7] answers 404 for a listed link to a file $label', async ({ inside }) => {
+    const { outer, dir } = layOut();
+    const target = join(inside ? dir : outer, 'target.js');
+    writeFileSync(target, SCRIPT);
+    symlinkSync(target, join(dir, 'link.js'));
+    expect(readFileSync(join(dir, 'link.js'), 'utf8')).toBe(SCRIPT);
+    await expectNotServed(await openPage(dir, 'link.js'), '/link.js');
+  });
+
+  linkIt.each([
+    { label: 'outside the bundle', inside: false },
+    { label: 'inside the bundle', inside: true },
+  ])(
+    '[lpw-18.7] answers 404 for a listed file under a link to a directory $label',
+    async ({ inside }) => {
+      const { outer, dir } = layOut();
+      const target = join(inside ? dir : outer, 'target');
+      mkdirSync(target);
+      writeFileSync(join(target, 'a.js'), SCRIPT);
+      symlinkSync(target, join(dir, 'assets'));
+      expect(readFileSync(join(dir, 'assets', 'a.js'), 'utf8')).toBe(SCRIPT);
+      await expectNotServed(await openPage(dir, 'assets/a.js'), '/assets/a.js');
+    },
+  );
+
+  it('[lpw-18.7] answers 404 for a listed name that is a directory', async () => {
+    const { dir } = layOut();
+    mkdirSync(join(dir, 'folder.js'));
+    await expectNotServed(await openPage(dir, 'folder.js'), '/folder.js');
+  });
+
+  it('[lpw-18.7] answers 404 for a listed file that was never there', async () => {
+    const { dir } = layOut();
+    await expectNotServed(await openPage(dir, 'absent.js'), '/absent.js');
+  });
+
+  linkIt('[lpw-18.7] serves a bundle whose own directory is given by a link', async () => {
+    const { outer, dir } = layOut();
+    writeFileSync(join(dir, 'app.js'), SCRIPT);
+    symlinkSync(dir, join(outer, 'link'));
+    const reply = await askTls(await openPage(join(outer, 'link'), 'app.js'), '/app.js');
+    expect(reply.status).toBe(200);
+    expect(reply.body).toBe(SCRIPT);
+  });
+
+  it.each([
+    '/../outside.js',
+    '/%2e%2e/outside.js',
+    '/..%2foutside.js',
+    '/../page-beside/a.js',
+  ])('[lpw-18.7] answers 404 for %s when the list names files outside the bundle', async (target) => {
+    const { outer, dir } = layOut();
+    writeFileSync(join(outer, 'outside.js'), SCRIPT);
+    // Its path starts with the text of the bundle's own.
+    mkdirSync(join(outer, 'page-beside'));
+    writeFileSync(join(outer, 'page-beside', 'a.js'), SCRIPT);
+    const port = await openPage(dir, '../outside.js', '../page-beside/a.js');
+    const client = await connectTls(port);
+    client.socket.write(wire('GET', target, [['Host', `127.0.0.1:${port}`]]));
+    await soon(() => {
+      expect(client.closed()).toBe(true);
+    });
+    expect(client.text()).toMatch(/^HTTP\/1\.1 404 /);
+    expect(client.body().length).toBe(0);
+  });
+});
+
+describe('listenBeyond, the page', () => {
+  it.each([
+    { path: '/', bytes: Buffer.from(INDEX_HTML), type: content_type('index.html') },
+    { path: '/assets/app.js', bytes: Buffer.from(APP_JS), type: content_type('app.js') },
+    { path: '/assets/game.wasm', bytes: GAME_WASM, type: 'application/wasm' },
+  ])('[lpw-18.7] serves the bytes of $path', async ({ path, bytes, type }) => {
+    const host = await standInHost();
+    const { port } = await openBeyond(host.endpoint);
+    const reply = await askTls(port, path);
+    expect(reply.status).toBe(200);
+    expect(reply.bytes.equals(bytes)).toBe(true);
+    expect(valuesOf(reply.headers, 'content-type')).toEqual([type]);
+    expect(host.requests).toEqual([]);
+  });
+
+  it('[lpw-18.7] serves the generated shell document, not the one on disk', async () => {
+    const host = await standInHost();
+    const { port, name } = await openBeyond(host.endpoint);
+    const reply = await askTls(port, '/shell-config.js');
+    expect(reply.status).toBe(200);
+    expect(reply.body).toBe(documentFor(name));
+    expect(valuesOf(reply.headers, 'content-type')).toEqual([SCRIPT_TYPE]);
+  });
+
+  it('[lpw-18.7] answers 404 for a file removed since it started', async () => {
+    const host = await standInHost();
+    const { port, dir } = await openBeyond(host.endpoint);
+    expect((await askTls(port, '/assets/app.js')).status).toBe(200);
+    rmSync(join(dir, 'assets', 'app.js'));
+    const reply = await askTls(port, '/assets/app.js');
+    expect(reply.status).toBe(404);
+    expect(valuesOf(reply.headers, 'cache-control')).toEqual(['no-store']);
+    expect((await askTls(port, '/')).status).toBe(200);
+  });
+
+  it.each([
+    '/',
+    '/assets/app.js',
+    '/shell-config.js',
+  ])('[lpw-18.8] sends the content security policy with %s', async (path) => {
+    const host = await standInHost();
+    const { port, name } = await openBeyond(host.endpoint);
+    const reply = await askTls(port, path);
+    const policies = valuesOf(reply.headers, 'content-security-policy');
+    expect(policies).toEqual([content_security_policy(`wss://${name}`)]);
+    expect(directives(policies[0], 'worker-src')).toEqual(['worker-src blob:']);
+  });
+
+  it.each([
+    { path: '/', status: 200, headers: {} },
+    { path: '/assets/app.js', status: 200, headers: {} },
+    { path: '/assets/game.wasm', status: 200, headers: {} },
+    { path: '/shell-config.js', status: 200, headers: {} },
+    { path: '/v1/ping', status: 200, headers: {} },
+    { path: '/missing.js', status: 404, headers: {} },
+    { path: '/', status: 403, headers: { Host: 'rebind.evil' } },
+  ])('[lpw-18.8] sends no-store with the $status of $path', async ({ path, status, headers }) => {
+    const host = await standInHost();
+    const { port } = await openBeyond(host.endpoint);
+    const reply = await askTls(port, path, headers);
+    expect(reply.status).toBe(status);
+    expect(valuesOf(reply.headers, 'cache-control')).toEqual(['no-store']);
+  });
+
+  it('[lpw-18.8] sends no-store with the 502 of a host that does not answer', async () => {
+    const { port } = await openBeyond({ address: '127.0.0.1', port: await freePort() });
+    const reply = await askTls(port, '/v1/ping');
+    expect(reply.status).toBe(502);
+    expect(valuesOf(reply.headers, 'cache-control')).toEqual(['no-store']);
+  });
+});
+
+describe('listenBeyond, beside the loopback listener', () => {
+  it('[lpw-18.2] leaves the loopback listener plaintext only', async () => {
+    const host = await standInHost();
+    const { gate, port } = await openBeyond(host.endpoint);
+    expect((await askTls(port, '/v1/ping')).status).toBe(200);
+    await expect(connectTls(gate.port)).rejects.toThrow();
+    expect((await ask(gate.port, 'GET', '/v1/ping')).status).toBe(200);
+  });
+
+  it('[lpw-18.7] refuses the https origin of its own Host on loopback', async () => {
+    const host = await standInHost();
+    const { gate, port, name } = await openBeyond(host.endpoint);
+    const origin = `https://127.0.0.1:${gate.port}`;
+    expect((await ask(gate.port, 'GET', '/v1/ping', { Origin: origin })).status).toBe(403);
+    expect(host.requests).toEqual([]);
+    expect((await askTls(port, '/v1/ping', { Origin: `https://${name}` })).status).toBe(200);
+  });
+
+  it.each(['/', '/shell-config.js'])('[lpw-18.2] serves no %s on loopback', async (path) => {
+    const host = await standInHost();
+    const { gate, port } = await openBeyond(host.endpoint);
+    expect((await askTls(port, path)).status).toBe(200);
+    expect((await ask(gate.port, 'GET', path)).status).toBe(404);
+  });
+
+  it('[lpw-18.2] its close() ends what came in over TLS and nothing else', async () => {
+    const host = await standInHost();
+    const { gate, listener, port } = await openBeyond(host.endpoint);
+    const local = await upgraded(gate.port);
+    const friend = await upgraded(port, connectTls);
+    const idle = await connectTls(port);
+    expect(host.open.size).toBe(2);
+    await listener.close();
+    await soon(() => {
+      expect(friend.closed()).toBe(true);
+      expect(idle.closed()).toBe(true);
+      expect(host.open.size).toBe(1);
+    });
+    await expectNoListener(port);
+    await expectEcho(local, 'still-here');
+    expect(local.closed()).toBe(false);
+    expect((await ask(gate.port, 'GET', '/v1/ping')).status).toBe(200);
+  });
+
+  it("[lpw-18.2] the gate's close() ends both listeners", async () => {
+    const host = await standInHost();
+    const { gate, port } = await openBeyond(host.endpoint);
+    const local = await upgraded(gate.port);
+    const friend = await upgraded(port, connectTls);
+    await gate.close();
+    await soon(() => {
+      expect(local.closed()).toBe(true);
+      expect(friend.closed()).toBe(true);
+      expect(host.open.size).toBe(0);
+    });
+    await expectNoListener(port);
+    await expectNoListener(gate.port);
+  });
+
+  it("[lpw-18.2] the gate's close() leaves no listener that was still opening", async () => {
+    const host = await standInHost();
+    const gate = await openGate(host.endpoint);
+    const options = await beyondOptions();
+    await Promise.allSettled([gate.listenBeyond(options), gate.close()]);
+    await expectNoListener(options.port);
+  });
+});
+
+describe('listenBeyond, what it refuses to open', () => {
+  type Change = (options: BeyondOptions) => Partial<BeyondOptions>;
+
+  it.each<{ label: string; change: Change }>([
+    { label: 'no names', change: () => ({ names: [] }) },
+    {
+      label: 'an upper-case letter in a name',
+      change: ({ port }) => ({ names: [`Friends.example:${port}`] }),
+    },
+    { label: 'a path in a name', change: ({ names }) => ({ names: [`${names[0]}/x`] }) },
+    { label: 'a scheme in a name', change: ({ names }) => ({ names: [`https://${names[0]}`] }) },
+    { label: 'a name that ends in :443', change: () => ({ names: ['friends.example:443'] }) },
+    { label: 'a name with port 0', change: () => ({ names: ['friends.example:0'] }) },
+    {
+      label: 'a bad name behind a good one',
+      change: ({ names }) => ({ names: [...names, 'Friends.example'] }),
+    },
+    { label: 'port 0', change: () => ({ port: 0 }) },
+    { label: 'port 65536', change: () => ({ port: 65_536 }) },
+    { label: "another key's certificate", change: () => ({ certPem: newPair().certPem }) },
+  ])('[lpw-18.2] rejects $label and opens nothing', async ({ change }) => {
+    const host = await standInHost();
+    const gate = await openGate(host.endpoint);
+    const good = await beyondOptions();
+    await expect(gate.listenBeyond({ ...good, ...change(good) })).rejects.toBeInstanceOf(Error);
+    await expectNoListener(good.port);
+    await gate.listenBeyond(good);
+    expect((await askTls(good.port, '/v1/ping')).status).toBe(200);
+  });
+
+  it.each([
+    'localhost',
+    '::',
+    '::1',
+    '',
+    ' 127.0.0.1',
+    '127.0.0.1 ',
+    '127.1',
+    '0x7f.0.0.1',
+    '256.0.0.1',
+  ])('[lpw-18.2] rejects the address "%s", opens nothing and can listen after', async (address) => {
+    const host = await standInHost();
+    const gate = await openGate(host.endpoint);
+    const good = await beyondOptions();
+    await expect(gate.listenBeyond({ ...good, address })).rejects.toMatchObject({
+      message: 'cannot listen beyond loopback: not an IPv4 address',
+    });
+    await expectNoListener(good.port);
+    await gate.listenBeyond(good);
+    expect((await askTls(good.port, '/v1/ping')).status).toBe(200);
+  });
+
+  it('[lpw-18.2] rejects a port in use with EADDRINUSE and can listen on another after', async () => {
+    const holder = net.createServer();
+    await listen(holder);
+    cleanups.push(() => stop(holder));
+    const host = await standInHost();
+    const gate = await openGate(host.endpoint);
+    const good = await beyondOptions();
+    await expect(gate.listenBeyond({ ...good, port: portOf(holder) })).rejects.toMatchObject({
+      code: 'EADDRINUSE',
+    });
+    await gate.listenBeyond(good);
+    expect((await askTls(good.port, '/v1/ping')).status).toBe(200);
+  });
+
+  const bodyLines = (pem: string): string[] =>
+    pem.split('\n').filter((line) => line !== '' && !line.startsWith('-----'));
+
+  it.each<{ label: string; change: Change }>([
+    { label: "another key's certificate", change: () => ({ certPem: newPair().certPem }) },
+    {
+      label: 'a damaged key',
+      // The first bytes of the key's DER: what is left is no structure at all.
+      change: ({ keyPem }) => ({ keyPem: keyPem.replace(/\nM.{3}/, '\nAAAA') }),
+    },
+    {
+      label: 'a key cut short',
+      change: ({ keyPem }) => ({ keyPem: keyPem.replace(/\n[^\n]+\n-----END/, '\n-----END') }),
+    },
+  ])('[lpw-18.2] rejects $label with a message that holds nothing of the key', async ({
+    change,
+  }) => {
+    const host = await standInHost();
+    const gate = await openGate(host.endpoint);
+    const good = await beyondOptions();
+    const given = { ...good, ...change(good) };
+    const failure: unknown = await gate.listenBeyond(given).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(Error);
+    const { message } = failure as Error;
+    const lines = bodyLines(given.keyPem);
+    expect(lines.length).toBeGreaterThan(1);
+    expect(lines.filter((line) => message.includes(line))).toEqual([]);
+  });
+
+  it('[lpw-18.2] rejects a second listener until the first is closed', async () => {
+    const host = await standInHost();
+    const { gate, listener, port } = await openBeyond(host.endpoint);
+    const second = await beyondOptions();
+    await expect(gate.listenBeyond(second)).rejects.toBeInstanceOf(Error);
+    await expectNoListener(second.port);
+    expect((await askTls(port, '/v1/ping')).status).toBe(200);
+    await listener.close();
+    await gate.listenBeyond(second);
+    expect((await askTls(second.port, '/v1/ping')).status).toBe(200);
+  });
+
+  it('[lpw-18.2] rejects a second listener while the first is opening', async () => {
+    const host = await standInHost();
+    const gate = await openGate(host.endpoint);
+    const first = await beyondOptions();
+    const second = await beyondOptions();
+    const results = await Promise.allSettled([gate.listenBeyond(first), gate.listenBeyond(second)]);
+    expect(results.map(({ status }) => status)).toEqual(['fulfilled', 'rejected']);
+    await expectNoListener(second.port);
+  });
+
+  it('[lpw-18.2] rejects once the gate is closed', async () => {
+    const host = await standInHost();
+    const gate = await openGate(host.endpoint);
+    const options = await beyondOptions();
+    await gate.close();
+    await expect(gate.listenBeyond(options)).rejects.toBeInstanceOf(Error);
+    await expectNoListener(options.port);
   });
 });

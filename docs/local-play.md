@@ -30,8 +30,9 @@ bundled server), LP3 (worlds), LP4 (sign in once, then offline), LP5 (open to fr
 Two players side by side play by default on a disk-backed server on the computer they share:
 `spacetime start --listen-addr 127.0.0.1:3000`, without `--in-memory`. A distant host adds its
 round trip to how late each screen shows the other walker (`docs/remote-timeline.md`). "Private
-servers carry their own encryption" (`docs/DECISIONS.md`) allows plaintext `ws:` only to loopback
-and its encrypted transport is not built, so a second computer has no route to that server yet:
+servers carry their own encryption" (`docs/DECISIONS.md`) allows plaintext `ws:` only to loopback.
+A server started by hand serves no encrypted transport (the Electron app's host gate has one, which
+no shipped path opens), so a second computer has no route to that server yet:
 both players play at the host's computer, each in a tab of their own, taking turns at the keyboard.
 An SSH tunnel is not offered in its place. An SSH login is an account on the host's computer; the
 form of the tunnel that grants only the two ports depends on steps on the host that the game cannot
@@ -485,6 +486,80 @@ under Vulkan, so the app passes no `--use-angle` switch and draws through Direct
 Windows); the app on macOS; a GPU on Linux; an app packed into an archive; a
 `wss:` world; what a page can send through WebRTC, which `connect-src` does not govern (the app
 sets Chromium's `disable_non_proxied_udp` handling policy and nothing more).
+
+### The Electron app's encrypted transport
+
+This is what is built, not a measurement: nothing here was timed or sized. Nothing in the shipped
+app opens a world to another computer.
+
+**The world's certificate.** Each listed world has an EC P-256 key and a self-signed certificate
+over it, in `<world>/tls/key.pem` and `cert.pem` (`desktop/electron/src/worldCert.ts`). Both are
+made at the first open of a listed world that has neither, before its host starts. The key is kept
+as the owner token is: mode 0600 on POSIX, checked at each read, and an access list for the user
+alone on Windows. It is never replaced. A certificate that is missing or damaged is written again
+over the same key, with other bytes and the same fingerprint. A key that cannot be used, or a
+certificate with no key, is reported on stderr, and the world still opens for its owner. The
+fingerprint is the SHA-256 of the certificate's public key (SubjectPublicKeyInfo), 64 lower-case hex
+characters. The certificate is valid from 2020 to 9999: removing the world or the invite ends a pin,
+not a date. The pair is outside `data/`, so the copy an upgrade makes never holds the key and a
+restore leaves the pair as it was; a copy of the whole world directory made by hand does hold it.
+
+**The world's name.** After a listed world opens, the shell calls the module's owner-only
+`set_world_names` with `spki:<fingerprint>/<db>` and records the fingerprint in `<world>/tls/named`,
+which stops the call at later opens. A failure is reported on stderr and tried again at the next
+open.
+
+**TLS at the host gate.** The gate's `listenBeyond` (`hostGate.ts`) adds a listener on an IPv4
+address its caller names: TLS 1.3 only, with the world's certificate. Only tests call it. The host
+itself stays on loopback.
+
+- The forwarding rules are the loopback listener's: the same routes and the same token issuer rule.
+  `Host` must be one of the listener's names, and `Origin` the app's or `https://<Host>`.
+- It also serves a browser the client page: the client bundle's files, and a `/shell-config.js`
+  naming `wss://<Host>` with kind `private`. Those carry the policy for that origin, `nosniff` and
+  the permissions policy. A file is served only when it is a plain file in the bundle directory that
+  no link leads to.
+- Every answer but the WebSocket handshake says `Cache-Control: no-store`. The policy's only
+  `worker-src` is `blob:`, so a page can register no service worker.
+- One request a connection. A connection has 10 s for its handshake and 10 s more for a whole
+  request head, and a page file waits 30 s for its reader to take the next piece of it. Plaintext
+  on the TLS port gets no HTTP answer, and an HTTP/1.1 request with an `Expect` header is dropped.
+
+**The pin.** An address may carry `fingerprint`, exactly 64 characters of `0-9a-f`, beside `uri` and
+`db`, and then `uri` must be `wss:`. The Electron app opens it in the session partition
+`persist:mr-pin-<fingerprint>`, which accepts a server only when its certificate's public key has
+that SHA-256 (`tlsPin.ts`); the name in the certificate and its signer are not read. When the window
+opens, the shell asks `https://<host>/v1/ping` through the partition. A certificate failure closes
+the window with `this world could not be joined: the server's certificate does not match the
+fingerprint in its invite`. A later request to the server that fails on the certificate closes it
+the same way, and a WebSocket that fails for another reason causes one such check. A server that is
+away is not a refusal. A world with no fingerprint runs in the default session, under Chromium's own
+certificate check.
+
+- A pinned partition has its own cache and `localStorage`, so settings kept in page storage do not
+  follow a player from an unpinned world into a pinned one.
+- A pinned partition refuses every TLS host that does not show the pinned key, so a page in it can
+  reach no other `https:` origin.
+
+**The Tauri app** enforces no pin, because the system webview gives it no say over which certificate
+a connection takes. It refuses an address that has a `fingerprint` member, whatever it holds: `this
+app cannot check a server's certificate fingerprint; join this server with the app that can`.
+
+**The client.** Its resolver refuses `ws:` to a host that is not loopback (`localhost`, `[::1]`,
+127.0.0.0/8) in every build, so a dev client or a playtest cannot be pointed at a LAN or remote
+`ws:` address, and both shells' address forms refuse one (a stored one is dropped from the list). In
+a desktop shell, a `wss:` target with a fingerprint keeps its reconnect token under `(fingerprint,
+db)`, so a server that moves address with the same certificate resumes the same player. Every other
+target keeps its `(uri, db)` key.
+
+**Not built:** opening a world to friends from the shell and everything a player sees of it (the
+access rule, the password door, connection limits, the invite text); a certificate from a
+certificate authority, ACME and the standalone server's own TLS; a browser's bind.
+
+**Not run:** anything on Windows or macOS, the Windows access list of the key included. No run used
+a certificate a public authority issued. That the pin refuses one rests on the check function, which
+never reads Chromium's own verdict, and on an end-to-end run in which one self-signed server is
+refused under another pin (`desktop/e2e/tls.spec.ts`).
 
 ### The Tauri app on its own schemes
 
@@ -2039,8 +2114,10 @@ names, so that a hostile host cannot relay one world's attestation to another; a
 enforces ownership, and how a connection reaches the admission and binding calls before
 `join_game`. Question (d), plaintext `ws:` to a friends server, is decided in DECISIONS.md ("Private
 servers carry their own encryption…"). Fork (a)'s module half is built (`server-module/src/access.rs`);
-its gate half is not. The module halves of forks (b) and (c) are built (`server-module/src/world_binding.rs`);
-the client's bind flow, the shell and gate halves and the run over two real hosts are not. Fork (e) is built: its features, constants, check, artefact
+its gate half is not. The module halves of forks (b) and (c) are built (`server-module/src/world_binding.rs`),
+as are the certificate, the pin and the shell's naming of its world (§2, "The Electron app's encrypted
+transport"); the client's bind flow, the rest of the shell and gate halves and the run over two real
+hosts are not. Fork (e) is built: its features, constants, check, artefact
 section and recipe (`server-module/Cargo.toml`, `server-module/src/accounts.rs`, `justfile`), and
 a default feature list that holds nothing. Work is named by its id in the
 harness specs `M-local-play.spec.md` (lpw-9: the open or password rule; lpw-11 to lpw-14: the
@@ -2363,10 +2440,9 @@ own software authenticated it:
   reached by address"). That flow is designed and not built; until it is, such a page tells the
   player to bind from the desktop app.
 - _Before the shell exists._ The only target a build can bind is a `local` one whose shell document
-  carries a fingerprint. That optional field is therefore needed by the first slice that binds
-  (lpw-15), ahead of the pin that enforces it for a `private` target (lpw-18). A development
-  world's fingerprint is whatever value its recipe writes into both the document and the world's
-  names.
+  carries a fingerprint. That optional field is therefore needed by the first slice that binds;
+  the pin that enforces it for a `private` target is built. A development world's fingerprint is
+  whatever value its recipe writes into both the document and the world's names.
 - _Stored tokens._ An invite, a shell document or the address form carries a `uri`, a `db` and a
   fingerprint and nothing else. A reconnect token planted for a world would let a genuine
   connection to that world bind the planter's identity to the player's account.
@@ -2411,7 +2487,8 @@ client's half, that the name the client asks for is a function of the authentica
 is not built: `client/src/net/attestation.ts`, the name function, the bind flow and the not-owned
 message for a bind do not exist. The run over two real hosts and their certificates (a relay, a
 proxy, invites that mix one world's fingerprint with the other's address) needs the gate and the
-pin, which lpw-12, lpw-14 and lpw-18 build and no criterion of theirs asks for; until it has run,
+pin, which are built, and a world opened to friends, which is not; no slice's criterion asks for
+the run. Until it has run,
 the relay is closed by design and proved in halves, and no `world` build is given the production
 attestation keys (`PRODUCTION_ATTESTATION_KEYS` is empty).
 
@@ -2567,8 +2644,9 @@ default fork (c) recorded, under which a page a world's gate serves told the pla
 the desktop app. Two questions are decided here: (f) how a page a gate serves obtains an
 attestation, when that page may be a hostile host's own code and must never hold a login token; and
 (g) what names a server a browser reached by a bare IP address. Nothing here is built: the account
-service has no bind route, the client no bind flow, and the gate and the standalone server do not
-exist. A bind asks nothing new of the module: a world's names are strings its owner writes, and
+service has no bind route, the client no bind flow, the gate no `/bind-return` or door, and the
+standalone server does not exist. A bind asks nothing new of the module: a world's names are strings
+its owner writes, and
 `bind_world_account` compares an attestation's `aud` with them byte for byte
 (`server-module/src/world_binding.rs`). The one rule the design wants from it, refusing a second
 account for a bound identity, is the lpw-23 row of the last table.
@@ -3000,7 +3078,8 @@ decided, an attestation route beside our own account service, which exists
 official server refusing attestation binding (fork (b)) and the relay between private worlds
 closed (fork (c)), the latter in halves. What is not built: the client's bind flow (asking for an
 attestation, the name function `spki:`/`dns:`/`ip:` in `client/src/net/attestation.ts`, the
-not-owned message for a bind), the shell and gate halves, the development recipe that writes a world's names,
+not-owned message for a bind), the shell and gate halves beyond the certificate, the pin and the
+shell's naming of its world, the development recipe that writes a world's names,
 the run over two real hosts, and everything of a browser's bind (the account service's bind route,
 the page's half and a certificate for a bare address). On a `world` build no account exists, so `delete_account` and
 `request_data_export` cannot be reached by a bound player there; the host owns that data and

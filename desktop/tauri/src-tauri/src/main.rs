@@ -14,7 +14,7 @@ use std::{
 };
 
 use monster_realm_desktop::{
-    is_own_url, page_url, user_data_dir, world_for, Gap, OverlayGate, World, GAME_LABEL,
+    is_own_url, page_url, user_data_dir, world_for, Entry, Gap, OverlayGate, World, GAME_LABEL,
     LAUNCHER_LABEL,
 };
 use serde::{Deserialize, Serialize};
@@ -292,14 +292,6 @@ fn open_game(app: &AppHandle, world: &World) -> tauri::Result<()> {
     Ok(())
 }
 
-/// A typed address: exactly these two strings.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Entry {
-    uri: String,
-    db: String,
-}
-
 #[derive(Serialize)]
 struct OpenWorldResult {
     ok: bool,
@@ -331,7 +323,7 @@ fn open_world(
     if policy.is_some() || app.get_webview_window(GAME_LABEL).is_some() {
         return refused("a world is already open");
     }
-    let world = match world_for(&entry.uri, &entry.db) {
+    let world = match world_for(&entry.uri, &entry.db, entry.pinned) {
         Ok(world) => world,
         Err(reason) => return refused(reason),
     };

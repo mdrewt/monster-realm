@@ -36,7 +36,7 @@ netcode deterministically without a browser.
 | `evals/` | Node checks run by `just eval` (`evals/run.mjs`), with baselines in `evals/baselines/`. |
 | `scripts/` | Commit-message and secret checks, playtest verifiers, the smoke-republish script. |
 | `ops/` | Deployment recipes: `observability/` (self-hosted monitoring stack) and `auth/` (the OIDC issuer). |
-| `desktop/` | The desktop shells, which host the unchanged client bundle: `shell-core` (the rules a shell enforces on its windows, schemes and bridge, a Rust crate with its vectors), `shell-core-wasm` (that crate for Node), `launcher/` (the address form, the world entry and, in the Electron app, the list of the player's own worlds), `electron/` (the Electron app, which also creates, upgrades and deletes the player's worlds, each a directory with its data, keys and owner token, and starts a world's bundled host behind its host gate; its build embeds the server module it is given by hash), `tauri/` (the Tauri app, a Cargo workspace of its own), `e2e/` (the shell spec against a driver per shell, and the bundled host's and the worlds' specs against the Electron app). Its own npm package and lock file. See `docs/refactors/desktop-shells.md`. |
+| `desktop/` | The desktop shells, which host the unchanged client bundle: `shell-core` (the rules a shell enforces on its windows, schemes and bridge, a Rust crate with its vectors), `shell-core-wasm` (that crate for Node), `launcher/` (the address form, the world entry and, in the Electron app, the list of the player's own worlds), `electron/` (the Electron app, which also creates, upgrades and deletes the player's worlds, each a directory with its data, keys and owner token, and starts a world's bundled host behind its host gate; its build embeds the server module it is given by hash. Each listed world also has a key and certificate in `tls/`, beside `data/` (`worldCert.ts`), and is told its `spki:` name (`worlds.ts` `nameWorld`); the gate's `listenBeyond` serves TLS 1.3 and the client page beyond loopback, called by tests alone; a world with a fingerprint runs in a session partition pinned to it (`tlsPin.ts`)), `tauri/` (the Tauri app, a Cargo workspace of its own), `e2e/` (the shell spec against a driver per shell, and the bundled host's and the worlds' specs against the Electron app). Its own npm package and lock file. See `docs/refactors/desktop-shells.md`. |
 | `vendor/` | The crates.io packages of `spacetimedb` and `spacetimedb-bindings-sys` at the pinned version, patched in `#[cfg]` attributes (`native-host.patch`) and wired by the root `[patch.crates-io]`; not workspace members. `PRISTINE.sha256` records the published files. See `vendor/README.md`. |
 
 The Cargo workspace (`Cargo.toml`) has seven members: `game-core`, `client-wasm`,
@@ -1729,8 +1729,10 @@ never clamps. With no document a development build joins `ws://127.0.0.1:3000`, 
 `fingerprint`; anything else throws in every build. `fingerprint` (the world's certificate
 key's fingerprint, 1 to 128 characters of `A-Z a-z 0-9 - _`) and a top-level `host`, whose
 only value is `'desktop'`, are accepted with every kind and exported by `shell/config.ts` as
-`WORLD_FINGERPRINT` and `DESKTOP_SHELL`. `uri` is an absolute `ws:`/`wss:` URL with no
-userinfo, query, fragment or
+`WORLD_FINGERPRINT` and `DESKTOP_SHELL`. The Electron app writes `fingerprint` for a pinned
+address (`pinned_document` in `desktop/shell-core`, 64 lower-case hex characters, `wss:` only);
+the Tauri app refuses such an address. `uri` is an absolute `ws:`/`wss:` URL (`ws:` only to
+`localhost`, `[::1]` or 127.0.0.0/8, in every build) with no userinfo, query, fragment or
 whitespace, and a path ends in `/` and holds no `.` or `..` segment (the SDK resolves its
 endpoints relative to it, so any other path would dial a prefix the string does not name). `db`
 matches `[A-Za-z0-9_-]+`, and a production build also refuses `monster-realm` in any letter
@@ -1862,8 +1864,10 @@ holds it only when the shell document carries `host: 'desktop'` and the kind is 
 `private`, so a relaunch of the desktop shell resumes the same player. Every other case, a
 page in a browser for every kind included, keeps it in per-tab `sessionStorage`, so an
 identity survives a reload but not closing the tab, and a second tab is a separate
-identity; for a `local` or `private` target kept per tab, `connect()` first removes every
-token key, under `mr.authToken.v1|`, from `localStorage`, whatever target it names, and no other
+identity. The key is `(uri, db)`, or `(fingerprint, db)` for a `wss:` target whose desktop shell
+document carries a fingerprint (`reconnectKey`). For a `local` or `private` target kept per tab,
+`connect()` first removes every token key, under `mr.authToken.v1|`, from `localStorage`,
+whatever target it names, and no other
 key (`forgetDeviceTokens(globalThis)`, once before its first build; it lists the keys through
 `storageKeys` and never reads a value). The desktop shell sweeps nothing, so another world's
 token stays on the device. `createAuthTokenGate` takes the choice and uses exactly one area, never
