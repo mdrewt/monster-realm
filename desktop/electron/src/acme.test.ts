@@ -1,7 +1,7 @@
 // A world's certificate for a domain name: what is refused before an authority is asked, one order
 // against a scripted authority, the certifier that keeps the certificate current, and the real
-// answerer of the authority's challenge, over sockets of 127.0.0.1. No test here reaches beyond
-// loopback, reads the wall clock or waits on a real timer.
+// transport and answerer, over sockets of loopback. No test here reaches beyond loopback or waits
+// on a real timer; only the transport's read the wall clock, for the dates of a certificate.
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   createHash,
@@ -27,9 +27,12 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { type AddressInfo, connect, createServer } from 'node:net';
+import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from 'node:http';
+import * as https from 'node:https';
+import { type AddressInfo, connect, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -173,6 +176,16 @@ function mint(
   return `-----BEGIN CERTIFICATE-----\n${lines.join('\n')}\n-----END CERTIFICATE-----\n`;
 }
 
+/** The most a kept certificate file may hold and still be read back. */
+const KEPT_MAX_BYTES = 65_536;
+
+/** `leaf` followed by further certificates, `bytes` long in all (line ends make up the rest). */
+function chainOf(leaf: string, bytes: number): string {
+  const further = mint(newKey(), { name: OTHER_NAME });
+  const count = Math.floor((bytes - leaf.length) / further.length);
+  return `${leaf}${further.repeat(count)}`.padEnd(bytes, '\n');
+}
+
 // --------------------------------------------------------------------------------------------
 
 describe('domainRefusal', () => {
@@ -297,6 +310,10 @@ describe('challengeAnswer', () => {
     { label: 'another host', request: { host: OTHER_NAME } },
     { label: 'a host that begins with the name', request: { host: `${NAME}.example.net` } },
     { label: 'a host that ends with the name', request: { host: `a.${NAME}` } },
+    { label: 'a port that is no number', request: { host: `${NAME}:evil` } },
+    { label: 'a colon and no port', request: { host: `${NAME}:` } },
+    { label: 'a port of six digits', request: { host: `${NAME}:123456` } },
+    { label: 'two ports', request: { host: `${NAME}:80:80` } },
     { label: 'an empty host', request: { host: '' } },
     { label: 'no host', request: { host: undefined } },
   ])('[lpw-48.2] gives nothing for $label', ({ request }) => {
@@ -394,6 +411,23 @@ describe('certificateRefusal', () => {
     const leaf = opensslCertificate(KEY, `DNS:${NAME}`);
     const none = '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n';
     expectRefused(judge(`${leaf}${none}`), leaf);
+  });
+
+  it('[lpw-48.1] passes a chain of 65 536 bytes', () => {
+    const chain = chainOf(mint(KEY), KEPT_MAX_BYTES);
+    expect(Buffer.byteLength(chain)).toBe(KEPT_MAX_BYTES);
+    expect(judge(chain)).toBeUndefined();
+  });
+
+  it('[lpw-48.2] refuses a chain of one byte more as too large', () => {
+    const chain = chainOf(mint(KEY), KEPT_MAX_BYTES + 1);
+    expectRefused(judge(chain), chain);
+    expect(judge(chain)).toContain('too large');
+  });
+
+  it('[lpw-48.2] counts the bytes of a chain, not its characters', () => {
+    const accents = String.fromCharCode(0xe9).repeat(KEPT_MAX_BYTES / 2);
+    expect(judge(`${mint(KEY)}${accents}\n`)).toContain('too large');
   });
 
   it.each([
@@ -1691,6 +1725,29 @@ describe('start, the order it places', () => {
     expect(recordAt(dir)).toEqual({ ...RECORD, askedAt: asked, failures: 1 });
   });
 
+  /** A start at `FROM` over the record of an ask that failed a day later. */
+  async function startedBeforeItsRecord() {
+    const running = rig({ now: FROM });
+    leave(running.dir, undefined, { askedAt: FROM + DAY, failures: 1 });
+    return { ...running, message: await running.refused() };
+  }
+
+  it('[lpw-48.2] waits 15 minutes from now when the last ask is in the future', async () => {
+    const { dir, orders, message } = await startedBeforeItsRecord();
+    expect(message).toContain('can be asked again in 15 minutes');
+    expect(orders).toEqual([]);
+    expect(recordAt(dir)).toEqual({ ...RECORD, askedAt: FROM, failures: 1 });
+  });
+
+  it('[lpw-48.2] is placed 15 minutes after a start that found a future ask', async () => {
+    const { dir } = await startedBeforeItsRecord();
+    const { begin, placed, orders } = rig({ dir, now: FROM + RETRY_FIRST_MS });
+    const starting = begin();
+    (await placed()).reject(new AcmeError('no (test)'));
+    await starting;
+    expect(orders).toHaveLength(1);
+  });
+
   it.each([1, 8])('[lpw-48.2] is placed 15 minutes after the last of %i failures', async (n) => {
     const { dir, keyPem, begin, placed } = rig({ now: FROM + RETRY_FIRST_MS });
     leave(dir, undefined, { askedAt: FROM, failures: n });
@@ -1881,6 +1938,18 @@ describe('start, the order fails', () => {
     expect(existsSync(keptCertPath(dir))).toBe(false);
   });
 
+  it('[lpw-48.2] a chain too large to keep is a failure, and is not kept', async () => {
+    const { dir, keyPem, begin, placed, refused } = rig();
+    const starting = begin();
+    (await placed()).resolve({ certPem: chainOf(mint(keyPem), KEPT_MAX_BYTES + 1) });
+    const message = await refused(starting);
+    expect(message.startsWith(NONE)).toBe(true);
+    expect(message).toContain('cannot be used');
+    expect(message).toContain('too large');
+    expect(recordAt(dir)).toEqual({ ...RECORD, failures: 1 });
+    expect(existsSync(keptCertPath(dir))).toBe(false);
+  });
+
   it('[lpw-48.2] an order that takes too long is given up', async () => {
     const { dir, begin, placed, refused, limit, fire } = rig();
     const starting = begin();
@@ -2035,12 +2104,16 @@ describe('keep, a renewal', () => {
     expect(next.orders).toEqual([]);
   });
 
-  // The clock is far ahead of the authority's: what it issues is due as soon as it is there.
+  // Each is due a minute after it was asked for: the spacing alone holds the next order back.
   it.each([
-    { label: 'an hour', life: { from: FROM, to: END }, wait: ISSUED_WAIT_MAX_MS },
+    {
+      label: 'an hour',
+      life: { from: FROM + MINUTE, to: END + MINUTE },
+      wait: ISSUED_WAIT_MAX_MS,
+    },
     {
       label: "a third of a short certificate's life",
-      life: { from: DUE - 90 * MINUTE, to: DUE + 30 * MINUTE },
+      life: { from: DUE - 79 * MINUTE, to: DUE + 41 * MINUTE },
       wait: 40 * MINUTE,
     },
   ])('[lpw-48.2] is followed by no order for $label', async ({ life, wait }) => {
@@ -2052,6 +2125,99 @@ describe('keep, a renewal', () => {
     expect(orders).toHaveLength(1);
     await wake(DUE + wait);
     expect(orders).toHaveLength(2);
+  });
+});
+
+describe('a certificate that is due the moment it is issued', () => {
+  /** 90 days, of which 70 are gone by this computer's clock. */
+  const LIFE = { from: FROM, to: FROM + 90 * DAY };
+  const LATE = FROM + 70 * DAY;
+
+  /** No order until a day after the one asked at `LATE`, and then one. */
+  async function expectNextADayLater({ wake, orders }: ReturnType<typeof rig>): Promise<void> {
+    const before = orders.length;
+    for (const now of [LATE + HOUR, LATE + 2 * HOUR, LATE + RETRY_MAX_MS - 1]) {
+      await wake(now);
+      expect(orders, `${(now - LATE) / HOUR} hours later`).toHaveLength(before);
+    }
+    await wake(LATE + RETRY_MAX_MS);
+    expect(orders).toHaveLength(before + 1);
+  }
+
+  function expectWarnedOfTheClock(warned: readonly string[]): void {
+    expect(warned).toHaveLength(1);
+    expect(warned[0]).toContain(NAME);
+    expect(warned[0]).toContain('clock');
+  }
+
+  /** A renewal at `LATE` that gave the dates of the certificate held again. */
+  async function renewed() {
+    const running = await keeping(LATE, {}, { to: LIFE.to });
+    await running.wake(LATE);
+    const newPem = mint(running.keyPem, LIFE);
+    (await running.placed()).resolve({ certPem: newPem });
+    await running.settle();
+    return { ...running, newPem };
+  }
+
+  it('[lpw-48.1] is served, kept and named by a renewal as any other', async () => {
+    const { dir, keyPem, newPem, events, served, said } = await renewed();
+    expect(events).toEqual(['name true', 'serve', 'name true']);
+    expect(served).toEqual([{ certPem: newPem, keyPem }]);
+    expect(readFileSync(keptCertPath(dir), 'utf8')).toBe(newPem);
+    expect(recordAt(dir)).toEqual({ ...RECORD, askedAt: LATE });
+    expect(said.filter((line) => line.includes('renewed'))).toHaveLength(1);
+  });
+
+  it('[lpw-48.2] is warned of once by a renewal, naming the clock', async () => {
+    const { wake, warned } = await renewed();
+    expectWarnedOfTheClock(warned);
+    await wake(LATE + MINUTE);
+    expect(warned).toHaveLength(1);
+  });
+
+  it('[lpw-48.2] is followed by no order for a day after a renewal', async () => {
+    await expectNextADayLater(await renewed());
+  });
+
+  it('[lpw-48.2] is one whose due time is the very time it was asked for', async () => {
+    const { wake, placed, settle, keyPem, orders, warned } = await keeping(DUE - 1);
+    await wake(DUE);
+    (await placed()).resolve({ certPem: mint(keyPem) });
+    await settle();
+    expectWarnedOfTheClock(warned);
+    await wake(DUE + ISSUED_WAIT_MAX_MS);
+    expect(orders).toHaveLength(1);
+  });
+
+  /** A first start at `LATE` whose order gave such a certificate. */
+  async function begun() {
+    const running = rig({ now: LATE });
+    const starting = running.begin();
+    const certPem = mint(running.keyPem, LIFE);
+    (await running.placed()).resolve({ certPem });
+    return { ...running, certPem, ...(await starting) };
+  }
+
+  it('[lpw-48.1] is what a start resolves with, warned of once', async () => {
+    const { certPem, keyPem, certified, warned } = await begun();
+    expect(certified).toEqual({ certPem, keyPem, named: true });
+    expectWarnedOfTheClock(warned);
+  });
+
+  it('[lpw-48.2] is followed by no order for a day after a start', async () => {
+    const running = await begun();
+    running.certifier.keep(running.hooks);
+    await expectNextADayLater(running);
+  });
+
+  it('[lpw-48.2] is followed by no order for that day when the server starts again', async () => {
+    const { dir, certifier } = await begun();
+    await certifier.stop();
+    const again = rig({ dir, now: LATE + MINUTE });
+    await again.certifier.start();
+    again.certifier.keep(again.hooks);
+    await expectNextADayLater(again);
   });
 });
 
@@ -2088,6 +2254,7 @@ describe('keep, a renewal that fails', () => {
   it.each([
     { label: 'for another name', make: (key: string) => mint(key, { name: OTHER_NAME }) },
     { label: 'over another key', make: (_key: string) => mint(newKey()) },
+    { label: 'too large to keep', make: (key: string) => chainOf(mint(key), KEPT_MAX_BYTES + 1) },
   ])('[lpw-48.2] serves no certificate $label', async ({ make }) => {
     const { dir, certPem, keyPem, wake, placed, settle, served, warned } = await keeping(DUE - 1);
     await wake(DUE);
@@ -2653,9 +2820,10 @@ describe('nodeAcmeDeps, the answerer', () => {
       void answerer.close();
     });
 
-    /** A connection to it; `ended` gives all it was sent once it is closed. */
-    const dial = async () => {
-      const socket = connect(port, LOOPBACK);
+    /** A connection to it from the address `from`; `ended` gives all it was sent once it is
+     *  closed. */
+    const dial = async (from = LOOPBACK) => {
+      const socket = connect({ host: LOOPBACK, port, localAddress: from });
       cleanups.push(() => {
         socket.destroy();
       });
@@ -2803,6 +2971,69 @@ describe('nodeAcmeDeps, the answerer', () => {
     expect(open).toBeLessThanOrEqual(HELD_MAX);
   });
 
+  /** Another address of loopback, which only Linux gives without being told to. */
+  const linuxIt = it.skipIf(process.platform !== 'linux');
+  const AUTHORITY = '127.0.0.2';
+  const THIRD = '127.0.0.3';
+
+  linuxIt('[lpw-48.2] drops for 16 newer ones their own oldest, not another address', async () => {
+    const { dial, holding } = await answering(BODY);
+    const authority = await dial(AUTHORITY);
+    await holding(1);
+    const crowd: Awaited<ReturnType<typeof dial>>[] = [];
+    while (crowd.length < HELD_MAX - 1) {
+      crowd.push(await dial());
+      await holding(crowd.length + 1);
+    }
+    crowd.push(await dial());
+    await flush();
+    authority.write(ASK);
+    const { status, body } = parts(await authority.ended);
+    expect(status).toMatch(/^HTTP\/1\.1 200 /);
+    expect(body).toBe(BODY);
+    expect(crowd.map(({ open }) => open())).toEqual(crowd.map((_client, index) => index > 0));
+  });
+
+  linuxIt('[lpw-48.2] answers an address while another floods it', async () => {
+    const { dial, holding } = await answering(BODY);
+    const authority = await dial(AUTHORITY);
+    await holding(1);
+    const crowd = await Promise.all(Array.from({ length: 40 }, () => dial()));
+    await flush(500);
+    const open = [authority, ...crowd].filter((client) => client.open()).length;
+    expect(open).toBeLessThanOrEqual(HELD_MAX);
+    authority.write(ASK);
+    expect(parts(await authority.ended).body).toBe(BODY);
+  });
+
+  linuxIt('[lpw-48.2] answers an address while two others flood it', async () => {
+    const { dial, holding } = await answering(BODY);
+    const authority = await dial(AUTHORITY);
+    await holding(1);
+    for (let count = 0; count < 12; count += 1) {
+      await dial();
+      await dial(THIRD);
+    }
+    await flush();
+    authority.write(ASK);
+    expect(parts(await authority.ended).body).toBe(BODY);
+  });
+
+  linuxIt('[lpw-48.2] drops the oldest of all when each is from its own address', async () => {
+    const { dial, holding } = await answering(BODY);
+    const clients: Awaited<ReturnType<typeof dial>>[] = [];
+    while (clients.length < HELD_MAX) {
+      clients.push(await dial(`127.0.0.${clients.length + 2}`));
+      await holding(clients.length);
+    }
+    const newest = await dial(`127.0.0.${HELD_MAX + 2}`);
+    newest.write(ASK);
+    expect(parts(await newest.ended).body).toBe(BODY);
+    await clients[0].ended;
+    await flush();
+    expect(clients.map(({ open }) => open())).toEqual(clients.map((_client, index) => index > 0));
+  });
+
   it('[lpw-48.2] closes with its connections, and its port answers no more', async () => {
     const { port, answerer, dial, holding } = await answering(BODY);
     const [idle, asking] = [await dial(), await dial()];
@@ -2829,5 +3060,161 @@ describe('nodeAcmeDeps, a request', () => {
     const { signal } = new AbortController();
     const made = nodeAcmeDeps().request({ method: 'GET', url, headers: {}, signal });
     await expect(made).rejects.toThrow(reason);
+  });
+
+  const REQUEST_MS = 30_000;
+  const ANSWER_MAX_BYTES = 262_144;
+
+  /** Have this process trust `certPem` beside its usual authorities until the test ends. */
+  function trust(certPem: string): void {
+    const usual = getCACertificates('default');
+    cleanups.push(() => {
+      setDefaultCACertificates(usual);
+    });
+    setDefaultCACertificates([...usual, certPem]);
+  }
+
+  /** A TLS server on loopback, asked as `localhost`, with a certificate for `name`. */
+  async function serving(
+    handler: (request: IncomingMessage, response: ServerResponse) => void,
+    { name = 'localhost', trusted = true }: { name?: string; trusted?: boolean } = {},
+  ) {
+    const key = newKey();
+    const cert = mint(key, { name, from: Date.now() - HOUR, to: Date.now() + DAY });
+    if (trusted) trust(cert);
+    const asked: string[] = [];
+    let arrive = (): void => undefined;
+    const arrived = new Promise<void>((resolve) => {
+      arrive = resolve;
+    });
+    const server = https.createServer({ key, cert }, (request, response) => {
+      asked.push(`${request.method} ${request.url}`);
+      arrive();
+      handler(request, response);
+    });
+    const sockets: Socket[] = [];
+    server.on('connection', (socket) => {
+      sockets.push(socket);
+    });
+    cleanups.push(() => {
+      server.close();
+      for (const socket of sockets) socket.destroy();
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    const ask = (signal = new AbortController().signal): Promise<AcmeAnswer> =>
+      nodeAcmeDeps().request({
+        method: 'GET',
+        url: `https://localhost:${port}/asked`,
+        headers: {},
+        signal,
+      });
+    return { asked, arrived, ask };
+  }
+
+  const silent = (): void => undefined;
+
+  it('[lpw-48.1] resolves with the status, the headers in lower case and the body', async () => {
+    const { asked, ask } = await serving((_request, response) => {
+      response.writeHead(201, { 'Replay-Nonce': 'Nonce-1', 'X-Mixed-Case': 'Kept' });
+      response.end('{"a":1}');
+    });
+    const { status, headers, body } = await ask();
+    expect(status).toBe(201);
+    expect(headers).toMatchObject({ 'replay-nonce': 'Nonce-1', 'x-mixed-case': 'Kept' });
+    expect(body).toBe('{"a":1}');
+    expect(asked).toEqual(['GET /asked']);
+  });
+
+  it.each([
+    {
+      label: 'no authority vouches for',
+      options: { trusted: false },
+      code: 'DEPTH_ZERO_SELF_SIGNED_CERT',
+    },
+    {
+      label: 'is for another name',
+      options: { name: 'other.test' },
+      code: 'ERR_TLS_CERT_ALTNAME_INVALID',
+    },
+  ])('[lpw-48.2] is not sent to a server whose certificate $label', async ({ options, code }) => {
+    const { asked, ask } = await serving((_request, response) => {
+      response.end('taken');
+    }, options);
+    await expect(ask()).rejects.toMatchObject({ code });
+    expect(asked).toEqual([]);
+  });
+
+  it.each<{ label: string; headers: OutgoingHttpHeaders }>([
+    { label: 'of a stated length', headers: { 'content-length': 100 } },
+    { label: 'in chunks', headers: { 'transfer-encoding': 'chunked' } },
+  ])('[lpw-48.2] rejects soon when an answer $label is cut off', async ({ headers }) => {
+    const { asked, ask } = await serving((_request, response) => {
+      response.writeHead(200, headers);
+      response.write('ten bytes.', () => {
+        response.socket?.end();
+      });
+    });
+    await expect(ask()).rejects.toThrow();
+    expect(asked).toEqual(['GET /asked']);
+  });
+
+  it('[lpw-48.2] takes an answer of 256 KiB', async () => {
+    const { ask } = await serving((_request, response) => {
+      response.end('x'.repeat(ANSWER_MAX_BYTES));
+    });
+    expect((await ask()).body.length).toBe(ANSWER_MAX_BYTES);
+  });
+
+  it('[lpw-48.2] rejects an answer of one byte more than 256 KiB', async () => {
+    const { ask } = await serving((_request, response) => {
+      response.end('x'.repeat(ANSWER_MAX_BYTES + 1));
+    });
+    await expect(ask()).rejects.toThrow();
+  });
+
+  it('[lpw-48.2] gives a server that never answers 30 s', async () => {
+    const { arrived, ask } = await serving(silent);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    cleanups.push(() => {
+      vi.useRealTimers();
+    });
+    let outcome = 'none';
+    const made = ask().then(
+      () => {
+        outcome = 'answered';
+      },
+      () => {
+        outcome = 'rejected';
+      },
+    );
+    await arrived;
+    vi.advanceTimersByTime(REQUEST_MS - 1);
+    for (let turn = 0; turn < 50; turn += 1) await nextTurn();
+    expect(outcome).toBe('none');
+    vi.advanceTimersByTime(1);
+    await made;
+    expect(outcome).toBe('rejected');
+  });
+
+  it('[lpw-48.2] rejects at once when it is given up', async () => {
+    const { arrived, ask } = await serving(silent);
+    const aborter = new AbortController();
+    const rejected = expect(ask(aborter.signal)).rejects.toThrow();
+    await arrived;
+    aborter.abort();
+    await rejected;
+  });
+
+  it('[lpw-48.2] follows no redirect', async () => {
+    const { asked, ask } = await serving((request, response) => {
+      if (request.url === '/asked') response.writeHead(302, { location: '/elsewhere' });
+      response.end();
+    });
+    const { status, headers } = await ask();
+    expect(status).toBe(302);
+    expect(headers.location).toBe('/elsewhere');
+    expect(asked).toEqual(['GET /asked']);
   });
 });

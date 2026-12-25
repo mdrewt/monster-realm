@@ -2094,6 +2094,15 @@ const NAME_IS_DOMAIN = '--name must be the domain given to --domain, with or wit
 const HTTPS_ONLY = '--acme-directory takes an https: address';
 const PORT_RANGE = '--challenge-port takes a port from 1 to 65535';
 const OWN_PORT = "--challenge-port must not be the world's own port";
+const TOO_LONG = "--domain is too long to be a world's name";
+/** The longest name a world lists. */
+const WORLD_NAME_MAX = 256;
+/** A domain under which the world `ID` on its own port is listed by a name of `length`. */
+function domainNamedBy(length: number): string {
+  const labels = ['a', 'b', 'c'].map((letter) => letter.repeat(63)).join('.');
+  const last = length - `dns:${labels}.:${PORT}/${DB}`.length;
+  return `${labels}.${'d'.repeat(last)}`;
+}
 /** What a host might put in an address; made here so no scan takes it for a credential. */
 const LOGIN = ['someone', 'fern-moss'].join(':');
 
@@ -2220,6 +2229,7 @@ describe('serve, options of a domain it refuses before anything starts', () => {
   it.each([
     { label: 'a user name and a password', login: LOGIN },
     { label: 'a user name alone', login: LOGIN.split(':')[0] },
+    { label: 'a password alone', login: ':pw' },
   ])('[lpw-48.2] refuses a directory that carries $label, repeating none of it', async ({
     login,
   }) => {
@@ -2246,6 +2256,12 @@ describe('serve, options of a domain it refuses before anything starts', () => {
 
   it("[lpw-48.2] refuses the world's own port for the challenge", async () => {
     expect(await refusedDomain({ domain: DOMAIN, challengePort: String(PORT) })).toBe(OWN_PORT);
+  });
+
+  it("[lpw-48.3] refuses a domain that makes the world's name 257 characters", async () => {
+    const domain = domainNamedBy(WORLD_NAME_MAX + 1);
+    expect(domainRefusal(domain)).toBeUndefined();
+    expect(await refusedDomain({ domain })).toBe(TOO_LONG);
   });
 });
 
@@ -2388,6 +2404,17 @@ describe('serve, under a domain', () => {
     ]);
   });
 
+  it("[lpw-48.3] takes a domain that makes the world's name 256 characters", async () => {
+    const r = await playedWorld();
+    certifying(r);
+    const domain = domainNamedBy(WORLD_NAME_MAX);
+    const listed = `dns:${domain}:${PORT}/${DB}`;
+    expect(listed).toHaveLength(WORLD_NAME_MAX);
+    await start(r, { domain }).opened;
+    expect(r.calls('certifier.start')).toHaveLength(1);
+    expect(namesTold(r)).toEqual([[`spki:${ownFingerprint(r)}/${DB}`, listed]]);
+  });
+
   it('[lpw-48.3] tells the world its spki: name alone when the certifier lists none', async () => {
     const r = await newWorld();
     certifying(r, { named: false });
@@ -2528,6 +2555,40 @@ describe('serve, the end of a certified serving', () => {
     stopping.resolve();
     await serving.ended;
     expect(r.calls('gate.close')).toHaveLength(1);
+    expectAllStopped(r);
+  });
+
+  it('[lpw-48.2] by a stop closes the listener once the certifier has stopped', async () => {
+    const r = await playedWorld();
+    certifying(r, {
+      stopping: async () => {
+        await settle();
+        r.log.push(['certifier.stopped']);
+      },
+    });
+    const serving = start(r, { domain: DOMAIN });
+    await serving.opened;
+    await serving.stop();
+    expect(r.first('listener.close')).toBeGreaterThan(r.first('certifier.stopped'));
+  });
+
+  it('[lpw-48.2] by a stop leaves behind a telling the host never answers', async () => {
+    const r = await playedWorld();
+    let telling: Promise<void> = Promise.resolve();
+    // As the real certifier does, its stop waits for the hook that is running.
+    const { hooks } = certifying(r, { stopping: () => telling.catch(() => undefined) });
+    const serving = start(r, { domain: DOMAIN });
+    await serving.opened;
+    expect(hooks).toHaveLength(1);
+    const told = r.calls('nameWorld').length;
+    r.script.holds.set('nameWorld', never());
+    telling = hooks[0].name(false);
+    const failure = failureOf(telling);
+    await soon(() => {
+      expect(r.calls('nameWorld')).toHaveLength(told + 1);
+    });
+    await resolvesSoon(serving.stop(), 'the stop finished without the answer of the host');
+    expect(await failure).toBeInstanceOf(WorldRefusal);
     expectAllStopped(r);
   });
 
