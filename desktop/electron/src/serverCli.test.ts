@@ -314,6 +314,9 @@ describe('asker, over an input that is not a terminal', () => {
 
 const CTRL_C = String.fromCharCode(0x03);
 const CTRL_D = String.fromCharCode(0x04);
+const CTRL_A = String.fromCharCode(0x01);
+const CTRL_U = String.fromCharCode(0x15);
+const CTRL_W = String.fromCharCode(0x17);
 const ESC = String.fromCharCode(0x1b);
 const DEL = String.fromCharCode(0x7f);
 /** One character of four bytes, and of two units of a string. */
@@ -407,6 +410,35 @@ describe('asker, on a terminal', () => {
     { label: 'DEL with nothing typed takes back nothing', keys: `${DEL}abc\r`, typed: 'abc' },
   ])('[lpw-17.7] $label', async ({ keys, typed }) => {
     expect(await answerTo(keys)).toBe(typed);
+  });
+
+  it.each([
+    { label: 'Ctrl-U takes back all', keys: `oops oops${CTRL_U}${PHRASE}\r`, typed: PHRASE },
+    { label: 'Ctrl-U alone leaves an empty answer', keys: `oops oops${CTRL_U}\r`, typed: '' },
+    {
+      label: 'Ctrl-W takes back the last word and the spaces after it',
+      keys: `one two ${CTRL_W}three\r`,
+      typed: 'one three',
+    },
+    { label: 'Ctrl-W takes back the one word there is', keys: `one${CTRL_W}\r`, typed: '' },
+    { label: 'another control key is dropped by itself', keys: `ab${CTRL_A}c\r`, typed: 'abc' },
+  ])('[lpw-17.7] $label', async ({ keys, typed }) => {
+    expect(await answerTo(keys)).toBe(typed);
+  });
+
+  it.each([
+    { label: 'Ctrl-U', key: CTRL_U },
+    { label: 'Ctrl-W', key: CTRL_W },
+  ])('[lpw-17.7] $label writes nothing', async ({ key }) => {
+    const { ask, events, press } = onTerminal();
+    const answer = ask.password();
+    await settle();
+    const asked = [...events];
+    await press(`one two${key}`);
+    expect(events).toEqual(asked);
+    await press('\r');
+    await answer;
+    ask.close();
   });
 
   it.each([

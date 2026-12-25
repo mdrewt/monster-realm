@@ -260,9 +260,9 @@ const TLS13_KEYS: ReadonlySet<string | undefined> = new Set([
 /** The certificate and key a host gave by path, to serve in place of the world's own: each file
  *  read once through `read`, and returned as read (a chain file whole). Throws a `WorldRefusal`
  *  that quotes neither file when one cannot be read, the first is not a PEM certificate, the
- *  second is not a private key that loads with no passphrase, the first certificate of the file
- *  is not over that key, the key is of a kind no TLS 1.3 server signs with, `nowMs()` (the wall
- *  clock) is outside that certificate's dates, or the two make no TLS 1.3 server (a key too
+ *  second is not a private key that loads with no passphrase, the key is of a kind no TLS 1.3
+ *  server signs with, the first certificate of the file is not over that key, `nowMs()` (the
+ *  wall clock) is outside that certificate's dates, or the two make no TLS 1.3 server (a key too
  *  short, a chain that cannot be parsed). No name is checked: the host says which name friends
  *  dial. */
 export function givenCertificate(
@@ -293,6 +293,11 @@ export function givenCertificate(
       `${keyPath} does not hold a private key that can be used without a passphrase`,
     );
   }
+  if (!TLS13_KEYS.has(key.asymmetricKeyType)) {
+    throw new WorldRefusal(
+      `the key in ${keyPath} is of a kind TLS 1.3 does not serve with (${key.asymmetricKeyType})`,
+    );
+  }
   let pair = false;
   try {
     pair = certificate.checkPrivateKey(key);
@@ -301,11 +306,6 @@ export function givenCertificate(
   }
   if (!pair)
     throw new WorldRefusal(`the certificate in ${certPath} is not for the key in ${keyPath}`);
-  if (!TLS13_KEYS.has(key.asymmetricKeyType)) {
-    throw new WorldRefusal(
-      `the key in ${keyPath} is of a kind TLS 1.3 does not serve with (${key.asymmetricKeyType})`,
-    );
-  }
   const now = deps.nowMs();
   if (certificate.validToDate.getTime() < now) {
     throw new WorldRefusal(`the certificate in ${certPath} has expired`);

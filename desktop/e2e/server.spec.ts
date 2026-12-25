@@ -282,10 +282,18 @@ interface Pipes {
   readonly inputOpen?: boolean;
 }
 
-/** Run the package's command on the worlds under `root`, `input` its whole standard input. Its
- *  environment is a path and an empty home, and it runs outside the repository. */
-function command(root: string, args: readonly string[], input = '', pipes: Pipes = {}): Run {
-  const child = spawn(process.execPath, [join(packageDir(), SCRIPT), '--dir', root, ...args], {
+/** Run the package's command on the worlds under `root`, `input` its whole standard input and
+ *  `nodeArgs` Node's own arguments. Its environment is a path and an empty home, and it runs
+ *  outside the repository. */
+function command(
+  root: string,
+  args: readonly string[],
+  input = '',
+  pipes: Pipes = {},
+  nodeArgs: readonly string[] = [],
+): Run {
+  const line = [...nodeArgs, join(packageDir(), SCRIPT), '--dir', root, ...args];
+  const child = spawn(process.execPath, line, {
     stdio: ['pipe', 'pipe', 'pipe'],
     cwd: testBase(),
     env: { PATH: process.env.PATH, HOME: join(testBase(), 'home') },
@@ -365,8 +373,11 @@ const startArguments = (world: World, options: readonly string[]): string[] => [
 ];
 
 /** Start `world` and wait for its invite; a command that exits first fails with what it said. */
-async function serve(world: World, options: readonly string[], input = ''): Promise<Serving> {
-  const run = command(world.root, startArguments(world, options), input);
+const serve = (world: World, options: readonly string[], input = ''): Promise<Serving> =>
+  opened(command(world.root, startArguments(world, options), input));
+
+/** Wait for the invite a start prints; a command that exits first fails with what it said. */
+async function opened(run: Run): Promise<Serving> {
   await until(
     () => printedAs(run, 'invite') !== undefined || run.exit() !== undefined,
     OPEN_MS,
@@ -983,20 +994,37 @@ test.describe('one world created, started and upgraded, in order', () => {
   });
 });
 
-/** Make an EC key and a self-signed certificate over it for `name`. */
-function ownPair(name: string): { cert: string; key: string } {
+const P256 = ['ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1'];
+
+/** Make a key, an EC one unless `kind` says otherwise to `openssl req -newkey`, and a self-signed
+ *  certificate over it for `name`. */
+function ownPair(name: string, kind: readonly string[] = P256): { cert: string; key: string } {
   const dir = freshDir('pair');
   const [cert, key] = [join(dir, 'cert.pem'), join(dir, 'key.pem')];
   execFileSync(
     'openssl',
     [
-      ...['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes'],
+      ...['req', '-x509', '-newkey', ...kind, '-nodes'],
       ...['-keyout', key, '-out', cert, '-days', '2', '-subj', `/CN=${name}`],
       ...['-addext', `subjectAltName=DNS:${name}`],
     ],
     { stdio: 'pipe' },
   );
   return { cert, key };
+}
+
+/** A certificate and its own key that parse and that no TLS listener serves: an RSA key too short,
+ *  or, from an openssl that makes no such key, a chain whose second certificate is none. */
+function unservablePair(name: string): { cert: string; key: string } {
+  try {
+    return ownPair(name, ['rsa:1024']);
+  } catch {
+    const { cert, key } = ownPair(name);
+    const body = Buffer.from('not a certificate').toString('base64');
+    const block = `-----BEGIN CERTIFICATE-----\n${body}\n-----END CERTIFICATE-----\n`;
+    writeFileSync(cert, `${readFileSync(cert, 'utf8')}${block}`);
+    return { cert, key };
+  }
 }
 
 test.describe('the certificate a world is served with, one world in order', () => {
@@ -1095,6 +1123,28 @@ test.describe('the certificate a world is served with, one world in order', () =
   test('[lpw-17.5] a certificate given with no key is refused, and nothing is served', async () => {
     const { cert } = ownPair(NAME);
     await expectCertificateRefused(['--cert', cert], '--cert', '--key');
+  });
+
+  test('[lpw-17.5] a certificate no TLS listener serves is refused before anything starts, and the recorded rule stays', async () => {
+    const world = await create(freshDir('unservable'), 'Moss Gate');
+    await stop(await serve(world, [], `Password\n${PHRASE}\n`));
+    expect(readState(world).access, 'PRECONDITION: the recorded rule').toBe('password');
+    const before = snapshot(world.dir);
+
+    const { cert, key } = unservablePair(NAME);
+    const options = ['--access', 'open', '--cert', cert, '--key', key, '--name', NAME];
+    const run = command(world.root, startArguments(world, options));
+    const printed = (): string => `stdout: ${run.stdout()} stderr: ${run.stderr()}`;
+    const exit = await watched(run, () => {
+      expect(hostsOf(world), `hosts of the world. ${printed()}`).toEqual([]);
+    });
+    expect(exit.code, printed()).toBe(EXIT_REFUSED);
+    expect(exit.stderr, printed()).toMatch(
+      new RegExp(`^${SAID}[^\\n]*cannot be served[^\\n]*\\n$`),
+    );
+    expect(readState(world).access, `the recorded rule. ${printed()}`).toBe('password');
+    expect(snapshot(world.dir), `the world's directory. ${printed()}`).toEqual(before);
+    await expectNotServed(world);
   });
 });
 
@@ -1215,6 +1265,8 @@ test.describe('stopping, one world in order', () => {
   const STOPS: readonly (readonly [how: string, send: (run: Run) => void])[] = [
     ['SIGTERM', ({ pid }) => process.kill(pid, 'SIGTERM')],
     ["a terminal's Ctrl-C", ({ pid }) => process.kill(-pid, 'SIGINT')],
+    ['SIGHUP', ({ pid }) => process.kill(pid, 'SIGHUP')],
+    ['SIGQUIT', ({ pid }) => process.kill(pid, 'SIGQUIT')],
   ];
 
   for (const [how, send] of STOPS) {
@@ -1236,6 +1288,49 @@ test.describe('stopping, one world in order', () => {
       expect((await serveOpen(world)).invite, 'the invite of the next start').toBe(invite);
     });
   }
+
+  test('[lpw-17.8] the host leads a process group of its own, apart from the command', async () => {
+    const world = await create(freshDir('grouped'), 'Owl Ridge');
+    const serving = await serveOpen(world);
+    const { run } = serving;
+    const printed = `stdout: ${run.stdout()} stderr: ${run.stderr()}`;
+    const host = hostOf(world);
+    const group = procState(host)?.group;
+    const commandGroup = procState(run.pid)?.group;
+    expect(commandGroup, `PRECONDITION: the command leads its group. ${printed}`).toBe(run.pid);
+    expect(group, `the host's process group. ${printed}`).toBe(host);
+    expect(group, `the command's process group. ${printed}`).not.toBe(commandGroup);
+    await stop(serving);
+  });
+
+  test('[lpw-17.8] a fault of the command while it serves is said without a stack, stops the host and exits 1', async () => {
+    const world = await create(freshDir('faulted'), 'Owl Ridge');
+    const marker = 'the fault this test raised';
+    const preload = join(freshDir('fault'), 'fault.cjs');
+    writeFileSync(
+      preload,
+      `process.on('SIGUSR2', () => { throw new Error(${JSON.stringify(marker)}); });\n`,
+    );
+    const args = startArguments(world, ['--access', 'open']);
+    const { run } = await opened(command(world.root, args, '', {}, ['--require', preload]));
+    expect(run.stdout(), 'PRECONDITION: the world is served').toContain(
+      `serving world ${world.id}`,
+    );
+    expect(isAlive(hostOf(world)), 'PRECONDITION: its host runs').toBe(true);
+
+    process.kill(run.pid, 'SIGUSR2');
+    const exit = await exited(run);
+    const printed = `stdout: ${exit.stdout} stderr: ${exit.stderr}`;
+    expect({ code: exit.code, signal: exit.signal }, printed).toEqual({ code: 1, signal: null });
+    expect(exit.stderr.split('\n'), printed).toContain(`${SAID}${marker}`);
+    expect(exit.stderr, `no stack. ${printed}`).not.toMatch(/^[ \t]+at /m);
+    expect(hostsOf(world), `hosts of the world. ${printed}`).toEqual([]);
+    await expectNotServed(world);
+
+    const next = await serveOpen(world);
+    expect(await gatePing(world), `the next start. ${printed}`).toBe(200);
+    await stop(next);
+  });
 
   test('[lpw-17.8] a SIGTERM during the first opening leaves nothing running and a world the next start opens', async () => {
     const world = await create(freshDir('cut-short'), 'Owl Ridge');

@@ -6,6 +6,7 @@ import {
   createPrivateKey,
   createPublicKey,
   generateKeyPairSync,
+  type KeyObject,
   X509Certificate,
 } from 'node:crypto';
 import { once } from 'node:events';
@@ -885,5 +886,63 @@ describe('givenCertificate', () => {
     const files = { cert: CERT, key: KEY };
     expect(given(files, start).take()).toEqual({ certPem: CERT, keyPem: KEY });
     expect(refused(files, start - 1)).toContain('not valid before');
+  });
+
+  it.each([
+    { label: 'certificate', files: {} },
+    { label: 'key', files: { cert: CERT } },
+  ])('[lpw-17.5] says why the $label file cannot be read', ({ files }) => {
+    expect(refused(files)).toMatch(/cannot be read.*no such file \(test\)/s);
+  });
+
+  const pkcs8 = (key: KeyObject): string => key.export({ type: 'pkcs8', format: 'pem' }).toString();
+
+  it.each([
+    { kind: 'X25519', make: () => generateKeyPairSync('x25519').privateKey },
+    {
+      kind: 'DSA',
+      make: () =>
+        generateKeyPairSync('dsa', { modulusLength: 1024, divisorLength: 160 }).privateKey,
+    },
+  ])('[lpw-17.5] refuses a key of the kind $kind, ahead of whose it is', ({ make }) => {
+    const message = refused({ cert: CERT, key: pkcs8(make()) });
+    expect(message).toContain('TLS 1.3');
+    expect(message).toContain(KEY_AT);
+    expect(message).not.toContain('is not for the key');
+  });
+
+  // A kind that serves gets as far as the check of whose key it is.
+  it.each([
+    { kind: 'RSA', make: () => generateKeyPairSync('rsa', { modulusLength: 1024 }).privateKey },
+    {
+      kind: 'RSA-PSS',
+      make: () => generateKeyPairSync('rsa-pss', { modulusLength: 1024 }).privateKey,
+    },
+    { kind: 'Ed25519', make: () => generateKeyPairSync('ed25519').privateKey },
+    { kind: 'Ed448', make: () => generateKeyPairSync('ed448').privateKey },
+  ])('[lpw-17.5] does not refuse a key for being of the kind $kind', ({ make }) => {
+    expect(refused({ cert: CERT, key: pkcs8(make()) })).toContain('is not for the key');
+  });
+
+  /** A certificate's block that holds none. */
+  const NO_CERT = '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n';
+
+  it('[lpw-17.5] refuses a pair that makes no TLS 1.3 server', () => {
+    expect(given({ cert: CERT, key: KEY }).take()).toEqual({ certPem: CERT, keyPem: KEY });
+    const message = refused({ cert: `${CERT}${NO_CERT}`, key: KEY });
+    expect(message).toContain('cannot be served');
+    expect(message).toContain(CERT_AT);
+  });
+
+  it('[lpw-17.5] says a certificate has expired ahead of that it cannot be served', () => {
+    const message = refused({ cert: `${CERT}${NO_CERT}`, key: KEY }, Date.UTC(10_000, 0, 1));
+    expect(message).toContain('expired');
+    expect(message).not.toContain('cannot be served');
+  });
+
+  it('[lpw-17.5] says a certificate is not for the key ahead of that it cannot be served', () => {
+    const message = refused({ cert: `${OTHER_CERT}${NO_CERT}`, key: KEY });
+    expect(message).toContain('is not for the key');
+    expect(message).not.toContain('cannot be served');
   });
 });

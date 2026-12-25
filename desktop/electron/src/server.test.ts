@@ -1065,6 +1065,13 @@ function newPair(): Pair {
   return { certPem: selfSignedCertificate(keyPem), keyPem };
 }
 
+/** A pair whose certificate is followed by a block that holds none. */
+function unservedPair(): Pair {
+  const { certPem, keyPem } = newPair();
+  const block = '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n';
+  return { certPem: `${certPem}${block}`, keyPem };
+}
+
 /** Put `pair` where `GIVEN` names it. */
 function give(r: Rig, { certPem, keyPem }: Pair): void {
   r.script.readable.set(CERT_AT, certPem);
@@ -1167,6 +1174,11 @@ describe('serve, the certificate', () => {
       spoil: (r: Rig) => r.script.readable.set(CERT_AT, newPair().certPem),
       says: ['is not for the key'],
     },
+    {
+      label: 'a certificate that makes no TLS 1.3 server',
+      spoil: (r: Rig) => give(r, unservedPair()),
+      says: ['cannot be served', CERT_AT],
+    },
   ])('[lpw-17.5] refuses $label, asking nothing', async ({ spoil, says }) => {
     const r = await playedWorld();
     editJson(join(r.dir, 'state.json'), { access: undefined });
@@ -1175,6 +1187,19 @@ describe('serve, the certificate', () => {
     const message = await refusedServe(r, GIVEN);
     for (const text of says) expect(message).toContain(text);
     expect(r.calls('askAccess')).toEqual([]);
+  });
+
+  it('[lpw-17.5] a start refused for its certificate leaves the choice of who may join', async () => {
+    const r = await guardedWorld();
+    expect(stateIn(r.dir)).toMatchObject({ access: 'password' });
+    give(r, unservedPair());
+    const options: ServeOptions = { ...GIVEN, access: 'open' };
+    expect(await refusedServe(r, options)).toContain('cannot be served');
+    expect(stateIn(r.dir)).toMatchObject({ access: 'password' });
+    // The same start with a certificate that serves does change it.
+    give(r, newPair());
+    await start(r, options).opened;
+    expect(stateIn(r.dir)).toMatchObject({ access: 'open' });
   });
 });
 
@@ -1958,6 +1983,24 @@ describe('backup', () => {
     expect(at).toBeGreaterThan(1);
     expect(at).toBeLessThanOrEqual(40);
   }, 30_000);
+
+  it.each([
+    { label: 'copy', step: 'copyTree' },
+    { label: 'write', step: 'writeWhole' },
+    { label: 'rename', step: 'rename' },
+  ])('[lpw-17.2] a $label that fails is told, and no part of the backup stays', async ({
+    step,
+  }) => {
+    const r = await playedWorld();
+    const at = await stepOf(step, r, (copy) => backup(copy.deps, ID, copy.kept));
+    const before = snapshot(r.dir);
+    r.cutAt(at, false);
+    expect(await refusalOf(backup(r.deps, ID, r.kept))).toContain('cut (test)');
+    expect(existsSync(r.kept)).toBe(false);
+    expect(existsSync(`${r.kept}.partial`)).toBe(false);
+    expect(snapshot(r.dir)).toEqual(before);
+    expect(r.portsHeld()).toBe(0);
+  });
 });
 
 // --- restoring --------------------------------------------------------------------------------
@@ -2298,14 +2341,23 @@ const ownEntries = (r: Rig): Record<string, string> =>
 
 const FILE_STEPS = ['copyTree', 'rename', 'removeTree', 'writeWhole'];
 
-/** Which file step of a restore of `source` is its copy, counted from 1. */
-async function copyStepOf(source: Rig): Promise<number> {
+/** Which file step of `work`, done whole on a copy of `source`, is its first `name`, counted
+ *  from 1. */
+async function stepOf(
+  name: string,
+  source: Rig,
+  work: (copy: Rig) => Promise<unknown>,
+): Promise<number> {
   const r = copyOf(source);
-  await restore(r.deps, ID, r.kept);
-  const steps = r.log.map(([name]) => String(name)).filter((name) => FILE_STEPS.includes(name));
-  expect(steps).toContain('copyTree');
-  return steps.indexOf('copyTree') + 1;
+  await work(r);
+  const steps = r.log.map(([called]) => String(called)).filter((one) => FILE_STEPS.includes(one));
+  expect(steps).toContain(name);
+  return steps.indexOf(name) + 1;
 }
+
+/** Which file step of a restore of `source` is its copy, counted from 1. */
+const copyStepOf = (source: Rig): Promise<number> =>
+  stepOf('copyTree', source, (r) => restore(r.deps, ID, r.kept));
 
 /** Open the world of `backedUp` as it was before a restore: on its later data, not upgraded. */
 async function expectLaterWorldOpens(r: Rig): Promise<void> {
@@ -2348,6 +2400,25 @@ describe('restore, whose copy cannot be made', () => {
     expect(r.portsHeld()).toBe(0);
     await expectLaterWorldOpens(r);
     expect(existsSync(join(r.dir, 'data.restoring'))).toBe(false);
+  });
+
+  it.each([
+    { label: 'a new directory', into: elsewhere },
+    {
+      label: 'a directory a cut restore left with no state',
+      into: (played: Rig): Rig => {
+        rmSync(join(played.dir, 'state.json'));
+        return played;
+      },
+    },
+  ])('[lpw-17.2] into $label, does not say a world was left as it was', async ({ into }) => {
+    const r = into(await backedUp());
+    const at = await copyStepOf(r);
+    r.cutAt(at, false);
+    const message = await refusalOf(restore(r.deps, ID, r.kept));
+    expect(message).toContain('cut (test)');
+    expect(message).not.toContain('were not changed');
+    expect(r.portsHeld()).toBe(0);
   });
 });
 
