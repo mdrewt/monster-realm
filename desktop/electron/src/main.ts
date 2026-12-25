@@ -164,6 +164,9 @@ const storedTokens = (db: string): string => `(() => {
 const PIN_CHECK_MS = 10_000;
 /** How long the door of a friend's world has to answer a knock, and the largest answer read. */
 const DOOR_LIMITS = { timeoutMs: 10_000, maxBytes: 4096 };
+/** How long the hidden window of a knock may live: its page load, two requests at the door and
+ *  what it reads and writes of the page's storage. */
+const GAME_STORAGE_LIMIT_MS = 30_000;
 /** How long a quit waits for the hosted world's host to stop. A host that outlives it keeps its
  *  record, and the next start stops it. */
 const QUIT_STOP_MS = 12_000;
@@ -185,7 +188,6 @@ let playing:
       readonly id: string;
       readonly name: string;
       readonly friends: Friends;
-      readonly admitted: Promise<void>;
     }
   | undefined;
 /** The worker that hashes world passwords, started at the first one. */
@@ -527,8 +529,13 @@ function admitWhenConnected(
   };
   win.webContents.once('did-finish-load', () => void look());
   return new Promise((resolve) => {
-    done = resolve;
-    win.once('closed', resolve);
+    // A page that never loads is never looked at: the limit is counted from here.
+    const limit = setTimeout(resolve, ADMIT_LIMIT_MS);
+    done = () => {
+      clearTimeout(limit);
+      resolve();
+    };
+    win.once('closed', done);
   });
 }
 
@@ -558,8 +565,10 @@ function playListed(
       nowMs: () => performance.now(),
       page: { dir: CLIENT_DIR, files: clientFiles },
       addresses: () => lanAddresses(),
+      joined: admitted,
+      beside: () => stayed !== undefined && launcherWindow === stayed && !stayed.isDestroyed(),
     });
-    mine = { id, name: stateOf(join(paths.worlds, id)).name, friends, admitted };
+    mine = { id, name: stateOf(join(paths.worlds, id)).name, friends };
   } catch (error) {
     console.error(`this world cannot be opened to friends: ${messageOf(error)}`);
     return;
@@ -593,13 +602,23 @@ async function withGameStorage<T>(
       devTools: false,
     },
   });
-  try {
+  let limit: NodeJS.Timeout | undefined;
+  const failed = new Promise<never>((_, reject) => {
+    const fail = (): void => reject(new Error('the world could not be asked; try again'));
+    win.webContents.once('render-process-gone', fail);
+    limit = setTimeout(fail, GAME_STORAGE_LIMIT_MS);
+  });
+  const asked = (async () => {
     // A path the game scheme has no file for: the origin and its storage, and nothing else.
     await win.loadURL(`${GAME}://${APP_HOST}/door`);
-    return await work((code) =>
+    return work((code) =>
       win.webContents.executeJavaScriptInIsolatedWorld(ADMIT_WORLD_ID, [{ code }]),
     );
+  })();
+  try {
+    return await Promise.race([asked, failed]);
   } finally {
+    clearTimeout(limit);
     win.destroy();
   }
 }
@@ -650,6 +669,11 @@ async function knockAtDoor(
         // Told as a pinned window's refusal is: by name, over the launcher.
         tellPlayer('this world could not be joined', PIN_REFUSED);
         return { enter: false, reason: PIN_REFUSED };
+      case 'refused':
+        return {
+          enter: false,
+          reason: 'the world did not let you in just now; try again in a moment',
+        };
       case 'enter':
         if (outcome.token !== undefined) {
           await run(`localStorage.setItem(${key}, ${JSON.stringify(outcome.token)})`);
@@ -765,8 +789,6 @@ function main(): void {
       open: async (request) => {
         const world = playing;
         if (world === undefined) throw new Error('this world is not being played');
-        // The rule `password` names the world's own player, who is admitted once its page joined.
-        if (request.access === 'password') await world.admitted;
         return world.friends.open(request);
       },
       close: async () => playing?.friends.close(),
@@ -855,7 +877,13 @@ function main(): void {
     open: (opened) => {
       openGame(opened);
     },
-    door: knockAtDoor,
+    door: async (opened, db, password) => {
+      const outcome = await knockAtDoor(opened, db, password);
+      // A player who closed the launcher meanwhile asked for no game.
+      return launcherWindow === undefined
+        ? { enter: false, reason: 'the launcher was closed' }
+        : outcome;
+    },
   });
   const fromGame = (event: IpcMainInvokeEvent): boolean => senderIs(event, gameWindow, GAME);
   ipcMain.handle(OPEN_EXTERNAL_CHANNEL, (event, url: unknown) =>

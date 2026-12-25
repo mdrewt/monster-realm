@@ -1305,3 +1305,73 @@ test.describe('a world open to friends under Password', () => {
     await expectNoGame(running);
   });
 });
+
+/** Have the app close its launcher window as soon as it has made its next window. */
+async function closeLauncherAtNextWindow({ app }: RunningApp): Promise<void> {
+  await app.evaluate(({ app: electron, BrowserWindow }, url) => {
+    const launcher = BrowserWindow.getAllWindows().find((win) => win.webContents.getURL() === url);
+    if (launcher === undefined) throw new Error('there is no launcher to close');
+    electron.once('browser-window-created', () => {
+      setImmediate(() => launcher.close());
+    });
+  }, LAUNCHER_URL);
+}
+
+test.describe('a world whose friends window goes while it opens', () => {
+  let made: Host | undefined;
+
+  test.beforeAll(async () => {
+    test.setTimeout(TEST_MS);
+    made = await hostWithWorld('Fern Hollow');
+  });
+
+  test.afterAll(async () => {
+    test.setTimeout(TEST_MS);
+    await endAll();
+  });
+
+  test('[lpw-14.4] a world whose friends window is closed before it opened to friends never opens to them, and its host plays on', async () => {
+    test.setTimeout(TEST_MS);
+    if (made === undefined) throw new Error('the host was not started');
+    const host = made;
+    const { world } = host;
+    const beyond = lanAddresses().map((address) => ({ address, port: world.port }));
+
+    // With its friends window left alone the same opening listens; how long that takes bounds the
+    // wait below.
+    const first = await friendsPanel(host);
+    const chosen = { address: await chosenAddress(first), port: world.port };
+    const from = Date.now();
+    await openFromPanel(first, 'password', RIGHT);
+    const took = Date.now() - from;
+    expect(await tcpAnswer(chosen), 'PRECONDITION: the world opens to friends').toBe('connected');
+
+    const { userDataDir } = host.running;
+    await quit(host.running);
+    host.running = await startApp(userDataDir);
+    const { running } = host;
+    const panel = await friendsPanel(host);
+    await panel.locator('input[name="access"][value="password"]').check();
+    await panel.locator('input[data-password]').fill(RIGHT);
+    await closeLauncherAtNextWindow(running);
+    await action(panel, 'open-friends').click();
+    await gameOpens(running, panel, FRIENDS_LINE);
+    await expect
+      .poll(() => launcherPages(running).length, {
+        message: 'the friends window is closed',
+        timeout: GONE_MS,
+      })
+      .toBe(0);
+    await expectPlayers(world, [world.player], 'the host plays the world');
+
+    const until = Date.now() + took + HOLD_MS;
+    while (Date.now() < until) {
+      for (const to of beyond) expect(await tcpAnswer(to), to.address).toBe('ECONNREFUSED');
+      // Seldom enough to leave the app the processor it would open with.
+      await sleep(100);
+    }
+    expect(gamePages(running).length, 'the game window').toBe(1);
+    expect(await connectionsOf(world, world.player), "the host's connection").toHaveLength(1);
+    expect(await joinedPlayers(world), 'the players').toEqual([world.player]);
+  });
+});

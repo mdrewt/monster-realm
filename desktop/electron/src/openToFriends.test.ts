@@ -17,6 +17,7 @@ import {
   friendsSettings,
   inviteText,
   lanAddresses,
+  NO_FRIENDS_WINDOW,
   openRefusal,
 } from './openToFriends';
 import type { OwnerSession } from './publish';
@@ -44,6 +45,7 @@ const OTHER_ADDRESS = '10.0.0.5';
 const ADDRESSES = [OTHER_ADDRESS, ADDRESS];
 const CHOOSE = 'choose who may join first: Open or Password';
 const NO_CERTIFICATE = 'this world cannot be opened to friends: ';
+const CLOSED_MEANWHILE = 'the world was closed to friends while it was opening';
 /** Words that pass, and do not pass, the door; made here so no scan takes them for a credential. */
 const RIGHT = Array<string>(4).fill('fern').join(' ');
 const WRONG = Array<string>(4).fill('moss').join(' ');
@@ -180,6 +182,10 @@ interface RigOptions {
   readonly live?: readonly string[];
   readonly admitted?: readonly string[];
   readonly checked?: boolean;
+  /** When the own player's admission is over; over already when not given. */
+  readonly joined?: Promise<void>;
+  /** Whether the friends window is there; it is when not given. */
+  readonly beside?: () => boolean;
 }
 
 interface Told {
@@ -198,6 +204,7 @@ function rigFor(world: Fixture, options: RigOptions = {}) {
   let rule: AccessRule = 'open';
   let listeners = 0;
   let salts = 0;
+  let sessions = 0;
   const session: OwnerSession = {
     minted: { identity: MINTED, token: MINTED_TOKEN },
     createDatabase: async () => undefined,
@@ -231,7 +238,10 @@ function rigFor(world: Fixture, options: RigOptions = {}) {
       throw new WorldRefusal('no module is needed here');
     },
     nowMs: () => NOW,
-    session: async () => session,
+    session: async () => {
+      sessions += 1;
+      return session;
+    },
   };
   const gate: Pick<HostGate, 'listenBeyond'> = {
     listenBeyond: async (given) => {
@@ -266,8 +276,30 @@ function rigFor(world: Fixture, options: RigOptions = {}) {
     nowMs: () => NOW,
     page,
     addresses: () => [...ADDRESSES],
+    joined: options.joined ?? Promise.resolve(),
+    beside: options.beside ?? (() => true),
   });
-  return { friends, prepare, events, told, checks, asked, page, listeners: () => listeners };
+  return {
+    friends,
+    prepare,
+    events,
+    told,
+    checks,
+    asked,
+    page,
+    listeners: () => listeners,
+    /** How many owner sessions were opened. */
+    sessions: () => sessions,
+  };
+}
+
+/** No owner was called, nothing listened, and the world's files are as `before` with no password
+ *  record. */
+function expectNothingDone(world: Fixture, r: ReturnType<typeof rigFor>, before: WorldState): void {
+  expect(r.sessions()).toBe(0);
+  expect(r.events).toEqual([]);
+  expect(stateOf(world)).toEqual(before);
+  expect(keptPassword(world.dir, TOKENS)).toBeUndefined();
 }
 
 const OPEN: FriendsRequest = { access: 'open', address: ADDRESS };
@@ -617,6 +649,210 @@ describe('Friends.open', () => {
     await refusalOf(r.friends.open(OPEN));
     expect(r.asked).toHaveLength(1);
     expect(r.friends.status().open).not.toBeNull();
+  });
+
+  it('[lpw-14.8] under password opens beside the own player and the owner, who may stay', async () => {
+    const r = rigFor(makeWorld({ player: PLAYER }), { live: [PLAYER, OWNER] });
+    await r.friends.open(WITH_PASSWORD);
+    expect(r.told.map(({ admit }) => admit)).toEqual([[PLAYER]]);
+    expect(r.listeners()).toBe(1);
+  });
+
+  it('[lpw-14.8] under password waits for a third beside the own player and the owner', async () => {
+    const r = rigFor(makeWorld({ player: PLAYER }), { live: [PLAYER, OWNER, JOINER] });
+    expect(await refusalOf(r.friends.open(WITH_PASSWORD))).toContain('players are still leaving');
+    expect(r.events).toEqual([]);
+  });
+
+  it('[lpw-14.4] closes the listener it made when the opening then fails', async () => {
+    const world = makeWorld();
+    const file = join(world.dir, 'state.json');
+    let whole: string | undefined;
+    const r = rigFor(world, {
+      listening: async () => {
+        if (whole !== undefined) return;
+        whole = readFileSync(file, 'utf8');
+        writeFileSync(file, 'not a state');
+      },
+    });
+    await refusalOf(r.friends.open(OPEN));
+    expect(r.asked).toHaveLength(1);
+    expect(r.listeners()).toBe(0);
+    writeFileSync(file, whole ?? '');
+    expect(r.friends.status().open).toBeNull();
+    await r.friends.open(OPEN);
+    expect(r.listeners()).toBe(1);
+  });
+});
+
+describe('Friends.open, the choice it records', () => {
+  it('[lpw-14.8] says password before the world is told password', async () => {
+    const world = makeWorld({ player: PLAYER, access: 'open' });
+    const recorded: unknown[] = [];
+    const r = rigFor(world, {
+      telling: async () => {
+        recorded.push(stateOf(world).access);
+      },
+    });
+    await r.friends.open(WITH_PASSWORD);
+    expect(recorded).toEqual(['password']);
+  });
+
+  it('[lpw-14.8] says open only once the world took the rule open', async () => {
+    const world = makeWorld({ access: 'password' });
+    const recorded: unknown[] = [];
+    const r = rigFor(world, {
+      telling: async () => {
+        recorded.push(stateOf(world).access);
+      },
+    });
+    await r.friends.open(OPEN);
+    expect(recorded).toEqual(['password']);
+    expect(stateOf(world).access).toBe('open');
+  });
+
+  it.each<{ label: string; options: RigOptions }>([
+    {
+      label: 'cannot be told open',
+      options: {
+        telling: async () => {
+          throw new Error('no answer (test)');
+        },
+      },
+    },
+    { label: 'answers that it still holds password', options: { holds: 'password' } },
+  ])('[lpw-14.8] still says password when the world $label', async ({ options }) => {
+    const world = makeWorld({ access: 'password' });
+    const r = rigFor(world, options);
+    await refusalOf(r.friends.open(OPEN));
+    expect(r.told.map(({ rule }) => rule)).toEqual(['open']);
+    expect(stateOf(world).access).toBe('password');
+  });
+
+  it('[lpw-14.8] still says password when closed while the world is told open', async () => {
+    const world = makeWorld({ access: 'password' });
+    const telling = waiting();
+    const r = rigFor(world, { telling: () => telling.promise });
+    const refused = refusalOf(r.friends.open(OPEN));
+    await soon(() => expect(r.told).toHaveLength(1));
+    const close = r.friends.close();
+    telling.resolve();
+    expect(await refused).toBe(CLOSED_MEANWHILE);
+    await close;
+    expect(stateOf(world).access).toBe('password');
+  });
+});
+
+describe('Friends.open, before the own player has joined', () => {
+  it('[lpw-14.8] under password does nothing until then, and names who joined meanwhile', async () => {
+    const world = makeWorld();
+    const before = stateOf(world);
+    const joined = waiting();
+    const r = rigFor(world, { joined: joined.promise });
+    const opening = r.friends.open(WITH_PASSWORD);
+    // Its outcome is read below; a refusal before that must not count as unhandled.
+    opening.catch(() => undefined);
+    await settle();
+    expectNothingDone(world, r, before);
+
+    writeFileSync(join(world.dir, 'state.json'), JSON.stringify({ ...before, player: PLAYER }));
+    joined.resolve();
+    expect((await opening).open).not.toBeNull();
+    expect(r.told).toEqual([{ db: DB, token: OWNER_TOKEN, rule: 'password', admit: [PLAYER] }]);
+  });
+
+  it('[lpw-14.8] under open does not wait', async () => {
+    const r = rigFor(makeWorld(), { joined: waiting().promise });
+    expect((await r.friends.open(OPEN)).open).not.toBeNull();
+    expect(r.listeners()).toBe(1);
+  });
+
+  it('[lpw-14.4] a close ends the wait, though nobody ever joins', async () => {
+    const world = makeWorld({ player: PLAYER });
+    const before = stateOf(world);
+    const r = rigFor(world, { joined: waiting().promise });
+    const refused = refusalOf(r.friends.open(WITH_PASSWORD));
+    await settle();
+    await r.friends.close();
+    expect(await refused).toBe(CLOSED_MEANWHILE);
+    expectNothingDone(world, r, before);
+    await r.friends.open(OPEN);
+    expect(r.listeners()).toBe(1);
+  });
+
+  it('[lpw-14.4] an opening closed while it waited does nothing once the player joins', async () => {
+    const world = makeWorld({ player: PLAYER });
+    const before = stateOf(world);
+    const joined = waiting();
+    const r = rigFor(world, { joined: joined.promise });
+    const refused = refusalOf(r.friends.open(WITH_PASSWORD));
+    await settle();
+    await r.friends.close();
+    joined.resolve();
+    await refused;
+    await settle();
+    expectNothingDone(world, r, before);
+  });
+});
+
+describe('Friends.open, beside its friends window', () => {
+  it.each([
+    { access: 'open', request: OPEN },
+    { access: 'password', request: WITH_PASSWORD },
+  ])('[lpw-14.4] is refused without one, and works with one: $access', async ({ request }) => {
+    const world = makeWorld({ player: PLAYER });
+    const before = stateOf(world);
+    let beside = false;
+    const r = rigFor(world, { beside: () => beside });
+    expect(await refusalOf(r.friends.open(request))).toBe(NO_FRIENDS_WINDOW);
+    expectNothingDone(world, r, before);
+    expect(r.friends.status().open).toBeNull();
+    beside = true;
+    await r.friends.open(request);
+    expect(r.listeners()).toBe(1);
+  });
+
+  it('[lpw-14.4] does nothing when the window went while it waited for the player', async () => {
+    const world = makeWorld({ player: PLAYER });
+    const before = stateOf(world);
+    const joined = waiting();
+    let beside = true;
+    const r = rigFor(world, { joined: joined.promise, beside: () => beside });
+    const refused = refusalOf(r.friends.open(WITH_PASSWORD));
+    await settle();
+    beside = false;
+    joined.resolve();
+    expect(await refused).toBe(CLOSED_MEANWHILE);
+    expectNothingDone(world, r, before);
+    expect(r.friends.status().open).toBeNull();
+  });
+
+  it('[lpw-14.4] never listens when the window went while the world was told its rule', async () => {
+    let beside = true;
+    const r = rigFor(makeWorld(), {
+      beside: () => beside,
+      telling: async () => {
+        beside = false;
+      },
+    });
+    expect(await refusalOf(r.friends.open(OPEN))).toBe(CLOSED_MEANWHILE);
+    expect(r.told).toHaveLength(1);
+    expect(r.asked).toEqual([]);
+    expect(r.friends.status().open).toBeNull();
+  });
+
+  it('[lpw-14.4] closes the listener when the window went while it was made', async () => {
+    let beside = true;
+    const r = rigFor(makeWorld(), {
+      beside: () => beside,
+      listening: async () => {
+        beside = false;
+      },
+    });
+    expect(await refusalOf(r.friends.open(OPEN))).toBe(CLOSED_MEANWHILE);
+    expect(r.asked).toHaveLength(1);
+    expect(r.listeners()).toBe(0);
+    expect(r.friends.status().open).toBeNull();
   });
 });
 

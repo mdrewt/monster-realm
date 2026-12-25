@@ -325,13 +325,18 @@ export function createDoor(deps: DoorDeps): Door {
 
     const ALREADY = refused(403, 'already-admitted');
     if (deps.rule() === 'open') return ALREADY;
+    /** The answer to a ticket the owner was never asked about: it can be sent again. */
+    const unasked = (why: Halted): DoorAnswer => {
+      relayed.delete(digest);
+      return halted(why);
+    };
     if (identity !== undefined) {
       const inside = await admitted(identity);
       if (inside === true) return ALREADY;
-      if (inside !== false) return halted(inside);
+      if (inside !== false) return unasked(inside);
     }
     const relaying = start(() => deps.owner.checkAccount(identity, ticket));
-    if (typeof relaying === 'string') return halted(relaying);
+    if (typeof relaying === 'string') return unasked(relaying);
     try {
       const { checked, token } = await relaying;
       return said(200, {
@@ -452,6 +457,9 @@ export type Knock =
   | { readonly kind: 'password'; readonly why: 'required' | 'wrong' | 'locked' }
   /** The server's certificate is not the pinned one: nothing was sent. */
   | { readonly kind: 'certificate' }
+  /** The door answered and let nobody in, for a reason that is not the password: it is busy or
+   *  closing (503), or it could not read the request (400). */
+  | { readonly kind: 'refused' }
   /** No answer, or one that cannot be read. */
   | { readonly kind: 'away' };
 
@@ -475,6 +483,7 @@ export async function knock(
     }
     if (status === 404) return { kind: 'enter' };
     if (status === 429) return { kind: 'password', why: 'locked' };
+    if (status === 503 || status === 400) return { kind: 'refused' };
     const answer = objectOf(text);
     if (status === 200 && answer?.admitted === true) {
       return token === undefined && isTokenShaped(answer.token)

@@ -121,16 +121,22 @@ export interface FriendsDeps {
   readonly page: { readonly dir: string; readonly files: readonly string[] };
   /** `lanAddresses()`. */
   addresses(): string[];
+  /** Settles once the world's own player has joined and been admitted, or will not be. An
+   *  opening under `password` waits for it: that rule names the player. */
+  readonly joined: Promise<void>;
+  /** Whether the friends window is there: a world is open to friends only beside it. */
+  beside(): boolean;
 }
 
 export interface Friends {
   /** The world's settings, and where it is open while it is. */
   status(): FriendsStatus;
   /** Open the world to friends. Rejects with a `WorldRefusal` whose message is for the player,
-   *  listening nowhere beyond loopback: while it is open or opening; for `openRefusal`'s
-   *  reasons; under `password` before the world's own player has joined or while another
-   *  player is connected (a rule change admits whoever is connected); when the world does not
-   *  take the rule; when the listener cannot open; and when `close` was called meanwhile. */
+   *  listening nowhere beyond loopback: while it is open or opening; without the friends window
+   *  (`NO_FRIENDS_WINDOW`); for `openRefusal`'s reasons; under `password` when the world's own
+   *  player did not join or while another player is connected (a rule change admits whoever is
+   *  connected); when the world does not take the rule; when the listener cannot open; and when
+   *  `close` was called or the friends window went meanwhile. */
   open(request: FriendsRequest): Promise<FriendsStatus>;
   /** Close the world to friends: end an opening in flight, close the listener and every
    *  connection that came in through it. Resolves once nothing listens beyond loopback. */
@@ -172,14 +178,24 @@ export function doorOwner(
 }
 
 const CLOSED_MEANWHILE = 'the world was closed to friends while it was opening';
+export const NO_FRIENDS_WINDOW =
+  'this world is being played without its friends window; close the game and open it to friends from the list';
+
+/** An opening in flight. `close` sets `ended` and settles `stopped`; `over` settles when the
+ *  opening has finished. */
+interface Opening {
+  ended: boolean;
+  readonly stopped: Promise<void>;
+  readonly over: Promise<void>;
+  stop(): void;
+}
 
 /** The opening and closing of one world that this shell is hosting. It has one door for as long
  *  as it lives, so what the door counted outlasts a close and a reopening. */
 export function createFriends(deps: FriendsDeps): Friends {
   const { paths, id, host, prepare } = deps;
   const dir = join(paths.worlds, id);
-  /** The opening in flight: `ended` is set by `close`, `over` settles when it has finished. */
-  let opening: { ended: boolean; readonly over: Promise<void> } | undefined;
+  let opening: Opening | undefined;
   let listener: BeyondListener | undefined;
   let open: FriendsStatus['open'] = null;
   let closing: Promise<void> = Promise.resolve();
@@ -199,14 +215,12 @@ export function createFriends(deps: FriendsDeps): Friends {
     open,
   });
 
-  const opened = async (
-    request: FriendsRequest,
-    run: { readonly ended: boolean },
-  ): Promise<FriendsStatus> => {
+  const opened = async (request: FriendsRequest, run: Opening): Promise<FriendsStatus> => {
+    if (!deps.beside()) throw new WorldRefusal(NO_FRIENDS_WINDOW);
     const refusal = openRefusal(paths, id, request, prepare.tokens, deps.addresses());
     if (refusal !== undefined) throw new WorldRefusal(refusal);
     const stillWanted = (): void => {
-      if (run.ended) throw new WorldRefusal(CLOSED_MEANWHILE);
+      if (run.ended || !deps.beside()) throw new WorldRefusal(CLOSED_MEANWHILE);
     };
     const { access, address, password } = request;
     const { db, port } = hostWorldOf(dir);
@@ -215,6 +229,8 @@ export function createFriends(deps: FriendsDeps): Friends {
     if (access === 'password') {
       // A change to this rule admits every identity connected at that moment, so the world's own
       // player must be the only one: it is named, and anyone else must have left.
+      await Promise.race([deps.joined.catch(() => undefined), run.stopped]);
+      stillWanted();
       const { player } = stateOf(join(paths.worlds, id));
       if (player === undefined) {
         throw new WorldRefusal("this world's own player has not joined yet; try again in a moment");
@@ -239,9 +255,13 @@ export function createFriends(deps: FriendsDeps): Friends {
         });
       }
     }
-    await recordAccess(paths, id, access, prepare.files);
+    // The record says `password` for as long as the world might hold that rule: from before the
+    // world is told it until after the world was told `open`.
+    if (access === 'password') await recordAccess(paths, id, access, prepare.files);
     stillWanted();
     await changeRule(paths, id, host, access, admit, prepare);
+    stillWanted();
+    if (access === 'open') await recordAccess(paths, id, access, prepare.files);
     stillWanted();
     const made = await deps.gate.listenBeyond({
       address,
@@ -252,13 +272,18 @@ export function createFriends(deps: FriendsDeps): Friends {
       page: deps.page,
       door,
     });
-    if (run.ended) {
-      await made.close();
-      throw new WorldRefusal(CLOSED_MEANWHILE);
+    try {
+      stillWanted();
+      const shown = { address, invite: inviteText(address, port, db, fingerprint) };
+      const answer = { ...status(), open: shown };
+      listener = made;
+      open = shown;
+      return answer;
+    } catch (error) {
+      // A listener that could not close in order has still destroyed what it held.
+      await made.close().catch(() => undefined);
+      throw error;
     }
-    listener = made;
-    open = { address, invite: inviteText(address, port, db, fingerprint) };
-    return status();
   };
 
   return {
@@ -268,11 +293,19 @@ export function createFriends(deps: FriendsDeps): Friends {
         return Promise.reject(new WorldRefusal('this world is already open to friends'));
       }
       let finished: () => void = () => undefined;
-      const run = {
+      let stop: () => void = () => undefined;
+      const run: Opening = {
         ended: false,
+        stopped: new Promise<void>((resolve) => {
+          stop = resolve;
+        }),
         over: new Promise<void>((resolve) => {
           finished = resolve;
         }),
+        stop: () => {
+          run.ended = true;
+          stop();
+        },
       };
       opening = run;
       return opened(request, run)
@@ -286,7 +319,7 @@ export function createFriends(deps: FriendsDeps): Friends {
     },
     close: () => {
       const run = opening;
-      if (run !== undefined) run.ended = true;
+      run?.stop();
       closing = closing.then(async () => {
         await run?.over;
         const was = listener;

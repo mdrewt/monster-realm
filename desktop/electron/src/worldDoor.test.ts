@@ -347,6 +347,17 @@ describe('the door, how many passwords it checks', () => {
     expect(hash).toHaveBeenCalledTimes(ATTEMPTS_MAX + 1);
   });
 
+  it('[lpw-14.6] no longer counts an attempt exactly ten minutes old', async () => {
+    const { send, world, hash, wrongTimes } = setUp();
+    const first = world.now;
+    await wrongTimes(ATTEMPTS_MAX);
+    world.now = first + 599_999;
+    expect(await send({ password: WRONG })).toEqual(LOCKED);
+    world.now = first + 600_000;
+    await wrongTimes(1);
+    expect(hash).toHaveBeenCalledTimes(ATTEMPTS_MAX + 1);
+  });
+
   it('[lpw-14.6] refuses a new source once all sources together used their thirty', async () => {
     const { send, hash, admit, members, wrongTimes } = setUp();
     expect(ATTEMPTS_ALL_MAX).toBe(30);
@@ -668,6 +679,82 @@ describe('the door, a ticket', () => {
   });
 });
 
+describe('the door, a ticket it could not relay', () => {
+  type Rig = ReturnType<typeof setUp>;
+
+  /** `TICKET` sent again is relayed now, and then not once more. */
+  async function expectRelayedOnce({ send, checkAccount }: Rig, from: From): Promise<void> {
+    expect(checkAccount).not.toHaveBeenCalled();
+    expect((await send({ ticket: TICKET }, from)).status).toBe(200);
+    expect(await send({ ticket: TICKET }, from)).toEqual(refusedWith(403, 'ticket-used'));
+    expect(checkAccount).toHaveBeenCalledTimes(1);
+  }
+
+  it.each<{ label: string; from: From }>([
+    { label: 'a caller with no token', from: {} },
+    { label: 'a caller the owner is asked about first', from: { token: JOINER_TOKEN } },
+  ])('[lpw-14.7] while it was busy is relayed later: $label', async ({ from }) => {
+    const r = setUp();
+    const gate = deferred();
+    r.admitted.mockImplementation(async () => {
+      await gate.promise;
+      return false;
+    });
+    const others = Array.from({ length: OWNER_CALLS_MAX }, (_, i) =>
+      r.send({}, { token: tokenFor(identityNo(20 + i)) }),
+    );
+    await settle();
+    expect(await r.send({ ticket: TICKET }, from)).toEqual(BUSY);
+    gate.resolve();
+    await Promise.all(others);
+    await expectRelayedOnce(r, from);
+  });
+
+  it('[lpw-14.7] because the world closed is relayed once it is open again', async () => {
+    const r = setUp();
+    const gate = deferred();
+    r.admitted.mockImplementationOnce(async () => {
+      await gate.promise;
+      return false;
+    });
+    const from = { token: JOINER_TOKEN };
+    const answer = r.send({ ticket: TICKET }, from);
+    await settle();
+    r.world.open = false;
+    gate.resolve();
+    expect(await answer).toEqual(CLOSED);
+    r.world.open = true;
+    await expectRelayedOnce(r, from);
+  });
+
+  it('[lpw-14.7] because its caller could not be looked up is relayed later', async () => {
+    const r = setUp();
+    r.admitted.mockRejectedValueOnce(new Error('no answer (test)'));
+    const from = { token: JOINER_TOKEN };
+    expect(await r.send({ ticket: TICKET }, from)).toEqual(refusedWith(503, 'unavailable'));
+    await expectRelayedOnce(r, from);
+  });
+
+  it('[lpw-14.7] is still counted: the sixth time it is refused', async () => {
+    const { send, admitted, checkAccount } = setUp();
+    admitted.mockRejectedValue(new Error('no answer (test)'));
+    const from = { token: JOINER_TOKEN };
+    for (let i = 0; i < ATTEMPTS_MAX; i += 1) {
+      expect(await send({ ticket: TICKET }, from)).toEqual(refusedWith(503, 'unavailable'));
+    }
+    expect(await send({ ticket: TICKET }, from)).toEqual(LOCKED);
+    expect(checkAccount).not.toHaveBeenCalled();
+  });
+
+  it('[lpw-14.7] is not one the world was asked about and refused: that is used up', async () => {
+    const { send, checkAccount } = setUp();
+    checkAccount.mockRejectedValueOnce(new Error('refused (test)'));
+    expect(await send({ ticket: TICKET })).toEqual(refusedWith(403, 'check-refused'));
+    expect(await send({ ticket: TICKET })).toEqual(refusedWith(403, 'ticket-used'));
+    expect(checkAccount).toHaveBeenCalledTimes(1);
+  });
+});
+
 // --- the kept password ---------------------------------------------------------------------------------
 
 const POSIX = process.platform !== 'win32';
@@ -883,6 +970,22 @@ describe('knock', () => {
     { label: 'a 403 is not JSON', answer: { status: 403, body: '' } },
   ])('[lpw-14.10] says the server is away when $label', async ({ answer }) => {
     expect(await knock(postOf(answer), {})).toEqual({ kind: 'away' });
+  });
+
+  it.each([
+    { label: 'a busy 503', answer: said(BUSY.status, BUSY.body) },
+    { label: 'a closed 503', answer: said(CLOSED.status, CLOSED.body) },
+    { label: 'an unavailable 503', answer: said(503, { error: 'unavailable' }) },
+    { label: 'a 503 that is not JSON', answer: { status: 503, body: '<html>' } },
+    { label: 'an empty 503', answer: { status: 503, body: '' } },
+    { label: 'a bad-request 400', answer: said(BAD_REQUEST.status, BAD_REQUEST.body) },
+    { label: 'a 400 that is not JSON', answer: { status: 400, body: '<html>' } },
+    { label: 'an empty 400', answer: { status: 400, body: '' } },
+  ])('[lpw-14.10] says the door refused, asking once, for $label', async ({ answer }) => {
+    const post = postOf(answer);
+    const outcome = await knock(post, { token: JOINER_TOKEN, password: RIGHT });
+    expect(outcome).toEqual({ kind: 'refused' });
+    expect(post).toHaveBeenCalledTimes(1);
   });
 
   it('[lpw-14.10] asks once more without a token the server does not know', async () => {
