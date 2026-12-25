@@ -42,8 +42,8 @@ node monster-realm-server.cjs restore <id> <directory>
 
 `--dir <directory>` on any of them says where the worlds are kept; the default is
 `~/.monster-realm-server`. Exit codes: 0 when the command did what it was asked (for `start`: it
-was told to stop and stopped), 1 when it refused or failed, with one line of reason on the error
-output, and 64 for arguments it does not take, with its usage.
+was told to stop and stopped), 1 when it refused or failed, with the reason on the error output,
+and 64 for arguments it does not take, with its usage.
 
 One command serves one world. A second `start`, a `backup` or a `restore` of a world that is being
 served is refused, and so is the desktop app on a world the command serves, and the command on a
@@ -56,8 +56,8 @@ start <id> [--address <ipv4>] [--name <host[:port]>] [--cert <file> --key <file>
            [--access open|password] [--new-password]
 ```
 
-It prints three lines once friends can connect, and nothing listens beyond this computer before
-that:
+It prints three lines once friends can connect (two when the invite has no fingerprint, see
+[Encryption](#encryption)), and nothing listens beyond this computer before that:
 
 ```
 serving world <id> (<name>) on <address>:<port>
@@ -89,10 +89,10 @@ when the world was created (20000 to 32767) and written in its `world.json`.
   directory). Under `Password` the server admits nobody who has not given it; changing it removes
   nobody already admitted.
 
-A build that is newer than the one that last served the world upgrades it at `start`: the world's
-data is copied first, to `world-backups/<id>/` beside the worlds, and an upgrade that does not
-finish is undone from that copy at the next `start`. A world last served by a newer build is
-refused, with nothing in its directory changed and no process touched.
+A build whose module differs from the one the world's data is on upgrades the world at `start`:
+the data is copied first, to `world-backups/<id>/` beside the worlds, and an upgrade that does not
+finish is undone from that copy at the next `start`. A world that a newer build created or upgraded
+is refused, with nothing in its directory changed and no process touched.
 
 ### Stopping
 
@@ -101,8 +101,9 @@ stops the host it started, prints `world <id> stopped` and exits 0. A stop that 
 world is being created or upgraded waits for that step to finish, so the next `start` opens the
 world as it is; if that step failed, the command says why and exits 1. An opening that has not
 finished in 300 seconds is given up. The command stops the same way when a line it prints cannot be
-written (a pipe whose reader has left), which it finds out only at its next line, and it stops the
-host before it exits on a fault of its own.
+written (a pipe whose reader has left), which it finds out only at its next line. On a fault of its
+own it stops the host before it exits, waiting at most 30 seconds; a host still running then is
+stopped by the next command on the world.
 
 Run as a service, the command has no terminal: choose who may join, and set the password, with one
 `start` in a terminal first, and stop it. Both are kept, and later starts ask nothing. Under
@@ -159,11 +160,11 @@ The port answers anyone who can reach it. What stands in front of the world's ho
 Known gaps, each open to anyone who can reach the port:
 
 - A page file being read has an idle limit (30 seconds for each 64 KiB) and no limit for the whole
-  answer. Four addresses reading slowly can hold all 64 places, and while they do, nobody loads the
-  page and no password is taken.
+  answer. Four addresses reading slowly can hold all 64 places, and while they do, no new connection
+  is accepted: nobody loads the page, no password is taken and nobody joins.
 - The check of whether a player was already admitted has no rate limit. Someone holding more than
-  256 valid tokens of the world can keep its four places busy. A friend's right password is then
-  answered "busy" after the attempt was counted, and five of those lock that friend out for ten
+  256 valid tokens of the world can keep its four places busy. A friend's right password can then
+  be answered "busy" after the attempt was counted, and five of those lock that friend out for ten
   minutes.
 - A friend who joins in a browser is never asked for the password: under `Password` the page loads
   and the world refuses them. Under `Password`, friends join with the desktop app.

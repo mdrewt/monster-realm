@@ -4282,9 +4282,9 @@ is gone.
 
 **Decision.** The server command (`desktop/electron/src/serverCli.ts` over `server.ts`) composes the
 modules the Electron app hosts with (`host.ts`, `hostGate.ts`, `worlds.ts`, `worldCert.ts`,
-`worldDoor.ts`, `openToFriends.ts`) in the order the app runs them, and owns no rule of its own: a
-rule the app kept in `main.ts` moved to the module that owns it, and where a module assumed a window
-or a player its contract says so (`FriendsDeps` with neither). Who may join and the world's password
+`worldDoor.ts`, `openToFriends.ts`) in the order the app runs them, and has no gate, door or
+upgrade rule of its own: each is in the module both use, and a module's contract says what it does
+with no window and no player (`FriendsDeps`). Who may join and the world's password
 are asked before anything starts, on the terminal or as lines of input; no option and no environment
 variable carries a password. A stop waits for a creation or an upgrade in flight. `backup` copies
 `data/`, `world.json` and what `state.json` says of the data; `restore` needs the world's `keys/` and
