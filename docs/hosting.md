@@ -75,10 +75,12 @@ when the world was created (20000 to 32767) and written in its `world.json`.
   address that forwards the world's port to this computer. Give `host` (the world's port is
   assumed), or `host:port` when the forwarded port differs. The invite then carries the name, and
   the server answers to both.
-- **Who may join** is asked the first time, and kept: `Open` (anyone with the invite) or `Password`.
-  `--access` answers it on the command line and changes the choice later. With no choice recorded,
-  none given and nobody to ask, the command refuses and never listens.
-- **The password** is asked for when the world needs one and has none, and with `--new-password`.
+- **Who may join** is asked the first time, and kept: `Open` (anyone who can reach the address and
+  port; the invite is no secret) or `Password`. `--access` answers it on the command line and
+  changes the choice later. With no choice recorded, none given and nobody to ask, the command
+  refuses and never listens.
+- **The password** is asked for when the world needs one and has none, and with `--new-password`,
+  which is refused under `Open`.
   On a terminal it is typed unseen. With input that is not a terminal it is the next line of input:
   the line after the answer to "who may join" when that was asked too. No option and no environment
   variable carries it, so it is in no process listing and no shell history, and the command prints
@@ -96,7 +98,16 @@ refused, with nothing in its directory changed and no process touched.
 Send the command SIGINT (Ctrl-C), SIGTERM or SIGHUP. It closes the listener, then the gate, stops
 the host it started, prints `world <id> stopped` and exits 0. A stop that arrives while the world
 is being created or upgraded waits for that step to finish, so the next `start` opens the world as
-it is. An opening that has not finished in 300 seconds is given up.
+it is; if that step failed, the command says why and exits 1. An opening that has not finished in
+300 seconds is given up. The command stops the same way when its output goes away (the terminal
+closed), and it stops the host before it exits on a fault of its own.
+
+Run as a service, the command has no terminal: choose who may join, and set the password, with one
+`start` in a terminal first, and stop it. Both are kept, and later starts ask nothing. Under
+systemd (not tested as a unit) the host is in the unit's control group, so the default
+`KillMode=control-group` signals it together with the command and cuts a create or an upgrade the
+command would have waited for. Use `KillMode=mixed`, which signals the command alone, and a
+`TimeoutStopSec` above the 300 seconds an opening may take.
 
 After `kill -9` or a power cut, the host may still be running (it is a process group of its own).
 The next `start`, `backup` or `restore` of that world stops it first, by the record the command
@@ -129,6 +140,35 @@ Obtaining a certificate is not built into the command (no ACME). A reverse proxy
 listener is not tested. It would have to connect to the listener over TLS, send the name given as
 `--name` as `Host`, and hand friends an address with no fingerprint, and every friend behind it
 would count as one address for the connection and password limits.
+
+## What a public host is exposed to
+
+The port answers anyone who can reach it. What stands in front of the world's host is the gate:
+
+- At most 32 game connections in all, and 4 from one address. Friends behind one router count as
+  one address.
+- At most 64 other connections (the page's files, password attempts), 16 from one address. One that
+  has sent no whole request within 10 seconds is closed.
+- Five password attempts in ten minutes from one address, or for one player, and thirty from
+  everyone together; further ones are refused until earlier ones are ten minutes old.
+
+Known gaps, each open to anyone who can reach the port:
+
+- A page file being read has an idle limit (30 seconds for each 64 KiB) and no limit for the whole
+  answer. Four addresses reading slowly can hold all 64 places, and while they do, nobody loads the
+  page and no password is taken.
+- The check of whether a player was already admitted has no rate limit. Someone holding more than
+  256 valid tokens of the world can keep its four places busy. A friend's right password is then
+  answered "busy" after the attempt was counted, and five of those lock that friend out for ten
+  minutes.
+- A friend who joins in a browser is never asked for the password: under `Password` the page loads
+  and the world refuses them. Under `Password`, friends join with the desktop app.
+- Changing the password removes nobody who was already admitted: a player let in under the old
+  one stays let in.
+
+Under `Open` there is no check at all of who connects. The gate does not hide the host's address
+from the people it serves, and it does not filter traffic: a firewall or a provider's protection
+against floods is the host's to arrange.
 
 ## What a world's directory holds
 
@@ -177,9 +217,10 @@ put the kept `keys/`, `owner-token`, `tls/` and `door-password` in it, closed to
 no keys, an owner token that the keys did not make, and a backup of another world or of a newer
 build.
 
-A restore that is cut short leaves a world that `start` refuses (its `state.json` is gone) until
-`restore` is run again with the same backup, which finishes it. After that the next `start` asks
-who may join again.
+A restore that cannot copy the backup (a file it may not read, a full disk) refuses and leaves
+the world as it was. One that is cut short after the copy, while it puts the data in place, leaves
+a world that `start` refuses (its `state.json` is gone) until `restore` is run again with the same
+backup, which finishes it. After that the next `start` asks who may join again.
 
 ## What it costs to leave running
 

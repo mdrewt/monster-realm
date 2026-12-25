@@ -3,8 +3,11 @@
 // windows, so it runs under plain Node from the server package (docs/hosting.md).
 //
 // A world's password never comes from an argument or the environment: it is asked for, unseen on
-// a terminal, or read as a line of input. Nothing typed is printed back: not an argument, not an
-// answer, and of a failure only its message.
+// a terminal, or read as a line of input. No answer to a question is printed back, and of a
+// failure only its message is.
+//
+// No way out of a start leaves the world's host running: a signal, an output that went and a
+// fault each stop it before the command exits.
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -16,7 +19,15 @@ import { messageOf, nodeHostDeps, WorldRefusal } from './host';
 import { gameOrigin } from './hostGate';
 import { lanAddresses } from './openToFriends';
 import { nodeConnect, openOwnerSession } from './publish';
-import { backup, createWorld, restore, type ServeOptions, type ServerDeps, serve } from './server';
+import {
+  backup,
+  createWorld,
+  restore,
+  type ServeOptions,
+  type ServerDeps,
+  StopRefusal,
+  serve,
+} from './server';
 import { readCertificateFile } from './worldCert';
 import { embeddedModule, nodeCreateDeps, nodeTokenDeps, nodeWorldFiles } from './worlds';
 
@@ -163,8 +174,8 @@ export function asker(
   let over = false;
   /** Whether the keys of a terminal arrive one by one, unshown. */
   let unseen = false;
-  /** Inside a key's escape sequence, which is no part of an answer. */
-  let escaping = false;
+  /** Where in a key's escape sequence the keys are; a sequence is no part of an answer. */
+  let sequence: 'none' | 'escape' | 'parameters' | 'one more' = 'none';
   let waiting: ((line: string | undefined) => void) | undefined;
 
   const hand = (): void => {
@@ -181,7 +192,7 @@ export function asker(
   };
   const seen = (unshown: boolean): void => {
     unseen = unshown;
-    escaping = false;
+    sequence = 'none';
     if (terminal.isTTY === true) terminal.setRawMode?.(unshown);
   };
   const ended = (): void => {
@@ -191,11 +202,24 @@ export function asker(
     if (typed !== '') lineDone();
     hand();
   };
+  /** Whether `char` belongs to the sequence a key began. Escape by itself begins none: the key
+   *  after it is its own, and so is any control key. */
+  const ofSequence = (char: string): boolean => {
+    const was = sequence;
+    sequence = 'none';
+    if (was === 'none' || char < ' ') return false;
+    if (was === 'escape') {
+      if (char === '[') sequence = 'parameters';
+      else if (char === 'O') sequence = 'one more';
+      return sequence !== 'none';
+    }
+    // After `[` a sequence runs to its first byte from `@` to `~`; after `O` it is one byte.
+    if (was === 'parameters' && (char < '@' || char > '~')) sequence = 'parameters';
+    return true;
+  };
   const key = (char: string): void => {
-    if (escaping) {
-      // A sequence ends at its first letter or tilde.
-      if (/[A-Za-z~]/.test(char)) escaping = false;
-    } else if (char === ESCAPE) escaping = true;
+    if (ofSequence(char)) return;
+    if (char === ESCAPE) sequence = 'escape';
     else if (char === INTERRUPT) {
       seen(false);
       interrupted();
@@ -324,8 +348,21 @@ function realDeps(command: Command, here: string, ask: Asker): ServerDeps {
   };
 }
 
-/** Do `command` and resolve with the exit code; rejects with why it was refused. */
-async function done(command: Command, here: string): Promise<number> {
+/** A start in flight, for what ends it from outside. */
+interface Running {
+  /** Stop as a signal asks: the command then says the world stopped and exits with 0. */
+  asked(): void;
+  /** Stop the world's host; resolves once nothing of the serving is left. */
+  stopped(): Promise<void>;
+}
+
+/** Do `command` and resolve with the exit code; rejects with why it was refused. `started` is
+ *  told of a start as soon as there is a host it may have to stop. */
+async function done(
+  command: Command,
+  here: string,
+  started: (running: Running) => void,
+): Promise<number> {
   let stop: () => void = () => undefined;
   const ask = asker(process.stdin, process.stderr, () => stop());
   const deps = realDeps(command, here, ask);
@@ -349,6 +386,7 @@ async function done(command: Command, here: string): Promise<number> {
         ask.close();
         void serving.stop();
       };
+      started({ asked: stop, stopped: () => serving.stop() });
       for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, stop);
       const refused = await serving.opened.then(
         () => undefined,
@@ -356,7 +394,8 @@ async function done(command: Command, here: string): Promise<number> {
       );
       ask.close();
       await serving.ended;
-      if (asked) {
+      // A step that failed by itself is said, whatever asked for a stop meanwhile.
+      if (asked && (refused === undefined || refused.error instanceof StopRefusal)) {
         deps.say(`world ${command.id} stopped`);
         return 0;
       }
@@ -366,8 +405,13 @@ async function done(command: Command, here: string): Promise<number> {
   }
 }
 
-/** Exit with `code` once what was written to both outputs has been taken. */
+/** How long a fault waits for the world's host to stop. A host that outlives it keeps its
+ *  record, and the next command on the world stops it (./host `takeWorld`). */
+const FAULT_STOP_MS = 30_000;
+
+/** Exit with `code` once what was written to both outputs has been taken, or refused. */
 function exit(code: number): void {
+  process.exitCode = code;
   process.stdout.write('', () => {
     process.stderr.write('', () => process.exit(code));
   });
@@ -377,18 +421,37 @@ function exit(code: number): void {
  *  stopped as asked. 1: refused, with the reason on the error output. 64: arguments that ask for
  *  no command, with how the command is used. */
 export function run(argv: readonly string[] = process.argv.slice(2)): void {
+  let running: Running | undefined;
+  let failing = false;
+  // A fault says its message and nothing else: no stack, and no value that was typed. The
+  // world's host is stopped before the exit.
   const refused = (error: unknown): void => {
+    if (failing) return;
+    failing = true;
     process.stderr.write(`${NAME}: ${messageOf(error)}\n`);
-    exit(1);
+    const leave = (): void => exit(1);
+    const late = setTimeout(leave, FAULT_STOP_MS);
+    void (running?.stopped() ?? Promise.resolve()).then(() => {
+      clearTimeout(late);
+      leave();
+    });
   };
-  // A fault says its message and nothing else: no stack, and no value that was typed.
   process.on('uncaughtException', refused);
   process.on('unhandledRejection', refused);
+  // An output nobody reads any more (a terminal that closed, a pipe's reader that left) is a
+  // stop asked for; a command that serves nothing finishes its work unsaid.
+  for (const output of [process.stdout, process.stderr]) {
+    output.on('error', () => running?.asked());
+  }
   const command = parseCommand(argv);
   if (command === undefined) {
     process.stderr.write(`${USAGE}\n`);
     exit(64);
     return;
   }
-  done(command, __dirname).then(exit, refused);
+  done(command, __dirname, (started) => {
+    running = started;
+  }).then((code) => {
+    if (!failing) exit(code);
+  }, refused);
 }

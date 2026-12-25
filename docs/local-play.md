@@ -2713,8 +2713,8 @@ the desktop app. Two questions are decided here: (f) how a page a gate serves ob
 attestation, when that page may be a hostile host's own code and must never hold a login token; and
 (g) what names a server a browser reached by a bare IP address. Nothing here is built: the account
 service has no bind route, the client no bind flow, the gate no `/bind-return`, its door relays no
-bind, and the standalone server does not exist. A bind asks nothing new of the module: a world's
-names are strings its owner writes, and
+bind, and the standalone server obtains no certificate. A bind asks nothing new of the module: a
+world's names are strings its owner writes, and
 `bind_world_account` compares an attestation's `aud` with them byte for byte
 (`server-module/src/world_binding.rs`). The one rule the design wants from it, refusing a second
 account for a bound identity, is the lpw-23 row of the last table.
@@ -3061,7 +3061,7 @@ ACME code cannot obtain a `shortlived` certificate for an address in practice (o
 support was confirmed), or if an address that changes hands proves to be a targeted attack and
 not a matter of chance, which makes the second criterion a gate that G1 fails.
 
-**Proved by.** None of the standalone server's tests exists. `desktop/src/acme.test.ts` and
+**Proved by.** None of the tests named here exists. `desktop/src/acme.test.ts` and
 `desktop/e2e/acme.spec.ts` (lpw-17), against Pebble: an order with an `ip` identifier and the
 `shortlived` profile, for the world's own key, validated on each of the two ports; the names
 written are exactly those the server holds an unexpired certificate for; a refused renewal and an

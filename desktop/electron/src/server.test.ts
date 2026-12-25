@@ -34,6 +34,7 @@ import {
   type ServeOptions,
   type ServerDeps,
   type Serving,
+  StopRefusal,
   serve,
 } from './server';
 import { certificateFingerprint, selfSignedCertificate } from './worldCert';
@@ -247,7 +248,8 @@ interface Script {
   gateStarted: () => void;
   /** Awaited by each `listenBeyond` before it listens. */
   listening: () => Promise<void>;
-  /** Owner calls that wait on a promise, by name; the close of their session ends the wait. */
+  /** Owner calls that wait on a promise, by name; the close of their session ends the wait, and
+   *  so does the exit of the host, which takes the connection with it. */
   readonly holds: Map<string, Promise<void>>;
   /** Owner calls that fail, by name. */
   readonly failing: Map<string, Error>;
@@ -401,6 +403,9 @@ function rigAt(root: string): Rig {
       cutOff = reject;
     });
     closed.catch(() => undefined);
+    void children.at(-1)?.exited.then(() => {
+      cutOff(new PublishRefusal('the connection to the host was lost'));
+    });
     const call = async (
       name: string,
       args: readonly unknown[],
@@ -621,7 +626,15 @@ async function playedWorld(
   return r;
 }
 
-/** The same, served under `password` with `PHRASE`. */
+/** A rig whose world was created and never started. */
+async function newWorld(): Promise<Rig> {
+  const r = rig();
+  await createWorld(r.deps, NAME);
+  r.forget();
+  return r;
+}
+
+/** The world of `playedWorld`, served under `password` with `PHRASE`. */
 async function guardedWorld(): Promise<Rig> {
   const r = rig();
   r.script.askPassword = async () => PHRASE;
@@ -882,6 +895,30 @@ describe('serve, what refuses a start', () => {
     expect(existsSync(join(r.dir, 'host.json'))).toBe(true);
   });
 
+  it.each([
+    { question: 'askAccess', options: {}, answer: 'open' },
+    { question: 'askPassword', options: { access: 'password' }, answer: PHRASE },
+  ] as const)('[lpw-17.1] leaves a world a newer build recorded while $question waited', async ({
+    question,
+    options,
+    answer,
+  }) => {
+    const r = await playedWorld();
+    editJson(join(r.dir, 'state.json'), { access: undefined });
+    let recorded: Record<string, string> = {};
+    r.script[question] = async () => {
+      editJson(join(r.dir, 'state.json'), { ordinal: LATER });
+      recorded = snapshot(r.root);
+      return answer;
+    };
+    const message = await refusalOf(start(r, options).opened);
+    expect(r.calls(question)).toHaveLength(1);
+    expect(message).toContain(CANNOT_OPEN);
+    expect(message).toBe(newerRefusal(r.paths, ID, r.deps.prepare.module));
+    expectNothingStarted(r);
+    expect(snapshot(r.root)).toEqual(recorded);
+  });
+
   it.each(BAD_IDS)('[lpw-17.1] knows no world %j', async (id) => {
     const r = await playedWorld();
     plantBeside(r);
@@ -972,6 +1009,25 @@ describe('serve, an opening that fails', () => {
     expectAllStopped(r);
     expect(r.said).toEqual([]);
   });
+
+  it('[lpw-17.1] gives up after 300 seconds on a host that never answers the rule', async () => {
+    const r = await playedWorld();
+    r.script.holds.set('setAccess', new Promise(() => undefined));
+    const serving = start(r, {});
+    await soon(() => {
+      expect(r.calls('setAccess')).toHaveLength(1);
+    });
+    let ended = false;
+    void serving.ended.then(() => {
+      ended = true;
+    });
+    r.timers[0].run();
+    await soon(() => {
+      expect(ended, 'the opening ended without the answer to setAccess').toBe(true);
+    });
+    expect(await refusalOf(serving.opened)).toContain('300 seconds');
+    expectAllStopped(r);
+  }, 10_000);
 
   it('[lpw-17.1] counts no time once the world is open', async () => {
     const r = await playedWorld();
@@ -1295,6 +1351,22 @@ describe('serve, the password', () => {
   });
 
   it.each([
+    { label: 'given', world: guardedWorld, options: { access: 'open' } },
+    { label: 'recorded', world: playedWorld, options: {} },
+    { label: 'answered', world: newWorld, options: {} },
+  ])('[lpw-17.7] asks for no new password under an open that is $label', async ({
+    world,
+    options,
+  }) => {
+    const r = await world();
+    r.script.askAccess = async () => 'open';
+    r.script.askPassword = async () => OTHER_PHRASE;
+    const message = await refusedServe(r, { ...options, newPassword: true });
+    expect(message).toContain('--new-password');
+    expect(r.calls('askPassword')).toEqual([]);
+  });
+
+  it.each([
     { label: 'one of 7 characters', typed: SHORT },
     { label: 'no answer', typed: undefined },
   ])('[lpw-17.7] starts nothing for $label', async ({ typed }) => {
@@ -1483,6 +1555,158 @@ describe('serve, a stop', () => {
     expectNothingStarted(r);
   });
 
+  it.each([
+    'setAccess',
+    'ruleInForce',
+  ])('[lpw-17.8] does not wait for a host that never answers %s', async (call) => {
+    const r = await playedWorld();
+    r.script.holds.set(call, new Promise(() => undefined));
+    const serving = start(r, {});
+    await soon(() => {
+      expect(r.calls(call)).toHaveLength(1);
+    });
+    const done = { stopped: false, ended: false };
+    void serving.stop().then(() => {
+      done.stopped = true;
+    });
+    void serving.ended.then(() => {
+      done.ended = true;
+    });
+    await soon(() => {
+      expect(done, `the stop finished without the answer to ${call}`).toEqual({
+        stopped: true,
+        ended: true,
+      });
+    });
+    expect(await failureOf(serving.opened)).toBeInstanceOf(StopRefusal);
+    expect(r.calls('child.kill')).toEqual([['child.kill', 'SIGTERM']]);
+    expect(r.calls('listenBeyond')).toEqual([]);
+    expectAllStopped(r);
+  }, 10_000);
+
+  it.each([
+    {
+      label: 'at a question',
+      world: newWorld,
+      options: {},
+      hold: (r: Rig, held: Promise<void>) => {
+        r.script.askAccess = () => held.then(() => 'open');
+      },
+      reached: 'askAccess',
+    },
+    {
+      label: 'while the host starts',
+      world: playedWorld,
+      options: {},
+      hold: (r: Rig, held: Promise<void>) => {
+        r.script.hostPing = () => held;
+      },
+      reached: 'get',
+    },
+    {
+      label: 'that waited for a publish which succeeded',
+      world: newWorld,
+      options: { access: 'open' },
+      hold: (r: Rig, held: Promise<void>) => {
+        r.script.holds.set('createDatabase', held);
+      },
+      reached: 'createDatabase',
+    },
+  ])('[lpw-17.8] a stop $label is why the opening ended', async ({
+    world,
+    options,
+    hold,
+    reached,
+  }) => {
+    const r = await world();
+    const held = waiting();
+    hold(r, held.promise);
+    const serving = start(r, options);
+    await soon(() => {
+      expect(r.calls(reached)).not.toEqual([]);
+    });
+    const stopped = serving.stop();
+    held.resolve();
+    expect(await failureOf(serving.opened)).toBeInstanceOf(StopRefusal);
+    await stopped;
+  });
+
+  it.each([
+    { call: 'createDatabase', world: newWorld },
+    { call: 'upgradeDatabase', world: () => playedWorld({ access: 'open' }, OLD) },
+  ])('[lpw-17.8] a $call that fails while a stop waits for it is why the opening ended', async ({
+    call,
+    world,
+  }) => {
+    const r = await world();
+    r.script.build = () => NEW;
+    const held = waiting();
+    r.script.holds.set(call, held.promise);
+    r.script.failing.set(call, new PublishRefusal('publishing refused (test)'));
+    const serving = start(r, { access: 'open' });
+    await soon(() => {
+      expect(r.calls(call)).toHaveLength(1);
+    });
+    const stopped = serving.stop();
+    held.resolve();
+    expect(await refusalOf(serving.opened)).toContain('publishing refused (test)');
+    expect(await failureOf(serving.opened)).not.toBeInstanceOf(StopRefusal);
+    await stopped;
+    expectAllStopped(r);
+  });
+
+  it.each([
+    { label: 'while a stop is asked for', stopping: true },
+    { label: 'with no stop asked', stopping: false },
+  ])('[lpw-17.8] a copy ahead of an upgrade that fails $label is why the opening ended', async ({
+    stopping,
+  }) => {
+    const r = await playedWorld({ access: 'open' }, OLD);
+    r.script.build = () => NEW;
+    const before = only(snapshot(r.dir), './data', './state.json');
+    let copies = 0;
+    const copyTree: WorldFiles['copyTree'] = async () => {
+      copies += 1;
+      if (stopping) {
+        void serving.stop();
+        await settle();
+      }
+      throw new Error('disk full (test)');
+    };
+    const files = { ...r.deps.prepare.files, copyTree };
+    const prepare = { ...r.deps.prepare, files };
+    const serving: Serving = serve({ ...r.deps, prepare }, ID, {});
+    const message = await refusalOf(serving.opened);
+    expect(copies).toBe(1);
+    expect(message).toContain('could not be copied before its upgrade');
+    expect(message).toContain('disk full (test)');
+    expect(await failureOf(serving.opened)).not.toBeInstanceOf(StopRefusal);
+    await serving.ended;
+    expectAllStopped(r);
+    expect(only(snapshot(r.dir), './data', './state.json')).toEqual(before);
+  });
+
+  it('[lpw-17.8] the limit of an opening is no stop', async () => {
+    const r = await playedWorld();
+    const answer = waiting();
+    r.script.hostPing = () => answer.promise;
+    const serving = start(r, {});
+    await soon(() => {
+      expect(r.calls('get')).not.toEqual([]);
+    });
+    r.timers[0].run();
+    answer.resolve();
+    expect(await refusalOf(serving.opened)).toContain('300 seconds');
+    expect(await failureOf(serving.opened)).not.toBeInstanceOf(StopRefusal);
+  });
+
+  it('[lpw-17.8] a refusal with no stop asked is no stop', async () => {
+    const r = await playedWorld();
+    const failure = await failureOf(start(r, { access: 'maybe' }).opened);
+    expect(failure).toBeInstanceOf(WorldRefusal);
+    expect(failure).not.toBeInstanceOf(StopRefusal);
+  });
+
   it('[lpw-17.8] stops everything once however often it is told to', async () => {
     const r = await playedWorld();
     const serving = start(r, {});
@@ -1652,12 +1876,12 @@ describe('backup', () => {
     {
       label: 'over a directory',
       spoil: (r: Rig) => mkdirSync(r.kept),
-      says: /./,
+      says: 'already there',
     },
     {
       label: 'over a file',
       spoil: (r: Rig) => writeFileSync(r.kept, 'mine'),
-      says: /./,
+      says: 'already there',
     },
     {
       label: 'beside an unfinished one, which it names',
@@ -1830,6 +2054,28 @@ describe('restore, over the world it was made from', () => {
     expect(r.calls('spawn')).toEqual([]);
   });
 
+  it('[lpw-17.2] keeps the choice and the player on disk once the port is held', async () => {
+    const r = await backedUp();
+    const joined = { access: 'open', player: '33'.repeat(32) };
+    expect(stateIn(r.dir)).not.toMatchObject({ access: joined.access });
+    r.script.gateStarted = () => editJson(join(r.dir, 'state.json'), joined);
+    await restore(r.deps, ID, r.kept);
+    expect(stateIn(r.dir)).toMatchObject({ module: OLD.sha256, ...joined });
+  });
+
+  it('[lpw-17.2] refuses a world a newer build recorded while the port was taken', async () => {
+    const r = await backedUp();
+    let recorded: Record<string, string> = {};
+    r.script.gateStarted = () => {
+      editJson(join(r.dir, 'state.json'), { ordinal: LATER });
+      recorded = snapshot(r.root);
+    };
+    expect(await refusalOf(restore(r.deps, ID, r.kept))).toContain(CANNOT_OPEN);
+    expect(r.calls('startGate')).toHaveLength(1);
+    expect(snapshot(r.root)).toEqual(recorded);
+    expect(r.portsHeld()).toBe(0);
+  });
+
   it('[lpw-17.2] warns when the certificate key is missing, and restores', async () => {
     const r = await backedUp();
     rmSync(join(r.dir, 'tls'), { recursive: true });
@@ -1938,12 +2184,12 @@ describe('restore, what refuses it', () => {
     {
       label: 'from a backup with no module',
       spoil: (r: Rig) => editJson(join(r.kept, 'state.json'), { module: null, ordinal: undefined }),
-      says: /./,
+      says: 'never started',
     },
     {
       label: 'from a backup with an unfinished upgrade',
       spoil: (r: Rig) => editJson(join(r.kept, 'state.json'), { upgrading: NEW.sha256 }),
-      says: /./,
+      says: 'did not finish',
     },
     {
       label: 'from a backup of a newer build',
@@ -1993,7 +2239,7 @@ describe('restore, what refuses it', () => {
     {
       label: "over another world's file",
       spoil: (r: Rig) => editJson(join(r.dir, 'world.json'), { db: `world-${OTHER_ID}` }),
-      says: /./,
+      says: 'another world',
     },
     {
       label: "from another world's backup into a directory with no world file",
@@ -2001,7 +2247,7 @@ describe('restore, what refuses it', () => {
         rmSync(join(r.dir, 'world.json'));
         editJson(join(r.kept, 'world.json'), { db: `world-${OTHER_ID}` });
       },
-      says: /./,
+      says: 'another world',
     },
   ])('[lpw-17.2] refuses a restore $label', async ({ spoil, says }) => {
     const r = await backedUp();
@@ -2034,11 +2280,75 @@ describe('restore, what refuses it', () => {
   });
 });
 
-/** What a finished restore leaves, but for the choice and the player: a restore that was cut has
- *  removed the state that held them. */
+/** What a finished restore leaves, but for the choice and the player: a second restore keeps them
+ *  only when the cut of the first left the state that holds them. */
 const endOf = (r: Rig) => ({
   files: without(tree(r.dir), './state.json'),
   state: keptOf(stateIn(r.dir)),
+});
+
+/** The world's own entries as `snapshot` has them: all but the copy a restore makes beside its
+ *  data, and the directory itself, whose time that copy changes. */
+const ownEntries = (r: Rig): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(snapshot(r.dir)).filter(
+      ([name]) => name !== '.' && !/^\.\/data\.restoring(\/|$)/.test(name),
+    ),
+  );
+
+const FILE_STEPS = ['copyTree', 'rename', 'removeTree', 'writeWhole'];
+
+/** Which file step of a restore of `source` is its copy, counted from 1. */
+async function copyStepOf(source: Rig): Promise<number> {
+  const r = copyOf(source);
+  await restore(r.deps, ID, r.kept);
+  const steps = r.log.map(([name]) => String(name)).filter((name) => FILE_STEPS.includes(name));
+  expect(steps).toContain('copyTree');
+  return steps.indexOf('copyTree') + 1;
+}
+
+/** Open the world of `backedUp` as it was before a restore: on its later data, not upgraded. */
+async function expectLaterWorldOpens(r: Rig): Promise<void> {
+  r.forget();
+  await start(r, { access: 'open' }).opened;
+  expect(r.listeners()).toBe(1);
+  expect(r.calls('createDatabase')).toEqual([]);
+  expect(r.calls('upgradeDatabase')).toEqual([]);
+  expect(stateIn(r.dir)).toMatchObject({ name: 'A later name', module: NEW.sha256, ordinal: 7 });
+  expect(readFileSync(join(r.dir, 'data', 'later-row'), 'utf8')).toBe('made since');
+}
+
+describe('restore, whose copy cannot be made', () => {
+  it('[lpw-17.2] leaves the world as it was, and it opens', async () => {
+    const r = await backedUp();
+    const at = await copyStepOf(r);
+    const before = ownEntries(r);
+    const kept = snapshot(r.kept);
+    r.cutAt(at, false);
+    const message = await refusalOf(restore(r.deps, ID, r.kept));
+    r.mend();
+    expect(message).toContain('cut (test)');
+    expect(message).toContain('were not changed');
+    expect(ownEntries(r)).toEqual(before);
+    expect(existsSync(join(r.dir, 'data.restoring'))).toBe(false);
+    expect(snapshot(r.kept)).toEqual(kept);
+    expect(r.portsHeld()).toBe(0);
+    await expectLaterWorldOpens(r);
+  });
+
+  it('[lpw-17.2] leaves a part copy at most, which the next start removes', async () => {
+    const r = await backedUp();
+    const at = await copyStepOf(r);
+    const before = ownEntries(r);
+    r.cutAt(at, true);
+    await refusalOf(restore(r.deps, ID, r.kept));
+    r.mend();
+    expect(ownEntries(r)).toEqual(before);
+    expect(existsSync(join(r.dir, 'data.restoring'))).toBe(true);
+    expect(r.portsHeld()).toBe(0);
+    await expectLaterWorldOpens(r);
+    expect(existsSync(join(r.dir, 'data.restoring'))).toBe(false);
+  });
 });
 
 describe('restore, cut at every step', () => {
@@ -2061,7 +2371,7 @@ describe('restore, cut at every step', () => {
     let at = 1;
     for (; at <= 40; at += 1) {
       const r = copyOf(source);
-      const before = snapshot(r.dir);
+      const before = ownEntries(r);
       const kept = snapshot(r.kept);
       r.cutAt(at, dead);
       const failure = await failureOf(restore(r.deps, ID, r.kept));
@@ -2077,8 +2387,9 @@ describe('restore, cut at every step', () => {
       if (!existsSync(join(r.dir, 'state.json'))) {
         // Nothing is started, and every file of the cut restore stays where it is.
         expect(await refusedServe(r, { access: 'open' }), where).toContain('state.json');
-      } else if (!isDeepStrictEqual(snapshot(r.dir), before)) {
-        // A state beside changed files is there only once the data it describes is.
+      } else if (!isDeepStrictEqual(ownEntries(r), before)) {
+        // A state is there beside the data it describes: the world is as it was, or it is the
+        // backup's.
         expect(tree(join(r.dir, 'data')), where).toEqual(tree(join(r.kept, 'data')));
         expect(keptOf(stateIn(r.dir)), where).toEqual(end.state);
       }

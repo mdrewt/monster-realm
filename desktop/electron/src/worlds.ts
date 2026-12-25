@@ -174,7 +174,7 @@ export function chromiumRefusesPort(port: number): boolean {
   return CHROMIUM_RESTRICTED.has(port);
 }
 
-const isDirectory = (path: string): boolean => {
+export const isDirectory = (path: string): boolean => {
   try {
     return lstatSync(path).isDirectory();
   } catch {
@@ -182,7 +182,7 @@ const isDirectory = (path: string): boolean => {
   }
 };
 
-const present = (path: string): boolean => {
+export const present = (path: string): boolean => {
   try {
     lstatSync(path);
     return true;
@@ -700,31 +700,44 @@ const writeState = (dir: string, state: WorldState, files: WorldFiles): Promise<
  *  copy's own failure. */
 export class CopyRefusal extends Error {}
 
-/** Put the copy of a world's data at `from` in the place of `<dir>/data` and record `state`.
- *  Every step is repeatable, because `from` is the source and stays: cut anywhere, a second call
- *  completes it. The state is written only once the copy is whole and in place. A copy that
- *  cannot be made rejects with a `CopyRefusal` and leaves the data and the state as they were. */
-export async function putBack(
-  dir: string,
-  from: string,
-  state: WorldState,
-  files: WorldFiles,
-): Promise<void> {
-  const data = join(dir, 'data');
+/** Make a whole copy of the data at `from` beside `<dir>/data`, as `data.restoring`, in the place
+ *  of whatever an earlier try left. The data and the state are not touched. A copy that cannot
+ *  be made rejects with a `CopyRefusal` and leaves no part of itself. */
+export async function copyBeside(dir: string, from: string, files: WorldFiles): Promise<void> {
   const restoring = join(dir, 'data.restoring');
-  const failed = join(dir, 'data.failed');
   await files.removeTree(restoring);
-  await files.removeTree(failed);
+  await files.removeTree(join(dir, 'data.failed'));
   try {
     await files.copyTree(from, restoring);
   } catch (error) {
     await files.removeTree(restoring).catch(() => undefined);
     throw new CopyRefusal(messageOf(error));
   }
+}
+
+/** Put the copy `copyBeside` made in the place of `<dir>/data` and record `state`, which is
+ *  written only once the copy is in place. */
+export async function swapIn(dir: string, state: WorldState, files: WorldFiles): Promise<void> {
+  const data = join(dir, 'data');
+  const failed = join(dir, 'data.failed');
   if (present(data)) await files.rename(data, failed);
-  await files.rename(restoring, data);
+  await files.rename(join(dir, 'data.restoring'), data);
   await writeState(dir, state, files);
   await files.removeTree(failed);
+}
+
+/** Put the copy of a world's data at `from` in the place of `<dir>/data` and record `state`:
+ *  `copyBeside`, then `swapIn`. Every step is repeatable, because `from` is the source and stays:
+ *  cut anywhere, a second call completes it. A copy that cannot be made rejects with a
+ *  `CopyRefusal` and leaves the data and the state as they were. */
+export async function putBack(
+  dir: string,
+  from: string,
+  state: WorldState,
+  files: WorldFiles,
+): Promise<void> {
+  await copyBeside(dir, from, files);
+  await swapIn(dir, state, files);
 }
 
 /** The last of the work queued for each world directory. */

@@ -10,7 +10,7 @@
 //
 // A backup is the world's data and its two records and none of its credentials; a restore puts
 // that data back into a directory that holds the credentials (docs/hosting.md).
-import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { mkdirSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import type { FriendsStatus } from '../../launcher/src/bridge';
 import {
@@ -30,19 +30,23 @@ import { type HashPassword, passwordRefusal } from './worldDoor';
 import {
   type AccessRule,
   assertBuildHosts,
+  CopyRefusal,
   type CreateDeps,
+  copyBeside,
   createWorldDirectory,
   hostWorldOf,
+  isDirectory,
   LISTED_OPEN_LIMIT_MS,
   newerRefusal,
   newerRefusalAt,
   type PrepareDeps,
   parseWorldState,
+  present,
   publicKeyOf,
-  putBack,
   readOwnerToken,
   recordOf,
   stateOf,
+  swapIn,
   touchPlayed,
   WORLD_ID,
   type WorldPaths,
@@ -111,8 +115,8 @@ export interface Served {
 
 export interface Serving {
   /** Resolves once the world is open to friends. Rejects with a `WorldRefusal` (message for the
-   *  host) when it does not open; by then nothing listens and the host this call started has
-   *  stopped. */
+   *  host) when it does not open, a `StopRefusal` when `stop` ended the opening and no step of it
+   *  failed; by then nothing listens and the host this call started has stopped. */
   readonly opened: Promise<Served>;
   /** Resolves once nothing of this serving is left: no listener beyond loopback, the gate
    *  closed, the host stopped (or it outlived both signals and keeps its record). Never rejects. */
@@ -122,6 +126,9 @@ export interface Serving {
    *  is waited for first. Safe to call more than once; resolves when `ended` does. */
   stop(): Promise<void>;
 }
+
+/** Why an opening ended, when `stop` ended it and nothing of it failed. */
+export class StopRefusal extends WorldRefusal {}
 
 const NO_WORLD = 'no such world';
 const STOPPED = 'the world was closed while it was opening';
@@ -142,7 +149,7 @@ export async function createWorld(deps: ServerDeps, name: string): Promise<strin
 }
 
 /** The authority friends dial for `name` (`host` or `host:port`), as a browser writes it: the
- *  world's port when `name` has none, and no port for 443. Throws a `WorldRefusal` for a name
+ *  world's port when `name` has none, and a `:443` left out. Throws a `WorldRefusal` for a name
  *  that is not one. */
 function dialledName(name: string, port: () => number): string {
   const ported = /:[0-9]+$/.test(name);
@@ -152,9 +159,7 @@ function dialledName(name: string, port: () => number): string {
       '--name takes the name friends dial, as host or host:port, in lower case',
     );
   }
-  if (ported) return bare;
-  const own = port();
-  return own === 443 ? bare : `${bare}:${own}`;
+  return ported ? bare : `${bare}:${port()}`;
 }
 
 /** The address to listen on: the one given, or this computer's only one. */
@@ -190,8 +195,10 @@ function beyondOf(gate: Gate): Pick<HostGate, 'listenBeyond'> {
  *  `state.json` that cannot be read; a world a newer build recorded (./worlds `newerRefusal`);
  *  options that do not go together or a name that is no authority; no address to listen on, or
  *  one that is not this computer's; a certificate or key that cannot be used (./worldCert
- *  `givenCertificate`); no choice of who may join (given, else recorded, else asked); under
- *  `password` with none kept, or a new one asked for, a password that is not one.
+ *  `givenCertificate`); no choice of who may join (given, else recorded, else asked); a new
+ *  password asked for under `open`; under `password` with none kept, or a new one asked for, a
+ *  password that is not one; and the newer build's refusal again, for what was recorded while
+ *  the questions waited.
  *
  *  Then the opening, bounded by `LISTED_OPEN_LIMIT_MS`: the shell's own steps under the world's
  *  port, the time it was served recorded, the world told its certificate's name, and the world
@@ -207,15 +214,29 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
   let friends: Friends | undefined;
   /** Settles when the step with the host has, while it runs. */
   let publishing: Promise<void> | undefined;
+  /** Whether a step of the world's own failed (what comes before its host, or the step with it).
+   *  A stop cuts neither, so such a failure is never the stop's doing. */
+  let stepFailed = false;
+  const itsOwn = (error: unknown): never => {
+    stepFailed = true;
+    throw error;
+  };
+  /** While the world is being opened to friends, which asks the host. */
+  let toFriends = false;
   let late = false;
   let cancelLimit: () => void = () => undefined;
 
   const closeAll = async (): Promise<void> => {
-    await friends?.close();
+    // A listener that could not close in order has still destroyed what it held.
+    const door = (friends?.close() ?? Promise.resolve()).catch(() => undefined);
+    // An opening to friends in flight may be waiting for the host's answer: stopping the host
+    // ends that wait. A world that is open has its listener closed first.
+    if (!toFriends) await door;
     await opening?.close();
+    await door;
   };
   const goOn = (): void => {
-    if (stopAsked) throw new WorldRefusal(STOPPED);
+    if (stopAsked || late) throw new WorldRefusal(STOPPED);
   };
   /** The answer to a question, or nothing once a stop was asked for: a stop waits for no answer. */
   const answered = async (ask: () => Promise<string | undefined>): Promise<string | undefined> => {
@@ -248,6 +269,9 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
     if (unchosen !== undefined) throw new WorldRefusal(unchosen);
     // `requestRefusal` let it through, so it is one of the two rules.
     const access = typed as AccessRule;
+    if (options.newPassword === true && access !== 'password') {
+      throw new WorldRefusal("--new-password goes with the Password rule, and this world's is Open");
+    }
     let password: string | undefined;
     if (
       access === 'password' &&
@@ -260,6 +284,8 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
 
     // From here the world's port is taken and its files change.
     goOn();
+    const since = newerRefusal(paths, id, prepare.module);
+    if (since !== undefined) throw new WorldRefusal(since);
     let certified = true;
     const steps = withWorldCert(dir, worldSteps(paths, id, prepare), prepare.tokens, (why) => {
       certified = false;
@@ -285,6 +311,9 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
       },
       {
         ...steps,
+        beforeHost: async () => {
+          await steps.beforeHost?.().catch(itsOwn);
+        },
         withHost: async (at) => {
           host = at;
           let settled: () => void = () => undefined;
@@ -292,7 +321,7 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
             settled = done;
           });
           try {
-            await steps.withHost?.(at);
+            await steps.withHost?.(at).catch(itsOwn);
           } finally {
             publishing = undefined;
             settled();
@@ -333,11 +362,12 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
       ...(certificate === undefined ? {} : { certificate }),
       ...(dialled === undefined ? {} : { dialled }),
     });
-    const status: FriendsStatus = await friends.open({
-      access,
-      address,
-      ...(password === undefined ? {} : { password }),
-    });
+    toFriends = true;
+    const status: FriendsStatus = await friends
+      .open({ access, address, ...(password === undefined ? {} : { password }) })
+      .finally(() => {
+        toFriends = false;
+      });
     goOn();
     if (status.open === null) throw new WorldRefusal(STOPPED);
     const { invite } = status.open;
@@ -363,9 +393,12 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
       cancelLimit();
       await closeAll().catch(() => undefined);
       finish();
-      throw new WorldRefusal(
-        late ? `it did not open within ${LISTED_OPEN_LIMIT_MS / 1000} seconds` : messageOf(error),
-      );
+      if (late) {
+        throw new WorldRefusal(`it did not open within ${LISTED_OPEN_LIMIT_MS / 1000} seconds`);
+      }
+      throw stopAsked && !stepFailed
+        ? new StopRefusal(messageOf(error))
+        : new WorldRefusal(messageOf(error));
     },
   );
   opened.catch(() => undefined);
@@ -400,10 +433,6 @@ function insideOf(path: string, root: string): boolean {
   }
   return real === realRoot || real.startsWith(realRoot + sep);
 }
-
-const isDirectory = (path: string): boolean =>
-  lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
-const present = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 
 /** What a backup keeps of a state: what the data is, and nothing of who may join it. */
 function keptState({ name, module, ordinal, lastPlayed }: WorldState): WorldState {
@@ -500,10 +529,14 @@ function unsettledOrNewer(
  *  cannot be read, or of a newer build; missing keys; an owner token that is missing, unusable
  *  or another key's; a backup of another world's database.
  *
- *  Then, with the world's port held (./host `takeWorld`): its `state.json` is removed, so until
- *  the restore has finished no start opens the world, and `putBack` writes the state last: the
- *  backup's, with the choice of who may join and the player the directory had. A restore that
- *  was cut short is finished by running it again. */
+ *  Then, with the world's port held (./host `takeWorld`), the state and the newer build's refusal
+ *  are read again and the backup's data is copied in beside the world's (./worlds `copyBeside`):
+ *  a copy that cannot be made is refused and leaves the world's data and state as they were.
+ *  Only then is `state.json` removed, so that until the restore has finished no start opens the
+ *  world; the data is put in place and the state written last (`swapIn`): the backup's, with the
+ *  choice of who may join and the player the directory had. A restore cut short while it copied
+ *  leaves the world as it was, with a part copy its next start removes; one cut after that is
+ *  finished by running it again. */
 export async function restore(deps: ServerDeps, id: string, from: string): Promise<void> {
   const { paths, prepare } = deps;
   const { files } = prepare;
@@ -533,7 +566,7 @@ export async function restore(deps: ServerDeps, id: string, from: string): Promi
       `there is no directory for this world; make ${dir} and put the world's credentials there (keys, owner-token, tls)`,
     );
   }
-  const had = present(join(dir, 'state.json')) ? stateOf(dir) : undefined;
+  if (present(join(dir, 'state.json'))) stateOf(dir);
   const newer = newerRefusalAt(dir, prepare.module);
   if (newer !== undefined) throw new WorldRefusal(newer);
   if (!present(join(dir, 'keys', 'id_ecdsa')) || !present(join(dir, 'keys', 'id_ecdsa.pub'))) {
@@ -566,15 +599,28 @@ export async function restore(deps: ServerDeps, id: string, from: string): Promi
   if (!present(join(dir, 'world.json'))) await files.writeWhole(join(dir, 'world.json'), worldText);
   const release = await takeWorld(dir, deps.origin, deps.host);
   try {
+    // Read again with the port held: nothing else changes the world from here.
+    const had = present(join(dir, 'state.json')) ? stateOf(dir) : undefined;
+    const since = newerRefusalAt(dir, prepare.module);
+    if (since !== undefined) throw new WorldRefusal(since);
+    await copyBeside(dir, join(source, 'data'), files).catch((error: unknown) => {
+      if (!(error instanceof CopyRefusal)) throw error;
+      throw new WorldRefusal(
+        `the backup could not be copied (${error.message}); the world's data and state were not changed`,
+      );
+    });
     await files.removeTree(join(dir, 'state.json'));
     // The next start tells the world its certificate's name again.
     await files.removeTree(join(dir, 'tls', 'named'));
-    const state: WorldState = {
-      ...keptState(kept),
-      ...(had?.player === undefined ? {} : { player: had.player }),
-      ...(had?.access === undefined ? {} : { access: had.access }),
-    };
-    await putBack(dir, join(source, 'data'), state, files);
+    await swapIn(
+      dir,
+      {
+        ...keptState(kept),
+        ...(had?.player === undefined ? {} : { player: had.player }),
+        ...(had?.access === undefined ? {} : { access: had.access }),
+      },
+      files,
+    );
   } catch (error) {
     throw error instanceof WorldRefusal ? error : new WorldRefusal(messageOf(error));
   } finally {

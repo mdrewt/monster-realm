@@ -28,7 +28,7 @@ import {
   readFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { type OpenSteps, WorldRefusal } from './host';
+import { messageOf, type OpenSteps, WorldRefusal } from './host';
 import type { Endpoint } from './hostGate';
 import {
   type KeptFile,
@@ -261,8 +261,8 @@ export function givenCertificate(
   const textAt = (path: string): string => {
     try {
       return deps.read(path);
-    } catch {
-      throw new WorldRefusal(`${path} cannot be read`);
+    } catch (error) {
+      throw new WorldRefusal(`${path} cannot be read (${messageOf(error)})`);
     }
   };
   const certPem = textAt(certPath);

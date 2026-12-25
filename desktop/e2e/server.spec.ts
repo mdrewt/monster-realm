@@ -274,9 +274,17 @@ function listenersOf(pid: number): Endpoint[] {
 
 // --- The command ----------------------------------------------------------------------------
 
+/** How the test's ends of the command's pipes differ from the usual. */
+interface Pipes {
+  /** Nobody reads its stdout: the reading end is closed before this turn of the test ends. */
+  readonly unread?: boolean;
+  /** Its stdin stays open after `input`, as a terminal nobody types at. */
+  readonly inputOpen?: boolean;
+}
+
 /** Run the package's command on the worlds under `root`, `input` its whole standard input. Its
  *  environment is a path and an empty home, and it runs outside the repository. */
-function command(root: string, args: readonly string[], input = ''): Run {
+function command(root: string, args: readonly string[], input = '', pipes: Pipes = {}): Run {
   const child = spawn(process.execPath, [join(packageDir(), SCRIPT), '--dir', root, ...args], {
     stdio: ['pipe', 'pipe', 'pipe'],
     cwd: testBase(),
@@ -297,7 +305,10 @@ function command(root: string, args: readonly string[], input = ''): Run {
   });
   // A command that ends without reading its input breaks the pipe.
   child.stdin.on('error', () => undefined);
-  child.stdin.end(input);
+  if (pipes.inputOpen === true) child.stdin.write(input);
+  else child.stdin.end(input);
+  // Closes this end's descriptor at once, the only one there is.
+  if (pipes.unread === true) child.stdout.destroy();
   const run: Run = {
     pid: child.pid,
     stdout: () => stdout,
@@ -1177,6 +1188,24 @@ test.describe('who may join, one root in order', () => {
       expect(`${exit.stdout}${exit.stderr}`.includes(PHRASE), 'the output').toBe(false);
     }
   });
+
+  test('[lpw-17.7] a new password for a world open to anyone is refused with nothing asked or served', async () => {
+    const world = await create(freshDir('open-new'), 'Heron Marsh');
+    const before = snapshot(world.dir);
+    const args = startArguments(world, ['--access', 'open', '--new-password']);
+    // Its input stays open and silent, so a command that waits for an answer does not exit.
+    const run = command(world.root, args, '', { inputOpen: true });
+    const exit = await watched(run, () => {
+      expect(hostsOf(world), `hosts of the world. stderr: ${run.stderr()}`).toEqual([]);
+    });
+    const printed = `stdout: ${exit.stdout} stderr: ${exit.stderr}`;
+    expect(exit.code, printed).toBe(EXIT_REFUSED);
+    // The refusal is the one line there is: no question comes before it.
+    expect(exit.stderr, printed).toMatch(new RegExp(`^${SAID}[^\\n]*--new-password[^\\n]*\\n$`));
+    expect(exit.stdout, printed).toBe('');
+    expect(snapshot(world.dir), "the world's directory").toEqual(before);
+    await expectNotServed(world);
+  });
 });
 
 test.describe('stopping, one world in order', () => {
@@ -1219,7 +1248,31 @@ test.describe('stopping, one world in order', () => {
     expect(run.exit(), 'PRECONDITION: the command is opening the world').toBeUndefined();
     expect(run.stdout(), 'PRECONDITION: the world is not open yet').toBe('');
     process.kill(run.pid, 'SIGTERM');
-    await exited(run);
+    const exit = await exited(run);
+    const printed = `stdout: ${exit.stdout} stderr: ${exit.stderr}`;
+    expect({ code: exit.code, signal: exit.signal }, printed).toEqual({ code: 0, signal: null });
+    // The whole output: no `serving` line comes before it.
+    expect(exit.stdout, printed).toBe(`world ${world.id} stopped\n`);
+    await expectNotServed(world);
+
+    await serveOpen(world);
+    expect(await gatePing(world)).toBe(200);
+  });
+
+  test('[lpw-17.8] a start whose output nobody reads any more stops the world and exits as if told to', async () => {
+    const world = await create(freshDir('unread'), 'Owl Ridge');
+    const args = startArguments(world, ['--access', 'open']);
+    const run = command(world.root, args, '', { unread: true });
+    await until(
+      () => readState(world).module !== null || run.exit() !== undefined,
+      OPEN_MS,
+      () => `the module is published. stderr: ${run.stderr()}`,
+    );
+    const exit = await exited(run);
+    const printed = `stdout: ${exit.stdout} stderr: ${exit.stderr}`;
+    expect({ code: exit.code, signal: exit.signal }, printed).toEqual({ code: 0, signal: null });
+    expect(readState(world).module, `the opening got to its end. ${printed}`).not.toBeNull();
+    expect(hostsOf(world), `hosts of the world. ${printed}`).toEqual([]);
     await expectNotServed(world);
 
     await serveOpen(world);
@@ -1367,5 +1420,41 @@ test.describe('one world backed up and restored elsewhere, in order', () => {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     expectRefused(await once(root, ['restore', world.id, to]), 'keys');
     expect(readdirSync(dir)).toEqual([]);
+  });
+
+  test('[lpw-17.2] a restore that cannot copy the backup leaves the world as it was and openable', async () => {
+    test.skip(process.getuid?.() === 0, 'root reads a file of mode 000');
+    const world = await create(freshDir('uncopied'), 'Delta Quay');
+    await stop(await serveOpen(world));
+    const to = join(freshDir('uncopied-backup'), 'copy');
+    const backedUp = await once(world.root, ['backup', world.id, to]);
+    expect(backedUp.code, `PRECONDITION: a backup. ${backedUp.stderr}`).toBe(0);
+
+    const replicas = join(to, 'data', 'replicas');
+    const deep = Object.keys(filesIn(replicas)).at(-1);
+    if (deep === undefined) throw new Error('PRECONDITION: the backup holds no replica file');
+    const unreadable = join(replicas, deep);
+    const { mode } = statSync(unreadable);
+    const [entries, files] = [readdirSync(world.dir).sort(), filesIn(world.dir)];
+    expect(Object.keys(files), 'PRECONDITION: what is compared').toEqual(
+      expect.arrayContaining(['state.json', join('data', 'replicas', deep)]),
+    );
+    chmodSync(unreadable, 0o000);
+    try {
+      const exit = await once(world.root, ['restore', world.id, to]);
+      const printed = `stdout: ${exit.stdout} stderr: ${exit.stderr}`;
+      expect(exit.code, printed).toBe(EXIT_REFUSED);
+      expect(exit.stderr, printed).toMatch(
+        new RegExp(`^${SAID}[^\\n]*were not changed[^\\n]*\\n$`),
+      );
+      expect(existsSync(join(world.dir, 'data.restoring')), `a part copy. ${printed}`).toBe(false);
+      expect(readdirSync(world.dir).sort(), `the entries. ${printed}`).toEqual(entries);
+      expect(filesIn(world.dir), `the files. ${printed}`).toEqual(files);
+    } finally {
+      chmodSync(unreadable, mode & 0o777);
+    }
+
+    await serveOpen(world);
+    expect(await gatePing(world)).toBe(200);
   });
 });

@@ -1,6 +1,6 @@
 // The server command's words: what its arguments ask for, how it says it is used, and its two
-// questions over an input that is not a terminal.
-import { PassThrough } from 'node:stream';
+// questions, over an input that is not a terminal and on one.
+import { PassThrough, Writable } from 'node:stream';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { asker, type Command, parseCommand, USAGE } from './serverCli';
@@ -309,5 +309,172 @@ describe('asker, over an input that is not a terminal', () => {
     input.write(`${PHRASE}\n`);
     await settle();
     expect(shown()).toBe(before);
+  });
+});
+
+const CTRL_C = String.fromCharCode(0x03);
+const CTRL_D = String.fromCharCode(0x04);
+const ESC = String.fromCharCode(0x1b);
+const DEL = String.fromCharCode(0x7f);
+/** One character of four bytes, and of two units of a string. */
+const WIDE = String.fromCodePoint(0x1f409);
+
+const RAW_ON = '<raw on>';
+const RAW_OFF = '<raw off>';
+const INTERRUPTED = '<interrupted>';
+
+/** An asker on a terminal; `events` holds what was done to the terminal, in order. */
+function onTerminal() {
+  const events: string[] = [];
+  const input = Object.assign(new PassThrough(), {
+    isTTY: true,
+    setRawMode: (raw: boolean) => {
+      events.push(raw ? RAW_ON : RAW_OFF);
+    },
+  });
+  const output = new Writable({
+    write: (chunk: Buffer, _encoding, done) => {
+      events.push(chunk.toString());
+      done();
+    },
+  });
+  const ask = asker(input, output, () => {
+    events.push(INTERRUPTED);
+  });
+  const press = async (keys: string | Buffer): Promise<void> => {
+    input.write(typeof keys === 'string' ? Buffer.from(keys) : keys);
+    await settle();
+  };
+  return { ask, events, press };
+}
+
+/** What the password question answers when `chunks` are typed at it. */
+async function answerTo(...chunks: readonly (string | Buffer)[]): Promise<string | undefined> {
+  const { ask, press } = onTerminal();
+  const answer = ask.password();
+  await settle();
+  for (const chunk of chunks) await press(chunk);
+  const typed = await answer;
+  ask.close();
+  return typed;
+}
+
+describe('asker, on a terminal', () => {
+  it('[lpw-17.7] reads the password raw, and puts the terminal back before the line ends', async () => {
+    const { ask, events, press } = onTerminal();
+    const answer = ask.password();
+    await settle();
+    expect(events).toContain(RAW_ON);
+    expect(events).not.toContain(RAW_OFF);
+    const asked = events.length;
+    await press(PHRASE);
+    expect(events).toHaveLength(asked);
+    await press('\r');
+    expect(await answer).toBe(PHRASE);
+    await settle();
+    expect(events.slice(asked)).toEqual([RAW_OFF, '\n']);
+    ask.close();
+  });
+
+  it('[lpw-17.7] writes the question and a line break, and no key', async () => {
+    const { ask, events, press } = onTerminal();
+    const written = (): string =>
+      events.filter((event) => event !== RAW_ON && event !== RAW_OFF).join('');
+    const answer = ask.password();
+    await settle();
+    const question = written();
+    expect(question.trim()).not.toBe('');
+    for (const key of [...PHRASE, 'x', DEL, `${ESC}[A`, '\r']) await press(key);
+    expect(await answer).toBe(PHRASE);
+    await settle();
+    expect(written()).toBe(`${question}\n`);
+    expect(written()).not.toContain(PHRASE);
+    ask.close();
+  });
+
+  it.each([
+    { label: 'a carriage return', enter: '\r' },
+    { label: 'a line feed', enter: '\n' },
+  ])('[lpw-17.7] ends the answer at $label', async ({ enter }) => {
+    expect(await answerTo(`abc${enter}`)).toBe('abc');
+  });
+
+  it.each([
+    { label: 'DEL takes back the last character', keys: `abx${DEL}c\r`, typed: 'abc' },
+    { label: 'backspace takes back the last character', keys: 'abx\bc\r', typed: 'abc' },
+    { label: 'DEL takes back a wide character whole', keys: `ab${WIDE}${DEL}\r`, typed: 'ab' },
+    { label: 'backspace takes back a wide character whole', keys: `ab${WIDE}\b\r`, typed: 'ab' },
+    { label: 'DEL with nothing typed takes back nothing', keys: `${DEL}abc\r`, typed: 'abc' },
+  ])('[lpw-17.7] $label', async ({ keys, typed }) => {
+    expect(await answerTo(keys)).toBe(typed);
+  });
+
+  it.each([
+    { label: 'what was typed', keys: `abc${CTRL_D}`, typed: 'abc' },
+    { label: 'nothing when nothing was typed', keys: CTRL_D, typed: undefined },
+  ])('[lpw-17.7] Ctrl-D answers $label', async ({ keys, typed }) => {
+    expect(await answerTo(keys)).toBe(typed);
+  });
+
+  it.each([
+    { label: 'Ctrl-C', keys: CTRL_C },
+    { label: 'Ctrl-C after typed characters', keys: `ab${CTRL_C}` },
+    { label: 'Ctrl-C after an Escape', keys: `${ESC}${CTRL_C}` },
+    { label: 'Ctrl-C inside an unfinished sequence', keys: `${ESC}[${CTRL_C}` },
+  ])('[lpw-17.7] $label puts the terminal back, then interrupts', async ({ keys }) => {
+    const { ask, events, press } = onTerminal();
+    const answer = ask.password();
+    await settle();
+    const asked = events.length;
+    await press(keys);
+    expect(events.slice(asked, asked + 2)).toEqual([RAW_OFF, INTERRUPTED]);
+    expect(events.filter((event) => event === INTERRUPTED)).toHaveLength(1);
+    ask.close();
+    await answer;
+  });
+
+  it.each([
+    { label: 'an arrow', sequence: `${ESC}[A` },
+    { label: 'an arrow with Ctrl', sequence: `${ESC}[1;5C` },
+    { label: 'Delete', sequence: `${ESC}[3~` },
+    { label: 'F1', sequence: `${ESC}OP` },
+  ])('[lpw-17.7] the sequence of $label adds nothing', async ({ sequence }) => {
+    expect(await answerTo(`ab${sequence}c\r`)).toBe('abc');
+  });
+
+  it.each([
+    { label: 'Enter after an Escape', keys: `abc${ESC}\r`, typed: 'abc' },
+    { label: 'a character after an Escape', keys: `ab${ESC}c\r`, typed: 'abc' },
+    { label: 'Enter inside an unfinished sequence', keys: `ab${ESC}[\r`, typed: 'ab' },
+  ])('[lpw-17.7] $label is its own key', async ({ keys, typed }) => {
+    expect(await answerTo(keys)).toBe(typed);
+  });
+
+  it.each([1, 2, 3])('[lpw-17.7] reads a character cut after its byte %i', async (cut) => {
+    const bytes = Buffer.from(`a${WIDE}b\r`);
+    const at = 1 + cut;
+    expect(await answerTo(bytes.subarray(0, at), bytes.subarray(at))).toBe(`a${WIDE}b`);
+  });
+
+  it('[lpw-17.7] a close during the question puts the terminal back and answers nothing', async () => {
+    const { ask, events, press } = onTerminal();
+    const answer = ask.password();
+    await settle();
+    await press('ab');
+    expect(events).not.toContain(RAW_OFF);
+    ask.close();
+    expect(await answer).toBeUndefined();
+    expect(events.filter((event) => event === RAW_ON || event === RAW_OFF).at(-1)).toBe(RAW_OFF);
+  });
+
+  it('[lpw-17.7] asks who may join with the terminal as it is', async () => {
+    const { ask, events, press } = onTerminal();
+    const answer = ask.access();
+    await settle();
+    await press('open\n');
+    expect(await answer).toBe('open');
+    ask.close();
+    expect(events).not.toContain(RAW_ON);
+    expect(events).not.toContain(RAW_OFF);
   });
 });
