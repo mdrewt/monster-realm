@@ -78,13 +78,14 @@ when the world was created (20000 to 32767) and written in its `world.json`.
 - **Who may join** is asked the first time, and kept: `Open` (anyone who can reach the address and
   port; the invite is no secret) or `Password`. `--access` answers it on the command line and
   changes the choice later. With no choice recorded, none given and nobody to ask, the command
-  refuses and never listens.
+  refuses and never listens. The choice is recorded as the world is opened to friends: a `start`
+  that fails after that, because the listener could not start, has still recorded it.
 - **The password** is asked for when the world needs one and has none, and with `--new-password`,
-  which is refused under `Open`.
-  On a terminal it is typed unseen. With input that is not a terminal it is the next line of input:
-  the line after the answer to "who may join" when that was asked too. No option and no environment
-  variable carries it, so it is in no process listing and no shell history, and the command prints
-  it nowhere. The world keeps a salted hash, not the password (`door-password` in the world's
+  which is refused under `Open`. On a terminal it is typed unseen, once: a mistyped one is replaced
+  with `--new-password`. With input that is not a terminal it is the next line of input: the line
+  after the answer to "who may join" when that was asked too. No option and no environment variable
+  carries it, so it is in no process listing and no shell history, and the command prints it
+  nowhere. The world keeps a salted hash, not the password (`door-password` in the world's
   directory). Under `Password` the server admits nobody who has not given it; changing it removes
   nobody already admitted.
 
@@ -95,12 +96,13 @@ refused, with nothing in its directory changed and no process touched.
 
 ### Stopping
 
-Send the command SIGINT (Ctrl-C), SIGTERM or SIGHUP. It closes the listener, then the gate, stops
-the host it started, prints `world <id> stopped` and exits 0. A stop that arrives while the world
-is being created or upgraded waits for that step to finish, so the next `start` opens the world as
-it is; if that step failed, the command says why and exits 1. An opening that has not finished in
-300 seconds is given up. The command stops the same way when its output goes away (the terminal
-closed), and it stops the host before it exits on a fault of its own.
+Send the command SIGINT (Ctrl-C), SIGTERM, SIGHUP or SIGQUIT. It closes the listener, then the gate,
+stops the host it started, prints `world <id> stopped` and exits 0. A stop that arrives while the
+world is being created or upgraded waits for that step to finish, so the next `start` opens the
+world as it is; if that step failed, the command says why and exits 1. An opening that has not
+finished in 300 seconds is given up. The command stops the same way when a line it prints cannot be
+written (a pipe whose reader has left), which it finds out only at its next line, and it stops the
+host before it exits on a fault of its own.
 
 Run as a service, the command has no terminal: choose who may join, and set the password, with one
 `start` in a terminal first, and stop it. Both are kept, and later starts ask nothing. Under
@@ -129,7 +131,8 @@ certificate.
 certificate (a chain file is served whole) and its PEM private key, with no passphrase. Give
 `--name` with the name the certificate is for. The command refuses to start, saying which, when a
 file cannot be read, the first is not a certificate, the second is not a usable private key, the
-certificate is not for that key, it has expired or it is not valid yet. It does not check the name.
+certificate is not for that key, the key is of a kind or a length TLS 1.3 does not serve with, the
+chain cannot be parsed, it has expired or it is not valid yet. It does not check the name.
 Under `Open` the invite then carries no fingerprint and a friend's app checks the certificate as a
 browser does. Under `Password` the invite carries the fingerprint of the certificate you gave: the
 app sends a password only to a server it has pinned. A renewed certificate over the same key keeps
@@ -147,8 +150,9 @@ The port answers anyone who can reach it. What stands in front of the world's ho
 
 - At most 32 game connections in all, and 4 from one address. Friends behind one router count as
   one address.
-- At most 64 other connections (the page's files, password attempts), 16 from one address. One that
-  has sent no whole request within 10 seconds is closed.
+- At most 64 other connections (the page's files, password attempts), 16 from one address. A
+  connection has 10 seconds for its TLS handshake, then 10 more to send a whole request head, and
+  is closed when it misses either.
 - Five password attempts in ten minutes from one address, or for one player, and thirty from
   everyone together; further ones are refused until earlier ones are ten minutes old.
 

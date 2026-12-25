@@ -28,6 +28,7 @@ import {
   readFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { createSecureContext } from 'node:tls';
 import { messageOf, type OpenSteps, WorldRefusal } from './host';
 import type { Endpoint } from './hostGate';
 import {
@@ -247,12 +248,23 @@ export function readCertificateFile(path: string): string {
   }
 }
 
+/** The kinds of key a TLS 1.3 server signs its handshake with. */
+const TLS13_KEYS: ReadonlySet<string | undefined> = new Set([
+  'rsa',
+  'rsa-pss',
+  'ec',
+  'ed25519',
+  'ed448',
+]);
+
 /** The certificate and key a host gave by path, to serve in place of the world's own: each file
  *  read once through `read`, and returned as read (a chain file whole). Throws a `WorldRefusal`
  *  that quotes neither file when one cannot be read, the first is not a PEM certificate, the
  *  second is not a private key that loads with no passphrase, the first certificate of the file
- *  is not over that key, or `nowMs()` (the wall clock) is outside that certificate's dates. No
- *  name is checked: the host says which name friends dial. */
+ *  is not over that key, the key is of a kind no TLS 1.3 server signs with, `nowMs()` (the wall
+ *  clock) is outside that certificate's dates, or the two make no TLS 1.3 server (a key too
+ *  short, a chain that cannot be parsed). No name is checked: the host says which name friends
+ *  dial. */
 export function givenCertificate(
   certPath: string,
   keyPath: string,
@@ -289,12 +301,26 @@ export function givenCertificate(
   }
   if (!pair)
     throw new WorldRefusal(`the certificate in ${certPath} is not for the key in ${keyPath}`);
+  if (!TLS13_KEYS.has(key.asymmetricKeyType)) {
+    throw new WorldRefusal(
+      `the key in ${keyPath} is of a kind TLS 1.3 does not serve with (${key.asymmetricKeyType})`,
+    );
+  }
   const now = deps.nowMs();
   if (certificate.validToDate.getTime() < now) {
     throw new WorldRefusal(`the certificate in ${certPath} has expired`);
   }
   if (certificate.validFromDate.getTime() > now) {
     throw new WorldRefusal(`the certificate in ${certPath} is not valid before a later day`);
+  }
+  try {
+    // The listener's own settings (./hostGate `listenBeyond`): what it would refuse is refused
+    // here, before anything starts.
+    createSecureContext({ cert: certPem, key: keyPem, minVersion: 'TLSv1.3' });
+  } catch (error) {
+    throw new WorldRefusal(
+      `the certificate in ${certPath} and its key cannot be served (${messageOf(error)})`,
+    );
   }
   return { certPem, keyPem };
 }

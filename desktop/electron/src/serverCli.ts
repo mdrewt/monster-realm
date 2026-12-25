@@ -6,8 +6,9 @@
 // a terminal, or read as a line of input. No answer to a question is printed back, and of a
 // failure only its message is.
 //
-// No way out of a start leaves the world's host running: a signal, an output that went and a
-// fault each stop it before the command exits.
+// A start that ends by a signal it can catch, a line it cannot write or a fault of its own stops
+// the world's host before the command exits. A host left by a kill that cannot be caught is
+// stopped by the next command on its world (./host `takeWorld`).
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -154,6 +155,8 @@ const INTERRUPT = '\u0003';
 const END_OF_INPUT = '\u0004';
 const ESCAPE = '\u001b';
 const ERASE = new Set(['\u007f', '\b']);
+const ERASE_WORD = '\u0017';
+const ERASE_LINE = '\u0015';
 
 /** The command's two questions over one reader of `input`, the prompts written to `output`.
  *  Nothing is read before the first question, so a command that asks nothing leaves its input
@@ -225,6 +228,8 @@ export function asker(
       interrupted();
     } else if (char === END_OF_INPUT) ended();
     else if (ERASE.has(char)) typed = [...typed].slice(0, -1).join('');
+    else if (char === ERASE_WORD) typed = typed.replace(/\S*\s*$/u, '');
+    else if (char === ERASE_LINE) typed = '';
     else if (char === '\r' || char === '\n') lineDone();
     else if (char >= ' ') typed += char;
   };
@@ -387,7 +392,9 @@ async function done(
         void serving.stop();
       };
       started({ asked: stop, stopped: () => serving.stop() });
-      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, stop);
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'] as const) {
+        process.on(signal, stop);
+      }
       const refused = await serving.opened.then(
         () => undefined,
         (error: unknown) => ({ error }),
@@ -438,8 +445,8 @@ export function run(argv: readonly string[] = process.argv.slice(2)): void {
   };
   process.on('uncaughtException', refused);
   process.on('unhandledRejection', refused);
-  // An output nobody reads any more (a terminal that closed, a pipe's reader that left) is a
-  // stop asked for; a command that serves nothing finishes its work unsaid.
+  // A line that cannot be written (a terminal that closed, a pipe's reader that left) is a stop
+  // asked for; a command that serves nothing finishes its work unsaid.
   for (const output of [process.stdout, process.stderr]) {
     output.on('error', () => running?.asked());
   }

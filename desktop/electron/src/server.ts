@@ -533,7 +533,8 @@ function unsettledOrNewer(
  *
  *  Then, with the world's port held (./host `takeWorld`), the state and the newer build's refusal
  *  are read again and the backup's data is copied in beside the world's (./worlds `copyBeside`):
- *  a copy that cannot be made is refused and leaves the world's data and state as they were.
+ *  a copy that cannot be made is refused and leaves the world's data and state as they were
+ *  (a directory with no state, which a cut restore left, loses the part copies it held).
  *  Only then is `state.json` removed, so that until the restore has finished no start opens the
  *  world; the data is put in place and the state written last (`swapIn`): the backup's, with the
  *  choice of who may join and the player the directory had. A restore cut short while it copied
@@ -607,9 +608,9 @@ export async function restore(deps: ServerDeps, id: string, from: string): Promi
     if (since !== undefined) throw new WorldRefusal(since);
     await copyBeside(dir, join(source, 'data'), files).catch((error: unknown) => {
       if (!(error instanceof CopyRefusal)) throw error;
-      throw new WorldRefusal(
-        `the backup could not be copied (${error.message}); the world's data and state were not changed`,
-      );
+      // With no state the directory is one a cut restore left, and its part copies are gone.
+      const unchanged = had === undefined ? '' : "; the world's data and state were not changed";
+      throw new WorldRefusal(`the backup could not be copied (${error.message})${unchanged}`);
     });
     await files.removeTree(join(dir, 'state.json'));
     // The next start tells the world its certificate's name again.
