@@ -63,8 +63,9 @@ const HASH = /^[0-9a-f]{64}$/;
 const RECORD_MAX_BYTES = 65_536;
 
 /** The text of one of a world's records at `path` (`state.json`, `world.json`, a certificate),
- *  or `undefined` unless it is a plain file of at most 64 KiB. Opened without following a link and without waiting: a pipe or
- *  an endless file put there must not hold up the process that lists the worlds. */
+ *  or `undefined` unless it is a plain file of at most 64 KiB. Opened without following a link
+ *  and without waiting: a pipe or an endless file put there must not hold up the process that
+ *  lists the worlds. */
 export function recordOf(path: string): string | undefined {
   let fd: number | undefined;
   try {

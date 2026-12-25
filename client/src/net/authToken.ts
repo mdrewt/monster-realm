@@ -207,8 +207,8 @@ export function forgetDeviceTokens(host: TokenStorageHost | undefined): void {
  * `host` is the object that may expose the two storage areas and the page's shell document, and
  * `persistence` picks the area this gate uses. The token is kept under `reconnectKey` of the
  * target, with the fingerprint of a server the desktop shell pinned (`pinnedFingerprint`) and
- * with none for every other target. It never reads or writes the other: a blocked area is an anonymous connect,
- * never a fall back to the other area.
+ * with none for every other target. It never reads or writes the other area: a blocked area is an
+ * anonymous connect, never a fall back to the other one.
  *
  * `'tab'` is `sessionStorage`: the token survives a reload, and a second tab is an independent
  * identity (identity hygiene, and one token per tab bounds the open token-wedge residual).

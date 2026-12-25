@@ -58,7 +58,7 @@ import { APP_HOST } from './origin';
 import { nodeConnect, openOwnerSession } from './publish';
 import { initSteam, type SteamBinding } from './steam';
 import { chromiumSwitches } from './switches';
-import { PIN_REFUSED, pinCheck, pinPartition, pinSession } from './tlsPin';
+import { PIN_REFUSED, pinCheck, pinPartition, pinSession, toPinnedServer } from './tlsPin';
 import { gameWindowOptions, hardenContents, hardenSession, launcherWindowOptions } from './windows';
 import { ensureWorldCert, withWorldCert } from './worldCert';
 import {
@@ -234,6 +234,7 @@ function pinnedSession(pin: string): Session {
   pinned.webRequest.onErrorOccurred(({ url, error }) => {
     const win = gameWindow;
     if (win === undefined || win.isDestroyed() || win.webContents.session !== pinned) return;
+    if (world === undefined || !toPinnedServer(url, world.uri)) return;
     if (error.includes('ERR_CERT_')) refusePin(win);
     else if (url.startsWith('wss:') && !checking) {
       checking = true;
@@ -286,7 +287,12 @@ function openGame(opened: OpenedAddress): BrowserWindow {
   win.webContents.on('render-process-gone', () => win.destroy());
   // Play needs no launcher: it goes once the game page has loaded, after the launcher page has
   // kept the address it opened.
-  const closeLauncher = (): void => launcherWindow?.close();
+  const closeLauncher = (): void => {
+    // Forgotten before it closes: a refusal that comes while it closes opens a launcher to say so.
+    const going = launcherWindow;
+    launcherWindow = undefined;
+    going?.close();
+  };
   win.webContents.once('did-finish-load', closeLauncher);
   win.webContents.once('did-fail-load', closeLauncher);
   load(win, GAME);
@@ -445,8 +451,7 @@ function admitWhenConnected(
   win.webContents.once('did-finish-load', () => void look());
 }
 
-/** Tell the listed world `id` the name its certificate gives it (./worlds `nameWorld`). A world
- *  whose certificate was refused at this open has none to be named by; the open said so. */
+/** Tell the listed world `id` the name its certificate gives it (./worlds `nameWorld`). */
 async function nameByCertificate(
   dir: string,
   id: string,
@@ -471,8 +476,10 @@ function openListed(id: string): Promise<void> {
   // A quit that has begun has already asked what there is to stop.
   if (quitting) return Promise.reject(new Error('the app is closing'));
   const dir = join(paths.worlds, id);
-  // A world made before worlds had certificates gets its own here, as a new world does.
+  // A world with no certificate gets one here.
+  let certified = true;
   const steps = withWorldCert(dir, worldSteps(paths, id, deps), deps.tokens, (why) => {
+    certified = false;
     console.error(`this world has no certificate to show friends: ${why}`);
   });
   // Where the host listens comes from the opening itself, never from the world's directory.
@@ -494,7 +501,7 @@ function openListed(id: string): Promise<void> {
       const at = host;
       if (at === undefined) return;
       admitWhenConnected(win, id, at, deps, touched);
-      void nameByCertificate(dir, id, at, deps);
+      if (certified) void nameByCertificate(dir, id, at, deps);
     },
   });
 }

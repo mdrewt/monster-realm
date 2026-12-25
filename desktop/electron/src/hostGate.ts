@@ -14,6 +14,7 @@ import { constants, realpathSync } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
 import * as http from 'node:http';
 import * as https from 'node:https';
+import { isIPv4 } from 'node:net';
 import { join, sep } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { renderShellConfigScript } from '../../../client/src/net/shellDocument';
@@ -348,7 +349,6 @@ function decided(
     const uri = `wss://${host}`;
     const file = route.name === 'page' ? route.file : DOCUMENT_FILE;
     const headers: Headers = {
-      ...NO_STORE,
       'Content-Security-Policy': content_security_policy(uri),
       'X-Content-Type-Options': 'nosniff',
       'Permissions-Policy': permissions_policy(),
@@ -439,8 +439,7 @@ export interface HostGate extends Gate {
    *  Rejects, listening nowhere, for an empty `names`; a name that is not a lower-case
    *  `host[:port]` as a browser writes it (so none ending in `:443`); a port outside 1 to 65535; a
    *  certificate that is not the key's; a second listener while one is open or opening; and once
-   *  the gate is closed. Nothing in this shell calls it yet: a world is opened to friends by
-   *  lpw-14. */
+   *  the gate is closed. The shipped shell does not call it. */
   listenBeyond(options: BeyondOptions): Promise<BeyondListener>;
 }
 
@@ -602,6 +601,8 @@ export function startGate(options: GateOptions): Promise<HostGate> {
           const bytes = found.handle.createReadStream();
           bytes.on('error', () => response.destroy());
           response.on('close', () => bytes.destroy());
+          // A reader that takes nothing for HEAD_MS holds a file open no longer.
+          request.socket.setTimeout(HEAD_MS, () => request.socket.destroy());
           response.writeHead(200, {
             ...answer.headers,
             Connection: 'close',
@@ -747,16 +748,19 @@ export function startGate(options: GateOptions): Promise<HostGate> {
     let root: string;
     try {
       if (names.length === 0 || !names.every(isAuthority)) throw new Error('not a list of names');
+      if (!isIPv4(given.address)) throw new Error('not an IPv4 address');
       if (!validPort(given.port)) throw new Error(`not a port: ${given.port}`);
       if (!new X509Certificate(given.certPem).checkPrivateKey(createPrivateKey(given.keyPem))) {
         throw new Error("the certificate is not the key's");
       }
-      root = realpathSync(given.page.dir);
+      root = realpathSync.native(given.page.dir);
       secure = https.createServer({
         key: given.keyPem,
         cert: given.certPem,
         minVersion: 'TLSv1.3',
         handshakeTimeout: HEAD_MS,
+        // A request with no Host is the gate's to refuse, as every other.
+        requireHostHeader: false,
       });
     } catch (error) {
       // Never the key: only what this function said, or the name of what Node could not read.
@@ -766,8 +770,11 @@ export function startGate(options: GateOptions): Promise<HostGate> {
     }
     const held: Held = new Set();
     serve(secure, held, { face: { names, files: [...given.page.files] }, root });
-    // A request Node would answer by itself (a head it cannot read, one too large) is dropped.
+    // A request Node would answer by itself (a head it cannot read, one too large, one that asks
+    // leave to send its body) is dropped.
     secure.on('clientError', (_error, socket) => socket.destroy());
+    secure.on('checkContinue', (request) => request.socket.destroy());
+    secure.on('checkExpectation', (request) => request.socket.destroy());
     // A connection has until HEAD_MS after its handshake to send one whole request head.
     const waiting = new WeakMap<Duplex, NodeJS.Timeout>();
     secure.on('secureConnection', (socket) => {
@@ -795,7 +802,7 @@ export function startGate(options: GateOptions): Promise<HostGate> {
     return new Promise((resolve, reject) => {
       giveUp = (error) => {
         giveUp = undefined;
-        if (beyond === listener && stopping === undefined) beyond = undefined;
+        if (beyond === listener) beyond = undefined;
         reject(error);
       };
       secure.once('error', (error) => giveUp?.(error));

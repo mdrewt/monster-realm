@@ -100,7 +100,7 @@ const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
 /** Whether `host`, as the URL parser spells a hostname, is this machine: `localhost`, `[::1]` or
  *  an IPv4 address in 127.0.0.0/8. The same rule as `worldTicket.ts`'s `isLoopback`. */
-export const isLoopbackHost = (host: string): boolean =>
+const isLoopbackHost = (host: string): boolean =>
   host === 'localhost' || host === '[::1]' || (IPV4.test(host) && host.startsWith('127.'));
 
 function uriOf(connection: Fields): string {

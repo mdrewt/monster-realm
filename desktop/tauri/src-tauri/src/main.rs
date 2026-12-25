@@ -14,7 +14,7 @@ use std::{
 };
 
 use monster_realm_desktop::{
-    is_own_url, page_url, user_data_dir, world_for, Gap, OverlayGate, World, GAME_LABEL,
+    is_own_url, page_url, user_data_dir, world_for, Entry, Gap, OverlayGate, World, GAME_LABEL,
     LAUNCHER_LABEL,
 };
 use serde::{Deserialize, Serialize};
@@ -290,23 +290,6 @@ fn open_game(app: &AppHandle, world: &World) -> tauri::Result<()> {
     harden_platform(&game);
     overlay.cover(app, &game);
     Ok(())
-}
-
-/// A typed address: these two strings, and whether it came with a certificate fingerprint.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Entry {
-    uri: String,
-    db: String,
-    /// Whether the entry has a `fingerprint` member, whatever its value: `null` and a malformed
-    /// one count, so no spelling of a pinned address is opened as an unpinned one.
-    #[serde(default, rename = "fingerprint", deserialize_with = "member_present")]
-    pinned: bool,
-}
-
-/// `true` for a member that is there, read past whatever it holds.
-fn member_present<'de, D: serde::Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
-    serde::de::IgnoredAny::deserialize(value).map(|_| true)
 }
 
 #[derive(Serialize)]

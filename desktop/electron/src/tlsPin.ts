@@ -88,5 +88,16 @@ export async function pinCheck(
       : 'unreachable';
   } finally {
     clearTimeout(timer);
+    // An answer that came is not read: the request ends here either way.
+    stop.abort();
+  }
+}
+
+/** Whether `url`, a request a pinned session made, went to the server of the world at `uri`. */
+export function toPinnedServer(url: string, uri: string): boolean {
+  try {
+    return new URL(url).host === new URL(uri).host;
+  } catch {
+    return false;
   }
 }

@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 
+use serde::Deserialize;
 use shell_core::{
     content_security_policy, document_script, overlay_open_allowed, private_document, world_origin,
     OPEN_OVERLAY_GAP_MS,
@@ -80,6 +81,24 @@ pub fn world_for(uri: &str, db: &str, pinned: bool) -> Result<World, &'static st
         policy: content_security_policy(&origin),
         script: document_script(&private_document(uri, db)),
     })
+}
+
+/// A typed address as the launcher sends it: these two strings, and whether it came with a
+/// certificate fingerprint. Any other member is refused.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    pub uri: String,
+    pub db: String,
+    /// Whether the entry has a `fingerprint` member, whatever its value: `null` and a malformed
+    /// one count, so no spelling of a pinned address is opened as an unpinned one.
+    #[serde(default, rename = "fingerprint", deserialize_with = "member_present")]
+    pub pinned: bool,
+}
+
+/// `true` for a member that is there, read past whatever it holds.
+fn member_present<'de, D: serde::Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
+    serde::de::IgnoredAny::deserialize(value).map(|_| true)
 }
 
 /// The directory the last `--user-data-dir=<path>` argument names, when its path is not empty.

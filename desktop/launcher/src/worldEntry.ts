@@ -71,7 +71,8 @@ export function worldEntryFromValue(value: unknown): WorldEntryResult {
   }
 }
 
-/** The entry in pasted `text`: a JSON object holding `uri`, `db` and, in an invite, `fingerprint`. */
+/** The entry in pasted `text`: a JSON object holding `uri`, `db` and, in an invite,
+ *  `fingerprint`. */
 export function worldEntryFromText(text: string): WorldEntryResult {
   if (text.length > MAX_TEXT) return refuse('the address is too long');
   let value: unknown;
