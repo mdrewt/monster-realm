@@ -167,7 +167,8 @@ The command asks a certificate authority for a certificate for the domain over A
 serves the world's `wss:` and `https:` with it, and renews it without a restart. The authority is
 Let's Encrypt unless `--acme-directory <url>` names another's ACME directory, an `https:` address.
 **Giving `--domain` accepts that authority's terms of service**: the command prints their address
-when it first registers with an authority, and gives the authority no e-mail address. The option
+when it registers with an authority, at its first order there, and gives the authority no e-mail
+address. The option
 is not given together with `--cert` and `--key`.
 
 The name is a domain in lower case with at least two labels (`play.example.org`): no address, no
@@ -182,8 +183,8 @@ command listens for that request on port 80 of the address it serves on, or on
 `--challenge-port <port>` when a router or firewall forwards port 80 there (binding port 80
 itself needs the right to, which an ordinary user on Linux does not have by default). That
 listener is open only while the authority is checking, a few seconds an order; it answers the one
-request the authority makes, for that domain, and gives every other request an empty 404. A
-firewall that closes port 80 after the first certificate stops every renewal.
+request the authority makes, for that domain, and gives every other request an empty 404 or no
+answer at all. A firewall that closes port 80 after the first certificate stops every renewal.
 
 **The key is the world's own** (`tls/key.pem`), so a renewal changes the certificate and never
 the key. The invite carries the domain and the fingerprint of that key under `Open` and
@@ -191,16 +192,17 @@ the key. The invite carries the domain and the fingerprint of that key under `Op
 checks the certificate in its usual way, with no warning. An invite given out stays good across
 renewals.
 
-**Renewal.** A certificate is renewed once two thirds of its life are gone (after 60 days of
-Let's Encrypt's 90). Connections open at that moment stay open; new ones get the new certificate.
+**Renewal.** A certificate is renewed once two thirds of its life are gone (after 60 days, for
+one that lives 90). Connections open at that moment stay open; new ones get the new certificate.
 The command asks the authority sparingly, and keeps count across restarts:
 
-- An order has 120 seconds to finish, and counts as failed when it does not.
+- An order has 120 seconds to finish, and counts as failed when it does not. So does one that
+  stopping the command ended.
 - After a failed order the running command does not ask again for 15 minutes, after two in a row
   for 30, then 1 hour, doubling to 24 hours at most. A `start` with no certificate to serve asks
   once in 15 minutes at most, however many orders failed before it.
-- After a certificate is issued it is not asked for another for an hour (a third of the
-  certificate's life, for one that lives under three hours).
+- After a certificate is issued the running command does not ask for another for an hour (a
+  third of the certificate's life, for one that lives under three hours).
 
 **When it fails.** A `start` with no certificate it can serve that does not obtain one is
 refused with the authority's reason, and nothing was served; a `start` within 15 minutes of such

@@ -1076,10 +1076,11 @@ export async function admitPlayer(
  *  set: `<world>/tls/named` records what the world was last told, the fingerprint and then each
  *  further name on a line of its own, and nothing is sent while it holds this set.
  *
- *  A set with a further name has its record removed before the call: were the world to take the
- *  set and the record never be written, the record would still name a smaller set, and the call
- *  that takes the further name back would find nothing to send. With no record every later call
- *  sends its set. Rejects, recording nothing, without the owner token or when the host refuses. */
+ *  When the set or the record holds a further name, the record is removed before the call: were
+ *  the world to take the set and the record never be written, the record would name a set the
+ *  world no longer has, and a later call for that set would find nothing to send. With no record
+ *  every later call sends its set. Rejects, recording nothing, without the owner token or when
+ *  the host refuses. */
 export async function nameWorld(
   paths: WorldPaths,
   id: string,
@@ -1091,13 +1092,16 @@ export async function nameWorld(
   const dir = join(paths.worlds, id);
   const named = join(dir, 'tls', 'named');
   const told = [fingerprint, ...more].join('\n');
-  if (recordOf(named) === told) return;
+  const recorded = recordOf(named);
+  if (recorded === told) return;
   const token = readOwnerToken(dir, deps.tokens);
   if (token === undefined) throw new WorldRefusal("this world's owner token is missing");
   const { db } = hostWorldOf(dir);
   const session = await deps.session(host, publicKeyOf(dir));
   try {
-    if (more.length > 0) await deps.files.removeTree(named);
+    if (more.length > 0 || recorded?.includes('\n') === true) {
+      await deps.files.removeTree(named);
+    }
     await session.nameWorld(db, token, [`spki:${fingerprint}/${db}`, ...more]);
   } finally {
     session.close();

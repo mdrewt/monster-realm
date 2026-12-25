@@ -344,11 +344,8 @@ function realDeps(command: Command, here: string, ask: Asker): ServerDeps {
   const warn = (line: string): void => {
     process.stderr.write(`${NAME}: ${line}\n`);
   };
-  const timer = (ms: number, run: () => void): (() => void) => {
-    const armed = setTimeout(run, ms);
-    return () => clearTimeout(armed);
-  };
   const acme = nodeAcmeDeps();
+  const { timer } = acme;
   return {
     paths: { worlds: join(root, 'worlds'), backups: join(root, 'world-backups') },
     binary,

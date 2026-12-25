@@ -208,14 +208,17 @@ export interface AcmeDeps {
  *  or `unauthorized`. Everything else is a failure: the authority unreachable, an answer the
  *  protocol does not allow, a 5xx, a rate limit, an order given up. The message is for the host:
  *  one line of printable ASCII, with at most 200 characters of the authority's own words, and
- *  nothing of a key, a signature or a request. */
+ *  nothing of a key, a signature or a request. `terms` is the address of the authority's terms,
+ *  when the order that failed had registered a new account and the directory names one. */
 export class AcmeError extends Error {
   readonly refused: boolean;
+  readonly terms?: string;
 
-  constructor(message: string, refused = false) {
+  constructor(message: string, refused = false, terms?: string) {
     super(message);
     this.name = 'AcmeError';
     this.refused = refused;
+    if (terms !== undefined) this.terms = terms;
   }
 }
 
@@ -288,8 +291,9 @@ const OFF_PROTOCOL = 'the certificate authority gave an answer the protocol does
 
 /** `value` when it is an `https:` address. */
 function httpsAddress(value: unknown): string {
+  if (typeof value !== 'string') throw new AcmeError(OFF_PROTOCOL);
   try {
-    if (typeof value === 'string' && new URL(value).protocol === 'https:') return value;
+    if (new URL(value).protocol === 'https:') return value;
   } catch {
     // Not an address at all.
   }
@@ -354,82 +358,136 @@ function certificateRequest(keyPem: string, identifier: Identifier): Buffer {
  *  never under 250 ms.
  *
  *  Whatever happens, an answerer that was started is closed before this settles, and no request
- *  is made after `signal` aborts. It checks nothing of the certificate it is given. */
+ *  is made after `signal` aborts. It checks nothing of the certificate it is given. An order that
+ *  fails after it registered a new account rejects with the terms' address (`AcmeError.terms`). */
 export async function order(deps: AcmeDeps, request: OrderRequest): Promise<Issued> {
   const open = new Set<Answerer>();
+  const learnt: { terms?: string } = {};
   try {
-    return await placed(deps, request, open);
+    const account = await signedIn(deps, request, learnt);
+    const certPem = await certificateFor(account, deps, request, open);
+    return { certPem, ...(learnt.terms === undefined ? {} : { terms: learnt.terms }) };
   } catch (error) {
-    throw error instanceof AcmeError
-      ? error
-      : new AcmeError(`the order could not be made (${words(messageOf(error))})`);
+    const known =
+      error instanceof AcmeError
+        ? error
+        : new AcmeError(`the order could not be made (${words(messageOf(error))})`);
+    throw learnt.terms === undefined
+      ? known
+      : new AcmeError(known.message, known.refused, learnt.terms);
   } finally {
     for (const answerer of open) await answerer.close().catch(() => undefined);
   }
 }
 
-async function placed(deps: AcmeDeps, request: OrderRequest, open: Set<Answerer>): Promise<Issued> {
-  const { signal, identifier } = request;
-  const account = createPrivateKey(request.accountKeyPem);
-  const jwk = publicJwk(account);
-  const thumbprint = base64url(createHash('sha256').update(JSON.stringify(jwk)).digest());
+/** The JSON object `answer` holds. */
+function objectIn(answer: AcmeAnswer): Json {
+  const value = jsonObject(answer.body);
+  if (value === undefined) throw new AcmeError(OFF_PROTOCOL);
+  return value;
+}
 
+/** `answer` when it is a 2xx to `what`. */
+function accepted(what: string, answer: AcmeAnswer): AcmeAnswer {
+  if (answer.status < 200 || answer.status > 299) throw refusedAnswer(what, answer);
+  return answer;
+}
+
+/** The authority's reason among the problems of an object that turned `invalid`. */
+function reasonIn(errors: readonly unknown[]): string {
+  const said = errors.map(problemWords).find((text) => text !== '');
+  return said === undefined ? '' : ` (${said})`;
+}
+
+/** The requests of one order, none made once its signal aborted. */
+interface Wire {
+  /** Throws once the order was given up. */
+  live(): void;
+  send(
+    method: AcmeAsk['method'],
+    url: string,
+    headers?: Readonly<Record<string, string>>,
+    body?: string,
+  ): Promise<AcmeAnswer>;
+  /** Resolves after `ms`; rejects at once when the order is given up. */
+  wait(ms: number): Promise<void>;
+}
+
+function wireOf(deps: AcmeDeps, signal: AbortSignal): Wire {
   const live = (): void => {
     if (signal.aborted) throw new AcmeError(GIVEN_UP);
   };
-  const send = async (
-    method: AcmeAsk['method'],
-    url: string,
-    headers: Readonly<Record<string, string>> = {},
-    body?: string,
-  ): Promise<AcmeAnswer> => {
-    live();
-    let answer: AcmeAnswer;
-    try {
-      answer = await deps.request({
-        method,
-        url,
-        headers: { 'user-agent': USER_AGENT, ...headers },
-        ...(body === undefined ? {} : { body }),
-        signal,
-      });
-    } catch (error) {
+  return {
+    live,
+    send: async (method, url, headers = {}, body) => {
       live();
-      throw new AcmeError(
-        `the certificate authority could not be reached (${words(messageOf(error))})`,
-      );
-    }
-    live();
-    return answer;
-  };
-  const wait = (ms: number): Promise<void> =>
-    new Promise((resolve, reject) => {
-      if (signal.aborted) {
-        reject(new AcmeError(GIVEN_UP));
-        return;
+      let answer: AcmeAnswer;
+      try {
+        answer = await deps.request({
+          method,
+          url,
+          headers: { 'user-agent': USER_AGENT, ...headers },
+          ...(body === undefined ? {} : { body }),
+          signal,
+        });
+      } catch (error) {
+        live();
+        throw new AcmeError(
+          `the certificate authority could not be reached (${words(messageOf(error))})`,
+        );
       }
-      const ended = (): void => {
-        cancel();
-        reject(new AcmeError(GIVEN_UP));
-      };
-      const cancel = deps.timer(ms, () => {
-        signal.removeEventListener('abort', ended);
-        resolve();
-      });
-      signal.addEventListener('abort', ended, { once: true });
-    });
-  /** The JSON object `answer` holds. */
-  const objectIn = (answer: AcmeAnswer): Json => {
-    const value = jsonObject(answer.body);
-    if (value === undefined) throw new AcmeError(OFF_PROTOCOL);
-    return value;
+      live();
+      return answer;
+    },
+    wait: (ms) =>
+      new Promise((resolve, reject) => {
+        if (signal.aborted) {
+          reject(new AcmeError(GIVEN_UP));
+          return;
+        }
+        const ended = (): void => {
+          cancel();
+          reject(new AcmeError(GIVEN_UP));
+        };
+        const cancel = deps.timer(ms, () => {
+          signal.removeEventListener('abort', ended);
+          resolve();
+        });
+        signal.addEventListener('abort', ended, { once: true });
+      }),
   };
-  const accepted = (what: string, answer: AcmeAnswer): AcmeAnswer => {
-    if (answer.status < 200 || answer.status > 299) throw refusedAnswer(what, answer);
-    return answer;
-  };
+}
 
-  const directory = objectIn(accepted('for its directory', await send('GET', request.directory)));
+/** The account of one order, registered with the authority. */
+interface Account extends Wire {
+  /** The thumbprint of the account's key (RFC 7638), which a key authorization ends with. */
+  readonly thumbprint: string;
+  readonly newOrder: string;
+  /** POST `payload` to `url`, signed by the account's key; with no payload, a POST-as-GET.
+   *  Rejects for an answer outside 2xx, naming the request as `what`. */
+  post(
+    what: string,
+    url: string,
+    payload?: unknown,
+    headers?: Readonly<Record<string, string>>,
+  ): Promise<AcmeAnswer>;
+}
+
+/** Read the directory and register the account key. `learnt.terms` is set as soon as the
+ *  authority made a new account under a directory that names its terms. */
+async function signedIn(
+  deps: AcmeDeps,
+  request: OrderRequest,
+  learnt: { terms?: string },
+): Promise<Account> {
+  const key = createPrivateKey(request.accountKeyPem);
+  const jwk = publicJwk(key);
+  const thumbprint = base64url(createHash('sha256').update(JSON.stringify(jwk)).digest());
+  const wire = wireOf(deps, request.signal);
+
+  const directory = objectIn(
+    accepted('for its directory', await wire.send('GET', request.directory)),
+  );
   const newNonce = httpsAddress(directory.newNonce);
   const newAccount = httpsAddress(directory.newAccount);
   const newOrder = httpsAddress(directory.newOrder);
@@ -440,16 +498,10 @@ async function placed(deps: AcmeDeps, request: OrderRequest, open: Set<Answerer>
     const given = answer.headers['replay-nonce'];
     nonce = typeof given === 'string' && NONCE.test(given) ? given : undefined;
   };
-  /** POST `payload` to `url`, signed; with no payload, a POST-as-GET. */
-  const post = async (
-    what: string,
-    url: string,
-    payload?: unknown,
-    headers: Readonly<Record<string, string>> = {},
-  ): Promise<AcmeAnswer> => {
+  const post: Account['post'] = async (what, url, payload, headers = {}) => {
     for (let resends = 0; ; resends += 1) {
       if (nonce === undefined) {
-        keep(accepted('for a nonce', await send('HEAD', newNonce)));
+        keep(accepted('for a nonce', await wire.send('HEAD', newNonce)));
         if (nonce === undefined) throw new AcmeError(OFF_PROTOCOL);
       }
       const header = base64url(
@@ -458,12 +510,9 @@ async function placed(deps: AcmeDeps, request: OrderRequest, open: Set<Answerer>
       nonce = undefined;
       const body = payload === undefined ? '' : base64url(JSON.stringify(payload));
       const signature = base64url(
-        sign('sha256', Buffer.from(`${header}.${body}`), {
-          key: account,
-          dsaEncoding: 'ieee-p1363',
-        }),
+        sign('sha256', Buffer.from(`${header}.${body}`), { key, dsaEncoding: 'ieee-p1363' }),
       );
-      const answer = await send(
+      const answer = await wire.send(
         'POST',
         url,
         { 'content-type': 'application/jose+json', ...headers },
@@ -476,88 +525,95 @@ async function placed(deps: AcmeDeps, request: OrderRequest, open: Set<Answerer>
   };
 
   const registered = await post('the account', newAccount, { termsOfServiceAgreed: true });
-  kid = httpsAddress(registered.headers.location);
   const { termsOfService } = (directory.meta ?? {}) as { termsOfService?: unknown };
-  const terms =
-    registered.status === 201 && typeof termsOfService === 'string'
-      ? words(termsOfService)
-      : undefined;
+  if (registered.status === 201 && typeof termsOfService === 'string') {
+    learnt.terms = words(termsOfService);
+  }
+  kid = httpsAddress(registered.headers.location);
+  return { ...wire, thumbprint, newOrder, post };
+}
 
-  /** The authority's reason in an object that turned `invalid`. */
-  const reasonIn = (errors: readonly unknown[]): string => {
-    const said = errors.map(problemWords).find((text) => text !== '');
-    return said === undefined ? '' : ` (${said})`;
+/** The refusal for an authorization that is `invalid`. */
+function unconfirmed(identifier: Identifier, authorization: Json): AcmeError {
+  const challenges = Array.isArray(authorization.challenges) ? authorization.challenges : [];
+  const reason = reasonIn((challenges as { error?: unknown }[]).map((offered) => offered?.error));
+  return new AcmeError(
+    `the certificate authority could not confirm ${identifier.value} is this server${reason}`,
+    true,
+  );
+}
+
+/** Have the authority hold the authorization at `url` valid, answering its challenge if it
+ *  asks. An answerer it starts is in `open` until it has closed it. */
+async function authorized(
+  account: Account,
+  deps: AcmeDeps,
+  request: OrderRequest,
+  open: Set<Answerer>,
+  url: string,
+): Promise<void> {
+  const { identifier } = request;
+  let look = await account.post('for an authorization', url);
+  let authorization = objectIn(look);
+  const named = authorization.identifier as Partial<Identifier> | undefined;
+  if (named?.type !== identifier.type || named.value !== identifier.value) {
+    throw new AcmeError('the certificate authority asked to authorize another name');
+  }
+  if (authorization.status === 'valid') return;
+  if (authorization.status === 'invalid') throw unconfirmed(identifier, authorization);
+  if (authorization.status !== 'pending') throw new AcmeError(OFF_PROTOCOL);
+  const challenges = Array.isArray(authorization.challenges) ? authorization.challenges : [];
+  const challenge = (challenges as Json[]).find((offered) => offered?.type === 'http-01');
+  if (challenge === undefined) {
+    throw new AcmeError('the certificate authority offers no http-01 challenge for this name');
+  }
+  const challengeUrl = httpsAddress(challenge.url);
+  const { token } = challenge;
+  if (typeof token !== 'string' || !CHALLENGE_TOKEN.test(token)) {
+    throw new AcmeError(OFF_PROTOCOL);
+  }
+  const pending = {
+    name: identifier.value,
+    token,
+    keyAuthorization: `${token}.${account.thumbprint}`,
   };
-
-  /** Have the authority hold `url`'s authorization valid, answering its challenge if it asks. */
-  const authorized = async (url: string): Promise<void> => {
-    let look = await post('for an authorization', url);
-    let authorization = objectIn(look);
-    const named = authorization.identifier as Partial<Identifier> | undefined;
-    if (named?.type !== identifier.type || named.value !== identifier.value) {
-      throw new AcmeError('the certificate authority asked to authorize another name');
-    }
-    const challenges = Array.isArray(authorization.challenges) ? authorization.challenges : [];
-    const refusal = (): AcmeError =>
-      new AcmeError(
-        `the certificate authority could not confirm ${identifier.value} is this server${reasonIn(
-          (challenges as { error?: unknown }[]).map((challenge) => challenge?.error),
-        )}`,
-        true,
-      );
-    if (authorization.status === 'valid') return;
-    if (authorization.status === 'invalid') throw refusal();
-    if (authorization.status !== 'pending') throw new AcmeError(OFF_PROTOCOL);
-    const challenge = (challenges as Json[]).find((offered) => offered?.type === 'http-01');
-    if (challenge === undefined) {
-      throw new AcmeError('the certificate authority offers no http-01 challenge for this name');
-    }
-    const challengeUrl = httpsAddress(challenge.url);
-    const { token } = challenge;
-    if (typeof token !== 'string' || !CHALLENGE_TOKEN.test(token)) {
+  account.live();
+  let answerer: Answerer;
+  try {
+    answerer = await deps.listen(request.address, request.port, (asked) =>
+      challengeAnswer(asked, pending),
+    );
+  } catch (error) {
+    throw new AcmeError(
+      `the challenge cannot be answered on ${request.address}:${request.port} (${words(messageOf(error))})`,
+    );
+  }
+  open.add(answerer);
+  await account.post('the answer to its challenge', challengeUrl, {});
+  for (let first = true; ; first = false) {
+    if (!first) await account.wait(pollMs(look));
+    look = await account.post('for an authorization', url);
+    authorization = objectIn(look);
+    if (authorization.status === 'valid') break;
+    if (authorization.status === 'invalid') throw unconfirmed(identifier, authorization);
+    if (authorization.status !== 'pending' && authorization.status !== 'processing') {
       throw new AcmeError(OFF_PROTOCOL);
     }
-    const pending = {
-      name: identifier.value,
-      token,
-      keyAuthorization: `${token}.${thumbprint}`,
-    };
-    live();
-    let answerer: Answerer;
-    try {
-      answerer = await deps.listen(request.address, request.port, (asked) =>
-        challengeAnswer(asked, pending),
-      );
-    } catch (error) {
-      throw new AcmeError(
-        `the challenge cannot be answered on ${request.address}:${request.port} (${words(messageOf(error))})`,
-      );
-    }
-    open.add(answerer);
-    await post('the answer to its challenge', challengeUrl, {});
-    for (let first = true; ; first = false) {
-      if (!first) await wait(pollMs(look));
-      look = await post('for an authorization', url);
-      authorization = objectIn(look);
-      if (authorization.status === 'valid') break;
-      if (authorization.status === 'invalid') {
-        const settled = Array.isArray(authorization.challenges) ? authorization.challenges : [];
-        throw new AcmeError(
-          `the certificate authority could not confirm ${identifier.value} is this server${reasonIn(
-            (settled as { error?: unknown }[]).map((offered) => offered?.error),
-          )}`,
-          true,
-        );
-      }
-      if (authorization.status !== 'pending' && authorization.status !== 'processing') {
-        throw new AcmeError(OFF_PROTOCOL);
-      }
-    }
-    open.delete(answerer);
-    await answerer.close();
-  };
+  }
+  open.delete(answerer);
+  await answerer.close();
+}
 
-  const ordered = await post('the order', newOrder, {
+/** Order the certificate, have each authorization held valid, send the certificate request and
+ *  fetch the chain. */
+async function certificateFor(
+  account: Account,
+  deps: AcmeDeps,
+  request: OrderRequest,
+  open: Set<Answerer>,
+): Promise<string> {
+  const { identifier } = request;
+  const ordered = await account.post('the order', account.newOrder, {
     identifiers: [{ type: identifier.type, value: identifier.value }],
     ...(request.profile === undefined ? {} : { profile: request.profile }),
   });
@@ -568,22 +624,27 @@ async function placed(deps: AcmeDeps, request: OrderRequest, open: Set<Answerer>
   if (begun.status === 'invalid') throw orderRefused(begun);
   if (!Array.isArray(begun.authorizations)) throw new AcmeError(OFF_PROTOCOL);
   const finalize = httpsAddress(begun.finalize);
-  for (const url of begun.authorizations.map(httpsAddress)) await authorized(url);
+  for (const url of begun.authorizations.map(httpsAddress)) {
+    await authorized(account, deps, request, open, url);
+  }
 
   const csr = base64url(certificateRequest(request.keyPem, identifier));
-  let look = await post('the certificate request', finalize, { csr });
+  let look = await account.post('the certificate request', finalize, { csr });
   let state = objectIn(look);
   for (let first = true; state.status !== 'valid'; first = false) {
     if (state.status === 'invalid') throw orderRefused(state);
     if (state.status !== 'processing') throw new AcmeError(OFF_PROTOCOL);
-    if (!first) await wait(pollMs(look));
-    look = await post('for the order', orderUrl);
+    if (!first) await account.wait(pollMs(look));
+    look = await account.post('for the order', orderUrl);
     state = objectIn(look);
   }
-  const chain = await post('for the certificate', httpsAddress(state.certificate), undefined, {
-    accept: 'application/pem-certificate-chain',
-  });
-  return { certPem: chain.body, ...(terms === undefined ? {} : { terms }) };
+  const chain = await account.post(
+    'for the certificate',
+    httpsAddress(state.certificate),
+    undefined,
+    { accept: 'application/pem-certificate-chain' },
+  );
+  return chain.body;
 }
 
 /** What a certifier is asked to keep certified. */
@@ -621,7 +682,8 @@ export interface Certified {
 export interface CertifierHooks {
   /** Serve this certificate from now on. May throw. */
   serve(certPem: string, keyPem: string): void;
-  /** Tell the world whether it lists the name. Rejects when the world was not told. */
+  /** Tell the world whether it lists the name. Rejects when the world was not told. Never
+   *  called while an earlier call is under way. */
   name(listed: boolean): Promise<void>;
 }
 
@@ -731,7 +793,10 @@ const minutes = (ms: number): number => Math.max(1, Math.ceil(ms / 60_000));
  *  after the last; after a certificate, no sooner than `min(ISSUED_WAIT_MAX_MS, a third of its
  *  life)`. A start with no certificate to serve waits `RETRY_FIRST_MS` at most. A record made at
  *  a time the clock has since gone back behind counts from now. One order is given
- *  `ORDER_LIMIT_MS`. An order ended by `stop` is not counted. */
+ *  `ORDER_LIMIT_MS`. An order ended by `stop` stays counted as a failure, and a certificate it
+ *  still gives is kept.
+ *
+ *  An order that registered a new account has the address of the authority's terms said. */
 export function createCertifier(deps: CertifierDeps, request: CertifyRequest): Certifier {
   const { identifier, directory } = request;
   const name = identifier.value;
@@ -761,39 +826,44 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
   };
   const certPath = (): string => join(kept, 'cert.pem');
   const statePath = (): string => join(kept, 'state.json');
+  /** `next` is what holds from now on, whether or not it can be written. */
   const record = async (next: Asks): Promise<void> => {
-    await deps.files.writeWhole(statePath(), JSON.stringify(next));
     asks = next;
+    await deps.files.writeWhole(statePath(), JSON.stringify(next));
   };
   const warn = (line: string): void => {
     if (!stopped) deps.warn(line);
   };
   /** A record made after `now`, by a clock that has since gone back, counts from now. */
   const settleClock = async (now: number): Promise<void> => {
-    if (asks === undefined || asks.askedAt <= now) return;
-    const next = { ...asks, askedAt: now };
-    asks = next;
-    await record(next);
+    if (asks !== undefined && asks.askedAt > now) await record({ ...asks, askedAt: now });
+  };
+  const sayTerms = (terms: string | undefined): void => {
+    if (stopped || terms === undefined) return;
+    deps.say(`the certificate authority's terms, which using --domain accepts: ${terms}`);
   };
 
-  /** One order, recorded before it is made; resolves with a certificate that can be served. */
+  /** One order, recorded before it is made as an ask that failed; resolves with a certificate
+   *  that can be served. An order `stop` ends stays on record: the authority may have counted it. */
   const asked = async (): Promise<Issued> => {
     const accountKeyPem = accountKey(kept, deps.tokens);
     const before = asks;
-    // A certificate kept for another authority or name must not come to stand beside this
-    // record.
-    if (before === undefined) await deps.files.removeTree(certPath());
-    await record({
-      directory,
-      name,
-      askedAt: deps.nowMs(),
-      failures: (before?.failures ?? 0) + 1,
-      refused: before?.refused ?? false,
-    });
     const controller = new AbortController();
     giveUp = () => controller.abort();
-    const cancelLimit = deps.timer(ORDER_LIMIT_MS, giveUp);
+    let cancelLimit: () => void = () => undefined;
     try {
+      // A certificate kept for another authority or name must not come to stand beside this
+      // record.
+      if (before === undefined) await deps.files.removeTree(certPath());
+      await record({
+        directory,
+        name,
+        askedAt: deps.nowMs(),
+        failures: (before?.failures ?? 0) + 1,
+        refused: before?.refused ?? false,
+      });
+      if (stopped) throw new AcmeError(GIVEN_UP);
+      cancelLimit = deps.timer(ORDER_LIMIT_MS, giveUp);
       const issued = await deps.order({
         directory,
         identifier,
@@ -810,16 +880,15 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
         nowMs: deps.nowMs(),
       });
       if (refusal !== undefined) {
-        throw new AcmeError(`the certificate the authority gave cannot be used: ${refusal}`);
+        throw new AcmeError(
+          `the certificate the authority gave cannot be used: ${refusal}`,
+          false,
+          issued.terms,
+        );
       }
       return issued;
     } catch (error) {
-      if (stopped) {
-        // The host ended it: not an ask that failed.
-        await (before === undefined ? deps.files.removeTree(statePath()) : record(before)).catch(
-          () => undefined,
-        );
-      } else if (error instanceof AcmeError && error.refused && asks !== undefined) {
+      if (error instanceof AcmeError && error.refused && asks !== undefined) {
         await record({ ...asks, refused: true }).catch(() => undefined);
       }
       throw error;
@@ -831,25 +900,38 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
 
   /** Keep `issued` as the certificate held. */
   const keepIssued = async (issued: Issued): Promise<Held> => {
+    const cleared = asks === undefined ? undefined : { ...asks, failures: 0, refused: false };
+    // The authority's answer holds whether or not the files can be written.
+    asks = cleared;
     await deps.files.writeWhole(certPath(), issued.certPem);
-    if (asks !== undefined) await record({ ...asks, failures: 0, refused: false });
+    if (cleared !== undefined) await record(cleared);
     return heldOf(issued.certPem);
   };
 
-  const tell = async (listed: boolean): Promise<void> => {
-    const hook = hooks;
-    if (stopped || hook === undefined) return;
-    await tracked(
-      (async () => hook.name(listed))().catch((error: unknown) => {
+  /** What every telling waits for: the one before it. */
+  let telling: Promise<void> = Promise.resolve();
+  let tellingDue = false;
+  /** Tell the world whether it lists the name, one call at a time: a telling that falls due
+   *  while one is under way is made after it, once, and says what holds then. */
+  const tell = (): Promise<void> => {
+    if (tellingDue) return telling;
+    tellingDue = true;
+    telling = telling.then(async () => {
+      tellingDue = false;
+      const hook = hooks;
+      if (stopped || hook === undefined || held === undefined) return;
+      const listed = deps.nowMs() < held.to && asks?.refused !== true;
+      await (async () => hook.name(listed))().catch((error: unknown) => {
         warn(`the world was not told its names: ${words(messageOf(error))}`);
-      }),
-    );
+      });
+    });
+    return tracked(telling);
   };
 
   const renew = async (): Promise<void> => {
     try {
       const issued = await asked();
-      if (stopped) return;
+      sayTerms(issued.terms);
       // A certificate that cannot be kept is still the one to serve: the next start asks again.
       const next = await keepIssued(issued).catch((error: unknown) => {
         warn(`the certificate for ${name} could not be kept: ${words(messageOf(error))}`);
@@ -860,14 +942,17 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
       try {
         hooks?.serve(issued.certPem, keyPem);
       } catch (error) {
-        warn(`the certificate for ${name} is not served yet: ${words(messageOf(error))}`);
+        warn(
+          `the renewed certificate for ${name} is kept and not served, which a restart does: ${words(messageOf(error))}`,
+        );
       }
       deps.say(`certificate for ${name} renewed, valid until ${day(next.to)}`);
-      await tell(true);
+      await tell();
     } catch (error) {
       if (stopped) return;
+      if (error instanceof AcmeError) sayTerms(error.terms);
       warn(`the certificate for ${name} was not renewed: ${messageOf(error)}`);
-      if (error instanceof AcmeError && error.refused) await tell(false);
+      if (error instanceof AcmeError && error.refused) await tell();
     } finally {
       ordering = false;
     }
@@ -902,9 +987,12 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
     try {
       if (stopped || held === undefined) return;
       const now = deps.nowMs();
-      await settleClock(now).catch((error: unknown) => {
-        warn(`the certificate's record could not be written: ${words(messageOf(error))}`);
-      });
+      // An order in flight writes the record itself.
+      if (!ordering) {
+        await settleClock(now).catch((error: unknown) => {
+          warn(`the certificate's record could not be written: ${words(messageOf(error))}`);
+        });
+      }
       const expired = now >= held.to;
       if (expired && expirySaid !== held.certPem) {
         expirySaid = held.certPem;
@@ -912,7 +1000,7 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
           `the certificate for ${name} has expired; it is still served, and the world no longer lists ${name}`,
         );
       }
-      await tell(!expired && asks?.refused !== true);
+      await tell();
       if (stopped || ordering || asks === undefined) return;
       if (now >= dueAt(held) && deps.nowMs() >= allowedAt(held, asks)) {
         ordering = true;
@@ -945,16 +1033,13 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
         `the certificate authority was asked for a certificate for ${name} ${minutes(now - asks.askedAt)} minutes ago and gave none; it can be asked again in ${minutes(asks.askedAt + RETRY_FIRST_MS - now)} minutes`,
       );
     }
-    const issued = await asked();
+    const issued = await asked().catch((error: unknown) => {
+      if (error instanceof AcmeError) sayTerms(error.terms);
+      throw error;
+    });
     held = await keepIssued(issued);
-    if (!stopped) {
-      deps.say(`certificate for ${name} issued, valid until ${day(held.to)}`);
-      if (issued.terms !== undefined) {
-        deps.say(
-          `the certificate authority's terms, which using --domain accepts: ${issued.terms}`,
-        );
-      }
-    }
+    if (!stopped) deps.say(`certificate for ${name} issued, valid until ${day(held.to)}`);
+    sayTerms(issued.terms);
     return { certPem: issued.certPem, keyPem, named: true };
   };
 
@@ -1011,6 +1096,15 @@ function nodeRequest({ method, url, headers, body, signal }: AcmeAsk): Promise<A
       reject(new Error('not an https: address'));
       return;
     }
+    let settled = false;
+    const fail = (error: Error): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(limit);
+      reject(error);
+    };
+    /** A connection that ends before the whole answer settles the request too. */
+    const cutOff = (): void => fail(new Error('its answer was cut off'));
     const sent = https.request(
       target,
       {
@@ -1032,7 +1126,11 @@ function nodeRequest({ method, url, headers, body, signal }: AcmeAsk): Promise<A
           if (size > ANSWER_MAX_BYTES) sent.destroy(new Error('its answer is too large'));
           else chunks.push(chunk);
         });
+        response.on('error', fail);
+        response.on('close', cutOff);
         response.on('end', () => {
+          if (settled || !response.complete) return;
+          settled = true;
           clearTimeout(limit);
           const flat: Record<string, string | undefined> = {};
           for (const [key, value] of Object.entries(response.headers)) {
@@ -1050,10 +1148,8 @@ function nodeRequest({ method, url, headers, body, signal }: AcmeAsk): Promise<A
       () => sent.destroy(new Error(`no whole answer in ${REQUEST_MS / 1000} seconds`)),
       REQUEST_MS,
     );
-    sent.on('error', (error) => {
-      clearTimeout(limit);
-      reject(error);
-    });
+    sent.on('error', fail);
+    sent.on('close', cutOff);
     sent.end(body);
   });
 }
@@ -1086,7 +1182,7 @@ function nodeListen(
         .end(body);
     });
     server.on('connection', (socket) => {
-      if (sockets.length >= ANSWERER_MAX) sockets[0].destroy();
+      if (sockets.length >= ANSWERER_MAX) sockets.shift()?.destroy();
       sockets.push(socket);
       const limit = setTimeout(() => socket.destroy(), EXCHANGE_MS);
       socket.on('error', () => undefined);

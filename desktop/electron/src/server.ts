@@ -337,23 +337,48 @@ function renewalHooks(
   name: (listed: boolean) => Promise<void>,
   ending: Promise<void>,
 ): CertifierHooks {
+  let ended = false;
+  /** How each telling under way is left behind. */
+  const leave = new Set<() => void>();
+  void ending.then(() => {
+    ended = true;
+    for (const left of leave) left();
+  });
   return {
     serve: (certPem, keyPem) => {
       const open = listener();
       if (open === undefined) throw new WorldRefusal('the world is not open to friends');
       open.recertify(certPem, keyPem);
     },
-    name: (listed) => {
-      const told = name(listed);
-      told.catch(() => undefined);
-      return Promise.race([
-        told,
-        ending.then(() => {
-          throw new WorldRefusal(STOPPED);
-        }),
-      ]);
-    },
+    name: (listed) =>
+      new Promise<void>((resolve, reject) => {
+        const left = (): void => reject(new WorldRefusal(STOPPED));
+        if (ended) {
+          left();
+          return;
+        }
+        leave.add(left);
+        name(listed)
+          .then(resolve, reject)
+          .finally(() => leave.delete(left));
+      }),
   };
+}
+
+/** The certifier of the domain asked for, for the world in `dir` served on `address`. */
+function certifierFor(
+  deps: ServerDeps,
+  domain: DomainAsked,
+  dir: string,
+  address: string,
+): Certifier {
+  return deps.certifier({
+    dir,
+    directory: domain.directory,
+    identifier: { type: 'dns', value: domain.name },
+    address,
+    port: domain.challengePort,
+  });
 }
 
 /** Start serving world `id` to friends. Returns at once.
@@ -532,13 +557,7 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
     let issued: Certified | undefined;
     if (domain !== undefined) {
       if (!certified) throw new WorldRefusal('this world has no key of its own to certify');
-      certifier = deps.certifier({
-        dir,
-        directory: domain.directory,
-        identifier: { type: 'dns', value: domain.name },
-        address,
-        port: domain.challengePort,
-      });
+      certifier = certifierFor(deps, domain, dir, address);
       issued = await certifier.start();
       goOn();
     }
