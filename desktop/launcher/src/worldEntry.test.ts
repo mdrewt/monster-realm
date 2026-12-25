@@ -12,6 +12,7 @@ const DB = 'realm-x';
 const NOT_OBJECT = 'an address must be an object holding uri and db';
 const KIND_FIELD = 'an address may not carry a kind field';
 const TELEMETRY_FIELD = 'an address may not carry a telemetry field';
+const UNKNOWN_KEY = 'an address may hold only uri, db and a fingerprint';
 const AS_TEXT = 'an address must hold uri and db as text';
 const TOO_LONG = 'the address is too long';
 const NOT_PASTE = 'the pasted text is not an address: paste a JSON object holding uri and db';
@@ -20,13 +21,6 @@ const PIN_NEEDS_TLS = 'an address with a fingerprint must start with wss://';
 
 const TLS_URI = 'wss://203.0.113.5:24000';
 const PIN = 'a1b2c3d4'.repeat(8);
-
-/** The check's own reason for a key it does not know. */
-const UNKNOWN_KEY = ((): string => {
-  const result = worldEntryFromValue({ uri: URI, db: DB, extra: 1 });
-  if (result.ok) throw new Error('an address holding an unknown key was accepted');
-  return result.reason;
-})();
 
 /** The message the client's resolver throws for this uri and db in a production build. */
 function resolverReason(uri: string, db: string): string {

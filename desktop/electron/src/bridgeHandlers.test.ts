@@ -460,6 +460,19 @@ describe('openWorldHandler', () => {
     });
   });
 
+  it('[lpw-18.5] an address opened with a pin before opens with none when it has no fingerprint', () => {
+    const rig = worldRig();
+    const address = { uri: PINNED_URI, db: WORLD_DB };
+    expect(rig.handler(true, { ...address, fingerprint: PIN })).toEqual({ ok: true });
+    expect(rig.handler(true, address)).toEqual({ ok: true });
+    expect(rig.open.mock.calls.map(([world]) => world.pin)).toEqual([PIN, undefined]);
+    expect(rig.open.mock.calls[1]?.[0]).toStrictEqual({
+      documentJson: core.private_document(PINNED_URI, WORLD_DB),
+      policy: core.content_security_policy(PINNED_URI),
+      uri: PINNED_URI,
+    });
+  });
+
   it.each([
     { label: 'a fingerprint for a ws address', uri: WORLD_URI, fingerprint: PIN },
     { label: 'an upper-case fingerprint', uri: PINNED_URI, fingerprint: PIN.toUpperCase() },

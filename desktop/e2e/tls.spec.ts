@@ -441,6 +441,38 @@ async function expectRefusalTold(running: RunningApp, times: number, label: stri
   await launcherAlone(running, `${label}: refused`);
 }
 
+interface FailedRequest {
+  readonly url: string;
+  readonly error: string;
+}
+
+/** From now on, keep every request of the app's default session that fails. */
+async function recordFailures({ app }: RunningApp): Promise<void> {
+  await app.evaluate(({ session }) => {
+    const failed: { url: string; error: string }[] = [];
+    (globalThis as { __mrE2eFailed?: unknown }).__mrE2eFailed = failed;
+    session.defaultSession.webRequest.onErrorOccurred(({ url, error }) => {
+      failed.push({ url, error });
+    });
+  });
+}
+
+const recordedFailures = ({ app }: RunningApp): Promise<FailedRequest[]> =>
+  app.evaluate(
+    () => (globalThis as { __mrE2eFailed?: { url: string; error: string }[] }).__mrE2eFailed ?? [],
+  );
+
+/** What the app's default session gets for `url`: the status, or the words of the failure. */
+const defaultSessionAnswer = ({ app }: RunningApp, url: string): Promise<string> =>
+  app.evaluate(
+    ({ session }, { asked, ms }) =>
+      session.defaultSession.fetch(asked, { signal: AbortSignal.timeout(ms) }).then(
+        (response) => `status ${response.status}`,
+        (error: unknown) => String(error),
+      ),
+    { asked: url, ms: REQUEST_MS },
+  );
+
 const SHELL_CONFIG = 'globalThis.__MR_SHELL_CONFIG__';
 
 // --- Hooks ----------------------------------------------------------------------------------
@@ -637,6 +669,7 @@ test("[lpw-18.5] the same server with no fingerprint is judged by Chromium's own
 
     const reached = rig().forwarder.subscribes();
     const { uri, db } = pinned();
+    await recordFailures(running);
     const unpinned = await openInvite(running, { uri, db }, label);
     expect(await unpinned.evaluate<unknown>(SHELL_CONFIG), 'a document with no pin').toEqual({
       connection: { uri, db, kind: 'private' },
@@ -645,6 +678,17 @@ test("[lpw-18.5] the same server with no fingerprint is judged by Chromium's own
     await expectNobodyJoins(UNPINNED_HOLD_MS, before, label, (at) => {
       expect(windowCounts(running).game, `${at}, the page stays open`).toBe(1);
     });
+    const failed = (await recordedFailures(running)).filter(({ url }) => url.startsWith(`${uri}/`));
+    expect(failed.length, "the page's WebSocket was tried and failed").toBeGreaterThan(0);
+    expect(
+      failed.map(({ error }) => error),
+      'no failure is the answer of a refused pin',
+    ).not.toContain('net::ERR_CERT_INVALID');
+    // Electron may report a failed WebSocket without its cause, so the session itself is asked.
+    expect(
+      await defaultSessionAnswer(running, `https://${authority()}/v1/ping`),
+      "Chromium's verdict on a certificate no authority signed",
+    ).toContain('net::ERR_CERT_AUTHORITY_INVALID');
     expect(rig().forwarder.subscribes(), 'no WebSocket since the paste').toBe(reached);
     expect(running.stderr(), 'no pin was judged').not.toContain(rig().pinRefused);
     await closeGame(running, unpinned, before, `${label}: done`);

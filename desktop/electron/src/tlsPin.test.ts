@@ -115,8 +115,8 @@ describe('pinPartition', () => {
   });
 });
 
-describe('a world with no pin', () => {
-  it('[lpw-18.5] gets no verdict and no partition from the pin', () => {
+describe('an empty pin', () => {
+  it('[lpw-18.3] accepts no certificate and names no partition', () => {
     expect(pinVerdict('', SERVER.pem)).toBe(CERT_REFUSED);
     expect(() => pinPartition('')).toThrow();
   });
