@@ -1,6 +1,8 @@
 // The worlds this shell lists: their files, the owner token, the steps of a creation, an upgrade
 // and a restore, the admission of the shell's own player, and the removal of a world.
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash, generateKeyPairSync, type KeyObject, sign } from 'node:crypto';
+import { once } from 'node:events';
 import {
   appendFileSync,
   chmodSync,
@@ -371,6 +373,11 @@ describe('worldNameRefusal', () => {
     { label: '40 characters', name: 'a'.repeat(40) },
     { label: '40 characters between spaces', name: `  ${'a'.repeat(40)}  ` },
     { label: 'letters beyond ASCII and spaces', name: `Zo${String.fromCharCode(0xeb)} & co` },
+    { label: 'a heart with its variation selector', name: String.fromCharCode(0x2764, 0xfe0f) },
+    { label: 'a letter with a combining accent', name: `e${String.fromCharCode(0x301)}` },
+    { label: 'a Hangul syllable', name: String.fromCharCode(0xac00) },
+    { label: 'a blank letter between two letters', name: `a${String.fromCharCode(0x3164)}b` },
+    { label: 'a whole surrogate pair', name: String.fromCodePoint(0x1f30d) },
   ])('[lpw-13.1] accepts $label', ({ name }) => {
     expect(worldNameRefusal(name)).toBeUndefined();
   });
@@ -392,6 +399,23 @@ describe('worldNameRefusal', () => {
     { label: 'an array', name: ['a'] },
   ])('[lpw-13.1] says why $label is no name', ({ name }) => {
     expect(worldNameRefusal(name)).toEqual(expect.stringMatching(/./));
+  });
+
+  it.each([
+    { label: 'the first half of a surrogate pair', codes: [0x61, 0xd800] },
+    { label: 'the second half of a surrogate pair', codes: [0xdc00, 0x61] },
+    { label: 'only U+115F', codes: [0x115f] },
+    { label: 'only U+1160', codes: [0x1160] },
+    { label: 'only U+3164', codes: [0x3164] },
+    { label: 'only U+FFA0', codes: [0xffa0] },
+    { label: 'only U+2800', codes: [0x2800] },
+    { label: 'only a combining accent', codes: [0x301] },
+    { label: 'only a variation selector', codes: [0xfe0f] },
+    { label: 'only a grapheme joiner', codes: [0x34f] },
+    { label: 'only two blank letters around a space', codes: [0x3164, 0x20, 0x3164] },
+  ])('[lpw-13.1] refuses a name holding $label as one that cannot be shown', ({ codes }) => {
+    const refusal = worldNameRefusal(String.fromCharCode(...codes));
+    expect(refusal).toBe("a world's name may hold only characters that can be shown");
   });
 });
 
@@ -680,6 +704,38 @@ describe('the owner token file', () => {
     const dir = temporaryDirectory();
     writeFileSync(join(dir, 'owner-token'), text, { mode: 0o600 });
     expect(thrownRefusal(() => readOwnerToken(dir, TOKENS))).not.toContain('hunter2');
+  });
+
+  posixIt('[lpw-13.1] is refused as no plain file when it is a link to a good one', () => {
+    const dir = temporaryDirectory();
+    const elsewhere = temporaryDirectory();
+    writeOwnerToken(elsewhere, OWNER_TOKEN, TOKENS);
+    symlinkSync(join(elsewhere, 'owner-token'), join(dir, 'owner-token'));
+    expect(thrownRefusal(() => readOwnerToken(dir, TOKENS))).toContain('it is not a plain file');
+  });
+
+  posixIt('[lpw-13.1] is refused while another user owns it', () => {
+    const dir = temporaryDirectory();
+    writeOwnerToken(dir, OWNER_TOKEN, TOKENS);
+    const { uid } = statSync(join(dir, 'owner-token'));
+    const getuid = vi.spyOn(process, 'getuid').mockReturnValue(uid + 1);
+    try {
+      expect(thrownRefusal(() => readOwnerToken(dir, TOKENS))).toContain(
+        'another user owns the file',
+      );
+    } finally {
+      getuid.mockRestore();
+    }
+    expect(readOwnerToken(dir, TOKENS)).toBe(OWNER_TOKEN);
+  });
+
+  it('[lpw-13.1] is read from a file of 8192 bytes and refused from a larger one', () => {
+    const dir = temporaryDirectory();
+    const file = join(dir, 'owner-token');
+    writeFileSync(file, OWNER_TOKEN.padEnd(8192), { mode: 0o600 });
+    expect(readOwnerToken(dir, TOKENS)).toBe(OWNER_TOKEN);
+    writeFileSync(file, OWNER_TOKEN.padEnd(8193));
+    expect(thrownRefusal(() => readOwnerToken(dir, TOKENS))).toContain('it is not a token');
   });
 });
 
@@ -1271,6 +1327,13 @@ describe('the steps of an upgrade', () => {
     expect(tree(world.backup)).toEqual(tree(world.data));
   });
 
+  posixIt('[lpw-13.4] makes the directory of the backups for the user alone', async () => {
+    const world = makeWorld();
+    rmSync(world.paths.backups, { recursive: true });
+    await beforeHost(world, prepareDeps(NEW, fakeHost(world)));
+    expect(modeOf(world.paths.backups)).toBe(0o700);
+  });
+
   it('[lpw-13.4] publishes the embedded module and syncs its content as the owner', async () => {
     const world = makeWorld();
     const host = fakeHost(world);
@@ -1624,10 +1687,12 @@ async function endAtEveryStep(
   throw new Error('no open ran to its end');
 }
 
-/** The next open either restores and refuses, or opens with data and record of one module. */
+/** An unmarked world has the data of the module on record as the shell dies; the next open either
+ *  restores and refuses, or opens with data and record of one module. */
 async function expectPaired({ world, before }: Prepared): Promise<void> {
   expectNoSecretUnder(world.paths.backups);
   const marked = stateOf(world).upgrading !== undefined;
+  if (!marked) expect(programOf(world)).toBe(stateOf(world).module);
   const failure = await failureOf(openClean(world, NEW));
   expectNoSecretUnder(world.paths.backups);
   expect(stateOf(world).upgrading).toBeUndefined();
@@ -2020,4 +2085,135 @@ describe('the steps of one open', () => {
   it('[lpw-13.4] abort while the session is opening ends an upgrade with nothing sent or marked', async () => {
     await abortWhileOpening(makeWorld());
   });
+});
+
+// --- what may stand in the place of a world's records -----------------------------------------
+
+describe("a world's records", () => {
+  const RECORD_MAX_BYTES = 65_536;
+  const UNREADABLE = [{ id: ID, name: ID, lastPlayed: null, readable: false }];
+
+  /** Pad `file`, still valid JSON, to `size` bytes. */
+  function padTo(world: Fixture, file: string, size: number): void {
+    const path = join(world.dir, file);
+    writeFileSync(path, readFileSync(path, 'utf8').padEnd(size));
+    expect(statSync(path).size).toBe(size);
+  }
+
+  const REPLACED = ['state.json', 'world.json'].flatMap((file) => [
+    {
+      file,
+      label: 'a link to a good one',
+      replace: (world: Fixture): void => {
+        const elsewhere = join(temporaryDirectory(), file);
+        cpSync(join(world.dir, file), elsewhere);
+        rmSync(join(world.dir, file));
+        symlinkSync(elsewhere, join(world.dir, file));
+      },
+    },
+    {
+      file,
+      label: 'a directory',
+      replace: (world: Fixture): void => {
+        rmSync(join(world.dir, file));
+        mkdirSync(join(world.dir, file));
+      },
+    },
+    {
+      file,
+      label: 'a good one of 65537 bytes',
+      replace: (world: Fixture): void => padTo(world, file, RECORD_MAX_BYTES + 1),
+    },
+  ]);
+
+  posixIt.each(REPLACED)('[lpw-13.3] $file that is $label is listed unreadable', ({ replace }) => {
+    const world = makeWorld();
+    replace(world);
+    expect(listWorlds(world.paths)).toStrictEqual(UNREADABLE);
+  });
+
+  posixIt.each(REPLACED)(
+    '[lpw-13.4] $file that is $label refuses the open',
+    async ({ replace }) => {
+      const world = makeWorld();
+      replace(world);
+      // The embedded module is the one on record, so only the record stops the open.
+      await refusalOf(beforeHost(world, prepareDeps(OLD, fakeHost(world))));
+    },
+  );
+
+  const READABLE = ['state.json', 'world.json'].flatMap((file) => [
+    { file, label: 'of ordinary size', prepare: (): void => undefined },
+    {
+      file,
+      label: 'of 65536 bytes',
+      prepare: (world: Fixture): void => padTo(world, file, RECORD_MAX_BYTES),
+    },
+  ]);
+
+  it.each(READABLE)('[lpw-13.3] a plain $file $label is listed readable', ({ prepare }) => {
+    const world = makeWorld();
+    prepare(world);
+    expect(listWorlds(world.paths)).toStrictEqual([
+      { id: ID, name: 'My world', lastPlayed: 1_000, readable: true },
+    ]);
+  });
+
+  it.each(READABLE)('[lpw-13.4] a plain $file $label lets the open go on', async ({ prepare }) => {
+    const world = makeWorld();
+    prepare(world);
+    await expect(beforeHost(world, prepareDeps(OLD, fakeHost(world)))).resolves.toBeUndefined();
+  });
+
+  /** Put a pipe nobody writes to in the place of `file`. A blocked open stops this whole thread,
+   *  its timers with it, so after 2 s another process says so and frees the pipe. Returns whether
+   *  that was needed. */
+  function pipeAt(world: Fixture, file: string): () => boolean {
+    const path = join(world.dir, file);
+    const waited = join(temporaryDirectory(), 'waited');
+    rmSync(path);
+    execFileSync('mkfifo', [path]);
+    const script = `
+      const { closeSync, openSync, writeFileSync } = require('node:fs');
+      const [path, waited] = process.argv.slice(1);
+      process.stdin.resume().on('end', () => process.exit());
+      setTimeout(() => {
+        writeFileSync(waited, '');
+        setInterval(() => closeSync(openSync(path, 'r+')), 50);
+      }, 2_000);
+    `;
+    const child = spawn(process.execPath, ['-e', script, path, waited], {
+      stdio: ['pipe', 'ignore', 'ignore'],
+    });
+    cleanups.push(async () => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      const gone = once(child, 'exit');
+      child.kill('SIGKILL');
+      await gone;
+    });
+    return () => existsSync(waited);
+  }
+
+  posixIt.each(['state.json', 'world.json'])(
+    '[lpw-13.3] a pipe in the place of %s is listed unreadable without waiting on it',
+    (file) => {
+      const world = makeWorld();
+      const waited = pipeAt(world, file);
+      const listed = listWorlds(world.paths);
+      expect(waited()).toBe(false);
+      expect(listed).toStrictEqual(UNREADABLE);
+    },
+    10_000,
+  );
+
+  posixIt.each(['state.json', 'world.json'])(
+    '[lpw-13.4] a pipe in the place of %s refuses the open without waiting on it',
+    async (file) => {
+      const world = makeWorld();
+      const waited = pipeAt(world, file);
+      await refusalOf(beforeHost(world, prepareDeps(OLD, fakeHost(world))));
+      expect(waited()).toBe(false);
+    },
+    10_000,
+  );
 });

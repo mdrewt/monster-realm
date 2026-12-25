@@ -58,20 +58,47 @@ export interface WorldState {
 }
 
 const HASH = /^[0-9a-f]{64}$/;
+/** More than either of a world's two records ever holds. */
+const RECORD_MAX_BYTES = 65_536;
+
+/** The text of a world's `state.json` or `world.json` at `path`, or `undefined` unless it is a
+ *  plain file of at most 64 KiB. Opened without following a link and without waiting: a pipe or
+ *  an endless file put there must not hold up the process that lists the worlds. */
+function recordOf(path: string): string | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(
+      path,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    );
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.size > RECORD_MAX_BYTES) return undefined;
+    return readFileSync(fd, 'utf8');
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
 const NAME_MAX_CHARS = 40;
-/** Control and format characters (a bidi override is one) and the two separators a line break
- *  can hide in. */
-const UNSHOWABLE = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
+/** Control and format characters (a bidi override is one), the two separators a line break can
+ *  hide in, and half of a surrogate pair. */
+const UNSHOWABLE = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u;
+/** What shows as nothing by itself: marks, spaces, and the letters that are drawn blank. */
+const BLANK = /[\p{M}\p{Z}\u115F\u1160\u3164\uFFA0\u2800]/gu;
 
 /** Why `value` is not a world's name, or `undefined`: a string of 1 to 40 characters once
- *  trimmed, holding no control or format character and no line or paragraph separator. */
+ *  trimmed, holding no control or format character, no line or paragraph separator and no half
+ *  of a surrogate pair, and at least one character that shows as something. */
 export function worldNameRefusal(value: unknown): string | undefined {
   if (typeof value !== 'string') return "a world's name must be text";
   const name = value.trim();
   const length = [...name].length;
   if (length === 0) return 'give the world a name';
   if (length > NAME_MAX_CHARS) return `a world's name may be at most ${NAME_MAX_CHARS} characters`;
-  if (UNSHOWABLE.test(name)) return "a world's name may hold only characters that can be shown";
+  if (UNSHOWABLE.test(name) || name.replace(BLANK, '') === '') {
+    return "a world's name may hold only characters that can be shown";
+  }
   return undefined;
 }
 
@@ -153,7 +180,7 @@ function worldIds(paths: WorldPaths): string[] {
 
 function hostWorld(dir: string): World | undefined {
   try {
-    return parseWorld(textOf(join(dir, 'world.json')) ?? '');
+    return parseWorld(recordOf(join(dir, 'world.json')) ?? '');
   } catch {
     return undefined;
   }
@@ -168,7 +195,7 @@ const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 export function listWorlds(paths: WorldPaths): WorldSummary[] {
   const worlds = worldIds(paths).map((id): WorldSummary => {
     const dir = join(paths.worlds, id);
-    const state = parseWorldState(textOf(join(dir, 'state.json')) ?? '');
+    const state = parseWorldState(recordOf(join(dir, 'state.json')) ?? '');
     return state === undefined || hostWorld(dir) === undefined
       ? { id, name: id, lastPlayed: null, readable: false }
       : { id, name: state.name, lastPlayed: state.lastPlayed, readable: true };
@@ -443,7 +470,8 @@ export function embeddedModule(dir: string): EmbeddedModule {
 }
 
 /** The mutating file operations of an upgrade, a restore and a removal: each is a point the
- *  process can die at, and what is on disk between any two of them is a state an open repairs. */
+ *  process can die at, and what is on disk between any two of them is a state an open repairs or
+ *  refuses, never one it opens on part of a world's data. */
 export interface WorldFiles {
   /** Copy a tree of regular files and directories to `to` (which must not exist), flushed to
    *  disk; rejects, leaving what it wrote, when it meets a link or any other kind of file. */
@@ -535,7 +563,7 @@ export interface PrepareDeps {
 }
 
 function stateOf(dir: string): WorldState {
-  const state = parseWorldState(textOf(join(dir, 'state.json')) ?? '');
+  const state = parseWorldState(recordOf(join(dir, 'state.json')) ?? '');
   if (state === undefined) throw new WorldRefusal("this world's state.json cannot be read");
   return state;
 }

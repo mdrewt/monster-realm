@@ -4,9 +4,9 @@
 // entry. What reaches a bundled host is the host gate's to decide (./hostGate); what a world's
 // directory holds and how its data moves to a new module is ./worlds.
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import {
   app,
   BrowserWindow,
@@ -47,6 +47,7 @@ import {
   openWorld,
   parseWorld,
   takeWorld,
+  textOf,
   worldUri,
 } from './host';
 import type { Endpoint } from './hostGate';
@@ -97,18 +98,17 @@ const ADMIT_LIMIT_MS = 60_000;
 /** The isolated world of the game page the token is read in: the page's own scripts cannot
  *  reach into it. */
 const ADMIT_WORLD_ID = 1_000;
-/** Script for the game page of the listed world `id`: the stored strings shaped like a token,
- *  16 at most, kept under a key that holds the world's id. Every world's page has the one origin
- *  and so the one storage, where a deleted world's token stays; a world's database is named after
- *  its id, and the page keeps a token under its database's name. Which string is the player's
- *  token is decided by its signature (./worlds `admitPlayer`), so no storage key of the client's
- *  is named here. */
-const storedTokens = (id: string): string => `(() => {
+/** Script for the game page of a world whose database is `db`: the stored strings shaped like a
+ *  token, 16 at most, kept under a key that holds that name. Every world's page has the one
+ *  origin and so the one storage, where a deleted world's token stays, and the page keeps a token
+ *  under its database's name. Which string is the player's token is decided by its signature
+ *  (./worlds `admitPlayer`), so no storage key of the client's is named here. */
+const storedTokens = (db: string): string => `(() => {
   const found = [];
   try {
     for (let i = 0; i < localStorage.length && found.length < 16; i += 1) {
       const key = localStorage.key(i) ?? '';
-      const value = key.includes(${JSON.stringify(id)}) ? localStorage.getItem(key) : null;
+      const value = key.includes(${JSON.stringify(db)}) ? localStorage.getItem(key) : null;
       if (
         typeof value === 'string' &&
         value.length <= 4096 &&
@@ -298,7 +298,15 @@ function openNamed(dir: string): void {
     // A quit during the opening ends it; nobody is waiting to be told.
     if (!quitting) tellPlayer('this world could not be opened', why);
   };
-  if (existsSync(join(dir, 'state.json'))) {
+  // One of the list's worlds by what it holds or by where it is: a world whose removal was cut
+  // short has lost its `state.json` and must open for nobody.
+  let listed = existsSync(join(dir, 'state.json'));
+  try {
+    listed ||= dirname(realpathSync(dir)) === realpathSync(worldPaths().worlds);
+  } catch {
+    // No such directory, or no world has been made yet: not one of the list's.
+  }
+  if (listed) {
     refused("it is one of this app's own worlds; open it from the world list");
     return;
   }
@@ -349,9 +357,10 @@ function admitWhenConnected(
     if (win.isDestroyed() || Date.now() > until) return;
     let admitted: string | undefined;
     try {
+      const { db } = parseWorld(textOf(join(worldPaths().worlds, id, 'world.json')) ?? '');
       const stored: unknown = await win.webContents.executeJavaScriptInIsolatedWorld(
         ADMIT_WORLD_ID,
-        [{ code: storedTokens(id) }],
+        [{ code: storedTokens(db) }],
       );
       const candidates = Array.isArray(stored) ? stored : [];
       admitted = await admitPlayer(worldPaths(), id, host, candidates, deps);

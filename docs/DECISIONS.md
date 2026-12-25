@@ -2817,9 +2817,10 @@ with. Opening a world whose record differs from the module the build embeds copi
 directory beside the worlds while no host runs, then, with the host up, writes `upgrading` into
 `state.json`, publishes the embedded module over the data, calls `sync_content` as the owner and
 writes the new hash in the one write that also clears `upgrading`. An open that finds `upgrading`
-puts the copy back before any host starts and tells the player this build cannot open the world.
-The copy stays after a finished upgrade and is replaced only by a newer whole copy. The copy never
-holds the owner token, and no step asks the host to delete data.
+puts the copy back before any host starts and, unless the module the world is back on is this
+build's, tells the player this build cannot open the world. The copy stays after a finished upgrade
+and is replaced only by a newer whole copy. The copy never holds the owner token, and no step asks
+the host to delete data.
 
 **Why.** The host keeps the module inside the data directory, so a copy of `data/` holds the data
 and the module that data was published with, and putting it back needs no other build of the app.

@@ -30,6 +30,8 @@ const { values: named } = parseArgs({
   },
 });
 const moduleDir = here('./dist/module');
+/** The checked module, written last of all: a build that fails leaves none beside the app. */
+let embed;
 rmSync(moduleDir, { recursive: true, force: true });
 if (named.module === undefined) {
   if (named['module-sha256'] !== undefined || named['module-profile'] !== undefined) {
@@ -61,10 +63,7 @@ if (named.module === undefined) {
       `${named.module} says ${JSON.stringify(said[0] ?? 'nothing')} of its profile, not profile=${profile}`,
     );
   }
-  mkdirSync(moduleDir, { recursive: true });
-  writeFileSync(`${moduleDir}/module.wasm`, bytes);
-  writeFileSync(`${moduleDir}/module.json`, `${JSON.stringify({ sha256, profile })}\n`);
-  console.log(`desktop build: embedded the ${profile} module ${sha256}`);
+  embed = { bytes, sha256, profile };
 }
 
 const shared = {
@@ -96,3 +95,13 @@ await build({
   },
   external: ['electron'],
 });
+
+if (embed !== undefined) {
+  mkdirSync(moduleDir, { recursive: true });
+  writeFileSync(`${moduleDir}/module.wasm`, embed.bytes);
+  writeFileSync(
+    `${moduleDir}/module.json`,
+    `${JSON.stringify({ sha256: embed.sha256, profile: embed.profile })}\n`,
+  );
+  console.log(`desktop build: embedded the ${embed.profile} module ${embed.sha256}`);
+}

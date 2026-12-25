@@ -3165,8 +3165,8 @@ character drawn:
 A world created under the app, measured on 2026-12-24 at commit `6ea250e3`: the app starts on an
 empty user-data directory, the launcher's own field and button create a world, and the host the app
 starts for it has the module the build embeds published into it, loads the content and serves the
-player's page. The host is confined as above and the app pinned to six other threads; the runs are
-one after another.
+player's connection. The host is confined as above and the app pinned to six other threads; the
+runs are one after another.
 
 | Path                       | Runs | Peak resident memory, MiB | Scope memory peak, MiB | Resident memory 60 s after the first frame, MiB | Process start to the first frame, ms |
 | -------------------------- | ---- | ------------------------- | ---------------------- | ----------------------------------------------- | ------------------------------------ |
@@ -3482,7 +3482,7 @@ difference was not separated.
 | --- | --------------------- | ---------------------- | ----------------------------------------------- | -------------------------- | --------------------------- | ------------------------------------ |
 | C1  | 248.6                 | 227.9                  | 238.7                                           | 1896                       | 1965                        | 0.25                                 |
 | C2  | 257.1                 | 236.4                  | 241.5                                           | 1882                       | 1950                        | 1.78                                 |
-| C3  | 252.8                 | 231.1                  | 181.6                                           | 1948                       | 2012                        | 1.57                                 |
+| C3  | 252.8                 | 231.1                  | 181.6                                           | 1948                       | 2013                        | 1.57                                 |
 
 **In-module signature check (section 3).** Measured on 2026-11-21 on the same machine, host binary
 and confinement: one systemd scope of 2 GiB per host, the host on the two threads of one core, the

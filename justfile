@@ -176,6 +176,10 @@ desktop-test *args: desktop-install desktop-wasm
     cd desktop && npm run typecheck
     cd desktop && npx vitest run {{args}}
 
+# Take the embedded module out of the built Electron app (`desktop-build` runs it first).
+_desktop-unembed:
+    node -e "require('node:fs').rmSync('desktop/electron/dist/module', { recursive: true, force: true })"
+
 # Build what a desktop app serves and runs: the client's production bundle (with no shell
 # document: the shell supplies it), the launcher page, and the Electron app's main process and
 # preloads. The Tauri app's build embeds the first two.
@@ -187,15 +191,13 @@ desktop-test *args: desktop-install desktop-wasm
 # profile reads `test`): development and the desktop e2e; `world` runs `just release-module world`
 # and embeds that artefact by the hash the recipe wrote beside it: a build to package. The Electron
 # build checks the file against the hash and the profile it is given
-# (desktop/electron/build.mjs).
-desktop-build module="": wasm desktop-install desktop-wasm
+# (desktop/electron/build.mjs). The module of the build before goes first of all
+# (`_desktop-unembed`), so a build that fails at any step leaves an app that embeds none.
+desktop-build module="": _desktop-unembed wasm desktop-install desktop-wasm
     #!/usr/bin/env bash
     set -euo pipefail
     module={{quote(module)}}
     target="${CARGO_TARGET_DIR:-target}"
-    # Gone before anything is built: a build that fails part way leaves no app that still carries
-    # the module of the build before it.
-    rm -rf -- desktop/electron/dist/module
     embed=()
     case "$module" in
         "") ;;

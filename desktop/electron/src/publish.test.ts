@@ -324,6 +324,12 @@ describe('openOwnerSession', () => {
     expect((await openOn(host)).minted).toEqual({ identity: IDENTITY, token });
   });
 
+  it('[lpw-13.1] accepts a token of exactly 5 seconds ahead', async () => {
+    const token = signed({ ...CLAIMS, iat: NOW_S + 5 });
+    const host = fakeHost({ [IDENTITY_PATH]: async () => ok({ identity: IDENTITY, token }) });
+    expect((await openOn(host)).minted).toEqual({ identity: IDENTITY, token });
+  });
+
   const MARKER = 'squirrel';
   const imposter = (value: Record<string, unknown>): HostAnswer => ok({ ...value, note: MARKER });
   const mint = (claims: unknown, key?: KeyObject): HostAnswer =>
@@ -332,6 +338,7 @@ describe('openOwnerSession', () => {
   it.each([
     { label: 'a token of another key', answer: mint(CLAIMS, OTHER_KEYS.privateKey) },
     { label: 'a token of 6 seconds ago', answer: mint({ ...CLAIMS, iat: NOW_S - 6 }) },
+    { label: 'a token of 6 seconds ahead', answer: mint({ ...CLAIMS, iat: NOW_S + 6 }) },
     { label: 'a token with no time', answer: mint(without('iat')) },
     {
       label: "an identity that is not the token's",
@@ -669,6 +676,13 @@ describe.each(REQUESTS)('a refusal of $name', ({ tag, call, path }) => {
     const message = await messageOfBody(body);
     expectNoToken(message, OWNER_TOKEN);
     expect(message).toContain('[token]');
+  });
+
+  it('[lpw-13.2] shows [token] for a token that is not one of the session', async () => {
+    const stranger = signed({ ...CLAIMS, hex_identity: PLAYER, sub: 'a-stranger' });
+    const message = await messageOfBody(`before ${stranger} after`);
+    expect(message).toContain('before [token] after');
+    expectNoToken(message, stranger);
   });
 
   // The token begins with "e": one of its characters left after the padding would show as "Ze".
