@@ -2833,7 +2833,7 @@ back.
 Opening a world whose `ordinal` is greater than the build's is refused before the opening starts,
 from the world's own button and from "Play and open to friends" alike: before its port is held,
 before a host that a dead shell left running on it is stopped and before a missing certificate is
-made. Nothing in the world's directory or in its copy changes, and no process is stopped. The
+made. The shell changes nothing in the world's directory or in its copy, and stops no process. The
 opening's own steps hold the same refusal, ahead of a restore, a removal of leftovers or a copy, for
 a record that changed after it was asked. A host left running on such a world keeps running, with
 its `host.json`, until a build that opens the world stops it or the world is deleted. The player is

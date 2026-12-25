@@ -1513,6 +1513,18 @@ function snapshot(dir: string): Record<string, string> {
   );
 }
 
+/** The inode and modification time of `dir` and of every entry under it, by relative path: a write
+ *  that leaves the same names and bytes still changes one of them. */
+function stamps(dir: string): Record<string, { ino: number; mtimeMs: number }> {
+  const names = ['.', ...readdirSync(dir, { recursive: true, encoding: 'utf8' }).sort()];
+  return Object.fromEntries(
+    names.map((name) => {
+      const { ino, mtimeMs } = statSync(join(dir, name));
+      return [name, { ino, mtimeMs }];
+    }),
+  );
+}
+
 test.describe('a world last played on a newer build', () => {
   // Each test leaves its world unopenable, so each has an app and a world of its own.
   test.afterEach(async () => {
@@ -1551,6 +1563,9 @@ test.describe('a world last played on a newer build', () => {
     rmSync(join(world.dir, 'tls'), { recursive: true });
     recordNewerBuild(world);
     const before = snapshot(world.dir);
+    const stampsBefore = stamps(world.dir);
+    // Creating a world makes this directory, so it is there to be read.
+    const backupsBefore = snapshot(backupsRoot(first.userDataDir));
 
     const running = await refusedFromPanel(first.userDataDir, world);
     await hold(() => {
@@ -1559,6 +1574,9 @@ test.describe('a world last played on a newer build', () => {
     });
     await quit(running);
     expect(snapshot(world.dir), 'the world is unchanged, still with no tls').toEqual(before);
+    expect(stamps(world.dir), 'nothing in the world was written').toEqual(stampsBefore);
+    const backupsAfter = snapshot(backupsRoot(first.userDataDir));
+    expect(backupsAfter, 'the copies are unchanged').toEqual(backupsBefore);
   });
 
   test("[wr261225-a.5] a newer world's leftover host keeps running, with its record, when Play and open to friends refuses it", async () => {

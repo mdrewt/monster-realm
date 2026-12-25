@@ -200,6 +200,8 @@ interface RigOptions {
   readonly joined?: Promise<void>;
   /** Whether the friends window is there; it is when not given. */
   readonly beside?: () => boolean;
+  /** The build's module; it cannot be read when not given. */
+  readonly module?: () => EmbeddedModule;
 }
 
 interface Told {
@@ -251,9 +253,11 @@ function rigFor(world: Fixture, options: RigOptions = {}) {
   const prepare: PrepareDeps = {
     files: nodeWorldFiles(),
     tokens: TOKENS,
-    module: () => {
-      throw new WorldRefusal('no module is needed here');
-    },
+    module:
+      options.module ??
+      (() => {
+        throw new WorldRefusal('no module is needed here');
+      }),
     nowMs: () => NOW,
     session: async () => {
       sessions += 1;
@@ -772,6 +776,29 @@ describe('Friends.open', () => {
     const r = rigFor(world);
     expect(await refusalOf(r.friends.open(OPEN))).toBe(`${NO_CERTIFICATE}${reason}`);
     expect(r.events).toEqual([]);
+  });
+
+  it('[wr261225-a.5] refuses a world newer than its own build, and opens one that is not', async () => {
+    const build: EmbeddedModule = {
+      sha256: 'b0'.repeat(32),
+      ordinal: 7,
+      bytes: () => {
+        throw new Error('no bytes are needed here');
+      },
+    };
+    const world = makeWorld({ ordinal: build.ordinal + 1 });
+    const before = stateOf(world);
+    const r = rigFor(world, { module: () => build });
+    const words = await refusalOf(r.friends.open(OPEN));
+    expect(words.startsWith(`${CANNOT_OPEN}: `)).toBe(true);
+    expect(words).toMatch(/last played on a newer version of the game/);
+    expectNothingDone(world, r, before);
+    expect(existsSync(join(world.dir, 'tls'))).toBe(false);
+
+    const same: WorldState = { ...before, ordinal: build.ordinal };
+    writeFileSync(join(world.dir, 'state.json'), JSON.stringify(same));
+    await r.friends.open(OPEN);
+    expect(r.listeners()).toBe(1);
   });
 
   it('[lpw-14.2] a listener that cannot open is told, and the world can be opened again', async () => {

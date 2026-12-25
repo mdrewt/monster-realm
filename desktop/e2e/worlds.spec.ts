@@ -1204,6 +1204,18 @@ async function clickRefusedAsNewer(launcher: Page, world: CreatedWorld): Promise
     .toMatch(new RegExp(`^${CANNOT_OPEN}: .*last played on a newer version of the game`));
 }
 
+/** The inode and modification time of `dir` and of every entry under it, by relative path: a write
+ *  that leaves the same names and bytes still changes one of them. */
+function stamps(dir: string): Record<string, { ino: number; mtimeMs: number }> {
+  const names = ['.', ...readdirSync(dir, { recursive: true, encoding: 'utf8' }).sort()];
+  return Object.fromEntries(
+    names.map((name) => {
+      const { ino, mtimeMs } = statSync(join(dir, name));
+      return [name, { ino, mtimeMs }];
+    }),
+  );
+}
+
 test('[wr261225-a.5] a newer world with no certificate is refused from the list and gains none', async () => {
   test.setTimeout(300_000);
   const userDataDir = freshUserDataDir();
@@ -1211,6 +1223,7 @@ test('[wr261225-a.5] a newer world with no certificate is refused from the list 
   removeDir(tlsPath(world.dir));
   recordNewerBuild(world);
   const dirBefore = snapshot(world.dir);
+  const stampsBefore = stamps(world.dir);
   const backupsBefore = snapshot(backupsRoot(userDataDir));
 
   const running = await startApp(userDataDir);
@@ -1225,6 +1238,7 @@ test('[wr261225-a.5] a newer world with no certificate is refused from the list 
   }
   await quit(running);
   expect(snapshot(world.dir), 'the world is unchanged, still with no tls').toEqual(dirBefore);
+  expect(stamps(world.dir), 'nothing in the world was written').toEqual(stampsBefore);
   expect(snapshot(backupsRoot(userDataDir)), 'the copies are unchanged').toEqual(backupsBefore);
 });
 

@@ -1940,7 +1940,10 @@ describe('a world last played on a newer version of the game', () => {
   });
 
   it.each([
-    { label: 'a record', text: JSON.stringify({ pid: 4_242, address: '127.44.5.6', port: PORT }) },
+    {
+      label: 'a record',
+      text: JSON.stringify({ pid: 4_242, executable: '/x/host', startedAt: 'boot:1' }),
+    },
     { label: 'garbage', text: '{' },
   ])('[wr261225-a.5] keeps a host.json holding $label when told', ({ text }) => {
     const world = worldWithBackup(PLAYED_ON_NEW);
