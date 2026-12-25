@@ -270,7 +270,9 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
     // `requestRefusal` let it through, so it is one of the two rules.
     const access = typed as AccessRule;
     if (options.newPassword === true && access !== 'password') {
-      throw new WorldRefusal("--new-password goes with the Password rule, and this world's is Open");
+      throw new WorldRefusal(
+        "--new-password goes with the Password rule, and this world's is Open",
+      );
     }
     let password: string | undefined;
     if (

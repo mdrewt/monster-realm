@@ -3329,6 +3329,43 @@ runs are one after another.
 - The time to the first frame is not held to the start-up budget, which is for opening a world
   that exists: it takes in the publish and the content load.
 
+### The standalone server, nobody connected
+
+Measured on 2026-12-25 with the server package `just server-package` assembles
+([`hosting.md`](hosting.md)) at commit `52073b3b`: `monster-realm-server.cjs create`, then `start`
+under `Open` on the machine's own address, and nobody connects. The first start creates the
+world's database with the module the package embeds (the `world` build, sha256
+`dd622764…b07ce9`). The host the command starts (`spacetimedb-standalone` 2.16.1)
+is confined as above. The command's own process (Node 24.22.3) stays beside it for as long as the
+world is served: it holds the gate in front of the host and the TLS listener friends reach. It is
+pinned to six other threads and its memory is not limited.
+
+Each cell is the median of three runs, with the range of the three in brackets.
+
+| Condition                                      | Runs | Window, min | Peak resident memory, MiB | Resident memory at window end, MiB | Host CPU, % of one thread | Command CPU, % of one thread | Data directory growth, MiB per hour |
+| ---------------------------------------------- | ---- | ----------- | ------------------------- | ---------------------------------- | ------------------------- | ---------------------------- | ----------------------------------- |
+| Nobody connected, under the standalone command | 3    | 60          | 259.6 (252.6 to 261.4)    | 169.4 (150.3 to 187.5)             | 0.58 (0.58 to 0.58)       | 0.002 (0.002 to 0.002)       | 0.01 (0.01 to 0.01)                 |
+
+- _Host CPU_ is the processor time of the host's scope over the window. _Command CPU_ is the
+  processor time of the command's process over the same window, from `/proc/<pid>/stat`, which
+  counts in hundredths of a second. The memory columns are the host's.
+- Host and command together cost 0.58 % of one thread on the median run and
+  0.58 % on the highest, within the friends-server idle budget of 1.0 % (section 6). That
+  budget was set from a host started directly, with no gate and no listener beside it.
+- The command's process held 64.8 (64.8 to 69.5) MiB of resident memory at the end of the
+  window. No budget covers it.
+- The peak is set while the module is published, at the world's first start, as in the first
+  table of this section. Every run's is under the friends-server memory budget of 330 MiB.
+- Each command was stopped with SIGTERM at the end of its window, exited 0 and left no host.
+- The three runs are concurrent. The one-minute load average over the windows was 0.27
+  (median of the three runs' medians) and 0.90 (highest), on 32 threads. Beside the runs, the
+  session that made them edited, committed and pushed files, and agents with no shell read and
+  wrote files; no build, test, index or other measurement ran in the windows. Two idle
+  `spacetimedb-standalone` hosts left by other sessions' desktop end-to-end setups ran throughout,
+  pinned to nothing, so they could run on the measured threads.
+- Not measured: a world under `Password`, a world with a friend connected through the listener,
+  the `open_join` module, and Windows or macOS.
+
 ## 5. What the host sends off the machine
 
 **Result.** In this run the standalone host attempted no connection off the machine. From before
@@ -3631,6 +3668,32 @@ difference was not separated.
 | C1  | 248.6                 | 227.9                  | 238.7                                           | 1896                       | 1965                        | 0.25                                 |
 | C2  | 257.1                 | 236.4                  | 241.5                                           | 1882                       | 1950                        | 1.78                                 |
 | C3  | 252.8                 | 231.1                  | 181.6                                           | 1948                       | 2013                        | 1.57                                 |
+
+**The standalone server (section 4).** Measured on 2026-12-25 on the same machine (kernel
+6.18.33.2). `spacetimedb-standalone` 2.16.1 (sha256 `f38e6a8f…584c5d`); Node 24.22.3; the package of
+`just server-package` at commit `52073b3b`, copied out of the repository. Where the package keeps its
+host stood the wrapper script of the Electron runs above, so the command starts, checks and stops
+the confined host as it does any host:
+
+```sh
+exec systemd-run --user --scope --quiet --unit=<run> -p MemoryMax=2G -p MemorySwapMax=0 \
+  taskset -c <a>,<a+1> spacetimedb-standalone "$@"       # the arguments the command passed
+```
+
+Three runs at once (E1 to E3), each with its own directory of worlds, the hosts on threads
+2 and 3, 4 and 5, 6 and 7, the commands and the scripts sampling them pinned to threads 26 to 31.
+A run is:
+`node monster-realm-server.cjs --dir <run> create <name>`, then `start <id> --access open --address
+<the machine's address>`, wait for its `serving` line, wait 60 seconds, then the window, sampled
+as above every 5 seconds, with the command's processor time read from `/proc/<pid>/stat` and its
+resident memory from `/proc/<pid>/status` at each sample; then SIGTERM to the command. Nothing
+connected to any listener in a window.
+
+| Run | Window, s | Memory at window start, MiB | Memory at window end, MiB | Highest in window, MiB | Peak since start, MiB | Scope memory peak, MiB | Host CPU, % of one thread | Highest host CPU over any 60 s, % | Command CPU, % of one thread | Command memory at window end, MiB | Data directory, MiB per hour | Data directory at end, MiB |
+| --- | --------- | --------------------------- | ------------------------- | ---------------------- | --------------------- | ---------------------- | ------------------------- | --------------------------------- | ---------------------------- | --------------------------------- | ---------------------------- | -------------------------- |
+| E1  | 3604      | 203.8                       | 187.5                     | 203.8                  | 259.6                 | 237.4                  | 0.58                      | 0.62                              | 0.002                        | 69.5                              | 0.01                         | 22.4                       |
+| E2  | 3604      | 194.0                       | 169.4                     | 194.0                  | 252.6                 | 230.1                  | 0.58                      | 0.62                              | 0.002                        | 64.8                              | 0.01                         | 22.4                       |
+| E3  | 3604      | 167.0                       | 150.3                     | 167.0                  | 261.4                 | 235.1                  | 0.58                      | 0.62                              | 0.002                        | 64.8                              | 0.01                         | 22.4                       |
 
 **In-module signature check (section 3).** Measured on 2026-11-21 on the same machine, host binary
 and confinement: one systemd scope of 2 GiB per host, the host on the two threads of one core, the
