@@ -273,7 +273,7 @@ function fakeHost(
   } = {},
 ): FakeHost {
   const calls: Call[] = [];
-  const held: AccessRule = 'open';
+  let held: AccessRule = 'open';
   const opened: { host: Endpoint; pem: string }[] = [];
   let closed = 0;
   let endHang: () => void = () => undefined;

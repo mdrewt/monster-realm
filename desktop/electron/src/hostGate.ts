@@ -5,7 +5,9 @@
 //
 // A world opened to friends gets a second listener of the same gate beyond loopback
 // (`listenBeyond`): TLS 1.3 only, with the world's own certificate, under the same rules, and
-// serving the client page to a browser. The host itself never listens beyond loopback.
+// serving the client page to a browser. It holds a bounded number of connections, and it alone
+// answers the world's door (./worldDoor), which the gate asks itself and never sends to the host.
+// The host itself never listens beyond loopback.
 //
 // These rules are TypeScript because the gate runs only where Node does: docs/DECISIONS.md "The
 // host gate is the only door to a bundled host" and "Private servers carry their own encryption".
@@ -25,6 +27,7 @@ import {
   served_file,
   world_origin,
 } from './core';
+import type { Door } from './worldDoor';
 
 /** The largest token the gate reads, in bytes. */
 export const TOKEN_MAX_BYTES = 4096;
@@ -43,6 +46,29 @@ export const DB_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const TOKEN_SEGMENT = /^[A-Za-z0-9_-]+$/;
 const ISS_KEY = '"iss"';
 const TOKEN_TARGET = '/v1/identity/websocket-token';
+const DOOR_TARGET = '/v1/door';
+/** The largest body a door request may declare, in bytes. */
+export const DOOR_BODY_MAX_BYTES = 2048;
+const DOOR_LENGTH = /^[0-9]{1,4}$/;
+
+/** How many connections the listener beyond loopback carries to the host as upgrades at once:
+ *  from all addresses, and from one. */
+export const UPGRADED_MAX = 32;
+export const UPGRADED_PER_ADDRESS_MAX = 4;
+/** How many other connections it holds at once (handshakes, page loads, door requests): from all
+ *  addresses, and from one. One browser loading the page opens six. */
+export const PLAIN_MAX = 64;
+export const PLAIN_PER_ADDRESS_MAX = 16;
+
+const MAPPED_IPV4 = /^::ffff:([0-9.]+)$/;
+
+/** The source an address counts as: an IPv4-mapped IPv6 address is its IPv4 address, so one
+ *  machine is one source however its address is written; anything else is itself, lower case. */
+export function sourceOf(address: string | undefined): string {
+  const lower = (address ?? '').toLowerCase();
+  const mapped = MAPPED_IPV4.exec(lower)?.[1];
+  return mapped !== undefined && isIPv4(mapped) ? mapped : lower;
+}
 const WS_KEY = /^[A-Za-z0-9+/]{22}==$/;
 const WS_PROTOCOLS = /^[A-Za-z0-9.]+(?:, ?[A-Za-z0-9.]+)*$/;
 const WS_PROTOCOLS_MAX_CHARS = 128;
@@ -166,7 +192,14 @@ export type GateAnswer =
   /** Send the file `file` of the client bundle: one of the listener's `files`. */
   | { readonly kind: 'page'; readonly file: string; readonly headers: Headers }
   /** Send `body`, the script that sets the shell document, in the place of `/shell-config.js`. */
-  | { readonly kind: 'document'; readonly body: string; readonly headers: Headers };
+  | { readonly kind: 'document'; readonly body: string; readonly headers: Headers }
+  /** Ask the world's door with the request's body and this `Authorization` value (none, or one
+   *  `Bearer` token the issuer rule lets through), and send its answer with `headers`. */
+  | {
+      readonly kind: 'door';
+      readonly authorization: string | undefined;
+      readonly headers: Headers;
+    };
 
 /** The listener a request arrived at, when it is not the loopback one. */
 export interface BeyondFace {
@@ -175,6 +208,8 @@ export interface BeyondFace {
   readonly names: readonly string[];
   /** The names of the client bundle's files (`listBundleFiles`). */
   readonly files: readonly string[];
+  /** Whether this listener has a door to ask. */
+  readonly door?: boolean;
 }
 
 type Refusal = Extract<GateAnswer, { kind: 'refuse' }>;
@@ -187,20 +222,23 @@ const refuse = (status: Refusal['status'], reason: string, headers: Headers = {}
 });
 
 type Route =
-  | { readonly name: 'ping' | 'preflight' | 'token' | 'document' }
+  | { readonly name: 'ping' | 'preflight' | 'token' | 'document' | 'door' }
   | { readonly name: 'subscribe'; readonly path: string; readonly query: string | undefined }
   | { readonly name: 'page'; readonly file: string };
 
 const DOCUMENT_FILE = 'shell-config.js';
 const NO_STORE: Headers = { 'Cache-Control': 'no-store' };
 
-/** The route of a request for the page beyond loopback: a plain `GET` of the shell document or of
- *  a file of the bundle, by the target up to its query, nothing decoded. */
+/** The route of a request only the listener beyond loopback answers: a `POST` to the door when it
+ *  has one, or a plain `GET` of the shell document or of a file of the bundle, by the target up to
+ *  its query, nothing decoded. */
 function servedRoute(
   { method, target, upgrade }: GateRequest,
-  files: readonly string[],
+  { files, door }: BeyondFace,
 ): Route | undefined {
-  if (upgrade || method !== 'GET') return undefined;
+  if (upgrade) return undefined;
+  if (door === true && method === 'POST' && target === DOOR_TARGET) return { name: 'door' };
+  if (method !== 'GET') return undefined;
   const query = target.indexOf('?');
   const path = query < 0 ? target : target.slice(0, query);
   if (path === `/${DOCUMENT_FILE}`) return { name: 'document' };
@@ -252,11 +290,14 @@ function checkedQuery(query: string): string | Refusal {
 /** What the gate does with `request` for `world`. Pure.
  *
  *  `beyond` is given for a request that arrived at the listener beyond loopback. The rules are
- *  the loopback ones, with three differences. The `Host` must be one of the listener's names.
- *  The `Origin` may also be `https://<Host>`: the page this listener served. And two routes are
+ *  the loopback ones, with these differences. The `Host` must be one of the listener's names.
+ *  The `Origin` may also be `https://<Host>`: the page this listener served. Two routes are
  *  added, which a browser's navigation asks with no `Origin`: `/shell-config.js`, answered with a
  *  document naming `wss://<Host>` and no fingerprint (a browser checks none), and the bundle's
- *  files. Every answer there forbids keeping it. */
+ *  files. A listener with a door adds `POST /v1/door`, from the game page or, like the shell's
+ *  own ping, with neither header a browser adds: its body is JSON of a declared length up to
+ *  `DOOR_BODY_MAX_BYTES`, and a token it carries passes the issuer rule. Every answer there
+ *  forbids keeping it. */
 export function gateAnswer(
   request: GateRequest,
   world: GateWorld,
@@ -275,8 +316,7 @@ function decided(
   beyond: BeyondFace | undefined,
 ): GateAnswer {
   const route =
-    routeOf(request, world.db) ??
-    (beyond === undefined ? undefined : servedRoute(request, beyond.files));
+    routeOf(request, world.db) ?? (beyond === undefined ? undefined : servedRoute(request, beyond));
   if (route === undefined) return refuse(404, 'not a request the gate forwards');
 
   const valuesOf = (name: string): string[] =>
@@ -294,15 +334,16 @@ function decided(
     (beyond === undefined ? host === `127.0.0.1:${world.port}` : beyond.names.includes(host));
   if (!atGate) return refuse(403, 'the Host is not the gate');
   const served = route.name === 'page' || route.name === 'document';
-  // The shell's own ping is not a page's request: it carries neither header a browser adds.
-  const ownPing =
-    route.name === 'ping' &&
+  // The shell's own ping and knock are not a page's requests: they carry neither header a
+  // browser adds.
+  const own =
+    (route.name === 'ping' || route.name === 'door') &&
     valuesOf('origin').length === 0 &&
     valuesOf('sec-fetch-site').length === 0;
   const origin = only('origin');
   const fromPage =
     origin === world.origin || (beyond !== undefined && origin === `https://${host}`);
-  if (!served && !ownPing && !fromPage) return refuse(403, 'the Origin is not the game page');
+  if (!served && !own && !fromPage) return refuse(403, 'the Origin is not the game page');
 
   // From here a refusal on the token route carries the CORS header, so the page reads its status.
   const cors: Headers = {
@@ -312,6 +353,30 @@ function decided(
   const late: Headers = route.name === 'token' || route.name === 'preflight' ? cors : {};
 
   const lengths = valuesOf('content-length');
+  const authorizations = valuesOf('authorization');
+  if (route.name === 'door') {
+    const [length] = lengths;
+    if (
+      valuesOf('transfer-encoding').length > 0 ||
+      lengths.length !== 1 ||
+      length === undefined ||
+      !DOOR_LENGTH.test(length) ||
+      Number(length) > DOOR_BODY_MAX_BYTES ||
+      only('content-type') !== 'application/json'
+    ) {
+      return refuse(400, 'not a door request: a JSON body of a declared length');
+    }
+    const [authorization] = authorizations;
+    if (
+      authorizations.length > 1 ||
+      (authorization !== undefined &&
+        (!authorization.startsWith('Bearer ') ||
+          tokenRefusal(authorization.slice('Bearer '.length)) !== undefined))
+    ) {
+      return refuse(401, 'the door takes no token, or one Bearer token of this host');
+    }
+    return { kind: 'door', authorization, headers: { 'Content-Type': 'application/json' } };
+  }
   if (
     valuesOf('transfer-encoding').length > 0 ||
     lengths.length > 1 ||
@@ -321,7 +386,6 @@ function decided(
     return refuse(400, 'the request carries a body', late);
   }
 
-  const authorizations = valuesOf('authorization');
   if (route.name === 'token') {
     const [authorization] = authorizations;
     if (authorizations.length !== 1 || authorization?.startsWith('Bearer ') !== true) {
@@ -422,6 +486,8 @@ export interface BeyondOptions {
   readonly keyPem: string;
   /** The client bundle a browser is served: its directory and `listBundleFiles` of it. */
   readonly page: { readonly dir: string; readonly files: readonly string[] };
+  /** The world's door: with it the listener answers `POST /v1/door` by asking it. */
+  readonly door?: Door;
 }
 
 export interface BeyondListener {
@@ -435,15 +501,21 @@ export interface HostGate extends Gate {
    *  the requests decided by `gateAnswer` with this listener's names and files, a request with
    *  no `Host` among them. A connection that completes no TLS 1.3 handshake gets no HTTP byte.
    *  Dropped with no answer: a connection 10 s old with no handshake done, one that has sent no
-   *  whole request head 10 s after its handshake, one whose head Node cannot read, and one
-   *  whose HTTP/1.1 request, not an upgrade, has an `Expect` header. Dropped part-way: a page
-   *  file's reader that no further piece of the file could be sent to for 30 s.
+   *  whole request head 10 s after its handshake, one whose head Node cannot read, one whose
+   *  HTTP/1.1 request, not an upgrade, has an `Expect` header, and a door request whose declared
+   *  body has not all arrived 10 s after its head. Dropped part-way: a page file's reader that
+   *  no further piece of the file could be sent to for 30 s.
+   *
+   *  It holds at most `PLAIN_MAX` connections that are not carried upgrades, `PLAIN_PER_ADDRESS_MAX`
+   *  from one source (`sourceOf`): one accepted beyond that is closed with no byte written. It
+   *  carries at most `UPGRADED_MAX` upgrades to the host, `UPGRADED_PER_ADDRESS_MAX` from one
+   *  source: a place is taken before the host is asked and kept until the connection closes, and
+   *  an upgrade with no place is answered 503.
    *
    *  Rejects, listening nowhere, for an `address` that is not an IPv4 address; an empty `names`; a
    *  name that is not a lower-case `host[:port]` as a browser writes it (so none ending in
    *  `:443`); a port outside 1 to 65535; a certificate that is not the key's; a second listener
-   *  while one is open or opening; and once the gate is closed. The shipped shell does not call
-   *  it. */
+   *  while one is open or opening; and once the gate is closed. */
   listenBeyond(options: BeyondOptions): Promise<BeyondListener>;
 }
 
@@ -531,14 +603,22 @@ export function startGate(options: GateOptions): Promise<HostGate> {
 
   type Held = Set<{ destroy(): unknown }>;
 
+  /** What the listener beyond loopback gives `serve`. */
+  interface Beyond {
+    readonly face: BeyondFace;
+    /** The real path of the bundle it serves. */
+    readonly root: string;
+    readonly door: Door | undefined;
+    /** The remote address `socket`'s connection was accepted from. */
+    addressOf(socket: Duplex): string;
+    /** Count `socket`'s connection among the carried upgrades; false when there is no place. */
+    carry(socket: Duplex): boolean;
+  }
+
   /** Have `server` answer as the gate. `held` gets every socket and pending request that came in
    *  through it, so closing the listener can end them all; `beyond` is given for the listener
-   *  beyond loopback: its names and files, and the real path of the bundle it serves. */
-  const serve = (
-    server: http.Server,
-    held: Held,
-    beyond?: { readonly face: BeyondFace; readonly root: string },
-  ): void => {
+   *  beyond loopback. */
+  const serve = (server: http.Server, held: Held, beyond?: Beyond): void => {
     const hold = <T extends Duplex | http.ClientRequest>(item: T): T => {
       held.add(item);
       item.once('close', () => held.delete(item));
@@ -591,6 +671,42 @@ export function startGate(options: GateOptions): Promise<HostGate> {
       }
       if (answer.kind === 'document') {
         reply(200, answer.headers, Buffer.from(answer.body));
+        return;
+      }
+      if (answer.kind === 'door') {
+        const door = beyond?.door;
+        if (door === undefined) {
+          reply(404, NO_STORE);
+          return;
+        }
+        // The body is read whole before the door is asked. Node carries no more of it than was
+        // declared; what a client sends past it is a second request, which drops the connection.
+        const declared = Number(request.headers['content-length']);
+        const chunks: Buffer[] = [];
+        const slow = setTimeout(() => request.socket.destroy(), HEAD_MS);
+        response.on('close', () => clearTimeout(slow));
+        request.on('error', () => undefined);
+        request.on('data', (chunk: Buffer) => chunks.push(chunk));
+        request.on('end', () => {
+          clearTimeout(slow);
+          const body = Buffer.concat(chunks);
+          if (body.length !== declared) {
+            request.socket.destroy();
+            return;
+          }
+          void door
+            .answer({
+              address: beyond?.addressOf(request.socket) ?? '',
+              authorization: answer.authorization,
+              body: body.toString('utf8'),
+            })
+            .then(
+              (said) => {
+                if (!response.destroyed) reply(said.status, answer.headers, Buffer.from(said.body));
+              },
+              () => request.socket.destroy(),
+            );
+        });
         return;
       }
       if (answer.kind === 'page') {
@@ -681,6 +797,12 @@ export function startGate(options: GateOptions): Promise<HostGate> {
       const refusedWith: Headers = beyond === undefined ? {} : NO_STORE;
       if (answer.kind !== 'forward') {
         refuseUpgrade(socket, answer.kind === 'refuse' ? answer.status : 404, refusedWith);
+        return;
+      }
+      // The upgrade takes its place among the carried ones now, before the host is asked, so
+      // upgrades that arrive together cannot all pass a count the host's answers would make.
+      if (beyond !== undefined && !beyond.carry(socket)) {
+        refuseUpgrade(socket, 503, refusedWith);
         return;
       }
       // A WebSocket client sends nothing until it has the 101. Bytes that arrive earlier are read
@@ -785,8 +907,42 @@ export function startGate(options: GateOptions): Promise<HostGate> {
         new Error(`cannot listen beyond loopback: ${error instanceof Error ? error.message : ''}`),
       );
     }
+    // Every connection is counted from its accept to its close, by the source it came from: among
+    // the plain ones until the gate starts to carry its upgrade, among the upgraded ones after.
+    interface Counted {
+      readonly address: string;
+      readonly source: string;
+      upgraded: boolean;
+      closed: boolean;
+    }
+    const counts = { plain: new Map<string, number>(), upgraded: new Map<string, number>() };
+    const totals = { plain: 0, upgraded: 0 };
+    const count = (kind: 'plain' | 'upgraded', source: string, by: 1 | -1): void => {
+      const now = (counts[kind].get(source) ?? 0) + by;
+      if (now > 0) counts[kind].set(source, now);
+      else counts[kind].delete(source);
+      totals[kind] += by;
+    };
+    const full = (kind: 'plain' | 'upgraded', source: string, all: number, one: number): boolean =>
+      totals[kind] >= all || (counts[kind].get(source) ?? 0) >= one;
+    const accepted = new WeakMap<Duplex, Counted>();
+
     const held: Held = new Set();
-    serve(secure, held, { face: { names, files: [...given.page.files] }, root });
+    serve(secure, held, {
+      face: { names, files: [...given.page.files], door: given.door !== undefined },
+      root,
+      door: given.door,
+      addressOf: (socket) => accepted.get(socket)?.address ?? '',
+      carry: (socket) => {
+        const counted = accepted.get(socket);
+        if (counted === undefined || counted.closed || counted.upgraded) return false;
+        if (full('upgraded', counted.source, UPGRADED_MAX, UPGRADED_PER_ADDRESS_MAX)) return false;
+        count('plain', counted.source, -1);
+        counted.upgraded = true;
+        count('upgraded', counted.source, 1);
+        return true;
+      },
+    });
     // A request Node would answer by itself (a head it cannot read, one too large, one that asks
     // leave to send its body) is dropped.
     secure.on('clientError', (_error, socket) => socket.destroy());
@@ -797,27 +953,44 @@ export function startGate(options: GateOptions): Promise<HostGate> {
     // hands is another object than the one that connected.
     const endsOf = (socket: Socket): string =>
       `${socket.remoteAddress} ${socket.remotePort} ${socket.localAddress} ${socket.localPort}`;
-    const opening = new Map<string, NodeJS.Timeout>();
+    const opening = new Map<string, { readonly slow: NodeJS.Timeout; readonly counted: Counted }>();
     secure.on('connection', (socket) => {
+      const address = (socket as Socket).remoteAddress ?? '';
+      const source = sourceOf(address);
+      if (full('plain', source, PLAIN_MAX, PLAIN_PER_ADDRESS_MAX)) {
+        socket.destroy();
+        return;
+      }
+      const counted: Counted = { address, source, upgraded: false, closed: false };
+      count('plain', source, 1);
       const ends = endsOf(socket as Socket);
       const forget = (): void => {
-        if (opening.get(ends) === slow) opening.delete(ends);
+        if (opening.get(ends)?.slow === slow) opening.delete(ends);
       };
       const slow = setTimeout(() => {
         forget();
         socket.destroy();
       }, HEAD_MS);
-      opening.set(ends, slow);
+      opening.set(ends, { slow, counted });
       socket.once('close', () => {
         clearTimeout(slow);
         forget();
+        counted.closed = true;
+        count(counted.upgraded ? 'upgraded' : 'plain', source, -1);
       });
     });
     const waiting = new WeakMap<Duplex, NodeJS.Timeout>();
     secure.on('secureConnection', (socket) => {
       const ends = endsOf(socket);
-      clearTimeout(opening.get(ends));
+      const shaken = opening.get(ends);
       opening.delete(ends);
+      if (shaken === undefined) {
+        // No accept is known for it: nothing counts it, so nothing is served on it.
+        socket.destroy();
+        return;
+      }
+      clearTimeout(shaken.slow);
+      accepted.set(socket, shaken.counted);
       const slow = setTimeout(() => socket.destroy(), HEAD_MS);
       waiting.set(socket, slow);
       socket.once('close', () => clearTimeout(slow));

@@ -17,15 +17,20 @@ h2 {
   margin: 1.5rem 0 0.75rem;
 }
 #launcher,
-#worlds {
+#worlds,
+#friends,
+[data-friends-body] {
   display: grid;
   gap: 0.75rem;
   max-width: 34rem;
 }
-#worlds:empty {
+#worlds:empty,
+#friends:empty,
+[hidden] {
   display: none;
 }
-#worlds h2 {
+#worlds h2,
+#friends h2 {
   margin: 0;
 }
 label {
@@ -33,6 +38,8 @@ label {
   gap: 0.25rem;
 }
 input,
+select,
+textarea,
 button {
   font: inherit;
   padding: 0.5rem 0.75rem;
@@ -45,13 +52,23 @@ button {
   cursor: pointer;
   text-align: left;
 }
+input[type="radio"] {
+  justify-self: start;
+}
+textarea {
+  resize: none;
+  word-break: break-all;
+}
 input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
 button:focus-visible {
   outline: 2px solid #8fb4ff;
   outline-offset: 2px;
 }
 [data-status],
-[data-world-status] {
+[data-world-status],
+[data-friends-status] {
   min-height: 1.5rem;
   margin: 0;
   color: #ffb4a8;
@@ -63,6 +80,6 @@ button:focus-visible {
 }
 [data-world-row] {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: 1fr auto auto;
   gap: 0.5rem;
 }

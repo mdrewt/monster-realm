@@ -1,0 +1,296 @@
+// Opening a world to friends, and closing it again. A world is played alone until its host opens
+// it: only then does the gate listen beyond loopback, on the address the host chose, with the
+// world's own certificate and its door (./worldDoor). The host itself stays on loopback.
+//
+// An opening goes in one order: the settings are checked with nothing started, a new password is
+// kept as its salt and hash, the choice is recorded, the world is told the rule and answers that
+// it holds it, and only then does anything listen. Closing ends the listener and every connection
+// that came in through it; the host's own connection is another listener's.
+//
+// docs/DECISIONS.md "A world opened to friends has a door the gate keeps".
+import { type NetworkInterfaceInfo, networkInterfaces } from 'node:os';
+import { join } from 'node:path';
+import type { FriendsRequest, FriendsStatus } from '../../launcher/src/bridge';
+import { messageOf, WorldRefusal } from './host';
+import type { BeyondListener, Endpoint, HostGate } from './hostGate';
+import { ensureWorldCert } from './worldCert';
+import {
+  createDoor,
+  type DoorOwner,
+  type HashPassword,
+  keepPassword,
+  keptPassword,
+  passwordRefusal,
+} from './worldDoor';
+import {
+  changeRule,
+  hostWorldOf,
+  inTurn,
+  type PrepareDeps,
+  publicKeyOf,
+  recordAccess,
+  ruleInForce,
+  stateOf,
+  type TokenDeps,
+  type WorldPaths,
+  withOwner,
+} from './worlds';
+
+export const CHOOSE_ACCESS = 'choose who may join first: Open or Password';
+
+/** This computer's IPv4 addresses a friend could reach: not internal, each once, sorted. */
+export function lanAddresses(
+  interfaces: NodeJS.Dict<NetworkInterfaceInfo[]> = networkInterfaces(),
+): string[] {
+  const found = Object.values(interfaces)
+    .flatMap((list) => list ?? [])
+    .filter(({ family, internal }) => family === 'IPv4' && !internal)
+    .map(({ address }) => address);
+  return [...new Set(found)].sort();
+}
+
+/** The invite a friend pastes into the address form: where the world listens, its database and
+ *  the fingerprint of its certificate. */
+export function inviteText(address: string, port: number, db: string, fingerprint: string): string {
+  return JSON.stringify({ uri: `wss://${address}:${port}`, db, fingerprint });
+}
+
+/** Whether a usable password record is kept for the world in `dir`. */
+function passwordKept(dir: string, tokens: TokenDeps): boolean {
+  try {
+    return keptPassword(dir, tokens) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+/** Why world `id` cannot be opened to friends with `request`, checked without a host; `undefined`
+ *  when it can. In this order: no choice of who may join; an address that is not one of
+ *  `addresses`; a certificate that cannot be made or used (it is made here when the world has
+ *  none); under `password`, a password that cannot be used, or none given and none kept. */
+export function openRefusal(
+  paths: WorldPaths,
+  id: string,
+  request: FriendsRequest,
+  tokens: TokenDeps,
+  addresses: readonly string[],
+): string | undefined {
+  const { access, address, password } = request;
+  if (access !== 'open' && access !== 'password') return CHOOSE_ACCESS;
+  if (!addresses.includes(address)) return "choose one of this computer's addresses to listen on";
+  const dir = join(paths.worlds, id);
+  try {
+    ensureWorldCert(dir, tokens);
+  } catch (error) {
+    return `this world cannot be opened to friends: ${messageOf(error)}`;
+  }
+  if (access !== 'password') return undefined;
+  if (password !== undefined) return passwordRefusal(password);
+  return passwordKept(dir, tokens) ? undefined : passwordRefusal('');
+}
+
+/** The settings of world `id` as its files hold them: `open` is null. */
+export function friendsSettings(
+  paths: WorldPaths,
+  id: string,
+  tokens: TokenDeps,
+  addresses: readonly string[],
+): FriendsStatus {
+  return {
+    access: stateOf(join(paths.worlds, id)).access ?? null,
+    passwordSet: passwordKept(join(paths.worlds, id), tokens),
+    addresses: [...addresses],
+    open: null,
+  };
+}
+
+export interface FriendsDeps {
+  readonly paths: WorldPaths;
+  readonly id: string;
+  /** Where the world's host listens, and the gate in front of it. */
+  readonly host: Endpoint;
+  readonly gate: Pick<HostGate, 'listenBeyond'>;
+  readonly prepare: PrepareDeps;
+  readonly hash: HashPassword;
+  /** 16 bytes no one could guess. */
+  salt(): Uint8Array;
+  /** A clock that never goes back. */
+  nowMs(): number;
+  /** The client bundle a browser joiner is served. */
+  readonly page: { readonly dir: string; readonly files: readonly string[] };
+  /** `lanAddresses()`. */
+  addresses(): string[];
+}
+
+export interface Friends {
+  /** The world's settings, and where it is open while it is. */
+  status(): FriendsStatus;
+  /** Open the world to friends. Rejects with a `WorldRefusal` whose message is for the player,
+   *  listening nowhere beyond loopback: while it is open or opening; for `openRefusal`'s
+   *  reasons; under `password` before the world's own player has joined or while another
+   *  player is connected (a rule change admits whoever is connected); when the world does not
+   *  take the rule; when the listener cannot open; and when `close` was called meanwhile. */
+  open(request: FriendsRequest): Promise<FriendsStatus>;
+  /** Close the world to friends: end an opening in flight, close the listener and every
+   *  connection that came in through it. Resolves once nothing listens beyond loopback. */
+  close(): Promise<void>;
+}
+
+/** The door's owner calls for world `id`, each over an owner session of its own. An admission
+ *  runs in the world's turn and names the rule in force then; given no identity, it and the
+ *  ticket relay act for the identity the session's host just made, and resolve with its token. */
+export function doorOwner(
+  paths: WorldPaths,
+  id: string,
+  host: Endpoint,
+  deps: PrepareDeps,
+): DoorOwner {
+  const dir = join(paths.worlds, id);
+  return {
+    admitted: (identity) =>
+      withOwner(paths, id, host, deps, (session, db, token) =>
+        session.holdsAdmission(db, token, identity),
+      ),
+    admit: (identity) =>
+      inTurn(dir, () =>
+        withOwner(paths, id, host, deps, async (session, db, token) => {
+          const who = identity ?? session.minted.identity;
+          await session.setAccess(db, token, ruleInForce(dir), [who]);
+          return identity === undefined
+            ? { identity: who, token: session.minted.token }
+            : { identity };
+        }),
+      ),
+    checkAccount: (identity, ticket) =>
+      withOwner(paths, id, host, deps, async (session, db, token) => {
+        const who = identity ?? session.minted.identity;
+        const checked = await session.checkAccountFor(db, token, who, ticket);
+        return identity === undefined ? { checked, token: session.minted.token } : { checked };
+      }),
+  };
+}
+
+const CLOSED_MEANWHILE = 'the world was closed to friends while it was opening';
+
+/** The opening and closing of one world that this shell is hosting. It has one door for as long
+ *  as it lives, so what the door counted outlasts a close and a reopening. */
+export function createFriends(deps: FriendsDeps): Friends {
+  const { paths, id, host, prepare } = deps;
+  const dir = join(paths.worlds, id);
+  /** The opening in flight: `ended` is set by `close`, `over` settles when it has finished. */
+  let opening: { ended: boolean; readonly over: Promise<void> } | undefined;
+  let listener: BeyondListener | undefined;
+  let open: FriendsStatus['open'] = null;
+  let closing: Promise<void> = Promise.resolve();
+
+  const door = createDoor({
+    rule: () => ruleInForce(dir),
+    open: () => listener !== undefined,
+    publicKeyPem: publicKeyOf(dir),
+    password: () => keptPassword(dir, prepare.tokens),
+    hash: deps.hash,
+    nowMs: deps.nowMs,
+    owner: doorOwner(paths, id, host, prepare),
+  });
+
+  const status = (): FriendsStatus => ({
+    ...friendsSettings(paths, id, prepare.tokens, deps.addresses()),
+    open,
+  });
+
+  const opened = async (
+    request: FriendsRequest,
+    run: { readonly ended: boolean },
+  ): Promise<FriendsStatus> => {
+    const refusal = openRefusal(paths, id, request, prepare.tokens, deps.addresses());
+    if (refusal !== undefined) throw new WorldRefusal(refusal);
+    const stillWanted = (): void => {
+      if (run.ended) throw new WorldRefusal(CLOSED_MEANWHILE);
+    };
+    const { access, address, password } = request;
+    const { db, port } = hostWorldOf(dir);
+    const { certPem, keyPem, fingerprint } = ensureWorldCert(dir, prepare.tokens);
+    const admit: string[] = [];
+    if (access === 'password') {
+      // A change to this rule admits every identity connected at that moment, so the world's own
+      // player must be the only one: it is named, and anyone else must have left.
+      const { player } = stateOf(join(paths.worlds, id));
+      if (player === undefined) {
+        throw new WorldRefusal("this world's own player has not joined yet; try again in a moment");
+      }
+      const live = await withOwner(paths, id, host, prepare, (session, name, token) =>
+        session.liveIdentities(name, token),
+      );
+      if (live.some((identity) => identity !== player)) {
+        throw new WorldRefusal('players are still leaving; try again in a moment');
+      }
+      admit.push(player);
+      stillWanted();
+      if (password !== undefined) {
+        await keepPassword(dir, password, {
+          tokens: prepare.tokens,
+          hash: deps.hash,
+          salt: deps.salt,
+        });
+      }
+    }
+    await recordAccess(paths, id, access, prepare.files);
+    stillWanted();
+    await changeRule(paths, id, host, access, admit, prepare);
+    stillWanted();
+    const made = await deps.gate.listenBeyond({
+      address,
+      port,
+      names: [`${address}:${port}`],
+      certPem,
+      keyPem,
+      page: deps.page,
+      door,
+    });
+    if (run.ended) {
+      await made.close();
+      throw new WorldRefusal(CLOSED_MEANWHILE);
+    }
+    listener = made;
+    open = { address, invite: inviteText(address, port, db, fingerprint) };
+    return status();
+  };
+
+  return {
+    status,
+    open: (request) => {
+      if (opening !== undefined || listener !== undefined) {
+        return Promise.reject(new WorldRefusal('this world is already open to friends'));
+      }
+      let finished: () => void = () => undefined;
+      const run = {
+        ended: false,
+        over: new Promise<void>((resolve) => {
+          finished = resolve;
+        }),
+      };
+      opening = run;
+      return opened(request, run)
+        .catch((error: unknown) => {
+          throw error instanceof WorldRefusal ? error : new WorldRefusal(messageOf(error));
+        })
+        .finally(() => {
+          opening = undefined;
+          finished();
+        });
+    },
+    close: () => {
+      const run = opening;
+      if (run !== undefined) run.ended = true;
+      closing = closing.then(async () => {
+        await run?.over;
+        const was = listener;
+        listener = undefined;
+        open = null;
+        // A listener that could not close in order has still destroyed what it held.
+        await was?.close().catch(() => undefined);
+      });
+      return closing;
+    },
+  };
+}

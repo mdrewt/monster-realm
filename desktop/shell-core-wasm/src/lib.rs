@@ -1,8 +1,48 @@
 //! `shell-core` exported for Node (`wasm-pack build --target nodejs`), for Electron's main
-//! process. Marshaling only: every rule is `shell-core`'s.
+//! process. Marshaling only: every rule is `shell-core`'s. The one thing made here is the hash of
+//! a world's password, which Electron's own crypto cannot compute.
 #![forbid(unsafe_code)]
 
+use argon2::{Algorithm, Argon2, Params, Version};
 use wasm_bindgen::prelude::*;
+
+/// Argon2id's memory in KiB, passes and lanes: the OWASP minimum of 19 MiB, two passes, one lane.
+const HASH_MEMORY_KIB: u32 = 19_456;
+const HASH_PASSES: u32 = 2;
+const HASH_LANES: u32 = 1;
+const HASH_BYTES: usize = 32;
+const PASSWORD_MAX_BYTES: usize = 1024;
+const SALT_MIN_BYTES: usize = 16;
+const SALT_MAX_BYTES: usize = 64;
+
+/// The Argon2id (version 1.3) hash of `password` under `salt`: 32 bytes. Refuses an empty
+/// password, one over 1024 bytes, and a salt under 16 or over 64 bytes.
+pub fn argon2id(password: &[u8], salt: &[u8]) -> Result<[u8; HASH_BYTES], &'static str> {
+    if password.is_empty() {
+        return Err("the password is empty");
+    }
+    if password.len() > PASSWORD_MAX_BYTES {
+        return Err("the password is too long");
+    }
+    if salt.len() < SALT_MIN_BYTES || salt.len() > SALT_MAX_BYTES {
+        return Err("the salt must be 16 to 64 bytes");
+    }
+    let params = Params::new(HASH_MEMORY_KIB, HASH_PASSES, HASH_LANES, Some(HASH_BYTES))
+        .map_err(|_| "the hash's parameters are refused")?;
+    let mut hash = [0u8; HASH_BYTES];
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into(password, salt, &mut hash)
+        .map_err(|_| "the password could not be hashed")?;
+    Ok(hash)
+}
+
+/// [`argon2id`] of a password's UTF-8 bytes; throws an `Error` whose message is the reason.
+#[wasm_bindgen]
+pub fn password_hash(password: &str, salt: &[u8]) -> Result<Vec<u8>, JsError> {
+    argon2id(password.as_bytes(), salt)
+        .map(|hash| hash.to_vec())
+        .map_err(JsError::new)
+}
 
 fn refused(refusal: shell_core::Refusal) -> JsError {
     JsError::new(refusal.reason())
