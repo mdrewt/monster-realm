@@ -1124,8 +1124,6 @@ function nodeRequest({ method, url, headers, body, signal }: AcmeAsk): Promise<A
       clearTimeout(limit);
       reject(error);
     };
-    /** A connection that ends before the whole answer settles the request too. */
-    const cutOff = (): void => fail(new Error('its answer was cut off'));
     const sent = https.request(
       target,
       {
@@ -1148,7 +1146,6 @@ function nodeRequest({ method, url, headers, body, signal }: AcmeAsk): Promise<A
           else chunks.push(chunk);
         });
         response.on('error', fail);
-        response.on('close', cutOff);
         response.on('end', () => {
           if (settled || !response.complete) return;
           settled = true;
@@ -1170,7 +1167,8 @@ function nodeRequest({ method, url, headers, body, signal }: AcmeAsk): Promise<A
       REQUEST_MS,
     );
     sent.on('error', fail);
-    sent.on('close', cutOff);
+    // A connection that ends before the whole answer ends the request with no other event.
+    sent.on('close', () => fail(new Error('its answer was cut off')));
     sent.end(body);
   });
 }
