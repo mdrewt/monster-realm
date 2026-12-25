@@ -28,9 +28,9 @@ fn lpw_14_6_argon2id_gives_the_known_answer() {
 
 #[test]
 fn lpw_14_6_argon2id_hashes_the_utf8_bytes_with_a_long_salt() {
-    let password = "p\u{e4}ssw\u{f6}rd-\u{fc}n\u{ef}code";
+    let spoken = "p\u{e4}ssw\u{f6}rd-\u{fc}n\u{ef}code";
     assert_eq!(
-        argon2id(password.as_bytes(), &[0xa5; 32]).map(|tag| hex(&tag)),
+        argon2id(spoken.as_bytes(), &[0xa5; 32]).map(|tag| hex(&tag)),
         Ok("c5cfb1a10200c732c4488eefd576faa57800b3a2944dedf3cdd978044eac210f".to_owned())
     );
 }
