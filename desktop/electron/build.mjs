@@ -6,9 +6,9 @@
 // The module a world is created with is an input of this build, named by its hash:
 // `--module=<wasm> --module-sha256=<hex> --module-profile=<world|test>` copies that file to
 // dist/module/module.wasm and records its hash, its profile and this build's release ordinal in
-// dist/module/module.json, after checking that the file has that hash and says it is that profile. With no `--module` the app
-// embeds none, and a module an earlier build left is removed: nothing stands in for a module
-// that was not named.
+// dist/module/module.json, after checking that the file has that hash and says it is that
+// profile. With no `--module` the app embeds none, and a module an earlier build left is removed:
+// nothing stands in for a module that was not named.
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
