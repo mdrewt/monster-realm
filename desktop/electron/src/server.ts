@@ -27,6 +27,7 @@ import {
   type HostDeps,
   messageOf,
   type OpeningWorld,
+  type OpenSteps,
   openWorld,
   parseWorld,
   takeWorld,
@@ -381,6 +382,144 @@ function certifierFor(
   });
 }
 
+/** What the host asked for, checked: what a start needs beyond the world's own files. */
+interface SettledOptions {
+  /** The world's name. */
+  readonly name: string;
+  readonly domain: DomainAsked | undefined;
+  /** The authority friends dial, when it is not the address. */
+  readonly dialled: string | undefined;
+  readonly address: string;
+  /** The host's own certificate. */
+  readonly certificate: ReturnType<typeof givenCertificate> | undefined;
+  readonly access: AccessRule;
+  /** The password to set; `undefined` when none is needed or the one kept stays. */
+  readonly password: string | undefined;
+}
+
+/** Settle what `options` ask for the world `id` in `dir`, putting to the host through `answered`
+ *  what they leave open. Throws the refusals of `serve`, in its order, from a build that can host
+ *  none to a password that is not one; writes nothing, holds no port and starts no process. */
+async function settledOptions(
+  deps: ServerDeps,
+  id: string,
+  dir: string,
+  options: ServeOptions,
+  answered: (ask: () => Promise<string | undefined>) => Promise<string | undefined>,
+): Promise<SettledOptions> {
+  const { paths, prepare } = deps;
+  assertBuildHosts(deps.binary, prepare.module);
+  const state = stateOf(dir);
+  const newer = newerRefusal(paths, id, prepare.module);
+  if (newer !== undefined) throw new WorldRefusal(newer);
+  const domain = domainAsked(options, dir);
+  if ((options.cert === undefined) !== (options.key === undefined)) {
+    throw new WorldRefusal('give --cert and --key together, or neither');
+  }
+  const dialled =
+    domain?.dialled ??
+    (options.name === undefined
+      ? undefined
+      : dialledName(options.name, () => hostWorldOf(dir).port));
+  const address = listenAddress(options.address, deps.addresses());
+  const certificate =
+    options.cert === undefined || options.key === undefined
+      ? undefined
+      : givenCertificate(options.cert, options.key, { read: deps.read, nowMs: prepare.nowMs });
+  const chosen = options.access ?? state.access ?? (await answered(deps.askAccess));
+  const typed = typeof chosen === 'string' ? chosen.trim().toLowerCase() : undefined;
+  const unchosen = requestRefusal({ access: typed, address }, [address]);
+  if (unchosen !== undefined) throw new WorldRefusal(unchosen);
+  // `requestRefusal` let it through, so it is one of the two rules.
+  const access = typed as AccessRule;
+  if (options.newPassword === true && access !== 'password') {
+    throw new WorldRefusal("--new-password goes with the Password rule, and this world's is Open");
+  }
+  let password: string | undefined;
+  if (
+    access === 'password' &&
+    (options.newPassword === true || !passwordKept(dir, prepare.tokens))
+  ) {
+    password = await answered(deps.askPassword);
+    const refused = passwordRefusal(password);
+    if (refused !== undefined) throw new WorldRefusal(refused);
+  }
+  return { name: state.name, domain, dialled, address, certificate, access, password };
+}
+
+/** What `reportedSteps` tells of an opening. */
+interface StepReports {
+  /** Where the host listens, before the step with it. */
+  host(at: Endpoint): void;
+  /** The step with the host as it starts, a promise that settles when the step has; `undefined`
+   *  once it is over. */
+  inFlight(step: Promise<void> | undefined): void;
+  /** A step failed by itself. */
+  failed(): void;
+}
+
+/** `steps`, telling `report` how they go. `goOn` throws when the opening is to end. */
+function reportedSteps(steps: OpenSteps, report: StepReports, goOn: () => void): OpenSteps {
+  const itsOwn = (error: unknown): never => {
+    report.failed();
+    throw error;
+  };
+  return {
+    ...steps,
+    beforeHost: async () => {
+      await steps.beforeHost?.().catch(itsOwn);
+    },
+    withHost: async (at) => {
+      report.host(at);
+      let settled: () => void = () => undefined;
+      report.inFlight(
+        new Promise<void>((done) => {
+          settled = done;
+        }),
+      );
+      try {
+        await steps.withHost?.(at).catch(itsOwn);
+      } finally {
+        report.inFlight(undefined);
+        settled();
+      }
+      // A stop that waited for this step ends the opening here, with the world's records
+      // saying what its data is.
+      goOn();
+    },
+  };
+}
+
+/** Open the world to friends through `open`, print its invite and resolve with what was printed.
+ *  `goOn` throws when the opening is to end; `opened` is called once the world is open, before
+ *  anything is printed. */
+async function openedToFriends(
+  deps: Pick<ServerDeps, 'say'>,
+  world: Pick<SettledOptions, 'name' | 'address' | 'access' | 'password'> & {
+    readonly id: string;
+    readonly port: number;
+  },
+  open: Friends['open'],
+  goOn: () => void,
+  opened: () => void,
+): Promise<Served> {
+  const { id, name, address, port, access, password } = world;
+  const status: FriendsStatus = await open({
+    access,
+    address,
+    ...(password === undefined ? {} : { password }),
+  });
+  goOn();
+  if (status.open === null) throw new WorldRefusal(STOPPED);
+  const { invite } = status.open;
+  const { fingerprint } = JSON.parse(invite) as { fingerprint?: string };
+  opened();
+  deps.say(`serving world ${id} (${name}) on ${address}:${port}`);
+  deps.say(`invite: ${invite}`);
+  if (fingerprint !== undefined) deps.say(`fingerprint: ${fingerprint}`);
+  return { address, port, invite, ...(fingerprint === undefined ? {} : { fingerprint }) };
+}
+
 /** Start serving world `id` to friends. Returns at once.
  *
  *  Before anything starts, each a refusal that wrote nothing, held no port and started or
@@ -415,10 +554,6 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
   /** Whether a step of the world's own failed (what comes before its host, or the step with it).
    *  A stop cuts neither, so such a failure is never the stop's doing. */
   let stepFailed = false;
-  const itsOwn = (error: unknown): never => {
-    stepFailed = true;
-    throw error;
-  };
   /** While the world is being opened to friends, which asks the host. */
   let toFriends = false;
   let late = false;
@@ -456,44 +591,8 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
 
   const run = async (): Promise<Served> => {
     const dir = worldDir(paths, id);
-    assertBuildHosts(deps.binary, prepare.module);
-    const state = stateOf(dir);
-    const newer = newerRefusal(paths, id, prepare.module);
-    if (newer !== undefined) throw new WorldRefusal(newer);
-    const domain = domainAsked(options, dir);
-    if ((options.cert === undefined) !== (options.key === undefined)) {
-      throw new WorldRefusal('give --cert and --key together, or neither');
-    }
-    const dialled =
-      domain?.dialled ??
-      (options.name === undefined
-        ? undefined
-        : dialledName(options.name, () => hostWorldOf(dir).port));
-    const address = listenAddress(options.address, deps.addresses());
-    const certificate =
-      options.cert === undefined || options.key === undefined
-        ? undefined
-        : givenCertificate(options.cert, options.key, { read: deps.read, nowMs: prepare.nowMs });
-    const chosen = options.access ?? state.access ?? (await answered(deps.askAccess));
-    const typed = typeof chosen === 'string' ? chosen.trim().toLowerCase() : undefined;
-    const unchosen = requestRefusal({ access: typed, address }, [address]);
-    if (unchosen !== undefined) throw new WorldRefusal(unchosen);
-    // `requestRefusal` let it through, so it is one of the two rules.
-    const access = typed as AccessRule;
-    if (options.newPassword === true && access !== 'password') {
-      throw new WorldRefusal(
-        "--new-password goes with the Password rule, and this world's is Open",
-      );
-    }
-    let password: string | undefined;
-    if (
-      access === 'password' &&
-      (options.newPassword === true || !passwordKept(dir, prepare.tokens))
-    ) {
-      password = await answered(deps.askPassword);
-      const refused = passwordRefusal(password);
-      if (refused !== undefined) throw new WorldRefusal(refused);
-    }
+    const asked = await settledOptions(deps, id, dir, options, answered);
+    const { domain, address } = asked;
 
     // From here the world's port is taken and its files change.
     goOn();
@@ -523,28 +622,21 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
           return gate;
         },
       },
-      {
-        ...steps,
-        beforeHost: async () => {
-          await steps.beforeHost?.().catch(itsOwn);
+      reportedSteps(
+        steps,
+        {
+          host: (at) => {
+            host = at;
+          },
+          inFlight: (step) => {
+            publishing = step;
+          },
+          failed: () => {
+            stepFailed = true;
+          },
         },
-        withHost: async (at) => {
-          host = at;
-          let settled: () => void = () => undefined;
-          publishing = new Promise<void>((done) => {
-            settled = done;
-          });
-          try {
-            await steps.withHost?.(at).catch(itsOwn);
-          } finally {
-            publishing = undefined;
-            settled();
-          }
-          // A stop that waited for this step ends the opening here, with the world's records
-          // saying what its data is.
-          goOn();
-        },
-      },
+        goOn,
+      ),
     );
     const { port } = await opening.opened;
     goOn();
@@ -580,9 +672,9 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
     }
     const served =
       issued === undefined
-        ? certificate
+        ? asked.certificate
         : { certPem: issued.certPem, keyPem: issued.keyPem, worldKey: true as const };
-    friends = createFriends({
+    const toOpen = createFriends({
       paths,
       id,
       host: at,
@@ -596,24 +688,24 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
       page: deps.page,
       addresses: () => deps.addresses(),
       ...(served === undefined ? {} : { certificate: served }),
-      ...(dialled === undefined ? {} : { dialled }),
+      ...(asked.dialled === undefined ? {} : { dialled: asked.dialled }),
     });
-    toFriends = true;
-    const status: FriendsStatus = await friends
-      .open({ access, address, ...(password === undefined ? {} : { password }) })
-      .finally(() => {
-        toFriends = false;
-      });
-    goOn();
-    if (status.open === null) throw new WorldRefusal(STOPPED);
-    const { invite } = status.open;
-    const { fingerprint } = JSON.parse(invite) as { fingerprint?: string };
-    cancelLimit();
-    certifier?.keep(renewalHooks(() => beyond, named, certifyingEnded));
-    deps.say(`serving world ${id} (${state.name}) on ${address}:${port}`);
-    deps.say(`invite: ${invite}`);
-    if (fingerprint !== undefined) deps.say(`fingerprint: ${fingerprint}`);
-    return { address, port, invite, ...(fingerprint === undefined ? {} : { fingerprint }) };
+    friends = toOpen;
+    return openedToFriends(
+      deps,
+      { id, name: asked.name, port, address, access: asked.access, password: asked.password },
+      (request) => {
+        toFriends = true;
+        return toOpen.open(request).finally(() => {
+          toFriends = false;
+        });
+      },
+      goOn,
+      () => {
+        cancelLimit();
+        certifier?.keep(renewalHooks(() => beyond, named, certifyingEnded));
+      },
+    );
   };
 
   let finish: () => void = () => undefined;
