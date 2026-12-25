@@ -234,7 +234,7 @@ export function asker(
 
   return {
     access: () => {
-      output.write('Who may join this world? Open or Password: ');
+      output.write('Who may join this world, Open or Password? ');
       return next();
     },
     password: async () => {
