@@ -1084,7 +1084,8 @@ export function startGate(options: GateOptions): Promise<HostGate> {
       },
       recertify: (certPem, keyPem) => {
         if (stopping !== undefined) throw new Error('the listener is closed');
-        // Node puts a context in use only once it is whole: one that cannot be made changes nothing.
+        // Node puts a context in use only once it is whole: one that cannot be made changes
+        // nothing.
         secure.setSecureContext(tlsSettings(certPem, keyPem));
       },
     };
