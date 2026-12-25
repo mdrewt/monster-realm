@@ -590,6 +590,151 @@ const HEAD_MS = 10_000;
  *  HEAD_MS, so a slow line that is still reading is not cut off. */
 const PAGE_IDLE_MS = 30_000;
 
+/** The TLS server `given` asks for, listening nowhere yet, and the real path of the page's
+ *  directory. Throws for options the listener beyond loopback does not open with. `names` is the
+ *  caller's own copy of `given.names`. */
+function securedServer(
+  given: BeyondOptions,
+  names: readonly string[],
+): { readonly secure: https.Server; readonly root: string } {
+  if (names.length === 0 || !names.every(isAuthority)) throw new Error('not a list of names');
+  if (!isIPv4(given.address)) throw new Error('not an IPv4 address');
+  if (!validPort(given.port)) throw new Error(`not a port: ${given.port}`);
+  if (!new X509Certificate(given.certPem).checkPrivateKey(createPrivateKey(given.keyPem))) {
+    throw new Error("the certificate is not the key's");
+  }
+  const root = realpathSync.native(given.page.dir);
+  const secure = https.createServer({
+    key: given.keyPem,
+    cert: given.certPem,
+    minVersion: 'TLSv1.3',
+    // A request with no Host is the gate's to refuse, as every other.
+    requireHostHeader: false,
+  });
+  return { secure, root };
+}
+
+/** One connection beyond loopback, as it is counted. */
+interface Counted {
+  readonly address: string;
+  readonly source: string;
+  upgraded: boolean;
+  closed: boolean;
+}
+
+interface ConnectionCounts {
+  /** Count a connection just accepted from `address` among the plain ones; `undefined`, counting
+   *  nothing, when there is no place. */
+  readonly take: (address: string) => Counted | undefined;
+  /** Know `counted` by `socket`, the one that shook hands. */
+  readonly handOver: (socket: Duplex, counted: Counted) => void;
+  /** The remote address `socket`'s connection was accepted from. */
+  readonly addressOf: (socket: Duplex) => string;
+  /** Count `socket`'s connection among the upgraded ones instead; false when there is no place. */
+  readonly carry: (socket: Duplex) => boolean;
+  /** Stop counting `counted`: called once, at its connection's close. */
+  readonly release: (counted: Counted) => void;
+}
+
+/** The counts of one listener's connections. Every connection is counted from its accept to its
+ *  close, by the source it came from: among the plain ones until the gate starts to carry its
+ *  upgrade, among the upgraded ones after. */
+function connectionCounts(): ConnectionCounts {
+  const counts = { plain: new Map<string, number>(), upgraded: new Map<string, number>() };
+  const totals = { plain: 0, upgraded: 0 };
+  const count = (kind: 'plain' | 'upgraded', source: string, by: 1 | -1): void => {
+    const now = (counts[kind].get(source) ?? 0) + by;
+    if (now > 0) counts[kind].set(source, now);
+    else counts[kind].delete(source);
+    totals[kind] += by;
+  };
+  const full = (kind: 'plain' | 'upgraded', source: string, all: number, one: number): boolean =>
+    totals[kind] >= all || (counts[kind].get(source) ?? 0) >= one;
+  const accepted = new WeakMap<Duplex, Counted>();
+  return {
+    take: (address) => {
+      const source = sourceOf(address);
+      if (full('plain', source, PLAIN_MAX, PLAIN_PER_ADDRESS_MAX)) return undefined;
+      count('plain', source, 1);
+      return { address, source, upgraded: false, closed: false };
+    },
+    handOver: (socket, counted) => {
+      accepted.set(socket, counted);
+    },
+    addressOf: (socket) => accepted.get(socket)?.address ?? '',
+    carry: (socket) => {
+      const counted = accepted.get(socket);
+      if (counted === undefined || counted.closed || counted.upgraded) return false;
+      if (full('upgraded', counted.source, UPGRADED_MAX, UPGRADED_PER_ADDRESS_MAX)) return false;
+      count('plain', counted.source, -1);
+      counted.upgraded = true;
+      count('upgraded', counted.source, 1);
+      return true;
+    },
+    release: (counted) => {
+      counted.closed = true;
+      count(counted.upgraded ? 'upgraded' : 'plain', counted.source, -1);
+    },
+  };
+}
+
+/** Drop what `secure` accepts beyond its places in `counts`, what does not finish its handshake
+ *  and then send a whole request head in time, and what Node would answer by itself. */
+function limitConnections(secure: https.Server, counts: ConnectionCounts): void {
+  // A request Node would answer by itself (a head it cannot read, one too large, one that asks
+  // leave to send its body) is dropped.
+  secure.on('clientError', (_error, socket) => socket.destroy());
+  secure.on('checkContinue', (request) => request.socket.destroy());
+  secure.on('checkExpectation', (request) => request.socket.destroy());
+  // A connection has HEAD_MS to finish its handshake, and HEAD_MS more to send one whole
+  // request head. The first limit is kept by the connection's two ends: the socket that shook
+  // hands is another object than the one that connected.
+  const endsOf = (socket: Socket): string =>
+    `${socket.remoteAddress} ${socket.remotePort} ${socket.localAddress} ${socket.localPort}`;
+  const opening = new Map<string, { readonly slow: NodeJS.Timeout; readonly counted: Counted }>();
+  secure.on('connection', (socket) => {
+    const address = (socket as Socket).remoteAddress ?? '';
+    const counted = counts.take(address);
+    if (counted === undefined) {
+      socket.destroy();
+      return;
+    }
+    const ends = endsOf(socket as Socket);
+    const forget = (): void => {
+      if (opening.get(ends)?.slow === slow) opening.delete(ends);
+    };
+    const slow = setTimeout(() => {
+      forget();
+      socket.destroy();
+    }, HEAD_MS);
+    opening.set(ends, { slow, counted });
+    socket.once('close', () => {
+      clearTimeout(slow);
+      forget();
+      counts.release(counted);
+    });
+  });
+  const waiting = new WeakMap<Duplex, NodeJS.Timeout>();
+  secure.on('secureConnection', (socket) => {
+    const ends = endsOf(socket);
+    const shaken = opening.get(ends);
+    opening.delete(ends);
+    if (shaken === undefined) {
+      // No accept is known for it: nothing counts it, so nothing is served on it.
+      socket.destroy();
+      return;
+    }
+    clearTimeout(shaken.slow);
+    counts.handOver(socket, shaken.counted);
+    const slow = setTimeout(() => socket.destroy(), HEAD_MS);
+    waiting.set(socket, slow);
+    socket.once('close', () => clearTimeout(slow));
+  });
+  const arrived = (socket: Duplex): void => clearTimeout(waiting.get(socket));
+  secure.prependListener('request', (request) => arrived(request.socket));
+  secure.prependListener('upgrade', (_request, socket) => arrived(socket));
+}
+
 /** Listen on `127.0.0.1:<port>` and forward to `host`. Rejects with an error whose `code` is
  *  `'EADDRINUSE'` when the port is taken; rejects with an `Error` for a `db` outside
  *  `^[A-Za-z0-9_-]{1,64}$`, an origin that is empty or not printable ASCII, or a port outside 1
@@ -884,120 +1029,26 @@ export function startGate(options: GateOptions): Promise<HostGate> {
       return Promise.reject(new Error('the gate already listens beyond loopback'));
     }
     const names = [...given.names];
-    let secure: https.Server;
-    let root: string;
+    let made: ReturnType<typeof securedServer>;
     try {
-      if (names.length === 0 || !names.every(isAuthority)) throw new Error('not a list of names');
-      if (!isIPv4(given.address)) throw new Error('not an IPv4 address');
-      if (!validPort(given.port)) throw new Error(`not a port: ${given.port}`);
-      if (!new X509Certificate(given.certPem).checkPrivateKey(createPrivateKey(given.keyPem))) {
-        throw new Error("the certificate is not the key's");
-      }
-      root = realpathSync.native(given.page.dir);
-      secure = https.createServer({
-        key: given.keyPem,
-        cert: given.certPem,
-        minVersion: 'TLSv1.3',
-        // A request with no Host is the gate's to refuse, as every other.
-        requireHostHeader: false,
-      });
+      made = securedServer(given, names);
     } catch (error) {
-      // Never the key: only what this function said, or the name of what Node could not read.
+      // Never the key: only what `securedServer` said, or the name of what Node could not read.
       return Promise.reject(
         new Error(`cannot listen beyond loopback: ${error instanceof Error ? error.message : ''}`),
       );
     }
-    // Every connection is counted from its accept to its close, by the source it came from: among
-    // the plain ones until the gate starts to carry its upgrade, among the upgraded ones after.
-    interface Counted {
-      readonly address: string;
-      readonly source: string;
-      upgraded: boolean;
-      closed: boolean;
-    }
-    const counts = { plain: new Map<string, number>(), upgraded: new Map<string, number>() };
-    const totals = { plain: 0, upgraded: 0 };
-    const count = (kind: 'plain' | 'upgraded', source: string, by: 1 | -1): void => {
-      const now = (counts[kind].get(source) ?? 0) + by;
-      if (now > 0) counts[kind].set(source, now);
-      else counts[kind].delete(source);
-      totals[kind] += by;
-    };
-    const full = (kind: 'plain' | 'upgraded', source: string, all: number, one: number): boolean =>
-      totals[kind] >= all || (counts[kind].get(source) ?? 0) >= one;
-    const accepted = new WeakMap<Duplex, Counted>();
-
+    const { secure, root } = made;
+    const counts = connectionCounts();
     const held: Held = new Set();
     serve(secure, held, {
       face: { names, files: [...given.page.files], door: given.door !== undefined },
       root,
       door: given.door,
-      addressOf: (socket) => accepted.get(socket)?.address ?? '',
-      carry: (socket) => {
-        const counted = accepted.get(socket);
-        if (counted === undefined || counted.closed || counted.upgraded) return false;
-        if (full('upgraded', counted.source, UPGRADED_MAX, UPGRADED_PER_ADDRESS_MAX)) return false;
-        count('plain', counted.source, -1);
-        counted.upgraded = true;
-        count('upgraded', counted.source, 1);
-        return true;
-      },
+      addressOf: counts.addressOf,
+      carry: counts.carry,
     });
-    // A request Node would answer by itself (a head it cannot read, one too large, one that asks
-    // leave to send its body) is dropped.
-    secure.on('clientError', (_error, socket) => socket.destroy());
-    secure.on('checkContinue', (request) => request.socket.destroy());
-    secure.on('checkExpectation', (request) => request.socket.destroy());
-    // A connection has HEAD_MS to finish its handshake, and HEAD_MS more to send one whole
-    // request head. The first limit is kept by the connection's two ends: the socket that shook
-    // hands is another object than the one that connected.
-    const endsOf = (socket: Socket): string =>
-      `${socket.remoteAddress} ${socket.remotePort} ${socket.localAddress} ${socket.localPort}`;
-    const opening = new Map<string, { readonly slow: NodeJS.Timeout; readonly counted: Counted }>();
-    secure.on('connection', (socket) => {
-      const address = (socket as Socket).remoteAddress ?? '';
-      const source = sourceOf(address);
-      if (full('plain', source, PLAIN_MAX, PLAIN_PER_ADDRESS_MAX)) {
-        socket.destroy();
-        return;
-      }
-      const counted: Counted = { address, source, upgraded: false, closed: false };
-      count('plain', source, 1);
-      const ends = endsOf(socket as Socket);
-      const forget = (): void => {
-        if (opening.get(ends)?.slow === slow) opening.delete(ends);
-      };
-      const slow = setTimeout(() => {
-        forget();
-        socket.destroy();
-      }, HEAD_MS);
-      opening.set(ends, { slow, counted });
-      socket.once('close', () => {
-        clearTimeout(slow);
-        forget();
-        counted.closed = true;
-        count(counted.upgraded ? 'upgraded' : 'plain', source, -1);
-      });
-    });
-    const waiting = new WeakMap<Duplex, NodeJS.Timeout>();
-    secure.on('secureConnection', (socket) => {
-      const ends = endsOf(socket);
-      const shaken = opening.get(ends);
-      opening.delete(ends);
-      if (shaken === undefined) {
-        // No accept is known for it: nothing counts it, so nothing is served on it.
-        socket.destroy();
-        return;
-      }
-      clearTimeout(shaken.slow);
-      accepted.set(socket, shaken.counted);
-      const slow = setTimeout(() => socket.destroy(), HEAD_MS);
-      waiting.set(socket, slow);
-      socket.once('close', () => clearTimeout(slow));
-    });
-    const arrived = (socket: Duplex): void => clearTimeout(waiting.get(socket));
-    secure.prependListener('request', (request) => arrived(request.socket));
-    secure.prependListener('upgrade', (_request, socket) => arrived(socket));
+    limitConnections(secure, counts);
 
     let stopping: Promise<void> | undefined;
     // Set while the listener is opening: a server closed before it listens never says so.
