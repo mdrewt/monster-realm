@@ -547,7 +547,8 @@ function unconfirmed(identifier: Identifier, authorization: Json): AcmeError {
 }
 
 /** Have the authority hold the authorization at `url` valid, answering its challenge if it
- *  asks. An answerer it starts is in `open` until it has closed it. */
+ *  asks. An answerer it starts is in `open` until the authorization has settled, and is closed
+ *  then. */
 async function authorized(
   account: Account,
   deps: AcmeDeps,
@@ -791,11 +792,12 @@ const minutes = (ms: number): number => Math.max(1, Math.ceil(ms / 60_000));
  *  for this name). What is kept for another authority or name counts as absent.
  *
  *  The spacing of its asks, by the wall clock: an order is recorded before its first request, as
- *  a failure until it gives a certificate, and is not placed when that cannot be written. After n
+ *  a failure until it gives a certificate; when that cannot be written it is not placed and
+ *  nothing is counted. After n
  *  failed asks in a row the next is no sooner than `min(RETRY_MAX_MS, RETRY_FIRST_MS * 2^(n-1))`
  *  after the last; after a certificate, no sooner than `min(ISSUED_WAIT_MAX_MS, a third of its
- *  life)`, or `RETRY_MAX_MS` for a certificate that was due already when it was asked for (which
- *  is warned). A start with no certificate to serve waits `RETRY_FIRST_MS` at most. A record made at
+ *  life)`; for a certificate that was due already when it was asked for (which is warned), half
+ *  of what was left of its life then, no less than that and no more than `RETRY_MAX_MS`. A start with no certificate to serve waits `RETRY_FIRST_MS` at most. A record made at
  *  a time the clock has since gone back behind counts from now. One order is given
  *  `ORDER_LIMIT_MS`. An order ended by `stop` stays counted as a failure, and a certificate it
  *  still gives is kept.
@@ -865,6 +867,10 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
         askedAt: deps.nowMs(),
         failures: (before?.failures ?? 0) + 1,
         refused: before?.refused ?? false,
+      }).catch((error: unknown) => {
+        // Nothing was asked of the authority.
+        asks = before;
+        throw error;
       });
       if (stopped) throw new AcmeError(GIVEN_UP);
       cancelLimit = deps.timer(ORDER_LIMIT_MS, giveUp);
@@ -920,15 +926,17 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
   const tell = (): Promise<void> => {
     if (tellingDue) return telling;
     tellingDue = true;
-    telling = telling.then(async () => {
-      tellingDue = false;
-      const hook = hooks;
-      if (stopped || hook === undefined || held === undefined) return;
-      const listed = deps.nowMs() < held.to && asks?.refused !== true;
-      await (async () => hook.name(listed))().catch((error: unknown) => {
-        warn(`the world was not told its names: ${words(messageOf(error))}`);
+    telling = telling
+      .catch(() => undefined)
+      .then(async () => {
+        tellingDue = false;
+        const hook = hooks;
+        if (stopped || hook === undefined || held === undefined) return;
+        const listed = deps.nowMs() < held.to && asks?.refused !== true;
+        await (async () => hook.name(listed))().catch((error: unknown) => {
+          warn(`the world was not told its names: ${words(messageOf(error))}`);
+        });
       });
-    });
     return tracked(telling);
   };
 
@@ -967,19 +975,23 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
    *  ahead, or the authority gave the dates of the one before again. */
   const dueWhenAsked = (certificate: Held, made: Asks): boolean =>
     made.failures === 0 && made.askedAt >= dueAt(certificate);
-  const warnOfClock = (certificate: Held): void => {
-    if (asks === undefined || !dueWhenAsked(certificate, asks)) return;
-    warn(
-      `the certificate for ${name} was due for renewal the moment it was issued: is this computer's clock right? The next is asked for in ${RETRY_MAX_MS / 3_600_000} hours`,
-    );
-  };
 
   /** How long after an ask the next may follow. */
   const spacing = (certificate: Held, made: Asks): number => {
-    if (made.failures >= 1)
+    if (made.failures >= 1) {
       return Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** (made.failures - 1));
-    if (dueWhenAsked(certificate, made)) return RETRY_MAX_MS;
-    return Math.min(ISSUED_WAIT_MAX_MS, Math.floor((certificate.to - certificate.from) / 3));
+    }
+    const usual = Math.min(ISSUED_WAIT_MAX_MS, Math.floor((certificate.to - certificate.from) / 3));
+    if (!dueWhenAsked(certificate, made)) return usual;
+    // Asking at the usual spacing would ask for as long as the clock is wrong.
+    const left = Math.floor((certificate.to - made.askedAt) / 2);
+    return Math.min(RETRY_MAX_MS, Math.max(usual, left));
+  };
+  const warnOfClock = (certificate: Held): void => {
+    if (asks === undefined || !dueWhenAsked(certificate, asks)) return;
+    warn(
+      `the certificate for ${name} was due for renewal the moment it was issued: is this computer's clock right? The next is asked for in ${minutes(spacing(certificate, asks))} minutes`,
+    );
   };
   /** The earliest wall-clock time the next order may be placed. */
   const allowedAt = (certificate: Held, made: Asks): number =>
@@ -1057,9 +1069,9 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
       if (error instanceof AcmeError) sayTerms(error.terms);
       throw error;
     });
+    sayTerms(issued.terms);
     held = await keepIssued(issued);
     if (!stopped) deps.say(`certificate for ${name} issued, valid until ${day(held.to)}`);
-    sayTerms(issued.terms);
     warnOfClock(held);
     return { certPem: issued.certPem, keyPem, named: true };
   };
@@ -1167,7 +1179,7 @@ function nodeRequest({ method, url, headers, body, signal }: AcmeAsk): Promise<A
       REQUEST_MS,
     );
     sent.on('error', fail);
-    // A connection that ends before the whole answer ends the request with no other event.
+    // Whatever else a connection that ended early gave rise to, the request closes.
     sent.on('close', () => fail(new Error('its answer was cut off')));
     sent.end(body);
   });

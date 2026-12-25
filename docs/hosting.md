@@ -168,8 +168,7 @@ serves the world's `wss:` and `https:` with it, and renews it without a restart.
 Let's Encrypt unless `--acme-directory <url>` names another's ACME directory, an `https:` address.
 **Giving `--domain` accepts that authority's terms of service**: the command prints their address
 when it registers with an authority, at its first order there, and gives the authority no e-mail
-address. The option
-is not given together with `--cert` and `--key`.
+address. The option is not given together with `--cert` and `--key`.
 
 The name is a domain in lower case with at least two labels (`play.example.org`): no address, no
 wildcard, no port. It must resolve to this computer's public address. `--name` may add a port
@@ -204,7 +203,8 @@ The command asks the authority sparingly, and keeps count across restarts:
 - After a certificate is issued the running command does not ask for another for an hour (a
   third of the certificate's life, for one that lives under three hours). A certificate that is
   due for renewal the moment it is issued, as happens when this computer's clock is far ahead,
-  is followed by none for 24 hours, with a line on the error output.
+  is followed by none for half of what is left of its life, 24 hours at most, with a line on the
+  error output.
 
 **When it fails.** A `start` with no certificate it can serve that does not obtain one is
 refused with the authority's reason, and nothing was served; a `start` within 15 minutes of such
@@ -260,12 +260,14 @@ Known gaps, each open to anyone who can reach the port:
   and the world refuses them. Under `Password`, friends join with the desktop app.
 - Changing the password removes nobody who was already admitted: a player let in by a password
   that has since been changed stays let in.
-- With `--domain`, the port the authority's check arrives on answers anyone while a certificate
-  is being ordered: 16 connections, 5 seconds each, and when it is full the address holding the
-  most loses its oldest. One address cannot crowd the authority out; many addresses connecting
-  at once can. The order then fails, the certificate held stays served, the domain's name is
-  taken off the world until the next certificate, and the next attempt follows the spacing in
-  [A certificate for a domain](#a-certificate-for-a-domain).
+- With `--domain`, the port the authority's check arrives on answers anyone while a certificate is
+  being ordered: 16 connections, 5 seconds each, and when it is full the address holding the most
+  loses its oldest. One address cannot crowd the authority out; many addresses connecting at once
+  can, and so can one behind a forwarder that connects under its own address (a port proxy, a
+  reverse tunnel), since the command then sees every connection as the forwarder's. The order then
+  fails, the certificate held stays served, the domain's name is taken off the world until the next
+  certificate, and the next attempt follows the spacing in [A certificate for a
+  domain](#a-certificate-for-a-domain).
 
 Under `Open` there is no check at all of who connects. The gate does not hide the host's address
 from the people it serves, and it does not filter traffic: a firewall or a provider's protection
