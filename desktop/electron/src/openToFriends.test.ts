@@ -180,6 +180,8 @@ interface RigOptions {
   /** The rule the host says it holds, whatever it was told. */
   readonly holds?: AccessRule;
   readonly live?: readonly string[];
+  /** Awaited by each question who is connected before it is answered. */
+  readonly counting?: () => Promise<void>;
   readonly admitted?: readonly string[];
   readonly checked?: boolean;
   /** When the own player's admission is over; over already when not given. */
@@ -224,7 +226,10 @@ function rigFor(world: Fixture, options: RigOptions = {}) {
     holdsAdmission: async (_db, _token, identity) =>
       (options.admitted ?? []).includes(identity) ||
       told.some(({ admit }) => admit.includes(identity)),
-    liveIdentities: async () => [...(options.live ?? [])],
+    liveIdentities: async () => {
+      await options.counting?.();
+      return [...(options.live ?? [])];
+    },
     checkAccountFor: async (_db, _token, identity, ticket) => {
       checks.push({ identity, ticket });
       return options.checked ?? true;
@@ -888,6 +893,35 @@ describe('Friends.close', () => {
   it('[lpw-14.4] resolves with nothing open', async () => {
     const r = rigFor(makeWorld());
     await expect(r.friends.close()).resolves.toBeUndefined();
+    expect(r.events).toEqual([]);
+  });
+
+  it.each([
+    { label: 'no password is kept', kept: false },
+    { label: 'another record is kept', kept: true },
+  ])('[lpw-14.4] while the owner is asked who is connected changes nothing: $label', async ({
+    kept,
+  }) => {
+    const world = makeWorld({ player: PLAYER });
+    if (kept) await keepRight(world);
+    const before = { state: stateOf(world), record: keptPassword(world.dir, TOKENS) };
+    const asking = waiting();
+    const answer = waiting();
+    const r = rigFor(world, {
+      live: [PLAYER],
+      counting: () => {
+        asking.resolve();
+        return answer.promise;
+      },
+    });
+    const refused = refusalOf(r.friends.open(WITH_PASSWORD));
+    await asking.promise;
+    const close = r.friends.close();
+    answer.resolve();
+    expect(await refused).toBe(CLOSED_MEANWHILE);
+    await close;
+    expect(keptPassword(world.dir, TOKENS)).toEqual(before.record);
+    expect(stateOf(world)).toEqual(before.state);
     expect(r.events).toEqual([]);
   });
 

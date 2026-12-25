@@ -672,6 +672,20 @@ describe('the door, a ticket', () => {
     expect(checkAccount).toHaveBeenCalledTimes(ATTEMPTS_MAX);
   });
 
+  it.each<{ label: string; from: (n: number) => From }>([
+    { label: 'source', from: () => ({}) },
+    { label: 'identity', from: (n) => ({ address: addressNo(n), token: JOINER_TOKEN }) },
+  ])('[lpw-14.7] sent again after its relay is counted for its $label', async ({ from }) => {
+    const { send, checkAccount } = setUp();
+    expect((await send({ ticket: TICKET }, from(1))).status).toBe(200);
+    for (let i = 2; i <= ATTEMPTS_MAX; i += 1) {
+      expect(await send({ ticket: TICKET }, from(i))).toEqual(refusedWith(403, 'ticket-used'));
+    }
+    const next = ATTEMPTS_MAX + 1;
+    expect(await send({ ticket: ticketNo(next) }, from(next))).toEqual(LOCKED);
+    expect(checkAccount).toHaveBeenCalledTimes(1);
+  });
+
   it('[lpw-14.7] leaves the password checks of its source alone', async () => {
     const { send } = setUp();
     for (let i = 1; i <= ATTEMPTS_MAX + 1; i += 1) await send({ ticket: ticketNo(i) });
