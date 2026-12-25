@@ -278,7 +278,6 @@ mod tests {
     ///   delta = 110 - 100 = 10 (saturating_sub)
     ///   result = 40 + 10 = 50 (saturating_add)
     ///
-    /// Mirrors the r14_hp_delta_on_level_up_is_correct_for_damaged_monster formula.
     /// Pin: must equal exactly 50.
     ///
     /// Kills: a mutant using wrapping_add (same result here but wrong contract);
