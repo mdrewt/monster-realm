@@ -696,6 +696,32 @@ describe('nameByCertificate', () => {
     await expect(name()).rejects.toMatchObject({ message: words });
     expect(opened).toEqual([]);
   });
+
+  it("[lpw-48.3] tells further names after the certificate's own", async () => {
+    const { dir } = rig();
+    const worlds = dirname(dir);
+    const told: (readonly string[])[] = [];
+    const session: Pick<OwnerSession, 'nameWorld' | 'close'> = {
+      nameWorld: async (_db, _token, names) => {
+        told.push(names);
+      },
+      close: () => undefined,
+    };
+    const deps: PrepareDeps = {
+      files: nodeWorldFiles(),
+      tokens: TOKENS,
+      module: () => {
+        throw new WorldRefusal('no module is needed here');
+      },
+      nowMs: () => 0,
+      session: async () => session as OwnerSession,
+    };
+    const paths: WorldPaths = { worlds, backups: join(dirname(worlds), 'backups') };
+    const further = `dns:play.example.org:443/${DB}`;
+    await nameByCertificate(paths, ID, HOST, deps, [further]);
+    const fingerprint = certificateFingerprint(readFileSync(certPath(dir), 'utf8'));
+    expect(told).toEqual([[`spki:${fingerprint}/${DB}`, further]]);
+  });
 });
 
 describe('readCertificateFile', () => {

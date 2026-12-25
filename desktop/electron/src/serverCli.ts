@@ -14,6 +14,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
+import { createCertifier, nodeAcmeDeps, order } from './acme';
 import { listBundleFiles } from './bundleFiles';
 import { passwordHasher } from './core';
 import { messageOf, nodeHostDeps, WorldRefusal } from './host';
@@ -54,6 +55,10 @@ export const USAGE = `usage: ${NAME} [--dir <directory>] <command>
       --name <host[:port]>    the name friends dial, when it is not that address
       --cert <file> --key <file>
                               a certificate and its key, served in place of the world's own
+      --domain <name>         a domain name that reaches this computer: a certificate for it is
+                              obtained from a certificate authority, served and renewed
+      --acme-directory <url>  that authority's ACME directory (default: Let's Encrypt's)
+      --challenge-port <port> where the authority's check of port 80 arrives here (default: 80)
       --access open|password  who may join; asked when it was never chosen
       --new-password          ask for a new password for the world
   backup <id> <directory>     copy a stopped world's data to a new directory
@@ -71,6 +76,9 @@ const OPTIONS: ReadonlyMap<string, { readonly value: boolean; readonly start: bo
   ['name', { value: true, start: true }],
   ['cert', { value: true, start: true }],
   ['key', { value: true, start: true }],
+  ['domain', { value: true, start: true }],
+  ['acme-directory', { value: true, start: true }],
+  ['challenge-port', { value: true, start: true }],
   ['access', { value: true, start: true }],
   ['new-password', { value: false, start: true }],
 ]);
@@ -122,11 +130,19 @@ export function parseCommand(argv: readonly string[]): Command | undefined {
       const [address, name, cert, key, access] = ['address', 'name', 'cert', 'key', 'access'].map(
         text,
       );
+      const [domain, acmeDirectory, challengePort] = [
+        'domain',
+        'acme-directory',
+        'challenge-port',
+      ].map(text);
       const options: ServeOptions = {
         ...(address === undefined ? {} : { address }),
         ...(name === undefined ? {} : { name }),
         ...(cert === undefined ? {} : { cert }),
         ...(key === undefined ? {} : { key }),
+        ...(domain === undefined ? {} : { domain }),
+        ...(acmeDirectory === undefined ? {} : { acmeDirectory }),
+        ...(challengePort === undefined ? {} : { challengePort }),
         ...(access === undefined ? {} : { access }),
         ...(given.has('new-password') ? { newPassword: true } : {}),
       };
@@ -311,15 +327,25 @@ function packaged(here: string): {
 function realDeps(command: Command, here: string, ask: Asker): ServerDeps {
   const root = command.dir ?? join(homedir(), '.monster-realm-server');
   const { binary, module, page } = packaged(here);
-  let files: readonly string[] = [];
+  let pageFiles: readonly string[] = [];
   if (command.kind === 'start') {
     try {
-      files = listBundleFiles(page);
+      pageFiles = listBundleFiles(page);
     } catch (error) {
       throw new WorldRefusal(`this build has no page to serve friends: ${messageOf(error)}`);
     }
   }
   const hasher = passwordHasher();
+  const files = nodeWorldFiles();
+  const tokens = nodeTokenDeps();
+  const say = (line: string): void => {
+    process.stdout.write(`${line}\n`);
+  };
+  const warn = (line: string): void => {
+    process.stderr.write(`${NAME}: ${line}\n`);
+  };
+  const acme = nodeAcmeDeps();
+  const { timer } = acme;
   return {
     paths: { worlds: join(root, 'worlds'), backups: join(root, 'world-backups') },
     binary,
@@ -327,8 +353,8 @@ function realDeps(command: Command, here: string, ask: Asker): ServerDeps {
     // A terminal's interrupt reaches this command alone, which then stops the host itself.
     host: nodeHostDeps({ detached: process.platform !== 'win32' }),
     prepare: {
-      files: nodeWorldFiles(),
-      tokens: nodeTokenDeps(),
+      files,
+      tokens,
       module: () => embeddedModule(module),
       nowMs: () => Date.now(),
       session: (host, publicKeyPem) =>
@@ -338,21 +364,27 @@ function realDeps(command: Command, here: string, ask: Asker): ServerDeps {
     hash: (password, salt) => hasher.hash(password, salt),
     salt: () => randomBytes(16),
     nowMs: () => performance.now(),
-    page: { dir: page, files },
+    page: { dir: page, files: pageFiles },
     addresses: () => lanAddresses(),
     read: readCertificateFile,
+    certifier: (request) =>
+      createCertifier(
+        {
+          order: (asked) => order(acme, asked),
+          tokens,
+          files,
+          nowMs: () => Date.now(),
+          timer,
+          say,
+          warn,
+        },
+        request,
+      ),
     askAccess: () => ask.access(),
     askPassword: () => ask.password(),
-    say: (line) => {
-      process.stdout.write(`${line}\n`);
-    },
-    warn: (line) => {
-      process.stderr.write(`${NAME}: ${line}\n`);
-    },
-    timer: (ms, run) => {
-      const timer = setTimeout(run, ms);
-      return () => clearTimeout(timer);
-    },
+    say,
+    warn,
+    timer,
   };
 }
 

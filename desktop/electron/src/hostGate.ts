@@ -483,7 +483,7 @@ export interface BeyondOptions {
   readonly port: number;
   /** `BeyondFace.names`: at least one. */
   readonly names: readonly string[];
-  /** The world's certificate and its private key (./worldCert). */
+  /** The certificate to serve and its private key (./openToFriends `ServedDeps`). */
   readonly certPem: string;
   readonly keyPem: string;
   /** The client bundle a browser is served: its directory and `listBundleFiles` of it. */
@@ -496,12 +496,18 @@ export interface BeyondListener {
   /** Stop listening and destroy every socket that came in this way, upgraded ones included. The
    *  loopback listener and its sockets stay. */
   close(): Promise<void>;
+  /** Serve `certPem` with `keyPem` to every connection made from now on, under the listener's
+   *  own TLS settings; connections already made stay as they are. Throws, still serving the
+   *  certificate it had, when `certPem` holds no certificate, when it is not the key's, when no
+   *  TLS 1.3 server can be made from the pair, and once the listener is closed. */
+  recertify(certPem: string, keyPem: string): void;
 }
 
 export interface HostGate extends Gate {
-  /** Listen on `address:port` as well: TLS 1.3 with the world's certificate and nothing else,
-   *  the requests decided by `gateAnswer` with this listener's names and files, a request with
-   *  no `Host` among them. A connection that completes no TLS 1.3 handshake gets no HTTP byte.
+  /** Listen on `address:port` as well: TLS 1.3 with `certPem` (then what `recertify` gave) and
+   *  nothing else, the requests decided by `gateAnswer` with this listener's names and files, a
+   *  request with no `Host` among them. A connection that completes no TLS 1.3 handshake gets no
+   *  HTTP byte.
    *  Dropped with no answer: a connection 10 s old with no handshake done, one that has sent no
    *  whole request head 10 s after its handshake, one whose head Node cannot read, one whose
    *  HTTP/1.1 request, not an upgrade, has an `Expect` header, and a door request whose declared
@@ -598,6 +604,18 @@ const HEAD_MS = 10_000;
  *  HEAD_MS, so a slow line that is still reading is not cut off. */
 const PAGE_IDLE_MS = 30_000;
 
+/** What the listener beyond loopback serves TLS with: one certificate, TLS 1.3 and nothing
+ *  older. Throws when `certPem` holds no certificate or it is not `keyPem`'s. */
+function tlsSettings(
+  certPem: string,
+  keyPem: string,
+): { readonly key: string; readonly cert: string; readonly minVersion: 'TLSv1.3' } {
+  if (!new X509Certificate(certPem).checkPrivateKey(createPrivateKey(keyPem))) {
+    throw new Error("the certificate is not the key's");
+  }
+  return { key: keyPem, cert: certPem, minVersion: 'TLSv1.3' };
+}
+
 /** The TLS server `given` asks for, listening nowhere yet, and the real path of the page's
  *  directory. Throws for options the listener beyond loopback does not open with. `names` is the
  *  caller's own copy of `given.names`. */
@@ -608,14 +626,9 @@ function securedServer(
   if (names.length === 0 || !names.every(isAuthority)) throw new Error('not a list of names');
   if (!isIPv4(given.address)) throw new Error('not an IPv4 address');
   if (!validPort(given.port)) throw new Error(`not a port: ${given.port}`);
-  if (!new X509Certificate(given.certPem).checkPrivateKey(createPrivateKey(given.keyPem))) {
-    throw new Error("the certificate is not the key's");
-  }
   const root = realpathSync.native(given.page.dir);
   const secure = https.createServer({
-    key: given.keyPem,
-    cert: given.certPem,
-    minVersion: 'TLSv1.3',
+    ...tlsSettings(given.certPem, given.keyPem),
     // A request with no Host is the gate's to refuse, as every other.
     requireHostHeader: false,
   });
@@ -1068,6 +1081,12 @@ export function startGate(options: GateOptions): Promise<HostGate> {
           if (beyond === listener) beyond = undefined;
         });
         return stopping;
+      },
+      recertify: (certPem, keyPem) => {
+        if (stopping !== undefined) throw new Error('the listener is closed');
+        // Node puts a context in use only once it is whole: one that cannot be made changes
+        // nothing.
+        secure.setSecureContext(tlsSettings(certPem, keyPem));
       },
     };
     beyond = listener;

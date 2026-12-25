@@ -24,6 +24,14 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  type Certified,
+  type Certifier,
+  type CertifierHooks,
+  type CertifyRequest,
+  domainRefusal,
+  LETS_ENCRYPT,
+} from './acme';
 import { type HostChild, type HostDeps, type ProcessIdentity, WorldRefusal } from './host';
 import type { BeyondOptions, HostGate } from './hostGate';
 import { CHOOSE_ACCESS } from './openToFriends';
@@ -258,6 +266,8 @@ interface Script {
   readonly failing: Map<string, Error>;
   /** The rule the host says it holds, whatever it was told. */
   answers: AccessRule | undefined;
+  /** Makes the certifier of a domain; it throws until a test sets one. */
+  certifier: (request: CertifyRequest) => Certifier;
 }
 
 interface Timer {
@@ -330,6 +340,9 @@ function rigAt(root: string): Rig {
     holds: new Map(),
     failing: new Map(),
     answers: undefined,
+    certifier: () => {
+      throw new Error('no certifier is needed here');
+    },
   };
 
   const spawn = (given: string, args: readonly string[]): HostChild => {
@@ -396,6 +409,9 @@ function rigAt(root: string): Rig {
             shut = true;
             log.push(['listener.close']);
             listeners -= 1;
+          },
+          recertify: (certPem, keyPem) => {
+            log.push(['recertify', certPem, keyPem]);
           },
         };
       },
@@ -550,6 +566,10 @@ function rigAt(root: string): Rig {
       return () => {
         timer.cancelled = true;
       };
+    },
+    certifier: (request) => {
+      log.push(['certifier', request]);
+      return script.certifier(request);
     },
   };
 
@@ -2061,6 +2081,530 @@ describe('serve, held at its last steps before friends', () => {
     held.resolve();
     await told;
     expect(settled).toEqual(['ended', how]);
+  });
+});
+
+// --- a domain name certified over ACME ----------------------------------------------------------
+
+const DOMAIN = 'play.example.org';
+const AUTHORITY = 'https://ca.example.org/directory';
+const NOT_BOTH = 'give --domain, or --cert and --key, not both';
+const WITH_DOMAIN = '--acme-directory and --challenge-port go with --domain';
+const NAME_IS_DOMAIN = '--name must be the domain given to --domain, with or without a port';
+const HTTPS_ONLY = '--acme-directory takes an https: address';
+const PORT_RANGE = '--challenge-port takes a port from 1 to 65535';
+const OWN_PORT = "--challenge-port must not be the world's own port";
+const TOO_LONG = "--domain is too long to be a world's name";
+/** The longest name a world lists. */
+const WORLD_NAME_MAX = 256;
+/** A domain under which the world `ID` on its own port is listed by a name of `length`. */
+function domainNamedBy(length: number): string {
+  const labels = ['a', 'b', 'c'].map((letter) => letter.repeat(63)).join('.');
+  const last = length - `dns:${labels}.:${PORT}/${DB}`.length;
+  return `${labels}.${'d'.repeat(last)}`;
+}
+/** What a host might put in an address; made here so no scan takes it for a credential. */
+const LOGIN = ['someone', 'fern-moss'].join(':');
+
+/** Give `r` a certifier whose pair is over the world's own key. `start` is awaited before it
+ *  resolves with that pair, and a stop ends that wait; `stopping` is awaited by each stop. */
+function certifying(
+  r: Rig,
+  script: {
+    readonly named?: boolean;
+    readonly start?: () => Promise<void>;
+    readonly stopping?: () => Promise<void>;
+  } = {},
+): { readonly given: Certified[]; readonly hooks: CertifierHooks[] } {
+  const given: Certified[] = [];
+  const hooks: CertifierHooks[] = [];
+  r.script.certifier = () => {
+    let cut: () => void = () => undefined;
+    const stopped = new Promise<never>((_, reject) => {
+      cut = () => reject(new WorldRefusal('the order was given up (test)'));
+    });
+    stopped.catch(() => undefined);
+    return {
+      start: async () => {
+        r.log.push(['certifier.start']);
+        await Promise.race([script.start?.() ?? Promise.resolve(), stopped]);
+        const keyPem = readFileSync(join(r.dir, 'tls', 'key.pem'), 'utf8');
+        const pair = {
+          certPem: selfSignedCertificate(keyPem),
+          keyPem,
+          named: script.named ?? true,
+        };
+        given.push(pair);
+        return pair;
+      },
+      keep: (told) => {
+        r.log.push(['certifier.keep', r.listeners()]);
+        hooks.push(told);
+      },
+      stop: async () => {
+        r.log.push(['certifier.stop']);
+        cut();
+        await script.stopping?.();
+      },
+    };
+  };
+  return { given, hooks };
+}
+
+/** The fingerprint of the world's own certificate. */
+const ownFingerprint = (r: Rig): string => {
+  const own = certificateFingerprint(readFileSync(join(r.dir, 'tls', 'cert.pem'), 'utf8'));
+  if (own === undefined) throw new Error('the world has no certificate');
+  return own;
+};
+
+/** The sets of names the world was told, in order. */
+const namesTold = (r: Rig): unknown[] => r.calls('nameWorld').map(([, , , names]) => names);
+
+/** The message a start with `options` is refused with, having made no certifier either. */
+async function refusedDomain(options: ServeOptions): Promise<string> {
+  const r = await playedWorld();
+  certifying(r);
+  give(r, newPair());
+  const message = await refusedServe(r, options);
+  expect(r.calls('certifier')).toEqual([]);
+  return message;
+}
+
+/** A serving of `r` under the domain whose certifier has not resolved. */
+async function heldAtCertifier(r: Rig, options: ServeOptions = {}): Promise<Serving> {
+  const serving = start(r, { domain: DOMAIN, ...options });
+  await soon(() => {
+    expect(r.calls('certifier.start')).toHaveLength(1);
+  });
+  return serving;
+}
+
+const never = (): Promise<void> => new Promise(() => undefined);
+
+describe('serve, options of a domain it refuses before anything starts', () => {
+  it.each([
+    { label: 'a certificate and a key', options: GIVEN },
+    { label: 'a certificate alone', options: { cert: CERT_AT } },
+    { label: 'a key alone', options: { key: KEY_AT } },
+  ])('[lpw-48.2] refuses a domain with $label', async ({ options }) => {
+    expect(await refusedDomain({ domain: DOMAIN, ...options })).toBe(NOT_BOTH);
+  });
+
+  it.each([
+    { label: '--acme-directory', options: { acmeDirectory: AUTHORITY } },
+    { label: '--challenge-port', options: { challengePort: '8080' } },
+  ])('[lpw-48.2] refuses $label without a domain', async ({ options }) => {
+    expect(await refusedDomain(options)).toBe(WITH_DOMAIN);
+  });
+
+  it.each([
+    'localhost',
+    'Play.example.org',
+    ADDRESS,
+    `${DOMAIN}:443`,
+  ])('[lpw-48.2] refuses the domain %j', async (domain) => {
+    const message = await refusedDomain({ domain });
+    expect(message).toMatch(/^--domain takes a domain name/);
+    expect(message).toBe(domainRefusal(domain));
+  });
+
+  it.each([
+    'other.example.org',
+    'other.example.org:8443',
+    `sub.${DOMAIN}`,
+    `${DOMAIN}.example.net:443`,
+  ])('[lpw-48.2] refuses the name %s, which is not the domain', async (name) => {
+    expect(await refusedDomain({ domain: DOMAIN, name })).toBe(NAME_IS_DOMAIN);
+  });
+
+  it.each([
+    'http://ca.example.org/directory',
+    'ca.example.org/directory',
+    'file:///etc/directory',
+  ])('[lpw-48.2] refuses the directory %s', async (acmeDirectory) => {
+    expect(await refusedDomain({ domain: DOMAIN, acmeDirectory })).toBe(HTTPS_ONLY);
+  });
+
+  it.each([
+    { label: 'a user name and a password', login: LOGIN },
+    { label: 'a user name alone', login: LOGIN.split(':')[0] },
+    { label: 'a password alone', login: ':pw' },
+  ])('[lpw-48.2] refuses a directory that carries $label, repeating none of it', async ({
+    login,
+  }) => {
+    const r = await playedWorld();
+    certifying(r);
+    const acmeDirectory = `https://${login}@ca.example.org/directory`;
+    const message = await refusedServe(r, { domain: DOMAIN, acmeDirectory });
+    expect(message).toBe(HTTPS_ONLY);
+    expect(r.calls('certifier')).toEqual([]);
+    expect([...r.said, ...r.warned].filter((line) => line.includes(login))).toEqual([]);
+  });
+
+  it.each([
+    '0',
+    '65536',
+    '-1',
+    '80a',
+    '0x50',
+    '8.5',
+    '',
+  ])('[lpw-48.2] refuses the challenge port %j', async (challengePort) => {
+    expect(await refusedDomain({ domain: DOMAIN, challengePort })).toBe(PORT_RANGE);
+  });
+
+  it("[lpw-48.2] refuses the world's own port for the challenge", async () => {
+    expect(await refusedDomain({ domain: DOMAIN, challengePort: String(PORT) })).toBe(OWN_PORT);
+  });
+
+  it("[lpw-48.3] refuses a domain that makes the world's name 257 characters", async () => {
+    const domain = domainNamedBy(WORLD_NAME_MAX + 1);
+    expect(domainRefusal(domain)).toBeUndefined();
+    expect(await refusedDomain({ domain })).toBe(TOO_LONG);
+  });
+});
+
+describe('serve, the certifier it asks', () => {
+  it("[lpw-48.1] asks Let's Encrypt, answering on port 80, when the host names neither", async () => {
+    const r = await playedWorld();
+    certifying(r);
+    await start(r, { domain: DOMAIN }).opened;
+    expect(r.calls('certifier')).toEqual([
+      [
+        'certifier',
+        {
+          dir: r.dir,
+          directory: LETS_ENCRYPT,
+          identifier: { type: 'dns', value: DOMAIN },
+          address: ADDRESS,
+          port: 80,
+        },
+      ],
+    ]);
+    expect(r.calls('certifier.start')).toHaveLength(1);
+  });
+
+  it('[lpw-48.1] asks the given authority and answers on the given address and port', async () => {
+    const r = await playedWorld();
+    r.script.addresses = [ADDRESS, OTHER_ADDRESS];
+    certifying(r);
+    await start(r, {
+      domain: DOMAIN,
+      acmeDirectory: AUTHORITY,
+      challengePort: '8080',
+      address: OTHER_ADDRESS,
+    }).opened;
+    expect(r.calls('certifier')).toEqual([
+      [
+        'certifier',
+        {
+          dir: r.dir,
+          directory: AUTHORITY,
+          identifier: { type: 'dns', value: DOMAIN },
+          address: OTHER_ADDRESS,
+          port: 8080,
+        },
+      ],
+    ]);
+  });
+
+  it.each([
+    { challengePort: '1', port: 1 },
+    { challengePort: '65535', port: 65_535 },
+  ])('[lpw-48.1] takes the challenge port $challengePort', async ({ challengePort, port }) => {
+    const r = await playedWorld();
+    certifying(r);
+    await start(r, { domain: DOMAIN, challengePort }).opened;
+    expect(r.calls('certifier').map(([, request]) => request)).toMatchObject([{ port }]);
+  });
+
+  it('[lpw-48.1] is never made without a domain', async () => {
+    const r = await playedWorld();
+    await start(r, {}).opened;
+    expect(r.listeners()).toBe(1);
+    expect(r.calls('certifier')).toEqual([]);
+  });
+
+  it('[lpw-48.1] is started only once the host has opened', async () => {
+    const r = await playedWorld();
+    certifying(r);
+    await start(r, { domain: DOMAIN }).opened;
+    const throughGate = r.log.findIndex(
+      ([name, at]) => name === 'get' && (at as { address: string }).address === LOOPBACK,
+    );
+    expect(throughGate).toBeGreaterThanOrEqual(0);
+    expect(r.first('certifier.start')).toBeGreaterThan(throughGate);
+  });
+
+  it('[lpw-48.2] nothing listens beyond loopback until it has a certificate', async () => {
+    const r = await playedWorld();
+    const issued = waiting();
+    certifying(r, { start: () => issued.promise });
+    const serving = await heldAtCertifier(r);
+    await settle();
+    expect(r.calls('listenBeyond')).toEqual([]);
+    expect(r.calls('nameWorld')).toEqual([]);
+    expect(r.said).toEqual([]);
+    issued.resolve();
+    await serving.opened;
+    expect(r.listeners()).toBe(1);
+  });
+
+  it('[lpw-48.2] is not made for a world that has no key of its own', async () => {
+    const r = await playedWorld();
+    certifying(r);
+    rmSync(join(r.dir, 'tls'), { recursive: true });
+    writeFileSync(join(r.dir, 'tls'), 'a file');
+    const serving = start(r, { domain: DOMAIN });
+    await refusalOf(serving.opened);
+    await serving.ended;
+    expect(r.calls('certifier')).toEqual([]);
+    expect(r.calls('listenBeyond')).toEqual([]);
+    expectAllStopped(r);
+  });
+});
+
+describe('serve, under a domain', () => {
+  it("[lpw-48.1] listens with the certifier's pair", async () => {
+    const r = await playedWorld();
+    const { given } = certifying(r);
+    await start(r, { domain: DOMAIN }).opened;
+    const { certPem, keyPem } = listened(r);
+    expect(given.map((pair) => [pair.certPem, pair.keyPem])).toEqual([[certPem, keyPem]]);
+  });
+
+  it.each([
+    { label: 'no name', options: {}, dialled: `${DOMAIN}:${PORT}`, port: PORT },
+    {
+      label: 'the bare domain',
+      options: { name: DOMAIN },
+      dialled: `${DOMAIN}:${PORT}`,
+      port: PORT,
+    },
+    {
+      label: 'port 8443',
+      options: { name: `${DOMAIN}:8443` },
+      dialled: `${DOMAIN}:8443`,
+      port: 8443,
+    },
+    { label: 'port 443', options: { name: `${DOMAIN}:443` }, dialled: DOMAIN, port: 443 },
+  ])('[lpw-48.3] with $label is dialled as $dialled and named with port $port', async ({
+    options,
+    dialled,
+    port,
+  }) => {
+    const r = await playedWorld();
+    certifying(r);
+    const { invite } = await start(r, { domain: DOMAIN, ...options }).opened;
+    expect(listened(r).names).toEqual([`${ADDRESS}:${PORT}`, dialled]);
+    expect(JSON.parse(invite)).toMatchObject({ uri: `wss://${dialled}` });
+    expect(namesTold(r)).toEqual([
+      [`spki:${ownFingerprint(r)}/${DB}`, `dns:${DOMAIN}:${port}/${DB}`],
+    ]);
+  });
+
+  it("[lpw-48.3] takes a domain that makes the world's name 256 characters", async () => {
+    const r = await playedWorld();
+    certifying(r);
+    const domain = domainNamedBy(WORLD_NAME_MAX);
+    const listed = `dns:${domain}:${PORT}/${DB}`;
+    expect(listed).toHaveLength(WORLD_NAME_MAX);
+    await start(r, { domain }).opened;
+    expect(r.calls('certifier.start')).toHaveLength(1);
+    expect(namesTold(r)).toEqual([[`spki:${ownFingerprint(r)}/${DB}`, listed]]);
+  });
+
+  it('[lpw-48.3] tells the world its spki: name alone when the certifier lists none', async () => {
+    const r = await newWorld();
+    certifying(r, { named: false });
+    await start(r, { domain: DOMAIN, access: 'open' }).opened;
+    expect(namesTold(r)).toEqual([[`spki:${ownFingerprint(r)}/${DB}`]]);
+  });
+
+  it.each([
+    'open',
+    'password',
+  ])("[lpw-48.1] gives the world's fingerprint under %s", async (access) => {
+    const r = await newWorld();
+    r.script.askPassword = async () => PHRASE;
+    certifying(r);
+    const { invite, fingerprint } = await start(r, { domain: DOMAIN, access }).opened;
+    expect(fingerprint).toBe(ownFingerprint(r));
+    expect(JSON.parse(invite)).toEqual({ uri: `wss://${DOMAIN}:${PORT}`, db: DB, fingerprint });
+    expect(r.said).toContain(`fingerprint: ${fingerprint}`);
+  });
+
+  it('[lpw-48.2] does not open when no certificate can be had, and says why', async () => {
+    const r = await playedWorld();
+    const why = `no certificate for ${DOMAIN}: the authority cannot be reached (test)`;
+    certifying(r, {
+      start: async () => {
+        throw new WorldRefusal(why);
+      },
+    });
+    const serving = start(r, { domain: DOMAIN });
+    expect(await refusalOf(serving.opened)).toBe(why);
+    await serving.ended;
+    expect(r.calls('listenBeyond')).toEqual([]);
+    expect(r.calls('certifier.keep')).toEqual([]);
+    expect(r.calls('child.kill')).toEqual([['child.kill', 'SIGTERM']]);
+    expectAllStopped(r);
+  });
+});
+
+describe('serve, a certificate kept while the world is open', () => {
+  it('[lpw-48.1] is kept from when the world is open, by one call', async () => {
+    const r = await playedWorld();
+    certifying(r);
+    await start(r, { domain: DOMAIN }).opened;
+    await soon(() => {
+      expect(r.calls('certifier.keep')).not.toEqual([]);
+    });
+    await settle();
+    // One listener was open when it was called.
+    expect(r.calls('certifier.keep')).toEqual([['certifier.keep', 1]]);
+  });
+
+  /** An open world's certifier hooks, with the log emptied. */
+  async function kept(r: Rig, options: ServeOptions = {}): Promise<CertifierHooks> {
+    const { hooks } = certifying(r);
+    await start(r, { domain: DOMAIN, ...options }).opened;
+    await soon(() => {
+      expect(hooks).toHaveLength(1);
+    });
+    r.forget();
+    return hooks[0];
+  }
+
+  it('[lpw-48.1] a renewed certificate reaches the open listener', async () => {
+    const r = await playedWorld();
+    const hooks = await kept(r);
+    const { certPem, keyPem } = newPair();
+    hooks.serve(certPem, keyPem);
+    expect(r.calls('recertify')).toEqual([['recertify', certPem, keyPem]]);
+    expect(r.calls('listener.close')).toEqual([]);
+    expect(r.calls('listenBeyond')).toEqual([]);
+  });
+
+  it('[lpw-48.3] the world loses its dns: name and gets it back', async () => {
+    const r = await playedWorld();
+    const hooks = await kept(r, { name: `${DOMAIN}:443` });
+    await hooks.name(false);
+    await hooks.name(true);
+    const spki = `spki:${ownFingerprint(r)}/${DB}`;
+    expect(namesTold(r)).toEqual([[spki], [spki, `dns:${DOMAIN}:443/${DB}`]]);
+  });
+
+  it('[lpw-48.3] the certifier hears that the world could not be told', async () => {
+    const r = await playedWorld();
+    const hooks = await kept(r);
+    r.script.failing.set('nameWorld', new PublishRefusal('naming refused (test)'));
+    await expect(hooks.name(false)).rejects.toThrow('naming refused (test)');
+    r.script.failing.clear();
+    await expect(hooks.name(false)).resolves.toBeUndefined();
+  });
+});
+
+const CERTIFIED_ENDS: readonly {
+  readonly label: string;
+  /** Whether the certifier has no certificate yet. */
+  readonly pending: boolean;
+  readonly end: (r: Rig, serving: Serving) => void;
+}[] = [
+  { label: 'a stop', pending: false, end: (_r, serving) => void serving.stop() },
+  { label: 'an abort', pending: false, end: (_r, serving) => void serving.abort() },
+  {
+    label: 'the exit of its host',
+    pending: false,
+    end: (r) => {
+      r.children.at(-1)?.exit('exit code 101');
+    },
+  },
+  {
+    label: 'the limit of its opening',
+    pending: true,
+    end: (r) => {
+      r.timers[0].run();
+    },
+  },
+];
+
+describe('serve, the end of a certified serving', () => {
+  it.each(
+    CERTIFIED_ENDS,
+  )('[lpw-48.2] by $label waits for the certifier to stop, then closes the gate', async ({
+    pending,
+    end,
+  }) => {
+    const r = await playedWorld();
+    const stopping = waiting();
+    certifying(r, {
+      stopping: () => stopping.promise,
+      ...(pending ? { start: never } : {}),
+    });
+    const serving = await heldAtCertifier(r);
+    if (!pending) await serving.opened;
+    end(r, serving);
+    await soon(() => {
+      expect(r.calls('certifier.stop')).not.toEqual([]);
+    });
+    await settle();
+    expect(r.calls('gate.close')).toEqual([]);
+    expect(r.calls('child.kill')).toEqual([]);
+    stopping.resolve();
+    await serving.ended;
+    expect(r.calls('gate.close')).toHaveLength(1);
+    expectAllStopped(r);
+  });
+
+  it('[lpw-48.2] by a stop closes the listener once the certifier has stopped', async () => {
+    const r = await playedWorld();
+    certifying(r, {
+      stopping: async () => {
+        await settle();
+        r.log.push(['certifier.stopped']);
+      },
+    });
+    const serving = start(r, { domain: DOMAIN });
+    await serving.opened;
+    await serving.stop();
+    expect(r.first('listener.close')).toBeGreaterThan(r.first('certifier.stopped'));
+  });
+
+  it('[lpw-48.2] by a stop leaves behind a telling the host never answers', async () => {
+    const r = await playedWorld();
+    let telling: Promise<void> = Promise.resolve();
+    // As the real certifier does, its stop waits for the hook that is running.
+    const { hooks } = certifying(r, { stopping: () => telling.catch(() => undefined) });
+    const serving = start(r, { domain: DOMAIN });
+    await serving.opened;
+    expect(hooks).toHaveLength(1);
+    const told = r.calls('nameWorld').length;
+    r.script.holds.set('nameWorld', never());
+    telling = hooks[0].name(false);
+    const failure = failureOf(telling);
+    await soon(() => {
+      expect(r.calls('nameWorld')).toHaveLength(told + 1);
+    });
+    await resolvesSoon(serving.stop(), 'the stop finished without the answer of the host');
+    expect(await failure).toBeInstanceOf(WorldRefusal);
+    expectAllStopped(r);
+  });
+
+  it.each([
+    'stop',
+    'abort',
+  ] as const)('[lpw-48.2] a %s while the certificate is ordered ends the opening', async (how) => {
+    const r = await playedWorld();
+    certifying(r, { start: never });
+    const serving = await heldAtCertifier(r);
+    await serving[how]();
+    expect(await failureOf(serving.opened)).toBeInstanceOf(StopRefusal);
+    expect(r.calls('certifier.stop')).not.toEqual([]);
+    expect(r.calls('certifier.keep')).toEqual([]);
+    expect(r.calls('listenBeyond')).toEqual([]);
+    expectAllStopped(r);
   });
 });
 

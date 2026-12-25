@@ -3590,8 +3590,10 @@ account service derives the name from the address it sends that browser back to.
 own names, which its owner writes, and accepts an attestation only when its `aud` equals one of
 them, byte for byte. A `dns:` or an `ip:` name is listed only while the server holds an unexpired,
 publicly trusted certificate for it; the certificate for an address is issued for the world's own
-key, so the shell's pin and `spki:` hold on the same listener. The module's half is built;
-everything else is designed and not built.
+key, so the shell's pin and `spki:` hold on the same listener. The module's half and the client's
+derivation of a name (`client/src/net/worldTicket.ts`) are built; the desktop app and the standalone
+server write a world's `spki:` name, and the server also writes the `dns:` name of a domain it
+certified (`docs/hosting.md`). The rest is designed and not built.
 
 **Why.** A hostile host can have its player's client fetch an attestation addressed to another
 world, carrying that world's nonce, and present it there as its own. An audience and a nonce stop
@@ -3729,10 +3731,11 @@ the database name, not the address. Operator ruling, 2026-11-16,
 <https://github.com/mdrewt/monster-realm/issues/821>. Built: the client's `ws:` rule and its
 reconnect key, and in the Electron app each listed world's key and certificate, the pin, the host
 gate's TLS listener, and opening a world to friends with its door; in the standalone server, the
-same listener with the world's certificate or with a certificate and key the host gives as files
-(`docs/hosting.md`). The Tauri app refuses an address with a fingerprint. Not built: a browser
-joiner's password prompt, ACME, a certificate from a certificate authority in the app, and a
-browser's bind (`docs/local-play.md` §2, "The Electron app's encrypted transport").
+same listener with the world's certificate, with a certificate and key the host gives as files, or
+with a certificate it obtains and renews for a domain over ACME (`docs/hosting.md`). The Tauri app
+refuses an address with a fingerprint. Not built: a browser joiner's password prompt, a certificate
+for a bare address, a certificate from a certificate authority in the app, and a browser's bind
+(`docs/local-play.md` §2, "The Electron app's encrypted transport").
 
 **Why.** The case that matters is a player hosting for friends over the internet, by bare IP or
 domain, the way Minecraft servers are run. A home host has no certificate a browser trusts, so
@@ -4302,3 +4305,43 @@ once, apart.
 **Rules out.** A server that reimplements a gate or a door rule; a `--password` option or variable;
 ending a publish to stop sooner; a backup that includes `keys/`, `owner-token`, `tls/` or
 `door-password`, and a restore that makes new ones (the players' tokens and the invites would end).
+
+## The standalone server certifies its domain over ACME with its own client, for the world's own key, and spaces its orders
+
+**Decision.** Given `--domain`, the server command orders a certificate itself
+(`desktop/electron/src/acme.ts`): an ACME client written over Node's `crypto` and `https`, with no
+library, that proves the name by `http-01` alone. The certificate is for the world's own key, so the
+`spki:` name and the fingerprint in every invite hold across renewals; the account the authority
+knows the server by has a key of its own, in `tls/acme/` beside the certificate, for the user alone
+and in no backup. Giving the option accepts the authority's terms; no contact address is sent. A
+start with no certificate to serve that cannot obtain one is refused with the authority's reason.
+Every order is recorded before its first request and counts as failed until it yields a certificate
+for that name and key: after n failures in a row the running server waits `min(24 h, 15 min *
+2^(n-1))`, a start with nothing to serve asks once in 15 minutes at most, an order has 120 s, and
+after an issue the next is `min(1 h, a third of the certificate's life)` away, or half of what is
+left of its life (no less than that, 24 h at most) when the certificate was due already as it was
+issued (a clock far ahead). A record that cannot be written places no order and counts nothing. A
+renewal is due at two thirds of the certificate's life. A renewal that fails leaves the certificate
+held being served, past its expiry too, and the world is never served in plaintext; the world's
+`dns:` name is removed when the authority refuses the name and when the certificate expires. The
+challenge answerer is open only while an authorization is pending and answers one path for one
+`Host`.
+
+**Why.** The flow needed is one order for one name: a JWS over ES256, a certificate request with one
+name, and polling, all of which Node's `crypto` does. The maintained libraries bring an HTTP client
+and an ASN.1 and X.509 stack into a process that holds a world's keys and answers the internet, for
+code this small. `http-01` needs only the port the authority dials; `tls-alpn-01` would put a second
+certificate path on the world's own listener, and the DNS challenge needs a DNS provider's
+credentials. A host that restarts in a loop, a firewall that closes port 80, or a name that stopped
+resolving must not spend the authority's rate limits (Let's Encrypt allows an account five failed
+validations an hour for a name), so the count is kept on disk and written before the request, where
+a crash cannot lose it. An expired certificate is still served because the desktop app authenticates
+the key, not the dates, and the alternative is no server at all.
+
+**Rules out.** An ACME dependency for this flow; a new key per renewal (every invite would end); a
+contact address or a prompt for the terms (the command runs unattended); starting under the world's
+self-signed certificate when a domain was asked for and none was issued (the host would hand out an
+invite that browsers refuse); an order placed at every start, or a retry sooner than the spacing; a
+`dns:` name kept after a refusal or an expiry. A certificate for a bare address is not built:
+`Identifier` has only the `dns` kind, and `OrderRequest.profile` is there for the authority's
+short-lived profile.

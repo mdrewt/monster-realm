@@ -289,6 +289,7 @@ function rigFor(world: Fixture, options: RigOptions = {}) {
           listeners -= 1;
           events.push('listener closed');
         },
+        recertify: () => undefined,
       };
     },
   };
@@ -1613,6 +1614,47 @@ describe("Friends.open with the host's own certificate", () => {
       fingerprint,
     });
     expect(certMade(world)).toBe(false);
+  });
+});
+
+describe("Friends.open with a certificate over the world's own key", () => {
+  const overWorldKey = () => ({ ...ownPair(), worldKey: true as const });
+
+  it.each([
+    { access: 'open', request: OPEN },
+    { access: 'password', request: WITH_PASSWORD },
+  ])('[lpw-48.1] gives its fingerprint in the invite under $access', async ({ request }) => {
+    const certificate = overWorldKey();
+    const fingerprint = certificateFingerprint(certificate.certPem);
+    expect(fingerprint).toMatch(/^[0-9a-f]{64}$/);
+    const answer = await aloneFor(makeWorld(), { certificate }).friends.open(request);
+    expect(inviteOf(answer)).toStrictEqual({
+      uri: `wss://${ADDRESS}:${PORT}`,
+      db: DB,
+      fingerprint,
+    });
+  });
+
+  it('[lpw-48.1] listens with that pair byte for byte and makes the world none', async () => {
+    const world = makeWorld();
+    const certificate = overWorldKey();
+    const { certPem, keyPem } = certificate;
+    const r = aloneFor(world, { certificate });
+    await r.friends.open(OPEN);
+    expect(r.asked.map((given) => [given.certPem, given.keyPem])).toEqual([[certPem, keyPem]]);
+    expect(certMade(world)).toBe(false);
+  });
+
+  it("[lpw-48.1] does not read the world's own pair", async () => {
+    const world = makeWorld();
+    ensureWorldCert(world.dir, TOKENS);
+    const path = join(world.dir, 'tls', 'key.pem');
+    writeFileSync(path, 'not one');
+    const certificate = overWorldKey();
+    const r = aloneFor(world, { certificate });
+    await r.friends.open(OPEN);
+    expect(r.asked.map(({ certPem }) => certPem)).toEqual([certificate.certPem]);
+    expect(readFileSync(path, 'utf8')).toBe('not one');
   });
 });
 
