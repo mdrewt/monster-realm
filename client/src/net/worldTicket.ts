@@ -38,7 +38,7 @@ const DEFAULT_TLS_PORT = '443';
 // A dotted IPv4 address as the URL parser writes one.
 const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
-const isLoopback = (host: string): boolean =>
+export const isLoopback = (host: string): boolean =>
   host === 'localhost' || host === '[::1]' || (IPV4.test(host) && host.startsWith('127.'));
 
 /**
