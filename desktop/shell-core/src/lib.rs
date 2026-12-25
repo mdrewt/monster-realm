@@ -37,6 +37,8 @@ const SAVED_NAME: Refusal =
     Refusal("the file name must be letters, digits, dots, hyphens and underscores ending in .json");
 const SAVED_TYPE: Refusal = Refusal("the file type must be application/json");
 const SAVED_SIZE: Refusal = Refusal("the file is larger than 32 MiB");
+const PIN_FINGERPRINT: Refusal = Refusal("the fingerprint must be 64 characters of 0-9 and a-f");
+const PIN_SCHEME: Refusal = Refusal("an address with a fingerprint must start with wss://");
 const BUNDLE_NAME: Refusal =
     Refusal("the bundle file's name holds a character a request cannot match");
 const BUNDLE_TYPE: Refusal = Refusal("the bundle file has no content type");
@@ -305,6 +307,8 @@ struct Connection<'a> {
     uri: &'a str,
     db: &'a str,
     kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fingerprint: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -317,16 +321,43 @@ struct Document<'a> {
 /// `{"connection":{"uri":…,"db":…,"kind":"private"},"host":"desktop"}`. It takes two strings, so
 /// no input reaches `kind` and no other field exists to carry one.
 pub fn private_document(uri: &str, db: &str) -> String {
+    document(uri, db, None)
+}
+
+fn document(uri: &str, db: &str, fingerprint: Option<&str>) -> String {
     let document = Document {
         connection: Connection {
             uri,
             db,
             kind: "private",
+            fingerprint,
         },
         host: "desktop",
     };
-    // Two string fields and two literals: serializing them cannot fail.
+    // String fields and two literals: serializing them cannot fail.
     serde_json::to_string(&document).unwrap_or_default()
+}
+
+/// The shell document for an invite that pins its server's certificate, as JSON:
+/// `{"connection":{"uri":…,"db":…,"kind":"private","fingerprint":…},"host":"desktop"}`.
+///
+/// `fingerprint` must be the SHA-256 of the certificate's public key as an invite prints it, 64
+/// characters of `0-9` and `a-f`: no other spelling of the digest is accepted, so two documents
+/// for one certificate carry the same text. The address must start with `wss://` in any letter
+/// case: a pin is checked in a TLS handshake, and `ws:` has none. The fingerprint is checked
+/// first. Only a shell that enforces the pin may write this document.
+pub fn pinned_document(uri: &str, db: &str, fingerprint: &str) -> Result<String, Refusal> {
+    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    if fingerprint.len() != 64 || !fingerprint.bytes().all(hex) {
+        return Err(PIN_FINGERPRINT);
+    }
+    let secure = uri
+        .get(..6)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("wss://"));
+    if !secure {
+        return Err(PIN_SCHEME);
+    }
+    Ok(document(uri, db, Some(fingerprint)))
 }
 
 /// The text of the script that defines the shell document for a shell that injects script (a

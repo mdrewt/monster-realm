@@ -16,6 +16,9 @@ export interface ShellCore {
   permissions_policy(): string;
   /** The shell document for a typed address, as JSON; its kind is always `private`. */
   private_document(uri: string, db: string): string;
+  /** The shell document for an invite that pins its server's certificate, as JSON; throws an
+   *  `Error` holding the reason unless `fingerprint` is 64 lowercase hex and `uri` is `wss:`. */
+  pinned_document(uri: string, db: string, fingerprint: string): string;
   external_allowed(url: string): boolean;
   /** Why a save is refused, or `undefined`. */
   saved_file_refusal(name: string, mime_type: string, byte_len: bigint): string | undefined;
@@ -36,6 +39,7 @@ export const {
   launcher_policy,
   permissions_policy,
   private_document,
+  pinned_document,
   external_allowed,
   saved_file_refusal,
   game_scheme,

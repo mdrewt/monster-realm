@@ -189,9 +189,14 @@ export interface OwnerSession {
   upgradeDatabase(db: string, token: string, wasm: Uint8Array): Promise<void>;
   syncContent(db: string, token: string): Promise<void>;
   admit(db: string, token: string, identity: string): Promise<void>;
+  /** Replace the world's set of names (the module's `set_world_names`) with `names`, each 1 to
+   *  256 visible ASCII characters. */
+  nameWorld(db: string, token: string, names: readonly string[]): Promise<void>;
   close(): void;
 }
 
+/** A name a world may be told it has. */
+const WORLD_NAME = /^[\x21-\x7e]{1,256}$/;
 const NOT_THE_HOST = "another program answers at the host's address";
 /** How old, in seconds, the token a host proves itself with may be. */
 const PROOF_MAX_AGE_S = 5;
@@ -341,6 +346,22 @@ export async function openOwnerSession(
         path: `/v1/database/${db}/call/set_world_access`,
         headers: asOwner(token),
         body: JSON.stringify([{ open: [] }, [[`0x${player}`]]]),
+      });
+    },
+    nameWorld: async (db, token, names) => {
+      const step = 'naming the world';
+      checked(step, db, token);
+      if (
+        !Array.isArray(names) ||
+        !names.every((name) => typeof name === 'string' && WORLD_NAME.test(name))
+      ) {
+        throw new PublishRefusal(`${step}: that is not a list of names`);
+      }
+      await ask(step, token, {
+        method: 'POST',
+        path: `/v1/database/${db}/call/set_world_names`,
+        headers: asOwner(token),
+        body: JSON.stringify([names]),
       });
     },
     close: () => connection.close(),

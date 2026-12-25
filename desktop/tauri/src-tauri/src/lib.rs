@@ -60,10 +60,21 @@ pub struct World {
     pub script: String,
 }
 
+/// Why this app opens no address that carries a certificate fingerprint.
+const PIN_NOT_ENFORCED: &str =
+    "this app cannot check a server's certificate fingerprint; join this server with the app that can";
+
 /// The world at `uri` and `db`, or the reason `shell_core::world_origin` refuses the address.
 /// This process cannot run the client's resolver, so an address the resolver refuses and
 /// `world_origin` accepts opens a window whose client refuses the document at boot.
-pub fn world_for(uri: &str, db: &str) -> Result<World, &'static str> {
+///
+/// `pinned` says the address came with a certificate fingerprint. The system webview gives this
+/// app no say over which certificate a connection takes, so it cannot hold a server to one: a
+/// pinned address is refused whatever it is, never opened with the fingerprint left out.
+pub fn world_for(uri: &str, db: &str, pinned: bool) -> Result<World, &'static str> {
+    if pinned {
+        return Err(PIN_NOT_ENFORCED);
+    }
     let origin = world_origin(uri).map_err(|refusal| refusal.reason())?;
     Ok(World {
         policy: content_security_policy(&origin),

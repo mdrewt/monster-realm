@@ -95,6 +95,14 @@ function stringField(connection: Fields, key: 'uri' | 'db'): string {
   return raw.trim();
 }
 
+// A dotted IPv4 address as the URL parser writes one.
+const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+/** Whether `host`, as the URL parser spells a hostname, is this machine: `localhost`, `[::1]` or
+ *  an IPv4 address in 127.0.0.0/8. The same rule as `worldTicket.ts`'s `isLoopback`. */
+export const isLoopbackHost = (host: string): boolean =>
+  host === 'localhost' || host === '[::1]' || (IPV4.test(host) && host.startsWith('127.'));
+
 function uriOf(connection: Fields): string {
   const uri = stringField(connection, 'uri');
   if (!isWsUrl(uri)) {
@@ -102,6 +110,15 @@ function uriOf(connection: Fields): string {
       'connection.uri',
       'must be an absolute ws: or wss: URL with no userinfo, query, fragment or whitespace; ' +
         'a path, if it has one, must end in "/" and hold no "." or ".." segment',
+    );
+  }
+  // Read from the parsed URL, as the browser will dial it: the scheme in any letter case, the
+  // host in the parser's one spelling of it.
+  const { protocol, hostname } = new URL(uri);
+  if (protocol === 'ws:' && !isLoopbackHost(hostname)) {
+    throw refusal(
+      'connection.uri',
+      'must be wss: unless its host is a loopback address; a ws: connection is not encrypted',
     );
   }
   return uri;
@@ -167,7 +184,9 @@ function desktopOf(doc: Fields): boolean {
  *
  * Present: `doc` must be an object holding `connection` and optionally `host` and nothing else;
  * `connection` an object holding `uri`, `db` and optionally `kind` and `fingerprint` and nothing
- * else, each an own property read once. `uri` must pass `isWsUrl`; `db` must match
+ * else, each an own property read once. `uri` must pass `isWsUrl` and, unless its host is a
+ * loopback address (`localhost`, `[::1]`, an IPv4 address in 127.0.0.0/8), be `wss:`: nothing
+ * a player types or is sent travels unencrypted to another machine; `db` must match
  * `[A-Za-z0-9_-]+`; `kind` must be one of `TARGET_KINDS`; `fingerprint` must be 1 to 128
  * characters of `[A-Za-z0-9_-]`; `host` must be `'desktop'`, which the desktop shell writes and a
  * browser page's document leaves out. Both are accepted with every kind. A production build also

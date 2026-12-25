@@ -2,7 +2,8 @@
 // Steamworks binding and the worlds this shell hosts itself. It decides nothing about an address,
 // a path, a link or a save: those are `shell-core`'s rules (./core) and the launcher's world
 // entry. What reaches a bundled host is the host gate's to decide (./hostGate); what a world's
-// directory holds and how its data moves to a new module is ./worlds.
+// directory holds and how its data moves to a new module is ./worlds. A world joined by an invite
+// that pins its server's certificate runs in that pin's own session (./tlsPin).
 
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -15,12 +16,14 @@ import {
   ipcMain,
   Menu,
   protocol,
+  type Session,
   session,
   shell,
 } from 'electron';
 import { resolveConnectionConfig } from '../../../client/src/net/connectionConfig';
 import { answerRequest, type SchemeSite } from './appProtocol';
 import {
+  type OpenedAddress,
   openExternalHandler,
   openWorldHandler,
   saveFileHandler,
@@ -55,13 +58,16 @@ import { APP_HOST } from './origin';
 import { nodeConnect, openOwnerSession } from './publish';
 import { initSteam, type SteamBinding } from './steam';
 import { chromiumSwitches } from './switches';
+import { PIN_REFUSED, pinCheck, pinPartition, pinSession } from './tlsPin';
 import { gameWindowOptions, hardenContents, hardenSession, launcherWindowOptions } from './windows';
+import { ensureWorldCert, withWorldCert } from './worldCert';
 import {
   admitPlayer,
   chromiumRefusesPort,
   createWorldDirectory,
   embeddedModule,
   listWorlds,
+  nameWorld,
   nodeCreateDeps,
   nodeTokenDeps,
   nodeWorldFiles,
@@ -120,17 +126,19 @@ const storedTokens = (db: string): string => `(() => {
   } catch {}
   return found;
 })()`;
+/** How long a pinned server has to answer the question of whether its certificate is the pinned
+ *  one. */
+const PIN_CHECK_MS = 10_000;
 /** How long a quit waits for the hosted world's host to stop. A host that outlives it keeps its
  *  record, and the next start stops it. */
 const QUIT_STOP_MS = 12_000;
 
-/** The open world: its document and its policy, fixed for its window's life. */
-interface World {
-  readonly documentJson: string;
-  readonly policy: string;
-}
-
-let world: World | undefined;
+/** The open world: its document, its policy and its pin, fixed for its window's life. */
+let world: OpenedAddress | undefined;
+/** The client bundle's files, listed once the app is ready. */
+let clientFiles: readonly string[] = [];
+/** The session of each pin a window has been opened with, prepared once for the process. */
+const pinnedSessions = new Map<string, Session>();
 let launcherWindow: BrowserWindow | undefined;
 let gameWindow: BrowserWindow | undefined;
 /** The world this shell hosts, from the start of its opening until its host has stopped. */
@@ -161,10 +169,15 @@ function readAppId(): string | undefined {
   }
 }
 
-/** Serve `scheme` from `dir`: the answer is `answerRequest`'s, and the file read is a name of
- *  the bundle's own list. */
-function serve(scheme: string, dir: string, site: () => SchemeSite): void {
-  protocol.handle(scheme, async (request) => {
+/** Serve `scheme` from `dir` in the session `schemes` belongs to: the answer is
+ *  `answerRequest`'s, and the file read is a name of the bundle's own list. */
+function serve(
+  schemes: Pick<typeof protocol, 'handle'>,
+  scheme: string,
+  dir: string,
+  site: () => SchemeSite,
+): void {
+  schemes.handle(scheme, async (request) => {
     const answer = answerRequest(request.method, request.url, site());
     if (answer.status === 200) {
       try {
@@ -200,11 +213,68 @@ function openLauncher(): void {
   load(win, LAUNCHER);
 }
 
-function openGame(opened: World): BrowserWindow {
+/** The game page's site in every session that serves it. */
+const gameSite = (): SchemeSite => ({ scheme: GAME, files: clientFiles, policy: world?.policy });
+
+/** The session a world pinned to `pin` runs in. A session keeps its verdict on a certificate for
+ *  as long as it lives, whatever is asked of it later, so each pin has a session to itself, set
+ *  up once: it takes the pinned certificate and no other, and is otherwise the default session
+ *  again (the same refusals, the same game page). */
+function pinnedSession(pin: string): Session {
+  const ready = pinnedSessions.get(pin);
+  if (ready !== undefined) return ready;
+  const pinned = session.fromPartition(pinPartition(pin));
+  pinSession(pinned, pin);
+  hardenSession(pinned);
+  pinned.setSpellCheckerLanguages([]);
+  serve(pinned.protocol, GAME, CLIENT_DIR, gameSite);
+  // A page is told nothing of why its connection failed. A failure of the certificate is the
+  // pin's refusal; a socket that failed without a reason is asked about.
+  let checking = false;
+  pinned.webRequest.onErrorOccurred(({ url, error }) => {
+    const win = gameWindow;
+    if (win === undefined || win.isDestroyed() || win.webContents.session !== pinned) return;
+    if (error.includes('ERR_CERT_')) refusePin(win);
+    else if (url.startsWith('wss:') && !checking) {
+      checking = true;
+      void checkPin(win, pinned, url).finally(() => {
+        checking = false;
+      });
+    }
+  });
+  pinnedSessions.set(pin, pinned);
+  return pinned;
+}
+
+/** Close `win`, whose server showed a certificate that is not the pinned one, and say so. */
+function refusePin(win: BrowserWindow): void {
+  if (win.isDestroyed()) return;
+  // Destroyed, not closed: a page still loading must not go on to close the launcher that says why.
+  win.destroy();
+  if (!quitting) tellPlayer('this world could not be joined', PIN_REFUSED);
+}
+
+/** Ask the server at `uri` through `pinned` whether its certificate is the pinned one, and close
+ *  `win` when it is not. A server that is away is the page's to report. */
+async function checkPin(win: BrowserWindow, pinned: Session, uri: string): Promise<void> {
+  const fetch = (url: string, init: RequestInit): Promise<unknown> => pinned.fetch(url, init);
+  if ((await pinCheck(fetch, uri, PIN_CHECK_MS)) === 'refused') refusePin(win);
+}
+
+function openGame(opened: OpenedAddress): BrowserWindow {
   const preload = join(__dirname, 'gamePreload.cjs');
-  const win = createWindow(GAME, gameWindowOptions(preload, opened.documentJson));
+  const pinned = opened.pin === undefined ? undefined : pinnedSession(opened.pin);
+  const win = createWindow(
+    GAME,
+    gameWindowOptions(
+      preload,
+      opened.documentJson,
+      opened.pin === undefined ? undefined : pinPartition(opened.pin),
+    ),
+  );
   gameWindow = win;
   world = opened;
+  if (pinned !== undefined) void checkPin(win, pinned, opened.uri);
   win.on('closed', () => {
     if (gameWindow === win) {
       gameWindow = undefined;
@@ -275,7 +345,8 @@ function openHosted(dir: string, options: HostedOptions): Promise<void> {
       // The page refuses a document its own rules do not take; refused here, the player is told
       // why instead of meeting a page that cannot connect.
       resolveConnectionConfig(JSON.parse(documentJson), false);
-      const page = openGame({ documentJson, policy: content_security_policy(worldUri(opened)) });
+      const uri = worldUri(opened);
+      const page = openGame({ documentJson, policy: content_security_policy(uri), uri });
       win = page;
       page.on('closed', () => void opening.close());
       options.opened?.(page);
@@ -374,6 +445,24 @@ function admitWhenConnected(
   win.webContents.once('did-finish-load', () => void look());
 }
 
+/** Tell the listed world `id` the name its certificate gives it (./worlds `nameWorld`). A world
+ *  whose certificate was refused at this open has none to be named by; the open said so. */
+async function nameByCertificate(
+  dir: string,
+  id: string,
+  host: Endpoint,
+  deps: PrepareDeps,
+): Promise<void> {
+  try {
+    const { fingerprint } = ensureWorldCert(dir, deps.tokens);
+    await nameWorld(worldPaths(), id, host, fingerprint, deps);
+  } catch (error) {
+    // The refusals of ./worldCert, ./worlds and ./publish hold no key and no token. The next
+    // open tries again.
+    console.error(`this world was not told its name: ${messageOf(error)}`);
+  }
+}
+
 /** Open the listed world `id`: its data is brought to this build's module, or put back, inside
  *  the opening (./worlds `worldSteps`). */
 function openListed(id: string): Promise<void> {
@@ -381,10 +470,14 @@ function openListed(id: string): Promise<void> {
   const deps = prepareDeps();
   // A quit that has begun has already asked what there is to stop.
   if (quitting) return Promise.reject(new Error('the app is closing'));
-  const steps = worldSteps(paths, id, deps);
+  const dir = join(paths.worlds, id);
+  // A world made before worlds had certificates gets its own here, as a new world does.
+  const steps = withWorldCert(dir, worldSteps(paths, id, deps), deps.tokens, (why) => {
+    console.error(`this world has no certificate to show friends: ${why}`);
+  });
   // Where the host listens comes from the opening itself, never from the world's directory.
   let host: Endpoint | undefined;
-  return openHosted(join(paths.worlds, id), {
+  return openHosted(dir, {
     limitMs: LISTED_OPEN_LIMIT_MS,
     steps: {
       beforeHost: steps.beforeHost,
@@ -399,7 +492,9 @@ function openListed(id: string): Promise<void> {
         console.error(`the time this world was played was not recorded: ${messageOf(error)}`);
       });
       const at = host;
-      if (at !== undefined) admitWhenConnected(win, id, at, deps, touched);
+      if (at === undefined) return;
+      admitWhenConnected(win, id, at, deps, touched);
+      void nameByCertificate(dir, id, at, deps);
     },
   });
 }
@@ -544,13 +639,15 @@ function main(): void {
       // here, the load is done before any request.
       new Response(null);
       const launcherFiles = listBundleFiles(LAUNCHER_DIR);
-      const clientFiles = listBundleFiles(CLIENT_DIR);
-      serve(LAUNCHER, LAUNCHER_DIR, () => ({
+      clientFiles = listBundleFiles(CLIENT_DIR);
+      serve(protocol, LAUNCHER, LAUNCHER_DIR, () => ({
         scheme: LAUNCHER,
         files: launcherFiles,
         policy: launcher_policy(),
       }));
-      serve(GAME, CLIENT_DIR, () => ({ scheme: GAME, files: clientFiles, policy: world?.policy }));
+      serve(protocol, GAME, CLIENT_DIR, gameSite);
+      // The default session gets no certificate check of the shell's: a world with no pin is
+      // judged by Chromium alone.
       hardenSession(session.defaultSession);
       // No page has text to spell-check, and a session that has a language to check asks a
       // server of Google's for its dictionary at every start: a name lookup off the machine.

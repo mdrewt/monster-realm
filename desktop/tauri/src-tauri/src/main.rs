@@ -292,12 +292,21 @@ fn open_game(app: &AppHandle, world: &World) -> tauri::Result<()> {
     Ok(())
 }
 
-/// A typed address: exactly these two strings.
+/// A typed address: these two strings, and whether it came with a certificate fingerprint.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     uri: String,
     db: String,
+    /// Whether the entry has a `fingerprint` member, whatever its value: `null` and a malformed
+    /// one count, so no spelling of a pinned address is opened as an unpinned one.
+    #[serde(default, rename = "fingerprint", deserialize_with = "member_present")]
+    pinned: bool,
+}
+
+/// `true` for a member that is there, read past whatever it holds.
+fn member_present<'de, D: serde::Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
+    serde::de::IgnoredAny::deserialize(value).map(|_| true)
 }
 
 #[derive(Serialize)]
@@ -331,7 +340,7 @@ fn open_world(
     if policy.is_some() || app.get_webview_window(GAME_LABEL).is_some() {
         return refused("a world is already open");
     }
-    let world = match world_for(&entry.uri, &entry.db) {
+    let world = match world_for(&entry.uri, &entry.db, entry.pinned) {
         Ok(world) => world,
         Err(reason) => return refused(reason),
     };
