@@ -2,8 +2,9 @@
 // shell drew. `world.json` is the host's (./host); `state.json` holds the name the player gave,
 // the module the data was last published with and, while an upgrade is unfinished, the module it
 // was moving to; `owner-token` is the credential that published the world, kept for the user
-// alone. The copy of a world's data made before an upgrade lives beside the worlds, never inside
-// one, and never holds the token.
+// alone; `tls/` holds the world's key and certificate (./worldCert) and `tls/named` the
+// fingerprint the world was last told its name by. The copy of a world's data made before an
+// upgrade lives beside the worlds, never inside one, and holds neither the token nor the key.
 //
 // docs/DECISIONS.md "A world's upgrade is undone from a copy, by one file's say".
 import { execFileSync } from 'node:child_process';
