@@ -10,7 +10,7 @@ use shell_core::{
 };
 use shell_core::{
     content_security_policy, content_type, external_allowed, launcher_policy, permissions_policy,
-    private_document, saved_file_refusal, served_file, world_origin,
+    pinned_document, private_document, saved_file_refusal, served_file, world_origin,
 };
 use shell_core::{overlay_open_allowed, steam_app_id, OPEN_OVERLAY_GAP_MS};
 
@@ -131,6 +131,28 @@ fn lpw_11_5_private_document_vectors() {
             text(case, "expect")?,
             private_document(text(case, "uri")?, text(case, "db")?).as_str(),
         )
+    });
+}
+
+/// A pinned address becomes the private document with its fingerprint, or is refused with the
+/// first failing reason.
+#[test]
+fn lpw_18_3_pinned_document_vectors() {
+    check_all(include_str!("../vectors/pinned_document.json"), |case| {
+        let expect = &case["expect"];
+        let expected: Result<&str, &str> =
+            match (expect["document"].as_str(), expect["refused"].as_str()) {
+                (Some(document), None) => Ok(document),
+                (None, Some(reason)) => Err(reason),
+                _ => return Err(format!("malformed expect {expect}")),
+            };
+        let answer = pinned_document(
+            text(case, "uri")?,
+            text(case, "db")?,
+            text(case, "fingerprint")?,
+        );
+        let got = answer.as_ref().map(|d| d.as_str()).map_err(|r| r.reason());
+        compare(expected, got)
     });
 }
 

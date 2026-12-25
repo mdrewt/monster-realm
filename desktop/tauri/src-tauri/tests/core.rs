@@ -179,7 +179,7 @@ const WORLD_DBS: &[&str] = &[
 
 /// world_for is world_origin's refusal, or the policy for its origin and the script of the private document.
 fn check_world(uri: &str, db: &str) -> Result<(), String> {
-    match (world_origin(uri), world_for(uri, db)) {
+    match (world_origin(uri), world_for(uri, db, false)) {
         (Err(refusal), Err(reason)) => {
             if reason == refusal.reason() {
                 Ok(())
@@ -224,7 +224,7 @@ fn lpw_45_1_world_for_follows_world_origin() {
 #[test]
 fn lpw_45_1_world_for_opens_a_loopback_world() {
     let uri = "ws://127.0.0.1:3000/";
-    match world_for(uri, "mr-desktop-e2e") {
+    match world_for(uri, "mr-desktop-e2e", false) {
         Ok(world) => {
             assert!(
                 world
@@ -245,7 +245,7 @@ fn lpw_45_1_world_for_opens_a_loopback_world() {
 /// An IPv6 address is refused with a reason that says to use a name.
 #[test]
 fn lpw_45_1_world_for_refuses_an_ipv6_address() {
-    match world_for("ws://[::1]:3000/", "mr-desktop-e2e") {
+    match world_for("ws://[::1]:3000/", "mr-desktop-e2e", false) {
         Ok(_) => panic!("an IPv6 address was accepted"),
         Err(reason) => assert!(reason.contains("IPv6"), "reason {reason:?}"),
     }
@@ -255,10 +255,42 @@ fn lpw_45_1_world_for_refuses_an_ipv6_address() {
 #[test]
 fn lpw_45_1_world_for_accepts_any_db_text() {
     for db in ["my world", "a</script>b"] {
-        match world_for("ws://127.0.0.1:3000/", db) {
+        match world_for("ws://127.0.0.1:3000/", db, false) {
             Ok(world) => assert!(!world.script.contains('<'), "db {db:?}: {:?}", world.script),
             Err(reason) => panic!("db {db:?} was refused: {reason}"),
         }
+    }
+}
+
+/// Why this app opens no address that carries a fingerprint.
+const PINNED_REASON: &str =
+    "this app cannot check a server's certificate fingerprint; join this server with the app that can";
+
+/// An address with a fingerprint is refused with the one reason, whatever its uri and db.
+#[test]
+fn lpw_18_3_world_for_refuses_every_pinned_address() {
+    for uri in WORLD_URIS {
+        for db in WORLD_DBS {
+            assert_eq!(
+                world_for(uri, db, true).err(),
+                Some(PINNED_REASON),
+                "uri {uri:?} db {db:?}"
+            );
+        }
+    }
+}
+
+/// Without a fingerprint the same TLS address opens: the pin alone is the refusal's cause.
+#[test]
+fn lpw_18_3_world_for_opens_the_same_address_without_a_pin() {
+    let uri = "wss://203.0.113.5:24000";
+    assert_eq!(world_for(uri, "realm_x", true).err(), Some(PINNED_REASON));
+    match world_for(uri, "realm_x", false) {
+        Ok(world) => assert_eq!(
+            world.script,
+            document_script(&private_document(uri, "realm_x"))
+        ),
+        Err(reason) => panic!("{uri:?} was refused: {reason}"),
     }
 }
 

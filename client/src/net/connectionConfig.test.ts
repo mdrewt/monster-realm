@@ -66,31 +66,32 @@ const REJECTED_URIS: readonly string[] = [
   '/path',
   'ws:',
   'ws://',
-  'ws:h',
-  'ws:/h',
-  'ws://u@h',
-  'ws://u:p@h',
-  'ws://@h',
-  'ws://h?x=1',
-  'ws://h/?',
-  'ws://h#f',
-  'ws://h/#',
-  'ws://h/stdb',
-  'ws://h:99999',
-  'ws://h/a b/',
-  'ws://h/a\tb/',
-  `ws://h/a${DEL}b/`,
-  `ws://h${BACKSLASH}x/`,
-  'ws://h/a?b/',
+  // `wss:` from here on: a `ws:` uri to the host `h` would be refused for its host alone.
+  'wss:h',
+  'wss:/h',
+  'wss://u@h',
+  'wss://u:p@h',
+  'wss://@h',
+  'wss://h?x=1',
+  'wss://h/?',
+  'wss://h#f',
+  'wss://h/#',
+  'wss://h/stdb',
+  'wss://h:99999',
+  'wss://h/a b/',
+  'wss://h/a\tb/',
+  `wss://h/a${DEL}b/`,
+  `wss://h${BACKSLASH}x/`,
+  'wss://h/a?b/',
   'ftp://h/',
   // A dot segment the URL parser would resolve away, so the SDK would dial another prefix.
-  'ws://h/stdb/../',
-  'ws://h/./',
-  'ws://h/a/%2e%2e/',
-  'ws://h/a/.%2E/',
-  'ws://h/%2e/',
+  'wss://h/stdb/../',
+  'wss://h/./',
+  'wss://h/a/%2e%2e/',
+  'wss://h/a/.%2E/',
+  'wss://h/%2e/',
   // An empty authority: the URL parser would read `h` as the host, but the string names none.
-  'ws:///h/',
+  'wss:///h/',
 ];
 
 const REJECTED_DBS: readonly string[] = ['', '   ', 'a b', 'a/b', 'a.b', 'a?b', `caf${E_ACUTE}`];
@@ -364,11 +365,11 @@ describe('resolveConnectionConfig error messages', () => {
   it('never carry a refused uri, db or kind value', () => {
     const cases: ReadonlyArray<readonly [unknown, Subject, readonly string[]]> = [
       [
-        withField('uri', 'ws://user-SENTINELQ7:pw-SENTINELZ8@play.example/'),
+        withField('uri', 'wss://user-SENTINELQ7:pw-SENTINELZ8@play.example/'),
         'connection.uri',
         ['SENTINELQ7', 'SENTINELZ8'],
       ],
-      [withField('uri', 'ws://play.example/?token=SENTINELK3'), 'connection.uri', ['SENTINELK3']],
+      [withField('uri', 'wss://play.example/?token=SENTINELK3'), 'connection.uri', ['SENTINELK3']],
       [withField('uri', 'https://SENTINELH4.example/'), 'connection.uri', ['SENTINELH4']],
       [withField('db', 'realm SENTINELD9'), 'connection.db', ['SENTINELD9']],
       [withField('kind', 'kind-SENTINELK5'), 'connection.kind', ['SENTINELK5']],
@@ -521,15 +522,20 @@ describe('resolveConnectionConfig properties', () => {
   it('for any accepted document: the result is its trimmed uri and db and its kind or the build default', () => {
     fc.assert(
       fc.property(
-        fc.constantFrom('ws', 'wss', 'WS'),
-        fc.constantFrom('h.example', '10.0.0.1:3000', 'Host.Example:8443'),
+        fc.constantFrom(
+          'wss://h.example',
+          'wss://10.0.0.1:3000',
+          'WSS://Host.Example:8443',
+          'ws://127.0.0.1:3000',
+          'WS://LocalHost:8443',
+        ),
         fc.constantFrom('', '/', '/stdb/', '/a/b/'),
         fc.stringMatching(/^[A-Za-z0-9_-]{1,16}$/).filter((d) => d.toLowerCase() !== DEV_DB),
         fc.option(fc.constantFrom(...TARGET_KINDS), { nil: undefined }),
         fc.constantFrom('', ' ', '\t\n'),
         fc.boolean(),
-        (scheme, host, path, db, kind, pad, isDev) => {
-          const uri = `${scheme}://${host}${path}`;
+        (origin, path, db, kind, pad, isDev) => {
+          const uri = `${origin}${path}`;
           const connection: Record<string, unknown> = {
             uri: `${pad}${uri}${pad}`,
             db: `${pad}${db}`,
@@ -731,5 +737,112 @@ describe('resolveConnectionConfig: connection.fingerprint', () => {
 
   it('a top-level fingerprint key is refused as an unknown document key [lpw-24.1]', () => {
     expectRefused({ connection: { ...GOOD }, fingerprint: 'abc' }, false, '__MR_SHELL_CONFIG__');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Transport: a `ws:` uri is accepted for a loopback host only; `wss:` for any host.
+// ---------------------------------------------------------------------------
+
+const PLAIN_WS_MESSAGE =
+  'shell document: connection.uri must be wss: unless its host is a loopback address; ' +
+  'a ws: connection is not encrypted';
+const PIN = 'a1b2c3d4'.repeat(8);
+
+const PLAIN_BEYOND_LOOPBACK: readonly string[] = [
+  'ws://192.168.1.5:3000',
+  'WS://192.168.1.5:3000',
+  'ws://example.com',
+  'ws://localhost.',
+  'ws://0.0.0.0',
+  'ws://[::ffff:127.0.0.1]',
+  'ws://127.0.0.1.example.com',
+  'ws://foo.localhost',
+  'ws://[::]',
+  'ws://10.0.0.1/path/',
+];
+
+describe('resolveConnectionConfig: a ws: uri needs a loopback host', () => {
+  it.each(
+    PLAIN_BEYOND_LOOPBACK,
+  )('[lpw-18.4] %s is refused with the transport reason alone, in both builds', (uri) => {
+    for (const isDev of [true, false]) {
+      expect(refusalMessage(withField('uri', uri), isDev)).toBe(PLAIN_WS_MESSAGE);
+    }
+  });
+
+  it('[lpw-18.4] a fingerprint and the desktop host do not admit a ws: uri to a LAN address', () => {
+    const connection = { uri: 'ws://192.168.1.5:3000', db: GOOD.db, fingerprint: PIN };
+    for (const isDev of [true, false]) {
+      expect(refusalMessage({ connection, host: 'desktop' }, isDev)).toBe(PLAIN_WS_MESSAGE);
+    }
+  });
+
+  it.each([
+    'ws://127.0.0.1:3000',
+    'ws://localhost:3000',
+    'WS://LOCALHOST',
+    'ws://[::1]:3000',
+    'ws://127.9.8.7',
+    'ws://127.1',
+    'ws://0x7f.1',
+  ])('[lpw-18.4] the loopback uri %s is accepted as written, in both builds', (uri) => {
+    for (const isDev of [true, false]) {
+      expect(resolveConnectionConfig(withField('uri', uri), isDev).uri).toBe(uri);
+    }
+  });
+
+  it('[lpw-18.4] a ws: uri to a dotted IPv4 address is accepted exactly when it starts with 127', () => {
+    const octet = fc.integer({ min: 0, max: 255 });
+    fc.assert(
+      fc.property(
+        fc.oneof(fc.constant(127), octet),
+        octet,
+        octet,
+        octet,
+        fc.boolean(),
+        (a, b, c, d, isDev) => {
+          const doc = withField('uri', `ws://${a}.${b}.${c}.${d}:3000`);
+          if (a === 127) {
+            expect(resolveConnectionConfig(doc, isDev).uri).toBe(`ws://127.${b}.${c}.${d}:3000`);
+          } else {
+            expect(refusalMessage(doc, isDev)).toBe(PLAIN_WS_MESSAGE);
+          }
+        },
+      ),
+    );
+  });
+});
+
+describe('resolveConnectionConfig: a wss: uri needs no fingerprint', () => {
+  it('[lpw-18.5] wss://play.example/ with no fingerprint resolves with none, in both builds', () => {
+    for (const isDev of [true, false]) {
+      expect(
+        resolveConnectionConfig(
+          { connection: { uri: 'wss://play.example/', db: 'realm-one' }, host: 'desktop' },
+          isDev,
+        ),
+      ).toStrictEqual({
+        uri: 'wss://play.example/',
+        db: 'realm-one',
+        kind: isDev ? 'test' : 'private',
+        fingerprint: undefined,
+        desktop: true,
+      });
+    }
+  });
+
+  it.each(
+    PLAIN_BEYOND_LOOPBACK.map((uri) => uri.replace(/^ws/i, 'wss')),
+  )('[lpw-18.5] %s is accepted with and without a fingerprint, in both builds', (uri) => {
+    for (const isDev of [true, false]) {
+      const bare = resolveConnectionConfig(withField('uri', uri), isDev);
+      expect([bare.uri, bare.fingerprint]).toEqual([uri, undefined]);
+      const pinned = resolveConnectionConfig(
+        withConnection({ ...GOOD, uri, fingerprint: PIN }),
+        isDev,
+      );
+      expect([pinned.uri, pinned.fingerprint]).toEqual([uri, PIN]);
+    }
   });
 });

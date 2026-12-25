@@ -104,6 +104,21 @@ describe('window options', () => {
     const list = Array.isArray(args) ? (args as unknown[]) : [];
     expect(list.filter((a) => typeof a === 'string' && a.startsWith(SHELL_DOC_ARG))).toEqual([]);
   });
+
+  it('[lpw-18.3] the game window of a pinned world lives in the partition it is given', () => {
+    const partition = `persist:mr-pin-${'a1'.repeat(32)}`;
+    const options = gameWindowOptions(PRELOAD, DOC, partition);
+    expect(options.webPreferences.partition).toBe(partition);
+    expect(options.webPreferences).toMatchObject({ ...SECURE_PREFERENCES, preload: PRELOAD });
+  });
+
+  it('[lpw-18.5] the game window of a world with no pin names no partition', () => {
+    expect(gameWindowOptions(PRELOAD, DOC).webPreferences).not.toHaveProperty('partition');
+  });
+
+  it('[lpw-18.3] the launcher window names no partition', () => {
+    expect(launcherWindowOptions(PRELOAD).webPreferences).not.toHaveProperty('partition');
+  });
 });
 
 describe('hardenContents', () => {

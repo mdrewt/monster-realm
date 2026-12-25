@@ -1,5 +1,11 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import {
+  createHash,
+  createPrivateKey,
+  generateKeyPairSync,
+  sign,
+  X509Certificate,
+} from 'node:crypto';
 import {
   appendFileSync,
   existsSync,
@@ -14,7 +20,7 @@ import {
 } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { _electron, type ElectronApplication, expect, type Page, test } from '@playwright/test';
@@ -823,16 +829,9 @@ test('[lpw-13.5] a refused upgrade is told, undone at the next open and possible
   await expectEarlierDataKept(world);
 });
 
-test('[lpw-13.5] an upgrade a dead shell left unfinished is undone at the next open', async () => {
-  test.setTimeout(300_000);
-  const userDataDir = freshUserDataDir();
-  const world = await createdEarlier(userDataDir, 'Fern Hollow');
-  recordOtherModule(world);
-  const upgrade = await startApp(userDataDir);
-  await openListed(upgrade, world);
-  await quit(upgrade);
-
-  // The state on disk of a shell that died while it published.
+/** Put the closed, upgraded world in the state on disk of a shell that died while it published, and
+ *  return the snapshot of its backup copy. */
+function leaveUpgradeUnfinished(world: CreatedWorld): Record<string, string> {
   const copy = snapshot(world.backup);
   const log = Object.keys(copy).find((name) => /(^|\/)clog\/[^/]+\.log$/.test(name));
   if (log === undefined) throw new Error('PRECONDITION: the copy holds no commit log');
@@ -843,6 +842,18 @@ test('[lpw-13.5] an upgrade a dead shell left unfinished is undone at the next o
     module: OTHER_MODULE,
     upgrading: embeddedHash(),
   });
+  return copy;
+}
+
+test('[lpw-13.5] an upgrade a dead shell left unfinished is undone at the next open', async () => {
+  test.setTimeout(300_000);
+  const userDataDir = freshUserDataDir();
+  const world = await createdEarlier(userDataDir, 'Fern Hollow');
+  recordOtherModule(world);
+  const upgrade = await startApp(userDataDir);
+  await openListed(upgrade, world);
+  await quit(upgrade);
+  const copy = leaveUpgradeUnfinished(world);
 
   await expectCannotOpen(userDataDir, world);
   expect(snapshot(world.data), 'the data is the copy again').toEqual(copy);
@@ -997,4 +1008,116 @@ test('[lpw-13] --mr-world on a listed world is refused and changes nothing', asy
     await expect.poll(() => child.pid === undefined || hasExited(child)).toBe(true);
   }
   expect(snapshot(world.dir), 'the world is unchanged').toEqual(before);
+});
+
+const tlsPath = (dir: string, name = ''): string => join(dir, 'tls', name);
+
+/** The hash of each of the world's two TLS files, so a failure prints no key. */
+function tlsHashes({ dir }: CreatedWorld): { cert: string; key: string } {
+  const hashOf = (name: string): string =>
+    createHash('sha256')
+      .update(readFileSync(tlsPath(dir, name)))
+      .digest('hex');
+  return { cert: hashOf('cert.pem'), key: hashOf('key.pem') };
+}
+
+test('[lpw-18.1] a created world has its own key and certificate, kept for the user alone', async () => {
+  test.setTimeout(240_000);
+  const running = await startApp(freshUserDataDir());
+  const { world } = await createWorld(running, 'Fern Hollow');
+  const { dir } = world;
+
+  expect(statSync(tlsPath(dir)).mode & 0o777, "the directory is the user's alone").toBe(0o700);
+  expect(statSync(tlsPath(dir, 'key.pem')).mode & 0o777, "the key is the user's alone").toBe(0o600);
+  const certificate = new X509Certificate(readFileSync(tlsPath(dir, 'cert.pem')));
+  const key = createPrivateKey(readFileSync(tlsPath(dir, 'key.pem')));
+  expect(certificate.checkPrivateKey(key), 'the certificate is over the key').toBe(true);
+
+  const spki = certificate.publicKey.export({ type: 'spki', format: 'der' });
+  const named = (): string => {
+    const path = tlsPath(dir, 'named');
+    return existsSync(path) ? readFileSync(path, 'utf8').trim() : 'no such file';
+  };
+  await expect
+    .poll(named, { message: 'the world is named by its certificate', timeout: JOIN_MS })
+    .toBe(createHash('sha256').update(spki).digest('hex'));
+});
+
+/** Close the world's page and open the world again in the same run of the app. */
+async function reopen(running: RunningApp, game: Page, world: CreatedWorld): Promise<void> {
+  await game.evaluate('window.close()').catch(() => undefined);
+  await expect
+    .poll(() => processesHolding(world.data), {
+      message: 'the closed world has no host',
+      timeout: GONE_MS,
+    })
+    .toEqual([]);
+  const launcher = await launcherReady(running);
+  // The app may still count the world as open for a moment after its host is gone.
+  const opened = async (): Promise<number> => {
+    if (pagesAt(running, APP_ORIGIN).length === 0) {
+      await worldButton(launcher, world)
+        .click({ timeout: KEY_MS })
+        .catch(() => undefined);
+    }
+    return pagesAt(running, APP_ORIGIN).length;
+  };
+  await expect
+    .poll(opened, { message: 'the world opens again', timeout: PUBLISH_MS, intervals: [1_000] })
+    .toBe(1);
+}
+
+test('[lpw-18.1] the certificate is the same file after a restart, an upgrade and a restore, and no copy holds its key', async () => {
+  test.setTimeout(480_000);
+  const userDataDir = freshUserDataDir();
+  const backups = backupsRoot(userDataDir);
+  const first = await startApp(userDataDir);
+  const { world, game } = await createWorld(first, 'Fern Hollow');
+  const made = tlsHashes(world);
+  const keyLines = readFileSync(tlsPath(world.dir, 'key.pem'), 'utf8')
+    .split(/\r?\n/)
+    .filter((line) => line !== '' && !line.startsWith('-----'));
+  expect(keyLines.length, 'the key has a body to look for').toBeGreaterThan(0);
+  const expectNoKeyInBackups = (when: string): void => {
+    expect(existsSync(join(world.backup, 'control-db')), `${when}: there is a copy`).toBe(true);
+    const keyFiles = Object.keys(snapshot(backups)).filter((name) => basename(name) === 'key.pem');
+    expect(keyFiles, `${when}: key files among the copies`).toEqual([]);
+    // Counted, so a failure prints no key.
+    const held = keyLines.filter((line) => filesHolding(backups, line).length > 0).length;
+    expect(held, `${when}: lines of the key among the copies`).toBe(0);
+  };
+
+  await reopen(first, game, world);
+  expect(tlsHashes(world), 'after the world was closed and opened').toEqual(made);
+  await quit(first);
+
+  const second = await startApp(userDataDir);
+  await openListed(second, world);
+  expect(tlsHashes(world), 'after a restart of the app').toEqual(made);
+  await quit(second);
+
+  recordOtherModule(world);
+  const upgrade = await startApp(userDataDir);
+  await openListed(upgrade, world);
+  expect(readState(world.dir).module, 'the upgrade went through').toBe(embeddedHash());
+  expect(tlsHashes(world), 'after an upgrade').toEqual(made);
+  await quit(upgrade);
+  expectNoKeyInBackups('after an upgrade');
+
+  const copy = leaveUpgradeUnfinished(world);
+  await expectCannotOpen(userDataDir, world);
+  expect(snapshot(world.data), 'the data was restored').toEqual(copy);
+  expect(tlsHashes(world), 'after a restore').toEqual(made);
+  expectNoKeyInBackups('after a restore');
+});
+
+test('[lpw-18.1] a world made before certificates gets one at its next open', async () => {
+  test.setTimeout(240_000);
+  const userDataDir = freshUserDataDir();
+  const world = await createdEarlier(userDataDir, 'Fern Hollow');
+  removeDir(tlsPath(world.dir));
+
+  await openListed(await startApp(userDataDir), world);
+  expect(existsSync(tlsPath(world.dir, 'key.pem')), 'the key').toBe(true);
+  expect(existsSync(tlsPath(world.dir, 'cert.pem')), 'the certificate').toBe(true);
 });

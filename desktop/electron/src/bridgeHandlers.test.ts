@@ -330,7 +330,12 @@ describe('saveFileHandler', () => {
 
 function worldRig(busy = false) {
   const open = vi.fn(
-    (_world: { readonly documentJson: string; readonly policy: string }) => undefined,
+    (_world: {
+      readonly documentJson: string;
+      readonly policy: string;
+      readonly pin?: string;
+      readonly uri: string;
+    }) => undefined,
   );
   const handler = openWorldHandler({ busy: () => busy, open });
   return { handler, open };
@@ -345,6 +350,7 @@ describe('openWorldHandler', () => {
         {
           documentJson: core.private_document(WORLD_URI, WORLD_DB),
           policy: core.content_security_policy(WORLD_URI),
+          uri: WORLD_URI,
         },
       ],
     ]);
@@ -410,6 +416,61 @@ describe('openWorldHandler', () => {
       ok: false,
       reason: thrownMessage(() => core.world_origin(uri)),
     });
+    expect(rig.open).not.toHaveBeenCalled();
+  });
+
+  const PINNED_URI = 'wss://h.example:24000';
+  const PIN = 'a1'.repeat(32);
+
+  it('[lpw-18.3] opens an address with a fingerprint once, with its pin, uri and policy', () => {
+    const rig = worldRig();
+    const entry = { uri: PINNED_URI, db: WORLD_DB, fingerprint: PIN };
+    expect(rig.handler(true, entry)).toEqual({ ok: true });
+    expect(rig.open.mock.calls).toEqual([
+      [
+        {
+          documentJson: expect.any(String),
+          policy: core.content_security_policy(PINNED_URI),
+          pin: PIN,
+          uri: PINNED_URI,
+        },
+      ],
+    ]);
+  });
+
+  it('[lpw-18.3] the document of a pinned world carries the fingerprint', () => {
+    const rig = worldRig();
+    rig.handler(true, { uri: PINNED_URI, db: WORLD_DB, fingerprint: PIN });
+    expect(JSON.parse(rig.open.mock.calls[0]?.[0]?.documentJson ?? 'null')).toEqual({
+      connection: { uri: PINNED_URI, db: WORLD_DB, kind: 'private', fingerprint: PIN },
+      host: 'desktop',
+    });
+  });
+
+  it('[lpw-18.3] an address with no fingerprint opens with no pin, in the call or the document', () => {
+    const rig = worldRig();
+    expect(rig.handler(true, { uri: PINNED_URI, db: WORLD_DB })).toEqual({ ok: true });
+    expect(rig.open).toHaveBeenCalledTimes(1);
+    const world = rig.open.mock.calls[0]?.[0];
+    expect(world?.uri).toBe(PINNED_URI);
+    expect(world).not.toHaveProperty('pin');
+    expect(JSON.parse(world?.documentJson ?? 'null')).toEqual({
+      connection: { uri: PINNED_URI, db: WORLD_DB, kind: 'private' },
+      host: 'desktop',
+    });
+  });
+
+  it.each([
+    { label: 'a fingerprint for a ws address', uri: WORLD_URI, fingerprint: PIN },
+    { label: 'an upper-case fingerprint', uri: PINNED_URI, fingerprint: PIN.toUpperCase() },
+    { label: 'a 63-character fingerprint', uri: PINNED_URI, fingerprint: PIN.slice(1) },
+    { label: 'a numeric fingerprint', uri: PINNED_URI, fingerprint: 7 },
+    { label: 'a null fingerprint', uri: PINNED_URI, fingerprint: null },
+    { label: 'a list holding a fingerprint', uri: PINNED_URI, fingerprint: [PIN] },
+  ])('[lpw-18.3] opens nothing for $label and says why', ({ uri, fingerprint }) => {
+    const rig = worldRig();
+    const value = { uri, db: WORLD_DB, fingerprint };
+    expect(rig.handler(true, value)).toEqual({ ok: false, reason: refusalReason(value) });
     expect(rig.open).not.toHaveBeenCalled();
   });
 });

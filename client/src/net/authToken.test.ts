@@ -16,17 +16,19 @@
 // NOTE: no `new RegExp(...)` anywhere (Semgrep-banned repo-wide) — the classifier's
 // prefix check is asserted here via literal string construction only.
 
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   AUTH_REJECT_SUPPRESS_THRESHOLD,
   createAuthTokenGate,
   forgetDeviceTokens,
   isStoredCredentialRejected,
+  reconnectKey,
   type TokenPersistence,
   type TokenStorageHost,
   tokenPersistenceFor,
 } from './authToken';
-import { TARGET_KINDS, type TargetKind } from './shellDocument';
+import { SHELL_CONFIG_GLOBAL, TARGET_KINDS, type TargetKind } from './shellDocument';
 
 // ---------------------------------------------------------------------------
 // Fake storage host — deterministic in-memory stand-in for `Window.sessionStorage`.
@@ -2118,5 +2120,171 @@ describe('the account-kind marker stays per tab whatever the token persistence',
     session.setItem(authKindStorageKey(DEVICE_URI, DEVICE_DB), 'account');
     expect(readAuthKind(host, DEVICE_URI, DEVICE_DB)).toBe('account');
     expect(wasEverAuthenticated(host, DEVICE_URI, DEVICE_DB)).toBe(true);
+  });
+});
+
+// ===========================================================================
+// A pinned target: in the desktop shell, a `wss:` document carrying a fingerprint keys the
+// reconnect token on `(fingerprint, db)`, so the player keeps their identity when the server's
+// address changes. Every other page keys it on `(uri, db)`.
+// ===========================================================================
+
+const PIN = 'a1b2c3d4'.repeat(8);
+const OTHER_PIN = '0f'.repeat(32);
+const PIN_DB = 'realm_pinned';
+const FIRST_URI = 'wss://203.0.113.5:24000';
+const MOVED_URI = 'wss://198.51.100.9:31000';
+const LOOPBACK_URI = 'ws://127.0.0.1:3000';
+/** The key of (PIN, PIN_DB), written out by hand. */
+const PINNED_KEY = `mr.authToken.v1|spki%3A${PIN}|${PIN_DB}`;
+
+const pinnedDoc = (uri: string, db: string = PIN_DB, fingerprint: string = PIN) => ({
+  connection: { uri, db, kind: 'private', fingerprint },
+  host: 'desktop',
+});
+
+/** A page host with both storage areas and `doc` as its own shell document. */
+function pageHost(
+  doc: unknown,
+  sessionStorage: unknown,
+  localStorage: unknown,
+): TokenStorageHost & Record<string, unknown> {
+  return { sessionStorage, localStorage, [SHELL_CONFIG_GLOBAL]: doc };
+}
+
+describe('createAuthTokenGate for a pinned target: the token follows the certificate', () => {
+  it.each([
+    'device',
+    'tab',
+  ] as const)('[lpw-18.6] a %s token stored at one address is supplied at another with the same fingerprint', (persistence) => {
+    const used = new FakeSessionStorage();
+    const other = new FakeSessionStorage();
+    const hostAt = (uri: string) =>
+      persistence === 'device'
+        ? pageHost(pinnedDoc(uri), other, used)
+        : pageHost(pinnedDoc(uri), used, other);
+    createAuthTokenGate(FIRST_URI, PIN_DB, hostAt(FIRST_URI), persistence).onConnected('tok-PIN');
+    expect(used.calls.filter((c) => c.op === 'setItem')).toEqual([
+      { op: 'setItem', key: PINNED_KEY, value: 'tok-PIN' },
+    ]);
+    const moved = createAuthTokenGate(MOVED_URI, PIN_DB, hostAt(MOVED_URI), persistence);
+    expect(moved.tokenForNextAttempt()).toBe('tok-PIN');
+    expect(other.calls, 'the other storage area is never called').toEqual([]);
+  });
+
+  it('[lpw-18.6] a pinned token is not supplied to another fingerprint at the same address', () => {
+    const local = seeded(PINNED_KEY, 'tok-PIN');
+    const gateFor = (fingerprint: string) => {
+      const doc = pinnedDoc(FIRST_URI, PIN_DB, fingerprint);
+      return createAuthTokenGate(FIRST_URI, PIN_DB, pageHost(doc, undefined, local), 'device');
+    };
+    expect(gateFor(PIN).tokenForNextAttempt(), 'control: its own fingerprint').toBe('tok-PIN');
+    expect(gateFor(OTHER_PIN).tokenForNextAttempt()).toBeUndefined();
+  });
+
+  it('[lpw-18.6] a pinned token is not supplied to another database of the same server', () => {
+    const local = seeded(PINNED_KEY, 'tok-PIN');
+    const gateFor = (db: string) => {
+      const doc = pinnedDoc(FIRST_URI, db);
+      return createAuthTokenGate(FIRST_URI, db, pageHost(doc, undefined, local), 'device');
+    };
+    expect(gateFor(PIN_DB).tokenForNextAttempt(), 'control: its own database').toBe('tok-PIN');
+    expect(gateFor('realm_other').tokenForNextAttempt()).toBeUndefined();
+  });
+
+  it('[lpw-18.6] forgetDeviceTokens removes a pinned token too', () => {
+    const local = new FakeRemovableStorage([['unrelated', 'other-app']]);
+    const host = pageHost(pinnedDoc(FIRST_URI), undefined, local);
+    const gate = createAuthTokenGate(FIRST_URI, PIN_DB, host, 'device');
+    gate.onConnected('tok-PIN');
+    forgetDeviceTokens(host);
+    expect(local.removed).toEqual([PINNED_KEY]);
+    expect(gate.tokenForNextAttempt()).toBeUndefined();
+  });
+});
+
+describe('createAuthTokenGate for any other page: the token stays under (uri, db)', () => {
+  type MakeHost = (storage: FakeSessionStorage) => TokenStorageHost;
+  const withDoc =
+    (doc: unknown): MakeHost =>
+    (storage) =>
+      pageHost(doc, undefined, storage);
+
+  const UNPINNED: ReadonlyArray<readonly [label: string, uri: string, makeHost: MakeHost]> = [
+    ['no document', FIRST_URI, (storage) => ({ localStorage: storage })],
+    [
+      'a document with no fingerprint',
+      FIRST_URI,
+      withDoc({ connection: { uri: FIRST_URI, db: PIN_DB, kind: 'private' }, host: 'desktop' }),
+    ],
+    ['a ws: loopback document with a fingerprint', LOOPBACK_URI, withDoc(pinnedDoc(LOOPBACK_URI))],
+    [
+      'a browser`s document with a fingerprint',
+      FIRST_URI,
+      withDoc({ connection: pinnedDoc(FIRST_URI).connection }),
+    ],
+    ['a document naming another uri', FIRST_URI, withDoc(pinnedDoc(MOVED_URI))],
+    ['a document naming another db', FIRST_URI, withDoc(pinnedDoc(FIRST_URI, 'realm_other'))],
+    [
+      'a document whose connection getter throws',
+      FIRST_URI,
+      withDoc({
+        host: 'desktop',
+        get connection(): unknown {
+          throw new Error('accessor refused');
+        },
+      }),
+    ],
+    [
+      'an inherited document',
+      FIRST_URI,
+      (storage) =>
+        Object.assign(Object.create({ [SHELL_CONFIG_GLOBAL]: pinnedDoc(FIRST_URI) }) as object, {
+          localStorage: storage,
+        }),
+    ],
+  ];
+
+  it.each(
+    UNPINNED,
+  )('[lpw-18.6] with %s the gate reads and writes exactly the (uri, db) key', (_label, uri, makeHost) => {
+    const ownKey = `mr.authToken.v1|${encodeURIComponent(uri)}|${encodeURIComponent(PIN_DB)}`;
+    const storage = seeded(PINNED_KEY, 'tok-PINNED');
+    const gate = createAuthTokenGate(uri, PIN_DB, makeHost(storage), 'device');
+    expect(gate.tokenForNextAttempt(), 'the pinned token is not supplied').toBeUndefined();
+    storage.setItem(ownKey, 'tok-OWN');
+    storage.calls.splice(0);
+    expect(gate.tokenForNextAttempt()).toBe('tok-OWN');
+    gate.onConnected('tok-NEW');
+    expect(storage.calls).toEqual([
+      { op: 'getItem', key: ownKey },
+      { op: 'setItem', key: ownKey, value: 'tok-NEW' },
+    ]);
+    expect(storage.getItem(PINNED_KEY), 'the pinned token is untouched').toBe('tok-PINNED');
+  });
+});
+
+describe('reconnectKey', () => {
+  it('[lpw-18.6] without a fingerprint is the encoded uri and db', () => {
+    expect(reconnectKey(DEVICE_URI, DEVICE_DB, undefined)).toBe(DEVICE_KEY);
+  });
+
+  it('[lpw-18.6] with a fingerprint is the encoded fingerprint name and db, whatever the uri', () => {
+    expect(reconnectKey(FIRST_URI, PIN_DB, PIN)).toBe(PINNED_KEY);
+    expect(reconnectKey(MOVED_URI, PIN_DB, PIN)).toBe(PINNED_KEY);
+    expect(reconnectKey(FIRST_URI, 'd|b', PIN)).toBe(`mr.authToken.v1|spki%3A${PIN}|d%7Cb`);
+  });
+
+  it('[lpw-18.6] a key with a fingerprint never equals one without, for any ws: or wss: uri', () => {
+    const arbWsUri = fc
+      .tuple(fc.constantFrom('ws', 'wss', 'WS', 'WSS'), fc.string({ maxLength: 30 }))
+      .map(([scheme, rest]) => `${scheme}://${rest}`);
+    const arbDb = fc.stringMatching(/^[A-Za-z0-9_-]{1,16}$/);
+    const arbPin = fc.stringMatching(/^[A-Za-z0-9_-]{1,128}$/);
+    fc.assert(
+      fc.property(arbWsUri, arbWsUri, arbDb, arbDb, arbPin, (uri, pinnedUri, db, pinnedDb, pin) => {
+        expect(reconnectKey(uri, db, undefined)).not.toBe(reconnectKey(pinnedUri, pinnedDb, pin));
+      }),
+    );
   });
 });

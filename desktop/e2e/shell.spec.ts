@@ -678,6 +678,53 @@ test("[lpw-11.5] the form shows the shell's IPv6 refusal and opens nothing", asy
   );
 });
 
+test('[lpw-18.4] the form refuses a ws: address that is not loopback, in both shells', async () => {
+  test.setTimeout(60_000);
+  const { db } = world();
+  await expectFormRefusal(
+    'ws://192.168.1.5:3000',
+    db,
+    (shown) => {
+      expect(shown).toBe(
+        'shell document: connection.uri must be wss: unless its host is a loopback address; ' +
+          'a ws: connection is not encrypted',
+      );
+    },
+    'plaintext address',
+  );
+});
+
+test('[lpw-18.3] the Tauri app refuses an invite that carries a fingerprint', async () => {
+  test.skip(shellDriver().shell !== 'tauri', 'Tauri only: the Electron app checks the fingerprint');
+  test.setTimeout(60_000);
+  const { db } = world();
+  const text = JSON.stringify({
+    uri: 'wss://example.test:24000',
+    db,
+    fingerprint: 'ab'.repeat(32),
+  });
+  const dir = freshUserDataDir();
+  try {
+    await withApp(dir, async (app) => {
+      const launcher = await launcherReady(app, 'pinned invite');
+      await launcher.type(text);
+      await launcher.press('Enter');
+      await expect
+        .poll(() => statusText(launcher), {
+          message: 'pinned invite: the reason shows',
+          timeout: 10_000,
+        })
+        .toBe(
+          "this app cannot check a server's certificate fingerprint; " +
+            'join this server with the app that can',
+        );
+      await expectNoGameWindow(app, 'pinned invite');
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test.describe('pasted addresses', () => {
   for (const extra of ['kind', 'telemetry'] as const) {
     test(`[lpw-11.5] a pasted address carrying ${extra} shows its reason and opens nothing`, async () => {
