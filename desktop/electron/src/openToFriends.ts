@@ -86,7 +86,7 @@ export function passwordKept(dir: string, tokens: TokenDeps): boolean {
 /** Why `request` opens no world to friends, by what it alone says: no choice of who may join, or
  *  an address that is not one of `addresses`. It reads nothing but its arguments. */
 export function requestRefusal(
-  request: Pick<FriendsRequest, 'access' | 'address'>,
+  request: { readonly access: unknown; readonly address: string },
   addresses: readonly string[],
 ): string | undefined {
   const { access, address } = request;
@@ -276,14 +276,7 @@ export function createFriends(deps: FriendsDeps): Friends {
 
   const opened = async (request: FriendsRequest, run: Opening): Promise<FriendsStatus> => {
     if (!beside()) throw new WorldRefusal(NO_FRIENDS_WINDOW);
-    const refusal = openRefusal(
-      paths,
-      id,
-      request,
-      prepare,
-      deps.addresses(),
-      given !== undefined,
-    );
+    const refusal = openRefusal(paths, id, request, prepare, deps.addresses(), given !== undefined);
     if (refusal !== undefined) throw new WorldRefusal(refusal);
     const stillWanted = (): void => {
       if (run.ended || !beside()) throw new WorldRefusal(CLOSED_MEANWHILE);

@@ -1,0 +1,583 @@
+// A world served with no shell: what the standalone command does, every effect given to it.
+//
+// It adds no rule of its own. A start runs the shell's steps in the shell's order (./main
+// `openListed`): the newer-build refusal ahead of everything, then the opening that takes the
+// world's port, makes its certificate, brings its data to this build's module and starts its host
+// (./host, ./worldCert, ./worlds), and only then the opening to friends (./openToFriends), behind
+// the same gate and the same door. What is the command's own is what a shell asks in a window:
+// who may join and the world's password are asked before anything starts, and a stop waits for a
+// publish in flight, so a world that was told to stop is one the next start opens.
+//
+// A backup is the world's data and its two records and none of its credentials; a restore puts
+// that data back into a directory that holds the credentials (docs/hosting.md).
+import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { basename, dirname, join, resolve, sep } from 'node:path';
+import type { FriendsStatus } from '../../launcher/src/bridge';
+import {
+  type HostDeps,
+  messageOf,
+  type OpeningWorld,
+  openWorld,
+  parseWorld,
+  takeWorld,
+  WorldRefusal,
+} from './host';
+import { type Endpoint, type Gate, type HostGate, isAuthority } from './hostGate';
+import { createFriends, type Friends, passwordKept, requestRefusal } from './openToFriends';
+import { tokenIdentity } from './publish';
+import { givenCertificate, nameByCertificate, withWorldCert } from './worldCert';
+import { type HashPassword, passwordRefusal } from './worldDoor';
+import {
+  type AccessRule,
+  assertBuildHosts,
+  type CreateDeps,
+  createWorldDirectory,
+  hostWorldOf,
+  LISTED_OPEN_LIMIT_MS,
+  newerRefusal,
+  newerRefusalAt,
+  type PrepareDeps,
+  parseWorldState,
+  publicKeyOf,
+  putBack,
+  readOwnerToken,
+  recordOf,
+  stateOf,
+  touchPlayed,
+  WORLD_ID,
+  type WorldPaths,
+  type WorldState,
+  worldSteps,
+} from './worlds';
+
+export interface ServerDeps {
+  readonly paths: WorldPaths;
+  /** The host binary of this build. */
+  readonly binary: string;
+  /** The game page's origin under a desktop shell (./hostGate `gameOrigin`): the gate's. */
+  readonly origin: string;
+  /** Its `startGate` gives the gate that also listens beyond loopback (./hostGate `startGate`). */
+  readonly host: HostDeps;
+  /** `prepare.nowMs` is the wall clock: the time a world was last served, a certificate's dates. */
+  readonly prepare: PrepareDeps;
+  readonly create: CreateDeps;
+  readonly hash: HashPassword;
+  /** 16 bytes no one could guess. */
+  salt(): Uint8Array;
+  /** A clock that never goes back (the door's). */
+  nowMs(): number;
+  /** The client bundle a browser joiner is served. */
+  readonly page: { readonly dir: string; readonly files: readonly string[] };
+  /** This computer's addresses a friend could reach (./openToFriends `lanAddresses`). */
+  addresses(): string[];
+  /** The text of a certificate or key file; throws when it cannot be read (./worldCert
+   *  `readCertificateFile`). */
+  read(path: string): string;
+  /** Ask the host who may join. Resolves with what they answered, or `undefined` when there is
+   *  nobody to ask (no terminal and no input left). */
+  askAccess(): Promise<string | undefined>;
+  /** Ask the host for the world's password, unseen. `undefined` as above. */
+  askPassword(): Promise<string | undefined>;
+  /** One line for the host, on the command's output. */
+  say(line: string): void;
+  /** One line of warning, on the command's error output. */
+  warn(line: string): void;
+  /** Run `run` after `ms` unless the returned function is called first. */
+  timer(ms: number, run: () => void): () => void;
+}
+
+export interface ServeOptions {
+  /** The address to listen on; with none, this computer's only address. */
+  readonly address?: string;
+  /** The name friends dial, `host` or `host:port`, when it is not that address. */
+  readonly name?: string;
+  /** Paths of the host's own certificate and key: both or neither. */
+  readonly cert?: string;
+  readonly key?: string;
+  /** Who may join, as typed. */
+  readonly access?: string;
+  /** Ask for a new password even when one is kept. */
+  readonly newPassword?: boolean;
+}
+
+export interface Served {
+  readonly address: string;
+  readonly port: number;
+  /** The invite, as printed. */
+  readonly invite: string;
+  /** The fingerprint in the invite, when it has one. */
+  readonly fingerprint?: string;
+}
+
+export interface Serving {
+  /** Resolves once the world is open to friends. Rejects with a `WorldRefusal` (message for the
+   *  host) when it does not open; by then nothing listens and the host this call started has
+   *  stopped. */
+  readonly opened: Promise<Served>;
+  /** Resolves once nothing of this serving is left: no listener beyond loopback, the gate
+   *  closed, the host stopped (or it outlived both signals and keeps its record). Never rejects. */
+  readonly ended: Promise<void>;
+  /** Stop: close the world to friends, then the gate and the host. During an opening it ends the
+   *  opening, except that a publish in flight (the step with the host: a creation, an upgrade)
+   *  is waited for first. Safe to call more than once; resolves when `ended` does. */
+  stop(): Promise<void>;
+}
+
+const NO_WORLD = 'no such world';
+const STOPPED = 'the world was closed while it was opening';
+
+/** The directory of world `id`; throws a `WorldRefusal` for anything that is not a world's id,
+ *  so no argument names a path outside the worlds. */
+function worldDir(paths: WorldPaths, id: string): string {
+  if (typeof id !== 'string' || !WORLD_ID.test(id)) throw new WorldRefusal(NO_WORLD);
+  return join(paths.worlds, id);
+}
+
+/** Make the directory of a new world named `name` and resolve with its id. Refused, with no
+ *  directory made, by a build that can host none. No host is started: the world's first start
+ *  creates its database. */
+export async function createWorld(deps: ServerDeps, name: string): Promise<string> {
+  assertBuildHosts(deps.binary, deps.prepare.module);
+  return createWorldDirectory(deps.paths, name, deps.create);
+}
+
+/** The authority friends dial for `name` (`host` or `host:port`), as a browser writes it: the
+ *  world's port when `name` has none, and no port for 443. Throws a `WorldRefusal` for a name
+ *  that is not one. */
+function dialledName(name: string, port: () => number): string {
+  const ported = /:[0-9]+$/.test(name);
+  const bare = name.endsWith(':443') ? name.slice(0, -':443'.length) : name;
+  if (!isAuthority(bare)) {
+    throw new WorldRefusal(
+      '--name takes the name friends dial, as host or host:port, in lower case',
+    );
+  }
+  if (ported) return bare;
+  const own = port();
+  return own === 443 ? bare : `${bare}:${own}`;
+}
+
+/** The address to listen on: the one given, or this computer's only one. */
+function listenAddress(given: string | undefined, addresses: readonly string[]): string {
+  if (given === undefined) {
+    if (addresses.length === 0) {
+      throw new WorldRefusal('this computer has no address a friend could reach');
+    }
+    if (addresses.length > 1) {
+      throw new WorldRefusal(
+        `this computer has several addresses; choose one with --address: ${addresses.join(', ')}`,
+      );
+    }
+    return addresses[0];
+  }
+  const refusal = requestRefusal({ access: 'open', address: given }, addresses);
+  if (refusal !== undefined) throw new WorldRefusal(refusal);
+  return given;
+}
+
+/** The gate as one that listens beyond loopback, which the real `startGate` gives. */
+function beyondOf(gate: Gate): Pick<HostGate, 'listenBeyond'> {
+  if (typeof (gate as Partial<HostGate>).listenBeyond !== 'function') {
+    throw new WorldRefusal('this gate cannot listen beyond loopback');
+  }
+  return gate as HostGate;
+}
+
+/** Start serving world `id` to friends. Returns at once.
+ *
+ *  Before anything starts, each a refusal that wrote nothing, held no port and started or
+ *  signalled no process, in this order: an id that is no world's; a build that can host none; a
+ *  `state.json` that cannot be read; a world a newer build recorded (./worlds `newerRefusal`);
+ *  options that do not go together or a name that is no authority; no address to listen on, or
+ *  one that is not this computer's; a certificate or key that cannot be used (./worldCert
+ *  `givenCertificate`); no choice of who may join (given, else recorded, else asked); under
+ *  `password` with none kept, or a new one asked for, a password that is not one.
+ *
+ *  Then the opening, bounded by `LISTED_OPEN_LIMIT_MS`: the shell's own steps under the world's
+ *  port, the time it was served recorded, the world told its certificate's name, and the world
+ *  opened to friends, which is the first moment anything listens beyond loopback. */
+export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serving {
+  const { paths, prepare } = deps;
+  let stopAsked = false;
+  let tellStop: () => void = () => undefined;
+  const stopSignal = new Promise<undefined>((done) => {
+    tellStop = () => done(undefined);
+  });
+  let opening: OpeningWorld | undefined;
+  let friends: Friends | undefined;
+  /** Settles when the step with the host has, while it runs. */
+  let publishing: Promise<void> | undefined;
+  let late = false;
+  let cancelLimit: () => void = () => undefined;
+
+  const closeAll = async (): Promise<void> => {
+    await friends?.close();
+    await opening?.close();
+  };
+  const goOn = (): void => {
+    if (stopAsked) throw new WorldRefusal(STOPPED);
+  };
+  /** The answer to a question, or nothing once a stop was asked for: a stop waits for no answer. */
+  const answered = async (ask: () => Promise<string | undefined>): Promise<string | undefined> => {
+    const answer = await Promise.race([ask(), stopSignal]);
+    goOn();
+    return answer;
+  };
+
+  const run = async (): Promise<Served> => {
+    const dir = worldDir(paths, id);
+    assertBuildHosts(deps.binary, prepare.module);
+    const state = stateOf(dir);
+    const newer = newerRefusal(paths, id, prepare.module);
+    if (newer !== undefined) throw new WorldRefusal(newer);
+    if ((options.cert === undefined) !== (options.key === undefined)) {
+      throw new WorldRefusal('give --cert and --key together, or neither');
+    }
+    const dialled =
+      options.name === undefined
+        ? undefined
+        : dialledName(options.name, () => hostWorldOf(dir).port);
+    const address = listenAddress(options.address, deps.addresses());
+    const certificate =
+      options.cert === undefined || options.key === undefined
+        ? undefined
+        : givenCertificate(options.cert, options.key, { read: deps.read, nowMs: prepare.nowMs });
+    const chosen = options.access ?? state.access ?? (await answered(deps.askAccess));
+    const typed = typeof chosen === 'string' ? chosen.trim().toLowerCase() : undefined;
+    const unchosen = requestRefusal({ access: typed, address }, [address]);
+    if (unchosen !== undefined) throw new WorldRefusal(unchosen);
+    // `requestRefusal` let it through, so it is one of the two rules.
+    const access = typed as AccessRule;
+    let password: string | undefined;
+    if (
+      access === 'password' &&
+      (options.newPassword === true || !passwordKept(dir, prepare.tokens))
+    ) {
+      password = await answered(deps.askPassword);
+      const refused = passwordRefusal(password);
+      if (refused !== undefined) throw new WorldRefusal(refused);
+    }
+
+    // From here the world's port is taken and its files change.
+    goOn();
+    let certified = true;
+    const steps = withWorldCert(dir, worldSteps(paths, id, prepare), prepare.tokens, (why) => {
+      certified = false;
+      deps.warn(`this world has no certificate of its own: ${why}`);
+    });
+    // Where the host listens and the gate in front of it come from the opening itself.
+    let host: Endpoint | undefined;
+    let gate: Gate | undefined;
+    cancelLimit = deps.timer(LISTED_OPEN_LIMIT_MS, () => {
+      late = true;
+      void closeAll().catch(() => undefined);
+    });
+    opening = openWorld(
+      dir,
+      deps.binary,
+      deps.origin,
+      {
+        ...deps.host,
+        startGate: async (given) => {
+          gate = await deps.host.startGate(given);
+          return gate;
+        },
+      },
+      {
+        ...steps,
+        withHost: async (at) => {
+          host = at;
+          let settled: () => void = () => undefined;
+          publishing = new Promise<void>((done) => {
+            settled = done;
+          });
+          try {
+            await steps.withHost?.(at);
+          } finally {
+            publishing = undefined;
+            settled();
+          }
+          // A stop that waited for this step ends the opening here, with the world's records
+          // saying what its data is.
+          goOn();
+        },
+      },
+    );
+    const { port } = await opening.opened;
+    goOn();
+    if (host === undefined || gate === undefined) throw new WorldRefusal(STOPPED);
+    const at: Endpoint = host;
+    await touchPlayed(paths, id, prepare.nowMs(), prepare.files).catch((error: unknown) => {
+      deps.warn(`the time this world was served was not recorded: ${messageOf(error)}`);
+    });
+    goOn();
+    if (certified) {
+      // The refusals of ./worldCert, ./worlds and ./publish hold no key and no token. The next
+      // start tries again.
+      await nameByCertificate(paths, id, at, prepare).catch((error: unknown) => {
+        deps.warn(`this world was not told its name: ${messageOf(error)}`);
+      });
+      goOn();
+    }
+    friends = createFriends({
+      paths,
+      id,
+      host: at,
+      gate: beyondOf(gate),
+      prepare,
+      hash: deps.hash,
+      salt: () => deps.salt(),
+      nowMs: () => deps.nowMs(),
+      page: deps.page,
+      addresses: () => deps.addresses(),
+      ...(certificate === undefined ? {} : { certificate }),
+      ...(dialled === undefined ? {} : { dialled }),
+    });
+    const status: FriendsStatus = await friends.open({
+      access,
+      address,
+      ...(password === undefined ? {} : { password }),
+    });
+    goOn();
+    if (status.open === null) throw new WorldRefusal(STOPPED);
+    const { invite } = status.open;
+    const { fingerprint } = JSON.parse(invite) as { fingerprint?: string };
+    cancelLimit();
+    deps.say(`serving world ${id} (${state.name}) on ${address}:${port}`);
+    deps.say(`invite: ${invite}`);
+    if (fingerprint !== undefined) deps.say(`fingerprint: ${fingerprint}`);
+    return { address, port, invite, ...(fingerprint === undefined ? {} : { fingerprint }) };
+  };
+
+  let finish: () => void = () => undefined;
+  const ended = new Promise<void>((done) => {
+    finish = done;
+  });
+  const opened = run().then(
+    (served) => {
+      // A host that exits by itself takes the listener beyond loopback with it.
+      void opening?.ended.then(closeAll).then(finish, finish);
+      return served;
+    },
+    async (error: unknown) => {
+      cancelLimit();
+      await closeAll().catch(() => undefined);
+      finish();
+      throw new WorldRefusal(
+        late ? `it did not open within ${LISTED_OPEN_LIMIT_MS / 1000} seconds` : messageOf(error),
+      );
+    },
+  );
+  opened.catch(() => undefined);
+
+  let stopping: Promise<void> | undefined;
+  return {
+    opened,
+    ended,
+    stop: () => {
+      stopping ??= (async () => {
+        stopAsked = true;
+        tellStop();
+        await publishing;
+        await closeAll().catch(() => undefined);
+        await ended;
+      })();
+      return stopping;
+    },
+  };
+}
+
+/** Whether `path`, which need not exist, lies in the directory `root` or is it: its parent is
+ *  taken by its real path, so a link that leads there counts. Throws when the parent is not
+ *  there. */
+function insideOf(path: string, root: string): boolean {
+  const real = join(realpathSync(dirname(path)), basename(path));
+  let realRoot = root;
+  try {
+    realRoot = realpathSync(root);
+  } catch {
+    // A root that is not there holds nothing.
+  }
+  return real === realRoot || real.startsWith(realRoot + sep);
+}
+
+const isDirectory = (path: string): boolean =>
+  lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+const present = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+
+/** What a backup keeps of a state: what the data is, and nothing of who may join it. */
+function keptState({ name, module, ordinal, lastPlayed }: WorldState): WorldState {
+  return { name, module, ...(ordinal === undefined ? {} : { ordinal }), lastPlayed };
+}
+
+/** Why the world whose record is `state` is not one a copy is made of or put back from. */
+function unsettled(state: WorldState, what: string): string | undefined {
+  if (state.module === null) return `${what} was never started; start it once first`;
+  if (state.upgrading !== undefined) {
+    return `${what} has an upgrade that did not finish; start it once first`;
+  }
+  return undefined;
+}
+
+/** Copy the closed world `id` to the new directory `to`: its `data/`, its `world.json` and what
+ *  its `state.json` says of the data, and none of its credentials (no owner token, no keys, no
+ *  certificate key, no password record).
+ *
+ *  Refused with nothing written, held or signalled: an id that is no world's; a build with no
+ *  module record; a state that cannot be read; a world a newer build recorded; a world never
+ *  started or with an unfinished upgrade; a `to` inside the worlds or their upgrade copies; a
+ *  `to`, or a `<to>.partial`, that exists. Then the world's port is held for the whole copy
+ *  (./host `takeWorld`): a world being served is refused, and a host a killed command left is
+ *  stopped first. The copy is made in `<to>.partial`, for the user alone, and renamed once its
+ *  `state.json` is written: a `to` that exists is a whole backup. */
+export async function backup(deps: ServerDeps, id: string, to: string): Promise<void> {
+  const { paths, prepare } = deps;
+  const { files } = prepare;
+  const dir = worldDir(paths, id);
+  prepare.module();
+  const before = unsettledOrNewer(dir, stateOf(dir), prepare, 'this world');
+  if (before !== undefined) throw new WorldRefusal(before);
+  const target = resolve(to);
+  const partial = `${target}.partial`;
+  let inside: boolean;
+  try {
+    inside = insideOf(target, paths.worlds) || insideOf(target, paths.backups);
+  } catch {
+    throw new WorldRefusal(`the directory to put the backup in is not there: ${dirname(target)}`);
+  }
+  if (inside) {
+    throw new WorldRefusal("put the backup outside the worlds' own directories");
+  }
+  if (present(target)) throw new WorldRefusal(`${target} is already there; name a new directory`);
+  if (present(partial)) {
+    throw new WorldRefusal(
+      `${partial} is there, left by a backup that did not finish; remove it or name another directory`,
+    );
+  }
+
+  const release = await takeWorld(dir, deps.origin, deps.host);
+  let made = false;
+  try {
+    // Read again with the port held: nothing changes the world from here.
+    const state = stateOf(dir);
+    const since = unsettledOrNewer(dir, state, prepare, 'this world');
+    if (since !== undefined) throw new WorldRefusal(since);
+    const world = recordOf(join(dir, 'world.json'));
+    if (world === undefined) throw new WorldRefusal("this world's world.json cannot be read");
+    mkdirSync(partial, { mode: 0o700 });
+    made = true;
+    await files.copyTree(join(dir, 'data'), join(partial, 'data'));
+    // The file names a process of this computer, and no world's data.
+    await files.removeTree(join(partial, 'data', 'spacetime.pid'));
+    await files.writeWhole(join(partial, 'world.json'), world);
+    await files.writeWhole(join(partial, 'state.json'), JSON.stringify(keptState(state)));
+    await files.rename(partial, target);
+  } catch (error) {
+    if (made) await files.removeTree(partial).catch(() => undefined);
+    throw error instanceof WorldRefusal ? error : new WorldRefusal(messageOf(error));
+  } finally {
+    await release();
+  }
+}
+
+/** `newerRefusalAt` for the directory `dir`, then `unsettled` for its `state`. */
+function unsettledOrNewer(
+  dir: string,
+  state: WorldState,
+  prepare: PrepareDeps,
+  what: string,
+): string | undefined {
+  return newerRefusalAt(dir, prepare.module) ?? unsettled(state, what);
+}
+
+/** Put the data of the backup at `from` in the place of world `id`'s, in a directory that holds
+ *  the world's credentials: its `keys/` and an owner token its key signed. The backup is never
+ *  changed, and the data it replaces is not kept.
+ *
+ *  Refused with nothing written, held or signalled: an id that is no world's; a build with no
+ *  module record; a `from` that is not a whole backup, or one of a world never started, with an
+ *  unfinished upgrade, or of a newer build; no directory for the world; a state there that
+ *  cannot be read, or of a newer build; missing keys; an owner token that is missing, unusable
+ *  or another key's; a backup of another world's database.
+ *
+ *  Then, with the world's port held (./host `takeWorld`): its `state.json` is removed, so until
+ *  the restore has finished no start opens the world, and `putBack` writes the state last: the
+ *  backup's, with the choice of who may join and the player the directory had. A restore that
+ *  was cut short is finished by running it again. */
+export async function restore(deps: ServerDeps, id: string, from: string): Promise<void> {
+  const { paths, prepare } = deps;
+  const { files } = prepare;
+  const dir = worldDir(paths, id);
+  prepare.module();
+  const source = resolve(from);
+  const notBackup = (): WorldRefusal =>
+    new WorldRefusal(
+      `${source} is not a backup: it holds no whole state.json, world.json and data`,
+    );
+  const kept = parseWorldState(recordOf(join(source, 'state.json')) ?? '');
+  const worldText = recordOf(join(source, 'world.json'));
+  if (kept === undefined || worldText === undefined || !isDirectory(join(source, 'data'))) {
+    throw notBackup();
+  }
+  let db: string;
+  try {
+    db = parseWorld(worldText).db;
+  } catch {
+    throw notBackup();
+  }
+  const refusedBackup =
+    unsettled(kept, 'the world of this backup') ?? newerRefusalAt(source, prepare.module);
+  if (refusedBackup !== undefined) throw new WorldRefusal(refusedBackup);
+  if (!isDirectory(dir)) {
+    throw new WorldRefusal(
+      `there is no directory for this world; make ${dir} and put the world's credentials there (keys, owner-token, tls)`,
+    );
+  }
+  const had = present(join(dir, 'state.json')) ? stateOf(dir) : undefined;
+  const newer = newerRefusalAt(dir, prepare.module);
+  if (newer !== undefined) throw new WorldRefusal(newer);
+  if (!present(join(dir, 'keys', 'id_ecdsa')) || !present(join(dir, 'keys', 'id_ecdsa.pub'))) {
+    throw new WorldRefusal(
+      `the world's keys are missing: put its keys directory (id_ecdsa, id_ecdsa.pub) in ${dir}`,
+    );
+  }
+  let token: string | undefined;
+  try {
+    token = readOwnerToken(dir, prepare.tokens);
+  } catch (error) {
+    throw error instanceof WorldRefusal ? error : new WorldRefusal(messageOf(error));
+  }
+  if (token === undefined) {
+    throw new WorldRefusal(`the world's owner token is missing: put its owner-token in ${dir}`);
+  }
+  if (tokenIdentity(token, publicKeyOf(dir)) === undefined) {
+    throw new WorldRefusal("the world's owner token was not made by the world's keys");
+  }
+  const ownWorld = present(join(dir, 'world.json')) ? hostWorldOf(dir).db : `world-${id}`;
+  if (db !== ownWorld) {
+    throw new WorldRefusal('this backup is of another world');
+  }
+  if (!present(join(dir, 'tls', 'key.pem'))) {
+    deps.warn(
+      `${join('tls', 'key.pem')} is not in ${dir}: the next start makes the world a new certificate, and every invite given out ends`,
+    );
+  }
+
+  if (!present(join(dir, 'world.json'))) await files.writeWhole(join(dir, 'world.json'), worldText);
+  const release = await takeWorld(dir, deps.origin, deps.host);
+  try {
+    await files.removeTree(join(dir, 'state.json'));
+    // The next start tells the world its certificate's name again.
+    await files.removeTree(join(dir, 'tls', 'named'));
+    const state: WorldState = {
+      ...keptState(kept),
+      ...(had?.player === undefined ? {} : { player: had.player }),
+      ...(had?.access === undefined ? {} : { access: had.access }),
+    };
+    await putBack(dir, join(source, 'data'), state, files);
+  } catch (error) {
+    throw error instanceof WorldRefusal ? error : new WorldRefusal(messageOf(error));
+  } finally {
+    await release();
+  }
+}

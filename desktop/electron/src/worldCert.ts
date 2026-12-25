@@ -287,7 +287,8 @@ export function givenCertificate(
   } catch {
     // A key of a kind the certificate cannot be checked against is not its key.
   }
-  if (!pair) throw new WorldRefusal(`the certificate in ${certPath} is not for the key in ${keyPath}`);
+  if (!pair)
+    throw new WorldRefusal(`the certificate in ${certPath} is not for the key in ${keyPath}`);
   const now = deps.nowMs();
   if (certificate.validToDate.getTime() < now) {
     throw new WorldRefusal(`the certificate in ${certPath} has expired`);
