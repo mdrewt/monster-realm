@@ -94,6 +94,8 @@ interface WorldState {
   readonly lastPlayed: number | null;
   readonly upgrading?: string;
   readonly player?: string;
+  /** The release ordinal of the build that recorded `module`. */
+  readonly ordinal?: number;
 }
 
 interface CreatedWorld {
@@ -324,6 +326,15 @@ function embeddedHash(): string {
     throw new Error(`${MODULE_JSON} names no module hash`);
   }
   return sha256;
+}
+
+/** The release ordinal the build records beside that hash. */
+function embeddedOrdinal(): number {
+  const { ordinal } = JSON.parse(readFileSync(MODULE_JSON, 'utf8')) as { ordinal?: unknown };
+  if (typeof ordinal !== 'number' || !Number.isSafeInteger(ordinal) || ordinal < 1) {
+    throw new Error(`${MODULE_JSON} names no release ordinal: ${JSON.stringify(ordinal)}`);
+  }
+  return ordinal;
 }
 
 // --- Tokens and the host --------------------------------------------------------------------
@@ -1120,4 +1131,57 @@ test('[lpw-18.1] a world made before certificates gets one at its next open', as
   await openListed(await startApp(userDataDir), world);
   expect(existsSync(tlsPath(world.dir, 'key.pem')), 'the key').toBe(true);
   expect(existsSync(tlsPath(world.dir, 'cert.pem')), 'the certificate').toBe(true);
+});
+
+test("[wr261225-a.2] the build records an ordinal beside its module's hash, and a created world records it with the module", async () => {
+  test.setTimeout(300_000);
+  const recorded = { module: embeddedHash(), ordinal: embeddedOrdinal() };
+  const userDataDir = freshUserDataDir();
+  const world = await createdEarlier(userDataDir, 'Fern Hollow');
+  const { ordinal, ...rest } = readState(world.dir);
+  expect({ module: rest.module, ordinal }, 'after the creation').toEqual(recorded);
+
+  // With no ordinal on file, only the end of the upgrade can have put it there.
+  writeState(world.dir, { ...rest, module: OTHER_MODULE });
+  await openListed(await startApp(userDataDir), world);
+  expect(readState(world.dir), 'after an upgrade').toMatchObject(recorded);
+});
+
+test('[wr261225-a.1] a world last played on a newer build is refused from the list and left as it was', async () => {
+  test.setTimeout(300_000);
+  const ordinal = embeddedOrdinal();
+  const userDataDir = freshUserDataDir();
+  const world = await createdEarlier(userDataDir, 'Fern Hollow');
+  mkdirSync(world.backup, { recursive: true });
+  writeFileSync(join(world.backup, 'kept'), 'the copy of an earlier upgrade');
+  writeState(world.dir, {
+    ...readState(world.dir),
+    module: OTHER_MODULE,
+    ordinal: ordinal + 1,
+  });
+  const dirBefore = snapshot(world.dir);
+  const backupsBefore = snapshot(backupsRoot(userDataDir));
+
+  const running = await startApp(userDataDir);
+  const launcher = await launcherReady(running);
+  await worldButton(launcher, world).click();
+  await expect
+    .poll(() => worldStatus(launcher), {
+      message: 'the launcher says the world is from a newer version',
+      timeout: PUBLISH_MS,
+    })
+    .toMatch(new RegExp(`^${CANNOT_OPEN}: .*last played on a newer version of the game`));
+  await holdFor(HOLD_MS, (read) => {
+    expect(processesHolding(world.data), `read ${read + 1}: no host`).toEqual([]);
+    expect(pagesAt(running, APP_ORIGIN), `read ${read + 1}: no game window`).toEqual([]);
+  });
+  await expect(worldButton(launcher, world), 'the world is still listed').toContainText(world.name);
+  await quit(running);
+  expect(snapshot(world.dir), 'the world is unchanged').toEqual(dirBefore);
+  expect(snapshot(backupsRoot(userDataDir)), 'the copies are unchanged').toEqual(backupsBefore);
+
+  // The ordinal was the obstacle: recorded as this build's own again, the world opens.
+  writeState(world.dir, { ...readState(world.dir), module: embeddedHash(), ordinal });
+  await openListed(await startApp(userDataDir), world);
+  await expectEarlierDataKept(world);
 });

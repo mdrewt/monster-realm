@@ -44,6 +44,11 @@ const GAME_ORIGIN = 'mr://app';
 /** A recorded module hash that is no build's. */
 const OTHER_MODULE = '0'.repeat(64);
 
+/** A recorded release ordinal above any build's. */
+const NEWER_ORDINAL = Number.MAX_SAFE_INTEGER;
+
+const NEWER_VERSION =
+  /^this build cannot open this world: .*last played on a newer version of the game/;
 const CHOOSE_FIRST = 'choose who may join first: Open or Password';
 const NO_CERTIFICATE = /^this world cannot be opened to friends: \S/;
 /** Refusals that end by themselves shortly after a world was closed. */
@@ -843,6 +848,41 @@ test.describe('a world not open to friends', () => {
     const loopback = { address: '127.0.0.1', port: host().world.port };
     expect(await tcpAnswer(loopback), 'loopback').toBe('connected');
     for (const to of beyond()) expect(await tcpAnswer(to), to.address).toBe('ECONNREFUSED');
+  });
+
+  // Before the tests that break the world's key: without one the panel refuses for that first.
+  test('[wr261225-a.1] a world last played on a newer build is refused from Play and open to friends too, and nothing starts', async () => {
+    test.setTimeout(TEST_MS);
+    const { world } = host();
+    const { userDataDir } = host().running;
+    await quit(host().running);
+    const statePath = join(world.dir, 'state.json');
+    const original = readFileSync(statePath, 'utf8');
+    const newer = JSON.stringify({ ...readState(world.dir), ordinal: NEWER_ORDINAL });
+    writeFileSync(statePath, newer);
+    try {
+      host().running = await startApp(userDataDir);
+      const { running } = host();
+      const launcher = await backToList(host());
+      await expect(
+        launcher.locator(`button[data-friends="${world.id}"]`),
+        'the world is listed with its friends settings',
+      ).toBeVisible();
+      const panel = await friendsPanel(host());
+      await panel.locator('input[name="access"][value="open"]').check();
+      await action(panel, 'open-friends').click();
+      await expect
+        .poll(() => said(panel, FRIENDS_LINE), {
+          message: 'the panel says the world is from a newer version',
+          timeout: PUBLISH_MS,
+        })
+        .toMatch(NEWER_VERSION);
+      await expectNoGame(running);
+      expect(processesHolding(world.data), 'no host was started').toEqual([]);
+      expect(readFileSync(statePath, 'utf8'), 'state.json is unchanged').toBe(newer);
+    } finally {
+      writeFileSync(statePath, original);
+    }
   });
 
   test('[lpw-14.9] a world with no usable certificate says why it cannot be opened, and nothing starts', async () => {

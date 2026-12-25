@@ -49,6 +49,7 @@ import {
   parseWorldState,
   readForUserAlone,
   readOwnerToken,
+  recordAccess,
   removeWorld,
   ruleInForce,
   type TokenDeps,
@@ -148,13 +149,25 @@ function expectNoSecret(text: string): void {
 
 const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
 
-function moduleOf(text: string): EmbeddedModule {
+function moduleOf(text: string, ordinal: number): EmbeddedModule {
   const bytes = Buffer.from(text);
-  return { sha256: sha256(bytes), bytes: () => bytes };
+  return { sha256: sha256(bytes), ordinal, bytes: () => bytes };
 }
 
-const OLD = moduleOf('the old module');
-const NEW = moduleOf('the new module');
+const OLD = moduleOf('the old module', 6);
+const NEW = moduleOf('the new module', 7);
+
+/** JSON values that are no release ordinal: only a safe integer of at least 1 is one. */
+const BAD_ORDINALS = [
+  { label: 'zero', json: '0' },
+  { label: 'a negative number', json: '-1' },
+  { label: 'a fraction', json: '1.5' },
+  { label: 'a number past the safe integers', json: '9007199254740992' },
+  { label: 'a number past every double', json: '1e999' },
+  { label: 'text', json: '"3"' },
+  { label: 'null', json: 'null' },
+  { label: 'a boolean', json: 'true' },
+];
 
 // --- files ------------------------------------------------------------------------------------
 
@@ -497,6 +510,10 @@ describe('parseWorldState', () => {
     { label: 'an upgrade under way', state: { ...LEAST, module: HASH, upgrading: HASH } },
     { label: 'a player', state: { ...LEAST, player: HASH } },
     { label: 'every key', state: { ...LEAST, module: HASH, upgrading: HASH, player: HASH } },
+    {
+      label: 'an upgrade under way from a recorded release',
+      state: { ...LEAST, module: HASH, ordinal: 3, upgrading: HASH },
+    },
   ])('[lpw-13.3] reads $label', ({ state }) => {
     expect(parseWorldState(JSON.stringify(state))).toEqual(state);
   });
@@ -506,6 +523,10 @@ describe('parseWorldState', () => {
     { label: 'no module', state: { name: 'w', lastPlayed: null } },
     { label: 'no lastPlayed', state: { name: 'w', module: null } },
     { label: 'an extra key', state: { ...LEAST, token: 'x' } },
+    {
+      label: 'an extra key beside an ordinal',
+      state: { ...LEAST, module: HASH, ordinal: 3, token: 'x' },
+    },
     { label: 'a numeric name', state: { ...LEAST, name: 7 } },
     { label: 'a refused name', state: { ...LEAST, name: 'a'.repeat(41) } },
     { label: 'a numeric module', state: { ...LEAST, module: 7 } },
@@ -536,6 +557,24 @@ describe('parseWorldState', () => {
 
   it.each(['allowlist', 'Open', '', null, 1])('[lpw-14.8] refuses the choice %j', (access) => {
     expect(parseWorldState(JSON.stringify({ ...LEAST, access }))).toBeUndefined();
+  });
+
+  it.each([
+    1,
+    Number.MAX_SAFE_INTEGER,
+  ])('[wr261225-a.2] reads the release ordinal %i', (ordinal) => {
+    const state = { ...LEAST, module: HASH, ordinal };
+    expect(parseWorldState(JSON.stringify(state))).toStrictEqual(state);
+  });
+
+  it.each(BAD_ORDINALS)('[wr261225-a.2] refuses a release ordinal that is $label', ({ json }) => {
+    const text = `{"name":"w","module":"${HASH}","lastPlayed":null,"ordinal":${json}}`;
+    expect(parseWorldState(text)).toBeUndefined();
+  });
+
+  it('[wr261225-a.3] reads a state with no release ordinal as one with none', () => {
+    const state = { ...LEAST, module: HASH };
+    expect(parseWorldState(JSON.stringify(state))).toStrictEqual(state);
   });
 });
 
@@ -943,14 +982,14 @@ describe('embeddedModule', () => {
   }
 
   it('[lpw-13.1] gives the bytes whose hash module.json names', () => {
-    const description = JSON.stringify({ sha256: sha256(WASM), profile: 'world' });
+    const description = JSON.stringify({ sha256: sha256(WASM), profile: 'world', ordinal: 1 });
     const embedded = embeddedModule(moduleDirectory(description, WASM));
     expect(embedded.sha256).toBe(sha256(WASM));
     expect(Buffer.from(embedded.bytes()).equals(WASM)).toBe(true);
   });
 
   it('[lpw-13.1] refuses bytes of another hash', () => {
-    const description = JSON.stringify({ sha256: sha256(WASM), profile: 'world' });
+    const description = JSON.stringify({ sha256: sha256(WASM), profile: 'world', ordinal: 1 });
     const embedded = embeddedModule(moduleDirectory(description, Buffer.from('other')));
     thrownRefusal(() => embedded.bytes());
   });
@@ -961,23 +1000,47 @@ describe('embeddedModule', () => {
   });
 
   it('[lpw-13.1] refuses a description with no module beside it', () => {
-    const dir = moduleDirectory(JSON.stringify({ sha256: sha256(WASM), profile: 'world' }));
-    thrownRefusal(() => embeddedModule(dir).bytes());
+    const description = JSON.stringify({ sha256: sha256(WASM), profile: 'world', ordinal: 1 });
+    const embedded = embeddedModule(moduleDirectory(description));
+    thrownRefusal(() => embedded.bytes());
   });
 
   it.each([
     { label: 'text that is not JSON', text: '{' },
     { label: 'null', text: 'null' },
-    { label: 'no hash', text: '{"profile":"world"}' },
-    { label: 'no profile', text: JSON.stringify({ sha256: sha256(WASM) }) },
+    { label: 'no hash', text: '{"profile":"world","ordinal":1}' },
+    { label: 'no profile', text: JSON.stringify({ sha256: sha256(WASM), ordinal: 1 }) },
     {
       label: 'a hash of 63 digits',
-      text: JSON.stringify({ sha256: sha256(WASM).slice(1), profile: 'world' }),
+      text: JSON.stringify({ sha256: sha256(WASM).slice(1), profile: 'world', ordinal: 1 }),
     },
-    { label: 'a numeric hash', text: '{"sha256":7,"profile":"world"}' },
-    { label: 'a numeric profile', text: JSON.stringify({ sha256: sha256(WASM), profile: 7 }) },
+    { label: 'a numeric hash', text: '{"sha256":7,"profile":"world","ordinal":1}' },
+    {
+      label: 'a numeric profile',
+      text: JSON.stringify({ sha256: sha256(WASM), profile: 7, ordinal: 1 }),
+    },
   ])('[lpw-13.1] refuses a module.json holding $label', ({ text }) => {
     thrownRefusal(() => embeddedModule(moduleDirectory(text, WASM)));
+  });
+
+  it.each([
+    1,
+    Number.MAX_SAFE_INTEGER,
+  ])('[wr261225-a.2] gives the release ordinal %i module.json names', (ordinal) => {
+    const description = JSON.stringify({ sha256: sha256(WASM), profile: 'world', ordinal });
+    expect(embeddedModule(moduleDirectory(description, WASM)).ordinal).toBe(ordinal);
+  });
+
+  it('[wr261225-a.2] refuses a module.json with no release ordinal', () => {
+    const description = JSON.stringify({ sha256: sha256(WASM), profile: 'world' });
+    thrownRefusal(() => embeddedModule(moduleDirectory(description, WASM)));
+  });
+
+  it.each(BAD_ORDINALS)('[wr261225-a.2] refuses a module.json whose release ordinal is $label', ({
+    json,
+  }) => {
+    const description = `{"sha256":"${sha256(WASM)}","profile":"world","ordinal":${json}}`;
+    thrownRefusal(() => embeddedModule(moduleDirectory(description, WASM)));
   });
 });
 
@@ -1035,7 +1098,26 @@ describe('the steps of a creation', () => {
     });
     await open(world, prepareDeps(NEW, host));
     expect(seen).toEqual([null, null]);
-    expect(stateOf(world)).toEqual({ name: 'My world', module: NEW.sha256, lastPlayed: null });
+    expect(stateOf(world)).toEqual({
+      name: 'My world',
+      module: NEW.sha256,
+      ordinal: NEW.ordinal,
+      lastPlayed: null,
+    });
+  });
+
+  it('[wr261225-a.2] records the module and its release ordinal in one write', async () => {
+    const world = await newWorld();
+    const { files, states } = recordedStates();
+    await open(world, prepareDeps(NEW, fakeHost(world), files));
+    expect(stateOf(world)).toEqual({
+      name: 'My world',
+      module: NEW.sha256,
+      ordinal: NEW.ordinal,
+      lastPlayed: null,
+    });
+    expect(states.at(-1)).toEqual(stateOf(world));
+    expect(mispaired(states)).toEqual([]);
   });
 
   it('[lpw-13.1] uses the token on file, not a new one, when a creation is taken up again', async () => {
@@ -1102,7 +1184,8 @@ describe('the steps of a creation', () => {
     const bytes = (): Uint8Array => {
       throw new WorldRefusal('the embedded module is damaged');
     };
-    await refusalOf(open(world, prepareDeps({ sha256: NEW.sha256, bytes }, host)));
+    const damaged = { sha256: NEW.sha256, ordinal: NEW.ordinal, bytes };
+    await refusalOf(open(world, prepareDeps(damaged, host)));
     expect(host.calls).toEqual([]);
     expect(stateOf(world).module).toBeNull();
   });
@@ -1381,6 +1464,31 @@ function notedFiles(): { files: WorldFiles; ops: string[] } {
   };
 }
 
+/** `nodeWorldFiles` with every state written to a `state.json` noted. */
+function recordedStates(): { files: WorldFiles; states: WorldState[] } {
+  const real = nodeWorldFiles();
+  const states: WorldState[] = [];
+  return {
+    states,
+    files: {
+      ...real,
+      writeWhole: (path, text) => {
+        if (basename(path) === 'state.json') states.push(JSON.parse(text) as WorldState);
+        return real.writeWhole(path, text);
+      },
+    },
+  };
+}
+
+const ORDINAL_OF: Readonly<Record<string, number>> = {
+  [OLD.sha256]: OLD.ordinal,
+  [NEW.sha256]: NEW.ordinal,
+};
+
+/** The states whose ordinal is not that of their module's build; none belongs to no module. */
+const mispaired = (states: readonly WorldState[]): WorldState[] =>
+  states.filter(({ module, ordinal }) => ordinal !== ORDINAL_OF[module ?? '']);
+
 describe('the steps of an upgrade', () => {
   it('[lpw-13.4] copies the whole data before the host starts, and changes nothing else', async () => {
     const world = makeWorld();
@@ -1450,7 +1558,7 @@ describe('the steps of an upgrade', () => {
     const world = makeWorld({ player: PLAYER });
     const before = stateOf(world);
     await openClean(world, NEW);
-    expect(stateOf(world)).toEqual({ ...before, module: NEW.sha256 });
+    expect(stateOf(world)).toEqual({ ...before, module: NEW.sha256, ordinal: NEW.ordinal });
   });
 
   it('[lpw-13.4] keeps the backup of the old data after the upgrade', async () => {
@@ -1483,7 +1591,8 @@ describe('the steps of an upgrade', () => {
     const bytes = (): Uint8Array => {
       throw new WorldRefusal('the embedded module is damaged');
     };
-    await refusalOf(open(world, prepareDeps({ sha256: NEW.sha256, bytes }, host)));
+    const damaged = { sha256: NEW.sha256, ordinal: NEW.ordinal, bytes };
+    await refusalOf(open(world, prepareDeps(damaged, host)));
     expect(host.calls).toEqual([]);
     expect(stateOf(world)).toEqual(before);
   });
@@ -1588,7 +1697,12 @@ describe('a refused upgrade', () => {
     await refusalOf(openClean(world, NEW));
     await openClean(world, NEW);
     expect(programOf(world)).toBe(NEW.sha256);
-    expect(stateOf(world)).toEqual({ name: 'My world', module: NEW.sha256, lastPlayed: 1_000 });
+    expect(stateOf(world)).toEqual({
+      name: 'My world',
+      module: NEW.sha256,
+      ordinal: NEW.ordinal,
+      lastPlayed: 1_000,
+    });
   });
 
   it('[lpw-13.5] the build whose module the world has restores it and opens it', async () => {
@@ -1688,6 +1802,220 @@ describe('a refused upgrade', () => {
       'syncContent',
       'setAccess',
     ]);
+  });
+});
+
+// --- the order of releases --------------------------------------------------------------------
+
+describe('a world last played on a newer version of the game', () => {
+  /** What `NEW` leaves in the state of a world it published. */
+  const PLAYED_ON_NEW = { module: NEW.sha256, ordinal: NEW.ordinal };
+
+  /** A world in `state` with an earlier backup. */
+  function worldWithBackup(state: Partial<WorldState>): Fixture {
+    const world = makeWorld(state);
+    makeBackup(world);
+    return world;
+  }
+
+  /** `OLD` refuses `world` before its host starts, with no file operation, no session and every
+   *  file of the worlds and of the backups as it was. `prepared` may wrap the steps. */
+  async function expectRefusedUntouched(
+    world: Fixture,
+    prepared: (steps: ReturnType<typeof worldSteps>) => ReturnType<typeof worldSteps> = (steps) =>
+      steps,
+  ): Promise<void> {
+    const before = [tree(world.paths.worlds), tree(world.paths.backups)];
+    const host = fakeHost(world);
+    const { files, ops } = notedFiles();
+    const steps = prepared(worldSteps(world.paths, world.id, prepareDeps(OLD, host, files)));
+    const message = await refusalOf(Promise.resolve(steps.beforeHost?.()));
+    expect(message.startsWith(`${CANNOT_OPEN}: `)).toBe(true);
+    expect(message).toMatch(/last played on a newer version of the game/);
+    expect(ops).toEqual([]);
+    expect(host.opened).toEqual([]);
+    expect(host.calls).toEqual([]);
+    expect([tree(world.paths.worlds), tree(world.paths.backups)]).toEqual(before);
+  }
+
+  it.each([
+    { label: 'another module', state: PLAYED_ON_NEW },
+    { label: "this build's module", state: { module: OLD.sha256, ordinal: OLD.ordinal + 1 } },
+    { label: 'an unfinished upgrade', state: { ...PLAYED_ON_NEW, upgrading: 'c3'.repeat(32) } },
+    {
+      label: 'the largest ordinal',
+      state: { module: NEW.sha256, ordinal: Number.MAX_SAFE_INTEGER },
+    },
+  ])('[wr261225-a.1] is refused and left as it was with $label', async ({ state }) => {
+    await expectRefusedUntouched(worldWithBackup(state));
+  });
+
+  it('[wr261225-a.1] is refused with the leftovers of a restore still there', async () => {
+    const world = worldWithBackup(PLAYED_ON_NEW);
+    for (const name of ['data.restoring', 'data.failed']) {
+      mkdirSync(join(world.dir, name));
+      writeFileSync(join(world.dir, name, 'half'), 'half');
+    }
+    await expectRefusedUntouched(world);
+  });
+
+  it('[wr261225-a.1] is refused with its certificate left as it was', async () => {
+    const world = worldWithBackup(PLAYED_ON_NEW);
+    ensureWorldCert(world.dir, TOKENS);
+    const report = vi.fn((_message: string): void => undefined);
+    await expectRefusedUntouched(world, (steps) => withWorldCert(world.dir, steps, TOKENS, report));
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('[wr261225-a.1] still opens, once refused, on the version it was last played on', async () => {
+    const world = worldWithBackup(PLAYED_ON_NEW);
+    await expectRefusedUntouched(world);
+    const host = fakeHost(world);
+    await open(world, prepareDeps(NEW, host));
+    expect(host.opened).toEqual([]);
+  });
+
+  it('[wr261225-a.1] is listed by its name once refused, and can be removed', async () => {
+    const world = worldWithBackup(PLAYED_ON_NEW);
+    await expectRefusedUntouched(world);
+    expect(listWorlds(world.paths)).toStrictEqual([
+      { id: ID, name: 'My world', lastPlayed: 1_000, readable: true },
+    ]);
+    await removeWorld(world.paths, world.id, nodeWorldFiles());
+    expect(readdirSync(world.paths.worlds)).toEqual([]);
+    expect(readdirSync(world.paths.backups)).toEqual([]);
+  });
+});
+
+describe('the release ordinal on record', () => {
+  it('[wr261225-a.2] stays that of the old module, with it, until the upgrade ends', async () => {
+    const world = makeWorld({ ordinal: OLD.ordinal });
+    const before = stateOf(world);
+    const seen: WorldState[] = [];
+    const host = fakeHost(world, {
+      onCall: ({ name }) => {
+        if (name === 'upgradeDatabase') seen.push(stateOf(world));
+      },
+    });
+    const { files, states } = recordedStates();
+    await open(world, prepareDeps(NEW, host, files));
+    expect(seen).toEqual([{ ...before, upgrading: NEW.sha256 }]);
+    expect(stateOf(world)).toEqual({ ...before, module: NEW.sha256, ordinal: NEW.ordinal });
+    expect(states.at(-1)).toEqual(stateOf(world));
+    expect(mispaired(states)).toEqual([]);
+  });
+
+  it('[wr261225-a.2] stays that of the old module after a refused upgrade', async () => {
+    const world = makeWorld({ ordinal: OLD.ordinal });
+    const before = stateOf(world);
+    const host = fakeHost(world, { refuse: 'upgradeDatabase' });
+    await refusalOf(open(world, prepareDeps(NEW, host)));
+    expect(stateOf(world)).toEqual({ ...before, upgrading: NEW.sha256 });
+  });
+
+  it('[wr261225-a.2] is that of the data a restore put back', async () => {
+    const { world, before } = await refusedUpgrade({ ordinal: OLD.ordinal });
+    await refusalOf(beforeHost(world, prepareDeps(NEW, fakeHost(world))));
+    expect(tree(world.data)).toEqual(before);
+    expect(stateOf(world)).toEqual({
+      name: 'My world',
+      module: OLD.sha256,
+      ordinal: OLD.ordinal,
+      lastPlayed: 1_000,
+    });
+  });
+
+  it.each([
+    {
+      label: 'touchPlayed',
+      changed: { lastPlayed: NOW },
+      rewrite: async ({ paths, id }: Fixture): Promise<void> => {
+        await touchPlayed(paths, id, NOW, nodeWorldFiles());
+      },
+    },
+    {
+      label: 'recordAccess',
+      changed: { access: 'password' },
+      rewrite: async ({ paths, id }: Fixture): Promise<void> => {
+        await recordAccess(paths, id, 'password', nodeWorldFiles());
+      },
+    },
+    {
+      label: 'admitPlayer',
+      changed: { player: PLAYER },
+      rewrite: async (world: Fixture): Promise<void> => {
+        const deps = prepareDeps(OLD, fakeHost(world));
+        await admitPlayer(world.paths, world.id, HOST_AT, [PLAYER_TOKEN], deps);
+      },
+    },
+  ])('[wr261225-a.2] is kept by $label', async ({ changed, rewrite }) => {
+    const world = makeWorld({ ordinal: OLD.ordinal });
+    const before = stateOf(world);
+    await rewrite(world);
+    expect(stateOf(world)).toEqual({ ...before, ...changed });
+  });
+
+  /** Opening a world in `state` with `embedded` copies its data, marks it, publishes, syncs and
+   *  records the module with its ordinal. */
+  async function expectUpgraded(
+    state: Partial<WorldState>,
+    embedded: EmbeddedModule,
+  ): Promise<void> {
+    const world = makeWorld(state);
+    makeBackup(world);
+    const before = stateOf(world);
+    const data = tree(world.data);
+    const seen: WorldState[] = [];
+    const host = fakeHost(world, {
+      onCall: () => {
+        seen.push(stateOf(world));
+      },
+    });
+    await open(world, prepareDeps(embedded, host));
+    expect(tree(world.backup)).toEqual(data);
+    const owner = { db: `world-${ID}`, token: OWNER_TOKEN };
+    const wasm = Buffer.from(embedded.bytes()).toString('utf8');
+    expect(host.calls).toEqual([
+      { name: 'upgradeDatabase', ...owner, wasm },
+      { name: 'syncContent', ...owner },
+    ]);
+    const marked = { ...before, upgrading: embedded.sha256 };
+    expect(seen).toEqual([marked, marked]);
+    expect(stateOf(world)).toEqual({
+      ...before,
+      module: embedded.sha256,
+      ordinal: embedded.ordinal,
+    });
+  }
+
+  it('[wr261225-a.3] a world with none is upgraded by a build of the lowest', async () => {
+    await expectUpgraded({}, moduleOf('the new module', 1));
+  });
+
+  it.each([
+    { label: 'none', state: {} },
+    { label: 'a lower one', state: { ordinal: OLD.ordinal - 1 } },
+  ])("[wr261225-a.3] a world with $label and this build's module opens with nothing written", async ({
+    state,
+  }) => {
+    const world = makeWorld(state);
+    const text = readFileSync(join(world.dir, 'state.json'));
+    const host = fakeHost(world);
+    const { files, ops } = notedFiles();
+    await open(world, prepareDeps(OLD, host, files));
+    expect(ops).toEqual([]);
+    expect(host.opened).toEqual([]);
+    expect(host.calls).toEqual([]);
+    expect(readFileSync(join(world.dir, 'state.json'))).toEqual(text);
+  });
+
+  it.each([
+    { label: 'the same', ordinal: NEW.ordinal },
+    { label: 'a lower', ordinal: OLD.ordinal },
+  ])('[wr261225-a.4] a world with $label ordinal and another module is upgraded', async ({
+    ordinal,
+  }) => {
+    await expectUpgraded({ ordinal }, NEW);
   });
 });
 
