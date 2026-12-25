@@ -1,7 +1,16 @@
 // Opening a world to friends and closing it again: what refuses it, the order of an opening, the
 // invite, the end of an opening that is closed part-way, and the owner calls behind the door.
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { type NetworkInterfaceInfo, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -25,8 +34,11 @@ import { certificateFingerprint, ensureWorldCert } from './worldCert';
 import { type DoorAnswer, type HashPassword, keepPassword, keptPassword } from './worldDoor';
 import {
   type AccessRule,
+  CANNOT_OPEN,
   changeRule,
+  type EmbeddedModule,
   inTurn,
+  newerRefusal,
   nodeTokenDeps,
   nodeWorldFiles,
   type PrepareDeps,
@@ -188,6 +200,8 @@ interface RigOptions {
   readonly joined?: Promise<void>;
   /** Whether the friends window is there; it is when not given. */
   readonly beside?: () => boolean;
+  /** The build's module; it cannot be read when not given. */
+  readonly module?: () => EmbeddedModule;
 }
 
 interface Told {
@@ -239,9 +253,11 @@ function rigFor(world: Fixture, options: RigOptions = {}) {
   const prepare: PrepareDeps = {
     files: nodeWorldFiles(),
     tokens: TOKENS,
-    module: () => {
-      throw new WorldRefusal('no module is needed here');
-    },
+    module:
+      options.module ??
+      (() => {
+        throw new WorldRefusal('no module is needed here');
+      }),
     nowMs: () => NOW,
     session: async () => {
       sessions += 1;
@@ -399,8 +415,20 @@ const NO_CHOICE = [
 ] as unknown as readonly { readonly label: string; readonly request: FriendsRequest }[];
 
 describe('openRefusal', () => {
-  const refusal = (world: Fixture, request: FriendsRequest): string | undefined =>
-    openRefusal(world.paths, ID, request, TOKENS, ADDRESSES);
+  /** The module of the build that is asked. */
+  const BUILD: EmbeddedModule = {
+    sha256: 'b0'.repeat(32),
+    ordinal: 7,
+    bytes: () => {
+      throw new Error('no bytes are needed here');
+    },
+  };
+  const refusal = (
+    world: Fixture,
+    request: FriendsRequest,
+    module: () => EmbeddedModule = () => BUILD,
+  ): string | undefined =>
+    openRefusal(world.paths, ID, request, { tokens: TOKENS, module }, ADDRESSES);
 
   it.each(NO_CHOICE)('[lpw-14.1] asks the host to choose when access is $label', ({ request }) => {
     expect(refusal(makeWorld(), request)).toBe(CHOOSE);
@@ -460,6 +488,126 @@ describe('openRefusal', () => {
     const world = makeWorld();
     spoilCertificate(world);
     expect(refusal(world, NO_PASSWORD)?.startsWith(NO_CERTIFICATE)).toBe(true);
+  });
+
+  /** A world last played on the release after `BUILD`'s; it has no certificate. */
+  const newerWorld = (): Fixture => makeWorld({ ordinal: BUILD.ordinal + 1 });
+
+  /** Every entry of the world's directory, with the bytes of each file. */
+  function filesOf(world: Fixture): Record<string, string> {
+    const found: Record<string, string> = {};
+    for (const entry of readdirSync(world.dir, { recursive: true, withFileTypes: true })) {
+      const path = join(entry.parentPath, entry.name);
+      found[path] = entry.isFile() ? readFileSync(path).toString('base64') : 'directory';
+    }
+    return found;
+  }
+
+  /** What `refusal` answers, having changed nothing of the world. */
+  function untouchedRefusal(world: Fixture, request: FriendsRequest): string | undefined {
+    const before = filesOf(world);
+    const answer = refusal(world, request);
+    expect(filesOf(world)).toEqual(before);
+    return answer;
+  }
+
+  /** `request` is refused in the words for a world of a later release, and changes nothing. */
+  function expectNewer(world: Fixture, request: FriendsRequest): void {
+    const answer = untouchedRefusal(world, request);
+    expect(answer?.startsWith(`${CANNOT_OPEN}: `)).toBe(true);
+    expect(answer).toMatch(/last played on a newer version of the game/);
+    expect(answer).toBe(newerRefusal(world.paths, ID, () => BUILD));
+  }
+
+  function expectCertificateMade(world: Fixture): void {
+    for (const name of ['key.pem', 'cert.pem']) {
+      expect(existsSync(join(world.dir, 'tls', name))).toBe(true);
+    }
+  }
+
+  it('[wr261225-a.5] refuses a world of a newer version and makes it no certificate', () => {
+    const world = newerWorld();
+    expectNewer(world, OPEN);
+    expect(existsSync(join(world.dir, 'tls'))).toBe(false);
+  });
+
+  it.each([
+    {
+      label: 'a file in place of tls',
+      spoil: (world: Fixture): void => {
+        spoilCertificate(world);
+      },
+    },
+    {
+      label: 'a certificate whose key is gone',
+      spoil: (world: Fixture): void => {
+        ensureWorldCert(world.dir, TOKENS);
+        rmSync(join(world.dir, 'tls', 'key.pem'));
+      },
+    },
+    {
+      label: 'a key file that holds no key',
+      spoil: (world: Fixture): void => {
+        ensureWorldCert(world.dir, TOKENS);
+        writeFileSync(join(world.dir, 'tls', 'key.pem'), 'not one');
+      },
+    },
+    {
+      label: 'a key whose certificate is gone',
+      spoil: (world: Fixture): void => {
+        ensureWorldCert(world.dir, TOKENS);
+        rmSync(join(world.dir, 'tls', 'cert.pem'));
+      },
+    },
+  ])('[wr261225-a.5] tells of the newer version, not of $label', ({ spoil }) => {
+    const world = newerWorld();
+    spoil(world);
+    expectNewer(world, OPEN);
+  });
+
+  it('[wr261225-a.5] asks for the choice before it tells of the newer version', () => {
+    const [{ request }] = NO_CHOICE;
+    expect(untouchedRefusal(newerWorld(), request)).toBe(CHOOSE);
+  });
+
+  it('[wr261225-a.5] refuses the address before it tells of the newer version', () => {
+    const request: FriendsRequest = { access: 'open', address: '203.0.113.9' };
+    const answer = untouchedRefusal(newerWorld(), request);
+    expect(answer).toEqual(expect.stringMatching(/\S/));
+    expect(answer).toBe(refusal(makeWorld(), request));
+  });
+
+  it.each([
+    { label: 'one given', request: WITH_PASSWORD },
+    { label: 'none given and none kept', request: NO_PASSWORD },
+  ])('[wr261225-a.5] tells of the newer version under password with $label', ({ request }) => {
+    expectNewer(newerWorld(), request);
+  });
+
+  it.each([
+    { label: 'the same ordinal', state: { ordinal: BUILD.ordinal } },
+    { label: 'a lower ordinal', state: { ordinal: BUILD.ordinal - 1 } },
+    { label: 'no ordinal', state: {} },
+  ])('[wr261225-a.5] makes the certificate of a world with $label', ({ state }) => {
+    const world = makeWorld(state);
+    expect(refusal(world, OPEN)).toBeUndefined();
+    expectCertificateMade(world);
+  });
+
+  it('[wr261225-a.5] leaves a state.json that cannot be read to the opening', () => {
+    const world = newerWorld();
+    writeFileSync(join(world.dir, 'state.json'), '{');
+    expect(refusal(world, OPEN)).toBeUndefined();
+    expectCertificateMade(world);
+  });
+
+  it("[wr261225-a.5] leaves a build's module that cannot be read to the opening", () => {
+    const world = newerWorld();
+    const module = (): EmbeddedModule => {
+      throw new WorldRefusal('this build embeds no module');
+    };
+    expect(refusal(world, OPEN, module)).toBeUndefined();
+    expectCertificateMade(world);
   });
 });
 
@@ -628,6 +776,29 @@ describe('Friends.open', () => {
     const r = rigFor(world);
     expect(await refusalOf(r.friends.open(OPEN))).toBe(`${NO_CERTIFICATE}${reason}`);
     expect(r.events).toEqual([]);
+  });
+
+  it('[wr261225-a.5] refuses a world newer than its own build, and opens one that is not', async () => {
+    const build: EmbeddedModule = {
+      sha256: 'b0'.repeat(32),
+      ordinal: 7,
+      bytes: () => {
+        throw new Error('no bytes are needed here');
+      },
+    };
+    const world = makeWorld({ ordinal: build.ordinal + 1 });
+    const before = stateOf(world);
+    const r = rigFor(world, { module: () => build });
+    const words = await refusalOf(r.friends.open(OPEN));
+    expect(words.startsWith(`${CANNOT_OPEN}: `)).toBe(true);
+    expect(words).toMatch(/last played on a newer version of the game/);
+    expectNothingDone(world, r, before);
+    expect(existsSync(join(world.dir, 'tls'))).toBe(false);
+
+    const same: WorldState = { ...before, ordinal: build.ordinal };
+    writeFileSync(join(world.dir, 'state.json'), JSON.stringify(same));
+    await r.friends.open(OPEN);
+    expect(r.listeners()).toBe(1);
   });
 
   it('[lpw-14.2] a listener that cannot open is told, and the world can be opened again', async () => {

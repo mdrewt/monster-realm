@@ -94,6 +94,8 @@ interface WorldState {
   readonly lastPlayed: number | null;
   readonly upgrading?: string;
   readonly player?: string;
+  /** The release ordinal of the build that recorded `module`. */
+  readonly ordinal?: number;
 }
 
 interface CreatedWorld {
@@ -324,6 +326,15 @@ function embeddedHash(): string {
     throw new Error(`${MODULE_JSON} names no module hash`);
   }
   return sha256;
+}
+
+/** The release ordinal the build records beside that hash. */
+function embeddedOrdinal(): number {
+  const { ordinal } = JSON.parse(readFileSync(MODULE_JSON, 'utf8')) as { ordinal?: unknown };
+  if (typeof ordinal !== 'number' || !Number.isSafeInteger(ordinal) || ordinal < 1) {
+    throw new Error(`${MODULE_JSON} names no release ordinal: ${JSON.stringify(ordinal)}`);
+  }
+  return ordinal;
 }
 
 // --- Tokens and the host --------------------------------------------------------------------
@@ -1120,4 +1131,169 @@ test('[lpw-18.1] a world made before certificates gets one at its next open', as
   await openListed(await startApp(userDataDir), world);
   expect(existsSync(tlsPath(world.dir, 'key.pem')), 'the key').toBe(true);
   expect(existsSync(tlsPath(world.dir, 'cert.pem')), 'the certificate').toBe(true);
+});
+
+test("[wr261225-a.2] the build records an ordinal beside its module's hash, and a created world records it with the module", async () => {
+  test.setTimeout(300_000);
+  const recorded = { module: embeddedHash(), ordinal: embeddedOrdinal() };
+  const userDataDir = freshUserDataDir();
+  const world = await createdEarlier(userDataDir, 'Fern Hollow');
+  const { ordinal, ...rest } = readState(world.dir);
+  expect({ module: rest.module, ordinal }, 'after the creation').toEqual(recorded);
+
+  // With no ordinal on file, only the end of the upgrade can have put it there.
+  writeState(world.dir, { ...rest, module: OTHER_MODULE });
+  await openListed(await startApp(userDataDir), world);
+  expect(readState(world.dir), 'after an upgrade').toMatchObject(recorded);
+});
+
+test('[wr261225-a.1] a world last played on a newer build is refused from the list and left as it was', async () => {
+  test.setTimeout(300_000);
+  const ordinal = embeddedOrdinal();
+  const userDataDir = freshUserDataDir();
+  const world = await createdEarlier(userDataDir, 'Fern Hollow');
+  mkdirSync(world.backup, { recursive: true });
+  writeFileSync(join(world.backup, 'kept'), 'the copy of an earlier upgrade');
+  writeState(world.dir, {
+    ...readState(world.dir),
+    module: OTHER_MODULE,
+    ordinal: ordinal + 1,
+  });
+  const dirBefore = snapshot(world.dir);
+  const backupsBefore = snapshot(backupsRoot(userDataDir));
+
+  const running = await startApp(userDataDir);
+  const launcher = await launcherReady(running);
+  await worldButton(launcher, world).click();
+  await expect
+    .poll(() => worldStatus(launcher), {
+      message: 'the launcher says the world is from a newer version',
+      timeout: PUBLISH_MS,
+    })
+    .toMatch(new RegExp(`^${CANNOT_OPEN}: .*last played on a newer version of the game`));
+  await holdFor(HOLD_MS, (read) => {
+    expect(processesHolding(world.data), `read ${read + 1}: no host`).toEqual([]);
+    expect(pagesAt(running, APP_ORIGIN), `read ${read + 1}: no game window`).toEqual([]);
+  });
+  await expect(worldButton(launcher, world), 'the world is still listed').toContainText(world.name);
+  await quit(running);
+  expect(snapshot(world.dir), 'the world is unchanged').toEqual(dirBefore);
+  expect(snapshot(backupsRoot(userDataDir)), 'the copies are unchanged').toEqual(backupsBefore);
+
+  // The ordinal was the obstacle: recorded as this build's own again, the world opens.
+  writeState(world.dir, { ...readState(world.dir), module: embeddedHash(), ordinal });
+  await openListed(await startApp(userDataDir), world);
+  await expectEarlierDataKept(world);
+});
+
+/** Make the world one that the next release of the game played last. */
+function recordNewerBuild({ dir }: CreatedWorld): void {
+  writeState(dir, { ...readState(dir), module: OTHER_MODULE, ordinal: embeddedOrdinal() + 1 });
+}
+
+/** Click `world` and see it refused as a newer build's. The status line is emptied first, so the
+ *  words read are the answer to this click. */
+async function clickRefusedAsNewer(launcher: Page, world: CreatedWorld): Promise<void> {
+  await launcher.evaluate(`document.querySelector('[data-world-status]').textContent = ''`);
+  await worldButton(launcher, world).click();
+  await expect
+    .poll(() => worldStatus(launcher), {
+      message: 'the launcher says the world is from a newer version',
+      timeout: PUBLISH_MS,
+    })
+    .toMatch(new RegExp(`^${CANNOT_OPEN}: .*last played on a newer version of the game`));
+}
+
+/** The inode and modification time of `dir` and of every entry under it, by relative path: a write
+ *  that leaves the same names and bytes still changes one of them. */
+function stamps(dir: string): Record<string, { ino: number; mtimeMs: number }> {
+  const names = ['.', ...readdirSync(dir, { recursive: true, encoding: 'utf8' }).sort()];
+  return Object.fromEntries(
+    names.map((name) => {
+      const { ino, mtimeMs } = statSync(join(dir, name));
+      return [name, { ino, mtimeMs }];
+    }),
+  );
+}
+
+test('[wr261225-a.5] a newer world with no certificate is refused from the list and gains none', async () => {
+  test.setTimeout(300_000);
+  const userDataDir = freshUserDataDir();
+  const world = await createdEarlier(userDataDir, 'Fern Hollow');
+  removeDir(tlsPath(world.dir));
+  recordNewerBuild(world);
+  const dirBefore = snapshot(world.dir);
+  const stampsBefore = stamps(world.dir);
+  const backupsBefore = snapshot(backupsRoot(userDataDir));
+
+  const running = await startApp(userDataDir);
+  const launcher = await launcherReady(running);
+  for (const attempt of ['first', 'second']) {
+    await clickRefusedAsNewer(launcher, world);
+    await holdFor(HOLD_MS, (read) => {
+      const when = `${attempt} attempt, read ${read + 1}`;
+      expect(processesHolding(world.data), `${when}: no host`).toEqual([]);
+      expect(pagesAt(running, APP_ORIGIN), `${when}: no game window`).toEqual([]);
+    });
+  }
+  await quit(running);
+  expect(snapshot(world.dir), 'the world is unchanged, still with no tls').toEqual(dirBefore);
+  expect(stamps(world.dir), 'nothing in the world was written').toEqual(stampsBefore);
+  expect(snapshot(backupsRoot(userDataDir)), 'the copies are unchanged').toEqual(backupsBefore);
+});
+
+/** What is in the world's directory beside the `data/` its running host writes. */
+function besideData({ dir }: CreatedWorld): Record<string, unknown> {
+  return {
+    names: namesIn(dir),
+    host: readFileSync(join(dir, 'host.json'), 'utf8'),
+    state: readFileSync(statePath(dir), 'utf8'),
+    tls: snapshot(tlsPath(dir)),
+  };
+}
+
+test("[wr261225-a.5] a newer world's leftover host keeps running, with its record, when the list refuses it", async () => {
+  test.setTimeout(300_000);
+  const userDataDir = freshUserDataDir();
+  const killed = await startApp(userDataDir);
+  const { world } = await createWorld(killed, 'Fern Hollow');
+  const orphan = soleHost(world.data);
+  killed.main.kill('SIGKILL');
+  await expect
+    .poll(() => hasExited(killed.main), { message: 'the killed shell ends', timeout: GONE_MS })
+    .toBe(true);
+  await holdFor(ORPHAN_MS, () => {
+    if (!isAlive(orphan)) throw new Error(`PRECONDITION: host ${orphan} died with its shell`);
+  });
+  // Only a shell writes `state.json`, and there is none now.
+  recordNewerBuild(world);
+  const before = besideData(world);
+  expect(
+    JSON.parse(readFileSync(join(world.dir, 'host.json'), 'utf8')),
+    'PRECONDITION: the record names the leftover host',
+  ).toMatchObject({ pid: orphan });
+
+  const running = await startApp(userDataDir);
+  const launcher = await launcherReady(running);
+  for (const attempt of ['first', 'second']) {
+    await clickRefusedAsNewer(launcher, world);
+    await holdFor(HOLD_MS, (read) => {
+      const when = `${attempt} attempt, read ${read + 1}`;
+      expect(isAlive(orphan), `${when}: the leftover host runs`).toBe(true);
+      expect(processesHolding(world.data), `${when}: no other host`).toEqual([orphan]);
+      expect(besideData(world), `${when}: the world's records`).toEqual(before);
+      expect(pagesAt(running, APP_ORIGIN), `${when}: no game window`).toEqual([]);
+    });
+  }
+
+  // Delete still takes the world, its leftover host stopped first.
+  await askRemoval(running, launcher, world, 1);
+  await expect
+    .poll(() => listedWorlds(launcher), {
+      message: 'the list no longer shows the world',
+      timeout: JOIN_MS,
+    })
+    .toEqual([]);
+  expect(isAlive(orphan), 'the leftover host is stopped').toBe(false);
+  expect(namesIn(worldsRoot(userDataDir)), 'the worlds left').toEqual([]);
 });

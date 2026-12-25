@@ -29,6 +29,7 @@ import {
   changeRule,
   hostWorldOf,
   inTurn,
+  newerRefusal,
   type PrepareDeps,
   publicKeyOf,
   recordAccess,
@@ -69,18 +70,21 @@ function passwordKept(dir: string, tokens: TokenDeps): boolean {
 
 /** Why world `id` cannot be opened to friends with `request`, checked without a host; `undefined`
  *  when it can. In this order: no choice of who may join; an address that is not one of
- *  `addresses`; a certificate that cannot be made or used (it is made here when the world has
- *  none); under `password`, a password that cannot be used, or none given and none kept. */
+ *  `addresses`; a world a later release recorded (./worlds `newerRefusal`), for which nothing is
+ *  made; a certificate that cannot be made or used (it is made here when the world has none);
+ *  under `password`, a password that cannot be used, or none given and none kept. */
 export function openRefusal(
   paths: WorldPaths,
   id: string,
   request: FriendsRequest,
-  tokens: TokenDeps,
+  { tokens, module }: Pick<PrepareDeps, 'tokens' | 'module'>,
   addresses: readonly string[],
 ): string | undefined {
   const { access, address, password } = request;
   if (access !== 'open' && access !== 'password') return CHOOSE_ACCESS;
   if (!addresses.includes(address)) return "choose one of this computer's addresses to listen on";
+  const newer = newerRefusal(paths, id, module);
+  if (newer !== undefined) return newer;
   const dir = join(paths.worlds, id);
   try {
     ensureWorldCert(dir, tokens);
@@ -219,7 +223,7 @@ export function createFriends(deps: FriendsDeps): Friends {
 
   const opened = async (request: FriendsRequest, run: Opening): Promise<FriendsStatus> => {
     if (!deps.beside()) throw new WorldRefusal(NO_FRIENDS_WINDOW);
-    const refusal = openRefusal(paths, id, request, prepare.tokens, deps.addresses());
+    const refusal = openRefusal(paths, id, request, prepare, deps.addresses());
     if (refusal !== undefined) throw new WorldRefusal(refusal);
     const stillWanted = (): void => {
       if (run.ended || !deps.beside()) throw new WorldRefusal(CLOSED_MEANWHILE);

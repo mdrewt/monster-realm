@@ -2821,25 +2821,65 @@ program running as the same user reads the token file.
 
 ## A world's upgrade is undone from a copy, by one file's say
 
-**Decision.** A world's `state.json` records the SHA-256 of the module its data was last published
-with. Opening a published world whose record differs from the module the build embeds copies
+**Decision.** A world's `state.json` records, as `module`, the SHA-256 of the module its data was
+last published with and, as `ordinal`, the release ordinal of the build that published it. The
+ordinal is `RELEASE_ORDINAL` in `desktop/electron/build.mjs`, which the build writes into
+`module.json` beside `sha256` and `profile`; a `module.json` whose `ordinal` is not a safe integer
+of at least 1 cannot be read, and that build creates and opens no world. Both are recorded in one
+write, when the world is created and in the write that ends an upgrade. Every other rewrite of
+`state.json` keeps the ordinal it finds, so after a restore it names the release of the data put
+back.
+
+Opening a world whose `ordinal` is greater than the build's is refused before the opening starts,
+from the world's own button and from "Play and open to friends" alike: before its port is held,
+before a host that a dead shell left running on it is stopped and before a missing certificate is
+made. The shell changes nothing in the world's directory or in its copy, and stops no process. The
+opening's own steps hold the same refusal, ahead of a restore, a removal of leftovers or a copy, for
+a record that changed after it was asked. A host left running on such a world keeps running, with
+its `host.json`, until a build that opens the world stops it or the world is deleted. The player is
+told that the world was last played on a newer version of the game and to update the game. The
+ordinal alone decides this, even when the recorded hash is the build's own, and the world stays
+listed and can be deleted; deleting it stops a host left on it, as for any world. A lower, equal or
+absent ordinal is not refused: an absent one counts as older than every build, and equal ordinals
+with different hashes are two builds of one release, which upgrade in either direction. A world
+already on the build's module has no ordinal written by the open. A malformed `ordinal` makes
+`state.json` unreadable, and so does a key or a value the build does not know, whatever the ordinal
+beside it: the world is listed as one that cannot be read, opens for nobody and can be deleted. A
+release that adds to `state.json` is met by earlier builds that way, not with the newer-version
+refusal.
+
+Opening a published world that passes that check and whose `module` differs from the build's copies
 `data/` to a directory beside the worlds while no host runs, then, with the host up, writes
 `upgrading` into `state.json`, publishes the embedded module over the data, calls `sync_content` as
-the owner and writes the new hash in the one write that also clears `upgrading`. An open that finds
-`upgrading`
-puts the copy back before any host starts and, unless the module the world is back on is this
-build's, refuses that open and tells the player this build cannot open the world; the open after it
-tries the upgrade again. The copy stays after a finished upgrade until a newer whole copy replaces it
-or its world is deleted. The copy never holds the owner token, and no step asks the host to delete
-data.
+the owner and records the new hash and ordinal in the one write that also clears `upgrading`. An
+open that finds `upgrading` puts the copy back before any host starts and, unless the module the
+world is back on is this build's, refuses that open and tells the player this build cannot open the
+world; the open after it tries the upgrade again. The copy stays after a finished upgrade until a
+newer whole copy replaces it or its world is deleted. The copy never holds the owner token, and no
+step asks the host to delete data.
 
-**Why.** The host keeps the module inside the data directory, so a copy of `data/` holds the data
-and the module that data was published with, and putting it back needs no other build of the app.
-The shell can die at any step, and a host cannot say afterwards whether a publish it was cut off
-from changed the data; a mark written before the publish and cleared with the new hash, in one
-atomic write, is a record that cannot disagree with itself. A restore that copies from a kept
-backup can itself be cut short and run again. A player who meets a refused upgrade on a newer build
-still has the world on the build they had.
+Whoever cuts a release of the newest release line raises `RELEASE_ORDINAL` by one in that release's
+own commit, whatever the release changes: a change to reducer logic alone or to content alone
+changes the module and has to be ordered too. A fix released on an older line keeps that line's
+number: it and the release it fixes are two builds of one release to each other, and it refuses the
+newer line's worlds; a new highest number would let old-line code be published over a newer world.
+No other two releases share a number, and the number is never lowered: lowering it would make every
+world published by a build with the higher number refuse to open. A release that forgets to raise
+it carries the number of the one before, and the two are then indistinguishable from two builds of
+one release: each upgrades the other's worlds, so between those two the older publishes its module
+over a world the newer one played. Nothing checks that a release raised it.
+
+**Why.** A hash says that two modules differ, not which is later. An older build that publishes over
+a newer world's data gives the player old rules and content with no notice, and the next real
+upgrade then replaces the one copy with the downgraded data. The order is a constant the release
+raises because the build receives the module as a file named by its hash, which carries no number
+that orders it. The host keeps the module inside the data directory, so a copy of `data/` holds the
+data and the module that data was published with, and putting it back needs no other build of the
+app. The shell can die at any step, and a host cannot say afterwards whether a publish it was cut
+off from changed the data; a mark written before the publish and cleared with the new hash, in one
+atomic write, is a record that cannot disagree with itself. A restore that copies from a kept backup
+can itself be cut short and run again. A player who meets a refused upgrade on a newer build still
+has the world on the build they had.
 
 **Rules out.** Deciding whether to restore from anything but `state.json` (a leftover directory, the
 host's answer, the module hash the host reports); moving the copy into place instead of copying it
@@ -2847,6 +2887,17 @@ back; removing the copy when an upgrade finishes; a copy made while a host runs;
 any request that clears a database; a copy inside the world's directory, where deleting or copying
 the world would carry it. A death after the copy and before the mark leaves the world as it was,
 and the next open upgrades again without telling the player.
+
+For the order of releases it also rules out: `CONTENT_VERSION`, alone or in a pair (it does not
+order a logic-only release, and the module file carries none the build could read); git history or
+commit time (a shallow clone counts one commit for every release, a source tree may have no
+history, and commit time puts a late fix of an older line above a newer release); build time (two
+builds of one release would differ, and a rebuilt old release would outrank a newer one); opening a
+world with a greater ordinal because its hash is the build's own; raising the recorded ordinal when
+a world on the build's own module is opened (the record would stop naming the data's release, and a
+return to an earlier release with the identical module would be refused); a second check once the
+host runs (by then the host has written under `data/`); asking only inside the opening's steps (an
+opening has by then stopped a host left running and made a missing certificate).
 
 ## The Electron build embeds the module it is given by hash, and no other
 

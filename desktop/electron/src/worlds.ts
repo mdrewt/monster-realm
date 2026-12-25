@@ -1,10 +1,11 @@
 // The worlds this shell hosts: one directory each under the app's own data, named by an id the
 // shell drew. `world.json` is the host's (./host); `state.json` holds the name the player gave,
-// the module the data was last published with, while an upgrade is unfinished the module it was
-// moving to, and who the host lets join when the world is opened to friends; `owner-token` is the
-// credential that published the world, kept for the user alone; `tls/` holds the world's key and certificate (./worldCert) and `tls/named` the
-// fingerprint the world was last told its name by. The copy of a world's data made before an
-// upgrade lives beside the worlds, never inside one, and holds neither the token nor the key.
+// the module the data was last published with and that build's release ordinal, while an upgrade
+// is unfinished the module it was moving to, and who the host lets join when the world is opened
+// to friends; `owner-token` is the credential that published the world, kept for the user alone;
+// `tls/` holds the world's key and certificate (./worldCert) and `tls/named` the fingerprint the
+// world was last told its name by. The copy of a world's data made before an upgrade lives beside
+// the worlds, never inside one, and holds neither the token nor the key.
 //
 // docs/DECISIONS.md "A world's upgrade is undone from a copy, by one file's say".
 import { execFileSync } from 'node:child_process';
@@ -50,6 +51,9 @@ export interface WorldState {
   /** The SHA-256 of the module the world's data was last published with; `null` until its
    *  database has been created. */
   readonly module: string | null;
+  /** The release ordinal of the build that published `module` over the data; absent on a world
+   *  never published, and on one whose module was last published by a build that recorded none. */
+  readonly ordinal?: number;
   readonly lastPlayed: number | null;
   /** The module an unfinished upgrade was moving to: from the moment its publish may have
    *  touched the data until the state that records the new module is written. */
@@ -61,6 +65,9 @@ export interface WorldState {
 }
 
 const HASH = /^[0-9a-f]{64}$/;
+/** Whether `value` is a release ordinal: a safe integer of at least 1. */
+const isOrdinal = (value: unknown): value is number =>
+  Number.isSafeInteger(value) && (value as number) >= 1;
 /** More than either of a world's two records ever holds. */
 const RECORD_MAX_BYTES = 65_536;
 
@@ -108,8 +115,8 @@ export function worldNameRefusal(value: unknown): string | undefined {
 
 /** The state `state.json`'s text holds, or `undefined` for anything but a JSON object of exactly
  *  `name`, `module` (64 lowercase hex or null), `lastPlayed` (a non-negative safe integer or
- *  null) and optionally `upgrading` and `player` (64 lowercase hex each) and `access` (`open` or
- *  `password`). */
+ *  null) and optionally `ordinal` (a safe integer of at least 1), `upgrading` and `player` (64
+ *  lowercase hex each) and `access` (`open` or `password`). */
 export function parseWorldState(text: string): WorldState | undefined {
   let value: unknown;
   try {
@@ -118,14 +125,18 @@ export function parseWorldState(text: string): WorldState | undefined {
     return undefined;
   }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
-  const known = ['name', 'module', 'lastPlayed', 'upgrading', 'player', 'access'];
+  const known = ['name', 'module', 'ordinal', 'lastPlayed', 'upgrading', 'player', 'access'];
   const keys = Object.keys(value);
   if (keys.some((key) => !known.includes(key))) return undefined;
   if (!['name', 'module', 'lastPlayed'].every((key) => keys.includes(key))) return undefined;
-  const { name, module, lastPlayed, upgrading, player, access } = value as Record<string, unknown>;
+  const { name, module, ordinal, lastPlayed, upgrading, player, access } = value as Record<
+    string,
+    unknown
+  >;
   const hash = (field: unknown): field is string => typeof field === 'string' && HASH.test(field);
   if (typeof name !== 'string' || worldNameRefusal(name) !== undefined) return undefined;
   if (module !== null && !hash(module)) return undefined;
+  if (keys.includes('ordinal') && !isOrdinal(ordinal)) return undefined;
   if (lastPlayed !== null && !(Number.isSafeInteger(lastPlayed) && (lastPlayed as number) >= 0)) {
     return undefined;
   }
@@ -136,6 +147,7 @@ export function parseWorldState(text: string): WorldState | undefined {
   return {
     name,
     module,
+    ...(isOrdinal(ordinal) ? { ordinal } : {}),
     lastPlayed: lastPlayed as number | null,
     ...(hash(upgrading) ? { upgrading } : {}),
     ...(hash(player) ? { player } : {}),
@@ -474,11 +486,14 @@ export function readOwnerToken(dir: string, deps: TokenDeps): string | undefined
 export interface EmbeddedModule {
   /** The SHA-256 the build recorded for its module: what a world's `module` is compared with. */
   readonly sha256: string;
+  /** The build's release ordinal: a world whose `ordinal` is greater was last published by a
+   *  later release, and this build does not open it. */
+  readonly ordinal: number;
   /** The module's bytes, checked against `sha256`. */
   bytes(): Uint8Array;
 }
 
-/** The module beside the built app: `<dir>/module.json` (`{sha256, profile}`) and
+/** The module beside the built app: `<dir>/module.json` (`{sha256, profile, ordinal}`) and
  *  `<dir>/module.wasm`. Throws a `WorldRefusal` when the build embedded none; `bytes()` throws one
  *  when the file is missing or is not the module the build recorded. */
 export function embeddedModule(dir: string): EmbeddedModule {
@@ -488,19 +503,21 @@ export function embeddedModule(dir: string): EmbeddedModule {
   } catch {
     throw new WorldRefusal('this build embeds no module, so it can create and open no world');
   }
-  const sha256 =
+  const { sha256, profile, ordinal } =
     typeof described === 'object' && described !== null
-      ? (described as Record<string, unknown>).sha256
-      : undefined;
-  const profile =
-    typeof described === 'object' && described !== null
-      ? (described as Record<string, unknown>).profile
-      : undefined;
-  if (typeof sha256 !== 'string' || !HASH.test(sha256) || typeof profile !== 'string') {
+      ? (described as Record<string, unknown>)
+      : {};
+  if (
+    typeof sha256 !== 'string' ||
+    !HASH.test(sha256) ||
+    typeof profile !== 'string' ||
+    !isOrdinal(ordinal)
+  ) {
     throw new WorldRefusal("this build's record of its module cannot be read");
   }
   return {
     sha256,
+    ordinal,
     bytes: () => {
       let bytes: Buffer;
       try {
@@ -632,6 +649,30 @@ export function publicKeyOf(dir: string): string {
   return key;
 }
 
+/** Why the build of `embedded` does not open a world whose record is `state`: a later release
+ *  recorded it. `undefined` when it does: an equal or lower ordinal, or none on record. */
+function laterRelease(state: WorldState, embedded: EmbeddedModule): string | undefined {
+  if ((state.ordinal ?? 0) <= embedded.ordinal) return undefined;
+  return `${CANNOT_OPEN}: it was last played on a newer version of the game. Its saved data was left as it was; update the game to open it`;
+}
+
+/** Why the listed world `id` is not opened by the build of `module`: a later release recorded it
+ *  (`laterRelease`). Asked ahead of an opening, before a port is held, a host stopped or a file
+ *  made in the world's directory; it only reads. `undefined` also when `state.json` or the
+ *  build's module record cannot be read: the opening's own steps refuse those. */
+export function newerRefusal(
+  paths: WorldPaths,
+  id: string,
+  module: () => EmbeddedModule,
+): string | undefined {
+  try {
+    return laterRelease(stateOf(join(paths.worlds, id)), module());
+  } catch (error) {
+    if (!(error instanceof WorldRefusal)) throw error;
+    return undefined;
+  }
+}
+
 const writeState = (dir: string, state: WorldState, files: WorldFiles): Promise<void> =>
   files.writeWhole(join(dir, 'state.json'), JSON.stringify(state));
 
@@ -729,22 +770,27 @@ export function changeRule(
 /** The steps `openWorld` runs for the listed world `id`, which bring its data to the module this
  *  build embeds or put it back as it was.
  *
- *  Before the host starts: a world whose `state.json` says an upgrade did not finish is restored
- *  from the copy of its data (every step repeatable, because the copy is the source and stays),
- *  and refused unless the module it is back on is this build's. A world never published has its
- *  half-made data removed. A world on another module has its data copied, the copy replacing the
- *  last one only once it is whole; nothing is marked yet, so a shell that dies here leaves the
- *  world as it was.
+ *  Before the host starts: a world whose `state.json` records a release ordinal greater than this
+ *  build's is refused ahead of every step below, with its data, the copy of its data and its
+ *  `state.json` as they were: it was published last by a later release, and this build's module
+ *  over it would be a downgrade. The shell asks `newerRefusal` before it starts an opening
+ *  (./main `openListed`), so this refusal is met only by a record that changed in between. A
+ *  world with a lower ordinal, an equal one or none goes on. A world whose `state.json` says an
+ *  upgrade did not finish is restored from the copy of its data (every step repeatable, because
+ *  the copy is the source and stays), and refused unless the module it is back on is this
+ *  build's. A world never published has its half-made data removed. A world on another module
+ *  has its data copied, the copy replacing the last one only once it is whole; nothing is marked
+ *  yet, so a shell that dies here leaves the world as it was.
  *
  *  With the host running: a new world gets its owner token (kept before anything is published),
- *  its database and its content. A world on another module is marked as upgrading, then
- *  published over and its content loaded, then recorded as on this build's module in the one
- *  write that also clears the mark. A refusal between those two writes leaves the mark, and the
- *  next open restores. Last, a world whose host chose `password` for friends is told `open`: the
- *  module's rule is `password` only from an opening to friends until the world's next start, so
- *  the page that loads next always connects, whatever a shell that died left in force. `abort`
- *  closes the session in use, and one still being opened is closed as soon as it is and sends
- *  nothing. */
+ *  its database and its content, and is recorded as on this build's module and release ordinal
+ *  in one write. A world on another module is marked as upgrading, then published over and its
+ *  content loaded, then recorded the same way in the one write that also clears the mark. A
+ *  refusal between those two writes leaves the mark, and the next open restores. Last, a world
+ *  whose host chose `password` for friends is told `open`: the module's rule is `password` only
+ *  from an opening to friends until the world's next start, so the page that loads next always
+ *  connects, whatever a shell that died left in force. `abort` closes the session in use, and one
+ *  still being opened is closed as soon as it is and sends nothing. */
 export function worldSteps(paths: WorldPaths, id: string, deps: PrepareDeps): OpenSteps {
   const { files } = deps;
   const dir = join(paths.worlds, id);
@@ -826,6 +872,8 @@ export function worldSteps(paths: WorldPaths, id: string, deps: PrepareDeps): Op
     const creating = state.module === null;
     const { db } = hostWorldOf(dir);
     const wasm = embedded.bytes();
+    // The hash and the ordinal go into the record together, in the one write.
+    const recorded = { module: embedded.sha256, ordinal: embedded.ordinal };
     try {
       await inSession(host, async (opened) => {
         if (creating) {
@@ -836,7 +884,7 @@ export function worldSteps(paths: WorldPaths, id: string, deps: PrepareDeps): Op
           }
           await opened.createDatabase(db, token, wasm);
           await opened.syncContent(db, token);
-          await writeState(dir, { ...state, module: embedded.sha256 }, files);
+          await writeState(dir, { ...state, ...recorded }, files);
         } else {
           const token = readOwnerToken(dir, deps.tokens);
           if (token === undefined) {
@@ -845,7 +893,7 @@ export function worldSteps(paths: WorldPaths, id: string, deps: PrepareDeps): Op
           await writeState(dir, { ...state, upgrading: embedded.sha256 }, files);
           await opened.upgradeDatabase(db, token, wasm);
           await opened.syncContent(db, token);
-          await writeState(dir, { ...state, module: embedded.sha256 }, files);
+          await writeState(dir, { ...state, ...recorded }, files);
         }
       });
     } catch (error) {
@@ -863,6 +911,9 @@ export function worldSteps(paths: WorldPaths, id: string, deps: PrepareDeps): Op
       const state = stateOf(dir);
       hostWorldOf(dir);
       const embedded = embeddedOnce();
+      // First of all: nothing of a world from a later release is put back, removed or copied.
+      const newer = laterRelease(state, embedded);
+      if (newer !== undefined) throw new WorldRefusal(newer);
       if (state.upgrading !== undefined) {
         await restore(state);
         if (state.module !== embedded.sha256) {

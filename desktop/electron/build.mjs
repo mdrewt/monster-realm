@@ -5,10 +5,10 @@
 //
 // The module a world is created with is an input of this build, named by its hash:
 // `--module=<wasm> --module-sha256=<hex> --module-profile=<world|test>` copies that file to
-// dist/module/module.wasm and records its hash and profile in dist/module/module.json, after
-// checking that the file has that hash and says it is that profile. With no `--module` the app
-// embeds none, and a module an earlier build left is removed: nothing stands in for a module
-// that was not named.
+// dist/module/module.wasm and records its hash, its profile and this build's release ordinal in
+// dist/module/module.json, after checking that the file has that hash and says it is that
+// profile. With no `--module` the app embeds none, and a module an earlier build left is removed:
+// nothing stands in for a module that was not named.
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +16,14 @@ import { parseArgs } from 'node:util';
 import { build } from 'esbuild';
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
+
+/** Which release this build is, counted from 1. The app refuses to open a world a build with a
+ *  greater ordinal published last; one from a build with a lower or equal ordinal it upgrades
+ *  when the module differs. Every release of the newest release line raises it by one in its own
+ *  commit, whatever the release changed; a fix released on an older line keeps that line's
+ *  number. It is never lowered. docs/DECISIONS.md "A world's upgrade is undone from a copy, by
+ *  one file's say". */
+const RELEASE_ORDINAL = 1;
 
 const refuse = (why) => {
   console.error(`desktop build: ${why}`);
@@ -101,7 +109,9 @@ if (embed !== undefined) {
   writeFileSync(`${moduleDir}/module.wasm`, embed.bytes);
   writeFileSync(
     `${moduleDir}/module.json`,
-    `${JSON.stringify({ sha256: embed.sha256, profile: embed.profile })}\n`,
+    `${JSON.stringify({ sha256: embed.sha256, profile: embed.profile, ordinal: RELEASE_ORDINAL })}\n`,
   );
-  console.log(`desktop build: embedded the ${embed.profile} module ${embed.sha256}`);
+  console.log(
+    `desktop build: embedded the ${embed.profile} module ${embed.sha256} as release ${RELEASE_ORDINAL}`,
+  );
 }
