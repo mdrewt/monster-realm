@@ -34,7 +34,8 @@ transport is built.
   beforehand (section 8), and offering a second computer no route until the `wss:` transport
   exists came out above the restricted forward. [`PLAYTEST.md`](PLAYTEST.md) and
   [`local-play.md`](local-play.md) say so, and the operator ruled the same: the route stays out
-  until `wss:` is built. The restricted forward's steps are in section 5, as run.
+  until `wss:` is built. The Electron app serves `wss:` for a world opened to friends; a server
+  started by hand serves none. The restricted forward's steps are in section 5, as run.
 - **Encrypting messages before the websocket is not recommended** (section 7). The websocket would
   carry them, but the token and the page travel outside any message, and what is left to build is
   TLS by hand. Section 8 scores the `wss:` transport above it.
@@ -362,9 +363,9 @@ the same whether or not the restrictions are in place, and neither the client no
 see how the host's SSH server is set up. F2 and F6 are the mistakes nothing on the second player's
 computer shows. With F6, a host who also adds the key to their own account gets a working session,
 two passing checks on the other computer, and no warning unless they run their own second command.
-The restrictions hold only as far as the host's care does. The `wss:` transport is designed to fail
-the other way: a client holding the invite's fingerprint completes no connection to a server that
-does not match it.
+The restrictions hold only as far as the host's care does. The `wss:` transport fails the
+other way: a client holding the invite's fingerprint completes no connection to a server that does
+not match it.
 
 ## 7. Encrypting messages before the websocket
 
@@ -450,15 +451,15 @@ Five ways for a second player on another computer to reach the host's server:
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `ssh-restricted`     | The SSH forward under the restrictions of section 5                                                                                                                                                                                        |
 | `message-encryption` | The operator's proposal: plaintext `ws:` to the host's address, each message encrypted by the client and decrypted by a process on the host (section 7)                                                                                    |
-| `wss`                | The transport "Private servers carry their own encryption" rules for: a gate on the host ends TLS with the world's own certificate and forwards to the server on loopback; the invite carries the certificate's fingerprint. Not built yet |
+| `wss`                | The transport "Private servers carry their own encryption" rules for: a gate on the host ends TLS with the world's own certificate and forwards to the server on loopback; the invite carries the certificate's fingerprint. Built (app)   |
 | `network-tunnel`     | A tunnel between the two computers that is not a login, such as WireGuard; the client opens plaintext `ws:` to the host's address inside the tunnel. Not run here                                                                          |
 | `no-second-computer` | No route for a second computer until `wss` is built: two testers side by side share the host's computer, or play on a server elsewhere that has a certificate, at the latency [`remote-timeline.md`](remote-timeline.md) measures          |
 
 A judge that took no part in writing this document scored them from its evidence, 1 (poor) to 5
-(excellent) on each criterion. `wss` and `network-tunnel` are not built, so their scores are of a
-design: for `wss`, the transport rule in [`DECISIONS.md`](DECISIONS.md) and the host gate and
-certificate rules of the harness's local-play spec. The criteria, their weights (in brackets) and
-the tie-break were fixed before scoring:
+(excellent) on each criterion. Neither `wss` nor `network-tunnel` was run for the scoring, so their
+scores are of a design: for `wss`, the transport rule in [`DECISIONS.md`](DECISIONS.md) and the host
+gate and certificate rules of the harness's local-play spec. The criteria, their weights (in
+brackets) and the tie-break were fixed before scoring:
 
 - _Host exposure (3)._ What the joiner, or whoever copies what the joiner holds, reaches on the
   host beyond the game when everything is set up as designed.
@@ -507,7 +508,7 @@ What decided the scores, in the judge's reasons:
   game's websocket route and a liveness route and refuses the rest of the server's HTTP API
   (section 4, row 8), it accepts only TLS beyond loopback, and the desktop shell completes no
   connection to a certificate that does not match the invite's fingerprint. It holds a 4, not a
-  5, on host exposure because the gate is not built and faces the network, and on failing closed
+  5, on host exposure because the gate, scored as a design, faces the network, and on failing closed
   because a joiner in a plain browser who accepts a wrong self-signed certificate once stays on
   it unnoticed. A 5 on either would total 72 and lead: the two points are the judge's reading
   of a design, not a measurement.
@@ -519,13 +520,14 @@ What decided the scores, in the judge's reasons:
 - **`message-encryption` (32).** The token crosses in an HTTP header before the socket opens, the
   page can be rewritten on the path, and what remains to build is TLS by hand (section 7).
 
-The guides follow `until-built`: they offer a second computer no route, and two testers side by
-side take turns at the host's computer. The rubric gives play on two computers one criterion of
+The guides follow `until-built` for a server started by hand: they offer a second computer no route
+to it, and two testers side by side take turns at the host's computer. The rubric gives play on two computers one criterion of
 eight (weight 3 of 18), and three of the four weight-3 criteria measure exposure; what a playtest
 on two computers would find that one computer cannot is not priced. That weighing was the
 operator's, and the ruling is to keep the route out until `wss` is built; the alternative not
-taken is the restricted forward of section 5. The transport to build is `wss`, as
-[`DECISIONS.md`](DECISIONS.md) already rules. Scoring its design
+taken is the restricted forward of section 5. The transport is `wss`, as
+[`DECISIONS.md`](DECISIONS.md) rules, and the Electron app serves it for a world opened to friends.
+Scoring its design
 found one thing that design must settle: the gate's allow-list names the websocket route and the
 liveness route alone, and a returning player's client first posts its stored token to
 `v1/identity/websocket-token` (section 9.7), so the gate has to pass that one path, exactly, or
@@ -1093,7 +1095,7 @@ contexts, e.g. embedded in URLs" (<https://spacetimedb.com/docs/http/identity>).
   was sent to it but ordinary requests.
 - **What a database published by the second player costs the host in memory and processor time,**
   and whether the server can refuse the publish. Disk alone was measured, for ten.
-- **`network-tunnel` and `wss`.** Neither was built or run; their rows in section 8 are scored from
+- **`network-tunnel` and `wss`.** Neither was run here; their rows in section 8 are scored from
   their designs.
 
 ## 11. How to repeat

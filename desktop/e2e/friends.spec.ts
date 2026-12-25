@@ -1317,15 +1317,32 @@ async function closeLauncherAtNextWindow({ app }: RunningApp): Promise<void> {
   }, LAUNCHER_URL);
 }
 
+/** Crash the renderer of the app's launcher and wait until the app has been told. Returns the
+ *  launcher window's id, and how many windows the app had at that moment. */
+function crashLauncher({ app }: RunningApp): Promise<{ id: number; windows: number }> {
+  return app.evaluate(({ BrowserWindow }, url) => {
+    const launcher = BrowserWindow.getAllWindows().find((win) => win.webContents.getURL() === url);
+    if (launcher === undefined) throw new Error('there is no launcher to crash');
+    const { id } = launcher;
+    return new Promise<{ id: number; windows: number }>((resolve) => {
+      launcher.webContents.once('render-process-gone', () => {
+        resolve({ id, windows: BrowserWindow.getAllWindows().length });
+      });
+      launcher.webContents.forcefullyCrashRenderer();
+    });
+  }, LAUNCHER_URL);
+}
+
 test.describe('a world whose friends window goes while it opens', () => {
   let made: Host | undefined;
 
-  test.beforeAll(async () => {
+  // Each test leaves the app without a working launcher, so each has an app and a world of its own.
+  test.beforeEach(async () => {
     test.setTimeout(TEST_MS);
     made = await hostWithWorld('Fern Hollow');
   });
 
-  test.afterAll(async () => {
+  test.afterEach(async () => {
     test.setTimeout(TEST_MS);
     await endAll();
   });
@@ -1362,6 +1379,71 @@ test.describe('a world whose friends window goes while it opens', () => {
         timeout: GONE_MS,
       })
       .toBe(0);
+    await expectPlayers(world, [world.player], 'the host plays the world');
+
+    const until = Date.now() + took + HOLD_MS;
+    while (Date.now() < until) {
+      for (const to of beyond) expect(await tcpAnswer(to), to.address).toBe('ECONNREFUSED');
+      // Seldom enough to leave the app the processor it would open with.
+      await sleep(100);
+    }
+    expect(gamePages(running).length, 'the game window').toBe(1);
+    expect(await connectionsOf(world, world.player), "the host's connection").toHaveLength(1);
+    expect(await joinedPlayers(world), 'the players').toEqual([world.player]);
+  });
+
+  test('[lpw-14.4] a world whose friends window crashed while it was starting never opens to friends, and its host plays on', async () => {
+    test.setTimeout(TEST_MS);
+    if (made === undefined) throw new Error('the host was not started');
+    const host = made;
+    const { world } = host;
+    const beyond = lanAddresses().map((address) => ({ address, port: world.port }));
+
+    // With its friends window left alone the same opening listens; how long that takes bounds the
+    // wait below.
+    const first = await friendsPanel(host);
+    const chosen = { address: await chosenAddress(first), port: world.port };
+    const from = Date.now();
+    await openFromPanel(first, 'password', RIGHT);
+    const took = Date.now() - from;
+    expect(await tcpAnswer(chosen), 'PRECONDITION: the world opens to friends').toBe('connected');
+
+    const { userDataDir } = host.running;
+    await quit(host.running);
+    host.running = await startApp(userDataDir);
+    const { running } = host;
+    const panel = await friendsPanel(host);
+    await panel.locator('input[name="access"][value="password"]').check();
+    await panel.locator('input[data-password]').fill(RIGHT);
+    await action(panel, 'open-friends').click();
+
+    // The app makes the game window only once the world's host has answered it, and opens the world
+    // to friends only after that: the host is held still until the crash has been noticed.
+    let held: number[] = [];
+    await expect
+      .poll(
+        () => {
+          held = processesHolding(world.data);
+          for (const pid of held) process.kill(pid, 'SIGSTOP');
+          return held.length;
+        },
+        { message: "the world's host starts", timeout: WINDOW_MS, intervals: [20] },
+      )
+      .toBe(1);
+    let crashed: { id: number; windows: number };
+    try {
+      crashed = await crashLauncher(running);
+    } finally {
+      for (const pid of held) process.kill(pid, 'SIGCONT');
+    }
+    expect(crashed.windows, 'PRECONDITION: the crash came before the game window').toBe(1);
+
+    await gameOpens(running, panel, FRIENDS_LINE);
+    const kept = await running.app.evaluate(
+      ({ BrowserWindow }, id) => BrowserWindow.fromId(id)?.isDestroyed() === false,
+      crashed.id,
+    );
+    expect(kept, 'the crashed friends window is still a window').toBe(true);
     await expectPlayers(world, [world.player], 'the host plays the world');
 
     const until = Date.now() + took + HOLD_MS;

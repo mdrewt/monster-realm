@@ -3,9 +3,11 @@
 // world's own certificate and its door (./worldDoor). The host itself stays on loopback.
 //
 // An opening goes in one order: the settings are checked with nothing started, a new password is
-// kept as its salt and hash, the choice is recorded, the world is told the rule and answers that
-// it holds it, and only then does anything listen. Closing ends the listener and every connection
-// that came in through it; the host's own connection is another listener's.
+// kept as its salt and hash, the world is told the rule and answers that it holds it, and only
+// then does anything listen. The choice is recorded before the world is told `password` and after
+// it took `open`, so the record says `password` whenever the world might hold that rule. Closing
+// ends the listener and every connection that came in through it; the host's own connection is
+// another listener's.
 //
 // docs/DECISIONS.md "A world opened to friends has a door the gate keeps".
 import { type NetworkInterfaceInfo, networkInterfaces } from 'node:os';

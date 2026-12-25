@@ -181,8 +181,7 @@ let launcherWindow: BrowserWindow | undefined;
 let gameWindow: BrowserWindow | undefined;
 /** The world this shell hosts, from the start of its opening until its host has stopped. */
 let hosted: OpeningWorld | undefined;
-/** The listed world being played: its opening to friends, and the admission of its own player
- *  (settled once that is done or given up). */
+/** The listed world being played, and its opening to friends. */
 let playing:
   | {
       readonly id: string;
@@ -566,7 +565,12 @@ function playListed(
       page: { dir: CLIENT_DIR, files: clientFiles },
       addresses: () => lanAddresses(),
       joined: admitted,
-      beside: () => stayed !== undefined && launcherWindow === stayed && !stayed.isDestroyed(),
+      // A window whose page died shows no invite and closes nothing: it is not there.
+      beside: () =>
+        stayed !== undefined &&
+        launcherWindow === stayed &&
+        !stayed.isDestroyed() &&
+        !stayed.webContents.isCrashed(),
     });
     mine = { id, name: stateOf(join(paths.worlds, id)).name, friends };
   } catch (error) {

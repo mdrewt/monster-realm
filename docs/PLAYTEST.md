@@ -35,10 +35,11 @@ which keeps nothing when the server stops). A crash of that machine loses the wr
 yet synced to disk, and because confirmed reads are off, the screens may already have shown them
 ([`spacetimedb-2.16.md`](spacetimedb-2.16.md)).
 
-A second computer has no way to reach that server yet. The host keeps the server and the page on
+A second computer has no way to reach that server. The host keeps the server and the page on
 loopback (`--listen-addr 127.0.0.1:3000`, as above): plaintext `ws:` is allowed only to a loopback
-address ([`DECISIONS.md`](DECISIONS.md), "Private servers carry their own encryption"), and the
-encrypted transport that entry calls for is not built. Until it is, both testers play at the
+address ([`DECISIONS.md`](DECISIONS.md), "Private servers carry their own encryption"), and a server
+started by hand serves no encrypted transport. (The desktop app can open a world of its own to a
+second computer: [`local-play.md`](local-play.md) §2.) On this server both testers play at the
 host's computer, each in a browser tab or window of their own: every tab is a separate player
 (section 4). The keyboard goes to the window that has the focus, so the two take turns, or keep
 the two windows side by side and switch between them.
@@ -51,9 +52,9 @@ two ports and nothing else exists, but it takes a dedicated account, a change to
 settings and checks on both computers, and the game plays the same when one of them is skipped.
 On a LAN address the player's token crosses the network in the clear. Both are set out in
 [`local-play-transport-security.md`](local-play-transport-security.md). Each on their own
-computer, two testers have one supported route: a server reached over `wss:` under a certificate
-a browser trusts. This guide does not set one up, and away from your LAN it adds the latency
-above.
+computer, two testers in a browser have one supported route: a server reached over `wss:` under a
+certificate a browser trusts. This guide does not set one up, and away from your LAN it adds the
+latency above.
 
 **A host under WSL2.** The server runs inside WSL2's virtual machine, and a browser on the Windows
 host reaches it at `localhost` (<https://learn.microsoft.com/en-us/windows/wsl/networking>). The

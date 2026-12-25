@@ -36,7 +36,7 @@ netcode deterministically without a browser.
 | `evals/` | Node checks run by `just eval` (`evals/run.mjs`), with baselines in `evals/baselines/`. |
 | `scripts/` | Commit-message and secret checks, playtest verifiers, the smoke-republish script. |
 | `ops/` | Deployment recipes: `observability/` (self-hosted monitoring stack) and `auth/` (the OIDC issuer). |
-| `desktop/` | The desktop shells, which host the unchanged client bundle: `shell-core` (the rules a shell enforces on its windows, schemes and bridge, a Rust crate with its vectors), `shell-core-wasm` (that crate for Node), `launcher/` (the address form, the world entry and, in the Electron app, the list of the player's own worlds), `electron/` (the Electron app, which also creates, upgrades and deletes the player's worlds, each a directory with its data, keys and owner token, and starts a world's bundled host behind its host gate; its build embeds the server module it is given by hash. Each listed world also has a key and certificate in `tls/`, beside `data/` (`worldCert.ts`), and is told its `spki:` name (`worlds.ts` `nameWorld`); the gate's `listenBeyond` serves TLS 1.3 and the client page beyond loopback, called by tests alone; a world with a fingerprint runs in a session partition pinned to it (`tlsPin.ts`)), `tauri/` (the Tauri app, a Cargo workspace of its own), `e2e/` (the shell spec against a driver per shell, and the bundled host's and the worlds' specs against the Electron app). Its own npm package and lock file. See `docs/refactors/desktop-shells.md`. |
+| `desktop/` | The desktop shells, which host the unchanged client bundle: `shell-core` (the rules a shell enforces on its windows, schemes and bridge, a Rust crate with its vectors), `shell-core-wasm` (that crate for Node), `launcher/` (the address form, the world entry and, in the Electron app, the list of the player's own worlds), `electron/` (the Electron app, which also creates, upgrades and deletes the player's worlds, each a directory with its data, keys and owner token, and starts a world's bundled host behind its host gate; its build embeds the server module it is given by hash. Each listed world also has a key and certificate in `tls/`, beside `data/` (`worldCert.ts`), and is told its `spki:` name (`worlds.ts` `nameWorld`); the gate's `listenBeyond` serves TLS 1.3 and the client page beyond loopback for a world its host opened to friends (`openToFriends.ts`), under connection caps, and answers the world's door at `/v1/door` itself (`worldDoor.ts`); a world with a fingerprint runs in a session partition pinned to it (`tlsPin.ts`), and its door is knocked at first (`worldDoor.ts` `knock`)), `tauri/` (the Tauri app, a Cargo workspace of its own), `e2e/` (the shell spec against a driver per shell, and the bundled host's, the worlds', the pin's and the friends specs against the Electron app). Its own npm package and lock file. See `docs/refactors/desktop-shells.md`. |
 | `vendor/` | The crates.io packages of `spacetimedb` and `spacetimedb-bindings-sys` at the pinned version, patched in `#[cfg]` attributes (`native-host.patch`) and wired by the root `[patch.crates-io]`; not workspace members. `PRISTINE.sha256` records the published files. See `vendor/README.md`. |
 
 The Cargo workspace (`Cargo.toml`) has seven members: `game-core`, `client-wasm`,
@@ -1065,9 +1065,10 @@ and the deletion-gate census allow the four account-check procedures and no othe
 module's half (`server-module/src/access.rs`, and the list in `server-module/src/world_binding.rs`);
 `mod admission_roster` in `server-module/src/privacy_enforcement_tests.rs` takes the reducer roster
 from the generated bindings' file names and executes every shipped reducer as an unadmitted caller
-on a `Password` world. Designed, not built: the gate's half (the door endpoint and its password
-check, closing a removed identity's sockets), in `docs/local-play.md` §3, fork (a); see
-`docs/DECISIONS.md`, "The gate checks a world's password; the module never receives one".
+on a `Password` world. The gate's door and its password check are built
+(`desktop/electron/src/worldDoor.ts`, `hostGate.ts`); closing a removed identity's sockets is
+designed, not built. See `docs/local-play.md` §3, fork (a), and `docs/DECISIONS.md`, "The gate
+checks a world's password; the module never receives one".
 
 **Reducer arguments.** `set_world_access(rule, admit)` is owner-only and stores in `world_access`
 the rule and nothing else: the table has no salt or hash column. `mod reducer_arguments` in

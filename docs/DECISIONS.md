@@ -2752,8 +2752,9 @@ would reverse this entry. Packaged as a plain tree it loads it, on Windows and o
 keeps its data and keys in the world's directory and listens on a loopback address and port drawn
 anew at every open, which the shell gives to no page. The page dials the world's own fixed loopback
 port, where the shell's host gate listens. There the gate accepts four requests and refuses every
-other (its second listener, TLS beyond loopback, forwards the same requests under its own `Host`
-names and origin, also serves the client page, and nothing in the shipped app opens it):
+other (its second listener, TLS beyond loopback, open only while the host has the world open to
+friends, forwards the same requests under its own `Host` names and origin, within connection caps,
+also serves the client page, and answers the world's door itself):
 a ping, the pinned SDK's token exchange (`POST /v1/identity/websocket-token`), that request's
 preflight, which the gate answers itself, and the WebSocket upgrade of the world's `subscribe`
 route. Each must carry the gate's own `Host`, the game page's `Origin` (the shell's own ping carries
@@ -2800,15 +2801,17 @@ sends it only to the world's host, on the host's own address and never through t
 every later request of that session rides the connection the proof came on. The page plays as an
 identity of its own: the main process reads the page's stored token in an isolated world of the
 page, takes the identity only from a token the world's key signed, and admits it with the owner's
-`set_world_access`. A refusal shown to the player holds no token.
+`set_world_access`. The door of a world opened to friends has the owner admit a joiner the same
+way: an identity from a token the world's key signed, or one the host minted for that owner session,
+whose token the joiner is given. A refusal shown to the player holds no token.
 
 **Why.** The owner can republish the module, run SQL and change who is let in; a page that held the
 token would hand all of that to any script that ran in it. The host's address is in its command
 line, and a child that is alive does not prove who listens there: another program on the machine
 can take the address first, and would be sent the token. Only the world's host can sign with the
 world's key, and it mints the token as it answers, so an old token read from a page proves nothing.
-The page cannot be given a token by the shell (the shell document carries none), so the shell
-learns which identity to admit from the page, and believes only a signature.
+The shell document carries no token, so for the host's own page the shell learns which identity to
+admit from the page, and believes only a signature.
 
 **Rules out.** The owner token in a shell document, a page, a log, a command line or a copy of a
 world's data; a request with the owner token on a connection that has not carried the proof, or
@@ -3673,11 +3676,11 @@ could name. A browser binds a server that shows a publicly trusted certificate, 
 its address. For a pinned target the client keys its stored reconnect token on the fingerprint and
 the database name, not the address. Operator ruling, 2026-11-16,
 <https://github.com/mdrewt/monster-realm/issues/821>. Built: the client's `ws:` rule and its
-reconnect key, and in the Electron app each listed world's key and certificate, the pin, and the
-host gate's TLS listener, which nothing in the shipped app opens. The Tauri app refuses an address
-with a fingerprint. Not built: opening a world to friends and everything a player sees of it, a
-certificate from a certificate authority, ACME and the standalone server's own TLS, and a
-browser's bind (`docs/local-play.md` §2, "The Electron app's encrypted transport").
+reconnect key, and in the Electron app each listed world's key and certificate, the pin, the host
+gate's TLS listener, and opening a world to friends with its door. The Tauri app refuses an address
+with a fingerprint. Not built: a browser joiner's password prompt, a certificate from a certificate
+authority, ACME and the standalone server's own TLS, and a browser's bind (`docs/local-play.md` §2,
+"The Electron app's encrypted transport").
 
 **Why.** The case that matters is a player hosting for friends over the internet, by bare IP or
 domain, the way Minecraft servers are run. A home host has no certificate a browser trusts, so
@@ -3706,10 +3709,10 @@ The design for an address under a public certificate, and how a browser binds su
 
 ## A second computer gets no SSH forward to a loopback server; the game does not encrypt its own messages
 
-**Decision.** Until a shipped app or server serves the `wss:` transport of the "Private servers"
-entry, the guides give a second computer no route to a server on the host's loopback: two testers
-side by side take turns at the host's computer. The game does not encrypt messages itself before a
-plaintext `ws:` connection.
+**Decision.** The guides give a second computer no route to a server started by hand on the host's
+loopback: two testers side by side take turns at the host's computer. The `wss:` transport of the
+"Private servers" entry is what the Electron app serves for a world opened to friends. The game does
+not encrypt messages itself before a plaintext `ws:` connection.
 The SSH forward's verdict is `safe-with-restrictions`: safe only as a dedicated no-shell account
 under a `Match User` block that permits the two forwards, for one tester the host knows, on the
 host's LAN (`docs/local-play-transport-security.md`, §5). The operator ruled to keep it out even
@@ -3758,8 +3761,8 @@ past its bound is refused, and an account's deletion takes off the handle of the
 `world_account` row, as do the owner's drop and the identity's own unbind for an identity that owns
 a character (the unbind takes the owner identity's own handle off as well; the drop leaves it). The module
 declares no HTTP handler, no HTTP route and no row filter. The
-module's half is built; the gate's half (the door endpoint and its password check, closing a removed
-identity's sockets) is designed, not built.
+module's half is built, and the gate's door with its password check; closing a removed identity's
+sockets is designed, not built.
 
 **Why.** Measured at SpacetimeDB 2.11.0 (the WebSocket, `call`, `sql` and the MCP tools) and again
 at 2.16.1 (the WebSocket, `call`, `sql` and the MCP `sql` tool): every route that reads a row or
@@ -3769,8 +3772,8 @@ already open keeps calling and reading after its admission is removed, and a mod
 connection. Hence the check in every reducer and the admission of open connections when the rule
 changes. An unadmitted identity can call nothing but its own unbind, so it cannot reach its own
 admission, and the owner has to
-relay the door: the host gate, holding the owner credential, admits a joiner who gave the password
-(that part of the gate is designed, not built). Turning the list on must not
+relay the door: the host gate, holding the owner credential, admits a joiner who gave the password.
+Turning the list on must not
 lock out the people playing, the host first, so the list keeps an account's handle, not an
 identity: the handle is the same whichever identity the account plays under. The `world_account`
 and admission rows already say who the rule let in, so the list is made from them with no new
@@ -3802,10 +3805,10 @@ subscribed by zone"); a count of wrong attempts in the module; an HTTP handler i
 reducer); treating a refusal at connect as closing what is already open; trimming a list to fit
 its bound; adding handles on a call that sets `Allowlist` over `Allowlist`; keeping the owner's
 handle under a rule that does not read the list (a check would be refused for a rule that is not in
-force, and the next change to `Allowlist` lists the handle anyway). Accepted limits: on a host
-with no gate a removed identity keeps reading what it subscribed to until it disconnects, and a
-joiner is admitted there only by the owner's own call. Leaving `Allowlist` and returning undoes a
-removal: `Open` lists
+force, and the next change to `Allowlist` lists the handle anyway). Accepted limits: a removed
+identity keeps reading what it subscribed to until it disconnects (the gate does not close its
+sockets), and on a host with no gate a joiner is admitted only by the owner's own call. Leaving
+`Allowlist` and returning undoes a removal: `Open` lists
 every checked account's handle again, anyone's who checked in meanwhile included, and `Password`
 lists whoever holds an admission row, which a rule change gives each connected identity, so the
 host reads the list after changing back. A listed handle stays listed after its player's row is
@@ -3830,13 +3833,14 @@ design: `docs/local-play.md` §3, fork (a).
 **Decision.** No reducer the module declares takes a password, a hash of one or a value derived from
 one. The owner-only rule change stores in the access table the rule and nothing else: it has no salt
 or hash column. A `Password` world admits the owner and the identities holding an admission row, and
-nothing else. The host gate checks the password: it keeps an Argon2id salt and hash in the world's
-directory with the owner credential's permissions, never in a backup copy's readable part or a log;
-it counts wrong passwords by source address and by identity and refuses both after five in ten
-minutes; on the right password it admits the joiner through the owner's rule change, naming the rule
-in force. A host with no gate has no password door: its owner admits identities from the command
-line. Built: the module's half and a census of every reducer's arguments. Designed, not built: the
-gate's check. Operator ruling, 2026-11-22 (monster-realm#840).
+nothing else. The host gate checks the password: an Argon2id salt and hash are kept in the world's
+directory with the owner credential's permissions, outside `data/`, so no copy an upgrade makes holds
+them; the gate counts every password it checks by source address and by identity, five in ten
+minutes each, and thirty over all sources, and refuses beyond that; on the right password it admits
+the joiner through the owner's rule change, naming the rule in force. A host with no gate has no
+password door: its owner admits identities from the command line. Built: the module's half, a census
+of every reducer's arguments and the gate's check (`desktop/electron/src/worldDoor.ts`). Operator
+ruling, 2026-11-22 (monster-realm#840).
 
 **Why.** The host's commit log keeps the arguments of every committed reducer call in the clear
 (measured on 2.11.0 and again on 2.16.1 standalone hosts: `docs/local-play.md` §3), so a password given to a reducer,
@@ -4193,3 +4197,31 @@ and failed, and does not cover a job cancelled in the queue (acke/neo4j-cli run 
 set on two macOS jobs that were cancelled this way, and concluded `failure`). A macOS leg on pull
 requests only, which still fails a pull request's run while no runner is free. A macOS build in a
 workflow of its own: the ruling takes macOS out of CI as a whole, not out of the `CI` run alone.
+
+## A world opened to friends has a door the gate keeps
+
+**Decision.** The door is the host gate's own route (`POST /v1/door`) on the listener beyond
+loopback, answered there and never forwarded (`desktop/electron/src/worldDoor.ts`, `hostGate.ts`).
+The password is hashed with Argon2id from Rust, through `desktop/shell-core-wasm`, on a worker
+thread, and a check is counted, or refused, before it is hashed. The salt and hash are kept in the
+world's directory under the owner credential's protection, outside `data/`. A world is open to
+friends only beside its friends window and only after its host chose the rule (`openToFriends.ts`,
+`main.ts`). `state.json` holds that choice, and a listed world recorded as `password` is told `open`
+again at each start (`worlds.ts` `worldSteps`). The joiner's shell knocks from its main process over
+a pin-checked connection (`tlsPin.ts` `pinnedPost`).
+
+**Why.** The module never receives a password ("The gate checks a world's password; the module never
+receives one"), so the gate answers the request itself. Electron's own crypto cannot compute Argon2id,
+and a hash on the main thread would let a guess hold up the windows. Counting before the hash, with
+at most four checks waiting or running, keeps a flood of guesses from filling memory with hashes. A
+change of rule to `password` admits whoever is connected, so the shell waits for the host's own
+player and refuses while another is connected. The host must be able to enter their own world after
+a restart, whatever rule a shell that died left in force. Without its friends window nobody could
+close a world to friends again. The pin is checked before any HTTP byte, so a password or token goes
+to no other server.
+
+**Rules out.** Hashing on the main thread; a count taken after the hash; refunding a count on a right
+password (a holder of the password could then have identities made without limit); forwarding the
+door to the host, or letting the module check the password; the host itself listening beyond
+loopback; leaving a world on `password` across restarts; keeping the listener when the friends window
+is gone.
