@@ -475,9 +475,20 @@ describe('asker, on a terminal', () => {
   });
 
   it.each([
+    'A',
+    'B',
+    'C',
+    'D',
+    'E',
+  ])("[lpw-17.7] a console's function key ESC [ [ %s adds nothing", async (letter) => {
+    expect(await answerTo(`ab${ESC}[[${letter}cd\r`)).toBe('abcd');
+  });
+
+  it.each([
     { label: 'Enter after an Escape', keys: `abc${ESC}\r`, typed: 'abc' },
     { label: 'a character after an Escape', keys: `ab${ESC}c\r`, typed: 'abc' },
     { label: 'Enter inside an unfinished sequence', keys: `ab${ESC}[\r`, typed: 'ab' },
+    { label: 'DEL inside an unfinished sequence', keys: `abc${ESC}[${DEL}d\r`, typed: 'abd' },
   ])('[lpw-17.7] $label is its own key', async ({ keys, typed }) => {
     expect(await answerTo(keys)).toBe(typed);
   });

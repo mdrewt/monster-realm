@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { createHash, randomBytes, X509Certificate } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import {
   chmodSync,
   cpSync,
@@ -788,6 +788,36 @@ function identityOf(token: string): string {
   return identity;
 }
 
+/** A token of a host's own shape whose payload names `iss`; its signature is not a real one. */
+function jwtNaming(iss: unknown): string {
+  const encoded = (part: unknown): string =>
+    Buffer.from(JSON.stringify(part)).toString('base64url');
+  const payload = {
+    hex_identity: 'c2'.repeat(32),
+    sub: randomUUID(),
+    iss,
+    aud: ['spacetimedb'],
+    iat: Math.floor(Date.now() / 1000),
+  };
+  return [encoded({ typ: 'JWT', alg: 'ES256' }), encoded(payload), 'A'.repeat(86)].join('.');
+}
+
+/** Exchange `token` at `to`, as the game page in a desktop app does. */
+const exchange = (to: Endpoint, token: string, tls = false): Promise<Answer> =>
+  ask(
+    to,
+    {
+      method: 'POST',
+      path: '/v1/identity/websocket-token',
+      headers: { Origin: GAME_ORIGIN, Authorization: `Bearer ${token}` },
+    },
+    tls,
+  );
+
+/** What the hosts of `world` have logged, issuer lookups among it. */
+const issuerLog = ({ data }: World): string =>
+  readFileSync(join(data, 'logs', 'spacetime-standalone.log'), 'utf8');
+
 // --- Hooks ----------------------------------------------------------------------------------
 
 test.beforeAll(() => {
@@ -889,6 +919,43 @@ test.describe('one world created, started and upgraded, in order', () => {
     const headers = { Host: authority(served.beyond) };
     const unlisted = { method: 'POST', path: '/v1/identity', headers };
     expect((await ask(served.beyond, unlisted, true)).status, 'a route it lacks').toBe(404);
+  });
+
+  test('[lpw-17.1] a token of another issuer never reaches the host, on loopback or beyond', async () => {
+    const served = await world();
+    await serveOpen(served);
+    // Loopback on a closed port: a lookup leads nowhere.
+    const marker = `lpw17-gate-${randomUUID()}`;
+    const foreign = `http://127.0.0.1:9/${marker}`;
+    const bad = [
+      ['another issuer', jwtNaming(foreign)],
+      ['an issuer that is no string', jwtNaming([foreign])],
+    ] as const;
+    const gates = [
+      ['the gate on loopback', served.gate, false],
+      ['the listener beyond loopback', served.beyond, true],
+    ] as const;
+    for (const [listener, to, tls] of gates) {
+      for (const [label, token] of bad) {
+        const answer = await exchange(to, token, tls);
+        expect(answer.status, `${listener}, ${label}: ${answer.body}`).toBe(401);
+      }
+      const own = await exchange(to, ownerToken(served), tls);
+      expect(own.status, `${listener}, a token of the world's own host`).toBe(200);
+    }
+    expect(issuerLog(served), "the host's log after the refusals").not.toContain(marker);
+
+    // The same token shape straight to the host is looked up and logged; what the host logged of
+    // an earlier request stands before that line.
+    const direct = `http://127.0.0.1:9/lpw17-direct-${randomUUID()}`;
+    const answer = await exchange(hostEndpoint(served), jwtNaming(direct));
+    await until(
+      () => issuerLog(served).includes(`Fetching key for issuer ${direct}`),
+      REQUEST_MS,
+      () =>
+        `the host logs a lookup of ${direct}. It answered ${answer.status} ${answer.body}; its log ends: ${issuerLog(served).slice(-2_000)}`,
+    );
+    expect(issuerLog(served), "the host's log up to the direct lookup").not.toContain(marker);
   });
 
   test("[lpw-17.1] a WebSocket is carried for the served page and a friend's app and refused to any other page", async () => {

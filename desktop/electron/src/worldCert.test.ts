@@ -904,6 +904,7 @@ describe('givenCertificate', () => {
       make: () =>
         generateKeyPairSync('dsa', { modulusLength: 1024, divisorLength: 160 }).privateKey,
     },
+    { kind: 'EC on secp256k1', make: () => createPrivateKey(newKey('secp256k1')) },
   ])('[lpw-17.5] refuses a key of the kind $kind, ahead of whose it is', ({ make }) => {
     const message = refused({ cert: CERT, key: pkcs8(make()) });
     expect(message).toContain('TLS 1.3');
@@ -920,6 +921,8 @@ describe('givenCertificate', () => {
     },
     { kind: 'Ed25519', make: () => generateKeyPairSync('ed25519').privateKey },
     { kind: 'Ed448', make: () => generateKeyPairSync('ed448').privateKey },
+    { kind: 'EC on secp384r1', make: () => createPrivateKey(newKey('secp384r1')) },
+    { kind: 'EC on secp521r1', make: () => createPrivateKey(newKey('secp521r1')) },
   ])('[lpw-17.5] does not refuse a key for being of the kind $kind', ({ make }) => {
     expect(refused({ cert: CERT, key: pkcs8(make()) })).toContain('is not for the key');
   });

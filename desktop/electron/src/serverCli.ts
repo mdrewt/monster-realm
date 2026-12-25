@@ -178,7 +178,7 @@ export function asker(
   /** Whether the keys of a terminal arrive one by one, unshown. */
   let unseen = false;
   /** Where in a key's escape sequence the keys are; a sequence is no part of an answer. */
-  let sequence: 'none' | 'escape' | 'parameters' | 'one more' = 'none';
+  let sequence: 'none' | 'escape' | 'opened' | 'parameters' | 'one more' = 'none';
   let waiting: ((line: string | undefined) => void) | undefined;
 
   const hand = (): void => {
@@ -206,18 +206,21 @@ export function asker(
     hand();
   };
   /** Whether `char` belongs to the sequence a key began. Escape by itself begins none: the key
-   *  after it is its own, and so is any control key. */
+   *  after it is its own, and so is any control key, the erase key among them. */
   const ofSequence = (char: string): boolean => {
     const was = sequence;
     sequence = 'none';
-    if (was === 'none' || char < ' ') return false;
+    if (was === 'none' || char < ' ' || char === '\u007f') return false;
     if (was === 'escape') {
-      if (char === '[') sequence = 'parameters';
+      if (char === '[') sequence = 'opened';
       else if (char === 'O') sequence = 'one more';
       return sequence !== 'none';
     }
-    // After `[` a sequence runs to its first byte from `@` to `~`; after `O` it is one byte.
-    if (was === 'parameters' && (char < '@' || char > '~')) sequence = 'parameters';
+    if (was === 'one more') return true;
+    // After `[` a sequence runs to its first byte from `@` to `~`. A second `[` at once is a
+    // console's function key, which sends one byte more.
+    if (was === 'opened' && char === '[') sequence = 'one more';
+    else if (char < '@' || char > '~') sequence = 'parameters';
     return true;
   };
   const key = (char: string): void => {

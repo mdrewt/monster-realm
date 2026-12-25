@@ -248,7 +248,8 @@ export function readCertificateFile(path: string): string {
   }
 }
 
-/** The kinds of key a TLS 1.3 server signs its handshake with. */
+/** The kinds of key a TLS 1.3 server signs its handshake with, and of the curves the ones it has
+ *  a signature for. */
 const TLS13_KEYS: ReadonlySet<string | undefined> = new Set([
   'rsa',
   'rsa-pss',
@@ -256,6 +257,19 @@ const TLS13_KEYS: ReadonlySet<string | undefined> = new Set([
   'ed25519',
   'ed448',
 ]);
+const TLS13_CURVES: ReadonlySet<string | undefined> = new Set([
+  'prime256v1',
+  'secp384r1',
+  'secp521r1',
+]);
+
+/** The kind of `key` when no TLS 1.3 server signs with it. */
+function unservedKind(key: KeyObject): string | undefined {
+  const kind = key.asymmetricKeyType;
+  if (!TLS13_KEYS.has(kind)) return String(kind);
+  const curve = key.asymmetricKeyDetails?.namedCurve;
+  return kind === 'ec' && !TLS13_CURVES.has(curve) ? `ec ${curve}` : undefined;
+}
 
 /** The certificate and key a host gave by path, to serve in place of the world's own: each file
  *  read once through `read`, and returned as read (a chain file whole). Throws a `WorldRefusal`
@@ -293,9 +307,10 @@ export function givenCertificate(
       `${keyPath} does not hold a private key that can be used without a passphrase`,
     );
   }
-  if (!TLS13_KEYS.has(key.asymmetricKeyType)) {
+  const unserved = unservedKind(key);
+  if (unserved !== undefined) {
     throw new WorldRefusal(
-      `the key in ${keyPath} is of a kind TLS 1.3 does not serve with (${key.asymmetricKeyType})`,
+      `the key in ${keyPath} is of a kind TLS 1.3 does not serve with (${unserved})`,
     );
   }
   let pair = false;

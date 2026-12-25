@@ -392,15 +392,15 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
       return served;
     },
     async (error: unknown) => {
+      // Read as the opening ends: a stop asked for while what is left of it closes ended nothing.
+      const byStop = stopAsked && !stepFailed;
       cancelLimit();
       await closeAll().catch(() => undefined);
       finish();
       if (late) {
         throw new WorldRefusal(`it did not open within ${LISTED_OPEN_LIMIT_MS / 1000} seconds`);
       }
-      throw stopAsked && !stepFailed
-        ? new StopRefusal(messageOf(error))
-        : new WorldRefusal(messageOf(error));
+      throw byStop ? new StopRefusal(messageOf(error)) : new WorldRefusal(messageOf(error));
     },
   );
   opened.catch(() => undefined);
@@ -533,8 +533,9 @@ function unsettledOrNewer(
  *
  *  Then, with the world's port held (./host `takeWorld`), the state and the newer build's refusal
  *  are read again and the backup's data is copied in beside the world's (./worlds `copyBeside`):
- *  a copy that cannot be made is refused and leaves the world's data and state as they were
- *  (a directory with no state, which a cut restore left, loses the part copies it held).
+ *  a copy that cannot be made is refused and leaves the world's data and state as they were. In
+ *  a directory a cut restore left with its data set aside and none in place, the data set aside
+ *  is put back first, so no later failure loses it.
  *  Only then is `state.json` removed, so that until the restore has finished no start opens the
  *  world; the data is put in place and the state written last (`swapIn`): the backup's, with the
  *  choice of who may join and the player the directory had. A restore cut short while it copied
@@ -606,9 +607,13 @@ export async function restore(deps: ServerDeps, id: string, from: string): Promi
     const had = present(join(dir, 'state.json')) ? stateOf(dir) : undefined;
     const since = newerRefusalAt(dir, prepare.module);
     if (since !== undefined) throw new WorldRefusal(since);
+    // A restore cut between its two renames left the data it was replacing as `data.failed`
+    // and none in place: back it goes, for the copy below removes what is set aside.
+    const [data, aside] = [join(dir, 'data'), join(dir, 'data.failed')];
+    if (!present(data) && present(aside)) await files.rename(aside, data);
     await copyBeside(dir, join(source, 'data'), files).catch((error: unknown) => {
       if (!(error instanceof CopyRefusal)) throw error;
-      // With no state the directory is one a cut restore left, and its part copies are gone.
+      // With no state the directory is one a cut restore left: it stays one `start` refuses.
       const unchanged = had === undefined ? '' : "; the world's data and state were not changed";
       throw new WorldRefusal(`the backup could not be copied (${error.message})${unchanged}`);
     });

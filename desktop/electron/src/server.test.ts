@@ -246,6 +246,8 @@ interface Script {
   hostPing: () => Promise<void>;
   /** Runs once a gate holds its port. */
   gateStarted: () => void;
+  /** What a gate told to close waits for before it gives up its port. */
+  gateClosing: Promise<void> | undefined;
   /** Awaited by each `listenBeyond` before it listens. */
   listening: () => Promise<void>;
   /** Owner calls that wait on a promise, by name; the close of their session ends the wait, and
@@ -322,6 +324,7 @@ function rigAt(root: string): Rig {
     askPassword: async () => undefined,
     hostPing: async () => undefined,
     gateStarted: () => undefined,
+    gateClosing: undefined,
     listening: async () => undefined,
     holds: new Map(),
     failing: new Map(),
@@ -378,6 +381,7 @@ function rigAt(root: string): Rig {
         if (closed) return;
         closed = true;
         log.push(['gate.close']);
+        if (script.gateClosing !== undefined) await script.gateClosing;
         ports.delete(options.port);
       },
       listenBeyond: async (given) => {
@@ -1725,6 +1729,54 @@ describe('serve, a stop', () => {
     expect(await failureOf(serving.opened)).not.toBeInstanceOf(StopRefusal);
   });
 
+  it.each([
+    {
+      label: 'whose listener could not start',
+      fail: (r: Rig) => {
+        r.script.listening = async () => {
+          throw new Error('listen EADDRNOTAVAIL (test)');
+        };
+      },
+      says: 'listen EADDRNOTAVAIL (test)',
+    },
+    {
+      label: 'whose host exited before it answered',
+      fail: (r: Rig) => {
+        r.script.hostPing = async () => {
+          r.children.at(-1)?.exit('exit code 101 (test)');
+          throw new Error('connect ECONNREFUSED (test)');
+        };
+      },
+      says: 'exit code 101 (test)',
+    },
+  ])('[lpw-17.8] a stop while an opening $label closes is not why it ended', async ({
+    fail,
+    says,
+  }) => {
+    const r = await playedWorld();
+    const closing = waiting();
+    r.script.gateClosing = closing.promise;
+    fail(r);
+    const serving = start(r, {});
+    let settled = false;
+    void failureOf(serving.opened).then(() => {
+      settled = true;
+    });
+    await soon(() => {
+      expect(r.calls('gate.close')).toHaveLength(1);
+    });
+    await settle();
+    expect(settled, 'the opening is over before the stop').toBe(false);
+    const stopped = serving.stop();
+    await settle();
+    closing.resolve();
+    expect(await refusalOf(serving.opened)).toContain(says);
+    expect(await failureOf(serving.opened)).not.toBeInstanceOf(StopRefusal);
+    await stopped;
+    await serving.ended;
+    expectAllStopped(r);
+  });
+
   it('[lpw-17.8] a refusal with no stop asked is no stop', async () => {
     const r = await playedWorld();
     const failure = await failureOf(start(r, { access: 'maybe' }).opened);
@@ -2418,6 +2470,34 @@ describe('restore, whose copy cannot be made', () => {
     const message = await refusalOf(restore(r.deps, ID, r.kept));
     expect(message).toContain('cut (test)');
     expect(message).not.toContain('were not changed');
+    expect(r.portsHeld()).toBe(0);
+  });
+
+  it('[lpw-17.2] puts back the data that a restore cut between its renames set aside', async () => {
+    const r = await backedUp();
+    const data = join(r.dir, 'data');
+    const later = tree(data);
+    const kept = snapshot(r.kept);
+    const aside = await stepOf('rename', r, (copy) => restore(copy.deps, ID, copy.kept));
+    r.cutAt(aside + 1, true);
+    await refusalOf(restore(r.deps, ID, r.kept));
+    r.mend();
+    expect(existsSync(data)).toBe(false);
+    expect(tree(join(r.dir, 'data.failed'))).toEqual(later);
+    expect(existsSync(join(r.dir, 'state.json'))).toBe(false);
+
+    const copyTree: WorldFiles['copyTree'] = async () => {
+      throw new Error('disk full (test)');
+    };
+    const files = { ...r.deps.prepare.files, copyTree };
+    const deps = { ...r.deps, prepare: { ...r.deps.prepare, files } };
+    const message = await refusalOf(restore(deps, ID, r.kept));
+    expect(message).toContain('disk full (test)');
+    expect(message).not.toContain('were not changed');
+    expect(existsSync(data), 'the data is in place').toBe(true);
+    expect(tree(data)).toEqual(later);
+    expect(existsSync(join(r.dir, 'state.json'))).toBe(false);
+    expect(snapshot(r.kept)).toEqual(kept);
     expect(r.portsHeld()).toBe(0);
   });
 });
