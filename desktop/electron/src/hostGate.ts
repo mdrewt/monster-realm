@@ -483,7 +483,7 @@ export interface BeyondOptions {
   readonly port: number;
   /** `BeyondFace.names`: at least one. */
   readonly names: readonly string[];
-  /** The world's certificate and its private key (./worldCert). */
+  /** The certificate to serve and its private key (./openToFriends `ServedDeps`). */
   readonly certPem: string;
   readonly keyPem: string;
   /** The client bundle a browser is served: its directory and `listBundleFiles` of it. */
@@ -504,9 +504,10 @@ export interface BeyondListener {
 }
 
 export interface HostGate extends Gate {
-  /** Listen on `address:port` as well: TLS 1.3 with the world's certificate and nothing else,
-   *  the requests decided by `gateAnswer` with this listener's names and files, a request with
-   *  no `Host` among them. A connection that completes no TLS 1.3 handshake gets no HTTP byte.
+  /** Listen on `address:port` as well: TLS 1.3 with `certPem` (then what `recertify` gave) and
+   *  nothing else, the requests decided by `gateAnswer` with this listener's names and files, a
+   *  request with no `Host` among them. A connection that completes no TLS 1.3 handshake gets no
+   *  HTTP byte.
    *  Dropped with no answer: a connection 10 s old with no handshake done, one that has sent no
    *  whole request head 10 s after its handshake, one whose head Node cannot read, one whose
    *  HTTP/1.1 request, not an upgrade, has an `Expect` header, and a door request whose declared

@@ -99,7 +99,7 @@ export function requestRefusal(
  *  when it can. In this order: `requestRefusal`; a world a later release recorded (./worlds
  *  `newerRefusal`), for which nothing is made; a certificate that cannot be made or used (it is
  *  made here when the world has none); under `password`, a password that cannot be used, or none
- *  given and none kept. With `given`, the host's own certificate is served: the world's is
+ *  given and none kept. With `given`, that certificate is served: the world's self-signed one is
  *  neither made nor read. */
 export function openRefusal(
   paths: WorldPaths,

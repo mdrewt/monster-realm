@@ -269,7 +269,8 @@ desktop-tauri-package: desktop-build
 # are built with the `open_join` module embedded, which the worlds they create in the spec are
 # published with. The ACME spec (`e2e/acme.spec.ts`) needs `docker`: it copies Pebble, a test
 # certificate authority, out of an image pinned by digest and runs it on loopback; it fails where
-# that cannot be done. `args` go to Playwright. On Linux with no display it runs under `xvfb-run`. Electron's window is sandboxed: where the kernel refuses
+# that cannot be done, and is skipped under Tauri, off Linux and with no address beyond loopback.
+# `args` go to Playwright. On Linux with no display it runs under `xvfb-run`. Electron's window is sandboxed: where the kernel refuses
 # unprivileged user namespaces (Ubuntu 24.04's AppArmor default) Electron exits at start, and
 # `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` allows them. The Tauri driver
 # runs on Linux and needs `tauri-driver` (`cargo install tauri-driver --locked`) and

@@ -793,12 +793,13 @@ const minutes = (ms: number): number => Math.max(1, Math.ceil(ms / 60_000));
  *
  *  The spacing of its asks, by the wall clock: an order is recorded before its first request, as
  *  a failure until it gives a certificate; when that cannot be written it is not placed and
- *  nothing is counted. After n
- *  failed asks in a row the next is no sooner than `min(RETRY_MAX_MS, RETRY_FIRST_MS * 2^(n-1))`
- *  after the last; after a certificate, no sooner than `min(ISSUED_WAIT_MAX_MS, a third of its
- *  life)`; for a certificate that was due already when it was asked for (which is warned), half
- *  of what was left of its life then, no less than that and no more than `RETRY_MAX_MS`. A start with no certificate to serve waits `RETRY_FIRST_MS` at most. A record made at
- *  a time the clock has since gone back behind counts from now. One order is given
+ *  nothing is counted. After n failed asks in a row the next is no sooner than
+ *  `min(RETRY_MAX_MS, RETRY_FIRST_MS * 2^(n-1))` after the last; after a certificate, no sooner
+ *  than `min(ISSUED_WAIT_MAX_MS, a third of its life)`; for a certificate that was due already
+ *  when it was asked for (which is warned), half of what was left of its life then, no less
+ *  than that and no more than `RETRY_MAX_MS`. A start with no certificate to serve waits
+ *  `RETRY_FIRST_MS` at most. A record made at a time the clock has since gone back behind
+ *  counts from now. One order is given
  *  `ORDER_LIMIT_MS`. An order ended by `stop` stays counted as a failure, and a certificate it
  *  still gives is kept.
  *

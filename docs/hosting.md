@@ -128,13 +128,15 @@ upgrades again.
 
 ## Encryption
 
-Nothing is served in plaintext beyond this computer. The listener friends reach is TLS 1.3 only.
+The world is never served in plaintext beyond this computer: the listener friends reach is TLS 1.3
+only. The one plaintext answer beyond this computer is to a certificate authority's check, while
+`--domain` obtains a certificate.
 
-**With no certificate given**, the world serves its own: a key and a self-signed certificate made
-once, at the world's first start, and kept in `tls/` in its directory. The invite carries the
-certificate's fingerprint, and a friend's desktop app connects only to a server that shows that
-certificate. This needs no domain and works for a bare address. A browser warns about such a
-certificate.
+**With neither `--cert` nor `--domain`**, the world serves its own: a key and a self-signed
+certificate made once, at the world's first start, and kept in `tls/` in its directory. The invite
+carries the certificate's fingerprint, and a friend's desktop app connects only to a server that
+shows that certificate. This needs no domain and works for a bare address. A browser warns about
+such a certificate.
 
 **With `--cert <file> --key <file>`**, the command serves that certificate and key instead: a PEM
 certificate (a chain file is served whole) and its PEM private key, with no passphrase. Give
@@ -175,15 +177,15 @@ wildcard, no port. It must resolve to this computer's public address. `--name` m
 (`--name play.example.org:443`) when friends reach the world's port through another one; any other
 `--name` is refused.
 
-**Port 80 must reach this computer whenever a certificate is asked for**: at the first start and
-at every renewal, for as long as the world is served. The authority checks the name by an HTTP
-request to port 80 at the domain (the `http-01` challenge), and no other port will do for it. The
-command listens for that request on port 80 of the address it serves on, or on
-`--challenge-port <port>` when a router or firewall forwards port 80 there (binding port 80
-itself needs the right to, which an ordinary user on Linux does not have by default). That
-listener is open only while the authority is checking, a few seconds an order; it answers the one
-request the authority makes, for that domain, and gives every other request an empty 404 or no
-answer at all. A firewall that closes port 80 after the first certificate stops every renewal.
+**Port 80 must reach this computer whenever a certificate is asked for**: at the first start and at
+every renewal, for as long as the world is served. The authority checks the name by an HTTP request
+to port 80 at the domain (the `http-01` challenge), and no other port will do for it. The command
+listens for that request on port 80 of the address it serves on, or on `--challenge-port <port>`
+when a router or firewall forwards port 80 there (binding port 80 itself needs the right to, which
+an ordinary user on Linux does not have by default). That listener is open only while the authority
+is checking, within the 120 seconds an order has; it answers the one request the authority makes,
+for that domain, and gives every other request an empty 404 or no answer at all. A firewall that
+closes port 80 after the first certificate stops every renewal.
 
 **The key is the world's own** (`tls/key.pem`), so a renewal changes the certificate and never
 the key. The invite carries the domain and the fingerprint of that key under `Open` and
@@ -211,12 +213,13 @@ refused with the authority's reason, and nothing was served; a `start` within 15
 a failure is refused without asking again, and says when it can be. Start without `--domain` to
 serve the world under its own certificate meanwhile. A renewal that fails is written to the error
 output with the reason, the certificate held stays served, and the next attempt follows the
-spacing above. Nothing is ever served in plaintext. A certificate that expires before a renewal
-succeeds is still served, with a line on the error output: browsers then warn, and the desktop
-app, which checks the key and not the dates, still connects.
+spacing above. The world is never served in plaintext. A certificate that expires before a renewal
+succeeds is still served by the running command, with a line on the error output: browsers then
+warn, and the desktop app, which checks the key and not the dates, still connects. A `start` does
+not serve an expired certificate: it asks for a new one.
 
 **Starting again.** The certificate, the key of the account the authority knows the command by
-and the count of orders are in `tls/acme/` in the world's directory. A `start` with the same
+and the record of its orders are in `tls/acme/` in the world's directory. A `start` with the same
 domain and authority serves the kept certificate and asks for nothing, as long as it has not
 expired; one that is due is renewed after the world is open. Another domain or another authority
 starts over with a new order.
@@ -265,9 +268,9 @@ Known gaps, each open to anyone who can reach the port:
   loses its oldest. One address cannot crowd the authority out; many addresses connecting at once
   can, and so can one behind a forwarder that connects under its own address (a port proxy, a
   reverse tunnel), since the command then sees every connection as the forwarder's. The order then
-  fails, the certificate held stays served, the domain's name is taken off the world until the next
-  certificate, and the next attempt follows the spacing in
-  [A certificate for a domain](#a-certificate-for-a-domain).
+  fails, the certificate held stays served and the next attempt follows the spacing in
+  [A certificate for a domain](#a-certificate-for-a-domain). If the authority turns the check down,
+  the domain's name is also taken off the world until the next certificate.
 
 Under `Open` there is no check at all of who connects. The gate does not hide the host's address
 from the people it serves, and it does not filter traffic: a firewall or a provider's protection
@@ -303,10 +306,10 @@ directories; it appears under its name only once it is whole. A backup that was 
 `<directory>.partial`, which the next backup to that name refuses beside: delete it.
 
 Keep the four secret entries apart, once: they do not change as the world is played (the password
-record changes when you change the password). Without `keys/` and `owner-token` a backup cannot be
-restored; without `tls/` it can, and every invite given out ends, because the world gets a new
-certificate. `tls/acme/` alone can be left out: a `start` with `--domain` then registers with the
-authority again and orders a new certificate.
+record changes when you change the password, and `tls/acme/` at each order). Without `keys/` and
+`owner-token` a backup cannot be restored; without `tls/` it can, and every invite given out ends,
+because the world gets a new certificate. `tls/acme/` alone can be left out: a `start` with
+`--domain` then registers with the authority again and orders a new certificate.
 
 ```sh
 node monster-realm-server.cjs restore <id> /mnt/backups/my-world-2027-01-05

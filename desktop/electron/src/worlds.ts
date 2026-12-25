@@ -3,8 +3,8 @@
 // the module the data was last published with and that build's release ordinal, while an upgrade
 // is unfinished the module it was moving to, and who the host lets join when the world is opened
 // to friends; `owner-token` is the credential that published the world, kept for the user alone;
-// `tls/` holds the world's key and certificate (./worldCert) and `tls/named` the fingerprint the
-// world was last told its name by. The copy of a world's data made before an upgrade lives beside
+// `tls/` holds the world's key and certificate (./worldCert) and `tls/named` the set of names the
+// world was last told (`nameWorld`). The copy of a world's data made before an upgrade lives beside
 // the worlds, never inside one, and holds neither the token nor the key.
 //
 // docs/DECISIONS.md "A world's upgrade is undone from a copy, by one file's say".
