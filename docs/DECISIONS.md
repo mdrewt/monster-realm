@@ -2717,7 +2717,9 @@ The rule, the scores, the measurements and their conditions: `docs/local-play.md
 pure function of `desktop/shell-core`: which request a scheme answers and with what type, the response
 headers, the world's origin for the policy, the shell document for a typed address, and the checks
 behind the bridge's `openExternal` and `saveFile`. What reaches a server the shell hosts is not among
-them: those rules are the host gate's ("The host gate is the only door to a bundled host"). A Tauri
+them: those rules are the host gate's ("The host gate is the only door to a bundled host"). Nor are
+the checks behind the launcher's world functions, which only the shell that hosts worlds has: they
+are TypeScript in the Electron app (`desktop/electron/src/bridgeHandlers.ts`, `worlds.ts`). A Tauri
 shell links the crate. Electron's main process loads
 its wasm build (`desktop/shell-core-wasm`, `wasm-pack --target nodejs`). `desktop/shell-core/vectors/`
 states each function's expected answers; the native build is tested against every file, the wasm build
@@ -2729,8 +2731,9 @@ Electron's main process import.
 JavaScript in its own process. A rule written in TypeScript for Electron and again in Rust for Tauri
 is two rules: the path a scheme serves, the text that goes into a policy and the name a save may
 carry are each a place where the second copy drifts and the drift is a hole. A crate both shells run
-leaves each shell its windows, its bridge adapter, its process wiring and its Steamworks binding, and
-nothing that decides what a page may load, reach or ask of the shell. A judge scored this layout first of four from one dossier
+leaves each shell its windows, its bridge adapter, its process wiring and its Steamworks binding, and,
+the Electron app's world functions apart, nothing that decides what a page may load, reach or ask of
+the shell. A judge scored this layout first of four from one dossier
 (`docs/refactors/desktop-shells.md`, section 7).
 
 **Rules out.** A check written in a shell's own language beside the crate's, for anything the crate
@@ -2813,14 +2816,16 @@ program running as the same user reads the token file.
 ## A world's upgrade is undone from a copy, by one file's say
 
 **Decision.** A world's `state.json` records the SHA-256 of the module its data was last published
-with. Opening a world whose record differs from the module the build embeds copies `data/` to a
-directory beside the worlds while no host runs, then, with the host up, writes `upgrading` into
-`state.json`, publishes the embedded module over the data, calls `sync_content` as the owner and
-writes the new hash in the one write that also clears `upgrading`. An open that finds `upgrading`
+with. Opening a published world whose record differs from the module the build embeds copies
+`data/` to a directory beside the worlds while no host runs, then, with the host up, writes
+`upgrading` into `state.json`, publishes the embedded module over the data, calls `sync_content` as
+the owner and writes the new hash in the one write that also clears `upgrading`. An open that finds
+`upgrading`
 puts the copy back before any host starts and, unless the module the world is back on is this
-build's, tells the player this build cannot open the world. The copy stays after a finished upgrade
-and is replaced only by a newer whole copy. The copy never holds the owner token, and no step asks
-the host to delete data.
+build's, refuses that open and tells the player this build cannot open the world; the open after it
+tries the upgrade again. The copy stays after a finished upgrade until a newer whole copy replaces it
+or its world is deleted. The copy never holds the owner token, and no step asks the host to delete
+data.
 
 **Why.** The host keeps the module inside the data directory, so a copy of `data/` holds the data
 and the module that data was published with, and putting it back needs no other build of the app.
@@ -2843,9 +2848,9 @@ and the next open upgrades again without telling the player.
 `just desktop-build world` embeds the artefact `just release-module world` wrote, by the hash that
 recipe recorded; `just desktop-build open_join` embeds the build for anonymous play, for
 development and the desktop e2e; `just desktop-build` embeds none, and that app lists and deletes
-worlds and refuses to create or open one. `desktop/electron/build.mjs` refuses a file whose SHA-256
-is not the one named or whose `mr_build_profile` section names another profile, and the app checks
-the file against the recorded hash before every publish.
+its worlds and refuses to create one or open one from the list. `desktop/electron/build.mjs`
+refuses a file whose SHA-256 is not the one named or whose `mr_build_profile` section names another
+profile, and the app checks the file against the recorded hash before every publish.
 
 **Why.** The `world` build enforces ownership ("Ownership is enforced unless a dev feature switches
 it off") and the `open_join` build does not, so which one a shell carries decides who can play, and

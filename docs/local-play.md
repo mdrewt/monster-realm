@@ -1250,7 +1250,7 @@ scored figure, which is the median of seven readings of the whole tree:
   went unread (`memoryUnread` is 0 in each of the 37 rows of `results/windows.jsonl`); a process
   that ended between a listing and its reading would be missed, and every counted start's last
   reading holds the same three and seven. In both apps the launcher's window is closed once the game
-  page has loaded (`desktop/electron/src/main.ts:144-146`, `main.rs:283-285`), so each last reading
+  page has loaded (`desktop/electron/src/main.ts:219-221`, `main.rs:283-285`), so each last reading
   holds one renderer.
 
 Under both profiles the three Tauri processes that do what Electron's one process does (the app, the
@@ -1297,9 +1297,9 @@ unmeasured.
   without the switch Electron has a GPU process of its own (b0 above). WebView2's GPU process holds
   30 MiB (the table), which is about what a separate one would add to Electron (inferred).
 - The measured app is small: one window and a main process of 223 lines
-  (`desktop/electron/src/main.ts`; with the bundled host of section 4 the main process is three
-  files of about 1,500 lines). What a larger Electron app holds says little about this one
-  (inferred).
+  (`desktop/electron/src/main.ts`; with the bundled host of section 4 and its worlds the main
+  process is five files of about 3,100 lines). What a larger Electron app holds says little about
+  this one (inferred).
 
 **Limits.** One machine, 60-second starts, one scene with three characters. No growth over a long
 session was measured. On Linux the figure is proportional set size, each shared page divided among
@@ -1528,7 +1528,7 @@ Every size below is an estimate with its ground stated; none is a measurement.
 | --- | --- | --- | --- | --- |
 | Trim the distribution: locale files for languages the game lacks, the software Vulkan files | `package-electron.mjs:52-54` copies all of `electron/dist` and removes the sample app alone | Installed size and download down | Tens of MiB of 362.5; unmeasured | One public report puts the locale files at 33 MB of a 241 MB build, about a seventh (read: source 25; a user's report, its Electron version not given). The licence file, 8.6 MB there, is left out: whether the components' licences let it go was not read. No published floor was found. Each removal has a behaviour to check |
 | Pack the app's files into an archive | `package-electron.mjs:13-14` | Start down a little | Small; start is 426 ms with no cap already. No saving in size is stated | Read: Electron says an archive improves the reading of files and eases long paths on Windows (source 17). The main process reads its wasm file and loads its native module from disk, which an archive must leave outside |
-| Clear the application menu before the app is ready | `main.ts:288` clears it after | Start down | Small; Electron gives no figure | Read: Electron's performance guide (source 17) |
+| Clear the application menu before the app is ready | `main.ts:541` clears it after | Start down | Small; Electron gives no figure | Read: Electron's performance guide (source 17) |
 | Pass `true` to the binding's overlay call | `steam.ts:25`, and the interface at `steam.ts:7` | CPU down while a page is not painting | Likely nothing during play | Measured in the probe (e03, e10: one start each); the gain unmeasured |
 | A separate GPU process | None | None | None | Measured: the overlay needs the GPU in the main process (e02, e09, e12; e16 to e18 in part) |
 
