@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
+import { once as emitted } from 'node:events';
 import {
   chmodSync,
   cpSync,
@@ -15,9 +16,9 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { request as httpRequest } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { connect as netConnect } from 'node:net';
+import { type AddressInfo, connect as netConnect } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
 import { type SecureVersion, connect as tlsConnect } from 'node:tls';
@@ -814,10 +815,6 @@ const exchange = (to: Endpoint, token: string, tls = false): Promise<Answer> =>
     tls,
   );
 
-/** What the hosts of `world` have logged, issuer lookups among it. */
-const issuerLog = ({ data }: World): string =>
-  readFileSync(join(data, 'logs', 'spacetime-standalone.log'), 'utf8');
-
 // --- Hooks ----------------------------------------------------------------------------------
 
 test.beforeAll(() => {
@@ -924,38 +921,53 @@ test.describe('one world created, started and upgraded, in order', () => {
   test('[lpw-17.1] a token of another issuer never reaches the host, on loopback or beyond', async () => {
     const served = await world();
     await serveOpen(served);
-    // Loopback on a closed port: a lookup leads nowhere.
-    const marker = `lpw17-gate-${randomUUID()}`;
-    const foreign = `http://127.0.0.1:9/${marker}`;
-    const bad = [
-      ['another issuer', jwtNaming(foreign)],
-      ['an issuer that is no string', jwtNaming([foreign])],
-    ] as const;
-    const gates = [
-      ['the gate on loopback', served.gate, false],
-      ['the listener beyond loopback', served.beyond, true],
-    ] as const;
-    for (const [listener, to, tls] of gates) {
-      for (const [label, token] of bad) {
-        const answer = await exchange(to, token, tls);
-        expect(answer.status, `${listener}, ${label}: ${answer.body}`).toBe(401);
+    // The other issuer: it records the path of every lookup it receives.
+    const lookups: string[] = [];
+    const issuer = createServer((request, response) => {
+      lookups.push(request.url ?? '');
+      response.writeHead(404).end();
+    });
+    try {
+      issuer.listen(0, '127.0.0.1');
+      await emitted(issuer, 'listening');
+      const origin = `http://127.0.0.1:${(issuer.address() as AddressInfo).port}`;
+      const marker = `lpw17-gate-${randomUUID()}`;
+      // Each issuer's path names its listener and token, so a lookup says which one got through.
+      const bad = [
+        ['another-issuer', (iss: string) => jwtNaming(iss)],
+        ['issuer-no-string', (iss: string) => jwtNaming([iss])],
+      ] as const;
+      const gates = [
+        ['gate-on-loopback', served.gate, false],
+        ['listener-beyond-loopback', served.beyond, true],
+      ] as const;
+      for (const [listener, to, tls] of gates) {
+        for (const [label, tokenOf] of bad) {
+          const token = tokenOf(`${origin}/${marker}-${listener}-${label}`);
+          const answer = await exchange(to, token, tls);
+          expect(answer.status, `${listener}, ${label}: ${answer.body}`).toBe(401);
+        }
+        const own = await exchange(to, ownerToken(served), tls);
+        expect(own.status, `${listener}, a token of the world's own host`).toBe(200);
       }
-      const own = await exchange(to, ownerToken(served), tls);
-      expect(own.status, `${listener}, a token of the world's own host`).toBe(200);
-    }
-    expect(issuerLog(served), "the host's log after the refusals").not.toContain(marker);
 
-    // The same token shape straight to the host is looked up and logged; what the host logged of
-    // an earlier request stands before that line.
-    const direct = `http://127.0.0.1:9/lpw17-direct-${randomUUID()}`;
-    const answer = await exchange(hostEndpoint(served), jwtNaming(direct));
-    await until(
-      () => issuerLog(served).includes(`Fetching key for issuer ${direct}`),
-      REQUEST_MS,
-      () =>
-        `the host logs a lookup of ${direct}. It answered ${answer.status} ${answer.body}; its log ends: ${issuerLog(served).slice(-2_000)}`,
-    );
-    expect(issuerLog(served), "the host's log up to the direct lookup").not.toContain(marker);
+      const direct = `lpw17-direct-${randomUUID()}`;
+      const answer = await exchange(hostEndpoint(served), jwtNaming(`${origin}/${direct}`));
+      await until(
+        () => lookups.some((path) => path.includes(direct)),
+        REQUEST_MS,
+        () =>
+          `the host looks up the issuer of a token sent straight to it (${direct}). It answered ${answer.status} ${answer.body}; lookups received: ${lookups.join(', ')}`,
+      );
+      // The gates answered before the direct token was sent, so a lookup of theirs came before its.
+      expect(
+        lookups.filter((path) => path.includes(marker)),
+        'lookups of issuers named to the gate on loopback or the listener beyond it',
+      ).toEqual([]);
+    } finally {
+      issuer.close();
+      issuer.closeAllConnections();
+    }
   });
 
   test("[lpw-17.1] a WebSocket is carried for the served page and a friend's app and refused to any other page", async () => {
