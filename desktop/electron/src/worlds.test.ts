@@ -43,6 +43,7 @@ import {
   type KeptFile,
   listWorlds,
   nameWorld,
+  newerRefusal,
   nodeCreateDeps,
   nodeTokenDeps,
   nodeWorldFiles,
@@ -1900,6 +1901,89 @@ describe('a world last played on a newer version of the game', () => {
     await removeWorld(world.paths, world.id, nodeWorldFiles());
     expect(readdirSync(world.paths.worlds)).toEqual([]);
     expect(readdirSync(world.paths.backups)).toEqual([]);
+  });
+
+  /** What `newerRefusal` answers in the build of `module`, having changed no world or backup. */
+  function askedOnly(
+    { paths }: Fixture,
+    id: string,
+    module: () => EmbeddedModule = () => OLD,
+  ): string | undefined {
+    const before = [tree(paths.worlds), tree(paths.backups)];
+    const answer = newerRefusal(paths, id, module);
+    expect([tree(paths.worlds), tree(paths.backups)]).toEqual(before);
+    return answer;
+  }
+
+  it.each([
+    { label: 'another module', state: PLAYED_ON_NEW },
+    { label: "this build's module", state: { module: OLD.sha256, ordinal: OLD.ordinal + 1 } },
+    { label: 'an unfinished upgrade', state: { ...PLAYED_ON_NEW, upgrading: 'c3'.repeat(32) } },
+    {
+      label: 'the largest ordinal',
+      state: { module: NEW.sha256, ordinal: Number.MAX_SAFE_INTEGER },
+    },
+  ])("[wr261225-a.5] is told ahead of the opening in the opening's words with $label", async ({
+    state,
+  }) => {
+    const world = worldWithBackup(state);
+    const answer = askedOnly(world, world.id);
+    expect(answer?.startsWith(`${CANNOT_OPEN}: `)).toBe(true);
+    expect(answer).toMatch(/last played on a newer version of the game/);
+    expect(answer).toBe(await refusalOf(beforeHost(world, prepareDeps(OLD, fakeHost(world)))));
+  });
+
+  it('[wr261225-a.5] gains no certificate when told', () => {
+    const world = worldWithBackup(PLAYED_ON_NEW);
+    expect(askedOnly(world, world.id)).toBeDefined();
+    expect(existsSync(join(world.dir, 'tls'))).toBe(false);
+  });
+
+  it.each([
+    { label: 'a record', text: JSON.stringify({ pid: 4_242, address: '127.44.5.6', port: PORT }) },
+    { label: 'garbage', text: '{' },
+  ])('[wr261225-a.5] keeps a host.json holding $label when told', ({ text }) => {
+    const world = worldWithBackup(PLAYED_ON_NEW);
+    writeFileSync(join(world.dir, 'host.json'), text);
+    expect(askedOnly(world, world.id)).toBeDefined();
+    expect(readFileSync(join(world.dir, 'host.json'), 'utf8')).toBe(text);
+  });
+
+  it.each([
+    { label: 'the same ordinal', state: { module: NEW.sha256, ordinal: OLD.ordinal } },
+    { label: 'a lower ordinal', state: { module: NEW.sha256, ordinal: OLD.ordinal - 1 } },
+    { label: 'no ordinal', state: { module: NEW.sha256 } },
+  ])('[wr261225-a.5] is not what a world with $label is', ({ state }) => {
+    const world = worldWithBackup(state);
+    expect(askedOnly(world, world.id)).toBeUndefined();
+  });
+
+  it.each([
+    { label: 'missing', text: undefined },
+    { label: 'not JSON', text: '{' },
+    ...BAD_ORDINALS.map(({ label, json }) => ({
+      label: `one whose ordinal is ${label}`,
+      text: `{"name":"w","module":"${NEW.sha256}","lastPlayed":null,"ordinal":${json}}`,
+    })),
+  ])('[wr261225-a.5] is not said of a world whose state.json is $label', ({ text }) => {
+    const world = worldWithBackup(PLAYED_ON_NEW);
+    const path = join(world.dir, 'state.json');
+    if (text === undefined) rmSync(path);
+    else writeFileSync(path, text);
+    expect(askedOnly(world, world.id)).toBeUndefined();
+  });
+
+  it('[wr261225-a.5] is not said of an id with no directory beside such a world', () => {
+    const world = worldWithBackup(PLAYED_ON_NEW);
+    expect(askedOnly(world, OTHER_ID)).toBeUndefined();
+  });
+
+  it('[wr261225-a.5] is not said by a build whose own module cannot be read', () => {
+    const world = worldWithBackup(PLAYED_ON_NEW);
+    const module = (): EmbeddedModule => {
+      throw new WorldRefusal('this build embeds no module');
+    };
+    expect(askedOnly(world, world.id, module)).toBeUndefined();
   });
 });
 

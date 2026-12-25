@@ -850,7 +850,6 @@ test.describe('a world not open to friends', () => {
     for (const to of beyond()) expect(await tcpAnswer(to), to.address).toBe('ECONNREFUSED');
   });
 
-  // Before the tests that break the world's key: without one the panel refuses for that first.
   test('[wr261225-a.1] a world last played on a newer build is refused from Play and open to friends too, and nothing starts', async () => {
     test.setTimeout(TEST_MS);
     const { world } = host();
@@ -1495,5 +1494,106 @@ test.describe('a world whose friends window goes while it opens', () => {
     expect(gamePages(running).length, 'the game window').toBe(1);
     expect(await connectionsOf(world, world.player), "the host's connection").toHaveLength(1);
     expect(await joinedPlayers(world), 'the players').toEqual([world.player]);
+  });
+});
+
+/** Every entry under `dir` by its relative path: a file as its SHA-256. */
+function snapshot(dir: string): Record<string, string> {
+  const names = readdirSync(dir, { recursive: true, encoding: 'utf8' }).sort();
+  return Object.fromEntries(
+    names.map((name) => {
+      const path = join(dir, name);
+      return [
+        name,
+        statSync(path).isDirectory()
+          ? 'directory'
+          : createHash('sha256').update(readFileSync(path)).digest('hex'),
+      ];
+    }),
+  );
+}
+
+test.describe('a world last played on a newer build', () => {
+  // Each test leaves its world unopenable, so each has an app and a world of its own.
+  test.afterEach(async () => {
+    test.setTimeout(TEST_MS);
+    await endAll();
+  });
+
+  function recordNewerBuild({ dir }: CreatedWorld): void {
+    const state = { ...readState(dir), module: OTHER_MODULE, ordinal: NEWER_ORDINAL };
+    writeFileSync(join(dir, 'state.json'), JSON.stringify(state));
+  }
+
+  /** Press "Play and open to friends" on the world in a new run of the app and see it refused.
+   *  Not through `friendsPanel`, which waits until the world has no host. */
+  async function refusedFromPanel(userDataDir: string, world: CreatedWorld): Promise<RunningApp> {
+    const running = await startApp(userDataDir);
+    const panel = await launcherAlone(running);
+    await panel.locator(`button[data-friends="${world.id}"]`).click({ timeout: WINDOW_MS });
+    await action(panel, 'open-friends').waitFor({ timeout: PRESS_MS });
+    await chosenAddress(panel);
+    await panel.locator('input[name="access"][value="open"]').check();
+    await action(panel, 'open-friends').click();
+    await expect
+      .poll(() => said(panel, FRIENDS_LINE), {
+        message: 'the panel says the world is from a newer version',
+        timeout: PUBLISH_MS,
+      })
+      .toMatch(NEWER_VERSION);
+    return running;
+  }
+
+  test('[wr261225-a.5] a newer world with no certificate is refused from Play and open to friends and gains none', async () => {
+    test.setTimeout(TEST_MS);
+    const { running: first, world } = await hostWithWorld('Fern Hollow');
+    await quit(first);
+    rmSync(join(world.dir, 'tls'), { recursive: true });
+    recordNewerBuild(world);
+    const before = snapshot(world.dir);
+
+    const running = await refusedFromPanel(first.userDataDir, world);
+    await hold(() => {
+      expect(processesHolding(world.data), 'no host').toEqual([]);
+      expect(gamePages(running).length, 'game windows').toBe(0);
+    });
+    await quit(running);
+    expect(snapshot(world.dir), 'the world is unchanged, still with no tls').toEqual(before);
+  });
+
+  test("[wr261225-a.5] a newer world's leftover host keeps running, with its record, when Play and open to friends refuses it", async () => {
+    test.setTimeout(TEST_MS);
+    const { running: killed, world } = await hostWithWorld('Fern Hollow');
+    const [orphan] = processesHolding(world.data);
+    if (orphan === undefined) throw new Error('PRECONDITION: the played world has no host');
+    killed.main.kill('SIGKILL');
+    await expect
+      .poll(() => hasExited(killed.main), { message: 'the killed shell ends', timeout: GONE_MS })
+      .toBe(true);
+    await hold(() => {
+      expect(processesHolding(world.data), 'PRECONDITION: its host outlives it').toEqual([orphan]);
+    });
+    // Only a shell writes `state.json`, and there is none now.
+    recordNewerBuild(world);
+    const hostRecord = join(world.dir, 'host.json');
+    expect(
+      JSON.parse(readFileSync(hostRecord, 'utf8')),
+      'PRECONDITION: the record names the leftover host',
+    ).toMatchObject({ pid: orphan });
+    // All but `data/`, which the running host writes.
+    const besideData = (): Record<string, unknown> => ({
+      names: namesIn(world.dir),
+      host: readFileSync(hostRecord, 'utf8'),
+      state: readFileSync(join(world.dir, 'state.json'), 'utf8'),
+      tls: snapshot(join(world.dir, 'tls')),
+    });
+    const before = besideData();
+
+    const running = await refusedFromPanel(killed.userDataDir, world);
+    await hold(() => {
+      expect(processesHolding(world.data), 'the leftover host alone').toEqual([orphan]);
+      expect(besideData(), "the world's records").toEqual(before);
+      expect(gamePages(running).length, 'game windows').toBe(0);
+    });
   });
 });
