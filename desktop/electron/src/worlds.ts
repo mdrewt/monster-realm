@@ -747,9 +747,9 @@ export function changeRule(
  *  build embeds or put it back as it was.
  *
  *  Before the host starts: a world whose `state.json` records a release ordinal greater than this
- *  build's is refused, and nothing of it is changed: it was published last by a later release, and
- *  this build's module over it would be a downgrade. A world with a lower ordinal, an equal one or
- *  none goes on. A world whose `state.json` says an upgrade did not finish is restored from the
+ *  build's is refused ahead of every step below, with its data, the copy of its data and its
+ *  `state.json` as they were: it was published last by a later release, and this build's module
+ *  over it would be a downgrade. A world with a lower ordinal, an equal one or none goes on. A world whose `state.json` says an upgrade did not finish is restored from the
  *  copy of its data (every step repeatable, because the copy is the source and stays), and
  *  refused unless the module it is back on is this build's. A world never published has its
  *  half-made data removed. A world on another module has its data copied, the copy replacing the
@@ -888,7 +888,7 @@ export function worldSteps(paths: WorldPaths, id: string, deps: PrepareDeps): Op
       // First of all: nothing of a world from a later release is put back, removed or copied.
       if ((state.ordinal ?? 0) > embedded.ordinal) {
         throw new WorldRefusal(
-          `${CANNOT_OPEN}: it was last played on a newer version of the game. Nothing was changed; update the game to open it`,
+          `${CANNOT_OPEN}: it was last played on a newer version of the game. Its saved data was left as it was; update the game to open it`,
         );
       }
       if (state.upgrading !== undefined) {

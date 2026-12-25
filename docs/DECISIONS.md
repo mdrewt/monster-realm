@@ -2832,12 +2832,14 @@ back.
 
 Opening a world whose `ordinal` is greater than the build's is refused before a restore, a removal
 of leftovers or a copy, and so before any publish or content sync; `data/`, the copy and
-`state.json` are unchanged. The player is told that the world was last played on a newer version of
-the game and to update the game. The ordinal alone decides this, even when the recorded hash is the
-build's own, and the world stays listed and can be deleted. A lower, equal or absent ordinal is not
-refused: an absent one counts as older than every build, and equal ordinals with different hashes
-are two builds of one release, which upgrade in either direction. A world already on the build's
-module has no ordinal written by the open. A malformed `ordinal` makes `state.json` unreadable, and
+`state.json` are unchanged. Two steps of an opening come before that refusal: a world with no
+usable certificate is given one under `tls/`, and a host that a dead shell left running on the
+world is stopped and its `host.json` removed. The player is told that the world was last played on
+a newer version of the game and to update the game. The ordinal alone decides this, even when the
+recorded hash is the build's own, and the world stays listed and can be deleted. A lower, equal or
+absent ordinal is not refused: an absent one counts as older than every build, and equal ordinals
+with different hashes are two builds of one release, which upgrade in either direction. A world
+already on the build's module has no ordinal written by the open. A malformed `ordinal` makes `state.json` unreadable, and
 so does a key or a value the build does not know, whatever the ordinal beside it: the world is
 listed as one that cannot be read, opens for nobody and can be deleted. A release that adds to
 `state.json` is met by earlier builds that way, not with the newer-version refusal.
