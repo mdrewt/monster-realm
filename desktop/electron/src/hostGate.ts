@@ -603,8 +603,8 @@ export function startGate(options: GateOptions): Promise<HostGate> {
           answered = true;
           const bytes = found.handle.createReadStream();
           bytes.on('error', () => response.destroy());
-          // A reader that takes nothing for HEAD_MS holds a file open no longer: the file is
-          // read on only as the reader takes what was read before.
+          // A reader that takes nothing for HEAD_MS is dropped and its file closed: the file
+          // is read on only as the reader takes what was read before.
           let idle: NodeJS.Timeout | undefined;
           const moved = (): void => {
             clearTimeout(idle);

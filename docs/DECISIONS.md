@@ -3675,9 +3675,9 @@ the database name, not the address. Operator ruling, 2026-11-16,
 <https://github.com/mdrewt/monster-realm/issues/821>. Built: the client's `ws:` rule and its
 reconnect key, and in the Electron app each listed world's key and certificate, the pin, and the
 host gate's TLS listener, which nothing in the shipped app opens. The Tauri app refuses an address
-with a fingerprint. Not built: opening a world to friends and everything a player sees of it
-(lpw-14), a certificate from a certificate authority, ACME and the standalone server's own TLS,
-and a browser's bind (`docs/local-play.md` §2, "The Electron app's encrypted transport").
+with a fingerprint. Not built: opening a world to friends and everything a player sees of it, a
+certificate from a certificate authority, ACME and the standalone server's own TLS, and a
+browser's bind (`docs/local-play.md` §2, "The Electron app's encrypted transport").
 
 **Why.** The case that matters is a player hosting for friends over the internet, by bare IP or
 domain, the way Minecraft servers are run. A home host has no certificate a browser trusts, so

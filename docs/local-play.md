@@ -553,7 +553,7 @@ db)`, so a server that moves address with the same certificate resumes the same 
 target keeps its `(uri, db)` key.
 
 **Not built:** opening a world to friends from the shell and everything a player sees of it (the
-access rule, the password door, connection limits, the invite text: lpw-14); a certificate from a
+access rule, the password door, connection limits, the invite text); a certificate from a
 certificate authority, ACME and the standalone server's own TLS; a browser's bind.
 
 **Not run:** anything on Windows or macOS, the Windows access list of the key included. No run used
@@ -2488,8 +2488,8 @@ client's half, that the name the client asks for is a function of the authentica
 is not built: `client/src/net/attestation.ts`, the name function, the bind flow and the not-owned
 message for a bind do not exist. The run over two real hosts and their certificates (a relay, a
 proxy, invites that mix one world's fingerprint with the other's address) needs the gate and the
-pin, which are built, and a world opened to friends, which lpw-14 builds; no criterion of theirs
-asks for the run. Until it has run,
+pin, which are built, and a world opened to friends, which is not; no slice's criterion asks for
+the run. Until it has run,
 the relay is closed by design and proved in halves, and no `world` build is given the production
 attestation keys (`PRODUCTION_ATTESTATION_KEYS` is empty).
 
