@@ -14,7 +14,7 @@ import { constants, realpathSync } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
 import * as http from 'node:http';
 import * as https from 'node:https';
-import { isIPv4 } from 'node:net';
+import { isIPv4, type Socket } from 'node:net';
 import { join, sep } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { renderShellConfigScript } from '../../../client/src/net/shellDocument';
@@ -412,7 +412,7 @@ export interface Gate {
 }
 
 export interface BeyondOptions {
-  /** The address of the interface to listen on. */
+  /** The IPv4 address of the interface to listen on. */
   readonly address: string;
   readonly port: number;
   /** `BeyondFace.names`: at least one. */
@@ -432,14 +432,17 @@ export interface BeyondListener {
 
 export interface HostGate extends Gate {
   /** Listen on `address:port` as well: TLS 1.3 with the world's certificate and nothing else,
-   *  the requests decided by `gateAnswer` with this listener's names and files. A connection
-   *  that completes no TLS 1.3 handshake gets no HTTP byte; one that has sent no whole request
-   *  head 10 s after its handshake is dropped, and so is one whose head Node cannot read.
+   *  the requests decided by `gateAnswer` with this listener's names and files, a request with
+   *  no `Host` among them. A connection that completes no TLS 1.3 handshake gets no HTTP byte.
+   *  Dropped with no answer: a connection 10 s old with no handshake done, one that has sent no
+   *  whole request head 10 s after its handshake, one whose head Node cannot read, one whose
+   *  request has an `Expect` header, and one that takes nothing of a page file for 10 s.
    *
-   *  Rejects, listening nowhere, for an empty `names`; a name that is not a lower-case
-   *  `host[:port]` as a browser writes it (so none ending in `:443`); a port outside 1 to 65535; a
-   *  certificate that is not the key's; a second listener while one is open or opening; and once
-   *  the gate is closed. The shipped shell does not call it. */
+   *  Rejects, listening nowhere, for an `address` that is not an IPv4 address; an empty `names`; a
+   *  name that is not a lower-case `host[:port]` as a browser writes it (so none ending in
+   *  `:443`); a port outside 1 to 65535; a certificate that is not the key's; a second listener
+   *  while one is open or opening; and once the gate is closed. The shipped shell does not call
+   *  it. */
   listenBeyond(options: BeyondOptions): Promise<BeyondListener>;
 }
 
@@ -507,8 +510,8 @@ async function pageFile(
   return undefined;
 }
 
-/** How long a connection beyond loopback has, once its TLS handshake is done, to send a whole
- *  request head; and how long the handshake itself has. */
+/** How long a connection beyond loopback has for its TLS handshake, then for a whole request
+ *  head, and how long a page file waits on a reader that takes nothing. */
 const HEAD_MS = 10_000;
 
 /** Listen on `127.0.0.1:<port>` and forward to `host`. Rejects with an error whose `code` is
@@ -600,9 +603,19 @@ export function startGate(options: GateOptions): Promise<HostGate> {
           answered = true;
           const bytes = found.handle.createReadStream();
           bytes.on('error', () => response.destroy());
-          response.on('close', () => bytes.destroy());
-          // A reader that takes nothing for HEAD_MS holds a file open no longer.
-          request.socket.setTimeout(HEAD_MS, () => request.socket.destroy());
+          // A reader that takes nothing for HEAD_MS holds a file open no longer: the file is
+          // read on only as the reader takes what was read before.
+          let idle: NodeJS.Timeout | undefined;
+          const moved = (): void => {
+            clearTimeout(idle);
+            idle = setTimeout(() => request.socket.destroy(), HEAD_MS);
+          };
+          bytes.on('data', moved);
+          moved();
+          response.on('close', () => {
+            clearTimeout(idle);
+            bytes.destroy();
+          });
           response.writeHead(200, {
             ...answer.headers,
             Connection: 'close',
@@ -758,7 +771,6 @@ export function startGate(options: GateOptions): Promise<HostGate> {
         key: given.keyPem,
         cert: given.certPem,
         minVersion: 'TLSv1.3',
-        handshakeTimeout: HEAD_MS,
         // A request with no Host is the gate's to refuse, as every other.
         requireHostHeader: false,
       });
@@ -775,9 +787,24 @@ export function startGate(options: GateOptions): Promise<HostGate> {
     secure.on('clientError', (_error, socket) => socket.destroy());
     secure.on('checkContinue', (request) => request.socket.destroy());
     secure.on('checkExpectation', (request) => request.socket.destroy());
-    // A connection has until HEAD_MS after its handshake to send one whole request head.
+    // A connection has HEAD_MS to finish its handshake, and HEAD_MS more to send one whole
+    // request head. The first limit is kept by the remote end: the socket that shook hands is
+    // another object than the one that connected.
+    const endOf = (socket: Socket): string => `${socket.remoteAddress} ${socket.remotePort}`;
+    const opening = new Map<string, NodeJS.Timeout>();
+    secure.on('connection', (socket) => {
+      const end = endOf(socket as Socket);
+      const slow = setTimeout(() => {
+        if (opening.get(end) === slow) opening.delete(end);
+        socket.destroy();
+      }, HEAD_MS);
+      opening.set(end, slow);
+    });
     const waiting = new WeakMap<Duplex, NodeJS.Timeout>();
     secure.on('secureConnection', (socket) => {
+      const end = endOf(socket);
+      clearTimeout(opening.get(end));
+      opening.delete(end);
       const slow = setTimeout(() => socket.destroy(), HEAD_MS);
       waiting.set(socket, slow);
       socket.once('close', () => clearTimeout(slow));
