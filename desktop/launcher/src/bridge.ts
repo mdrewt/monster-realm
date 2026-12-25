@@ -38,6 +38,8 @@ export interface WorldsBridge {
   open(id: string): Promise<OpenWorldResult>;
   /** Delete the world `id` once the player confirms in the shell's own dialog. */
   remove(id: string): Promise<OpenWorldResult>;
+  /** Present only in a shell that opens its worlds to friends. */
+  readonly friends?: FriendsBridge;
 }
 
 /** Who may join a world opened to friends: anyone who has its invite, or only those who also
@@ -86,8 +88,6 @@ export interface LauncherBridge {
   openWorld(entry: WorldEntry, password?: string): Promise<OpenWorldResult>;
   /** Present only in a shell that hosts worlds. */
   readonly worlds?: WorldsBridge;
-  /** Present only in a shell that opens its worlds to friends. */
-  readonly friends?: FriendsBridge;
 }
 
 /** What became of a save: written where the player picked, the dialog dismissed, refused by the

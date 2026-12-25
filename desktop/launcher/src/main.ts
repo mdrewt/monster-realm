@@ -33,7 +33,7 @@ if (root !== null) {
 }
 const friendsRoot = document.getElementById('friends');
 const start = document.getElementById('start');
-const friends = bridge?.friends;
+const friends = bridge?.worlds?.friends;
 /** Show the friends panel of `world` in the place of the list and the form; `back` returns. */
 const showFriends = (world: { id: string; name: string }, back: boolean): void => {
   if (friendsRoot === null || friends === undefined || worldSettings?.busy() === true) return;

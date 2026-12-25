@@ -647,6 +647,8 @@ async function knockAtDoor(
           password: outcome.why,
         };
       case 'certificate':
+        // Told as a pinned window's refusal is: by name, over the launcher.
+        tellPlayer('this world could not be joined', PIN_REFUSED);
         return { enter: false, reason: PIN_REFUSED };
       case 'enter':
         if (outcome.token !== undefined) {

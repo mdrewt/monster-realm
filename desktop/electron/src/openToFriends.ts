@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import type { FriendsRequest, FriendsStatus } from '../../launcher/src/bridge';
 import { messageOf, WorldRefusal } from './host';
 import type { BeyondListener, Endpoint, HostGate } from './hostGate';
+import { tokenIdentity } from './publish';
 import { ensureWorldCert } from './worldCert';
 import {
   createDoor,
@@ -218,10 +219,14 @@ export function createFriends(deps: FriendsDeps): Friends {
       if (player === undefined) {
         throw new WorldRefusal("this world's own player has not joined yet; try again in a moment");
       }
-      const live = await withOwner(paths, id, host, prepare, (session, name, token) =>
-        session.liveIdentities(name, token),
-      );
-      if (live.some((identity) => identity !== player)) {
+      // The owner's own calls show as a connection for as long as each lasts, and the owner is
+      // admitted whatever the rule: it is not a player who has yet to leave.
+      const others = await withOwner(paths, id, host, prepare, async (session, name, token) => {
+        const owner = tokenIdentity(token, publicKeyOf(dir));
+        const live = await session.liveIdentities(name, token);
+        return live.filter((identity) => identity !== player && identity !== owner);
+      });
+      if (others.length > 0) {
         throw new WorldRefusal('players are still leaving; try again in a moment');
       }
       admit.push(player);
