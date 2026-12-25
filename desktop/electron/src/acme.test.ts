@@ -1,0 +1,2223 @@
+// A world's certificate for a domain name: what is refused before an authority is asked, one order
+// against a scripted authority, and the certifier that keeps the certificate current. No test here
+// reaches a network, reads the wall clock or waits on a real timer.
+import { execFileSync, spawnSync } from 'node:child_process';
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  randomBytes,
+  sign,
+  verify,
+  X509Certificate,
+} from 'node:crypto';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import fc from 'fast-check';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  type AcmeAnswer,
+  type AcmeAsk,
+  type AcmeDeps,
+  AcmeError,
+  type CertifierHooks,
+  type CertifyRequest,
+  type ChallengeRequest,
+  certificateRefusal,
+  challengeAnswer,
+  createCertifier,
+  domainRefusal,
+  type Identifier,
+  ISSUED_WAIT_MAX_MS,
+  type Issued,
+  ORDER_LIMIT_MS,
+  type OrderRequest,
+  order,
+  POLL_MAX_MS,
+  RETRY_FIRST_MS,
+  RETRY_MAX_MS,
+  WAKE_MAX_MS,
+  WAKE_MIN_MS,
+} from './acme';
+import { WorldRefusal } from './host';
+import { ensureWorldCert } from './worldCert';
+import { nodeTokenDeps, nodeWorldFiles, type TokenDeps, type WorldFiles } from './worlds';
+
+const POSIX = process.platform !== 'win32';
+const posixIt = it.skipIf(!POSIX);
+
+const TOKENS: TokenDeps = POSIX
+  ? {
+      platform: process.platform,
+      run: () => {
+        throw new Error('no command is needed here');
+      },
+    }
+  : nodeTokenDeps();
+
+const NAME = 'play.example.org';
+const OTHER_NAME = 'other.example.org';
+const IDENTIFIER: Identifier = { type: 'dns', value: NAME };
+
+const cleanups: (() => void)[] = [];
+
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+});
+
+function temporaryDirectory(): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mr-acme-')));
+  cleanups.push(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return dir;
+}
+
+const newKey = (): string =>
+  generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+    .privateKey.export({ type: 'pkcs8', format: 'pem' })
+    .toString();
+
+const spkiPemOf = (keyPem: string): string =>
+  createPublicKey(keyPem).export({ type: 'spki', format: 'pem' }).toString();
+
+/** The lines of a PEM text; its last may be a few characters that any words hold. */
+const keyLines = (pem: string): string[] =>
+  pem.split('\n').filter((line) => line.length >= 8 && !line.startsWith('-----'));
+
+/** `text` holds no line of the PEM text `pem`. */
+function expectNoKey(text: string, pem: string): void {
+  const lines = keyLines(pem);
+  expect(lines.length).toBeGreaterThan(0);
+  expect(lines.filter((line) => text.includes(line))).toEqual([]);
+}
+
+const nextTurn = (): Promise<void> =>
+  new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+
+const eventually = (check: () => void): Promise<void> =>
+  vi.waitFor(check, { interval: 1, timeout: 4_000 });
+
+// --- a certificate with the dates a test needs ----------------------------------------------
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+/** The life of the certificate `mint` makes unless told otherwise, and when it is due. */
+const FROM = Date.UTC(2026, 11, 1);
+const DUE = FROM + 20 * DAY;
+const END = FROM + 30 * DAY;
+
+function tlv(tag: number, ...parts: readonly Uint8Array[]): Buffer {
+  const body = Buffer.concat(parts);
+  const { length } = body;
+  const size =
+    length < 0x80 ? [length] : length < 0x100 ? [0x81, length] : [0x82, length >> 8, length & 0xff];
+  return Buffer.concat([Buffer.from([tag, ...size]), body]);
+}
+const sequence = (...parts: readonly Uint8Array[]): Buffer => tlv(0x30, ...parts);
+const oid = (hex: string): Buffer => tlv(0x06, Buffer.from(hex, 'hex'));
+const ECDSA_SHA256 = sequence(oid('2a8648ce3d040302'));
+const COMMON_NAME = sequence(tlv(0x31, sequence(oid('550403'), tlv(0x0c, Buffer.from('test')))));
+
+/** A date as DER's UTCTime: YYMMDDHHMMSSZ. */
+const utcTime = (ms: number): Buffer =>
+  tlv(
+    0x17,
+    Buffer.from(`${new Date(ms).toISOString().replace(/[-:T]/g, '').slice(2, 14)}Z`, 'ascii'),
+  );
+
+/** A self-signed certificate over `keyPem` for one DNS name, valid from `from` to `to`. openssl's
+ *  `-days` gives neither a chosen first second nor a life of hours. */
+function mint(
+  keyPem: string,
+  { name = NAME, from = FROM, to = END }: { name?: string; from?: number; to?: number } = {},
+): string {
+  const key = createPrivateKey(keyPem);
+  const serial = randomBytes(16);
+  serial[0] = (serial[0] & 0x7f) | 0x01;
+  const altName = sequence(tlv(0x82, Buffer.from(name, 'ascii')));
+  const body = sequence(
+    tlv(0xa0, tlv(0x02, Buffer.from([2]))),
+    tlv(0x02, serial),
+    ECDSA_SHA256,
+    COMMON_NAME,
+    sequence(utcTime(from), utcTime(to)),
+    COMMON_NAME,
+    createPublicKey(key).export({ type: 'spki', format: 'der' }),
+    tlv(0xa3, sequence(sequence(oid('551d11'), tlv(0x04, altName)))),
+  );
+  const signature = tlv(0x03, Buffer.from([0]), sign('sha256', body, key));
+  const text = sequence(body, ECDSA_SHA256, signature).toString('base64');
+  const lines = text.match(/.{1,64}/g) ?? [];
+  return `-----BEGIN CERTIFICATE-----\n${lines.join('\n')}\n-----END CERTIFICATE-----\n`;
+}
+
+// --------------------------------------------------------------------------------------------
+
+describe('domainRefusal', () => {
+  /** A name of `last` characters more than three labels of 63 and their dots. */
+  const long = (last: number): string =>
+    `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(last)}`;
+
+  it.each([
+    NAME,
+    'example.org',
+    'a.b',
+    'a.b.c.d.e',
+    '123.example.org',
+    'my-world.example.org',
+    'xn--bcher-kva.example',
+    'example.a1',
+    'example.1a',
+    `${'a'.repeat(63)}.org`,
+  ])('[lpw-48.1] accepts %s', (name) => {
+    expect(domainRefusal(name)).toBeUndefined();
+  });
+
+  it('[lpw-48.1] accepts a name of 253 characters and refuses one of 254', () => {
+    expect(long(61)).toHaveLength(253);
+    expect(domainRefusal(long(61))).toBeUndefined();
+    expect(domainRefusal(long(62))).toMatch(/^--domain takes a domain name/);
+  });
+
+  it.each([
+    { label: 'an upper-case letter', name: 'Play.example.org' },
+    { label: 'a single label', name: 'localhost' },
+    { label: 'an IPv4 address', name: '192.168.1.20' },
+    { label: 'an IPv6 address', name: '2001:db8::1' },
+    { label: 'an IPv6 address in brackets', name: '[2001:db8::1]' },
+    { label: 'a trailing dot', name: 'play.example.org.' },
+    { label: 'a wildcard', name: '*.example.org' },
+    { label: 'a port', name: 'play.example.org:443' },
+    { label: 'a scheme', name: 'https://play.example.org' },
+    { label: 'a path', name: 'play.example.org/world' },
+    { label: 'an empty label', name: 'play..example.org' },
+    { label: 'an empty first label', name: '.example.org' },
+    { label: 'a hyphen at the start of a label', name: '-play.example.org' },
+    { label: 'a hyphen at the end of a label', name: 'play-.example.org' },
+    { label: 'a hyphen at the end of the last label', name: 'play.example-' },
+    { label: 'a label of 64 characters', name: `${'a'.repeat(64)}.org` },
+    { label: 'a last label of digits', name: 'example.123' },
+    { label: 'an underscore', name: 'my_world.example.org' },
+    { label: 'a space', name: 'play example.org' },
+    { label: 'a line break at the end', name: 'play.example.org\n' },
+    { label: 'nothing', name: '' },
+  ])('[lpw-48.1] refuses $label', ({ name }) => {
+    expect(domainRefusal(name)).toMatch(/^--domain takes a domain name/);
+  });
+
+  it.each([
+    { label: 'undefined', value: undefined },
+    { label: 'null', value: null },
+    { label: 'a number', value: 5.5 },
+    { label: 'an object', value: {} },
+    { label: 'a list of one name', value: [NAME] },
+  ])('[lpw-48.1] refuses $label', ({ value }) => {
+    expect(domainRefusal(value as unknown as string)).toMatch(/^--domain takes a domain name/);
+  });
+
+  it('[lpw-48.1] never throws, and accepts only lower-case ASCII names', () => {
+    const tried = fc.oneof(
+      fc.string(),
+      fc.anything(),
+      fc.stringMatching(/^[a-cX-Z0-2.:*_-]{1,12}$/),
+    );
+    fc.assert(
+      fc.property(tried, (value) => {
+        const refusal = domainRefusal(value as string);
+        if (refusal !== undefined) return;
+        const name = value as string;
+        expect(typeof name).toBe('string');
+        expect(name).toBe(name.toLowerCase());
+        expect(name).toMatch(/^[a-z0-9.-]+$/);
+      }),
+    );
+  });
+
+  it('[lpw-48.1] accepts every name built from good labels', () => {
+    const label = fc.stringMatching(/^[a-z0-9]([a-z0-9-]{0,8}[a-z0-9])?$/);
+    fc.assert(
+      fc.property(fc.array(label, { minLength: 1, maxLength: 5 }), (labels) => {
+        expect(domainRefusal([...labels, 'org'].join('.'))).toBeUndefined();
+      }),
+    );
+  });
+});
+
+describe('challengeAnswer', () => {
+  const PENDING = { name: NAME, token: 'the-Token_1', keyAuthorization: 'the-Token_1.thumb' };
+  const ASKED: ChallengeRequest = {
+    method: 'GET',
+    target: `/.well-known/acme-challenge/${PENDING.token}`,
+    host: NAME,
+  };
+
+  it.each([
+    { label: 'as named', host: NAME },
+    { label: 'with a port', host: `${NAME}:80` },
+    { label: 'in upper case', host: NAME.toUpperCase() },
+    { label: 'in upper case with a port', host: `${NAME.toUpperCase()}:5002` },
+  ])('[lpw-48.1] gives the key authorization to the host $label', ({ host }) => {
+    expect(challengeAnswer({ ...ASKED, host }, PENDING)).toBe(PENDING.keyAuthorization);
+  });
+
+  it.each<{ label: string; request: Partial<ChallengeRequest> }>([
+    { label: 'a HEAD', request: { method: 'HEAD' } },
+    { label: 'a POST', request: { method: 'POST' } },
+    { label: 'the root', request: { target: '/' } },
+    { label: 'the path with no token', request: { target: '/.well-known/acme-challenge/' } },
+    { label: 'another token', request: { target: '/.well-known/acme-challenge/another' } },
+    { label: 'part of the token', request: { target: ASKED.target.slice(0, -1) } },
+    { label: 'the token in another case', request: { target: ASKED.target.toLowerCase() } },
+    { label: 'a longer token', request: { target: `${ASKED.target}2` } },
+    { label: 'a longer path', request: { target: `${ASKED.target}/more` } },
+    { label: 'a query', request: { target: `${ASKED.target}?a=1` } },
+    { label: 'a path before it', request: { target: `/world${ASKED.target}` } },
+    { label: 'another host', request: { host: OTHER_NAME } },
+    { label: 'a host that begins with the name', request: { host: `${NAME}.example.net` } },
+    { label: 'a host that ends with the name', request: { host: `a.${NAME}` } },
+    { label: 'an empty host', request: { host: '' } },
+    { label: 'no host', request: { host: undefined } },
+  ])('[lpw-48.2] gives nothing for $label', ({ request }) => {
+    expect(challengeAnswer({ ...ASKED, ...request }, PENDING)).toBeUndefined();
+  });
+});
+
+describe('certificateRefusal', () => {
+  const KEY = newKey();
+
+  /** A certificate openssl makes over `keyPem`, valid 30 days from now. */
+  function opensslCertificate(keyPem: string, altNames?: string, commonName = 'test'): string {
+    const dir = temporaryDirectory();
+    const [key, cert] = [join(dir, 'key.pem'), join(dir, 'cert.pem')];
+    writeFileSync(key, keyPem, { mode: 0o600 });
+    execFileSync(
+      'openssl',
+      [
+        ...['req', '-x509', '-new', '-key', key, '-subj', `/CN=${commonName}`, '-days', '30'],
+        ...(altNames === undefined ? [] : ['-addext', `subjectAltName=${altNames}`]),
+        ...['-out', cert],
+      ],
+      { stdio: 'pipe' },
+    );
+    return readFileSync(cert, 'utf8');
+  }
+
+  const datesOf = (certPem: string): { from: number; to: number } => {
+    const { validFromDate, validToDate } = new X509Certificate(certPem);
+    return { from: validFromDate.getTime(), to: validToDate.getTime() };
+  };
+
+  /** Judged in its first second unless `nowMs` says otherwise. */
+  const judge = (certPem: string, keyPem = KEY, nowMs = datesOf(certPem).from) =>
+    certificateRefusal(certPem, { identifier: IDENTIFIER, keyPem, nowMs });
+
+  /** Refused, in words that quote neither file. */
+  function expectRefused(refusal: string | undefined, certPem: string, keyPem = KEY): void {
+    expect(typeof refusal).toBe('string');
+    expect(refusal).not.toBe('');
+    expectNoKey(refusal ?? '', keyPem);
+    if (certPem.includes('BEGIN CERTIFICATE')) expectNoKey(refusal ?? '', certPem);
+  }
+
+  it('[lpw-48.1] passes a certificate for the name over the key', () => {
+    expect(judge(opensslCertificate(KEY, `DNS:${NAME}`))).toBeUndefined();
+  });
+
+  it('[lpw-48.1] passes a certificate that holds the name beside another', () => {
+    expect(judge(opensslCertificate(KEY, `DNS:${OTHER_NAME},DNS:${NAME}`))).toBeUndefined();
+  });
+
+  it('[lpw-48.1] refuses a certificate over another key', () => {
+    const cert = opensslCertificate(newKey(), `DNS:${NAME}`);
+    expectRefused(judge(cert), cert);
+  });
+
+  it.each([
+    { label: 'another name', altNames: `DNS:${OTHER_NAME}` },
+    { label: 'a wildcard that covers the name', altNames: 'DNS:*.example.org' },
+    { label: 'the parent of the name', altNames: 'DNS:example.org' },
+    { label: 'a name below the name', altNames: `DNS:a.${NAME}` },
+    { label: 'the name as an e-mail host only', altNames: `email:host@${NAME}` },
+  ])('[lpw-48.1] refuses a certificate for $label', ({ altNames }) => {
+    const cert = opensslCertificate(KEY, altNames);
+    expectRefused(judge(cert), cert);
+  });
+
+  it('[lpw-48.1] refuses a certificate with the name as its common name alone', () => {
+    const cert = opensslCertificate(KEY, undefined, NAME);
+    expectRefused(judge(cert), cert);
+  });
+
+  it('[lpw-48.1] passes a certificate until its last moment and refuses it from there', () => {
+    const cert = opensslCertificate(KEY, `DNS:${NAME}`);
+    const { to } = datesOf(cert);
+    expect(judge(cert, KEY, to - 1)).toBeUndefined();
+    expectRefused(judge(cert, KEY, to), cert);
+    expectRefused(judge(cert, KEY, to + DAY), cert);
+  });
+
+  it('[lpw-48.1] passes a certificate that is not valid yet', () => {
+    const cert = opensslCertificate(KEY, `DNS:${NAME}`);
+    expect(judge(cert, KEY, datesOf(cert).from - DAY)).toBeUndefined();
+  });
+
+  it('[lpw-48.1] judges a chain by its first certificate', () => {
+    const leaf = opensslCertificate(KEY, `DNS:${NAME}`);
+    const issuer = opensslCertificate(newKey(), `DNS:${OTHER_NAME}`);
+    expect(judge(`${leaf}${issuer}`)).toBeUndefined();
+    expectRefused(judge(`${issuer}${leaf}`), `${issuer}${leaf}`);
+  });
+
+  it('[lpw-48.1] refuses a chain no TLS server can be made from', () => {
+    const leaf = opensslCertificate(KEY, `DNS:${NAME}`);
+    const none = '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n';
+    expectRefused(judge(`${leaf}${none}`), leaf);
+  });
+
+  it.each([
+    { label: 'nothing', text: '' },
+    { label: 'words', text: 'not a certificate' },
+    { label: 'the key', text: KEY },
+  ])('[lpw-48.1] refuses $label', ({ text }) => {
+    expectRefused(judge(text, KEY, FROM), text);
+  });
+
+  it('[lpw-48.1] refuses, and does not throw, when the key is none', () => {
+    const cert = opensslCertificate(KEY, `DNS:${NAME}`);
+    expectRefused(judge(cert, 'not a key'), cert);
+  });
+});
+
+// --- one order ------------------------------------------------------------------------------
+
+const ACCOUNT_KEY = newKey();
+const WORLD_KEY = newKey();
+const CHALLENGE = 'evaGxfADs6pSRb2LAv9IZf17Dt3juxGJ-PCt92wr-oA';
+const ADDRESS = '127.44.0.9';
+const PORT = 5002;
+const TERMS = 'https://ca.test/terms/v3';
+/** Not a certificate: `order` hands on what it was sent, unchecked. */
+const CHAIN = 'the chain,\r\n\n  exactly as sent \n\n';
+
+const PATHS = {
+  directory: '/directory',
+  nonce: '/new-nonce',
+  account: '/new-account',
+  order: '/new-order',
+  authorization: '/authorization/1',
+  challenge: '/challenge/1',
+  finalize: '/finalize/1',
+  poll: '/order/1',
+  certificate: '/certificate/1',
+} as const;
+type Step = keyof typeof PATHS;
+const STEPS = Object.keys(PATHS) as Step[];
+
+const at = (path: string): string => `https://ca.test${path}`;
+const ACCOUNT_URL = at('/account/7');
+
+/** A script's change to an answer; what it leaves out is the usual answer's. */
+interface Reply {
+  readonly status?: number;
+  readonly headers?: Readonly<Record<string, string | undefined>>;
+  readonly json?: unknown;
+  readonly body?: string;
+}
+type Script = Partial<
+  Record<Step, (look: number, ask: AcmeAsk) => Reply | undefined | Promise<Reply>>
+>;
+
+const directoryBody = (over: object = {}): object => ({
+  newNonce: at(PATHS.nonce),
+  newAccount: at(PATHS.account),
+  newOrder: at(PATHS.order),
+  meta: { termsOfService: TERMS },
+  ...over,
+});
+const orderBody = (over: object = {}): object => ({
+  status: 'pending',
+  identifiers: [IDENTIFIER],
+  authorizations: [at(PATHS.authorization)],
+  finalize: at(PATHS.finalize),
+  ...over,
+});
+const httpChallenge = (over: object = {}): object => ({
+  type: 'http-01',
+  url: at(PATHS.challenge),
+  token: CHALLENGE,
+  status: 'pending',
+  ...over,
+});
+const DNS_CHALLENGE = {
+  type: 'dns-01',
+  url: at('/challenge/dns'),
+  token: 'another-token',
+  status: 'pending',
+};
+const authorizationBody = (over: object = {}): object => ({
+  status: 'pending',
+  identifier: IDENTIFIER,
+  challenges: [DNS_CHALLENGE, httpChallenge()],
+  ...over,
+});
+const PROBLEM = 'urn:ietf:params:acme:error:';
+const problem = (status: number, type: string, detail = 'the reason'): Reply => ({
+  status,
+  headers: { 'content-type': 'application/problem+json' },
+  json: { type: `${PROBLEM}${type}`, detail, status },
+});
+
+interface Jws {
+  readonly protected: string;
+  readonly payload: string;
+  readonly signature: string;
+}
+const jwsOf = (ask: AcmeAsk): Jws => JSON.parse(ask.body ?? '') as Jws;
+const decoded = (part: string): Record<string, unknown> =>
+  JSON.parse(Buffer.from(part, 'base64url').toString('utf8')) as Record<string, unknown>;
+const headerOf = (ask: AcmeAsk, name: string): string | undefined =>
+  Object.entries(ask.headers).find(([key]) => key.toLowerCase() === name)?.[1];
+
+interface OrderRigOptions {
+  readonly request?: Partial<OrderRequest>;
+  readonly listen?: () => Promise<void>;
+  /** Leave every wait unfinished. */
+  readonly holdWaits?: boolean;
+}
+
+/** An authority that plays the protocol as `script` changes it, and what an order did to it. */
+function orderRig(script: Script = {}, options: OrderRigOptions = {}) {
+  const asks: AcmeAsk[] = [];
+  const nonces: string[] = [];
+  /** Requests, waits and the answerer's life, in the order they happened. */
+  const timeline: string[] = [];
+  const answers: ((request: ChallengeRequest) => string | undefined)[] = [];
+  const looks = new Map<Step, number>();
+  let open = 0;
+
+  const usual = (step: Step): Reply => {
+    switch (step) {
+      case 'directory':
+        return { json: directoryBody() };
+      case 'nonce':
+        return { body: '' };
+      case 'account':
+        return { status: 201, headers: { location: ACCOUNT_URL }, json: { status: 'valid' } };
+      case 'order':
+        return { status: 201, headers: { location: at(PATHS.poll) }, json: orderBody() };
+      case 'authorization': {
+        const status = looks.has('challenge') ? 'valid' : 'pending';
+        return { json: authorizationBody({ status }) };
+      }
+      case 'challenge':
+        return { json: httpChallenge({ status: 'processing' }) };
+      case 'finalize':
+        return { json: orderBody({ status: 'processing' }) };
+      case 'poll':
+        return { json: orderBody({ status: 'valid', certificate: at(PATHS.certificate) }) };
+      case 'certificate':
+        return { body: CHAIN };
+    }
+  };
+
+  const deps: AcmeDeps = {
+    request: async (ask): Promise<AcmeAnswer> => {
+      asks.push(ask);
+      const { pathname } = new URL(ask.url);
+      timeline.push(`${ask.method} ${pathname}`);
+      if (asks.length > 60) throw new Error('the order never ends (test)');
+      const step = STEPS.find((candidate) => ask.url === at(PATHS[candidate]));
+      if (step === undefined) throw new Error(`no such address (test): ${ask.url}`);
+      const look = (looks.get(step) ?? 0) + 1;
+      looks.set(step, look);
+      const plain = usual(step);
+      const reply = (await script[step]?.(look, ask)) ?? {};
+      const nonce = `nonce-${asks.length}`;
+      nonces.push(nonce);
+      const content = reply.body === undefined && reply.json === undefined ? plain : reply;
+      return {
+        status: reply.status ?? plain.status ?? 200,
+        headers: { 'replay-nonce': nonce, ...plain.headers, ...reply.headers },
+        body: content.body ?? JSON.stringify(content.json),
+      };
+    },
+    listen: async (address, port, answer) => {
+      await options.listen?.();
+      open += 1;
+      answers.push(answer);
+      timeline.push(`listen ${address}:${port}`);
+      return {
+        close: async () => {
+          await nextTurn();
+          open -= 1;
+          timeline.push('close');
+        },
+      };
+    },
+    timer: (ms, run) => {
+      let live = true;
+      timeline.push(`wait ${ms}`);
+      if (options.holdWaits !== true) {
+        setImmediate(() => {
+          if (live) run();
+        });
+      }
+      return () => {
+        live = false;
+      };
+    },
+  };
+  const request: OrderRequest = {
+    directory: at(PATHS.directory),
+    identifier: IDENTIFIER,
+    accountKeyPem: ACCOUNT_KEY,
+    keyPem: WORLD_KEY,
+    address: ADDRESS,
+    port: PORT,
+    signal: new AbortController().signal,
+    ...options.request,
+  };
+
+  const place = (): Promise<Issued> => order(deps, request);
+  const to = (step: Step): AcmeAsk[] => asks.filter(({ url }) => url === at(PATHS[step]));
+
+  /** The error the order rejects with: every answerer closed by then, and nothing of a key, a
+   *  signature or a request's body in its one line. */
+  const failed = async (work: Promise<Issued> = place()): Promise<AcmeError> => {
+    const error: unknown = await work.then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+    expect(error).toBeInstanceOf(AcmeError);
+    expect(open).toBe(0);
+    const { message } = error as AcmeError;
+    expect(message).toMatch(/^[\x20-\x7e]+$/);
+    expectNoKey(message, ACCOUNT_KEY);
+    expectNoKey(message, WORLD_KEY);
+    const signed = asks.filter(({ method }) => method === 'POST').map(jwsOf);
+    const sent = signed.flatMap((jws) => [jws.protected, jws.signature]);
+    expect(sent.filter((text) => message.includes(text))).toEqual([]);
+    return error as AcmeError;
+  };
+
+  return {
+    asks,
+    nonces,
+    timeline,
+    answers,
+    place,
+    to,
+    failed,
+    open: () => open,
+    steps: () => timeline.filter((entry) => !entry.startsWith('wait')),
+  };
+}
+
+describe('order, the requests', () => {
+  it('[lpw-48.1] goes through the protocol, answering the challenge while it is open', async () => {
+    const { place, steps, open } = orderRig();
+    await place();
+    expect(steps()).toEqual([
+      'GET /directory',
+      'HEAD /new-nonce',
+      'POST /new-account',
+      'POST /new-order',
+      'POST /authorization/1',
+      `listen ${ADDRESS}:${PORT}`,
+      'POST /challenge/1',
+      'POST /authorization/1',
+      'close',
+      'POST /finalize/1',
+      'POST /order/1',
+      'POST /certificate/1',
+    ]);
+    expect(open()).toBe(0);
+  });
+
+  it('[lpw-48.1] resolves with the certificate exactly as it was sent', async () => {
+    expect((await orderRig().place()).certPem).toBe(CHAIN);
+  });
+
+  it('[lpw-48.1] names a user agent in every request', async () => {
+    const { asks, place } = orderRig();
+    await place();
+    expect(asks).toHaveLength(10);
+    for (const ask of asks) expect(headerOf(ask, 'user-agent')).toMatch(/\S/);
+  });
+
+  it('[lpw-48.1] posts JOSE and asks for a PEM chain', async () => {
+    const { asks, place, to } = orderRig();
+    await place();
+    const posts = asks.filter(({ method }) => method === 'POST');
+    expect(posts).toHaveLength(8);
+    for (const ask of posts) expect(headerOf(ask, 'content-type')).toBe('application/jose+json');
+    expect(headerOf(to('certificate')[0], 'accept')).toBe('application/pem-certificate-chain');
+  });
+
+  it('[lpw-48.1] signs with the key to register, and by the account from then on', async () => {
+    const { asks, nonces, place } = orderRig();
+    await place();
+    const { crv, kty, x, y } = createPublicKey(ACCOUNT_KEY).export({ format: 'jwk' });
+    asks.forEach((ask, index) => {
+      if (ask.method !== 'POST') return;
+      const signer =
+        ask.url === at(PATHS.account) ? { jwk: { crv, kty, x, y } } : { kid: ACCOUNT_URL };
+      expect(decoded(jwsOf(ask).protected)).toEqual({
+        alg: 'ES256',
+        nonce: nonces[index - 1],
+        url: ask.url,
+        ...signer,
+      });
+    });
+  });
+
+  it("[lpw-48.1] signs every post with the account's key", async () => {
+    const { asks, place } = orderRig();
+    await place();
+    const key = createPublicKey(ACCOUNT_KEY);
+    for (const ask of asks.filter(({ method }) => method === 'POST')) {
+      const jws = jwsOf(ask);
+      expect(Object.keys(jws).sort()).toEqual(['payload', 'protected', 'signature']);
+      expect(`${jws.protected}${jws.payload}${jws.signature}`).toMatch(/^[A-Za-z0-9_-]+$/);
+      const signature = Buffer.from(jws.signature, 'base64url');
+      expect(signature).toHaveLength(64);
+      const signed = Buffer.from(`${jws.protected}.${jws.payload}`);
+      expect(verify('sha256', signed, { key, dsaEncoding: 'ieee-p1363' }, signature)).toBe(true);
+    }
+  });
+
+  it('[lpw-48.1] sends nothing in a post that only reads, and {} to the challenge', async () => {
+    const { place, to } = orderRig();
+    await place();
+    const reads = [...to('authorization'), ...to('poll'), ...to('certificate')];
+    expect(reads.map((ask) => jwsOf(ask).payload)).toEqual(['', '', '', '']);
+    expect(decoded(jwsOf(to('challenge')[0]).payload)).toEqual({});
+  });
+
+  it('[lpw-48.1] agrees to the terms and orders the name with no profile', async () => {
+    const { place, to } = orderRig();
+    await place();
+    expect(decoded(jwsOf(to('account')[0]).payload)).toEqual({ termsOfServiceAgreed: true });
+    expect(decoded(jwsOf(to('order')[0]).payload)).toEqual({ identifiers: [IDENTIFIER] });
+  });
+
+  it('[lpw-48.1] orders under the profile it is given', async () => {
+    const { place, to } = orderRig({}, { request: { profile: 'shortlived' } });
+    await place();
+    expect(decoded(jwsOf(to('order')[0]).payload)).toEqual({
+      identifiers: [IDENTIFIER],
+      profile: 'shortlived',
+    });
+  });
+
+  it('[lpw-48.1] answers the challenge with the token and the thumbprint of the account', async () => {
+    const given: (string | undefined)[] = [];
+    const target = `/.well-known/acme-challenge/${CHALLENGE}`;
+    const rig = orderRig({
+      challenge: () => {
+        const [answer] = rig.answers;
+        given.push(answer({ method: 'GET', target, host: NAME }));
+        given.push(answer({ method: 'GET', target, host: OTHER_NAME }));
+        given.push(answer({ method: 'GET', target: `${target}x`, host: NAME }));
+        return undefined;
+      },
+    });
+    await rig.place();
+    const { crv, kty, x, y } = createPublicKey(ACCOUNT_KEY).export({ format: 'jwk' });
+    const canonical = JSON.stringify({ crv, kty, x, y });
+    const thumbprint = createHash('sha256').update(canonical).digest('base64url');
+    expect(given).toEqual([`${CHALLENGE}.${thumbprint}`, undefined, undefined]);
+  });
+
+  it('[lpw-48.1] starts no answerer for an authorization that is valid already', async () => {
+    const { place, steps } = orderRig({
+      authorization: () => ({ json: authorizationBody({ status: 'valid' }) }),
+    });
+    expect((await place()).certPem).toBe(CHAIN);
+    expect(steps()).toEqual([
+      'GET /directory',
+      'HEAD /new-nonce',
+      'POST /new-account',
+      'POST /new-order',
+      'POST /authorization/1',
+      'POST /finalize/1',
+      'POST /order/1',
+      'POST /certificate/1',
+    ]);
+  });
+
+  it("[lpw-48.1] asks for a certificate over the world's key and the name alone", async () => {
+    const { place, to } = orderRig();
+    await place();
+    const { csr, ...rest } = decoded(jwsOf(to('finalize')[0]).payload);
+    expect(rest).toEqual({});
+    expect(csr).toMatch(/^[A-Za-z0-9_-]+$/);
+    const der = Buffer.from(csr as string, 'base64url');
+    const path = join(temporaryDirectory(), 'request.der');
+    writeFileSync(path, der);
+    const read = ['req', '-inform', 'DER', '-in', path, '-noout'];
+    const shown = spawnSync('openssl', [...read, '-text', '-verify'], { encoding: 'utf8' });
+    expect(shown.status).toBe(0);
+    expect(`${shown.stdout}${shown.stderr}`).toMatch(/verify OK/i);
+    expect(shown.stdout).toContain('Subject Alternative Name');
+    expect(shown.stdout.match(/DNS:[^\s,]+/g)).toEqual([`DNS:${NAME}`]);
+    const pubkey = execFileSync('openssl', [...read, '-pubkey'], { encoding: 'utf8' });
+    expect(pubkey.trim()).toBe(spkiPemOf(WORLD_KEY).trim());
+    const account = createPublicKey(ACCOUNT_KEY).export({ type: 'spki', format: 'der' });
+    expect(der.includes(account.subarray(-64))).toBe(false);
+  });
+
+  it('[lpw-48.1] gives the address of the terms when the account is new', async () => {
+    expect((await orderRig().place()).terms).toBe(TERMS);
+  });
+
+  it.each<{ label: string; script: Script }>([
+    { label: 'the account was there', script: { account: () => ({ status: 200 }) } },
+    {
+      label: 'the directory names none',
+      script: { directory: () => ({ json: directoryBody({ meta: undefined }) }) },
+    },
+  ])('[lpw-48.1] gives no terms when $label', async ({ script }) => {
+    const issued = await orderRig(script).place();
+    expect(issued.certPem).toBe(CHAIN);
+    expect(issued.terms).toBeUndefined();
+  });
+});
+
+describe('order, a stale nonce', () => {
+  const stale = (): Reply => problem(400, 'badNonce');
+
+  it('[lpw-48.1] sends the same request again with the nonce of the answer', async () => {
+    const { asks, nonces, place, to } = orderRig({
+      order: (look) => (look === 1 ? stale() : undefined),
+    });
+    expect((await place()).certPem).toBe(CHAIN);
+    const [first, second] = to('order');
+    expect(jwsOf(second).payload).toBe(jwsOf(first).payload);
+    expect(decoded(jwsOf(second).protected).nonce).toBe(nonces[asks.indexOf(first)]);
+  });
+
+  it('[lpw-48.1] sends one request again three times', async () => {
+    const { place, to } = orderRig({ order: (look) => (look <= 3 ? stale() : undefined) });
+    expect((await place()).certPem).toBe(CHAIN);
+    expect(to('order')).toHaveLength(4);
+  });
+
+  it('[lpw-48.2] gives up when the third is stale too', async () => {
+    const { failed, to } = orderRig({ order: stale });
+    expect((await failed()).refused).toBe(false);
+    expect(to('order')).toHaveLength(4);
+  });
+
+  it('[lpw-48.2] sends a request refused for another reason once', async () => {
+    const { failed, to } = orderRig({ order: () => problem(400, 'malformed') });
+    expect((await failed()).refused).toBe(false);
+    expect(to('order')).toHaveLength(1);
+  });
+});
+
+describe('order, the waits', () => {
+  const RETRY_AFTER = [
+    { header: '7', ms: 7_000 },
+    { header: '10', ms: POLL_MAX_MS },
+    { header: '11', ms: POLL_MAX_MS },
+    { header: '999999999', ms: POLL_MAX_MS },
+    { header: '0', ms: 250 },
+    { header: '1234567890', ms: 1_000 },
+    { header: 'Fri, 25 Dec 2026 07:28:00 GMT', ms: 1_000 },
+    { header: '-5', ms: 1_000 },
+    { header: '1.5', ms: 1_000 },
+    { header: 'soon', ms: 1_000 },
+    { header: '', ms: 1_000 },
+    { header: undefined, ms: 1_000 },
+  ];
+
+  /** What happened right before the last look at `path`. */
+  const beforeLast = (timeline: readonly string[], path: string): string =>
+    timeline[timeline.lastIndexOf(`POST ${path}`) - 1];
+
+  it.each(
+    RETRY_AFTER,
+  )('[lpw-48.1] waits $ms ms between two looks at an order that says "$header"', async ({
+    header,
+    ms,
+  }) => {
+    const { place, timeline, to } = orderRig({
+      poll: (look) =>
+        look === 1
+          ? { headers: { 'retry-after': header }, json: orderBody({ status: 'processing' }) }
+          : undefined,
+    });
+    await place();
+    expect(to('poll')).toHaveLength(2);
+    expect(beforeLast(timeline, PATHS.poll)).toBe(`wait ${ms}`);
+  });
+
+  it('[lpw-48.1] waits the same way between two looks at an authorization', async () => {
+    const { place, timeline, to } = orderRig({
+      authorization: (look) =>
+        look === 2 ? { headers: { 'retry-after': '3' }, json: authorizationBody() } : undefined,
+    });
+    await place();
+    expect(to('authorization')).toHaveLength(3);
+    expect(beforeLast(timeline, PATHS.authorization)).toBe('wait 3000');
+  });
+});
+
+describe('order, refused by the authority', () => {
+  it('[lpw-48.3] is a refusal when the authorization turns invalid', async () => {
+    const { failed, to } = orderRig({
+      authorization: (look) =>
+        look === 1 ? undefined : { json: authorizationBody({ status: 'invalid' }) },
+    });
+    expect((await failed()).refused).toBe(true);
+    expect(to('finalize')).toEqual([]);
+  });
+
+  it('[lpw-48.3] is a refusal when the order turns invalid', async () => {
+    const { failed, to } = orderRig({
+      poll: () => ({ json: orderBody({ status: 'invalid' }) }),
+    });
+    expect((await failed()).refused).toBe(true);
+    expect(to('certificate')).toEqual([]);
+  });
+
+  const REFUSALS = ['rejectedIdentifier', 'caa', 'unauthorized'];
+
+  it.each(REFUSALS)('[lpw-48.3] is a refusal when a new order answers %s', async (type) => {
+    const error = await orderRig({ order: () => problem(403, type) }).failed();
+    expect(error.refused).toBe(true);
+    expect(error.message).toContain('the reason');
+  });
+
+  it.each(REFUSALS)('[lpw-48.3] is a refusal when finalizing answers %s', async (type) => {
+    const error = await orderRig({ finalize: () => problem(403, type) }).failed();
+    expect(error.refused).toBe(true);
+    expect(error.message).toContain('the reason');
+  });
+});
+
+describe('order, a failure', () => {
+  it.each(STEPS)('[lpw-48.2] fails when no answer comes to: %s', async (step) => {
+    const rig = orderRig({ [step]: () => Promise.reject(new Error('socket hang up')) });
+    expect((await rig.failed()).refused).toBe(false);
+    expect(rig.to(step)).toHaveLength(1);
+  });
+
+  it.each(STEPS)('[lpw-48.2] fails on a 500 to: %s', async (step) => {
+    const rig = orderRig({ [step]: () => problem(500, 'serverInternal') });
+    expect((await rig.failed()).refused).toBe(false);
+  });
+
+  it.each([
+    { label: 'a 429', reply: { status: 429, body: '' } },
+    { label: 'rateLimited', reply: problem(403, 'rateLimited') },
+    { label: 'a redirect', reply: { status: 302, headers: { location: at('/elsewhere') } } },
+    { label: 'a 404 page', reply: { status: 404, body: '<html>none</html>' } },
+  ])('[lpw-48.2] fails, not refused, on $label to a new order', async ({ reply }) => {
+    const { failed, timeline } = orderRig({ order: () => reply });
+    expect((await failed()).refused).toBe(false);
+    expect(timeline.at(-1)).toBe(`POST ${PATHS.order}`);
+  });
+
+  it.each([
+    { label: 'a page', reply: { body: '<html>hello</html>' } },
+    { label: 'nothing', reply: { body: '' } },
+    { label: 'null', reply: { body: 'null' } },
+    { label: 'no newNonce', reply: { json: directoryBody({ newNonce: undefined }) } },
+    { label: 'no newAccount', reply: { json: directoryBody({ newAccount: undefined }) } },
+    { label: 'no newOrder', reply: { json: directoryBody({ newOrder: undefined }) } },
+    { label: 'a newOrder that is no text', reply: { json: directoryBody({ newOrder: 7 }) } },
+  ])('[lpw-48.2] fails on a directory that holds $label', async ({ reply }) => {
+    const { failed, to } = orderRig({ directory: () => reply });
+    expect((await failed()).refused).toBe(false);
+    expect(to('order')).toEqual([]);
+  });
+
+  it.each<{ label: string; script: Script }>([
+    {
+      label: 'a nonce answer with no nonce',
+      script: { nonce: () => ({ headers: { 'replay-nonce': undefined } }) },
+    },
+    {
+      label: 'an account with no address',
+      script: { account: () => ({ headers: { location: undefined } }) },
+    },
+    { label: 'an order that is no JSON', script: { order: () => ({ body: 'created' }) } },
+    {
+      label: 'an order with no address',
+      script: { order: () => ({ headers: { location: undefined } }) },
+    },
+    {
+      label: 'an order with no authorizations',
+      script: { order: () => ({ json: orderBody({ authorizations: undefined }) }) },
+    },
+    {
+      label: 'an order with nowhere to finalize',
+      script: { order: () => ({ json: orderBody({ finalize: undefined }) }) },
+    },
+    { label: 'an authorization that is no JSON', script: { authorization: () => ({ body: '-' }) } },
+    {
+      label: 'an authorization with no challenges',
+      script: { authorization: () => ({ json: authorizationBody({ challenges: undefined }) }) },
+    },
+    {
+      label: 'a valid order with no certificate',
+      script: { poll: () => ({ json: orderBody({ status: 'valid' }) }) },
+    },
+  ])('[lpw-48.2] fails on $label', async ({ script }) => {
+    const { failed, to } = orderRig(script);
+    expect((await failed()).refused).toBe(false);
+    expect(to('certificate')).toEqual([]);
+  });
+
+  const plain = (path: string): string => `http://ca.test${path}`;
+
+  it.each<{ label: string; script: Script }>([
+    {
+      label: 'newNonce',
+      script: { directory: () => ({ json: directoryBody({ newNonce: plain(PATHS.nonce) }) }) },
+    },
+    {
+      label: 'newAccount',
+      script: { directory: () => ({ json: directoryBody({ newAccount: plain(PATHS.account) }) }) },
+    },
+    {
+      label: 'newOrder',
+      script: { directory: () => ({ json: directoryBody({ newOrder: plain(PATHS.order) }) }) },
+    },
+    {
+      label: 'account',
+      script: { account: () => ({ headers: { location: plain('/account/7') } }) },
+    },
+    {
+      label: 'order',
+      script: { order: () => ({ headers: { location: plain(PATHS.poll) } }) },
+    },
+    {
+      label: 'authorization',
+      script: {
+        order: () => ({ json: orderBody({ authorizations: [plain(PATHS.authorization)] }) }),
+      },
+    },
+    {
+      label: 'challenge',
+      script: {
+        authorization: () => ({
+          json: authorizationBody({ challenges: [httpChallenge({ url: plain('/challenge/1') })] }),
+        }),
+      },
+    },
+    {
+      label: 'finalize',
+      script: { order: () => ({ json: orderBody({ finalize: plain(PATHS.finalize) }) }) },
+    },
+    {
+      label: 'certificate',
+      script: {
+        poll: () => ({
+          json: orderBody({ status: 'valid', certificate: plain(PATHS.certificate) }),
+        }),
+      },
+    },
+  ])('[lpw-48.2] fails on an http: address of the $label, and does not ask it', async ({
+    script,
+  }) => {
+    const { asks, failed } = orderRig(script);
+    expect((await failed()).refused).toBe(false);
+    expect(asks.filter(({ url }) => !url.startsWith('https:'))).toEqual([]);
+  });
+
+  it.each([
+    { label: 'another name', identifier: { type: 'dns', value: OTHER_NAME } },
+    { label: 'another kind of name', identifier: { type: 'ip', value: NAME } },
+  ])('[lpw-48.2] fails on an authorization for $label', async ({ identifier }) => {
+    const { failed, answers, to } = orderRig({
+      authorization: () => ({ json: authorizationBody({ identifier }) }),
+    });
+    expect((await failed()).refused).toBe(false);
+    expect(answers).toEqual([]);
+    expect(to('finalize')).toEqual([]);
+  });
+
+  it('[lpw-48.2] fails when no http-01 challenge is offered', async () => {
+    const { failed, answers } = orderRig({
+      authorization: () => ({ json: authorizationBody({ challenges: [DNS_CHALLENGE] }) }),
+    });
+    expect((await failed()).refused).toBe(false);
+    expect(answers).toEqual([]);
+  });
+
+  const withToken = (token: string): Script => ({
+    authorization: (look) =>
+      look === 1
+        ? { json: authorizationBody({ challenges: [httpChallenge({ token })] }) }
+        : undefined,
+  });
+
+  it('[lpw-48.1] answers a token of 512 characters', async () => {
+    expect((await orderRig(withToken('x'.repeat(512))).place()).certPem).toBe(CHAIN);
+  });
+
+  it.each([
+    { label: 'of 513 characters', token: 'x'.repeat(513) },
+    { label: 'with a slash', token: 'a/b' },
+    { label: 'with a dot', token: 'a.b' },
+    { label: 'with a line break at the end', token: 'ab\n' },
+    { label: 'that is empty', token: '' },
+  ])('[lpw-48.2] fails on a token $label, and answers nothing', async ({ token }) => {
+    const { failed, answers, to } = orderRig(withToken(token));
+    expect((await failed()).refused).toBe(false);
+    expect(answers).toEqual([]);
+    expect(to('challenge')).toEqual([]);
+  });
+
+  it('[lpw-48.2] says where it cannot listen, and does not ask for the check', async () => {
+    const { failed, to } = orderRig(
+      {},
+      { listen: () => Promise.reject(new Error('listen EACCES')) },
+    );
+    const { message, refused } = await failed();
+    expect(refused).toBe(false);
+    expect(message).toContain(ADDRESS);
+    expect(message).toContain(String(PORT));
+    expect(to('challenge')).toEqual([]);
+  });
+});
+
+describe('order, given up at its signal', () => {
+  it('[lpw-48.2] asks nothing when it is given up before it begins', async () => {
+    const { asks, failed } = orderRig({}, { request: { signal: AbortSignal.abort() } });
+    expect((await failed()).refused).toBe(false);
+    expect(asks).toEqual([]);
+  });
+
+  it.each(
+    STEPS.filter((step) => step !== 'certificate'),
+  )('[lpw-48.2] asks nothing more when it is given up during: %s', async (step) => {
+    const aborter = new AbortController();
+    const { asks, failed } = orderRig(
+      {
+        [step]: () => {
+          aborter.abort();
+          return undefined;
+        },
+      },
+      { request: { signal: aborter.signal } },
+    );
+    expect((await failed()).refused).toBe(false);
+    expect(asks.at(-1)?.url).toBe(at(PATHS[step]));
+  });
+
+  it('[lpw-48.2] ends a request that is waiting for its answer', async () => {
+    const aborter = new AbortController();
+    const rig = orderRig(
+      {
+        challenge: (_look, { signal }) =>
+          new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(new Error('aborted')));
+          }),
+      },
+      { request: { signal: aborter.signal } },
+    );
+    const failing = rig.failed();
+    await eventually(() => expect(rig.to('challenge')).toHaveLength(1));
+    expect(rig.open()).toBe(1);
+    aborter.abort();
+    expect((await failing).refused).toBe(false);
+  });
+
+  it('[lpw-48.2] ends a wait between two looks and closes the answerer', async () => {
+    const aborter = new AbortController();
+    const rig = orderRig(
+      { authorization: () => ({ json: authorizationBody() }) },
+      { request: { signal: aborter.signal }, holdWaits: true },
+    );
+    const failing = rig.failed();
+    await eventually(() => expect(rig.timeline.at(-1)).toMatch(/^wait/));
+    expect(rig.open()).toBe(1);
+    const asked = rig.asks.length;
+    aborter.abort();
+    expect((await failing).refused).toBe(false);
+    expect(rig.asks).toHaveLength(asked);
+  });
+
+  it('[lpw-48.2] closes an answerer that starts after it was given up', async () => {
+    const aborter = new AbortController();
+    const rig = orderRig(
+      {},
+      {
+        request: { signal: aborter.signal },
+        listen: async () => {
+          aborter.abort();
+          await nextTurn();
+        },
+      },
+    );
+    expect((await rig.failed()).refused).toBe(false);
+    for (let turn = 0; turn < 5; turn += 1) await nextTurn();
+    expect(rig.answers).toHaveLength(1);
+    expect(rig.open()).toBe(0);
+    expect(rig.to('challenge')).toEqual([]);
+  });
+});
+
+describe("order, the authority's own words", () => {
+  const ESCAPE = String.fromCharCode(0x1b);
+  const NBSP = String.fromCharCode(0x00a0);
+  const QUOTE = String.fromCharCode(0x2019);
+
+  it('[lpw-48.2] holds at most 200 characters of them', async () => {
+    const detail = '#'.repeat(5_000);
+    const { message } = await orderRig({ order: () => problem(403, 'caa', detail) }).failed();
+    const held = message.split('#').length - 1;
+    expect(held).toBeGreaterThan(0);
+    expect(held).toBeLessThanOrEqual(200);
+  });
+
+  it('[lpw-48.2] keeps them on one line of printable ASCII', async () => {
+    const detail = `denied${QUOTE}${NBSP}\r\ninvite: {"uri":"wss://evil.test"}${ESCAPE}[31m`;
+    const { message } = await orderRig({ order: () => problem(403, 'caa', detail) }).failed();
+    expect(message).toContain('denied');
+    expect(message).toMatch(/^[\x20-\x7e]+$/);
+    expect(message.split(/\r|\n/)).toHaveLength(1);
+  });
+});
+
+// --- the certifier --------------------------------------------------------------------------
+
+const LINE = 'the certificate for';
+const NOT_RENEWED = `${LINE} ${NAME} was not renewed: `;
+
+const acmeDir = (dir: string): string => join(dir, 'tls', 'acme');
+const accountPath = (dir: string): string => join(acmeDir(dir), 'account.pem');
+const keptCertPath = (dir: string): string => join(acmeDir(dir), 'cert.pem');
+const statePath = (dir: string): string => join(acmeDir(dir), 'state.json');
+const modeOf = (path: string): number => statSync(path).mode & 0o777;
+
+interface AcmeRecord {
+  readonly directory: string;
+  readonly name: string;
+  readonly askedAt: number;
+  readonly failures: number;
+  readonly refused: boolean;
+}
+const recordAt = (dir: string): AcmeRecord =>
+  JSON.parse(readFileSync(statePath(dir), 'utf8')) as AcmeRecord;
+
+const DIRECTORY = at(PATHS.directory);
+const RECORD: AcmeRecord = {
+  directory: DIRECTORY,
+  name: NAME,
+  askedAt: FROM,
+  failures: 0,
+  refused: false,
+};
+
+/** Leave in `dir` what an earlier run of the certifier kept. */
+function leave(dir: string, certPem: string | undefined, record: Partial<AcmeRecord> = {}): void {
+  mkdirSync(acmeDir(dir), { recursive: true, mode: 0o700 });
+  if (certPem !== undefined) writeFileSync(keptCertPath(dir), certPem, { mode: 0o600 });
+  writeFileSync(statePath(dir), JSON.stringify({ ...RECORD, ...record }), { mode: 0o600 });
+}
+
+interface Asked {
+  readonly request: OrderRequest;
+  /** The text of `state.json` when the order was placed. */
+  readonly record: string | undefined;
+  resolve(issued: Issued): void;
+  reject(error: unknown): void;
+}
+
+interface Timer {
+  readonly ms: number;
+  readonly run: () => void;
+  live: boolean;
+}
+
+interface RigOptions {
+  readonly dir?: string;
+  readonly now?: number;
+  readonly request?: Partial<CertifyRequest>;
+  /** Whether an order rejects by itself when its signal aborts. */
+  readonly heedsAbort?: boolean;
+}
+
+/** A certifier over a real directory, with the order, the clock, the timers and the hooks a test
+ *  drives by hand. */
+function rig(options: RigOptions = {}) {
+  const dir = options.dir ?? temporaryDirectory();
+  const { keyPem } = ensureWorldCert(dir, TOKENS);
+  const clock = { now: options.now ?? FROM };
+  const timers: Timer[] = [];
+  const orders: Asked[] = [];
+  const said: string[] = [];
+  const warned: string[] = [];
+  const events: string[] = [];
+  const served: { certPem: string; keyPem: string }[] = [];
+  const faults: {
+    /** The end of the path of a file that cannot be written. */
+    write?: string;
+    serve?: Error;
+    name?: () => Promise<void>;
+  } = {};
+  let writing = 0;
+
+  const real = nodeWorldFiles();
+  const files: WorldFiles = {
+    ...real,
+    writeWhole: async (path, text) => {
+      if (faults.write !== undefined && path.endsWith(faults.write)) throw new Error('disk full');
+      writing += 1;
+      try {
+        await real.writeWhole(path, text);
+      } finally {
+        writing -= 1;
+      }
+    },
+  };
+
+  const certifier = createCertifier(
+    {
+      order: (request) =>
+        new Promise<Issued>((resolve, reject) => {
+          const record = existsSync(statePath(dir))
+            ? readFileSync(statePath(dir), 'utf8')
+            : undefined;
+          orders.push({ request, record, resolve, reject });
+          if (options.heedsAbort === false) return;
+          request.signal.addEventListener('abort', () => reject(new AcmeError('given up')));
+        }),
+      tokens: TOKENS,
+      files,
+      nowMs: () => clock.now,
+      timer: (ms, run) => {
+        const timer: Timer = { ms, run, live: true };
+        timers.push(timer);
+        return () => {
+          timer.live = false;
+        };
+      },
+      say: (line) => {
+        said.push(line);
+      },
+      warn: (line) => {
+        warned.push(line);
+      },
+    },
+    {
+      dir,
+      directory: DIRECTORY,
+      identifier: IDENTIFIER,
+      address: ADDRESS,
+      port: PORT,
+      ...options.request,
+    },
+  );
+
+  const hooks: CertifierHooks = {
+    serve: (certPem, key) => {
+      events.push('serve');
+      served.push({ certPem, keyPem: key });
+      if (faults.serve !== undefined) throw faults.serve;
+    },
+    name: async (listed) => {
+      events.push(`name ${listed}`);
+      await faults.name?.();
+    },
+  };
+
+  /** The loop's timers that are armed: an order's own limit is longer than any wake. */
+  const armed = (): Timer[] => timers.filter(({ live, ms }) => live && ms <= WAKE_MAX_MS);
+  const limit = (): Timer | undefined =>
+    timers.find(({ live, ms }) => live && ms === ORDER_LIMIT_MS);
+  const fire = (timer: Timer | undefined): void => {
+    if (timer === undefined) throw new Error('no such timer is armed (test)');
+    timer.live = false;
+    timer.run();
+  };
+
+  /** Let everything that was set going come to rest, file writes included. */
+  const settle = async (): Promise<void> => {
+    for (let quiet = 0; quiet < 12; quiet = writing === 0 ? quiet + 1 : 0) await nextTurn();
+  };
+
+  /** Run the loop's one timer at `now` and let its wake finish. */
+  const wake = async (now: number): Promise<void> => {
+    clock.now = now;
+    expect(armed()).toHaveLength(1);
+    fire(armed()[0]);
+    await eventually(() => expect(armed()).toHaveLength(1));
+    await settle();
+  };
+
+  /** The `count`-th order placed. */
+  const placed = async (count = 1): Promise<Asked> => {
+    await eventually(() => expect(orders.length).toBeGreaterThanOrEqual(count));
+    return orders[count - 1];
+  };
+
+  /** `start()`, with a rejection given back instead of thrown. */
+  const begin = () =>
+    certifier.start().then(
+      (certified) => ({ certified, error: undefined }),
+      (error: unknown) => ({ certified: undefined, error }),
+    );
+
+  /** `start()` refused, and its message. */
+  const refused = async (starting = begin()): Promise<string> => {
+    const { error } = await starting;
+    expect(error).toBeInstanceOf(WorldRefusal);
+    return (error as WorldRefusal).message;
+  };
+
+  return {
+    dir,
+    keyPem,
+    clock,
+    orders,
+    said,
+    warned,
+    events,
+    served,
+    faults,
+    certifier,
+    hooks,
+    timers,
+    armed,
+    limit,
+    fire,
+    settle,
+    wake,
+    placed,
+    begin,
+    refused,
+  };
+}
+
+/** A certifier that runs its loop at `now` over a kept certificate and record. */
+async function keeping(
+  now: number,
+  record: Partial<AcmeRecord> = {},
+  options: RigOptions & { readonly to?: number } = {},
+) {
+  const running = rig({ ...options, now });
+  const certPem = mint(running.keyPem, { to: options.to });
+  leave(running.dir, certPem, record);
+  await running.certifier.start();
+  running.certifier.keep(running.hooks);
+  await eventually(() => expect(running.armed()).toHaveLength(1));
+  return { ...running, certPem };
+}
+
+describe('start, with a certificate kept', () => {
+  it('[lpw-48.4] a kept certificate that is not due is served and no order is placed', async () => {
+    const { dir, keyPem, certifier, orders, settle } = rig({ now: DUE - 1 });
+    const certPem = `${mint(keyPem)}\n`;
+    leave(dir, certPem);
+    expect(await certifier.start()).toEqual({ certPem, keyPem, named: true });
+    await settle();
+    expect(orders).toEqual([]);
+  });
+
+  it('[lpw-48.4] a kept certificate that is due is served and left to the loop', async () => {
+    const { dir, keyPem, certifier, orders, settle } = rig({ now: END - 1 });
+    const certPem = mint(keyPem);
+    leave(dir, certPem);
+    expect(await certifier.start()).toEqual({ certPem, keyPem, named: true });
+    await settle();
+    expect(orders).toEqual([]);
+  });
+
+  it('[lpw-48.4] the certificate one start obtained is served by the next', async () => {
+    const first = rig();
+    const certPem = mint(first.keyPem);
+    const starting = first.certifier.start();
+    (await first.placed()).resolve({ certPem });
+    await starting;
+    await first.certifier.stop();
+    const second = rig({ dir: first.dir, now: DUE - 1 });
+    expect(await second.certifier.start()).toEqual({ certPem, keyPem: first.keyPem, named: true });
+    expect(second.orders).toEqual([]);
+  });
+
+  it('[lpw-48.3] a start after a refusal serves the certificate and does not name it', async () => {
+    const { dir, keyPem, certifier, orders } = rig();
+    const certPem = mint(keyPem);
+    leave(dir, certPem, { failures: 1, refused: true });
+    expect(await certifier.start()).toEqual({ certPem, keyPem, named: false });
+    expect(orders).toEqual([]);
+  });
+
+  // The certificate itself would pass in each: what it was kept for is what is told apart.
+  it.each<{ label: string; spoil: (dir: string) => void }>([
+    {
+      label: 'from another authority',
+      spoil: (dir) => writeRecord(dir, { directory: 'https://ca2.test/directory' }),
+    },
+    { label: 'for another name', spoil: (dir) => writeRecord(dir, { name: OTHER_NAME }) },
+    { label: 'with no record', spoil: (dir) => rmSync(statePath(dir)) },
+    {
+      label: 'with an empty record',
+      spoil: (dir) => writeFileSync(statePath(dir), '', { mode: 0o600 }),
+    },
+    {
+      label: 'with a record cut short',
+      spoil: (dir) => writeFileSync(statePath(dir), '{"directory":', { mode: 0o600 }),
+    },
+  ])('[lpw-48.1] a certificate kept $label is not served: one is ordered', async ({ spoil }) => {
+    const { dir, keyPem, begin, placed } = rig();
+    leave(dir, mint(keyPem));
+    spoil(dir);
+    const starting = begin();
+    const certPem = mint(keyPem);
+    (await placed()).resolve({ certPem });
+    expect((await starting).certified).toEqual({ certPem, keyPem, named: true });
+  });
+
+  const writeRecord = (dir: string, over: Partial<AcmeRecord>): void =>
+    writeFileSync(statePath(dir), JSON.stringify({ ...RECORD, ...over }), { mode: 0o600 });
+
+  it("[lpw-48.1] another authority's certificate is not served after an order failed", async () => {
+    const first = rig();
+    leave(first.dir, mint(first.keyPem), { directory: 'https://ca2.test/directory' });
+    const failing = first.begin();
+    (await first.placed()).reject(new AcmeError('away (test)'));
+    await first.refused(failing);
+    const second = rig({ dir: first.dir, now: FROM + RETRY_FIRST_MS });
+    const starting = second.begin();
+    const certPem = mint(second.keyPem);
+    (await second.placed()).resolve({ certPem });
+    expect((await starting).certified?.certPem).toBe(certPem);
+  });
+
+  it('[lpw-48.1] a kept certificate that has expired is not served: one is ordered', async () => {
+    const { dir, keyPem, begin, placed } = rig({ now: END });
+    leave(dir, mint(keyPem));
+    const starting = begin();
+    const certPem = mint(keyPem, { from: END, to: END + 30 * DAY });
+    (await placed()).resolve({ certPem });
+    expect((await starting).certified?.certPem).toBe(certPem);
+  });
+});
+
+describe('start, the order it places', () => {
+  it("[lpw-48.1] is for the name, over the world's key, answered where asked", async () => {
+    const { dir, keyPem, begin, placed } = rig();
+    const starting = begin();
+    const { request, reject } = await placed();
+    expect(request).toEqual({
+      directory: DIRECTORY,
+      identifier: IDENTIFIER,
+      accountKeyPem: readFileSync(accountPath(dir), 'utf8'),
+      keyPem,
+      address: ADDRESS,
+      port: PORT,
+      signal: expect.any(AbortSignal),
+    });
+    expect(request.signal.aborted).toBe(false);
+    expect(keyPem).toBe(readFileSync(join(dir, 'tls', 'key.pem'), 'utf8'));
+    reject(new AcmeError('no (test)'));
+    await starting;
+  });
+
+  it('[lpw-48.1] asks for the profile given', async () => {
+    const { begin, placed } = rig({ request: { profile: 'shortlived' } });
+    const starting = begin();
+    const { request, reject } = await placed();
+    expect(request.profile).toBe('shortlived');
+    reject(new AcmeError('no (test)'));
+    await starting;
+  });
+
+  it('[lpw-48.2] is on record before it is placed', async () => {
+    const { begin, placed } = rig({ now: FROM + 5_000 });
+    const starting = begin();
+    const { record, reject } = await placed();
+    expect(JSON.parse(record ?? 'null')).toEqual({
+      ...RECORD,
+      askedAt: FROM + 5_000,
+      failures: 1,
+    });
+    reject(new AcmeError('no (test)'));
+    await starting;
+  });
+
+  it('[lpw-48.2] counts one more failure than the record held, and keeps its refusal', async () => {
+    const now = FROM + 30 * DAY;
+    const { dir, begin, placed } = rig({ now });
+    leave(dir, undefined, { failures: 2, refused: true });
+    const starting = begin();
+    const { record, reject } = await placed();
+    expect(JSON.parse(record ?? 'null')).toEqual({
+      ...RECORD,
+      askedAt: now,
+      failures: 3,
+      refused: true,
+    });
+    reject(new AcmeError('no (test)'));
+    await starting;
+  });
+
+  it('[lpw-48.2] is not placed when it cannot be recorded', async () => {
+    const { faults, begin, orders, settle } = rig();
+    faults.write = 'state.json';
+    expect((await begin()).error).toBeInstanceOf(Error);
+    await settle();
+    expect(orders).toEqual([]);
+  });
+
+  it('[lpw-48.2] is not placed within 15 minutes of one that failed', async () => {
+    const asked = FROM;
+    const { dir, orders, refused } = rig({ now: asked + RETRY_FIRST_MS - 1 });
+    leave(dir, undefined, { askedAt: asked, failures: 1 });
+    expect(await refused()).toContain('can be asked again in');
+    expect(orders).toEqual([]);
+    expect(recordAt(dir)).toEqual({ ...RECORD, askedAt: asked, failures: 1 });
+  });
+
+  it.each([1, 8])('[lpw-48.2] is placed 15 minutes after the last of %i failures', async (n) => {
+    const { dir, keyPem, begin, placed } = rig({ now: FROM + RETRY_FIRST_MS });
+    leave(dir, undefined, { askedAt: FROM, failures: n });
+    const starting = begin();
+    const certPem = mint(keyPem);
+    (await placed()).resolve({ certPem });
+    expect((await starting).certified?.certPem).toBe(certPem);
+  });
+
+  it.each<{ label: string; record: Partial<AcmeRecord> }>([
+    { label: 'after an order that did not fail', record: { failures: 0 } },
+    {
+      label: 'after a failure at another authority',
+      record: { failures: 1, directory: 'https://ca2.test/directory' },
+    },
+    { label: 'after a failure for another name', record: { failures: 1, name: OTHER_NAME } },
+  ])('[lpw-48.2] is placed at once $label', async ({ record }) => {
+    const { dir, begin, placed } = rig({ now: FROM + 1 });
+    leave(dir, undefined, record);
+    const starting = begin();
+    const asked = await placed();
+    expect(JSON.parse(asked.record ?? 'null')).toEqual({
+      ...RECORD,
+      askedAt: FROM + 1,
+      failures: 1,
+    });
+    asked.reject(new AcmeError('no (test)'));
+    await starting;
+  });
+
+  it("[lpw-48.1] is not placed when the world's key cannot be used", async () => {
+    const { dir, orders, refused } = rig();
+    writeFileSync(join(dir, 'tls', 'key.pem'), 'not a key');
+    let words = '';
+    try {
+      ensureWorldCert(dir, TOKENS);
+    } catch (error) {
+      words = (error as Error).message;
+    }
+    expect(words).not.toBe('');
+    expect(await refused()).toBe(words);
+    expect(orders).toEqual([]);
+  });
+
+  posixIt('[lpw-48.2] is not placed when tls/acme is a link', async () => {
+    const { dir, orders, begin } = rig();
+    const elsewhere = temporaryDirectory();
+    symlinkSync(elsewhere, acmeDir(dir));
+    expect((await begin()).error).toBeInstanceOf(Error);
+    expect(orders).toEqual([]);
+    expect(readdirSync(elsewhere)).toEqual([]);
+  });
+});
+
+describe('start, the order succeeds', () => {
+  async function started(issued: Partial<Issued> = {}, before: Partial<AcmeRecord> = {}) {
+    const running = rig({ now: FROM + DAY });
+    leave(running.dir, undefined, before);
+    const certPem = issued.certPem ?? `${mint(running.keyPem)}${mint(newKey())}\n`;
+    const starting = running.begin();
+    (await running.placed()).resolve({ certPem, ...issued });
+    return { ...running, certPem, ...(await starting) };
+  }
+
+  it('[lpw-48.1] resolves with the certificate as issued, to be named', async () => {
+    const { certPem, keyPem, certified } = await started();
+    expect(certified).toEqual({ certPem, keyPem, named: true });
+  });
+
+  it('[lpw-48.1] keeps the certificate and clears the record', async () => {
+    const { dir, certPem } = await started({}, { failures: 3, refused: true });
+    expect(readFileSync(keptCertPath(dir), 'utf8')).toBe(certPem);
+    expect(recordAt(dir)).toEqual({ ...RECORD, askedAt: FROM + DAY });
+  });
+
+  it('[lpw-48.1] writes nothing but its three files', async () => {
+    const { dir } = await started();
+    expect(readdirSync(acmeDir(dir)).sort()).toEqual(['account.pem', 'cert.pem', 'state.json']);
+    expect(readdirSync(join(dir, 'tls')).sort()).toEqual(['acme', 'cert.pem', 'key.pem']);
+    expect(readdirSync(dir)).toEqual(['tls']);
+  });
+
+  it('[lpw-48.1] says the name and until when, and nothing else', async () => {
+    const { said, warned } = await started();
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain(NAME);
+    expect(said[0]).toContain('valid until');
+    expect(warned).toEqual([]);
+  });
+
+  it('[lpw-48.1] says the address of the terms in a line of its own', async () => {
+    const { said } = await started({ terms: TERMS });
+    expect(said).toHaveLength(2);
+    const [terms] = said.filter((line) => line.includes(TERMS));
+    expect(terms).not.toContain('valid until');
+  });
+});
+
+describe("the account's key", () => {
+  /** One order that fails, and the account's key it was given. */
+  async function askedBy(running: ReturnType<typeof rig>): Promise<string> {
+    const starting = running.begin();
+    const { request, reject } = await running.placed();
+    reject(new AcmeError('no (test)'));
+    await starting;
+    return request.accountKeyPem;
+  }
+
+  it("[lpw-48.2] is a P-256 key that is not the world's", async () => {
+    const running = rig();
+    const account = await askedBy(running);
+    expect(createPrivateKey(account).asymmetricKeyDetails?.namedCurve).toBe('prime256v1');
+    expect(spkiPemOf(account)).not.toBe(spkiPemOf(running.keyPem));
+  });
+
+  posixIt('[lpw-48.2] is for the user alone, in a directory that is too', async () => {
+    const running = rig();
+    await askedBy(running);
+    expect(modeOf(accountPath(running.dir))).toBe(0o600);
+    expect(modeOf(acmeDir(running.dir))).toBe(0o700);
+  });
+
+  it('[lpw-48.1] is the same at the next order', async () => {
+    const first = rig();
+    const account = await askedBy(first);
+    const second = rig({ dir: first.dir, now: FROM + RETRY_FIRST_MS });
+    expect(await askedBy(second)).toBe(account);
+  });
+
+  it('[lpw-48.2] is refused, unquoted and not replaced, when the file holds none', async () => {
+    const { dir, orders, refused } = rig();
+    const words = 'fern and moss';
+    leave(dir, undefined);
+    writeFileSync(accountPath(dir), words, { mode: 0o600 });
+    expect(await refused()).not.toContain(words);
+    expect(orders).toEqual([]);
+    expect(readFileSync(accountPath(dir), 'utf8')).toBe(words);
+  });
+
+  posixIt('[lpw-48.2] is refused when others can read the file', async () => {
+    const { dir, orders, refused } = rig();
+    const account = newKey();
+    leave(dir, undefined);
+    writeFileSync(accountPath(dir), account);
+    chmodSync(accountPath(dir), 0o644);
+    expectNoKey(await refused(), account);
+    expect(orders).toEqual([]);
+    expect(readFileSync(accountPath(dir), 'utf8')).toBe(account);
+  });
+});
+
+describe('start, the order fails', () => {
+  const NONE = `no certificate for ${NAME}: `;
+
+  it('[lpw-48.2] is refused with the reason, and the failure stays on record', async () => {
+    const { dir, begin, placed, refused, said } = rig();
+    const starting = begin();
+    (await placed()).reject(new AcmeError('the authority is away (test)'));
+    const message = await refused(starting);
+    expect(message.startsWith(NONE)).toBe(true);
+    expect(message).toContain('the authority is away (test)');
+    expect(recordAt(dir)).toEqual({ ...RECORD, failures: 1 });
+    expect(existsSync(keptCertPath(dir))).toBe(false);
+    expect(said).toEqual([]);
+  });
+
+  it('[lpw-48.3] a refusal by the authority is recorded as one', async () => {
+    const { dir, begin, placed, refused } = rig();
+    const starting = begin();
+    (await placed()).reject(new AcmeError('not this name (test)', true));
+    const message = await refused(starting);
+    expect(message.startsWith(NONE)).toBe(true);
+    expect(message).toContain('not this name (test)');
+    expect(recordAt(dir)).toEqual({ ...RECORD, failures: 1, refused: true });
+  });
+
+  it.each([
+    { label: 'for another name', make: (key: string) => mint(key, { name: OTHER_NAME }) },
+    { label: 'over another key', make: (_key: string) => mint(newKey()) },
+    { label: 'that has expired', make: (key: string) => mint(key, { from: FROM - DAY, to: FROM }) },
+    { label: 'that is none', make: (_key: string) => 'not a certificate' },
+  ])('[lpw-48.2] a certificate $label is a failure, and is not kept', async ({ make }) => {
+    const { dir, keyPem, begin, placed, refused } = rig();
+    const starting = begin();
+    (await placed()).resolve({ certPem: make(keyPem) });
+    expect((await refused(starting)).startsWith(NONE)).toBe(true);
+    expect(recordAt(dir)).toEqual({ ...RECORD, failures: 1 });
+    expect(existsSync(keptCertPath(dir))).toBe(false);
+  });
+
+  it('[lpw-48.2] an order that takes too long is given up', async () => {
+    const { dir, begin, placed, refused, limit, fire } = rig();
+    const starting = begin();
+    const { request } = await placed();
+    await eventually(() => expect(limit()).toBeDefined());
+    expect(request.signal.aborted).toBe(false);
+    fire(limit());
+    expect(request.signal.aborted).toBe(true);
+    expect((await refused(starting)).startsWith(NONE)).toBe(true);
+    expect(recordAt(dir)).toEqual({ ...RECORD, failures: 1 });
+  });
+});
+
+describe('keep, when it wakes', () => {
+  it.each<{ label: string; now: number; record?: Partial<AcmeRecord>; ms: number }>([
+    { label: 'nothing is near', now: FROM + DAY, ms: WAKE_MAX_MS },
+    { label: 'the certificate is due in 30 s', now: DUE - 30_000, ms: 30_000 },
+    { label: 'the certificate is due in 10 ms', now: DUE - 10, ms: WAKE_MIN_MS },
+    { label: 'the certificate is due already', now: DUE + HOUR, ms: WAKE_MIN_MS },
+    {
+      label: 'the authority can be asked again in 20 s',
+      now: DUE + HOUR,
+      record: { failures: 1, askedAt: DUE + HOUR + 20_000 - RETRY_FIRST_MS },
+      ms: 20_000,
+    },
+    {
+      label: 'the certificate expires in 5 s',
+      now: END - 5_000,
+      record: { failures: 8, askedAt: END - HOUR },
+      ms: 5_000,
+    },
+  ])('[lpw-48.1] waits $ms ms when $label', async ({ now, record, ms }) => {
+    const { armed, events } = await keeping(now, record);
+    expect(armed().map((timer) => timer.ms)).toEqual([ms]);
+    expect(events).toEqual([]);
+  });
+
+  it('[lpw-48.3] tells the world its name at each wake, and orders nothing before due', async () => {
+    const { wake, events, orders, said, warned } = await keeping(FROM + DAY);
+    await wake(FROM + 2 * DAY);
+    await wake(DUE - 1);
+    expect(events).toEqual(['name true', 'name true']);
+    expect(orders).toEqual([]);
+    expect([...said, ...warned]).toEqual([]);
+  });
+
+  it('[lpw-48.1] places one order from the moment the certificate is due', async () => {
+    const { dir, wake, orders, keyPem } = await keeping(DUE - 1);
+    await wake(DUE);
+    expect(orders).toHaveLength(1);
+    const [{ request, record }] = orders;
+    expect(request).toMatchObject({ directory: DIRECTORY, identifier: IDENTIFIER, keyPem });
+    expect(request.accountKeyPem).toBe(readFileSync(accountPath(dir), 'utf8'));
+    expect(JSON.parse(record ?? 'null')).toEqual({ ...RECORD, askedAt: DUE, failures: 1 });
+  });
+
+  it('[lpw-48.1] places no second order while one is in flight', async () => {
+    const { wake, orders, events } = await keeping(DUE - 1);
+    await wake(DUE);
+    await wake(DUE + DAY);
+    await wake(DUE + 2 * DAY);
+    expect(orders).toHaveLength(1);
+    expect(events).toEqual(['name true', 'name true', 'name true']);
+  });
+});
+
+describe('keep, a renewal', () => {
+  const RENEWED = { from: DUE, to: DUE + 60 * DAY };
+
+  async function renewed() {
+    const running = await keeping(DUE - 1);
+    await running.wake(DUE);
+    const newPem = mint(running.keyPem, RENEWED);
+    (await running.placed()).resolve({ certPem: newPem });
+    await eventually(() => expect(running.events).toHaveLength(3));
+    await running.settle();
+    return { ...running, newPem };
+  }
+
+  it('[lpw-48.1] serves the new certificate, then names it, without another wake', async () => {
+    const { events, served, newPem, keyPem } = await renewed();
+    expect(events).toEqual(['name true', 'serve', 'name true']);
+    expect(served).toEqual([{ certPem: newPem, keyPem }]);
+  });
+
+  it('[lpw-48.1] keeps the new certificate, clears the record and says so', async () => {
+    const { dir, newPem, said, warned } = await renewed();
+    expect(readFileSync(keptCertPath(dir), 'utf8')).toBe(newPem);
+    expect(recordAt(dir)).toEqual({ ...RECORD, askedAt: DUE });
+    const lines = said.filter((line) => line.includes('renewed'));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(NAME);
+    expect(warned).toEqual([]);
+  });
+
+  it("[lpw-48.1] goes by the new certificate's dates from then on", async () => {
+    const { wake, orders, events, warned } = await renewed();
+    await wake(END + DAY);
+    expect(events.at(-1)).toBe('name true');
+    expect(warned).toEqual([]);
+    await wake(DUE + 40 * DAY - 1);
+    expect(orders).toHaveLength(1);
+    await wake(DUE + 40 * DAY);
+    expect(orders).toHaveLength(2);
+  });
+
+  it('[lpw-48.4] is what the next start serves', async () => {
+    const { dir, newPem, keyPem, certifier } = await renewed();
+    await certifier.stop();
+    const next = rig({ dir, now: END + DAY });
+    expect(await next.certifier.start()).toEqual({ certPem: newPem, keyPem, named: true });
+    expect(next.orders).toEqual([]);
+  });
+
+  // The clock is far ahead of the authority's: what it issues is due as soon as it is there.
+  it.each([
+    { label: 'an hour', life: { from: FROM, to: END }, wait: ISSUED_WAIT_MAX_MS },
+    {
+      label: "a third of a short certificate's life",
+      life: { from: DUE - 90 * MINUTE, to: DUE + 30 * MINUTE },
+      wait: 40 * MINUTE,
+    },
+  ])('[lpw-48.2] is followed by no order for $label', async ({ life, wait }) => {
+    const { wake, placed, orders, keyPem, settle } = await keeping(DUE - 1);
+    await wake(DUE);
+    (await placed()).resolve({ certPem: mint(keyPem, life) });
+    await settle();
+    await wake(DUE + wait - 1);
+    expect(orders).toHaveLength(1);
+    await wake(DUE + wait);
+    expect(orders).toHaveLength(2);
+  });
+});
+
+describe('keep, a renewal that fails', () => {
+  it('[lpw-48.2] warns with the reason and leaves what is served', async () => {
+    const { dir, certPem, wake, placed, settle, events, warned, said } = await keeping(DUE - 1);
+    await wake(DUE);
+    (await placed()).reject(new AcmeError('the authority is away (test)'));
+    await settle();
+    expect(warned).toHaveLength(1);
+    expect(warned[0].startsWith(NOT_RENEWED)).toBe(true);
+    expect(warned[0]).toContain('the authority is away (test)');
+    expect(events).toEqual(['name true']);
+    expect(said).toEqual([]);
+    expect(readFileSync(keptCertPath(dir), 'utf8')).toBe(certPem);
+    expect(recordAt(dir)).toEqual({ ...RECORD, askedAt: DUE, failures: 1 });
+    await wake(DUE + MINUTE);
+    expect(events).toEqual(['name true', 'name true']);
+  });
+
+  it.each([
+    { label: 'for another name', make: (key: string) => mint(key, { name: OTHER_NAME }) },
+    { label: 'over another key', make: (_key: string) => mint(newKey()) },
+  ])('[lpw-48.2] serves no certificate $label', async ({ make }) => {
+    const { dir, certPem, keyPem, wake, placed, settle, served, warned } = await keeping(DUE - 1);
+    await wake(DUE);
+    (await placed()).resolve({ certPem: make(keyPem) });
+    await settle();
+    expect(served).toEqual([]);
+    expect(warned).toHaveLength(1);
+    expect(warned[0].startsWith(NOT_RENEWED)).toBe(true);
+    expect(readFileSync(keptCertPath(dir), 'utf8')).toBe(certPem);
+    expect(recordAt(dir)).toEqual({ ...RECORD, askedAt: DUE, failures: 1 });
+  });
+
+  it('[lpw-48.2] asks again after 15 minutes, then twice as long each time, to a day', async () => {
+    const { wake, placed, orders, settle } = await keeping(DUE - 1);
+    const minutes = [15, 30, 60, 120, 240, 480, 960, 1440, 1440];
+    expect(minutes[0] * MINUTE).toBe(RETRY_FIRST_MS);
+    expect(minutes[8] * MINUTE).toBe(RETRY_MAX_MS);
+    let asked = DUE;
+    await wake(asked);
+    for (const [index, wait] of minutes.entries()) {
+      (await placed(index + 1)).reject(new AcmeError('away (test)'));
+      await settle();
+      asked += wait * MINUTE;
+      await wake(asked - 1);
+      expect(orders, `before ${wait} minutes`).toHaveLength(index + 1);
+      await wake(asked);
+      expect(orders, `after ${wait} minutes`).toHaveLength(index + 2);
+    }
+  }, 20_000);
+
+  it('[lpw-48.2] gives up an order that takes too long', async () => {
+    const { wake, placed, settle, limit, fire, warned, served } = await keeping(DUE - 1);
+    await wake(DUE);
+    const { request } = await placed();
+    fire(limit());
+    expect(request.signal.aborted).toBe(true);
+    await settle();
+    expect(warned).toHaveLength(1);
+    expect(warned[0].startsWith(NOT_RENEWED)).toBe(true);
+    expect(served).toEqual([]);
+  });
+
+  it('[lpw-48.2] counts from now when the last ask is in the future', async () => {
+    const { dir, wake, orders } = await keeping(DUE, { askedAt: DUE + 5 * DAY, failures: 1 });
+    await wake(DUE);
+    expect(recordAt(dir)).toEqual({ ...RECORD, askedAt: DUE, failures: 1 });
+    await wake(DUE + RETRY_FIRST_MS - 1);
+    expect(orders).toEqual([]);
+    expect(recordAt(dir).askedAt).toBe(DUE);
+    await wake(DUE + RETRY_FIRST_MS);
+    expect(orders).toHaveLength(1);
+  });
+});
+
+describe('keep, the name', () => {
+  async function refusedRenewal() {
+    const running = await keeping(DUE - 1);
+    await running.wake(DUE);
+    (await running.placed()).reject(new AcmeError('not this name (test)', true));
+    await running.settle();
+    return running;
+  }
+
+  it('[lpw-48.3] is withdrawn at once when the authority refuses, and stays so', async () => {
+    const { dir, certPem, wake, events, warned } = await refusedRenewal();
+    expect(events).toEqual(['name true', 'name false']);
+    expect(warned).toHaveLength(1);
+    expect(warned[0].startsWith(NOT_RENEWED)).toBe(true);
+    expect(warned[0]).toContain('not this name (test)');
+    expect(recordAt(dir)).toEqual({ ...RECORD, askedAt: DUE, failures: 1, refused: true });
+    expect(readFileSync(keptCertPath(dir), 'utf8')).toBe(certPem);
+    await wake(DUE + MINUTE);
+    expect(events).toEqual(['name true', 'name false', 'name false']);
+  });
+
+  it('[lpw-48.3] stays withdrawn through a failure that is no refusal', async () => {
+    const { dir, wake, placed, settle, events } = await refusedRenewal();
+    await wake(DUE + RETRY_FIRST_MS);
+    (await placed(2)).reject(new AcmeError('away (test)'));
+    await settle();
+    expect(recordAt(dir).refused).toBe(true);
+    await wake(DUE + RETRY_FIRST_MS + MINUTE);
+    expect(events.slice(1).filter((event) => event !== 'name false')).toEqual([]);
+  });
+
+  it('[lpw-48.3] is given back when a later order succeeds', async () => {
+    const { dir, keyPem, wake, placed, settle, events } = await refusedRenewal();
+    await wake(DUE + RETRY_FIRST_MS);
+    (await placed(2)).resolve({ certPem: mint(keyPem, { from: DUE, to: DUE + 60 * DAY }) });
+    await settle();
+    expect(events.slice(-2)).toEqual(['serve', 'name true']);
+    expect(recordAt(dir).refused).toBe(false);
+    await wake(DUE + DAY);
+    expect(events.at(-1)).toBe('name true');
+  });
+
+  it('[lpw-48.3] is withdrawn from the moment the certificate expires, warned once', async () => {
+    const waiting = { askedAt: END - 1, failures: 1 };
+    const { wake, events, warned, served } = await keeping(END - 1, waiting);
+    await wake(END - 1);
+    expect(events).toEqual(['name true']);
+    expect(warned).toEqual([]);
+    await wake(END);
+    await wake(END + MINUTE);
+    expect(events).toEqual(['name true', 'name false', 'name false']);
+    expect(warned.filter((line) => line.includes('has expired'))).toHaveLength(1);
+    expect(served).toEqual([]);
+  });
+
+  it('[lpw-48.3] is given back when an expired certificate is renewed', async () => {
+    const waiting = { askedAt: END - RETRY_FIRST_MS, failures: 1 };
+    const { keyPem, wake, placed, settle, events } = await keeping(END - 1, waiting);
+    await wake(END);
+    (await placed()).resolve({ certPem: mint(keyPem, { from: END, to: END + 30 * DAY }) });
+    await settle();
+    expect(events).toEqual(['name false', 'serve', 'name true']);
+  });
+
+  it('[lpw-48.3] is told again at the next wake when the world was not told', async () => {
+    const { wake, faults, events, warned } = await keeping(FROM + DAY);
+    faults.name = () => Promise.reject(new Error('the host is busy (test)'));
+    await wake(FROM + DAY + MINUTE);
+    expect(events).toEqual(['name true']);
+    expect(warned).toHaveLength(1);
+    faults.name = undefined;
+    await wake(FROM + DAY + 2 * MINUTE);
+    expect(events).toEqual(['name true', 'name true']);
+    expect(warned).toHaveLength(1);
+  });
+});
+
+describe('keep, a fault it goes on after', () => {
+  it('[lpw-48.2] a certificate the listener does not take is warned', async () => {
+    const { keyPem, wake, placed, settle, faults, warned, events } = await keeping(DUE - 1);
+    faults.serve = new Error('no server (test)');
+    await wake(DUE);
+    (await placed()).resolve({ certPem: mint(keyPem, { from: DUE, to: DUE + 60 * DAY }) });
+    await settle();
+    expect(events).toContain('serve');
+    expect(warned.length).toBeGreaterThan(0);
+    const before = events.length;
+    await wake(DUE + MINUTE);
+    expect(events.length).toBeGreaterThan(before);
+  });
+
+  it('[lpw-48.2] a record that cannot be written is warned and places no order', async () => {
+    const { wake, placed, faults, warned, orders } = await keeping(DUE - 1);
+    faults.write = 'state.json';
+    await wake(DUE);
+    expect(orders).toEqual([]);
+    expect(warned.length).toBeGreaterThan(0);
+    faults.write = undefined;
+    await wake(DUE + RETRY_FIRST_MS);
+    await placed();
+    expect(orders).toHaveLength(1);
+  });
+});
+
+describe('stop', () => {
+  it('[lpw-48.2] ends the order of a start at once, and the start with it', async () => {
+    const { certifier, begin, placed, said, warned } = rig();
+    const starting = begin();
+    const { request } = await placed();
+    const stopping = certifier.stop();
+    expect(request.signal.aborted).toBe(true);
+    expect((await starting).error).toBeInstanceOf(Error);
+    await stopping;
+    expect([...said, ...warned]).toEqual([]);
+  });
+
+  it('[lpw-48.2] cancels the timer at once', async () => {
+    const { certifier, armed } = await keeping(FROM + DAY);
+    const stopping = certifier.stop();
+    expect(armed()).toEqual([]);
+    await stopping;
+    expect(armed()).toEqual([]);
+  });
+
+  /** Stopped with a renewal in flight that does not heed its signal. */
+  async function stoppedInFlight() {
+    const running = await keeping(DUE - 1, {}, { heedsAbort: false });
+    await running.wake(DUE);
+    const asked = await running.placed();
+    let done = false;
+    const stopping = running.certifier.stop().then(() => {
+      done = true;
+    });
+    expect(asked.request.signal.aborted).toBe(true);
+    await running.settle();
+    return { ...running, asked, stopping, done: () => done };
+  }
+
+  it('[lpw-48.2] waits for the order it gave up', async () => {
+    const { asked, stopping, done } = await stoppedInFlight();
+    expect(done()).toBe(false);
+    asked.reject(new AcmeError('given up (test)', true));
+    await stopping;
+  });
+
+  it.each([
+    { label: 'gives a certificate', certificate: true },
+    { label: 'is refused', certificate: false },
+  ])('[lpw-48.2] nothing is heard of an order that $label afterwards', async ({ certificate }) => {
+    const running = await stoppedInFlight();
+    const { asked, stopping, settle, keyPem, events, said, warned, armed } = running;
+    if (certificate) {
+      asked.resolve({ certPem: mint(keyPem, { from: DUE, to: DUE + 60 * DAY }), terms: TERMS });
+    } else asked.reject(new AcmeError('not this name (test)', true));
+    await stopping;
+    await settle();
+    expect(events).toEqual(['name true']);
+    expect([...said, ...warned]).toEqual([]);
+    expect(armed()).toEqual([]);
+  });
+
+  it.each([
+    { label: 'told', told: true },
+    { label: 'not told', told: false },
+  ])('[lpw-48.2] waits for the world being told, silent when it was $label', async ({ told }) => {
+    const running = await keeping(DUE - 1);
+    const { certifier, faults, armed, fire, clock, settle, events, warned, orders } = running;
+    let release = (): void => undefined;
+    faults.name = () =>
+      new Promise((resolve, reject) => {
+        release = told ? resolve : () => reject(new Error('cut off (test)'));
+      });
+    clock.now = DUE;
+    fire(armed()[0]);
+    await eventually(() => expect(events).toEqual(['name true']));
+    let done = false;
+    const stopping = certifier.stop().then(() => {
+      done = true;
+    });
+    await settle();
+    expect(done).toBe(false);
+    release();
+    await stopping;
+    await settle();
+    expect(warned).toEqual([]);
+    expect(orders).toEqual([]);
+    expect(armed()).toEqual([]);
+  });
+
+  it('[lpw-48.2] can be asked for before a start, and twice', async () => {
+    const { certifier } = rig();
+    await expect(certifier.stop()).resolves.toBeUndefined();
+    await expect(certifier.stop()).resolves.toBeUndefined();
+  });
+
+  it('[lpw-48.2] leaves nothing for a keep that comes after it', async () => {
+    const { dir, keyPem, certifier, hooks, timers, settle, events } = rig();
+    leave(dir, mint(keyPem));
+    await certifier.start();
+    await certifier.stop();
+    certifier.keep(hooks);
+    await settle();
+    expect(timers.filter(({ live }) => live)).toEqual([]);
+    expect(events).toEqual([]);
+  });
+});
+
+describe('what the certifier tells the host', () => {
+  it('[lpw-48.2] holds neither key, from the first order through a renewal', async () => {
+    const running = rig();
+    const { dir, keyPem, certifier, hooks, armed, wake, placed, settle, said, warned } = running;
+    const starting = certifier.start();
+    (await placed()).resolve({ certPem: mint(keyPem), terms: TERMS });
+    await starting;
+    certifier.keep(hooks);
+    await eventually(() => expect(armed()).toHaveLength(1));
+    await wake(DUE);
+    (await placed(2)).resolve({ certPem: mint(newKey()) });
+    await settle();
+    await wake(DUE + RETRY_FIRST_MS);
+    (await placed(3)).resolve({ certPem: mint(keyPem, { from: DUE, to: DUE + 60 * DAY }) });
+    await settle();
+    expect(said).toHaveLength(3);
+    expect(warned).toHaveLength(1);
+    const lines = [...said, ...warned].join('\n');
+    expectNoKey(lines, keyPem);
+    expectNoKey(lines, readFileSync(accountPath(dir), 'utf8'));
+  });
+});

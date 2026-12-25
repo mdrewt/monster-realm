@@ -164,6 +164,88 @@ describe('parseCommand', () => {
   });
 });
 
+/** The options of `start` for a domain, the member each is read into, and a value as typed. */
+const DOMAIN_OPTIONS = [
+  { option: 'domain', member: 'domain', value: 'play.example.org' },
+  {
+    option: 'acme-directory',
+    member: 'acmeDirectory',
+    value: 'https://ca.example.org/directory?a=b',
+  },
+  { option: 'challenge-port', member: 'challengePort', value: '8080' },
+] as const;
+
+describe('parseCommand, the options of a domain', () => {
+  it.each(DOMAIN_OPTIONS)('[lpw-48.1] reads --$option of start in every form and place', ({
+    option,
+    member,
+    value,
+  }) => {
+    const expected = { kind: 'start', id: ID, options: { [member]: value } };
+    expect(parseCommand(['start', ID, `--${option}`, value])).toStrictEqual(expected);
+    expect(parseCommand(['start', ID, `--${option}=${value}`])).toStrictEqual(expected);
+    expect(parseCommand([`--${option}`, value, 'start', ID])).toStrictEqual(expected);
+    expect(parseCommand([`--${option}=${value}`, 'start', ID])).toStrictEqual(expected);
+  });
+
+  it('[lpw-48.1] reads all three together, beside another option', () => {
+    const typed = DOMAIN_OPTIONS.flatMap(({ option, value }) => [`--${option}`, value]);
+    expect(parseCommand(['start', ID, ...typed, '--access=open'])).toStrictEqual({
+      kind: 'start',
+      id: ID,
+      options: {
+        domain: 'play.example.org',
+        acmeDirectory: 'https://ca.example.org/directory?a=b',
+        challengePort: '8080',
+        access: 'open',
+      },
+    });
+  });
+
+  const others = COMMANDS.filter(({ kind }) => kind !== 'start');
+  it.each(others)('[lpw-48.1] $kind takes none of them', ({ words, command }) => {
+    expect(parseCommand(words)).toStrictEqual(command);
+    for (const { option, value } of DOMAIN_OPTIONS) {
+      expect(parseCommand([...words, `--${option}=${value}`]), option).toBeUndefined();
+      expect(parseCommand([`--${option}`, value, ...words]), option).toBeUndefined();
+    }
+  });
+
+  it.each(DOMAIN_OPTIONS)('[lpw-48.1] asks for nothing with --$option given twice', ({
+    option,
+    value,
+  }) => {
+    const once = ['start', ID, `--${option}`, value];
+    expect(parseCommand(once)).toBeDefined();
+    expect(parseCommand([...once, `--${option}`, value])).toBeUndefined();
+    expect(parseCommand([...once, `--${option}=${value}`])).toBeUndefined();
+  });
+
+  it.each(DOMAIN_OPTIONS)('[lpw-48.1] asks for nothing with --$option and no value', ({
+    option,
+    value,
+  }) => {
+    expect(parseCommand(['start', ID, `--${option}`, value])).toBeDefined();
+    expect(parseCommand(['start', ID, `--${option}`])).toBeUndefined();
+    expect(parseCommand(['start', ID, `--${option}=`])).toBeUndefined();
+    expect(parseCommand(['start', ID, `--${option}`, ''])).toBeUndefined();
+  });
+});
+
+describe('USAGE, the options of a domain', () => {
+  it.each(DOMAIN_OPTIONS)('[lpw-48.1] names --$option', ({ option }) => {
+    expect(USAGE).toContain(`--${option} `);
+  });
+
+  it('[lpw-48.2] offers no option for an account key, an e-mail or a token', () => {
+    const offered = new Set(USAGE.match(/--[a-z][a-z-]*/g));
+    // `--key` names the file of a certificate's key and is older than the domain.
+    expect([...offered].filter((option) => /key|mail|contact|token|secret/.test(option))).toEqual([
+      '--key',
+    ]);
+  });
+});
+
 describe('USAGE', () => {
   it.each(['create', 'start', 'backup', 'restore'])('[lpw-17.1] names the command %s', (word) => {
     expect(USAGE).toMatch(new RegExp(`\\b${word}\\b`));

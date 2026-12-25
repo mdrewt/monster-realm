@@ -2283,6 +2283,102 @@ describe('listenBeyond, the TLS handshake', () => {
   });
 });
 
+describe('listenBeyond, a certificate that replaces the one it had', () => {
+  const printOf = (certPem: string): string => new X509Certificate(certPem).fingerprint256;
+
+  /** The certificate a new connection is shown. */
+  async function shown(port: number): Promise<string | undefined> {
+    const { socket } = await connectTls(port);
+    return socket.getPeerX509Certificate()?.fingerprint256;
+  }
+
+  it('[lpw-48.1] is shown to a new connection, which is served', async () => {
+    const host = await standInHost();
+    const { listener, port } = await openBeyond(host.endpoint);
+    expect(await shown(port)).toBe(printOf(worldPair().certPem));
+    const next = newPair();
+    listener.recertify(next.certPem, next.keyPem);
+    expect(await shown(port)).toBe(printOf(next.certPem));
+    expect((await askTls(port, '/v1/ping')).status).toBe(200);
+  });
+
+  it('[lpw-48.1] may be over the key it had', async () => {
+    const host = await standInHost();
+    const { listener, port } = await openBeyond(host.endpoint);
+    const { certPem: before, keyPem } = worldPair();
+    const certPem = selfSignedCertificate(keyPem);
+    expect(printOf(certPem)).not.toBe(printOf(before));
+    listener.recertify(certPem, keyPem);
+    expect(await shown(port)).toBe(printOf(certPem));
+  });
+
+  it('[lpw-48.1] leaves a connection made before it to send its request', async () => {
+    const host = await standInHost();
+    const { listener, port, name } = await openBeyond(host.endpoint);
+    const client = await connectTls(port);
+    const next = newPair();
+    listener.recertify(next.certPem, next.keyPem);
+    client.socket.write(wire('GET', '/v1/ping', [['Host', name]]));
+    await soon(() => {
+      expect(client.text()).toMatch(/^HTTP\/1\.1 200 /);
+    });
+  });
+
+  it('[lpw-48.1] leaves an upgraded connection open', async () => {
+    const host = await standInHost();
+    const { listener, port } = await openBeyond(host.endpoint);
+    const friend = await upgraded(port, connectTls);
+    const next = newPair();
+    listener.recertify(next.certPem, next.keyPem);
+    await expectEcho(friend, 'still-here');
+    expect(friend.closed()).toBe(false);
+  });
+
+  it('[lpw-48.1] is not served to a client that offers at most TLS 1.2', async () => {
+    const host = await standInHost();
+    const { listener, port } = await openBeyond(host.endpoint);
+    const next = newPair();
+    listener.recertify(next.certPem, next.keyPem);
+    await expect(askTls(port, '/v1/ping', {}, { maxVersion: 'TLSv1.2' })).rejects.toThrow();
+    expect(host.requests).toEqual([]);
+    expect((await askTls(port, '/v1/ping')).status).toBe(200);
+  });
+
+  /** A certificate's block that holds none. */
+  const NO_CERT = '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n';
+
+  it.each<{ label: string; change: (good: Pair) => Partial<Pair> }>([
+    { label: "another key's certificate", change: () => ({ certPem: newPair().certPem }) },
+    { label: 'an empty certificate', change: () => ({ certPem: '' }) },
+    { label: 'an empty key', change: () => ({ keyPem: '' }) },
+    { label: 'text that holds no certificate', change: () => ({ certPem: 'some text' }) },
+    {
+      label: 'a chain that makes no TLS 1.3 server',
+      change: ({ certPem }) => ({ certPem: `${certPem}${NO_CERT}` }),
+    },
+  ])('[lpw-48.1] is refused as $label, and the one it had is still served', async ({ change }) => {
+    const host = await standInHost();
+    const { listener, port } = await openBeyond(host.endpoint);
+    const good = newPair();
+    const { certPem, keyPem } = { ...good, ...change(good) };
+    expect(() => listener.recertify(certPem, keyPem)).toThrow();
+    expect(await shown(port)).toBe(printOf(worldPair().certPem));
+    expect((await askTls(port, '/v1/ping')).status).toBe(200);
+    // The same pair, whole, is taken.
+    listener.recertify(good.certPem, good.keyPem);
+    expect(await shown(port)).toBe(printOf(good.certPem));
+  });
+
+  it('[lpw-48.1] is refused once the listener is closed', async () => {
+    const host = await standInHost();
+    const { listener } = await openBeyond(host.endpoint);
+    const next = newPair();
+    listener.recertify(next.certPem, next.keyPem);
+    await listener.close();
+    expect(() => listener.recertify(next.certPem, next.keyPem)).toThrow();
+  });
+});
+
 describe('listenBeyond, the requests it carries', () => {
   it.each([
     { label: "the app's page", originOf: () => APP_ORIGIN },

@@ -2307,6 +2307,116 @@ describe('nameWorld', () => {
     expect(host.closed()).toBe(1);
     expect(tree(world.dir)).toEqual(before);
   });
+
+  const SECOND = `dns:play.example.org:443/world-${ID}`;
+  const THIRD = `dns:play.example.org:8443/world-${ID}`;
+
+  const nameWith = (
+    world: Fixture,
+    host: Pick<FakeHost, 'session'>,
+    fingerprint: string,
+    more: readonly string[],
+    files?: WorldFiles,
+  ): Promise<void> =>
+    nameWorld(world.paths, world.id, HOST_AT, fingerprint, prepareDeps(OLD, host, files), more);
+
+  const sent = (host: FakeHost): unknown[] => host.calls.map(({ names }) => names);
+
+  it('[lpw-48.3] sends further names after the spki: name, in one call', async () => {
+    const { world, fingerprint } = certified();
+    const host = fakeHost(world);
+    await nameWith(world, host, fingerprint, [SECOND, THIRD]);
+    expect(sent(host)).toEqual([[`spki:${fingerprint}/world-${ID}`, SECOND, THIRD]]);
+    expect(host.opened).toHaveLength(1);
+    expect(host.closed()).toBe(1);
+  });
+
+  it.each([
+    { more: [SECOND] },
+    { more: [SECOND, THIRD] },
+  ])('[lpw-48.3] records each further name on a line of its own: $more', async ({ more }) => {
+    const { world, fingerprint, named } = certified();
+    await nameWith(world, fakeHost(world), fingerprint, more);
+    expect(readFileSync(named, 'utf8')).toBe([fingerprint, ...more].join('\n'));
+  });
+
+  it('[lpw-48.3] opens no session when the same names are on record', async () => {
+    const { world, fingerprint, named } = certified();
+    writeFileSync(named, `${fingerprint}\n${SECOND}`);
+    const before = tree(world.dir);
+    const host = fakeHost(world);
+    await nameWith(world, host, fingerprint, [SECOND]);
+    expect(host.opened).toEqual([]);
+    expect(tree(world.dir)).toEqual(before);
+  });
+
+  it('[lpw-48.3] sends again when another further name is on record', async () => {
+    const { world, fingerprint, named } = certified();
+    writeFileSync(named, `${fingerprint}\n${SECOND}`);
+    const host = fakeHost(world);
+    await nameWith(world, host, fingerprint, [THIRD]);
+    expect(sent(host)).toEqual([[`spki:${fingerprint}/world-${ID}`, THIRD]]);
+    expect(readFileSync(named, 'utf8')).toBe(`${fingerprint}\n${THIRD}`);
+  });
+
+  it('[lpw-48.3] takes a further name back by naming the world with none', async () => {
+    const { world, fingerprint, named } = certified();
+    await nameWith(world, fakeHost(world), fingerprint, [SECOND]);
+    const host = fakeHost(world);
+    await name(world, host, fingerprint);
+    expect(sent(host)).toEqual([[`spki:${fingerprint}/world-${ID}`]]);
+    expect(readFileSync(named, 'utf8')).toBe(fingerprint);
+  });
+
+  it('[lpw-48.3] has no record while the host is told a further name', async () => {
+    const { world, fingerprint, named } = certified();
+    writeFileSync(named, fingerprint);
+    const seen: boolean[] = [];
+    const host = fakeHost(world, {
+      onCall: () => {
+        seen.push(existsSync(named));
+      },
+    });
+    await nameWith(world, host, fingerprint, [SECOND]);
+    expect(seen).toEqual([false]);
+  });
+
+  it('[lpw-48.3] leaves no record when the host refuses a further name', async () => {
+    const { world, fingerprint, named } = certified();
+    writeFileSync(named, fingerprint);
+    const host = fakeHost(world, { refuse: 'nameWorld' });
+    expect(await failureOf(nameWith(world, host, fingerprint, [SECOND]))).toBeInstanceOf(Error);
+    expect(sent(host)).toHaveLength(1);
+    expect(existsSync(named)).toBe(false);
+  });
+
+  it('[lpw-48.3] sends its set after a further name that was taken and not recorded', async () => {
+    const { world, fingerprint, named } = certified();
+    writeFileSync(named, fingerprint);
+    const files: WorldFiles = {
+      ...nodeWorldFiles(),
+      writeWhole: async () => {
+        throw new Error('disk full (test)');
+      },
+    };
+    const taken = fakeHost(world);
+    await failureOf(nameWith(world, taken, fingerprint, [SECOND], files));
+    expect(sent(taken)).toHaveLength(1);
+    const host = fakeHost(world);
+    await name(world, host, fingerprint);
+    expect(sent(host)).toEqual([[`spki:${fingerprint}/world-${ID}`]]);
+    expect(readFileSync(named, 'utf8')).toBe(fingerprint);
+  });
+
+  it('[lpw-48.3] keeps the record when the host refuses to take a further name back', async () => {
+    const { world, fingerprint, named } = certified();
+    const record = `${fingerprint}\n${SECOND}`;
+    writeFileSync(named, record);
+    const host = fakeHost(world, { refuse: 'nameWorld' });
+    expect(await failureOf(name(world, host, fingerprint))).toBeInstanceOf(Error);
+    expect(sent(host)).toHaveLength(1);
+    expect(readFileSync(named, 'utf8')).toBe(record);
+  });
 });
 
 // --- the shell dies at any step ---------------------------------------------------------------
