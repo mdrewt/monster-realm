@@ -2613,10 +2613,11 @@ module script runs; `kind`, `fingerprint` and `host` are optional. One resolver 
 document that is wrong and never clamps it. An absent document means the development defaults in a
 development build and a throw in a production build. An omitted `kind` is `test` in development and
 `private` in production. `uri` and `db` are used exactly as written (trimmed) and key the stored
-reconnect token and claim code; `fingerprint`, the fingerprint of the world's certificate key, is
-not trimmed. `host` describes the page's host and asks for nothing by itself, and a world's gate
-serving a page to a browser never writes it. A build in which any file other than `shell-config.js`
-contains the playtest database name fails.
+reconnect token and claim code (a pinned target's token is keyed on `fingerprint` and `db`);
+`fingerprint`, the fingerprint of the world's certificate key, is not trimmed. `host` describes
+the page's host and asks for nothing by itself, and a world's gate serving a page to a browser
+never writes it. A build in which any file other than `shell-config.js` contains the playtest
+database name fails.
 
 **Why.** The same client must join a single-player world the game starts, a friends server and the
 official server (see "One game, three ways to play: no code may assume we run the server"). A page
@@ -2750,7 +2751,9 @@ would reverse this entry. Packaged as a plain tree it loads it, on Windows and o
 **Decision.** A world the desktop shell hosts runs in a `spacetimedb-standalone` child process that
 keeps its data and keys in the world's directory and listens on a loopback address and port drawn
 anew at every open, which the shell gives to no page. The page dials the world's own fixed loopback
-port, where the shell's host gate listens. The gate accepts four requests and refuses every other:
+port, where the shell's host gate listens. There the gate accepts four requests and refuses every
+other (its second listener, TLS beyond loopback, forwards the same requests under its own `Host`
+names and origin, also serves the client page, and nothing in the shipped app opens it):
 a ping, the pinned SDK's token exchange (`POST /v1/identity/websocket-token`), that request's
 preflight, which the gate answers itself, and the WebSocket upgrade of the world's `subscribe`
 route. Each must carry the gate's own `Host`, the game page's `Origin` (the shell's own ping carries
@@ -2863,6 +2866,28 @@ and delete a world and connect to it, and every reducer they would play through 
 **Rules out.** A default module; falling back from one profile to the other when an artefact is
 missing; a packaged build made with `open_join`; reading the module from the working tree at run
 time; relaxing the module's ownership rule so that a local world is playable before sign-in.
+
+## A pinned world gets a browser session of its own; the world's certificate is written by the shell's own encoder
+
+**Decision.** The Electron app opens a pinned world in the session partition
+`persist:mr-pin-<fingerprint>`, whose certificate check accepts a server only when the SHA-256 of
+its certificate's public key equals the pin exactly; the certificate's name and issuer are not read.
+The default session, which every unpinned world uses, gets no check of the shell's
+(`desktop/electron/src/tlsPin.ts`). A world's own certificate is written by a small DER encoder on
+`node:crypto` (`worldCert.ts`), over an EC P-256 key that is never replaced, and both are kept in
+`<world>/tls/`, outside `data/`.
+
+**Why.** Chromium keeps a session's verdict on a certificate for the session's life, and setting
+another check does not clear it, so one session can hold one pin. Binding the key and nothing else
+is what lets the shell refuse a certificate an authority would accept. Node cannot issue a
+certificate by itself, and a dependency that does would be more code holding the world's private
+key, for about 50 lines of DER. A key outside `data/` keeps the upgrade copy free of it.
+
+**Rules out.** One shared session whose check is swapped; a pin compared by prefix, in another
+encoding or as an empty value; reading the certificate's name or issuer; a new key when the
+certificate is damaged or missing (it is written again over the same key, with the same
+fingerprint) or when the key cannot be used; the key in the data directory or its copy; a pin in
+the Tauri app, whose webview cannot enforce one (it refuses the address instead).
 
 ## The game page's policy allows `'unsafe-eval'`, and names the world's server over `ws` and `http`
 
@@ -3010,7 +3035,8 @@ out. The client uses exactly one area, never the other: a blocked area means an 
 not a fall back. A `local` or `private` target kept per tab first removes every token key from
 `localStorage` (tokens a page left there earlier, for any target) and no other key; the desktop
 shell removes none. The key is derived
-from the target's `(uri, db)` in both areas, and the rule that withholds the token after two
+from the target's `(uri, db)` in both areas (from `(fingerprint, db)` for a `wss:` target whose
+desktop shell document carries a fingerprint), and the rule that withholds the token after two
 rejections since the last successful connect is the same in both (the token is withheld, never
 deleted). Only an anonymous build's token is saved; the account-kind marker, the guest-claim code
 and the OIDC flow stay in per-tab `sessionStorage` for every kind.
@@ -3633,9 +3659,11 @@ the desktop shell talking to its own host. Every other server is `wss:`, in one 
 server with a registered domain serves a certificate a browser trusts: the standalone server obtains
 and renews one over ACME when given the domain, or the host puts their own certificate or reverse
 proxy in front. A server reached by a bare IP address, public or on a LAN, and a shell world opened
-to friends, serves a self-signed certificate made once per world and kept with the world's data and
-its backups; a server at a public IP address may instead be given a certificate for that address by
-a certificate authority, for the same key. The invite and the shell document carry that
+to friends, serves a self-signed certificate made once per world and kept in the world's directory
+beside its data, not in it: the copy an upgrade makes is `data/` alone, so it never holds the
+private key, and a restore leaves the certificate and key as they were. A server at a public IP
+address may instead be given a certificate for that address by a certificate authority, for the
+same key. The invite and the shell document carry that
 certificate's fingerprint (SHA-256 of its public key), and the desktop shell completes a connection
 only to a matching certificate, even one a certificate authority would accept. A plain browser
 joining a server under its self-signed certificate loads the client page from the server's gate over
@@ -3644,10 +3672,12 @@ build that enforces ownership the only one, since a browser has authenticated no
 could name. A browser binds a server that shows a publicly trusted certificate, for a domain or for
 its address. For a pinned target the client keys its stored reconnect token on the fingerprint and
 the database name, not the address. Operator ruling, 2026-11-16,
-<https://github.com/mdrewt/monster-realm/issues/821>. Beyond the shell document's `fingerprint`
-field none of it is built yet: the resolver takes any `ws:` or `wss:` address, and the transport,
-the certificate, the pins, the reconnect key and ACME are open work in the harness's local-play
-spec.
+<https://github.com/mdrewt/monster-realm/issues/821>. Built: the client's `ws:` rule and its
+reconnect key, and in the Electron app each listed world's key and certificate, the pin, and the
+host gate's TLS listener, which nothing in the shipped app opens. The Tauri app refuses an address
+with a fingerprint. Not built: opening a world to friends and everything a player sees of it
+(lpw-14), a certificate from a certificate authority, ACME and the standalone server's own TLS,
+and a browser's bind (`docs/local-play.md` §2, "The Electron app's encrypted transport").
 
 **Why.** The case that matters is a player hosting for friends over the internet, by bare IP or
 domain, the way Minecraft servers are run. A home host has no certificate a browser trusts, so
@@ -3676,9 +3706,10 @@ The design for an address under a public certificate, and how a browser binds su
 
 ## A second computer gets no SSH forward to a loopback server; the game does not encrypt its own messages
 
-**Decision.** Until the `wss:` transport of the entry above is built, the guides give a second
-computer no route to a server on the host's loopback: two testers side by side take turns at the
-host's computer. The game does not encrypt messages itself before a plaintext `ws:` connection.
+**Decision.** Until a shipped app or server serves the `wss:` transport of the "Private servers"
+entry, the guides give a second computer no route to a server on the host's loopback: two testers
+side by side take turns at the host's computer. The game does not encrypt messages itself before a
+plaintext `ws:` connection.
 The SSH forward's verdict is `safe-with-restrictions`: safe only as a dedicated no-shell account
 under a `Match User` block that permits the two forwards, for one tester the host knows, on the
 host's LAN (`docs/local-play-transport-security.md`, §5). The operator ruled to keep it out even

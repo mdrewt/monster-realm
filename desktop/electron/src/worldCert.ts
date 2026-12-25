@@ -145,20 +145,20 @@ export function ensureWorldCert(dir: string, deps: TokenDeps): WorldCert {
 }
 
 function ensured(tls: string, deps: TokenDeps): WorldCert {
-  let made = true;
+  let there = true;
   try {
     if (!lstatSync(tls).isDirectory()) throw keptFileRefusal(KEY, 'tls is not a directory');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    made = false;
+    there = false;
   }
   const certPath = join(tls, 'cert.pem');
-  const stored = made ? readForUserAlone(tls, KEY, deps) : undefined;
+  const stored = there ? readForUserAlone(tls, KEY, deps) : undefined;
   if (stored === undefined) {
-    if (made && lstatSync(certPath, { throwIfNoEntry: false }) !== undefined) {
+    if (there && lstatSync(certPath, { throwIfNoEntry: false }) !== undefined) {
       throw keptFileRefusal(KEY, 'the file is gone, and its certificate is still there');
     }
-    if (!made) {
+    if (!there) {
       mkdirSync(tls, { mode: 0o700 });
       chmodSync(tls, 0o700);
     }
