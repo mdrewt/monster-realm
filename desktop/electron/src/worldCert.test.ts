@@ -897,32 +897,33 @@ describe('givenCertificate', () => {
 
   const pkcs8 = (key: KeyObject): string => key.export({ type: 'pkcs8', format: 'pem' }).toString();
 
+  // None of these is the certificate's key either: the kind is what is told.
   it.each([
-    { kind: 'X25519', make: () => generateKeyPairSync('x25519').privateKey },
+    { kind: 'x25519', make: () => generateKeyPairSync('x25519').privateKey },
     {
-      kind: 'DSA',
+      kind: 'dsa',
       make: () =>
         generateKeyPairSync('dsa', { modulusLength: 1024, divisorLength: 160 }).privateKey,
     },
-    { kind: 'EC on secp256k1', make: () => createPrivateKey(newKey('secp256k1')) },
-  ])('[lpw-17.5] refuses a key of the kind $kind, ahead of whose it is', ({ make }) => {
-    const message = refused({ cert: CERT, key: pkcs8(make()) });
-    expect(message).toContain('TLS 1.3');
-    expect(message).toContain(KEY_AT);
-    expect(message).not.toContain('is not for the key');
+    {
+      kind: 'rsa-pss',
+      make: () => generateKeyPairSync('rsa-pss', { modulusLength: 2048 }).privateKey,
+    },
+    { kind: 'ed25519', make: () => generateKeyPairSync('ed25519').privateKey },
+    { kind: 'ed448', make: () => generateKeyPairSync('ed448').privateKey },
+    { kind: 'ec secp521r1', make: () => createPrivateKey(newKey('secp521r1')) },
+    { kind: 'ec secp256k1', make: () => createPrivateKey(newKey('secp256k1')) },
+  ])('[lpw-17.5] refuses a key of the kind $kind, ahead of whose it is', ({ kind, make }) => {
+    expect(refused({ cert: CERT, key: pkcs8(make()) })).toBe(
+      `the key in ${KEY_AT} is of a kind the game does not connect to (${kind}): give an RSA key, or an EC key on P-256 or P-384`,
+    );
   });
 
   // A kind that serves gets as far as the check of whose key it is.
   it.each([
-    { kind: 'RSA', make: () => generateKeyPairSync('rsa', { modulusLength: 1024 }).privateKey },
-    {
-      kind: 'RSA-PSS',
-      make: () => generateKeyPairSync('rsa-pss', { modulusLength: 1024 }).privateKey,
-    },
-    { kind: 'Ed25519', make: () => generateKeyPairSync('ed25519').privateKey },
-    { kind: 'Ed448', make: () => generateKeyPairSync('ed448').privateKey },
-    { kind: 'EC on secp384r1', make: () => createPrivateKey(newKey('secp384r1')) },
-    { kind: 'EC on secp521r1', make: () => createPrivateKey(newKey('secp521r1')) },
+    { kind: 'RSA', make: () => generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey },
+    { kind: 'EC on P-256', make: () => createPrivateKey(newKey('prime256v1')) },
+    { kind: 'EC on P-384', make: () => createPrivateKey(newKey('secp384r1')) },
   ])('[lpw-17.5] does not refuse a key for being of the kind $kind', ({ make }) => {
     expect(refused({ cert: CERT, key: pkcs8(make()) })).toContain('is not for the key');
   });

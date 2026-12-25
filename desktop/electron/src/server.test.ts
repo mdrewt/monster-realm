@@ -14,6 +14,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -614,6 +615,12 @@ function start(r: Rig, options: ServeOptions, id = ID): Serving {
   serving.opened.catch(() => undefined);
   return serving;
 }
+
+/** The dependencies of `r` with `change` over its file steps. */
+const withFiles = (r: Rig, change: Partial<WorldFiles>): ServerDeps => ({
+  ...r.deps,
+  prepare: { ...r.deps.prepare, files: { ...r.deps.prepare.files, ...change } },
+});
 
 /** A rig whose world was created, served once with `options` and stopped by `build`. */
 async function playedWorld(
@@ -1806,6 +1813,221 @@ describe('serve, a stop', () => {
   });
 });
 
+/** Fails, ahead of the runner's own limit, when `work` does not resolve by itself. */
+async function resolvesSoon(work: Promise<void>, what: string): Promise<void> {
+  let done = false;
+  void work.then(() => {
+    done = true;
+  });
+  await soon(() => {
+    expect(done, what).toBe(true);
+  });
+}
+
+const PUBLISHES = [
+  { call: 'createDatabase', world: newWorld },
+  { call: 'upgradeDatabase', world: () => playedWorld({ access: 'open' }, OLD) },
+];
+
+/** A serving whose publish `call` the host never answers. */
+async function heldAtPublish(
+  call: string,
+  world: () => Promise<Rig>,
+): Promise<{ r: Rig; serving: Serving }> {
+  const r = await world();
+  r.script.build = () => NEW;
+  r.script.holds.set(call, new Promise(() => undefined));
+  const serving = start(r, { access: 'open' });
+  await soon(() => {
+    expect(r.calls(call)).toHaveLength(1);
+  });
+  return { r, serving };
+}
+
+describe('serve, an abort', () => {
+  it.each(PUBLISHES)('[lpw-17.8] does not wait for $call to finish', async ({ call, world }) => {
+    const { r, serving } = await heldAtPublish(call, world);
+    await resolvesSoon(serving.abort(), 'the abort resolved without the publish');
+    await resolvesSoon(serving.ended, 'the serving ended without the publish');
+    await refusalOf(serving.opened);
+    expect(r.calls('child.kill')).toEqual([['child.kill', 'SIGTERM']]);
+    expect(r.calls('listenBeyond')).toEqual([]);
+    expectAllStopped(r);
+  }, 10_000);
+
+  it.each(PUBLISHES)('[lpw-17.8] cuts $call while a stop waits for it', async ({ call, world }) => {
+    const { r, serving } = await heldAtPublish(call, world);
+    const stopped = serving.stop();
+    await settle();
+    expect(stops(r), 'the stop waits').toEqual([]);
+    await resolvesSoon(serving.abort(), 'the abort resolved without the publish');
+    await resolvesSoon(stopped, 'the stop resolved once the publish was cut');
+    await resolvesSoon(serving.ended, 'the serving ended without the publish');
+    await refusalOf(serving.opened);
+    expectAllStopped(r);
+  }, 10_000);
+
+  it('[lpw-17.8] does not wait for the answer to a question', async () => {
+    const r = await newWorld();
+    r.script.askAccess = () => new Promise(() => undefined);
+    const serving = start(r, {});
+    await soon(() => {
+      expect(r.calls('askAccess')).toHaveLength(1);
+    });
+    await resolvesSoon(serving.abort(), 'the abort resolved without the answer');
+    await refusalOf(serving.opened);
+    expectNothingStarted(r);
+  });
+
+  it('[lpw-17.8] of an open world closes the listener, then the gate, then stops the host', async () => {
+    const r = await playedWorld();
+    const serving = start(r, {});
+    await serving.opened;
+    await serving.abort();
+    await serving.ended;
+    expect(stops(r)).toEqual(['listener.close', 'gate.close', 'child.kill']);
+    expectAllStopped(r);
+  });
+
+  it('[lpw-17.8] resolves only once the serving has ended', async () => {
+    const r = await playedWorld();
+    const serving = start(r, {});
+    await serving.opened;
+    const closing = waiting();
+    r.script.gateClosing = closing.promise;
+    let resolved = false;
+    const aborted = serving.abort().then(() => {
+      resolved = true;
+    });
+    await soon(() => {
+      expect(r.calls('gate.close')).toHaveLength(1);
+    });
+    await settle();
+    expect(resolved).toBe(false);
+    closing.resolve();
+    await aborted;
+    expectAllStopped(r);
+  });
+
+  it.each([
+    { label: 'before a stop', order: ['abort', 'stop', 'abort'] },
+    { label: 'after a stop', order: ['stop', 'abort', 'abort'] },
+  ] as const)('[lpw-17.8] stops everything once when asked $label', async ({ order }) => {
+    const r = await playedWorld();
+    const serving = start(r, {});
+    await serving.opened;
+    await Promise.all(order.map((how) => serving[how]()));
+    expect(stops(r)).toEqual(['listener.close', 'gate.close', 'child.kill']);
+    expectAllStopped(r);
+  });
+
+  it.each([
+    { label: 'a stop', end: (_r: Rig, serving: Serving) => void serving.stop() },
+    { label: 'the exit of its host', end: (r: Rig) => r.children.at(-1)?.exit('exit code 101') },
+  ])('[lpw-17.8] after a serving ended by $label resolves and stops nothing more', async ({
+    end,
+  }) => {
+    const r = await playedWorld();
+    const serving = start(r, {});
+    await serving.opened;
+    end(r, serving);
+    await serving.ended;
+    const before = stops(r);
+    await resolvesSoon(serving.abort(), 'the abort resolved');
+    expect(stops(r)).toEqual(before);
+  });
+});
+
+/** The steps of an opening between its host's answer and the world's opening to friends: how to
+ *  hold one on `held`, the name it has in the log, and what must not follow it. */
+const LAST_STEPS = [
+  {
+    label: 'the time served is written',
+    reached: 'touchPlayed',
+    hold: (r: Rig, held: Promise<void>): ServerDeps => {
+      const { files } = r.deps.prepare;
+      return withFiles(r, {
+        writeWhole: async (path, text) => {
+          const touched =
+            path === join(r.dir, 'state.json') &&
+            (JSON.parse(text) as WorldState).lastPlayed === NOW;
+          if (touched) {
+            r.log.push(['touchPlayed']);
+            await held;
+          }
+          await files.writeWhole(path, text);
+        },
+      });
+    },
+    later: ['nameWorld', 'setAccess', 'listenBeyond'],
+  },
+  {
+    label: 'the world is told its name',
+    reached: 'nameWorld',
+    hold: (r: Rig, held: Promise<void>): ServerDeps => {
+      r.script.holds.set('nameWorld', held);
+      return r.deps;
+    },
+    later: ['setAccess', 'listenBeyond'],
+  },
+];
+
+/** A first opening held at one of `LAST_STEPS`. */
+async function heldAtLastStep({
+  hold,
+  reached,
+}: (typeof LAST_STEPS)[number]): Promise<{ r: Rig; serving: Serving; held: Waiting }> {
+  const r = await newWorld();
+  const held = waiting();
+  const serving = serve(hold(r, held.promise), ID, { access: 'open' });
+  await soon(() => {
+    expect(r.calls(reached)).toHaveLength(1);
+  });
+  return { r, serving, held };
+}
+
+/** Nothing of the opening went on: no call in `later`, no rule on record, nothing running. */
+function expectWentNoFurther(r: Rig, later: readonly string[]): void {
+  for (const name of later) expect(r.calls(name), name).toEqual([]);
+  expect(stateIn(r.dir)).not.toHaveProperty('access');
+  expect(r.said).toEqual([]);
+  expectAllStopped(r);
+}
+
+describe('serve, held at its last steps before friends', () => {
+  it.each(LAST_STEPS)('[lpw-17.8] opens once $label', async (step) => {
+    const { r, serving, held } = await heldAtLastStep(step);
+    held.resolve();
+    await serving.opened;
+    expect(r.listeners()).toBe(1);
+    expect(stateIn(r.dir)).toMatchObject({ access: 'open' });
+  });
+
+  it.each(
+    LAST_STEPS,
+  )('[lpw-17.8] goes no further when its limit passes while $label', async (step) => {
+    const { r, serving, held } = await heldAtLastStep(step);
+    r.timers[0].run();
+    await settle();
+    held.resolve();
+    expect(await refusalOf(serving.opened)).toBe('it did not open within 300 seconds');
+    await serving.ended;
+    expectWentNoFurther(r, step.later);
+  });
+
+  it.each(
+    LAST_STEPS,
+  )('[lpw-17.8] goes no further when it is aborted while $label', async (step) => {
+    const { r, serving, held } = await heldAtLastStep(step);
+    const aborted = serving.abort();
+    await settle();
+    held.resolve();
+    await refusalOf(serving.opened);
+    await aborted;
+    expectWentNoFurther(r, step.later);
+  });
+});
+
 // --- backing up -------------------------------------------------------------------------------
 
 const refusedBackup = (r: Rig, to = r.kept, id = ID): Promise<string> =>
@@ -2498,6 +2720,45 @@ describe('restore, whose copy cannot be made', () => {
     expect(tree(data)).toEqual(later);
     expect(existsSync(join(r.dir, 'state.json'))).toBe(false);
     expect(snapshot(r.kept)).toEqual(kept);
+    expect(r.portsHeld()).toBe(0);
+  });
+
+  it('[lpw-17.2] leaves what an upgrade set aside out of place beside a state', async () => {
+    const r = await backedUp();
+    const [data, state] = [join(r.dir, 'data'), join(r.dir, 'state.json')];
+    renameSync(data, join(r.dir, 'data.failed'));
+    editJson(state, { module: OLD.sha256, ordinal: OLD.ordinal, upgrading: NEW.sha256 });
+    const before = readFileSync(state, 'utf8');
+    const deps = withFiles(r, {
+      copyTree: async () => {
+        throw new Error('disk full (test)');
+      },
+    });
+    const message = await refusalOf(restore(deps, ID, r.kept));
+    expect(message).toContain('the backup could not be copied (disk full (test))');
+    expect(message).toContain("; the world's data and state were not changed");
+    expect(r.calls('rename')).toEqual([]);
+    expect(existsSync(data)).toBe(false);
+    expect(readFileSync(state, 'utf8')).toBe(before);
+    expect(r.portsHeld()).toBe(0);
+  });
+
+  it.each([
+    'data.restoring',
+    'data.failed',
+  ])('[lpw-17.2] a leftover %s that cannot be removed is not told as a failed copy', async (name) => {
+    const r = await backedUp();
+    const leftover = join(r.dir, name);
+    mkdirSync(leftover);
+    const { files } = r.deps.prepare;
+    const deps = withFiles(r, {
+      removeTree: async (path) => {
+        if (path === leftover) throw new Error('resource busy (test)');
+        await files.removeTree(path);
+      },
+    });
+    expect(await refusalOf(restore(deps, ID, r.kept))).toBe('resource busy (test)');
+    expect(r.calls('copyTree')).toEqual([]);
     expect(r.portsHeld()).toBe(0);
   });
 });

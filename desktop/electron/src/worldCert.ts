@@ -266,10 +266,10 @@ function unservedKind(key: KeyObject): string | undefined {
  *  read once through `read`, and returned as read (a chain file whole). Throws a `WorldRefusal`
  *  that quotes neither file when one cannot be read, the first is not a PEM certificate, the
  *  second is not a private key that loads with no passphrase, the key is neither an RSA key nor
- *  an EC key on P-256 or P-384 (the kinds the game's clients connect to), the first certificate of the file is not over that key, `nowMs()` (the
- *  wall clock) is outside that certificate's dates, or the two make no TLS 1.3 server (a key too
- *  short, a chain that cannot be parsed). No name is checked: the host says which name friends
- *  dial. */
+ *  an EC key on P-256 or P-384 (the kinds the game's clients connect to), the first certificate
+ *  of the file is not over that key, `nowMs()` (the wall clock) is outside that certificate's
+ *  dates, or the two make no TLS 1.3 server (a key too short, a chain that cannot be parsed). No
+ *  name is checked: the host says which name friends dial. */
 export function givenCertificate(
   certPath: string,
   keyPath: string,

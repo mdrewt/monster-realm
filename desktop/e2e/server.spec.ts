@@ -67,6 +67,9 @@ const TEST_MS = 180_000;
 const OPEN_MS = 20_000;
 /** How long a command that was told to stop, or that does one thing, may take to exit. */
 const EXIT_MS = 20_000;
+/** The same of a command that fails while a publish is held: well inside the 30 s it gives its
+ *  host to stop. */
+const FAULT_EXIT_MS = 15_000;
 /** How long one request or connection may take. */
 const REQUEST_MS = 15_000;
 /** How long an orphaned host must outlive its command to count as one. */
@@ -279,6 +282,8 @@ function listenersOf(pid: number): Endpoint[] {
 interface Pipes {
   /** Nobody reads its stdout: the reading end is closed before this turn of the test ends. */
   readonly unread?: boolean;
+  /** The same of its stderr. */
+  readonly errorsUnread?: boolean;
   /** Its stdin stays open after `input`, as a terminal nobody types at. */
   readonly inputOpen?: boolean;
 }
@@ -318,6 +323,7 @@ function command(
   else child.stdin.end(input);
   // Closes this end's descriptor at once, the only one there is.
   if (pipes.unread === true) child.stdout.destroy();
+  if (pipes.errorsUnread === true) child.stderr.destroy();
   const run: Run = {
     pid: child.pid,
     stdout: () => stdout,
@@ -328,12 +334,12 @@ function command(
   return run;
 }
 
-/** Wait until `run` has exited. */
-async function exited(run: Run): Promise<Exit> {
+/** Wait until `run` has exited, for `ms` at most. */
+async function exited(run: Run, ms = EXIT_MS): Promise<Exit> {
   const printed = (): string => `stdout: ${run.stdout()} stderr: ${run.stderr()}`;
   await until(
     () => run.exit() !== undefined,
-    EXIT_MS,
+    ms,
     () => `the command exits. ${printed()}`,
   );
   const exit = run.exit();
@@ -1451,6 +1457,142 @@ test.describe('stopping, one world in order', () => {
 
     await serveOpen(world);
     expect(await gatePing(world)).toBe(200);
+  });
+
+  /** A script Node loads ahead of the command: `lines`, in which `mark(name)` makes a file that
+   *  `marked(name)` sees. */
+  function preloading(...lines: readonly string[]): {
+    readonly nodeArgs: readonly string[];
+    marked(name: string): boolean;
+  } {
+    const dir = freshDir('preload');
+    const script = join(dir, 'preload.cjs');
+    const mark = [
+      "const { writeFileSync } = require('node:fs');",
+      "const { join } = require('node:path');",
+      "const mark = (name) => writeFileSync(join(__dirname, name + '.mark'), '');",
+    ];
+    writeFileSync(script, `${[...mark, ...lines].join('\n')}\n`);
+    return {
+      nodeArgs: ['--require', script],
+      marked: (name) => existsSync(join(dir, `${name}.mark`)),
+    };
+  }
+
+  /** Lines of a preload: the command's PUT of its module is never sent, stays in `held` and is
+   *  marked `held`. Destroying it fails it as a lost connection does. */
+  const HOLD_PUBLISH = `
+const http = require('node:http');
+const { request } = http;
+let held;
+http.request = (...args) => {
+  const asked = request(...args);
+  const { method, path } = args[0];
+  if (method === 'PUT' && path.startsWith('/v1/database/')) {
+    asked.end = () => {
+      held = asked;
+      mark('held');
+      return asked;
+    };
+  }
+  return asked;
+};`;
+
+  /** A line of a preload: SIGUSR2 raises an error nothing catches. */
+  const faultOnSignal = (message: string): string =>
+    `process.on('SIGUSR2', () => { throw new Error(${JSON.stringify(message)}); });`;
+
+  /** Start `world` for the first time under a preload of HOLD_PUBLISH and `line`; resolves once
+   *  its publish is held, with the pid of its host. */
+  async function publishHeld(world: World, line: string): Promise<{ run: Run; host: number }> {
+    const { nodeArgs, marked } = preloading(HOLD_PUBLISH, line);
+    const run = command(world.root, startArguments(world, ['--access', 'open']), '', {}, nodeArgs);
+    await until(
+      () => marked('held') || run.exit() !== undefined,
+      OPEN_MS,
+      () => `the publish is held. stderr: ${run.stderr()}`,
+    );
+    expect(run.exit(), `PRECONDITION: the command runs. ${run.stderr()}`).toBeUndefined();
+    return { run, host: hostOf(world) };
+  }
+
+  test('[lpw-17.8] a fault during a publish that never finishes stops the host at once and exits 1', async () => {
+    const world = await create(freshDir('fault-held'), 'Owl Ridge');
+    const message = 'the fault raised beside a publish';
+    const { run, host } = await publishHeld(world, faultOnSignal(message));
+
+    process.kill(run.pid, 'SIGUSR2');
+    const exit = await exited(run, FAULT_EXIT_MS);
+    const printed = `stdout: ${exit.stdout} stderr: ${exit.stderr}`;
+    expect({ code: exit.code, signal: exit.signal }, printed).toEqual({ code: 1, signal: null });
+    expect(exit.stderr.split('\n'), printed).toContain(`${SAID}${message}`);
+    expect(exit.stdout, printed).not.toContain('stopped');
+    expect(isAlive(host), `the host runs. ${printed}`).toBe(false);
+    await expectNotServed(world);
+
+    await serveOpen(world);
+    expect(await gatePing(world), 'the next start').toBe(200);
+  });
+
+  test('[lpw-17.8] a SIGTERM that follows a fault does not make the command say the world stopped', async () => {
+    const world = await create(freshDir('fault-signal'), 'Owl Ridge');
+    const message = 'the fault raised ahead of a signal';
+    // The monitor runs once the error is raised and before the command handles it.
+    const { nodeArgs, marked } = preloading(
+      faultOnSignal(message),
+      "process.on('uncaughtExceptionMonitor', () => process.kill(process.pid, 'SIGTERM'));",
+      "process.on('SIGTERM', () => mark('signalled'));",
+    );
+    const args = startArguments(world, ['--access', 'open']);
+    const { run } = await opened(command(world.root, args, '', {}, nodeArgs));
+    const host = hostOf(world);
+
+    process.kill(run.pid, 'SIGUSR2');
+    const exit = await exited(run);
+    const printed = `stdout: ${exit.stdout} stderr: ${exit.stderr}`;
+    expect(marked('signalled'), `PRECONDITION: the SIGTERM came before the exit.${printed}`).toBe(
+      true,
+    );
+    expect({ code: exit.code, signal: exit.signal }, printed).toEqual({ code: 1, signal: null });
+    expect(exit.stderr.split('\n'), printed).toContain(`${SAID}${message}`);
+    expect(exit.stdout, printed).not.toContain('stopped');
+    expect(isAlive(host), `the host runs. ${printed}`).toBe(false);
+    await expectNotServed(world);
+  });
+
+  test('[lpw-17.8] a creation that fails while a SIGTERM waits for it is said, and the command exits 1', async () => {
+    const world = await create(freshDir('failed-step'), 'Owl Ridge');
+    const reason = 'the publish this test failed';
+    // The command's own listener has run, and its stop waits, by the time the publish fails.
+    const { run, host } = await publishHeld(
+      world,
+      `process.on('SIGTERM', () => setImmediate(() => held.destroy(new Error('${reason}'))));`,
+    );
+
+    process.kill(run.pid, 'SIGTERM');
+    const exit = await exited(run);
+    const printed = `stdout: ${exit.stdout} stderr: ${exit.stderr}`;
+    expect({ code: exit.code, signal: exit.signal }, printed).toEqual({ code: 1, signal: null });
+    const said = new RegExp(`^${SAID}the world could not be created: [^\\n]*${reason}`, 'm');
+    expect(exit.stderr, printed).toMatch(said);
+    expect(exit.stdout, printed).not.toContain('stopped');
+    expect(isAlive(host), `the host runs. ${printed}`).toBe(false);
+    await expectNotServed(world);
+  });
+
+  test('[lpw-17.8] a start whose error output alone nobody reads stops at its first question', async () => {
+    const world = await create(freshDir('errors-unread'), 'Owl Ridge');
+    // Its input stays open and silent, so only the question it cannot write ends the command.
+    const pipes = { errorsUnread: true, inputOpen: true };
+    const run = command(world.root, startArguments(world, []), '', pipes);
+    const exit = await watched(run, () => {
+      expect(hostsOf(world), `hosts of the world. stdout: ${run.stdout()}`).toEqual([]);
+    });
+    const printed = `stdout: ${exit.stdout}`;
+    expect({ code: exit.code, signal: exit.signal }, printed).toEqual({ code: 0, signal: null });
+    // The whole output: no `serving` line comes before it.
+    expect(exit.stdout, printed).toBe(`world ${world.id} stopped\n`);
+    await expectNotServed(world);
   });
 });
 

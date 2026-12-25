@@ -485,6 +485,16 @@ describe('asker, on a terminal', () => {
   });
 
   it.each([
+    { last: '^', sequence: `${ESC}[5^` },
+    { last: '@', sequence: `${ESC}[2@` },
+    { last: '_', sequence: `${ESC}[1;5_` },
+  ])('[lpw-17.7] a sequence ends at its last byte $last, which is no letter', async ({
+    sequence,
+  }) => {
+    expect(await answerTo(`ab${sequence}cd\r`)).toBe('abcd');
+  });
+
+  it.each([
     { label: 'Enter after an Escape', keys: `abc${ESC}\r`, typed: 'abc' },
     { label: 'a character after an Escape', keys: `ab${ESC}c\r`, typed: 'abc' },
     { label: 'Enter inside an unfinished sequence', keys: `ab${ESC}[\r`, typed: 'ab' },
