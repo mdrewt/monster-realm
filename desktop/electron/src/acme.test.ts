@@ -869,6 +869,13 @@ describe('order, the terms when it fails', () => {
     expect((await failed()).terms).toBe(TERMS);
   });
 
+  it('[lpw-48.1] are given when the answer names no account', async () => {
+    const account = (): Reply => ({ status: 201, headers: { location: undefined } });
+    const { refused, terms } = await orderRig({ account }).failed();
+    expect(refused).toBe(false);
+    expect(terms).toBe(TERMS);
+  });
+
   const away = (): Reply => problem(500, 'serverInternal');
   it.each<{ label: string; script: Script }>([
     {
@@ -1980,6 +1987,19 @@ describe('start, the order fails', () => {
     expect((await refused(starting)).startsWith(NONE)).toBe(true);
     expect(said).toEqual([TERMS_LINE]);
   });
+
+  it.each([
+    { label: 'certificate', write: 'cert.pem' },
+    { label: 'record', write: 'state.json' },
+  ])('[lpw-48.1] says the address of the terms when its $label cannot be kept', async (fault) => {
+    const { keyPem, begin, placed, refused, said, faults } = rig();
+    const starting = begin();
+    const asked = await placed();
+    faults.write = fault.write;
+    asked.resolve({ certPem: mint(keyPem), terms: TERMS });
+    expect((await refused(starting)).startsWith(NONE)).toBe(true);
+    expect(said.filter((line) => line === TERMS_LINE)).toHaveLength(1);
+  });
 });
 
 describe('keep, when it wakes', () => {
@@ -2191,11 +2211,11 @@ describe('a certificate that is due the moment it is issued', () => {
     expect(orders).toHaveLength(1);
   });
 
-  /** A first start at `LATE` whose order gave such a certificate. */
-  async function begun() {
-    const running = rig({ now: LATE });
+  /** A first start at `now` whose order gave a certificate of `life`. */
+  async function begun(life = LIFE, now = LATE) {
+    const running = rig({ now });
     const starting = running.begin();
-    const certPem = mint(running.keyPem, LIFE);
+    const certPem = mint(running.keyPem, life);
     (await running.placed()).resolve({ certPem });
     return { ...running, certPem, ...(await starting) };
   }
@@ -2219,6 +2239,50 @@ describe('a certificate that is due the moment it is issued', () => {
     await again.certifier.start();
     again.certifier.keep(again.hooks);
     await expectNextADayLater(again);
+  });
+
+  /** A day's certificate, asked for with 7 of its hours left. */
+  const SHORT = { from: FROM, to: FROM + DAY };
+  const SHORT_ASKED = FROM + 17 * HOUR;
+  const SHORT_NEXT = SHORT_ASKED + 3.5 * HOUR;
+
+  /** No order a millisecond before `next`, and one then. */
+  async function expectNextAt({ wake, orders }: ReturnType<typeof rig>, next: number) {
+    const before = orders.length;
+    await wake(next - 1);
+    expect(orders).toHaveLength(before);
+    await wake(next);
+    expect(orders).toHaveLength(before + 1);
+  }
+
+  it('[lpw-48.2] is followed by an order when half of what was left of it is gone', async () => {
+    const running = await begun(SHORT, SHORT_ASKED);
+    running.certifier.keep(running.hooks);
+    await expectNextAt(running, SHORT_NEXT);
+  });
+
+  it('[lpw-48.2] is warned of once when it is short, naming the clock', async () => {
+    const { certifier, hooks, wake, warned } = await begun(SHORT, SHORT_ASKED);
+    expectWarnedOfTheClock(warned);
+    certifier.keep(hooks);
+    await wake(SHORT_ASKED + MINUTE);
+    expect(warned).toHaveLength(1);
+  });
+
+  it('[lpw-48.2] is followed by no order sooner than any other, however short', async () => {
+    const asked = FROM + 60 * MINUTE;
+    const running = await begun({ from: FROM, to: FROM + 90 * MINUTE }, asked);
+    running.certifier.keep(running.hooks);
+    await expectNextAt(running, asked + 30 * MINUTE);
+  });
+
+  it('[lpw-48.2] is followed by an order at the same time when the server starts again', async () => {
+    const { dir, certifier } = await begun(SHORT, SHORT_ASKED);
+    await certifier.stop();
+    const again = rig({ dir, now: SHORT_ASKED + 5 * MINUTE });
+    await again.certifier.start();
+    again.certifier.keep(again.hooks);
+    await expectNextAt(again, SHORT_NEXT);
   });
 });
 
@@ -2537,6 +2601,33 @@ describe('keep, a fault it goes on after', () => {
     faults.write = undefined;
     await wake(DUE + RETRY_FIRST_MS);
     await placed();
+    expect(orders).toHaveLength(1);
+  });
+
+  it('[lpw-48.2] a record that could not be written is no ask: the next wake orders', async () => {
+    const { wake, faults, orders } = await keeping(DUE - 1);
+    faults.write = 'state.json';
+    await wake(DUE);
+    expect(orders).toEqual([]);
+    faults.write = undefined;
+    await wake(DUE + MINUTE);
+    expect(orders).toHaveLength(1);
+    const counted = { ...RECORD, askedAt: DUE + MINUTE, failures: 1 };
+    expect(JSON.parse(orders[0].record ?? 'null')).toEqual(counted);
+  });
+
+  it('[lpw-48.2] nine records that could not be written hold back no order', async () => {
+    const { wake, faults, orders } = await keeping(DUE - 1);
+    faults.write = 'state.json';
+    let now = DUE;
+    await wake(now);
+    for (let count = 0; count < 8; count += 1) {
+      now += Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** count);
+      await wake(now);
+    }
+    expect(orders).toEqual([]);
+    faults.write = undefined;
+    await wake(now + MINUTE);
     expect(orders).toHaveLength(1);
   });
 });
@@ -3206,6 +3297,72 @@ describe('nodeAcmeDeps, a request', () => {
     await arrived;
     aborter.abort();
     await rejected;
+  });
+
+  /** Hold every timer made from now on until the test ends, so that they can be counted. */
+  function holdTimers(): void {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    cleanups.push(() => {
+      vi.useRealTimers();
+    });
+  }
+
+  const outcomeOf = (made: Promise<AcmeAnswer>): Promise<string> =>
+    made.then(
+      () => 'answered',
+      () => 'rejected',
+    );
+
+  it.each<{
+    label: string;
+    trusted: boolean;
+    handler: (request: IncomingMessage, response: ServerResponse) => void;
+    outcome: string;
+  }>([
+    {
+      label: 'it is answered whole',
+      trusted: true,
+      handler: (_request, response) => {
+        response.end('whole');
+      },
+      outcome: 'answered',
+    },
+    {
+      label: 'its answer is cut off',
+      trusted: true,
+      handler: (_request, response) => {
+        response.writeHead(200, { 'content-length': 100 });
+        response.write('ten bytes.', () => {
+          response.socket?.end();
+        });
+      },
+      outcome: 'rejected',
+    },
+    {
+      label: 'no authority vouches for the server',
+      trusted: false,
+      handler: silent,
+      outcome: 'rejected',
+    },
+  ])('[lpw-48.2] leaves no timer when $label', async ({ trusted, handler, outcome }) => {
+    const { ask } = await serving(handler, { trusted });
+    holdTimers();
+    const settled = outcomeOf(ask());
+    expect(vi.getTimerCount()).toBe(1);
+    expect(await settled).toBe(outcome);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('[lpw-48.2] leaves no timer when it is given up', async () => {
+    const { arrived, ask } = await serving(silent);
+    holdTimers();
+    const aborter = new AbortController();
+    const settled = outcomeOf(ask(aborter.signal));
+    await arrived;
+    expect(vi.getTimerCount()).toBe(1);
+    aborter.abort();
+    expect(await settled).toBe('rejected');
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('[lpw-48.2] follows no redirect', async () => {
