@@ -1,0 +1,1000 @@
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { request as httpRequest } from 'node:http';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { _electron, type ElectronApplication, expect, type Page, test } from '@playwright/test';
+import { shellDriver } from './driver';
+
+// worlds.spec.ts: the worlds the Electron app keeps for its player, driven through the launcher
+// page and seen from outside: the files under the user-data directory, /proc, and SQL asked of a
+// world's own host as its owner.
+//
+// Every test makes its own user-data directory under one root and shares nothing with the world
+// global-setup.ts keeps. `afterEach` quits what a test started, ends every process that still
+// holds the root and removes the directories. Linux only (/proc). No fixed sleep: every wait polls
+// a predicate with a bound.
+
+test.skip(shellDriver().shell !== 'electron', 'worlds are kept by the Electron app only');
+test.describe.configure({ mode: 'serial' });
+
+const MAIN = fileURLToPath(new URL('../electron/dist/main.cjs', import.meta.url));
+/** Where the built app looks for its host. */
+const HOST_BINARY = join(dirname(MAIN), 'host', 'spacetimedb-standalone');
+/** What the build says of the module it embeds. */
+const MODULE_JSON = join(dirname(MAIN), 'module', 'module.json');
+const APP_ORIGIN = 'mr://app';
+const LAUNCHER_ORIGIN = 'mr-shell://app';
+const REFUSAL_LINE = 'this world could not be opened: ';
+const CANNOT_OPEN = 'this build cannot open this world';
+const WORLD_ID = /^[0-9a-f]{16}$/;
+/** A recorded module hash that is no build's. */
+const OTHER_MODULE = '0'.repeat(64);
+
+/** How long the app may take to show a window. */
+const WINDOW_MS = 45_000;
+/** How long an opening that publishes the module may take. */
+const PUBLISH_MS = 120_000;
+/** How long a join, or the admission after it, may take to show. */
+const JOIN_MS = 30_000;
+/** How long an app may take to quit before it is ended by force. */
+const QUIT_MS = 20_000;
+/** How long a process that was told to stop may take to be gone. */
+const GONE_MS = 15_000;
+/** How long a refused action is watched for a late effect. */
+const HOLD_MS = 3_000;
+/** How long an orphaned host must outlive its shell to count as one. */
+const ORPHAN_MS = 1_000;
+/** How long one request may take. */
+const REQUEST_MS = 10_000;
+/** How long the launcher page may take to answer a key. */
+const KEY_MS = 5_000;
+
+interface Endpoint {
+  readonly address: string;
+  readonly port: number;
+}
+
+interface RunningApp {
+  readonly userDataDir: string;
+  readonly app: ElectronApplication;
+  readonly main: ChildProcess;
+  /** What the app has written to stdout and stderr. */
+  readonly output: () => string;
+}
+
+interface Answer {
+  readonly status: number;
+  readonly body: string;
+}
+
+interface WorldState {
+  readonly name: string;
+  readonly module: string | null;
+  readonly lastPlayed: number | null;
+  readonly upgrading?: string;
+  readonly player?: string;
+}
+
+interface CreatedWorld {
+  readonly id: string;
+  readonly name: string;
+  readonly dir: string;
+  /** The host's data directory: only a host of this world has it on its command line. */
+  readonly data: string;
+  readonly backup: string;
+  /** The identity the shell admitted, lowercase hex. */
+  readonly player: string;
+  /** The world's admission rows once it was created, each with the time it was written. */
+  readonly admissions: unknown[][];
+}
+
+interface BoxShown {
+  readonly text: string;
+  readonly buttons: readonly string[];
+}
+
+let root: string | undefined;
+const launched: RunningApp[] = [];
+const userDataDirs: string[] = [];
+
+function testRoot(): string {
+  if (root === undefined) throw new Error('the test root was not made');
+  return root;
+}
+
+// --- Processes ------------------------------------------------------------------------------
+
+/** `spacetimedb-standalone`, from the directory of the `spacetime` CLI on PATH. */
+function standaloneBinary(): string {
+  const pathKey = 'spacetime Path: ';
+  const line = execFileSync('spacetime', ['--version'], { encoding: 'utf8' })
+    .split('\n')
+    .find((l) => l.startsWith(pathKey));
+  if (line === undefined) throw new Error('`spacetime --version` prints no path');
+  return join(dirname(line.slice(pathKey.length).trim()), 'spacetimedb-standalone');
+}
+
+/** The state and parent pid of `pid`, or `undefined` when there is no such process. */
+function procState(pid: number): { state: string; parent: number } | undefined {
+  let stat: string;
+  try {
+    stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+  } catch {
+    return undefined;
+  }
+  const [state = '', parent = ''] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+  return { state, parent: Number(parent) };
+}
+
+/** Whether `pid` runs: an exited process its parent has not reaped yet does not. */
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+    throw error;
+  }
+  const state = procState(pid)?.state;
+  return state !== undefined && state !== 'Z';
+}
+
+function commandLine(pid: number): string[] {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
+  } catch {
+    // A process that ended, or one this user may not read.
+    return [];
+  }
+}
+
+function allPids(): number[] {
+  return readdirSync('/proc')
+    .filter((name) => /^\d+$/.test(name))
+    .map(Number);
+}
+
+/** Every process whose command line holds `text`. */
+function processesHolding(text: string): number[] {
+  return allPids().filter((pid) => commandLine(pid).some((arg) => arg.includes(text)));
+}
+
+function descendsFrom(pid: number, ancestor: number): boolean {
+  let at = pid;
+  while (at > 1) {
+    if (at === ancestor) return true;
+    at = procState(at)?.parent ?? 0;
+  }
+  return false;
+}
+
+/** The one process that hosts the world whose data directory is `data`. */
+function soleHost(data: string): number {
+  const [pid, ...others] = processesHolding(data);
+  if (pid === undefined || others.length > 0) {
+    throw new Error(`the world has ${pid === undefined ? 0 : others.length + 1} hosts, not one`);
+  }
+  return pid;
+}
+
+/** Where the host `pid` listens, from its command line. */
+function listenAddress(pid: number): Endpoint {
+  const args = commandLine(pid);
+  const value = args[args.indexOf('--listen-addr') + 1] ?? '';
+  const match = /^(127\.\d+\.\d+\.\d+):(\d+)$/.exec(value);
+  if (!args.includes('--listen-addr') || match === null) {
+    throw new Error(`process ${pid} names no loopback listen address: ${args.join(' ')}`);
+  }
+  return { address: match[1] ?? '', port: Number(match[2]) };
+}
+
+function hasExited(child: ChildProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+/** Let pending I/O run between two reads of a hold. */
+function yieldTurn(): Promise<void> {
+  return new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+}
+
+/** Run `check` repeatedly (at least three reads) until `ms` has passed. */
+async function holdFor(ms: number, check: (read: number) => void): Promise<void> {
+  const until = Date.now() + ms;
+  let reads = 0;
+  while (reads < 3 || Date.now() < until) {
+    check(reads);
+    reads += 1;
+    await yieldTurn();
+  }
+}
+
+// --- Files ----------------------------------------------------------------------------------
+
+function freshUserDataDir(): string {
+  const dir = mkdtempSync(join(testRoot(), 'app-'));
+  userDataDirs.push(dir);
+  return dir;
+}
+
+function removeDir(dir: string): void {
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+}
+
+/** The names under `dir`, sorted; none when it does not exist. */
+function namesIn(dir: string): string[] {
+  return existsSync(dir) ? readdirSync(dir).sort() : [];
+}
+
+const worldsRoot = (userDataDir: string): string => join(userDataDir, 'worlds');
+const backupsRoot = (userDataDir: string): string => join(userDataDir, 'world-backups');
+
+/** Every entry under `dir` by its relative path: a file as its size and SHA-256. */
+function snapshot(dir: string): Record<string, string> {
+  const entries: Record<string, string> = {};
+  const walk = (at: string): void => {
+    for (const entry of readdirSync(at, { withFileTypes: true })) {
+      const path = join(at, entry.name);
+      const name = relative(dir, path);
+      if (entry.isDirectory()) {
+        entries[name] = 'directory';
+        walk(path);
+      } else if (entry.isFile()) {
+        const bytes = readFileSync(path);
+        entries[name] = `${bytes.length} ${createHash('sha256').update(bytes).digest('hex')}`;
+      } else {
+        entries[name] = 'neither a file nor a directory';
+      }
+    }
+  };
+  walk(dir);
+  return entries;
+}
+
+/** The files under `dir` whose bytes hold `text`, by relative path, sorted. A file that goes away
+ *  during the walk of a running app's directory is passed over. */
+function filesHolding(dir: string, text: string): string[] {
+  const found: string[] = [];
+  const unlessGone = <T>(read: () => T): T | undefined => {
+    try {
+      return read();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw error;
+    }
+  };
+  const walk = (at: string): void => {
+    for (const entry of unlessGone(() => readdirSync(at, { withFileTypes: true })) ?? []) {
+      const path = join(at, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (entry.isFile() && unlessGone(() => readFileSync(path))?.includes(text)) {
+        found.push(relative(dir, path));
+      }
+    }
+  };
+  walk(dir);
+  return found.sort();
+}
+
+const statePath = (dir: string): string => join(dir, 'state.json');
+const tokenPath = (dir: string): string => join(dir, 'owner-token');
+
+function readState(dir: string): WorldState {
+  return JSON.parse(readFileSync(statePath(dir), 'utf8')) as WorldState;
+}
+
+function writeState(dir: string, state: WorldState): void {
+  writeFileSync(statePath(dir), JSON.stringify(state));
+}
+
+/** Make the closed world one that another build published last. */
+function recordOtherModule({ dir }: CreatedWorld): void {
+  writeState(dir, { ...readState(dir), module: OTHER_MODULE });
+}
+
+function ownerToken(dir: string): string {
+  return readFileSync(tokenPath(dir), 'utf8').trim();
+}
+
+/** The hash of the module the build embeds. */
+function embeddedHash(): string {
+  const { sha256 } = JSON.parse(readFileSync(MODULE_JSON, 'utf8')) as { sha256?: unknown };
+  if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) {
+    throw new Error(`${MODULE_JSON} names no module hash`);
+  }
+  return sha256;
+}
+
+// --- Tokens and the host --------------------------------------------------------------------
+
+/** The identity a token's payload names, or `undefined` when `text` is no token. */
+function tokenIdentity(text: string): string | undefined {
+  const [, payload, signature] = text.split('.');
+  if (payload === undefined || signature === undefined) return undefined;
+  try {
+    const value = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      hex_identity?: unknown;
+    } | null;
+    return typeof value?.hex_identity === 'string' ? value.hex_identity : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** `token` with the same header and payload, signed by a key no host has. */
+function signedByAnotherKey(token: string): string {
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const signed = token.split('.').slice(0, 2).join('.');
+  const signature = sign('sha256', Buffer.from(signed), {
+    key: privateKey,
+    dsaEncoding: 'ieee-p1363',
+  });
+  return `${signed}.${signature.toString('base64url')}`;
+}
+
+/** One HTTP request with exactly these headers, beside the ones Node's client writes itself. */
+function ask(
+  to: Endpoint,
+  method: string,
+  path: string,
+  headers: Readonly<Record<string, string>> = {},
+  body?: string,
+): Promise<Answer> {
+  return new Promise((resolve, reject) => {
+    const asked = httpRequest(
+      { host: to.address, port: to.port, method, path, headers: { ...headers }, agent: false },
+      (response) => {
+        let text = '';
+        response.setEncoding('utf8');
+        response.on('data', (chunk: string) => {
+          text += chunk;
+        });
+        response.on('error', reject);
+        response.on('end', () => resolve({ status: response.statusCode ?? 0, body: text }));
+      },
+    );
+    asked.on('error', reject);
+    asked.setTimeout(REQUEST_MS, () => {
+      asked.destroy(new Error(`${method} ${path}: no answer within ${REQUEST_MS} ms`));
+    });
+    asked.end(body);
+  });
+}
+
+type WorldPlace = Pick<CreatedWorld, 'id' | 'dir' | 'data'>;
+
+/** The rows `sql` selects, asked of the open world's own host as the world's owner. */
+async function ownerRows({ id, dir, data }: WorldPlace, sql: string): Promise<unknown[][]> {
+  const answer = await ask(
+    listenAddress(soleHost(data)),
+    'POST',
+    `/v1/database/world-${id}/sql`,
+    { Authorization: `Bearer ${ownerToken(dir)}` },
+    sql,
+  );
+  if (answer.status !== 200) throw new Error(`${sql}: HTTP ${answer.status} ${answer.body}`);
+  const [result] = JSON.parse(answer.body) as { rows: unknown[][] }[];
+  if (result === undefined) throw new Error(`${sql}: no result`);
+  return result.rows;
+}
+
+/** An identity cell as lowercase hex without its `0x`. */
+function identityIn(cell: unknown): string {
+  const value: unknown = Array.isArray(cell) ? cell[0] : cell;
+  if (typeof value !== 'string' || !/^0x[0-9a-f]{64}$/.test(value)) {
+    throw new Error(`not an identity cell: ${JSON.stringify(cell)}`);
+  }
+  return value.slice(2);
+}
+
+function admissionRows(world: WorldPlace): Promise<unknown[][]> {
+  return ownerRows(world, 'SELECT * FROM world_admission');
+}
+
+/** The identities joined to the open world now. */
+async function joinedPlayers(world: WorldPlace): Promise<string[]> {
+  return (await ownerRows(world, 'SELECT identity FROM player')).map(([cell]) => identityIn(cell));
+}
+
+// --- The app --------------------------------------------------------------------------------
+
+async function startApp(userDataDir: string): Promise<RunningApp> {
+  const app = await _electron.launch({ args: [MAIN, `--user-data-dir=${userDataDir}`] });
+  const main = app.process();
+  let text = '';
+  const keep = (chunk: unknown): void => {
+    text += String(chunk);
+  };
+  main.stdout?.on('data', keep);
+  main.stderr?.on('data', keep);
+  const running = { userDataDir, app, main, output: () => text };
+  launched.push(running);
+  return running;
+}
+
+/** Quit the app; end it by force when it does not quit (an open box may block it). */
+async function quitApp({ app, main }: RunningApp): Promise<void> {
+  if (hasExited(main)) return;
+  await Promise.race([
+    app.close().catch(() => undefined),
+    sleep(QUIT_MS, undefined, { ref: false }),
+  ]);
+  if (!hasExited(main)) main.kill('SIGKILL');
+}
+
+/** Quit the app and wait until it and every host it started are gone: the world is closed. */
+async function quit(running: RunningApp): Promise<void> {
+  await quitApp(running);
+  await expect
+    .poll(() => processesHolding(running.userDataDir), {
+      message: 'the app and its hosts are gone after a quit',
+      timeout: GONE_MS,
+    })
+    .toEqual([]);
+}
+
+function pagesAt({ app }: RunningApp, origin: string): Page[] {
+  return app.windows().filter((page) => !page.isClosed() && page.url().startsWith(`${origin}/`));
+}
+
+/** The launcher page, loaded and listing exactly the worlds on disk. */
+async function launcherReady(running: RunningApp): Promise<Page> {
+  await expect
+    .poll(() => pagesAt(running, LAUNCHER_ORIGIN).length, {
+      message: 'the launcher window appears',
+      timeout: WINDOW_MS,
+    })
+    .toBe(1);
+  const [launcher] = pagesAt(running, LAUNCHER_ORIGIN);
+  if (launcher === undefined) throw new Error('the launcher closed as soon as it opened');
+  await launcher.waitForLoadState('load');
+  await launcher.locator('input[data-new-world]').waitFor({ timeout: WINDOW_MS });
+  const onDisk = namesIn(worldsRoot(running.userDataDir));
+  await expect
+    .poll(async () => (await listedWorlds(launcher)).sort(), {
+      message: 'the launcher lists every world directory',
+      timeout: WINDOW_MS,
+    })
+    .toEqual(onDisk);
+  return launcher;
+}
+
+/** The ids of the listed worlds, in the order shown. */
+function listedWorlds(launcher: Page): Promise<string[]> {
+  return launcher.evaluate<string[]>(
+    `[...document.querySelectorAll('[data-world-list] button[data-world]')].map((b) => b.dataset.world)`,
+  );
+}
+
+function worldStatus(launcher: Page): Promise<string> {
+  return launcher.evaluate<string>(
+    `(document.querySelector('[data-world-status]')?.textContent ?? '').trim()`,
+  );
+}
+
+/** Press a key in the page; one that closes its window is pressed and never released. */
+async function press(page: Page, key: string): Promise<void> {
+  try {
+    await page.keyboard.press(key);
+  } catch (error) {
+    if (!page.isClosed()) throw error;
+  }
+}
+
+/** The game page once it has loaded. A launcher that shows a refusal instead fails the wait with
+ *  the words it showed. */
+async function gameOpens(running: RunningApp, launcher: Page): Promise<Page> {
+  const seen = async (): Promise<string> => {
+    if (pagesAt(running, APP_ORIGIN).length > 0) return 'the game window is open';
+    return worldStatus(launcher).catch(() => 'the launcher is gone');
+  };
+  await expect
+    .poll(seen, { message: 'the game window opens on the world', timeout: PUBLISH_MS })
+    .toBe('the game window is open');
+  const [game] = pagesAt(running, APP_ORIGIN);
+  if (game === undefined) throw new Error('the game window closed as soon as it opened');
+  await game.waitForLoadState('load');
+  return game;
+}
+
+/** Create a world through the launcher, and wait until its player is admitted. */
+async function createWorld(
+  running: RunningApp,
+  name: string,
+): Promise<{ world: CreatedWorld; game: Page }> {
+  const { userDataDir } = running;
+  const before = namesIn(worldsRoot(userDataDir));
+  const launcher = await launcherReady(running);
+  await launcher.locator('input[data-new-world]').focus();
+  await launcher.keyboard.type(name);
+  await press(launcher, 'Enter');
+  const game = await gameOpens(running, launcher);
+  const [id, ...others] = namesIn(worldsRoot(userDataDir)).filter((n) => !before.includes(n));
+  if (id === undefined || others.length > 0) throw new Error('not one world directory was made');
+  const dir = join(worldsRoot(userDataDir), id);
+  await expect
+    .poll(() => readState(dir), {
+      message: `${name}: the shell admits its player and records it`,
+      timeout: JOIN_MS,
+    })
+    .toMatchObject({ lastPlayed: expect.any(Number), player: expect.any(String) });
+  const place = { id, dir, data: join(dir, 'data') };
+  const world: CreatedWorld = {
+    ...place,
+    name,
+    backup: join(backupsRoot(userDataDir), id),
+    player: readState(dir).player ?? '',
+    admissions: await admissionRows(place),
+  };
+  return { world, game };
+}
+
+/** Create a world in a launch of its own and quit. */
+async function createdEarlier(userDataDir: string, name: string): Promise<CreatedWorld> {
+  const running = await startApp(userDataDir);
+  const { world } = await createWorld(running, name);
+  await quit(running);
+  return world;
+}
+
+const worldButton = (launcher: Page, { id }: CreatedWorld) =>
+  launcher.locator(`button[data-world="${id}"]`);
+
+/** Open `world` from the list and return its game page. */
+async function openListed(running: RunningApp, world: CreatedWorld): Promise<Page> {
+  const launcher = await launcherReady(running);
+  await worldButton(launcher, world).click();
+  return gameOpens(running, launcher);
+}
+
+/** Start the app, try to open `world`, see it refused with no game window and no host left, quit. */
+async function expectCannotOpen(userDataDir: string, world: CreatedWorld): Promise<void> {
+  const running = await startApp(userDataDir);
+  const launcher = await launcherReady(running);
+  await worldButton(launcher, world).click();
+  await expect
+    .poll(() => worldStatus(launcher), {
+      message: 'the launcher says the build cannot open the world',
+      timeout: PUBLISH_MS,
+    })
+    .toMatch(new RegExp(`^${CANNOT_OPEN}`));
+  await expect
+    .poll(() => processesHolding(world.data), {
+      message: 'no host of the refused world is left',
+      timeout: GONE_MS,
+    })
+    .toEqual([]);
+  expect(pagesAt(running, APP_ORIGIN), 'no game window opened').toEqual([]);
+  await quit(running);
+}
+
+/** The player joins again and the admission written at the creation is still there: a database
+ *  published anew would hold no such row. */
+async function expectEarlierDataKept(world: CreatedWorld): Promise<void> {
+  await expect
+    .poll(() => joinedPlayers(world), { message: 'the player is in the world', timeout: JOIN_MS })
+    .toEqual([world.player]);
+  expect(await admissionRows(world), 'the admission from before').toEqual(world.admissions);
+}
+
+// --- Hooks ----------------------------------------------------------------------------------
+
+test.beforeAll(() => {
+  root = mkdtempSync(join(tmpdir(), 'mr-desktop-worlds-e2e-'));
+  mkdirSync(dirname(HOST_BINARY), { recursive: true });
+  rmSync(HOST_BINARY, { force: true });
+  symlinkSync(standaloneBinary(), HOST_BINARY);
+});
+
+test.afterEach(async () => {
+  for (const running of launched.splice(0)) await quitApp(running);
+  const left = (): number[] => processesHolding(testRoot());
+  try {
+    await expect.poll(left, { timeout: GONE_MS }).toEqual([]);
+  } catch {
+    for (const pid of left()) {
+      if (isAlive(pid)) process.kill(pid, 'SIGKILL');
+    }
+    await expect.poll(left, { timeout: GONE_MS }).toEqual([]);
+  }
+  for (const dir of userDataDirs.splice(0)) removeDir(dir);
+});
+
+test.afterAll(() => {
+  if (root !== undefined) removeDir(root);
+});
+
+// --- Tests ----------------------------------------------------------------------------------
+
+test('[lpw-13.1] creating a world publishes the embedded module as its owner and admits its player', async () => {
+  test.setTimeout(240_000);
+  const running = await startApp(freshUserDataDir());
+  const { world, game } = await createWorld(running, 'Fern Hollow');
+  const { id, dir, data } = world;
+
+  expect(id, "the directory's name is an id").toMatch(WORLD_ID);
+  expect(JSON.parse(readFileSync(join(dir, 'world.json'), 'utf8'))).toEqual({
+    db: `world-${id}`,
+    port: expect.any(Number),
+  });
+  expect(readState(dir)).toMatchObject({ name: 'Fern Hollow', module: embeddedHash() });
+  for (const name of ['data', join('keys', 'id_ecdsa.pub'), 'host.json']) {
+    expect(existsSync(join(dir, name)), `${name} exists`).toBe(true);
+  }
+  expect(statSync(dir).mode & 0o777, "the directory is the user's alone").toBe(0o700);
+  expect(statSync(tokenPath(dir)).mode & 0o777, "the token is the user's alone").toBe(0o600);
+
+  const host = listenAddress(soleHost(data));
+  const syncContent = async (headers: Record<string, string>): Promise<number> => {
+    const path = `/v1/database/world-${id}/call/sync_content`;
+    const json = { 'Content-Type': 'application/json' };
+    return (await ask(host, 'POST', path, { ...json, ...headers }, '[]')).status;
+  };
+  expect(
+    await syncContent({ Authorization: `Bearer ${ownerToken(dir)}` }),
+    'the token on file is the owner',
+  ).toBe(200);
+  expect(await syncContent({}), 'nobody else is the owner').not.toBe(200);
+
+  const stored = await game.evaluate<string[]>('Object.values(localStorage)');
+  const identities = stored.map(tokenIdentity).filter((identity) => identity !== undefined);
+  expect(identities, 'the one identity the page plays as').toEqual([world.player]);
+  await expect
+    .poll(() => joinedPlayers(world), { message: 'the page joins the world', timeout: JOIN_MS })
+    .toEqual([world.player]);
+  expect(
+    world.admissions.map(([cell]) => identityIn(cell)),
+    'the player alone is admitted',
+  ).toEqual([world.player]);
+});
+
+/** All a page could show or keep: its document, its storage, its shell document and, in the
+ *  launcher, what the bridge tells of the worlds. */
+const PAGE_CONTENTS = `(async () => JSON.stringify([
+  document.documentElement.outerHTML,
+  Object.values(localStorage),
+  Object.values(sessionStorage),
+  globalThis.__MR_SHELL_CONFIG__ ?? null,
+  (await globalThis.__MR_LAUNCHER__?.worlds?.list()) ?? null,
+]))()`;
+
+test('[lpw-13.2] the owner token is in no page, process argument, log or backup copy', async () => {
+  test.setTimeout(300_000);
+  const userDataDir = freshUserDataDir();
+  const first = await startApp(userDataDir);
+  const { world, game: createdGame } = await createWorld(first, 'Fern Hollow');
+  const token = ownerToken(world.dir);
+  const needles = [token, token.split('.')[2] ?? ''];
+  expect(needles[1]?.length, 'the token has a signature to look for').toBeGreaterThan(40);
+  const expectNoToken = (text: string, where: string): void => {
+    // A boolean, so a failure prints no token.
+    for (const needle of needles) expect(text.includes(needle), where).toBe(false);
+  };
+  const expectNotInPage = async (page: Page, holds: string, where: string): Promise<void> => {
+    const contents = await page.evaluate<string>(PAGE_CONTENTS);
+    expect(contents, `${where}: the read reached the page's own data`).toContain(holds);
+    expectNoToken(contents, where);
+  };
+  await expectNotInPage(createdGame, `world-${world.id}`, 'the game page of the creation');
+  await quit(first);
+  expectNoToken(first.output(), "the creating app's output");
+
+  recordOtherModule(world);
+  const second = await startApp(userDataDir);
+  await expectNotInPage(await launcherReady(second), world.name, 'the launcher before the opening');
+  const game = await openListed(second, world);
+  expect(existsSync(join(world.backup, 'control-db')), 'the upgrade kept a backup copy').toBe(true);
+  await expectNotInPage(game, `world-${world.id}`, 'the game page');
+
+  const mainPid = second.main.pid ?? 0;
+  const processes = allPids().filter(
+    (pid) =>
+      descendsFrom(pid, mainPid) || commandLine(pid).some((arg) => arg.includes(userDataDir)),
+  );
+  expect(processes, "the host is among the app's processes").toContain(soleHost(world.data));
+  for (const pid of processes) {
+    expectNoToken(commandLine(pid).join(' '), `the command line of process ${pid}`);
+  }
+
+  await game.evaluate('window.close()').catch(() => undefined);
+  await expectNotInPage(await launcherReady(second), world.name, 'the launcher after the game');
+  await quit(second);
+  expectNoToken(second.output(), "the upgrading app's output");
+
+  for (const needle of needles) {
+    expect(filesHolding(userDataDir, needle), 'the files that hold the token').toEqual([
+      join('worlds', world.id, 'owner-token'),
+    ]);
+  }
+});
+
+const FOCUSED_WORLD = 'document.activeElement?.dataset?.world ?? null';
+
+async function expectFocusOn(launcher: Page, world: CreatedWorld, label: string): Promise<void> {
+  await expect
+    .poll(() => launcher.evaluate<string | null>(FOCUSED_WORLD), {
+      message: `${label}: the focus is on ${world.name}`,
+      timeout: KEY_MS,
+    })
+    .toBe(world.id);
+}
+
+test('[lpw-13.3] the list shows each world and is worked by the arrow keys, Enter and Escape', async () => {
+  test.setTimeout(300_000);
+  const userDataDir = freshUserDataDir();
+  const earlier = await createdEarlier(userDataDir, 'Fern Hollow');
+  const later = await createdEarlier(userDataDir, 'Tidewater');
+
+  const running = await startApp(userDataDir);
+  const launcher = await launcherReady(running);
+  expect(await listedWorlds(launcher), 'the last played comes first').toEqual([
+    later.id,
+    earlier.id,
+  ]);
+  for (const world of [later, earlier]) {
+    const text = (await worldButton(launcher, world).textContent()) ?? '';
+    expect(text, 'the row names its world').toContain(world.name);
+    expect(text, 'the row says when it was last played').toMatch(/last played .*\d/);
+  }
+
+  await expectFocusOn(launcher, later, 'the list appears');
+  await press(launcher, 'ArrowDown');
+  await expectFocusOn(launcher, earlier, 'ArrowDown');
+  await press(launcher, 'ArrowUp');
+  await expectFocusOn(launcher, later, 'ArrowUp');
+  await press(launcher, 'ArrowDown');
+  await expectFocusOn(launcher, earlier, 'ArrowDown again');
+  await press(launcher, 'Enter');
+  const game = await gameOpens(running, launcher);
+  expect(
+    await game.evaluate<unknown>('globalThis.__MR_SHELL_CONFIG__?.connection?.db'),
+    'Enter opened the focused world',
+  ).toBe(`world-${earlier.id}`);
+  expect(processesHolding(earlier.data), 'its host runs on its data').toHaveLength(1);
+  expect(processesHolding(later.data), 'the other world has no host').toEqual([]);
+  await quit(running);
+
+  const last = await startApp(userDataDir);
+  await press(await launcherReady(last), 'Escape');
+  await expect
+    .poll(() => hasExited(last.main), { message: 'Escape ends the app', timeout: GONE_MS })
+    .toBe(true);
+});
+
+test('[lpw-13.4] a world of another module is copied, published over and opened with its data', async () => {
+  test.setTimeout(300_000);
+  const userDataDir = freshUserDataDir();
+  const world = await createdEarlier(userDataDir, 'Fern Hollow');
+  expect(existsSync(world.backup), 'no copy before the upgrade').toBe(false);
+  recordOtherModule(world);
+  const dataBefore = snapshot(world.data);
+
+  const running = await startApp(userDataDir);
+  await openListed(running, world);
+  const state = readState(world.dir);
+  expect(state.module, 'the embedded module is recorded').toBe(embeddedHash());
+  expect(state, 'the upgrade is finished').not.toHaveProperty('upgrading');
+  expect(namesIn(world.backup)).toEqual(expect.arrayContaining(['control-db', 'replicas']));
+  expect(snapshot(world.backup), 'the copy is the data as it was').toEqual(dataBefore);
+  await expectEarlierDataKept(world);
+});
+
+test('[lpw-13.5] a refused upgrade is told, undone at the next open and possible again after', async () => {
+  test.setTimeout(420_000);
+  const userDataDir = freshUserDataDir();
+  const world = await createdEarlier(userDataDir, 'Fern Hollow');
+  recordOtherModule(world);
+  const dataBefore = snapshot(world.data);
+  const realToken = readFileSync(tokenPath(world.dir), 'utf8');
+  writeFileSync(tokenPath(world.dir), signedByAnotherKey(realToken.trim()));
+
+  await expectCannotOpen(userDataDir, world);
+  expect(readState(world.dir), 'the upgrade is left unfinished').toMatchObject({
+    module: OTHER_MODULE,
+    upgrading: embeddedHash(),
+  });
+  expect(snapshot(world.backup), 'the copy is the data as it was').toEqual(dataBefore);
+
+  await expectCannotOpen(userDataDir, world);
+  const restored = readState(world.dir);
+  expect(restored.module, 'the old module is recorded').toBe(OTHER_MODULE);
+  expect(restored, 'no upgrade is under way').not.toHaveProperty('upgrading');
+  expect(snapshot(world.data), 'the data is the copy').toEqual(snapshot(world.backup));
+
+  writeFileSync(tokenPath(world.dir), realToken);
+  const running = await startApp(userDataDir);
+  await openListed(running, world);
+  expect(readState(world.dir).module, 'the upgrade went through').toBe(embeddedHash());
+  await expectEarlierDataKept(world);
+});
+
+test('[lpw-13.5] an upgrade a dead shell left unfinished is undone at the next open', async () => {
+  test.setTimeout(300_000);
+  const userDataDir = freshUserDataDir();
+  const world = await createdEarlier(userDataDir, 'Fern Hollow');
+  recordOtherModule(world);
+  const upgrade = await startApp(userDataDir);
+  await openListed(upgrade, world);
+  await quit(upgrade);
+
+  // The state on disk of a shell that died while it published.
+  const copy = snapshot(world.backup);
+  const log = Object.keys(copy).find((name) => /(^|\/)clog\/[^/]+\.log$/.test(name));
+  if (log === undefined) throw new Error('PRECONDITION: the copy holds no commit log');
+  appendFileSync(join(world.data, log), Buffer.from([0x7f]));
+  expect(snapshot(world.data), 'PRECONDITION: the data is not the copy').not.toEqual(copy);
+  writeState(world.dir, {
+    ...readState(world.dir),
+    module: OTHER_MODULE,
+    upgrading: embeddedHash(),
+  });
+
+  await expectCannotOpen(userDataDir, world);
+  expect(snapshot(world.data), 'the data is the copy again').toEqual(copy);
+  expect(snapshot(world.backup), 'the copy is kept').toEqual(copy);
+  const state = readState(world.dir);
+  expect(state.module, 'the old module is recorded').toBe(OTHER_MODULE);
+  expect(state, 'no upgrade is under way').not.toHaveProperty('upgrading');
+});
+
+/** Answer every message box of the app with the button `response`, and forget the earlier ones. */
+async function answerBoxes({ app }: RunningApp, response: number): Promise<void> {
+  await app.evaluate(({ dialog }, button) => {
+    const seen: unknown[] = [];
+    (globalThis as { __mrE2eBoxes?: unknown[] }).__mrE2eBoxes = seen;
+    dialog.showMessageBox = (async (...args: unknown[]) => {
+      seen.push(args.at(-1));
+      return { response: button, checkboxChecked: false };
+    }) as typeof dialog.showMessageBox;
+  }, response);
+}
+
+/** The message boxes the app has shown since `answerBoxes`. */
+function boxesShown({ app }: RunningApp): Promise<BoxShown[]> {
+  return app.evaluate(() => {
+    const seen = (globalThis as { __mrE2eBoxes?: unknown[] }).__mrE2eBoxes ?? [];
+    return seen.map((options) => {
+      const { message, detail, buttons } = options as {
+        message?: string;
+        detail?: string;
+        buttons?: string[];
+      };
+      return { text: `${message ?? ''}\n${detail ?? ''}`, buttons: buttons ?? [] };
+    });
+  });
+}
+
+/** Press Delete on the world's focused button, answering the box with `response`. The list may be
+ *  drawn again under the focus, so the key is pressed until the box was shown. */
+async function askRemoval(
+  running: RunningApp,
+  launcher: Page,
+  world: CreatedWorld,
+  response: number,
+): Promise<BoxShown> {
+  await answerBoxes(running, response);
+  const button = worldButton(launcher, world);
+  const shown = async (): Promise<number> => {
+    const { length } = await boxesShown(running);
+    if (length > 0) return length;
+    await button.focus({ timeout: KEY_MS });
+    await press(launcher, 'Delete');
+    return 0;
+  };
+  await expect
+    .poll(shown, { message: 'the shell asks before it deletes', timeout: GONE_MS })
+    .toBeGreaterThan(0);
+  const [box] = await boxesShown(running);
+  if (box === undefined) throw new Error('the box is gone');
+  return box;
+}
+
+test('[lpw-13.6] a confirmed removal ends the host and takes the world and its copy, nothing else', async () => {
+  test.setTimeout(420_000);
+  const userDataDir = freshUserDataDir();
+  const bystander = await createdEarlier(userDataDir, 'Tidewater');
+  const doomed = await createdEarlier(userDataDir, 'Fern Hollow');
+  const playedBefore = readState(doomed.dir).lastPlayed;
+
+  // The first world gets a backup copy, and a host its killed shell leaves running.
+  recordOtherModule(doomed);
+  const killed = await startApp(userDataDir);
+  await openListed(killed, doomed);
+  await expect
+    .poll(() => readState(doomed.dir).lastPlayed, { message: 'played now', timeout: JOIN_MS })
+    .not.toBe(playedBefore);
+  const orphan = soleHost(doomed.data);
+  killed.main.kill('SIGKILL');
+  await expect
+    .poll(() => hasExited(killed.main), { message: 'the killed shell ends', timeout: GONE_MS })
+    .toBe(true);
+  await holdFor(ORPHAN_MS, () => {
+    if (!isAlive(orphan)) throw new Error(`PRECONDITION: host ${orphan} died with its shell`);
+  });
+
+  mkdirSync(bystander.backup, { recursive: true });
+  writeFileSync(join(bystander.backup, 'kept'), "the other world's copy");
+  const bystanderDir = snapshot(bystander.dir);
+  const bystanderBackup = snapshot(bystander.backup);
+  const doomedBackup = snapshot(doomed.backup);
+
+  const running = await startApp(userDataDir);
+  const launcher = await launcherReady(running);
+  await askRemoval(running, launcher, doomed, 0);
+  await expect
+    .poll(() => worldStatus(launcher), { message: 'the removal is off', timeout: KEY_MS })
+    .toBe('cancelled');
+  await holdFor(HOLD_MS, (read) => {
+    expect(isAlive(orphan), `read ${read + 1}: the host still runs`).toBe(true);
+    expect(existsSync(tokenPath(doomed.dir)), `read ${read + 1}: the world stays`).toBe(true);
+  });
+  expect(snapshot(doomed.backup), 'the copy stays').toEqual(doomedBackup);
+  expect((await listedWorlds(launcher)).sort()).toEqual([bystander.id, doomed.id].sort());
+
+  const box = await askRemoval(running, launcher, doomed, 1);
+  expect(box.text, 'the box names the world').toContain(doomed.name);
+  expect(box.buttons, 'the button pressed was Delete').toEqual(['Cancel', 'Delete']);
+  await expect
+    .poll(() => listedWorlds(launcher), {
+      message: 'the list shows the other world alone',
+      timeout: JOIN_MS,
+    })
+    .toEqual([bystander.id]);
+  expect(isAlive(orphan), 'the host is stopped').toBe(false);
+  expect(processesHolding(doomed.data), "no process holds the world's data").toEqual([]);
+  expect(namesIn(worldsRoot(userDataDir)), 'the worlds left').toEqual([bystander.id]);
+  expect(namesIn(backupsRoot(userDataDir)), 'the copies left').toEqual([bystander.id]);
+  expect(snapshot(bystander.dir), 'the other world is unchanged').toEqual(bystanderDir);
+  expect(snapshot(bystander.backup), 'its copy is unchanged').toEqual(bystanderBackup);
+});
+
+test('[lpw-13] --mr-world on a listed world is refused and changes nothing', async () => {
+  test.setTimeout(240_000);
+  const world = await createdEarlier(freshUserDataDir(), 'Fern Hollow');
+  const before = snapshot(world.dir);
+
+  // The package's main module is the path of its binary, whatever its types say.
+  const electronPath = (await import('electron')).default as unknown as string;
+  // Not through Playwright, so stderr is read from its first byte; the sandbox is off as
+  // Playwright has it on Linux.
+  const child = spawn(
+    electronPath,
+    ['--no-sandbox', MAIN, `--user-data-dir=${freshUserDataDir()}`, `--mr-world=${world.dir}`],
+    { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, NODE_OPTIONS: '' } },
+  );
+  try {
+    let stderr = '';
+    child.on('error', (error) => {
+      stderr += `the app did not start: ${String(error)}\n`;
+    });
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk: string) => {
+      stderr += chunk;
+    });
+    await expect
+      .poll(() => stderr, { message: 'the app says why', timeout: WINDOW_MS })
+      .toContain(REFUSAL_LINE);
+    await holdFor(HOLD_MS, (read) => {
+      expect(processesHolding(world.data), `read ${read + 1}: no host`).toEqual([]);
+    });
+  } finally {
+    child.kill('SIGKILL');
+    await expect.poll(() => child.pid === undefined || hasExited(child)).toBe(true);
+  }
+  expect(snapshot(world.dir), 'the world is unchanged').toEqual(before);
+});

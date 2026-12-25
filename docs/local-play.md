@@ -1250,7 +1250,7 @@ scored figure, which is the median of seven readings of the whole tree:
   went unread (`memoryUnread` is 0 in each of the 37 rows of `results/windows.jsonl`); a process
   that ended between a listing and its reading would be missed, and every counted start's last
   reading holds the same three and seven. In both apps the launcher's window is closed once the game
-  page has loaded (`desktop/electron/src/main.ts:144-146`, `main.rs:283-285`), so each last reading
+  page has loaded (`desktop/electron/src/main.ts:219-221`, `main.rs:283-285`), so each last reading
   holds one renderer.
 
 Under both profiles the three Tauri processes that do what Electron's one process does (the app, the
@@ -1297,9 +1297,9 @@ unmeasured.
   without the switch Electron has a GPU process of its own (b0 above). WebView2's GPU process holds
   30 MiB (the table), which is about what a separate one would add to Electron (inferred).
 - The measured app is small: one window and a main process of 223 lines
-  (`desktop/electron/src/main.ts`; with the bundled host of section 4 the main process is three
-  files of about 1,500 lines). What a larger Electron app holds says little about this one
-  (inferred).
+  (`desktop/electron/src/main.ts`; with the bundled host of section 4 and its worlds the main
+  process is five files of about 3,100 lines). What a larger Electron app holds says little about
+  this one (inferred).
 
 **Limits.** One machine, 60-second starts, one scene with three characters. No growth over a long
 session was measured. On Linux the figure is proportional set size, each shared page divided among
@@ -1528,7 +1528,7 @@ Every size below is an estimate with its ground stated; none is a measurement.
 | --- | --- | --- | --- | --- |
 | Trim the distribution: locale files for languages the game lacks, the software Vulkan files | `package-electron.mjs:52-54` copies all of `electron/dist` and removes the sample app alone | Installed size and download down | Tens of MiB of 362.5; unmeasured | One public report puts the locale files at 33 MB of a 241 MB build, about a seventh (read: source 25; a user's report, its Electron version not given). The licence file, 8.6 MB there, is left out: whether the components' licences let it go was not read. No published floor was found. Each removal has a behaviour to check |
 | Pack the app's files into an archive | `package-electron.mjs:13-14` | Start down a little | Small; start is 426 ms with no cap already. No saving in size is stated | Read: Electron says an archive improves the reading of files and eases long paths on Windows (source 17). The main process reads its wasm file and loads its native module from disk, which an archive must leave outside |
-| Clear the application menu before the app is ready | `main.ts:288` clears it after | Start down | Small; Electron gives no figure | Read: Electron's performance guide (source 17) |
+| Clear the application menu before the app is ready | `main.ts:541` clears it after | Start down | Small; Electron gives no figure | Read: Electron's performance guide (source 17) |
 | Pass `true` to the binding's overlay call | `steam.ts:25`, and the interface at `steam.ts:7` | CPU down while a page is not painting | Likely nothing during play | Measured in the probe (e03, e10: one start each); the gain unmeasured |
 | A separate GPU process | None | None | None | Measured: the overlay needs the GPU in the main process (e02, e09, e12; e16 to e18 in part) |
 
@@ -3088,9 +3088,10 @@ window, connected through the host gate. The profile, the windows and the sampli
 and the host is confined as there; the app's other processes run on other threads (section 7 has the
 method and the per-run numbers). Three things differ from the table above, so its rows and these are
 not a before and an after: the host is 2.16.1 where that one was 2.11.0, the module is this
-repository's at commit `3de489a5`, and the world exists before the host starts. The app does not
-create a world, so no module is published in the measured process, and the publish is what set the
-peak above.
+repository's at commit `3de489a5`, and the world exists before the host starts. These windows open a
+world that exists, so no module is published in the measured process, and the publish is what set
+the peak above. A host that creates its world under the app is measured apart, at the end of this
+part.
 
 | Condition          | Runs | Window, min | Peak resident memory, MiB | Resident memory at window end, MiB | CPU, % of one thread | Commit log growth, MiB per hour | Data directory growth, MiB per hour |
 | ------------------ | ---- | ----------- | ------------------------- | ---------------------------------- | -------------------- | ------------------------------- | ----------------------------------- |
@@ -3130,14 +3131,14 @@ Against the single-player budgets of section 6, each measured figure the median 
 
 | Budget                                          | Measured | Budget | Unit            | Within                                         |
 | ----------------------------------------------- | -------- | ------ | --------------- | ---------------------------------------------- |
-| Memory, peak since the server started           | 148.7    | 330    | MiB             | yes, with no world created                     |
+| Memory, peak since the server started           | 252.8    | 330    | MiB             | yes, the app creating the world                |
 | Idle CPU, the player standing still             | 1.02     | 1.4    | % of one thread | yes, the second set; the first read 1.54, over |
 | Start-up to playable, opening an existing world | 573      | 800    | ms              | yes                                            |
 | Disk growth, the player walking without pause   | 10.83    | 12     | MiB per hour    | yes                                            |
 
-- _Memory_ is the higher of the two conditions' medians. The budget's peak includes creating the
-  world; this one does not, because the app creates none. A host that publishes under the app is to
-  be held to the same 330 MiB when the app can create a world.
+- _Memory_ is the peak of a host that creates its world under the app, from the table at the end
+  of this part: the budget's peak includes creating the world. A host that opens a world that
+  exists peaks at 148.7 MiB, the higher of the two conditions' medians above.
 - _Idle CPU_ is the second set of idle windows. The first set read 1.54 %, over the budget, and
   was taken again because it had not followed section 7's method (seven apps at once, on sixteen
   threads, not six); the choice to take it again was made after that figure was seen. Both sets'
@@ -3160,6 +3161,25 @@ character drawn:
 - Every run starts the app afresh, with its files in the page cache. The returning player's runs
   share one user-data directory and each resumed the same identity; the new player's runs each use
   an empty one. The one-minute load average was between 0.17 and 0.48.
+
+A world created under the app, measured on 2026-12-24 at commit `6ea250e3`: the app starts on an
+empty user-data directory, the launcher's own field and button create a world, and the host the app
+starts for it has the module the build embeds published into it, loads the content and serves the
+player's connection. The host is confined as above and the app pinned to six other threads; the
+runs are one after another.
+
+| Path                       | Runs | Peak resident memory, MiB | Scope memory peak, MiB | Resident memory 60 s after the first frame, MiB | Process start to the first frame, ms |
+| -------------------------- | ---- | ------------------------- | ---------------------- | ----------------------------------------------- | ------------------------------------ |
+| Create a world, new player | 3    | 252.8 (248.6 to 257.1)    | 231.1 (227.9 to 236.4) | 238.7 (181.6 to 241.5)                          | 1896 (1882 to 1948)                  |
+
+- The peak is set before the first frame: in each run the high-water mark at the first frame is the
+  one read 60 seconds later. It is 104.1 MiB above the peak of a host that opens a world that
+  exists. The likely cause is the publish (inferred, not separated): it is what sets the peak of a
+  host started directly, in the first table of this section.
+- The module is the `open_join` build (3.6 MiB, sha256 `45a28ac6…f69cb6`), the one the desktop
+  end-to-end spec embeds. The build a packaged app embeds enforces ownership and was not measured.
+- The time to the first frame is not held to the start-up budget, which is for opening a world
+  that exists: it takes in the publish and the content load.
 
 ## 5. What the host sends off the machine
 
@@ -3373,8 +3393,9 @@ Start-up, per run, in milliseconds:
 `xvfb-run`, where the page draws in software; the app is the built `desktop/electron/dist/main.cjs`,
 started with `--mr-world=<world>`. The module is `spacetime publish --build-options="--features
 open_join"` of `server-module` at commit `3de489a5`, published once into a template world by a host
-started directly (the `open_join` build the desktop end-to-end spec uses: the app does not yet admit
-its player to a world); each run copies the template's data and keys into its own world directory.
+started directly (the `open_join` build the desktop end-to-end spec uses: the app at that commit
+admits no player to a world); each run copies the template's data and keys into its own world
+directory.
 The client is the development-hooks build as above, loaded by the app from its own scheme.
 
 Where the app looks for its host stood a script that writes the time to a file and replaces itself
@@ -3445,6 +3466,23 @@ Start-up under the app, per run, in milliseconds:
 | Open an existing world, new player       | 1   | 564                    |
 | Open an existing world, new player       | 2   | 560                    |
 | Open an existing world, new player       | 3   | 555                    |
+
+A world created under the app (section 4): measured on 2026-12-24 at commit `6ea250e3`, the same
+host binary, Electron and wrapper script as above, the host on threads 2 and 3 and the app and its
+driving script pinned to threads 8 to 13. The app is built by `just desktop-build open_join` and
+started with an empty `--user-data-dir` and no `--mr-world`; the client is the development-hooks
+build. A run is: start the app with Playwright, type a name into the launcher's field and press its
+Create button, wait for the first frame with the player's own character, wait 60 seconds, read the
+host's `/proc/<pid>/status` and its scope's `memory.peak`. Three runs, one after another, each on
+its own user-data directory; no build, test or other measurement of this work ran beside them. As
+in the rows above, the resident high-water mark reads above the scope's peak; which pages make the
+difference was not separated.
+
+| Run | Peak since start, MiB | Scope memory peak, MiB | Resident memory 60 s after the first frame, MiB | Process start to frame, ms | Create pressed to frame, ms | One-minute load average at the start |
+| --- | --------------------- | ---------------------- | ----------------------------------------------- | -------------------------- | --------------------------- | ------------------------------------ |
+| C1  | 248.6                 | 227.9                  | 238.7                                           | 1896                       | 1965                        | 0.25                                 |
+| C2  | 257.1                 | 236.4                  | 241.5                                           | 1882                       | 1950                        | 1.78                                 |
+| C3  | 252.8                 | 231.1                  | 181.6                                           | 1948                       | 2013                        | 1.57                                 |
 
 **In-module signature check (section 3).** Measured on 2026-11-21 on the same machine, host binary
 and confinement: one systemd scope of 2 GiB per host, the host on the two threads of one core, the

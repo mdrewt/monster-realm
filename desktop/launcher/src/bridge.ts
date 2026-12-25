@@ -13,10 +13,33 @@ export type OpenWorldResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly reason: string };
 
+/** A world this shell hosts, as its list shows it. */
+export interface WorldSummary {
+  readonly id: string;
+  readonly name: string;
+  /** When it was last opened, in milliseconds since the epoch; `null`: never. */
+  readonly lastPlayed: number | null;
+  /** `false`: its files cannot be read, so it can be deleted and not opened. */
+  readonly readable: boolean;
+}
+
+/** The worlds a shell hosts itself. The shell checks every argument again. */
+export interface WorldsBridge {
+  list(): Promise<WorldSummary[]>;
+  /** Create a world named `name` and open it. */
+  create(name: string): Promise<OpenWorldResult>;
+  /** Open the world `id`; resolves once it has opened, or with the refusal. */
+  open(id: string): Promise<OpenWorldResult>;
+  /** Delete the world `id` once the player confirms in the shell's own dialog. */
+  remove(id: string): Promise<OpenWorldResult>;
+}
+
 export interface LauncherBridge {
   /** Open the world at `entry`: the shell checks the address again and answers with a refusal
    *  the page shows, or opens the game window. */
   openWorld(entry: WorldEntry): Promise<OpenWorldResult>;
+  /** Present only in a shell that hosts worlds. */
+  readonly worlds?: WorldsBridge;
 }
 
 /** What became of a save: written where the player picked, the dialog dismissed, refused by the

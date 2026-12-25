@@ -176,12 +176,48 @@ desktop-test *args: desktop-install desktop-wasm
     cd desktop && npm run typecheck
     cd desktop && npx vitest run {{args}}
 
+# Take the embedded module out of the built Electron app (`desktop-build` runs it first).
+_desktop-unembed:
+    node -e "require('node:fs').rmSync('desktop/electron/dist/module', { recursive: true, force: true })"
+
 # Build what a desktop app serves and runs: the client's production bundle (with no shell
 # document: the shell supplies it), the launcher page, and the Electron app's main process and
 # preloads. The Tauri app's build embeds the first two.
-desktop-build: wasm desktop-install desktop-wasm
-    cd client && npm run build
-    cd desktop && npm run build
+#
+# `module` names the server module the Electron app embeds, which is what it creates a world with
+# and upgrades one to. Nothing is embedded unless it is named, and one never stands in for
+# another: none (the default) builds an app that can create and open no world of its own;
+# `open_join` builds the module for anonymous play, as `just build` does, and embeds it (its
+# profile reads `test`): development and the desktop e2e; `world` runs `just release-module world`
+# and embeds that artefact by the hash the recipe wrote beside it: a build to package. The Electron
+# build checks the file against the hash and the profile it is given
+# (desktop/electron/build.mjs). The module of the build before goes first of all
+# (`_desktop-unembed`), so a build that fails at any step leaves an app that embeds none.
+desktop-build module="": _desktop-unembed wasm desktop-install desktop-wasm
+    #!/usr/bin/env bash
+    set -euo pipefail
+    module={{quote(module)}}
+    target="${CARGO_TARGET_DIR:-target}"
+    embed=()
+    case "$module" in
+        "") ;;
+        open_join)
+            spacetime build --module-path server-module --features open_join
+            wasm="$(realpath "$target/wasm32-unknown-unknown/release/monster_realm_module.wasm")"
+            embed=(--module="$wasm" --module-sha256="$(sha256sum "$wasm" | cut -d' ' -f1)" --module-profile=test)
+            ;;
+        world)
+            just release-module world
+            wasm="$(realpath "$target/release-module/monster-realm-world.wasm")"
+            embed=(--module="$wasm" --module-sha256="$(cut -d' ' -f1 "$wasm.sha256")" --module-profile=world)
+            ;;
+        *) echo "desktop-build: '$module' is not a module to embed: give open_join or world, or nothing" >&2; exit 64 ;;
+    esac
+    (cd client && npm run build)
+    cd desktop
+    npx vite build
+    # Written this way because bash before 4.4 calls an empty array unset under `set -u`.
+    node electron/build.mjs ${embed[@]+"${embed[@]}"}
 
 # The Tauri app (desktop/tauri/src-tauri, a Cargo workspace of its own with its own lock file).
 # It links the system webview: on Linux that is WebKitGTK 4.1 (Debian and Ubuntu:
@@ -214,13 +250,14 @@ desktop-tauri-package: desktop-build
 
 # The desktop end-to-end spec through one shell's driver (`electron` or `tauri`), against a
 # loopback SpacetimeDB the spec's setup starts on a free port with its own data directory and stops
-# again; it needs the `spacetime` CLI and nothing running. `args` go to Playwright. On Linux with
-# no display it runs under `xvfb-run`. Electron's window is sandboxed: where the kernel refuses
+# again; it needs the `spacetime` CLI and nothing running. The Electron app is built with the
+# `open_join` module embedded, which the worlds it creates in the spec are published with. `args`
+# go to Playwright. On Linux with no display it runs under `xvfb-run`. Electron's window is sandboxed: where the kernel refuses
 # unprivileged user namespaces (Ubuntu 24.04's AppArmor default) Electron exits at start, and
 # `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` allows them. The Tauri driver
 # runs on Linux and needs `tauri-driver` (`cargo install tauri-driver --locked`) and
 # `WebKitWebDriver` (Ubuntu 26.04: webkitgtk-webdriver; earlier releases: webkit2gtk-driver) on PATH.
-desktop-e2e shell *args: desktop-build
+desktop-e2e shell *args: (desktop-build "open_join")
     #!/usr/bin/env bash
     set -euo pipefail
     shell={{quote(shell)}}

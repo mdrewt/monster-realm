@@ -2717,7 +2717,9 @@ The rule, the scores, the measurements and their conditions: `docs/local-play.md
 pure function of `desktop/shell-core`: which request a scheme answers and with what type, the response
 headers, the world's origin for the policy, the shell document for a typed address, and the checks
 behind the bridge's `openExternal` and `saveFile`. What reaches a server the shell hosts is not among
-them: those rules are the host gate's ("The host gate is the only door to a bundled host"). A Tauri
+them: those rules are the host gate's ("The host gate is the only door to a bundled host"). Nor are
+the checks behind the launcher's world functions, which only the shell that hosts worlds has: they
+are TypeScript in the Electron app (`desktop/electron/src/bridgeHandlers.ts`, `worlds.ts`). A Tauri
 shell links the crate. Electron's main process loads
 its wasm build (`desktop/shell-core-wasm`, `wasm-pack --target nodejs`). `desktop/shell-core/vectors/`
 states each function's expected answers; the native build is tested against every file, the wasm build
@@ -2729,8 +2731,9 @@ Electron's main process import.
 JavaScript in its own process. A rule written in TypeScript for Electron and again in Rust for Tauri
 is two rules: the path a scheme serves, the text that goes into a policy and the name a save may
 carry are each a place where the second copy drifts and the drift is a hole. A crate both shells run
-leaves each shell its windows, its bridge adapter, its process wiring and its Steamworks binding, and
-nothing that decides what a page may load, reach or ask of the shell. A judge scored this layout first of four from one dossier
+leaves each shell its windows, its bridge adapter, its process wiring and its Steamworks binding, and,
+the Electron app's world functions apart, nothing that decides what a page may load, reach or ask of
+the shell. A judge scored this layout first of four from one dossier
 (`docs/refactors/desktop-shells.md`, section 7).
 
 **Rules out.** A check written in a shell's own language beside the crate's, for anything the crate
@@ -2782,6 +2785,84 @@ neither and would have to find one address of sixteen million (on macOS, which r
 `127.0.0.1`, just the port); whether that is enough is open (monster-realm#1090). The gate does not
 verify a token's signature: the host does. A second shell that hosts worlds moves the gate's rules
 into the crate.
+
+## The owner token goes only to a host that proved it holds the world's key
+
+**Decision.** The shell is the owner of every world it creates. The token that published a world is
+kept in the world's directory in a file the user alone can read (mode 0600; on Windows an ACL that
+grants the user's SID and inherits nothing) and is read only by Electron's main process, which
+sends it only to the world's host, on the host's own address and never through the gate
+(`desktop/electron/src/publish.ts`). Before the first request that carries it, the host answers
+`POST /v1/identity` with a token signed by the world's private key and issued within five seconds;
+every later request of that session rides the connection the proof came on. The page plays as an
+identity of its own: the main process reads the page's stored token in an isolated world of the
+page, takes the identity only from a token the world's key signed, and admits it with the owner's
+`set_world_access`. A refusal shown to the player holds no token.
+
+**Why.** The owner can republish the module, run SQL and change who is let in; a page that held the
+token would hand all of that to any script that ran in it. The host's address is in its command
+line, and a child that is alive does not prove who listens there: another program on the machine
+can take the address first, and would be sent the token. Only the world's host can sign with the
+world's key, and it mints the token as it answers, so an old token read from a page proves nothing.
+The page cannot be given a token by the shell (the shell document carries none), so the shell
+learns which identity to admit from the page, and believes only a signature.
+
+**Rules out.** The owner token in a shell document, a page, a log, a command line or a copy of a
+world's data; a request with the owner token on a connection that has not carried the proof, or
+through the gate, or a gate route added for publishing; admitting an identity a page names without
+a token the world signed; a storage key of the client's copied into the shell. Not defended: a
+program running as the same user reads the token file.
+
+## A world's upgrade is undone from a copy, by one file's say
+
+**Decision.** A world's `state.json` records the SHA-256 of the module its data was last published
+with. Opening a published world whose record differs from the module the build embeds copies
+`data/` to a directory beside the worlds while no host runs, then, with the host up, writes
+`upgrading` into `state.json`, publishes the embedded module over the data, calls `sync_content` as
+the owner and writes the new hash in the one write that also clears `upgrading`. An open that finds
+`upgrading`
+puts the copy back before any host starts and, unless the module the world is back on is this
+build's, refuses that open and tells the player this build cannot open the world; the open after it
+tries the upgrade again. The copy stays after a finished upgrade until a newer whole copy replaces it
+or its world is deleted. The copy never holds the owner token, and no step asks the host to delete
+data.
+
+**Why.** The host keeps the module inside the data directory, so a copy of `data/` holds the data
+and the module that data was published with, and putting it back needs no other build of the app.
+The shell can die at any step, and a host cannot say afterwards whether a publish it was cut off
+from changed the data; a mark written before the publish and cleared with the new hash, in one
+atomic write, is a record that cannot disagree with itself. A restore that copies from a kept
+backup can itself be cut short and run again. A player who meets a refused upgrade on a newer build
+still has the world on the build they had.
+
+**Rules out.** Deciding whether to restore from anything but `state.json` (a leftover directory, the
+host's answer, the module hash the host reports); moving the copy into place instead of copying it
+back; removing the copy when an upgrade finishes; a copy made while a host runs; `--delete-data` or
+any request that clears a database; a copy inside the world's directory, where deleting or copying
+the world would carry it. A death after the copy and before the mark leaves the world as it was,
+and the next open upgrades again without telling the player.
+
+## The Electron build embeds the module it is given by hash, and no other
+
+**Decision.** The module a world is created with and upgraded to is an input of the desktop build.
+`just desktop-build world` embeds the artefact `just release-module world` wrote, by the hash that
+recipe recorded; `just desktop-build open_join` embeds the build for anonymous play, for
+development and the desktop e2e; `just desktop-build` embeds none, and that app lists and deletes
+its worlds and refuses to create one or open one from the list. `desktop/electron/build.mjs`
+refuses a file whose SHA-256 is not the one named or whose `mr_build_profile` section names another
+profile, and the app checks the file against the recorded hash before every publish.
+
+**Why.** The `world` build enforces ownership ("Ownership is enforced unless a dev feature switches
+it off") and the `open_join` build does not, so which one a shell carries decides who can play, and
+a world's recorded hash decides whether its data is upgraded. A build that picked whichever
+artefact it found would ship the unenforcing module to players, or upgrade a world to a module
+nobody chose. Until the shell has a sign-in, a player on a `world` build can create, open, upgrade
+and delete a world and connect to it, and every reducer they would play through answers
+`ownership required`.
+
+**Rules out.** A default module; falling back from one profile to the other when an artefact is
+missing; a packaged build made with `open_join`; reading the module from the working tree at run
+time; relaxing the module's ownership rule so that a local world is playable before sign-in.
 
 ## The game page's policy allows `'unsafe-eval'`, and names the world's server over `ws` and `http`
 

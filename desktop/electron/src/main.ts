@@ -1,11 +1,12 @@
 // The Electron app's main process: the windows, the two scheme handlers, the IPC handlers, the
-// Steamworks binding and the world this shell hosts itself. It decides nothing about an address,
+// Steamworks binding and the worlds this shell hosts itself. It decides nothing about an address,
 // a path, a link or a save: those are `shell-core`'s rules (./core) and the launcher's world
-// entry. What reaches a bundled host is the host gate's to decide (./hostGate).
+// entry. What reaches a bundled host is the host gate's to decide (./hostGate); what a world's
+// directory holds and how its data moves to a new module is ./worlds.
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import {
   app,
   BrowserWindow,
@@ -19,15 +20,57 @@ import {
 } from 'electron';
 import { resolveConnectionConfig } from '../../../client/src/net/connectionConfig';
 import { answerRequest, type SchemeSite } from './appProtocol';
-import { openExternalHandler, openWorldHandler, saveFileHandler, senderIs } from './bridgeHandlers';
+import {
+  openExternalHandler,
+  openWorldHandler,
+  saveFileHandler,
+  senderIs,
+  worldsHandlers,
+} from './bridgeHandlers';
 import { listBundleFiles } from './bundleFiles';
-import { OPEN_EXTERNAL_CHANNEL, OPEN_WORLD_CHANNEL, SAVE_FILE_CHANNEL } from './channels';
+import {
+  OPEN_EXTERNAL_CHANNEL,
+  OPEN_WORLD_CHANNEL,
+  SAVE_FILE_CHANNEL,
+  WORLDS_CREATE_CHANNEL,
+  WORLDS_LIST_CHANNEL,
+  WORLDS_OPEN_CHANNEL,
+  WORLDS_REMOVE_CHANNEL,
+} from './channels';
 import { content_security_policy, game_scheme, launcher_policy, launcher_scheme } from './core';
-import { localDocument, nodeHostDeps, type OpeningWorld, openWorld, worldUri } from './host';
+import {
+  localDocument,
+  messageOf,
+  nodeHostDeps,
+  type OpeningWorld,
+  type OpenSteps,
+  openWorld,
+  parseWorld,
+  takeWorld,
+  textOf,
+  worldUri,
+} from './host';
+import type { Endpoint } from './hostGate';
 import { APP_HOST } from './origin';
+import { nodeConnect, openOwnerSession } from './publish';
 import { initSteam, type SteamBinding } from './steam';
 import { chromiumSwitches } from './switches';
 import { gameWindowOptions, hardenContents, hardenSession, launcherWindowOptions } from './windows';
+import {
+  admitPlayer,
+  chromiumRefusesPort,
+  createWorldDirectory,
+  embeddedModule,
+  listWorlds,
+  nodeCreateDeps,
+  nodeTokenDeps,
+  nodeWorldFiles,
+  type PrepareDeps,
+  removeWorld,
+  touchPlayed,
+  type WorldPaths,
+  worldSteps,
+} from './worlds';
 
 const GAME = game_scheme();
 const LAUNCHER = launcher_scheme();
@@ -41,10 +84,42 @@ const HOST_BINARY = join(
   'host',
   process.platform === 'win32' ? 'spacetimedb-standalone.exe' : 'spacetimedb-standalone',
 );
+/** The module this build embeds, at its fixed place beside the built app. */
+const MODULE_DIR = join(__dirname, 'module');
 /** The switch naming the directory of a world to host and open at the start. */
 const WORLD_SWITCH = 'mr-world';
 /** How long a world may take to open before the opening is ended and the player told. */
 const OPEN_LIMIT_MS = 60_000;
+/** The same for a world of the list, whose opening may copy its data and publish a module. */
+const LISTED_OPEN_LIMIT_MS = 300_000;
+/** How often, and for how long, a world's page is asked for the token it plays with. */
+const ADMIT_POLL_MS = 500;
+const ADMIT_LIMIT_MS = 60_000;
+/** The isolated world of the game page the token is read in: the page's own scripts cannot
+ *  reach into it. */
+const ADMIT_WORLD_ID = 1_000;
+/** Script for the game page of a world whose database is `db`: the stored strings shaped like a
+ *  token, 16 at most, kept under a key that holds that name. Every world's page has the one
+ *  origin and so the one storage, where a deleted world's token stays, and the page keeps a token
+ *  under its database's name. Which string is the player's token is decided by its signature
+ *  (./worlds `admitPlayer`), so no storage key of the client's is named here. */
+const storedTokens = (db: string): string => `(() => {
+  const found = [];
+  try {
+    for (let i = 0; i < localStorage.length && found.length < 16; i += 1) {
+      const key = localStorage.key(i) ?? '';
+      const value = key.includes(${JSON.stringify(db)}) ? localStorage.getItem(key) : null;
+      if (
+        typeof value === 'string' &&
+        value.length <= 4096 &&
+        /^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$/.test(value)
+      ) {
+        found.push(value);
+      }
+    }
+  } catch {}
+  return found;
+})()`;
 /** How long a quit waits for the hosted world's host to stop. A host that outlives it keeps its
  *  record, and the next start stops it. */
 const QUIT_STOP_MS = 12_000;
@@ -163,10 +238,20 @@ function tellPlayer(what: string, why: string): void {
     .catch(() => undefined);
 }
 
+interface HostedOptions {
+  readonly limitMs: number;
+  readonly steps?: OpenSteps;
+  /** Called with the world's window once it exists. */
+  readonly opened?: (win: BrowserWindow) => void;
+}
+
 /** Host the world in `dir` and open its page once its host answers through the gate. The host
- *  lives as long as the page's window: closing either one ends the other. */
-function openHosted(dir: string): void {
-  const opening = openWorld(dir, HOST_BINARY, `${GAME}://${APP_HOST}`, nodeHostDeps());
+ *  lives as long as the page's window: closing either one ends the other. Resolves once the
+ *  window exists; rejects with the reason for the player once the opening has ended and nothing
+ *  of it is left running. */
+function openHosted(dir: string, options: HostedOptions): Promise<void> {
+  const origin = `${GAME}://${APP_HOST}`;
+  const opening = openWorld(dir, HOST_BINARY, origin, nodeHostDeps(), options.steps);
   hosted = opening;
   let win: BrowserWindow | undefined;
   // An opening that never finishes would leave the app running with no window.
@@ -174,7 +259,7 @@ function openHosted(dir: string): void {
   const limit = setTimeout(() => {
     late = true;
     void opening.close();
-  }, OPEN_LIMIT_MS);
+  }, options.limitMs);
   void opening.ended.then(() => {
     if (hosted === opening) hosted = undefined;
     if (win === undefined || win.isDestroyed()) return;
@@ -183,28 +268,140 @@ function openHosted(dir: string): void {
     win.destroy();
     if (!quitting) tellPlayer('this world has closed', 'its host stopped; open the world again');
   });
-  opening.opened
+  return opening.opened
     .then((opened) => {
       clearTimeout(limit);
       const documentJson = localDocument(opened);
       // The page refuses a document its own rules do not take; refused here, the player is told
       // why instead of meeting a page that cannot connect.
       resolveConnectionConfig(JSON.parse(documentJson), false);
-      win = openGame({ documentJson, policy: content_security_policy(worldUri(opened)) });
-      win.on('closed', () => void opening.close());
+      const page = openGame({ documentJson, policy: content_security_policy(worldUri(opened)) });
+      win = page;
+      page.on('closed', () => void opening.close());
+      options.opened?.(page);
     })
-    .catch((error: unknown) => {
+    .catch(async (error: unknown) => {
       clearTimeout(limit);
-      void opening.close();
-      // A quit during the opening ends it; nobody is waiting to be told.
-      if (quitting) return;
-      const why = late
-        ? `it did not open within ${OPEN_LIMIT_MS / 1000} seconds`
-        : error instanceof Error
-          ? error.message
-          : String(error);
-      tellPlayer('this world could not be opened', why);
+      // Heard only once the host has stopped, so the player can open a world again at once.
+      await opening.close();
+      throw new Error(
+        late ? `it did not open within ${options.limitMs / 1000} seconds` : messageOf(error),
+      );
     });
+}
+
+/** Open the world a switch named at the start, as the directory holds it: no module is
+ *  published and no data moved. A world of the list is opened from the list alone, where the
+ *  steps that keep its data and its module together run. */
+function openNamed(dir: string): void {
+  const refused = (why: string): void => {
+    // A quit during the opening ends it; nobody is waiting to be told.
+    if (!quitting) tellPlayer('this world could not be opened', why);
+  };
+  // One of the list's worlds by what it holds or by where it is: a world whose removal was cut
+  // short has lost its `state.json` and must open for nobody.
+  let listed = existsSync(join(dir, 'state.json'));
+  try {
+    listed ||= dirname(realpathSync(dir)) === realpathSync(worldPaths().worlds);
+  } catch {
+    // No such directory, or no world has been made yet: not one of the list's.
+  }
+  if (listed) {
+    refused("it is one of this app's own worlds; open it from the world list");
+    return;
+  }
+  let port: number | undefined;
+  try {
+    port = parseWorld(readFileSync(join(dir, 'world.json'), 'utf8')).port;
+  } catch {
+    // The opening says what is wrong with the file.
+  }
+  if (port !== undefined && chromiumRefusesPort(port)) {
+    refused(`its port ${port} is one no page is allowed to reach; give the world another port`);
+    return;
+  }
+  openHosted(dir, { limitMs: OPEN_LIMIT_MS }).catch((error: unknown) => refused(messageOf(error)));
+}
+
+function worldPaths(): WorldPaths {
+  const root = app.getPath('userData');
+  return { worlds: join(root, 'worlds'), backups: join(root, 'world-backups') };
+}
+
+function prepareDeps(): PrepareDeps {
+  return {
+    files: nodeWorldFiles(),
+    tokens: nodeTokenDeps(),
+    module: () => embeddedModule(MODULE_DIR),
+    nowMs: () => Date.now(),
+    session: (host, publicKeyPem) =>
+      openOwnerSession(nodeConnect(), host, publicKeyPem, () => Date.now()),
+  };
+}
+
+/** Admit the player of the listed world `id` once its page holds the token it plays with: the
+ *  page is asked until `admitPlayer` finds that token, the window closes or the limit passes.
+ *  Nothing is asked before `after` settles: the admission and what `after` stands for each
+ *  rewrite the world's `state.json`, one at a time. */
+function admitWhenConnected(
+  win: BrowserWindow,
+  id: string,
+  host: Endpoint,
+  deps: PrepareDeps,
+  after: Promise<void>,
+): void {
+  const until = Date.now() + ADMIT_LIMIT_MS;
+  let told = false;
+  const look = async (): Promise<void> => {
+    await after;
+    if (win.isDestroyed() || Date.now() > until) return;
+    let admitted: string | undefined;
+    try {
+      const { db } = parseWorld(textOf(join(worldPaths().worlds, id, 'world.json')) ?? '');
+      const stored: unknown = await win.webContents.executeJavaScriptInIsolatedWorld(
+        ADMIT_WORLD_ID,
+        [{ code: storedTokens(db) }],
+      );
+      const candidates = Array.isArray(stored) ? stored : [];
+      admitted = await admitPlayer(worldPaths(), id, host, candidates, deps);
+    } catch (error) {
+      // The refusals of ./worlds and ./publish hold no token.
+      if (!told) console.error(`this world's player is not admitted yet: ${messageOf(error)}`);
+      told = true;
+    }
+    if (admitted === undefined) setTimeout(() => void look(), ADMIT_POLL_MS);
+  };
+  win.webContents.once('did-finish-load', () => void look());
+}
+
+/** Open the listed world `id`: its data is brought to this build's module, or put back, inside
+ *  the opening (./worlds `worldSteps`). */
+function openListed(id: string): Promise<void> {
+  const paths = worldPaths();
+  const deps = prepareDeps();
+  // A quit that has begun has already asked what there is to stop.
+  if (quitting) return Promise.reject(new Error('the app is closing'));
+  const steps = worldSteps(paths, id, deps);
+  // Where the host listens comes from the opening itself, never from the world's directory.
+  let host: Endpoint | undefined;
+  return openHosted(join(paths.worlds, id), {
+    limitMs: LISTED_OPEN_LIMIT_MS,
+    steps: {
+      beforeHost: steps.beforeHost,
+      withHost: async (at) => {
+        host = at;
+        await steps.withHost?.(at);
+      },
+      abort: steps.abort,
+    },
+    opened: (win) => {
+      const touched = touchPlayed(paths, id, Date.now(), deps.files).catch((error: unknown) => {
+        console.error(`the time this world was played was not recorded: ${messageOf(error)}`);
+      });
+      const at = host;
+      if (at !== undefined) admitWhenConnected(win, id, at, deps, touched);
+    },
+  });
 }
 
 function main(): void {
@@ -225,18 +422,63 @@ function main(): void {
     { scheme: LAUNCHER, privileges },
   ]);
 
-  let stoppingHost = false;
+  const worlds = worldsHandlers({
+    busy: () => world !== undefined || gameWindow !== undefined || hosted !== undefined,
+    list: () => listWorlds(worldPaths()),
+    create: async (name) => {
+      // Checked before a directory is made: a build with no host or no module makes no world.
+      if (!existsSync(HOST_BINARY)) {
+        throw new Error(`this build has no host to run a world with: ${HOST_BINARY} is missing`);
+      }
+      embeddedModule(MODULE_DIR).bytes();
+      return createWorldDirectory(worldPaths(), name, nodeCreateDeps());
+    },
+    open: openListed,
+    confirmRemove: async (summary) => {
+      if (launcherWindow === undefined) return false;
+      const played =
+        summary.lastPlayed === null
+          ? 'It has never been played.'
+          : `It was last played ${new Date(summary.lastPlayed).toLocaleString()}.`;
+      const { response } = await dialog.showMessageBox(launcherWindow, {
+        type: 'warning',
+        buttons: ['Cancel', 'Delete'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        message: `Delete the world "${summary.name}"?`,
+        detail: `${played} Its saved game is removed from this computer and cannot be brought back. (World ${summary.id})`,
+      });
+      return response === 1;
+    },
+    remove: async (id) => {
+      const paths = worldPaths();
+      const origin = `${GAME}://${APP_HOST}`;
+      const release = await takeWorld(join(paths.worlds, id), origin, nodeHostDeps());
+      try {
+        await removeWorld(paths, id, nodeWorldFiles());
+      } finally {
+        await release();
+      }
+    },
+  });
+
+  let stopping = false;
+  let stopped = false;
   app.on('before-quit', (event) => {
     quitting = true;
-    if (hosted === undefined) return;
-    // The host stops before the app goes: the quit is held, and asked again once it has.
+    if (stopped || (hosted === undefined && !worlds.working())) return;
+    // The host stops, and a removal under way ends, before the app goes: the quit is held, and
+    // asked again once they have or the limit has passed, and that second quit is not held. An
+    // upgrade cut short here is undone at the world's next open.
     event.preventDefault();
-    if (stoppingHost) return;
-    stoppingHost = true;
+    if (stopping) return;
+    stopping = true;
     const limit = new Promise<void>((done) => {
       setTimeout(done, QUIT_STOP_MS);
     });
-    void Promise.race([hosted.close(), limit]).then(() => {
+    void Promise.race([Promise.all([hosted?.close(), worlds.idle()]), limit]).then(() => {
+      stopped = true;
       hosted = undefined;
       app.quit();
     });
@@ -270,7 +512,8 @@ function main(): void {
     write: (path, text) => writeFile(path, text, 'utf8'),
   });
   const openPrivateWorld = openWorldHandler({
-    busy: () => world !== undefined || gameWindow !== undefined || hosted !== undefined,
+    busy: () =>
+      world !== undefined || gameWindow !== undefined || hosted !== undefined || worlds.working(),
     open: openGame,
   });
   const fromGame = (event: IpcMainInvokeEvent): boolean => senderIs(event, gameWindow, GAME);
@@ -278,8 +521,18 @@ function main(): void {
     openExternal(fromGame(event), url),
   );
   ipcMain.handle(SAVE_FILE_CHANNEL, (event, file: unknown) => saveFile(fromGame(event), file));
+  const fromLauncher = (event: IpcMainInvokeEvent): boolean =>
+    senderIs(event, launcherWindow, LAUNCHER);
   ipcMain.handle(OPEN_WORLD_CHANNEL, (event, value: unknown) =>
-    openPrivateWorld(senderIs(event, launcherWindow, LAUNCHER), value),
+    openPrivateWorld(fromLauncher(event), value),
+  );
+  ipcMain.handle(WORLDS_LIST_CHANNEL, (event) => worlds.list(fromLauncher(event)));
+  ipcMain.handle(WORLDS_CREATE_CHANNEL, (event, name: unknown) =>
+    worlds.create(fromLauncher(event), name),
+  );
+  ipcMain.handle(WORLDS_OPEN_CHANNEL, (event, id: unknown) => worlds.open(fromLauncher(event), id));
+  ipcMain.handle(WORLDS_REMOVE_CHANNEL, (event, id: unknown) =>
+    worlds.remove(fromLauncher(event), id),
   );
 
   app
@@ -304,7 +557,7 @@ function main(): void {
       session.defaultSession.setSpellCheckerLanguages([]);
       const worldDir = app.commandLine.getSwitchValue(WORLD_SWITCH);
       if (worldDir === '') openLauncher();
-      else openHosted(resolve(worldDir));
+      else openNamed(resolve(worldDir));
     })
     .catch((error: unknown) => {
       // A start that cannot serve its bundles ends, with its reason, and frees the instance lock.

@@ -1,0 +1,811 @@
+// The worlds this shell hosts: one directory each under the app's own data, named by an id the
+// shell drew. `world.json` is the host's (./host); `state.json` holds the name the player gave,
+// the module the data was last published with and, while an upgrade is unfinished, the module it
+// was moving to; `owner-token` is the credential that published the world, kept for the user
+// alone. The copy of a world's data made before an upgrade lives beside the worlds, never inside
+// one, and never holds the token.
+//
+// docs/DECISIONS.md "A world's upgrade is undone from a copy, by one file's say".
+import { execFileSync } from 'node:child_process';
+import { createHash, randomBytes, randomInt } from 'node:crypto';
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  fstatSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { copyFile, lstat, mkdir, open, readdir, rename, rm } from 'node:fs/promises';
+import * as net from 'node:net';
+import { dirname, join, win32 } from 'node:path';
+import type { WorldSummary } from '../../launcher/src/bridge';
+import { messageOf, type OpenSteps, parseWorld, textOf, type World, WorldRefusal } from './host';
+import type { Endpoint } from './hostGate';
+import { isTokenShaped, type OwnerSession, PublishRefusal, tokenIdentity } from './publish';
+
+export type { WorldSummary };
+
+export const WORLD_ID = /^[0-9a-f]{16}$/;
+/** How every refusal of a world this build cannot move to its module begins. */
+export const CANNOT_OPEN = 'this build cannot open this world';
+
+/** Where the worlds and the copies of their data live: two directories side by side. */
+export interface WorldPaths {
+  readonly worlds: string;
+  readonly backups: string;
+}
+
+export interface WorldState {
+  readonly name: string;
+  /** The SHA-256 of the module the world's data was last published with; `null` until its
+   *  database has been created. */
+  readonly module: string | null;
+  readonly lastPlayed: number | null;
+  /** The module an unfinished upgrade was moving to: from the moment its publish may have
+   *  touched the data until the state that records the new module is written. */
+  readonly upgrading?: string;
+  /** The identity this shell admitted as its own player. */
+  readonly player?: string;
+}
+
+const HASH = /^[0-9a-f]{64}$/;
+/** More than either of a world's two records ever holds. */
+const RECORD_MAX_BYTES = 65_536;
+
+/** The text of a world's `state.json` or `world.json` at `path`, or `undefined` unless it is a
+ *  plain file of at most 64 KiB. Opened without following a link and without waiting: a pipe or
+ *  an endless file put there must not hold up the process that lists the worlds. */
+function recordOf(path: string): string | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(
+      path,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    );
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.size > RECORD_MAX_BYTES) return undefined;
+    return readFileSync(fd, 'utf8');
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+const NAME_MAX_CHARS = 40;
+/** Control and format characters (a bidi override is one), the two separators a line break can
+ *  hide in, and half of a surrogate pair. */
+const UNSHOWABLE = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u;
+/** What shows as nothing by itself: marks, spaces, and the letters that are drawn blank. */
+const BLANK = /[\p{M}\p{Z}\u115F\u1160\u3164\uFFA0\u2800]/gu;
+
+/** Why `value` is not a world's name, or `undefined`: a string of 1 to 40 characters once
+ *  trimmed, holding no control or format character, no line or paragraph separator and no half
+ *  of a surrogate pair, and at least one character that shows as something. */
+export function worldNameRefusal(value: unknown): string | undefined {
+  if (typeof value !== 'string') return "a world's name must be text";
+  const name = value.trim();
+  const length = [...name].length;
+  if (length === 0) return 'give the world a name';
+  if (length > NAME_MAX_CHARS) return `a world's name may be at most ${NAME_MAX_CHARS} characters`;
+  if (UNSHOWABLE.test(name) || name.replace(BLANK, '') === '') {
+    return "a world's name may hold only characters that can be shown";
+  }
+  return undefined;
+}
+
+/** The state `state.json`'s text holds, or `undefined` for anything but a JSON object of exactly
+ *  `name`, `module` (64 lowercase hex or null), `lastPlayed` (a non-negative safe integer or
+ *  null) and optionally `upgrading` and `player` (64 lowercase hex each). */
+export function parseWorldState(text: string): WorldState | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const known = ['name', 'module', 'lastPlayed', 'upgrading', 'player'];
+  const keys = Object.keys(value);
+  if (keys.some((key) => !known.includes(key))) return undefined;
+  if (!['name', 'module', 'lastPlayed'].every((key) => keys.includes(key))) return undefined;
+  const { name, module, lastPlayed, upgrading, player } = value as Record<string, unknown>;
+  const hash = (field: unknown): field is string => typeof field === 'string' && HASH.test(field);
+  if (typeof name !== 'string' || worldNameRefusal(name) !== undefined) return undefined;
+  if (module !== null && !hash(module)) return undefined;
+  if (lastPlayed !== null && !(Number.isSafeInteger(lastPlayed) && (lastPlayed as number) >= 0)) {
+    return undefined;
+  }
+  if (keys.includes('upgrading') && !hash(upgrading)) return undefined;
+  if (keys.includes('player') && !hash(player)) return undefined;
+  return {
+    name,
+    module,
+    lastPlayed: lastPlayed as number | null,
+    ...(hash(upgrading) ? { upgrading } : {}),
+    ...(hash(player) ? { player } : {}),
+  };
+}
+
+/** The ports Chromium connects to for no page, whatever listens there. */
+const CHROMIUM_RESTRICTED: ReadonlySet<number> = new Set([
+  0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102,
+  103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465,
+  512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993,
+  995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668,
+  6669, 6679, 6697, 10080,
+]);
+
+/** Whether Chromium refuses to connect a page to `port`: a world there would start and its page
+ *  would never reach it. */
+export function chromiumRefusesPort(port: number): boolean {
+  return CHROMIUM_RESTRICTED.has(port);
+}
+
+const isDirectory = (path: string): boolean => {
+  try {
+    return lstatSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
+const present = (path: string): boolean => {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** The directories directly under the worlds' root that a world id names; a link is not one. */
+function worldIds(paths: WorldPaths): string[] {
+  try {
+    return readdirSync(paths.worlds, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && WORLD_ID.test(entry.name))
+      .map((entry) => entry.name);
+  } catch {
+    return [];
+  }
+}
+
+function hostWorld(dir: string): World | undefined {
+  try {
+    return parseWorld(recordOf(join(dir, 'world.json')) ?? '');
+  } catch {
+    return undefined;
+  }
+}
+
+const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/** Every world directory: the directories directly under `paths.worlds` whose name is a world id
+ *  (links and files are not listed). One whose `state.json` or `world.json` cannot be read as
+ *  such is listed `readable: false`, named by its id, never played. Most recently played first,
+ *  then the never-played by name, then by id. */
+export function listWorlds(paths: WorldPaths): WorldSummary[] {
+  const worlds = worldIds(paths).map((id): WorldSummary => {
+    const dir = join(paths.worlds, id);
+    const state = parseWorldState(recordOf(join(dir, 'state.json')) ?? '');
+    return state === undefined || hostWorld(dir) === undefined
+      ? { id, name: id, lastPlayed: null, readable: false }
+      : { id, name: state.name, lastPlayed: state.lastPlayed, readable: true };
+  });
+  return worlds.sort((a, b) => {
+    if (a.lastPlayed !== null && b.lastPlayed !== null && a.lastPlayed !== b.lastPlayed) {
+      return b.lastPlayed - a.lastPlayed;
+    }
+    if ((a.lastPlayed === null) !== (b.lastPlayed === null)) return a.lastPlayed === null ? 1 : -1;
+    return byText(a.name, b.name) || byText(a.id, b.id);
+  });
+}
+
+export interface CreateDeps {
+  /** A new world's id. */
+  randomId(): string;
+  /** A whole number from `min` to `max`, both included. */
+  randomPort(min: number, max: number): number;
+  /** Whether `127.0.0.1:<port>` can be listened on now. */
+  portFree(port: number): Promise<boolean>;
+}
+
+/** A world's port is drawn from below every system's range of ports it hands out by itself. */
+const PORT_MIN = 20_000;
+const PORT_MAX = 32_767;
+const PORT_DRAWS = 64;
+
+/** Flush `path`'s directory entry (or a directory's own entries) to disk; a system that cannot
+ *  open a directory for it is left to flush in its own time. */
+function flushDirectory(path: string): void {
+  try {
+    const fd = openSync(path, 'r');
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    // Windows opens no directory this way.
+  }
+}
+
+/** Write `path` whole or not at all, for the user alone, and have it on disk before returning. */
+function writeWholeSync(path: string, text: string): void {
+  const scratch = `${path}.tmp`;
+  rmSync(scratch, { force: true });
+  const fd = openSync(scratch, 'wx', 0o600);
+  try {
+    writeFileSync(fd, text);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(scratch, path);
+  flushDirectory(dirname(path));
+}
+
+/** Make `<worlds>/<id>/` (for the user alone, as the two roots are) with `world.json` and
+ *  `state.json`; resolves with the id. The port is drawn from 20000 to 32767 and drawn again, 64
+ *  times at most, while Chromium refuses it, another listed world has it or it cannot be listened
+ *  on now. Rejects with a `WorldRefusal`, leaving no directory, for a refused name, an id that is
+ *  not a world id or already exists, or no usable port. */
+export async function createWorldDirectory(
+  paths: WorldPaths,
+  name: string,
+  deps: CreateDeps,
+): Promise<string> {
+  const refused = worldNameRefusal(name);
+  if (refused !== undefined) throw new WorldRefusal(refused);
+  const id = deps.randomId();
+  if (typeof id !== 'string' || !WORLD_ID.test(id)) {
+    throw new WorldRefusal('the world could not be given a directory');
+  }
+  const dir = join(paths.worlds, id);
+  if (present(dir)) throw new WorldRefusal('a world with that directory already exists');
+
+  const taken = new Set(worldIds(paths).map((other) => hostWorld(join(paths.worlds, other))?.port));
+  let port: number | undefined;
+  for (let draw = 0; draw < PORT_DRAWS && port === undefined; draw++) {
+    const drawn = deps.randomPort(PORT_MIN, PORT_MAX);
+    const usable =
+      Number.isInteger(drawn) &&
+      drawn >= PORT_MIN &&
+      drawn <= PORT_MAX &&
+      !chromiumRefusesPort(drawn) &&
+      !taken.has(drawn) &&
+      (await deps.portFree(drawn));
+    if (usable) port = drawn;
+  }
+  if (port === undefined) throw new WorldRefusal('no free port was found for the world');
+
+  for (const root of [paths.worlds, paths.backups])
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+  try {
+    mkdirSync(dir, { mode: 0o700 });
+  } catch (error) {
+    throw new WorldRefusal(`the world's directory could not be made: ${messageOf(error)}`);
+  }
+  try {
+    chmodSync(dir, 0o700);
+    writeWholeSync(join(dir, 'world.json'), JSON.stringify({ db: `world-${id}`, port }));
+    const state: WorldState = { name: name.trim(), module: null, lastPlayed: null };
+    writeWholeSync(join(dir, 'state.json'), JSON.stringify(state));
+  } catch (error) {
+    // Its own new directory, holding nothing a player made.
+    rmSync(dir, { recursive: true, force: true });
+    throw new WorldRefusal(`the world's files could not be written: ${messageOf(error)}`);
+  }
+  return id;
+}
+
+/** The real `CreateDeps`. */
+export function nodeCreateDeps(): CreateDeps {
+  return {
+    randomId: () => randomBytes(8).toString('hex'),
+    randomPort: (min, max) => randomInt(min, max + 1),
+    portFree: (port) =>
+      new Promise((resolve) => {
+        const probe = net.createServer();
+        probe.once('error', () => resolve(false));
+        probe.listen(port, '127.0.0.1', () => probe.close(() => resolve(true)));
+      }),
+  };
+}
+
+export interface TokenDeps {
+  readonly platform: NodeJS.Platform;
+  /** Run a command and return what it printed; throws when it fails. */
+  run(command: string, args: readonly string[]): string;
+}
+
+/** The real `TokenDeps`. */
+export function nodeTokenDeps(): TokenDeps {
+  return {
+    platform: process.platform,
+    run: (command, args) =>
+      execFileSync(command, [...args], { encoding: 'utf8', windowsHide: true, timeout: 10_000 }),
+  };
+}
+
+const TOKEN_FILE = 'owner-token';
+const TOKEN_SCRATCH = 'owner-token.new';
+/** More than any token: a larger file is not read. */
+const TOKEN_FILE_MAX_BYTES = 8192;
+const SID = /S-1-\d+(?:-\d+)+/;
+
+/** A Windows system tool by its full path, so nothing on the search path stands in for it. */
+function systemTool(name: string): string {
+  const root = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? 'C:\\Windows';
+  return win32.join(root, 'System32', `${name}.exe`);
+}
+
+/** Write `<dir>/owner-token` for the user alone, whole or not at all, never over an existing
+ *  one. The file is closed to others while it is still empty: created 0600 on POSIX (and refused
+ *  unless it reads back so); on Windows given an access list of the user's SID alone before the
+ *  token is written. The token is in no command's argument and no error's message. */
+export function writeOwnerToken(dir: string, token: string, deps: TokenDeps): void {
+  const path = join(dir, TOKEN_FILE);
+  if (present(path)) throw new WorldRefusal('this world already has an owner token');
+  const scratch = join(dir, TOKEN_SCRATCH);
+  rmSync(scratch, { force: true });
+  try {
+    closeSync(openSync(scratch, 'wx', 0o600));
+    if (deps.platform === 'win32') {
+      const sid = SID.exec(deps.run(systemTool('whoami'), ['/user', '/fo', 'csv', '/nh']))?.[0];
+      if (sid === undefined) throw new Error('no SID');
+      deps.run(systemTool('icacls'), [scratch, '/inheritance:r', '/grant:r', `*${sid}:F`]);
+    }
+    const fd = openSync(scratch, 'r+');
+    try {
+      if (deps.platform !== 'win32' && (fstatSync(fd).mode & 0o077) !== 0) {
+        throw new Error('open to others');
+      }
+      writeFileSync(fd, token);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(scratch, path);
+    flushDirectory(dir);
+  } catch {
+    rmSync(scratch, { force: true });
+    throw new WorldRefusal("the world's owner token could not be kept for this user alone");
+  }
+}
+
+/** The owner token of the world in `dir`, or `undefined` when there is no file. Throws a
+ *  `WorldRefusal`, never quoting the file, when it is a link or not a regular file, when (POSIX)
+ *  another user owns it or anyone else may read or write it, or when its text is not a token. */
+export function readOwnerToken(dir: string, deps: TokenDeps): string | undefined {
+  const path = join(dir, TOKEN_FILE);
+  let found: ReturnType<typeof lstatSync>;
+  try {
+    found = lstatSync(path);
+  } catch {
+    return undefined;
+  }
+  const refuse = (why: string): WorldRefusal =>
+    new WorldRefusal(`the world's owner token cannot be used: ${why}`);
+  if (!found.isFile()) throw refuse('it is not a plain file');
+  let text: string;
+  try {
+    // Opened without following a link put there since the look above, and without waiting on one.
+    const fd = openSync(
+      path,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    );
+    try {
+      const opened = fstatSync(fd);
+      if (!opened.isFile() || opened.size > TOKEN_FILE_MAX_BYTES) throw refuse('it is not a token');
+      if (deps.platform !== 'win32') {
+        if (opened.uid !== process.getuid?.()) throw refuse('another user owns the file');
+        if ((opened.mode & 0o077) !== 0) {
+          throw refuse('other users can read the file; make it readable by you alone (mode 600)');
+        }
+      }
+      text = readFileSync(fd, 'utf8');
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    throw error instanceof WorldRefusal ? error : refuse('the file cannot be read');
+  }
+  const token = text.trim();
+  if (!isTokenShaped(token)) throw refuse('it is not a token');
+  return token;
+}
+
+export interface EmbeddedModule {
+  /** The SHA-256 the build recorded for its module: what a world's `module` is compared with. */
+  readonly sha256: string;
+  /** The module's bytes, checked against `sha256`. */
+  bytes(): Uint8Array;
+}
+
+/** The module beside the built app: `<dir>/module.json` (`{sha256, profile}`) and
+ *  `<dir>/module.wasm`. Throws a `WorldRefusal` when the build embedded none; `bytes()` throws one
+ *  when the file is missing or is not the module the build recorded. */
+export function embeddedModule(dir: string): EmbeddedModule {
+  let described: unknown;
+  try {
+    described = JSON.parse(readFileSync(join(dir, 'module.json'), 'utf8'));
+  } catch {
+    throw new WorldRefusal('this build embeds no module, so it can create and open no world');
+  }
+  const sha256 =
+    typeof described === 'object' && described !== null
+      ? (described as Record<string, unknown>).sha256
+      : undefined;
+  const profile =
+    typeof described === 'object' && described !== null
+      ? (described as Record<string, unknown>).profile
+      : undefined;
+  if (typeof sha256 !== 'string' || !HASH.test(sha256) || typeof profile !== 'string') {
+    throw new WorldRefusal("this build's record of its module cannot be read");
+  }
+  return {
+    sha256,
+    bytes: () => {
+      let bytes: Buffer;
+      try {
+        bytes = readFileSync(join(dir, 'module.wasm'));
+      } catch {
+        throw new WorldRefusal("this build's module is missing");
+      }
+      if (createHash('sha256').update(bytes).digest('hex') !== sha256) {
+        throw new WorldRefusal("this build's module is not the one it was built with");
+      }
+      return bytes;
+    },
+  };
+}
+
+/** The mutating file operations of an upgrade, a restore and a removal: each is a point the
+ *  process can die at, and what is on disk between any two of them is a state an open repairs or
+ *  refuses, never one it opens on part of a world's data. */
+export interface WorldFiles {
+  /** Copy a tree of regular files and directories to `to` (which must not exist), flushed to
+   *  disk; rejects, leaving what it wrote, when it meets a link or any other kind of file. */
+  copyTree(from: string, to: string): Promise<void>;
+  /** Rename, and flush the directory that now names it. */
+  rename(from: string, to: string): Promise<void>;
+  /** Remove `path` and everything under it; a link is removed, never followed. Absent is fine. */
+  removeTree(path: string): Promise<void>;
+  /** Write `path` whole or not at all, on disk before it resolves. */
+  writeWhole(path: string, text: string): Promise<void>;
+}
+
+async function flushed(path: string): Promise<void> {
+  try {
+    const handle = await open(path, 'r');
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    // Windows opens no directory this way.
+  }
+}
+
+async function copyTree(from: string, to: string): Promise<void> {
+  const source = await lstat(from);
+  if (!source.isDirectory()) throw new Error(`${from} is not a directory`);
+  await mkdir(to, { mode: source.mode & 0o777 });
+  for (const entry of await readdir(from, { withFileTypes: true })) {
+    const [inner, copy] = [join(from, entry.name), join(to, entry.name)];
+    if (entry.isDirectory()) {
+      await copyTree(inner, copy);
+    } else if (entry.isFile()) {
+      await copyFile(inner, copy, constants.COPYFILE_EXCL);
+      const handle = await open(copy, 'r+');
+      try {
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+    } else {
+      // A link could name a file outside the world; a pipe would never finish reading.
+      throw new Error(`${inner} is neither a file nor a directory`);
+    }
+  }
+  await flushed(to);
+}
+
+/** The real `WorldFiles`. */
+export function nodeWorldFiles(): WorldFiles {
+  return {
+    copyTree: async (from, to) => {
+      await copyTree(from, to);
+      await flushed(dirname(to));
+    },
+    rename: async (from, to) => {
+      await rename(from, to);
+      await flushed(dirname(to));
+    },
+    removeTree: async (path) => {
+      await rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    },
+    writeWhole: async (path, text) => {
+      const scratch = `${path}.tmp`;
+      await rm(scratch, { force: true });
+      const handle = await open(scratch, 'wx', 0o600);
+      try {
+        await handle.writeFile(text);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      await rename(scratch, path);
+      await flushed(dirname(path));
+    },
+  };
+}
+
+export interface PrepareDeps {
+  readonly files: WorldFiles;
+  readonly tokens: TokenDeps;
+  /** The module this build embeds; throws a `WorldRefusal` when it embeds none. */
+  readonly module: () => EmbeddedModule;
+  readonly nowMs: () => number;
+  /** An owner session with the host at `host`, which must prove it holds the private half of
+   *  `publicKeyPem` (./publish `openOwnerSession`). */
+  session(host: Endpoint, publicKeyPem: string): Promise<OwnerSession>;
+}
+
+function stateOf(dir: string): WorldState {
+  const state = parseWorldState(recordOf(join(dir, 'state.json')) ?? '');
+  if (state === undefined) throw new WorldRefusal("this world's state.json cannot be read");
+  return state;
+}
+
+function hostWorldOf(dir: string): World {
+  const world = hostWorld(dir);
+  if (world === undefined) throw new WorldRefusal("this world's world.json cannot be read");
+  return world;
+}
+
+function publicKeyOf(dir: string): string {
+  const key = textOf(join(dir, 'keys', 'id_ecdsa.pub'));
+  if (key === undefined) throw new WorldRefusal("this world's public key cannot be read");
+  return key;
+}
+
+const writeState = (dir: string, state: WorldState, files: WorldFiles): Promise<void> =>
+  files.writeWhole(join(dir, 'state.json'), JSON.stringify(state));
+
+/** The steps `openWorld` runs for the listed world `id`, which bring its data to the module this
+ *  build embeds or put it back as it was.
+ *
+ *  Before the host starts: a world whose `state.json` says an upgrade did not finish is restored
+ *  from the copy of its data (every step repeatable, because the copy is the source and stays),
+ *  and refused unless the module it is back on is this build's. A world never published has its
+ *  half-made data removed. A world on another module has its data copied, the copy replacing the
+ *  last one only once it is whole; nothing is marked yet, so a shell that dies here leaves the
+ *  world as it was.
+ *
+ *  With the host running: a new world gets its owner token (kept before anything is published),
+ *  its database and its content. A world on another module is marked as upgrading, then
+ *  published over and its content loaded, then recorded as on this build's module in the one
+ *  write that also clears the mark. A refusal between those two writes leaves the mark, and the
+ *  next open restores. `abort` closes the session in use, and one still being opened is closed
+ *  as soon as it is and sends nothing. */
+export function worldSteps(paths: WorldPaths, id: string, deps: PrepareDeps): OpenSteps {
+  const { files } = deps;
+  const dir = join(paths.worlds, id);
+  const data = join(dir, 'data');
+  const restoring = join(dir, 'data.restoring');
+  const failed = join(dir, 'data.failed');
+  const backup = join(paths.backups, id);
+  const partial = `${backup}.partial`;
+  let session: OwnerSession | undefined;
+  let aborted = false;
+  // Read once for the whole open: the step with the host must publish the module the step before
+  // it prepared for, whatever has become of the files beside the app since.
+  let read: EmbeddedModule | undefined;
+  const embeddedOnce = (): EmbeddedModule => {
+    read ??= deps.module();
+    return read;
+  };
+
+  const restore = async (state: WorldState): Promise<void> => {
+    if (!isDirectory(backup)) {
+      throw new WorldRefusal(
+        `${CANNOT_OPEN}: its upgrade did not finish and its backup copy is missing; nothing was changed`,
+      );
+    }
+    await files.removeTree(restoring);
+    await files.removeTree(failed);
+    try {
+      await files.copyTree(backup, restoring);
+    } catch (error) {
+      await files.removeTree(restoring).catch(() => undefined);
+      throw new WorldRefusal(
+        `${CANNOT_OPEN}: its upgrade did not finish, and its backup copy could not be put back (${messageOf(error)})`,
+      );
+    }
+    if (present(data)) await files.rename(data, failed);
+    await files.rename(restoring, data);
+    const { upgrading: _unfinished, ...restored } = state;
+    await writeState(dir, restored, files);
+    await files.removeTree(failed);
+  };
+
+  const copy = async (): Promise<void> => {
+    mkdirSync(paths.backups, { recursive: true, mode: 0o700 });
+    await files.removeTree(partial);
+    try {
+      await files.copyTree(data, partial);
+    } catch (error) {
+      await files.removeTree(partial).catch(() => undefined);
+      throw new WorldRefusal(
+        `this world's data could not be copied before its upgrade (${messageOf(error)}); nothing was changed`,
+      );
+    }
+    await files.removeTree(backup);
+    await files.rename(partial, backup);
+  };
+
+  return {
+    beforeHost: async () => {
+      const state = stateOf(dir);
+      hostWorldOf(dir);
+      const embedded = embeddedOnce();
+      if (state.upgrading !== undefined) {
+        await restore(state);
+        if (state.module !== embedded.sha256) {
+          throw new WorldRefusal(
+            `${CANNOT_OPEN}: its upgrade did not finish. The world is as it was before the upgrade`,
+          );
+        }
+        return;
+      }
+      for (const leftover of [restoring, failed]) {
+        if (present(leftover)) await files.removeTree(leftover);
+      }
+      if (state.module === null) {
+        if (present(data)) await files.removeTree(data);
+        return;
+      }
+      if (!isDirectory(data)) throw new WorldRefusal("this world's saved data is missing");
+      if (state.module !== embedded.sha256) await copy();
+    },
+    withHost: async (host) => {
+      const state = stateOf(dir);
+      const embedded = embeddedOnce();
+      if (state.module === embedded.sha256) return;
+      const creating = state.module === null;
+      const { db } = hostWorldOf(dir);
+      const wasm = embedded.bytes();
+      const key = publicKeyOf(dir);
+      try {
+        const opened = await deps.session(host, key);
+        session = opened;
+        try {
+          if (aborted) throw new WorldRefusal('the world was closed while it was opening');
+          if (creating) {
+            let token = readOwnerToken(dir, deps.tokens);
+            if (token === undefined) {
+              token = opened.minted.token;
+              writeOwnerToken(dir, token, deps.tokens);
+            }
+            await opened.createDatabase(db, token, wasm);
+            await opened.syncContent(db, token);
+            await writeState(dir, { ...state, module: embedded.sha256 }, files);
+          } else {
+            const token = readOwnerToken(dir, deps.tokens);
+            if (token === undefined) {
+              throw new WorldRefusal(`${CANNOT_OPEN}: its owner token is missing`);
+            }
+            await writeState(dir, { ...state, upgrading: embedded.sha256 }, files);
+            await opened.upgradeDatabase(db, token, wasm);
+            await opened.syncContent(db, token);
+            await writeState(dir, { ...state, module: embedded.sha256 }, files);
+          }
+        } finally {
+          session = undefined;
+          opened.close();
+        }
+      } catch (error) {
+        if (!(error instanceof PublishRefusal)) throw error;
+        throw new WorldRefusal(
+          creating
+            ? `the world could not be created: ${error.message}`
+            : `${CANNOT_OPEN}: ${error.message}`,
+        );
+      }
+    },
+    abort: () => {
+      aborted = true;
+      session?.close();
+    },
+  };
+}
+
+/** Record in `state.json` that the listed world `id` was opened at `now`. */
+export async function touchPlayed(
+  paths: WorldPaths,
+  id: string,
+  now: number,
+  files: WorldFiles,
+): Promise<void> {
+  const dir = join(paths.worlds, id);
+  await writeState(dir, { ...stateOf(dir), lastPlayed: now }, files);
+}
+
+/** How many of a page's stored strings are looked at for the player's token. */
+const CANDIDATES_MAX = 16;
+
+/** Admit the shell's own player: the first of `candidates` (strings; anything else is skipped,
+ *  and only the first 16 are read) that is a token signed by this world's key. A page proves an
+ *  identity is the one it plays as by holding that token; nothing else it says is believed.
+ *  Resolves with the identity once `state.json` records it as `player` (when it already does,
+ *  nothing is sent), or with `undefined` when no candidate is such a token. The rule the call
+ *  names is `Open`, the rule in force: nothing in this shell sets another. */
+export async function admitPlayer(
+  paths: WorldPaths,
+  id: string,
+  host: Endpoint,
+  candidates: readonly unknown[],
+  deps: PrepareDeps,
+): Promise<string | undefined> {
+  const dir = join(paths.worlds, id);
+  const key = publicKeyOf(dir);
+  let identity: string | undefined;
+  for (const candidate of candidates.slice(0, CANDIDATES_MAX)) {
+    identity = typeof candidate === 'string' ? tokenIdentity(candidate, key) : undefined;
+    if (identity !== undefined) break;
+  }
+  if (identity === undefined) return undefined;
+  if (stateOf(dir).player === identity) return identity;
+  const token = readOwnerToken(dir, deps.tokens);
+  if (token === undefined) throw new WorldRefusal("this world's owner token is missing");
+  const { db } = hostWorldOf(dir);
+  const session = await deps.session(host, key);
+  try {
+    await session.admit(db, token, identity);
+  } finally {
+    session.close();
+  }
+  await writeState(dir, { ...stateOf(dir), player: identity }, deps.files);
+  return identity;
+}
+
+/** Remove the world `id`: the copies of its data first, its directory last, so a removal cut
+ *  short leaves a world the list still shows. The whole copy is renamed to the unfinished copy's
+ *  name before any of it is removed, so a directory under the whole copy's name is always whole:
+ *  a restore never reads one a removal was cut short in. Rejects with a `WorldRefusal`, removing
+ *  nothing, unless `id` is a world id and `<worlds>/<id>` is a real directory directly under the
+ *  worlds' root; a link at any of the three paths is removed, never followed. */
+export async function removeWorld(paths: WorldPaths, id: string, files: WorldFiles): Promise<void> {
+  if (typeof id !== 'string' || !WORLD_ID.test(id)) throw new WorldRefusal('no such world');
+  const dir = join(paths.worlds, id);
+  let real: boolean;
+  try {
+    real =
+      lstatSync(dir).isDirectory() && realpathSync(dir) === join(realpathSync(paths.worlds), id);
+  } catch {
+    real = false;
+  }
+  if (!real) throw new WorldRefusal('no such world');
+  const backup = join(paths.backups, id);
+  const going = `${backup}.partial`;
+  await files.removeTree(going);
+  if (present(backup)) {
+    await files.rename(backup, going);
+    await files.removeTree(going);
+  }
+  // First, so a removal cut short inside the directory leaves a world the list shows as one it
+  // cannot read, which opens for nobody and can be removed again.
+  await files.removeTree(join(dir, 'state.json'));
+  await files.removeTree(dir);
+}
