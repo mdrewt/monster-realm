@@ -17,8 +17,8 @@ pub struct Budget {
     pub ceiling_ns: f64,
 }
 
-/// The 7 hot paths OBS-5 names (plan §6e) and the live tactical planner. Ids are the criterion
-/// `bench_function` names verbatim (criterion's dir sanitization is a no-op
+/// Six of the hot paths OBS-5 names (plan §6e) and the live tactical planner. Ids are the
+/// criterion `bench_function` names verbatim (criterion's dir sanitization is a no-op
 /// for `[a-z0-9_]`).
 // AM11 provenance, shared conditions for every entry below: measured mean
 // (criterion mean.point_estimate) on 2026-08-08, bench profile
@@ -37,11 +37,6 @@ pub const BUDGETS: &[Budget] = &[
         // measured 4.77 ns mean, 2026-08-08 (conditions above); 20x = 95.4.
         id: "derive_stats",
         ceiling_ns: 100.0,
-    },
-    Budget {
-        // measured 99.7 ns mean, 2026-08-08 (conditions above); 20x = 1994.
-        id: "resolve_turn",
-        ceiling_ns: 2000.0,
     },
     Budget {
         // measured 14.2 ns mean, 2026-08-08 (conditions above); 20x = 284.

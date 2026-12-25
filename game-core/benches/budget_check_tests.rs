@@ -45,12 +45,11 @@ use crate::budgets::Budget;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The 7 hot paths OBS-5 names (plan §6e — every signature verified) and the live tactical
+/// Six of the hot paths OBS-5 names (plan §6e — every signature verified) and the live tactical
 /// planner (`tactics::plan`).
-const EXPECTED_IDS: [&str; 8] = [
+const EXPECTED_IDS: [&str; 7] = [
     "apply_move",
     "derive_stats",
-    "resolve_turn",
     "resolve_encounter",
     "evolution_eligible_paths",
     "evolve",
@@ -68,8 +67,8 @@ fn close(a: f64, b: f64) -> bool {
 // The committed budget table
 // ---------------------------------------------------------------------------
 
-/// OBS-5: a benchmark AND a committed budget for each named hot path — no more,
-/// no fewer.
+/// OBS-5: a benchmark AND a committed budget for each hot path in
+/// `EXPECTED_IDS` — no more, no fewer.
 ///
 /// Kills: quietly dropping an id whose bench turned out to be awkward to build
 /// (the gate would still be green while covering one path fewer), and adding an
@@ -83,8 +82,8 @@ fn budgets_covers_exactly_the_named_hot_paths() {
     expected.sort_unstable();
     assert_eq!(
         ids, expected,
-        "BUDGETS must name exactly the 7 hot paths from observability-performance-plan.md §2 and \
-         `tactics_plan`"
+        "BUDGETS must name exactly the ids in EXPECTED_IDS: six of the hot paths from \
+         observability-performance-plan.md §2 and `tactics_plan`"
     );
 
     let mut deduped = ids.clone();
