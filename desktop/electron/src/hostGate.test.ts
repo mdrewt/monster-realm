@@ -2356,8 +2356,10 @@ describe('listenBeyond, the requests it carries', () => {
 });
 
 describe('listenBeyond, the time a connection has', () => {
-  /** For the handshake, for a whole request head after it, and for a reader to take a piece. */
+  /** For the handshake, and for a whole request head after it. */
   const LIMIT_MS = 10_000;
+  /** For the reader of a page file to take a further piece of it. */
+  const PAGE_LIMIT_MS = 30_000;
   const realSetTimeout = setTimeout;
 
   /** Wait until `check` holds with the faked clock standing still. */
@@ -2451,11 +2453,14 @@ describe('listenBeyond, the time a connection has', () => {
     await expectEcho(client, 'still-here');
   });
 
-  it('[lpw-18.2] drops a reader that takes nothing of a page file for 10 s', async () => {
-    // More than the system buffers for a client that does not read.
-    const size = 64 * 1024 * 1024;
+  /** More than the system buffers for a client that does not read. */
+  const BIG_FILE_BYTES = 64 * 1024 * 1024;
+
+  /** A client that asked for a file of BIG_FILE_BYTES and stopped reading at its first bytes. The
+   *  faked clock has not moved since the connection opened. */
+  async function stalledReader(): Promise<{ port: number; client: RawClient }> {
     const page = bundle();
-    writeFileSync(join(page.dir, 'assets', 'big.js'), Buffer.alloc(size, ' '));
+    writeFileSync(join(page.dir, 'assets', 'big.js'), Buffer.alloc(BIG_FILE_BYTES, ' '));
     const host = await standInHost();
     const { port, name } = await openBeyond(host.endpoint, {
       dir: page.dir,
@@ -2468,20 +2473,35 @@ describe('listenBeyond, the time a connection has', () => {
     });
     client.socket.write(wire('GET', '/assets/big.js', [['Host', name]]));
     await until(() => client.text() !== '');
-    // The gate reads on until the buffers are full, and each piece it reads restarts the limit:
-    // real time lets it come to a stop before one of the rounds.
-    for (let round = 0; round < 6; round++) {
-      await new Promise<void>((resolve) => {
-        realSetTimeout(resolve, 50);
-      });
-      vi.advanceTimersByTime(LIMIT_MS);
-    }
+    expect(client.text()).toMatch(/^HTTP\/1\.1 200 /);
+    // The gate reads on until the buffers are full: real time lets it come to a stop.
+    await new Promise<void>((resolve) => {
+      realSetTimeout(resolve, 200);
+    });
+    return { port, client };
+  }
+
+  it('[lpw-18.2] drops a reader that takes nothing of a page file for 30 s', async () => {
+    const { port, client } = await stalledReader();
+    vi.advanceTimersByTime(PAGE_LIMIT_MS);
+    await settled(port);
     // A paused socket does not see its close.
     client.socket.resume();
     await until(client.closed);
-    expect(client.text()).toMatch(/^HTTP\/1\.1 200 /);
-    expect(client.body().length).toBeLessThan(size / 2);
+    expect(client.body().length).toBeLessThan(BIG_FILE_BYTES / 2);
   });
+
+  it('[lpw-18.2] sends the whole page file to a reader that pauses for just under 30 s', async () => {
+    const { client } = await stalledReader();
+    const closed = new Promise<void>((resolve) => {
+      client.socket.once('close', () => resolve());
+    });
+    vi.advanceTimersByTime(PAGE_LIMIT_MS - 1);
+    // The clock stands still from here, so no limit can end the connection while it reads.
+    client.socket.resume();
+    await closed;
+    expect(client.body().length).toBe(BIG_FILE_BYTES);
+  }, 15_000);
 });
 
 describe('listenBeyond, the files it opens', () => {

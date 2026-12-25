@@ -522,8 +522,8 @@ itself stays on loopback.
 - Every answer but the WebSocket handshake says `Cache-Control: no-store`. The policy's only
   `worker-src` is `blob:`, so a page can register no service worker.
 - One request a connection. A connection has 10 s for its handshake and 10 s more for a whole
-  request head, and a page file waits 10 s on a reader that takes nothing. Plaintext on the TLS port
-  gets no HTTP answer, and a request with an `Expect` header is dropped.
+  request head, and a page file waits 30 s for its reader to take the next piece of it. Plaintext
+  on the TLS port gets no HTTP answer, and an HTTP/1.1 request with an `Expect` header is dropped.
 
 **The pin.** An address may carry `fingerprint`, exactly 64 characters of `0-9a-f`, beside `uri` and
 `db`, and then `uri` must be `wss:`. The Electron app opens it in the session partition

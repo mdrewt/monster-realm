@@ -435,8 +435,9 @@ export interface HostGate extends Gate {
    *  the requests decided by `gateAnswer` with this listener's names and files, a request with
    *  no `Host` among them. A connection that completes no TLS 1.3 handshake gets no HTTP byte.
    *  Dropped with no answer: a connection 10 s old with no handshake done, one that has sent no
-   *  whole request head 10 s after its handshake, one whose head Node cannot read, one whose
-   *  request has an `Expect` header, and one that takes nothing of a page file for 10 s.
+   *  whole request head 10 s after its handshake, one whose head Node cannot read, and one
+   *  whose HTTP/1.1 request, not an upgrade, has an `Expect` header. Dropped part-way: a page
+   *  file's reader that no further piece of the file could be sent to for 30 s.
    *
    *  Rejects, listening nowhere, for an `address` that is not an IPv4 address; an empty `names`; a
    *  name that is not a lower-case `host[:port]` as a browser writes it (so none ending in
@@ -511,8 +512,11 @@ async function pageFile(
 }
 
 /** How long a connection beyond loopback has for its TLS handshake, then for a whole request
- *  head, and how long a page file waits on a reader that takes nothing. */
+ *  head. */
 const HEAD_MS = 10_000;
+/** How long a page file waits for its reader to take the next piece of it (64 KiB): longer than
+ *  HEAD_MS, so a slow line that is still reading is not cut off. */
+const PAGE_IDLE_MS = 30_000;
 
 /** Listen on `127.0.0.1:<port>` and forward to `host`. Rejects with an error whose `code` is
  *  `'EADDRINUSE'` when the port is taken; rejects with an `Error` for a `db` outside
@@ -603,12 +607,13 @@ export function startGate(options: GateOptions): Promise<HostGate> {
           answered = true;
           const bytes = found.handle.createReadStream();
           bytes.on('error', () => response.destroy());
-          // A reader that takes nothing for HEAD_MS is dropped and its file closed: the file
-          // is read on only as the reader takes what was read before.
+          // A connection that no further piece of the file could be sent on for PAGE_IDLE_MS
+          // is dropped and its file closed: the next piece is read only once the one before
+          // it left for the socket.
           let idle: NodeJS.Timeout | undefined;
           const moved = (): void => {
             clearTimeout(idle);
-            idle = setTimeout(() => request.socket.destroy(), HEAD_MS);
+            idle = setTimeout(() => request.socket.destroy(), PAGE_IDLE_MS);
           };
           bytes.on('data', moved);
           moved();
@@ -788,23 +793,31 @@ export function startGate(options: GateOptions): Promise<HostGate> {
     secure.on('checkContinue', (request) => request.socket.destroy());
     secure.on('checkExpectation', (request) => request.socket.destroy());
     // A connection has HEAD_MS to finish its handshake, and HEAD_MS more to send one whole
-    // request head. The first limit is kept by the remote end: the socket that shook hands is
-    // another object than the one that connected.
-    const endOf = (socket: Socket): string => `${socket.remoteAddress} ${socket.remotePort}`;
+    // request head. The first limit is kept by the connection's two ends: the socket that shook
+    // hands is another object than the one that connected.
+    const endsOf = (socket: Socket): string =>
+      `${socket.remoteAddress} ${socket.remotePort} ${socket.localAddress} ${socket.localPort}`;
     const opening = new Map<string, NodeJS.Timeout>();
     secure.on('connection', (socket) => {
-      const end = endOf(socket as Socket);
+      const ends = endsOf(socket as Socket);
+      const forget = (): void => {
+        if (opening.get(ends) === slow) opening.delete(ends);
+      };
       const slow = setTimeout(() => {
-        if (opening.get(end) === slow) opening.delete(end);
+        forget();
         socket.destroy();
       }, HEAD_MS);
-      opening.set(end, slow);
+      opening.set(ends, slow);
+      socket.once('close', () => {
+        clearTimeout(slow);
+        forget();
+      });
     });
     const waiting = new WeakMap<Duplex, NodeJS.Timeout>();
     secure.on('secureConnection', (socket) => {
-      const end = endOf(socket);
-      clearTimeout(opening.get(end));
-      opening.delete(end);
+      const ends = endsOf(socket);
+      clearTimeout(opening.get(ends));
+      opening.delete(ends);
       const slow = setTimeout(() => socket.destroy(), HEAD_MS);
       waiting.set(socket, slow);
       socket.once('close', () => clearTimeout(slow));
