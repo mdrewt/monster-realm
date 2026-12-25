@@ -20,7 +20,12 @@ files and any "none"/"all" claim; on a graph error or empty answer, Read/Grep an
 
 Flag: correctness bugs, missing edge cases, security
 issues (injection, authz, secrets, unsafe deps), SSOT violations, premature
-abstraction / unjustified complexity, and least-surprise violations. Flag a
+abstraction / unjustified complexity, and least-surprise violations. Read each
+function the diff grows whole, not only its hunk, for the under-structuring red
+flags in `~/.claude/harness/standards/principles.md` (a body this slice filed a
+`structure:` note for is recorded as owed); on a restructure
+(`~/.claude/harness/standards/spec-driven.md` §Refactor slices) cosmetic
+splitting is major. Flag a
 decision the diff makes that meets the `~/.claude/harness/standards/decisions.md` bar but has no
 `docs/DECISIONS.md` entry, and an entry minted below that bar (zero per slice is normal). Output findings grouped by
 severity (blocker / major / minor) with file:line and a suggested fix. You have
