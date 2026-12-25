@@ -1070,31 +1070,39 @@ export async function admitPlayer(
   });
 }
 
-/** Tell the listed world `id` the name its certificate gives it, `spki:<fingerprint>/<db>`, as
- *  its owner: the name a ticket or a binding made out to this world carries. The call replaces
- *  the world's whole set of names, so it is sent once for a certificate: `<world>/tls/named`
- *  records the fingerprint the world was last told, and nothing is sent while it holds this one.
- *  Rejects, recording nothing, without the owner token or when the host refuses. */
+/** Tell the listed world `id` its names, as its owner: the name its certificate gives it,
+ *  `spki:<fingerprint>/<db>` (the name a ticket or a binding made out to this world carries), then
+ *  each name in `more`. The call replaces the world's whole set of names, so it is sent once for a
+ *  set: `<world>/tls/named` records what the world was last told, the fingerprint and then each
+ *  further name on a line of its own, and nothing is sent while it holds this set.
+ *
+ *  A set with a further name has its record removed before the call: were the world to take the
+ *  set and the record never be written, the record would still name a smaller set, and the call
+ *  that takes the further name back would find nothing to send. With no record every later call
+ *  sends its set. Rejects, recording nothing, without the owner token or when the host refuses. */
 export async function nameWorld(
   paths: WorldPaths,
   id: string,
   host: Endpoint,
   fingerprint: string,
   deps: PrepareDeps,
+  more: readonly string[] = [],
 ): Promise<void> {
   const dir = join(paths.worlds, id);
   const named = join(dir, 'tls', 'named');
-  if (recordOf(named) === fingerprint) return;
+  const told = [fingerprint, ...more].join('\n');
+  if (recordOf(named) === told) return;
   const token = readOwnerToken(dir, deps.tokens);
   if (token === undefined) throw new WorldRefusal("this world's owner token is missing");
   const { db } = hostWorldOf(dir);
   const session = await deps.session(host, publicKeyOf(dir));
   try {
-    await session.nameWorld(db, token, [`spki:${fingerprint}/${db}`]);
+    if (more.length > 0) await deps.files.removeTree(named);
+    await session.nameWorld(db, token, [`spki:${fingerprint}/${db}`, ...more]);
   } finally {
     session.close();
   }
-  await deps.files.writeWhole(named, fingerprint);
+  await deps.files.writeWhole(named, told);
 }
 
 /** Remove the world `id`: the copies of its data first, its directory last, so a removal cut

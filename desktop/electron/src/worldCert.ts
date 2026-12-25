@@ -69,9 +69,9 @@ export function certificateFingerprint(certPem: string): string | undefined {
   }
 }
 
-// --- DER, as much as one certificate needs -------------------------------------------------
+// --- DER, as much as one certificate and one request for one (./acme) need ------------------
 
-function tlv(tag: number, ...parts: readonly Uint8Array[]): Buffer {
+export function tlv(tag: number, ...parts: readonly Uint8Array[]): Buffer {
   const body = Buffer.concat(parts);
   const { length } = body;
   const size =
@@ -79,9 +79,9 @@ function tlv(tag: number, ...parts: readonly Uint8Array[]): Buffer {
   return Buffer.concat([Buffer.from([tag, ...size]), body]);
 }
 
-const sequence = (...parts: readonly Uint8Array[]): Buffer => tlv(0x30, ...parts);
+export const sequence = (...parts: readonly Uint8Array[]): Buffer => tlv(0x30, ...parts);
 /** `ecdsa-with-SHA256` (1.2.840.10045.4.3.2). */
-const ECDSA_SHA256 = sequence(tlv(0x06, Buffer.from('2a8648ce3d040302', 'hex')));
+export const ECDSA_SHA256 = sequence(tlv(0x06, Buffer.from('2a8648ce3d040302', 'hex')));
 /** One `commonName` (2.5.4.3): the subject and, the certificate being its own, the issuer. */
 const NAME = sequence(
   tlv(
@@ -121,7 +121,7 @@ function certificateOver(privateKey: KeyObject): string {
 }
 
 /** The private key in `keyPem` when it is an EC P-256 one. */
-function p256Key(keyPem: string): KeyObject | undefined {
+export function p256Key(keyPem: string): KeyObject | undefined {
   try {
     const key = createPrivateKey(keyPem);
     return key.asymmetricKeyType === 'ec' && key.asymmetricKeyDetails?.namedCurve === 'prime256v1'
@@ -217,17 +217,18 @@ export function withWorldCert(
   };
 }
 
-/** Tell the listed world `id` the name its own certificate gives it (./worlds `nameWorld`), the
- *  certificate made when the world has none. Rejects with the refusal of ./worldCert, ./worlds or
- *  ./publish, none of which holds a key or a token. */
+/** Tell the listed world `id` the name its own certificate gives it and each name in `more`
+ *  (./worlds `nameWorld`), the certificate made when the world has none. Rejects with the refusal
+ *  of ./worldCert, ./worlds or ./publish, none of which holds a key or a token. */
 export async function nameByCertificate(
   paths: WorldPaths,
   id: string,
   host: Endpoint,
   deps: PrepareDeps,
+  more: readonly string[] = [],
 ): Promise<void> {
   const { fingerprint } = ensureWorldCert(join(paths.worlds, id), deps.tokens);
-  await nameWorld(paths, id, host, fingerprint, deps);
+  await nameWorld(paths, id, host, fingerprint, deps, more);
 }
 
 /** More than a certificate chain or a key file holds. */

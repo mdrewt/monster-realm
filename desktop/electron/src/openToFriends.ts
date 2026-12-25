@@ -158,8 +158,13 @@ interface ServedDeps {
   readonly page: { readonly dir: string; readonly files: readonly string[] };
   /** `lanAddresses()`. */
   addresses(): string[];
-  /** The host's own certificate and key, served in place of the world's. */
-  readonly certificate?: { readonly certPem: string; readonly keyPem: string };
+  /** A certificate and key given to serve in place of the world's self-signed one: the host's
+   *  own, or with `worldKey` one a certificate authority issued over the world's own key. */
+  readonly certificate?: {
+    readonly certPem: string;
+    readonly keyPem: string;
+    readonly worldKey?: true;
+  };
   /** The authority friends dial when it is not the address listened on, as a browser writes it
    *  (`host`, or `host:port`): a second name the listener answers to, and the invite's. */
   readonly dialled?: string;
@@ -287,9 +292,10 @@ export function createFriends(deps: FriendsDeps): Friends {
     const { certPem, keyPem } = given ?? (own as NonNullable<typeof own>);
     // A friend's shell knocks at a door only of a server it pinned, so under `password` the
     // invite pins whichever certificate is served; the host's own under `open` is checked as a
-    // browser checks it.
-    const fingerprint =
-      own?.fingerprint ?? (access === 'password' ? certificateFingerprint(certPem) : undefined);
+    // browser checks it. A certificate over the world's own key is pinned under both rules: the
+    // pin holds through every renewal.
+    const pinned = access === 'password' || given?.worldKey === true;
+    const fingerprint = own?.fingerprint ?? (pinned ? certificateFingerprint(certPem) : undefined);
     const admit: string[] = [];
     if (access === 'password') {
       // A change to this rule admits every identity connected at that moment, so the world's own

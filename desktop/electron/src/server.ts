@@ -12,7 +12,17 @@
 // that data back into a directory that holds the credentials (docs/hosting.md).
 import { mkdirSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
+import { worldNameFor } from '../../../client/src/net/worldTicket';
 import type { FriendsStatus } from '../../launcher/src/bridge';
+import {
+  type Certified,
+  type Certifier,
+  type CertifierHooks,
+  type CertifyRequest,
+  domainRefusal,
+  LETS_ENCRYPT,
+  NOT_A_DOMAIN,
+} from './acme';
 import {
   type HostDeps,
   messageOf,
@@ -22,7 +32,13 @@ import {
   takeWorld,
   WorldRefusal,
 } from './host';
-import { type Endpoint, type Gate, type HostGate, isAuthority } from './hostGate';
+import {
+  type BeyondListener,
+  type Endpoint,
+  type Gate,
+  type HostGate,
+  isAuthority,
+} from './hostGate';
 import { createFriends, type Friends, passwordKept, requestRefusal } from './openToFriends';
 import { tokenIdentity } from './publish';
 import { givenCertificate, nameByCertificate, withWorldCert } from './worldCert';
@@ -77,6 +93,9 @@ export interface ServerDeps {
   /** The text of a certificate or key file; throws when it cannot be read (./worldCert
    *  `readCertificateFile`). */
   read(path: string): string;
+  /** A certifier for one domain name of one world (./acme `createCertifier` over the real
+   *  transport). */
+  certifier(request: CertifyRequest): Certifier;
   /** Ask the host who may join. Resolves with what they answered, or `undefined` when there is
    *  nobody to ask (no terminal and no input left). */
   askAccess(): Promise<string | undefined>;
@@ -98,6 +117,13 @@ export interface ServeOptions {
   /** Paths of the host's own certificate and key: both or neither. */
   readonly cert?: string;
   readonly key?: string;
+  /** The domain name to certify over ACME and serve the world under, as typed. */
+  readonly domain?: string;
+  /** The certificate authority's ACME directory, as typed; with none, `LETS_ENCRYPT`. */
+  readonly acmeDirectory?: string;
+  /** The port of this computer where the authority's challenge is answered, as typed; with
+   *  none, 80. */
+  readonly challengePort?: string;
   /** Who may join, as typed. */
   readonly access?: string;
   /** Ask for a new password even when one is kept. */
@@ -192,12 +218,151 @@ function beyondOf(gate: Gate): Pick<HostGate, 'listenBeyond'> {
   return gate as HostGate;
 }
 
+/** What `--domain` asks for. */
+interface DomainAsked {
+  readonly name: string;
+  /** The authority's ACME directory. */
+  readonly directory: string;
+  /** Where the authority's challenge is answered. */
+  readonly challengePort: number;
+  /** The authority friends dial: the domain, with the port unless it is 443. */
+  readonly dialled: string;
+  /** The world's name under a certificate for the domain: `dns:<domain>:<port>/<db>`. */
+  readonly listed: string;
+}
+
+/** The longest name `set_world_names` is sent (./publish). */
+const WORLD_NAME_MAX = 256;
+
+/** What `options` ask for a domain of the world in `dir`, `undefined` when they name none. Throws
+ *  a `WorldRefusal`, having read the world's `world.json` and nothing else: the directory or the
+ *  challenge's port given with no domain; a domain given with a certificate or key; a domain
+ *  that is no domain name (./acme `domainRefusal`); a `--name` of another host; a directory that
+ *  is not an `https:` address or that carries a login (its text is never repeated); a port that
+ *  is none, or the world's own; a domain too long to be a world's name. */
+function domainAsked(options: ServeOptions, dir: string): DomainAsked | undefined {
+  const { domain: name, acmeDirectory, challengePort: port = '80' } = options;
+  if (name === undefined) {
+    if (acmeDirectory !== undefined || options.challengePort !== undefined) {
+      throw new WorldRefusal('--acme-directory and --challenge-port go with --domain');
+    }
+    return undefined;
+  }
+  if (options.cert !== undefined || options.key !== undefined) {
+    throw new WorldRefusal('give --domain, or --cert and --key, not both');
+  }
+  const refusal = domainRefusal(name) ?? (isAuthority(name) ? undefined : NOT_A_DOMAIN);
+  if (refusal !== undefined) throw new WorldRefusal(refusal);
+  const given = options.name ?? name;
+  if (
+    given !== name &&
+    !(given.startsWith(`${name}:`) && /^[0-9]+$/.test(given.slice(name.length + 1)))
+  ) {
+    throw new WorldRefusal('--name must be the domain given to --domain, with or without a port');
+  }
+  let directory = LETS_ENCRYPT;
+  if (acmeDirectory !== undefined) {
+    let url: URL | undefined;
+    try {
+      url = new URL(acmeDirectory);
+    } catch {
+      // Not an address.
+    }
+    if (
+      url === undefined ||
+      url.protocol !== 'https:' ||
+      url.username !== '' ||
+      url.password !== ''
+    ) {
+      throw new WorldRefusal('--acme-directory takes an https: address');
+    }
+    directory = acmeDirectory;
+  }
+  const challengePort = /^[0-9]{1,5}$/.test(port) ? Number(port) : 0;
+  if (challengePort < 1 || challengePort > 65_535) {
+    throw new WorldRefusal('--challenge-port takes a port from 1 to 65535');
+  }
+  const world = hostWorldOf(dir);
+  if (challengePort === world.port) {
+    throw new WorldRefusal("--challenge-port must not be the world's own port");
+  }
+  const dialled = dialledName(given, () => world.port);
+  // The one spelling of a world's name, the client's: what a browser that checked the
+  // certificate asks a ticket for.
+  const listed = worldNameFor({
+    kind: 'private',
+    uri: `wss://${dialled}`,
+    db: world.db,
+    fingerprint: undefined,
+  });
+  if (listed === undefined || listed.length > WORLD_NAME_MAX) {
+    throw new WorldRefusal("--domain is too long to be a world's name");
+  }
+  return { name, directory, challengePort, dialled, listed };
+}
+
+/** `gate`, closed only once `first` has settled: the gate also closes by itself when its host
+ *  exits (./host `openWorld`), and nothing may be served a new certificate after that. */
+function closedAfter(gate: Gate, first: () => Promise<void>): Gate {
+  const close = async (): Promise<void> => {
+    await first().catch(() => undefined);
+    await gate.close();
+  };
+  const beyond = gate as Partial<HostGate>;
+  return typeof beyond.listenBeyond === 'function'
+    ? ({ close, listenBeyond: (options) => (gate as HostGate).listenBeyond(options) } as HostGate)
+    : { close };
+}
+
+/** `gate`, telling `opened` of each listener beyond loopback it opens. */
+function watched(
+  gate: Pick<HostGate, 'listenBeyond'>,
+  opened: (listener: BeyondListener) => void,
+): Pick<HostGate, 'listenBeyond'> {
+  return {
+    listenBeyond: async (options) => {
+      const listener = await gate.listenBeyond(options);
+      opened(listener);
+      return listener;
+    },
+  };
+}
+
+/** What a certifier's renewals do to a served world: a new certificate goes to the listener
+ *  beyond loopback (`listener()`), and the world is told its names again through `name`. A
+ *  telling still under way when `ending` settles is left behind, so a world that is stopping
+ *  never waits for its host's answer. */
+function renewalHooks(
+  listener: () => BeyondListener | undefined,
+  name: (listed: boolean) => Promise<void>,
+  ending: Promise<void>,
+): CertifierHooks {
+  return {
+    serve: (certPem, keyPem) => {
+      const open = listener();
+      if (open === undefined) throw new WorldRefusal('the world is not open to friends');
+      open.recertify(certPem, keyPem);
+    },
+    name: (listed) => {
+      const told = name(listed);
+      told.catch(() => undefined);
+      return Promise.race([
+        told,
+        ending.then(() => {
+          throw new WorldRefusal(STOPPED);
+        }),
+      ]);
+    },
+  };
+}
+
 /** Start serving world `id` to friends. Returns at once.
  *
  *  Before anything starts, each a refusal that wrote nothing, held no port and started or
  *  signalled no process, in this order: an id that is no world's; a build that can host none; a
  *  `state.json` that cannot be read; a world a newer build recorded (./worlds `newerRefusal`);
- *  options that do not go together or a name that is no authority; no address to listen on, or
+ *  what a domain's options do not allow (`domainAsked`); other options that do not go together
+ *  or a name that is no authority; no address to listen on, or
  *  one that is not this computer's; a certificate or key that cannot be used (./worldCert
  *  `givenCertificate`); no choice of who may join (given, else recorded, else asked); a new
  *  password asked for under `open`; under `password` with none kept, or a new one asked for, a
@@ -205,8 +370,12 @@ function beyondOf(gate: Gate): Pick<HostGate, 'listenBeyond'> {
  *  the questions waited.
  *
  *  Then the opening, bounded by `LISTED_OPEN_LIMIT_MS`: the shell's own steps under the world's
- *  port, the time it was served recorded, the world told its certificate's name, and the world
- *  opened to friends, which is the first moment anything listens beyond loopback. */
+ *  port, the time it was served recorded, for a domain its certificate obtained or found kept
+ *  (./acme; refused when there is none, and with a world that has no key of its own), the world
+ *  told its names, and the world opened to friends. That is the first moment anything listens
+ *  beyond loopback, but for what answers the authority's challenge while a certificate is
+ *  ordered. A domain's certificate is then kept current until the serving ends, which stops the
+ *  certifier before the gate and the host close. */
 export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serving {
   const { paths, prepare } = deps;
   let stopAsked = false;
@@ -229,8 +398,20 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
   let toFriends = false;
   let late = false;
   let cancelLimit: () => void = () => undefined;
+  /** For a domain: what keeps its certificate, and the listener it is served by. */
+  let certifier: Certifier | undefined;
+  let beyond: BeyondListener | undefined;
+  let endCertifying: () => void = () => undefined;
+  const certifyingEnded = new Promise<void>((done) => {
+    endCertifying = done;
+  });
+  const stopCertifier = async (): Promise<void> => {
+    endCertifying();
+    await certifier?.stop();
+  };
 
   const closeAll = async (): Promise<void> => {
+    await stopCertifier();
     const door = friends?.close() ?? Promise.resolve();
     // An opening to friends in flight may be waiting for the host's answer: stopping the host
     // ends that wait. A world that is open has its listener closed first.
@@ -254,13 +435,15 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
     const state = stateOf(dir);
     const newer = newerRefusal(paths, id, prepare.module);
     if (newer !== undefined) throw new WorldRefusal(newer);
+    const domain = domainAsked(options, dir);
     if ((options.cert === undefined) !== (options.key === undefined)) {
       throw new WorldRefusal('give --cert and --key together, or neither');
     }
     const dialled =
-      options.name === undefined
+      domain?.dialled ??
+      (options.name === undefined
         ? undefined
-        : dialledName(options.name, () => hostWorldOf(dir).port);
+        : dialledName(options.name, () => hostWorldOf(dir).port));
     const address = listenAddress(options.address, deps.addresses());
     const certificate =
       options.cert === undefined || options.key === undefined
@@ -310,7 +493,8 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
       {
         ...deps.host,
         startGate: async (given) => {
-          gate = await deps.host.startGate(given);
+          const started = await deps.host.startGate(given);
+          gate = domain === undefined ? started : closedAfter(started, stopCertifier);
           return gate;
         },
       },
@@ -345,26 +529,54 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
       deps.warn(`the time this world was served was not recorded: ${messageOf(error)}`);
     });
     goOn();
+    let issued: Certified | undefined;
+    if (domain !== undefined) {
+      if (!certified) throw new WorldRefusal('this world has no key of its own to certify');
+      certifier = deps.certifier({
+        dir,
+        directory: domain.directory,
+        identifier: { type: 'dns', value: domain.name },
+        address,
+        port: domain.challengePort,
+      });
+      issued = await certifier.start();
+      goOn();
+    }
+    /** Tell the world its own name, and its domain's while `listed`. */
+    const named = (listed: boolean): Promise<void> =>
+      nameByCertificate(
+        paths,
+        id,
+        at,
+        prepare,
+        listed && domain !== undefined ? [domain.listed] : [],
+      );
     if (certified) {
       // The refusals of ./worldCert, ./worlds and ./publish hold no key and no token. The next
       // start tries again.
-      await nameByCertificate(paths, id, at, prepare).catch((error: unknown) => {
+      await named(issued?.named === true).catch((error: unknown) => {
         deps.warn(`this world was not told its name: ${messageOf(error)}`);
       });
       goOn();
     }
+    const served =
+      issued === undefined
+        ? certificate
+        : { certPem: issued.certPem, keyPem: issued.keyPem, worldKey: true as const };
     friends = createFriends({
       paths,
       id,
       host: at,
-      gate: beyondOf(gate),
+      gate: watched(beyondOf(gate), (listener) => {
+        beyond = listener;
+      }),
       prepare,
       hash: deps.hash,
       salt: () => deps.salt(),
       nowMs: () => deps.nowMs(),
       page: deps.page,
       addresses: () => deps.addresses(),
-      ...(certificate === undefined ? {} : { certificate }),
+      ...(served === undefined ? {} : { certificate: served }),
       ...(dialled === undefined ? {} : { dialled }),
     });
     toFriends = true;
@@ -378,6 +590,7 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
     const { invite } = status.open;
     const { fingerprint } = JSON.parse(invite) as { fingerprint?: string };
     cancelLimit();
+    certifier?.keep(renewalHooks(() => beyond, named, certifyingEnded));
     deps.say(`serving world ${id} (${state.name}) on ${address}:${port}`);
     deps.say(`invite: ${invite}`);
     if (fingerprint !== undefined) deps.say(`fingerprint: ${fingerprint}`);

@@ -1,0 +1,1136 @@
+// A certificate for a world's domain name, from a certificate authority, over ACME (RFC 8555).
+//
+// The certificate is ordered for the world's own key (./worldCert), so a renewal changes the
+// certificate and never the key: the fingerprint in every invite and the world's `spki:` name
+// hold. The account the authority knows the server by has a key of its own, kept beside the
+// certificate in `<world>/tls/acme/` for the user alone; nothing there is in a backup.
+//
+// Three layers, each given the one below it: `order` speaks the protocol for one certificate,
+// every effect through `AcmeDeps`; a certifier (`createCertifier`) decides when an order is
+// placed, keeps what it got and says what the world may be told; `nodeAcmeDeps` is the real
+// transport and the real answerer of the authority's challenge (http-01). The answerer is the one
+// thing of a served world that answers beyond loopback without the gate: it is open only while an
+// authorization is pending, and gives the one token's answer and nothing else.
+//
+// docs/DECISIONS.md "The standalone server certifies its domain over ACME with its own client".
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  type KeyObject,
+  sign,
+  X509Certificate,
+} from 'node:crypto';
+import { chmodSync, lstatSync, mkdirSync } from 'node:fs';
+import * as http from 'node:http';
+import * as https from 'node:https';
+import type { Socket } from 'node:net';
+import { join } from 'node:path';
+import { createSecureContext } from 'node:tls';
+import { messageOf, WorldRefusal } from './host';
+import { ECDSA_SHA256, ensureWorldCert, p256Key, sequence, tlv } from './worldCert';
+import {
+  type KeptFile,
+  keptFileRefusal,
+  readForUserAlone,
+  recordOf,
+  type TokenDeps,
+  type WorldFiles,
+  writeForUserAlone,
+} from './worlds';
+
+/** Let's Encrypt's production directory: the authority when the host names none. */
+export const LETS_ENCRYPT = 'https://acme-v02.api.letsencrypt.org/directory';
+/** How long one order may take before it is given up (a failure). */
+export const ORDER_LIMIT_MS = 120_000;
+/** The longest one wait between two looks at an authorization or an order. */
+export const POLL_MAX_MS = 10_000;
+/** After n failed asks in a row the authority is not asked again for
+ *  min(RETRY_MAX_MS, RETRY_FIRST_MS * 2^(n-1)): 15 min, 30 min, 1 h and so on to 24 h. */
+export const RETRY_FIRST_MS = 900_000;
+export const RETRY_MAX_MS = 86_400_000;
+/** After a certificate was issued the authority is not asked again for
+ *  min(ISSUED_WAIT_MAX_MS, a third of that certificate's life). */
+export const ISSUED_WAIT_MAX_MS = 3_600_000;
+/** The renewal loop's next wake is never sooner than WAKE_MIN_MS and never later than
+ *  WAKE_MAX_MS, so a clock that jumps is read again within a minute. */
+export const WAKE_MIN_MS = 1_000;
+export const WAKE_MAX_MS = 60_000;
+
+const POLL_MIN_MS = 250;
+const POLL_DEFAULT_MS = 1_000;
+/** How often one request is sent again for a nonce the authority no longer takes. */
+const NONCE_RESENDS = 3;
+/** How much of the authority's own words one message holds. */
+const WORDS_MAX = 200;
+const USER_AGENT = 'monster-realm-server';
+const PROBLEM = 'urn:ietf:params:acme:error:';
+const BAD_NONCE = `${PROBLEM}badNonce`;
+/** The problems that say no to the name itself. */
+const REFUSING: ReadonlySet<string> = new Set(
+  ['rejectedIdentifier', 'caa', 'unauthorized'].map((type) => `${PROBLEM}${type}`),
+);
+const NONCE = /^[A-Za-z0-9_-]{1,1024}$/;
+const CHALLENGE_TOKEN = /^[A-Za-z0-9_-]{1,512}$/;
+const CHALLENGE_PATH = '/.well-known/acme-challenge/';
+const GIVEN_UP = 'the order was given up';
+
+/** What a certificate is ordered for. */
+export interface Identifier {
+  readonly type: 'dns';
+  readonly value: string;
+}
+
+const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const DIGITS = /^[0-9]+$/;
+
+/** What a name that is no domain name is told. */
+export const NOT_A_DOMAIN = '--domain takes a domain name in lower case, such as play.example.org';
+
+/** Why `name` is not a domain name the command certifies; `undefined` when it is one: lower-case
+ *  ASCII, at most 253 characters, two or more labels of `[a-z0-9-]` (1 to 63 characters, no
+ *  hyphen at either end), the last not all digits. So no address literal, no single-label name,
+ *  no trailing dot, no wildcard, no port. Never throws. */
+export function domainRefusal(name: string): string | undefined {
+  if (typeof name !== 'string' || name.length > 253) return NOT_A_DOMAIN;
+  const labels = name.split('.');
+  if (labels.length < 2 || !labels.every((label) => LABEL.test(label))) return NOT_A_DOMAIN;
+  return DIGITS.test(labels[labels.length - 1]) ? NOT_A_DOMAIN : undefined;
+}
+
+/** One request the challenge answerer received. `host` is the Host header as sent. */
+export interface ChallengeRequest {
+  readonly method: string;
+  readonly target: string;
+  readonly host: string | undefined;
+}
+
+/** What the answerer sends for `request` while the challenge `pending` is open: the key
+ *  authorization, for a `GET` of exactly the token's path whose Host is the name, in any case,
+ *  with or without a port. `undefined`, which the answerer sends as a 404 with no body, for
+ *  anything else. */
+export function challengeAnswer(
+  request: ChallengeRequest,
+  pending: { readonly name: string; readonly token: string; readonly keyAuthorization: string },
+): string | undefined {
+  if (request.method !== 'GET' || request.target !== `${CHALLENGE_PATH}${pending.token}`) {
+    return undefined;
+  }
+  if (typeof request.host !== 'string') return undefined;
+  const host = request.host.toLowerCase().replace(/:[0-9]{1,5}$/, '');
+  return host === pending.name ? pending.keyAuthorization : undefined;
+}
+
+/** The DNS names a certificate's subjectAltName holds, as Node prints them. */
+function dnsNamesOf(certificate: X509Certificate): string[] {
+  return (certificate.subjectAltName ?? '')
+    .split(', ')
+    .filter((entry) => entry.startsWith('DNS:'))
+    .map((entry) => entry.slice('DNS:'.length));
+}
+
+/** Why the certificate file text `certPem` (its first certificate is the leaf) is not one to
+ *  serve for `identifier` with the key `keyPem` at the wall-clock time `nowMs`; `undefined` when
+ *  it is. Refused: text with no PEM certificate; a leaf over another key; a leaf whose
+ *  subjectAltName has no DNS entry equal to the name (a wildcard does not count, nor a common
+ *  name); a leaf that has expired; a pair the listener's TLS 1.3 server cannot be made from
+ *  (./hostGate `listenBeyond`). A leaf that is not valid yet is served: the authority's clock may
+ *  run ahead. Never throws, and quotes neither the key nor the certificate. */
+export function certificateRefusal(
+  certPem: string,
+  expected: { readonly identifier: Identifier; readonly keyPem: string; readonly nowMs: number },
+): string | undefined {
+  const { identifier, keyPem, nowMs } = expected;
+  let leaf: X509Certificate;
+  try {
+    leaf = new X509Certificate(certPem);
+  } catch {
+    return 'it is not a PEM certificate';
+  }
+  let pair = false;
+  try {
+    pair = leaf.checkPrivateKey(createPrivateKey(keyPem));
+  } catch {
+    // A key the certificate cannot be checked against is not its key.
+  }
+  if (!pair) return "it is not for the world's key";
+  if (!dnsNamesOf(leaf).includes(identifier.value)) return `it is not for ${identifier.value}`;
+  if (leaf.validToDate.getTime() <= nowMs) return 'it has expired';
+  try {
+    createSecureContext({ cert: certPem, key: keyPem, minVersion: 'TLSv1.3' });
+  } catch (error) {
+    return `it cannot be served (${words(messageOf(error))})`;
+  }
+  return undefined;
+}
+
+/** One HTTPS request to the authority. */
+export interface AcmeAsk {
+  readonly method: 'GET' | 'HEAD' | 'POST';
+  readonly url: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body?: string;
+  readonly signal: AbortSignal;
+}
+
+export interface AcmeAnswer {
+  readonly status: number;
+  /** Header names in lower case. */
+  readonly headers: Readonly<Record<string, string | undefined>>;
+  readonly body: string;
+}
+
+export interface Answerer {
+  /** Stop answering and destroy every connection. Never rejects. */
+  close(): Promise<void>;
+}
+
+/** Every effect of an order. */
+export interface AcmeDeps {
+  /** Rejects when no whole answer came (unreachable, cut off, too slow, too large) or `signal`
+   *  aborted. */
+  request(ask: AcmeAsk): Promise<AcmeAnswer>;
+  /** Answer the challenge on `address:port`: each request is given to `answer`, and `undefined`
+   *  from it is a 404. Rejects when it cannot listen there. */
+  listen(
+    address: string,
+    port: number,
+    answer: (request: ChallengeRequest) => string | undefined,
+  ): Promise<Answerer>;
+  /** Run `run` after `ms` unless the returned function is called first. */
+  timer(ms: number, run: () => void): () => void;
+}
+
+/** Why an order gave no certificate. `refused` is true when the authority said no to this name:
+ *  an authorization or the order turned `invalid` (a validation it could not complete counts: an
+ *  address that changed hands looks like that), or a problem of type `rejectedIdentifier`, `caa`
+ *  or `unauthorized`. Everything else is a failure: the authority unreachable, an answer the
+ *  protocol does not allow, a 5xx, a rate limit, an order given up. The message is for the host:
+ *  one line of printable ASCII, with at most 200 characters of the authority's own words, and
+ *  nothing of a key, a signature or a request. */
+export class AcmeError extends Error {
+  readonly refused: boolean;
+
+  constructor(message: string, refused = false) {
+    super(message);
+    this.name = 'AcmeError';
+    this.refused = refused;
+  }
+}
+
+export interface OrderRequest {
+  /** The authority's directory URL (https). */
+  readonly directory: string;
+  readonly identifier: Identifier;
+  /** The authority's profile to ask for; with none the order names none. */
+  readonly profile?: string;
+  /** The ACME account's private key, and the private key the certificate is for (PEM, EC). */
+  readonly accountKeyPem: string;
+  readonly keyPem: string;
+  /** Where the challenge is answered. */
+  readonly address: string;
+  readonly port: number;
+  /** Aborting it ends the order: `order` rejects, having closed the answerer. */
+  readonly signal: AbortSignal;
+}
+
+export interface Issued {
+  /** The certificate chain exactly as the authority sent it; `order` does not check it. */
+  readonly certPem: string;
+  /** The address of the authority's terms, when this order registered a new account and the
+   *  directory names one. */
+  readonly terms?: string;
+}
+
+/** `text` as one line of printable ASCII, at most `WORDS_MAX` characters. */
+function words(text: unknown): string {
+  return String(text)
+    .replace(/[^\x20-\x7e]+/g, ' ')
+    .trim()
+    .slice(0, WORDS_MAX);
+}
+
+const base64url = (data: string | Uint8Array): string => Buffer.from(data).toString('base64url');
+
+type Json = Readonly<Record<string, unknown>>;
+
+/** `text` as a JSON object, or `undefined`. */
+function jsonObject(text: string): Json | undefined {
+  try {
+    const value: unknown = JSON.parse(text);
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+      ? (value as Json)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The authority's own words in a problem document: its type and detail. */
+function problemWords(problem: unknown): string {
+  if (typeof problem !== 'object' || problem === null) return '';
+  const { type, detail } = problem as { type?: unknown; detail?: unknown };
+  return words([type, detail].filter((part) => typeof part === 'string').join(': '));
+}
+
+/** The error for an answer outside 2xx to `what`. */
+function refusedAnswer(what: string, answer: AcmeAnswer): AcmeError {
+  const problem = jsonObject(answer.body);
+  const said = problemWords(problem);
+  return new AcmeError(
+    `the certificate authority answered ${what} with ${answer.status}${said === '' ? '' : ` (${said})`}`,
+    typeof problem?.type === 'string' && REFUSING.has(problem.type),
+  );
+}
+
+const OFF_PROTOCOL = 'the certificate authority gave an answer the protocol does not allow';
+
+/** `value` when it is an `https:` address. */
+function httpsAddress(value: unknown): string {
+  try {
+    if (typeof value === 'string' && new URL(value).protocol === 'https:') return value;
+  } catch {
+    // Not an address at all.
+  }
+  throw new AcmeError('the certificate authority named an address that is not https');
+}
+
+/** The wait before the next look, from the last look's `retry-after`. */
+function pollMs(answer: AcmeAnswer): number {
+  const header = answer.headers['retry-after'];
+  if (typeof header !== 'string' || !/^[0-9]{1,9}$/.test(header)) return POLL_DEFAULT_MS;
+  return Math.min(POLL_MAX_MS, Math.max(POLL_MIN_MS, Number(header) * 1000));
+}
+
+/** The public key of `key` as the JWK ACME signs under, its members in the order its thumbprint
+ *  is taken over (RFC 7638). */
+function publicJwk(key: KeyObject): Json {
+  const { crv, kty, x, y } = createPublicKey(key).export({ format: 'jwk' });
+  return { crv, kty, x, y };
+}
+
+/** `identifier` as a GeneralName of a subjectAltName. */
+function generalName({ type, value }: Identifier): Buffer {
+  switch (type) {
+    case 'dns':
+      return tlv(0x82, Buffer.from(value, 'ascii'));
+  }
+}
+
+/** `subjectAltName` (2.5.29.17) and PKCS#9 `extensionRequest` (1.2.840.113549.1.9.14). */
+const SUBJECT_ALT_NAME = tlv(0x06, Buffer.from('551d11', 'hex'));
+const EXTENSION_REQUEST = tlv(0x06, Buffer.from('2a864886f70d01090e', 'hex'));
+
+/** A PKCS#10 certification request (DER) signed by the EC key `keyPem`: its public key, an empty
+ *  subject and one subjectAltName, `identifier`. */
+function certificateRequest(keyPem: string, identifier: Identifier): Buffer {
+  const key = createPrivateKey(keyPem);
+  const altNames = sequence(SUBJECT_ALT_NAME, tlv(0x04, sequence(generalName(identifier))));
+  const info = sequence(
+    tlv(0x02, Buffer.from([0])),
+    sequence(),
+    createPublicKey(key).export({ type: 'spki', format: 'der' }),
+    tlv(0xa0, sequence(EXTENSION_REQUEST, tlv(0x31, sequence(altNames)))),
+  );
+  return sequence(info, ECDSA_SHA256, tlv(0x03, Buffer.from([0]), sign('sha256', info, key)));
+}
+
+/** Place one order (RFC 8555) for `request.identifier` and resolve with the certificate; reject
+ *  with an `AcmeError`.
+ *
+ *  It reads the directory, takes a nonce, registers the account key (agreeing to the authority's
+ *  terms; a key the authority knows gets its account back), places the order, and for each
+ *  authorization that is `pending` answers its `http-01` challenge: the answerer listens on
+ *  `address:port` from just before the authority is told the answer is ready until the
+ *  authorization is `valid` or `invalid`, and gives `challengeAnswer` and nothing else. An
+ *  authorization that is `valid` already starts no answerer. Then it sends the request for
+ *  `keyPem`'s certificate, waits for the order to be `valid` and fetches the chain.
+ *
+ *  Every POST is signed by the account key (ES256, the URL and a nonce used once in its
+ *  protected header). A request the authority refuses for its nonce is sent again with the
+ *  nonce of that answer, at most 3 times. Between two looks at an authorization or an order it
+ *  waits the answer's `retry-after` seconds (1 to 9 digits), else 1 s; never over `POLL_MAX_MS`,
+ *  never under 250 ms.
+ *
+ *  Whatever happens, an answerer that was started is closed before this settles, and no request
+ *  is made after `signal` aborts. It checks nothing of the certificate it is given. */
+export async function order(deps: AcmeDeps, request: OrderRequest): Promise<Issued> {
+  const open = new Set<Answerer>();
+  try {
+    return await placed(deps, request, open);
+  } catch (error) {
+    throw error instanceof AcmeError
+      ? error
+      : new AcmeError(`the order could not be made (${words(messageOf(error))})`);
+  } finally {
+    for (const answerer of open) await answerer.close().catch(() => undefined);
+  }
+}
+
+async function placed(deps: AcmeDeps, request: OrderRequest, open: Set<Answerer>): Promise<Issued> {
+  const { signal, identifier } = request;
+  const account = createPrivateKey(request.accountKeyPem);
+  const jwk = publicJwk(account);
+  const thumbprint = base64url(createHash('sha256').update(JSON.stringify(jwk)).digest());
+
+  const live = (): void => {
+    if (signal.aborted) throw new AcmeError(GIVEN_UP);
+  };
+  const send = async (
+    method: AcmeAsk['method'],
+    url: string,
+    headers: Readonly<Record<string, string>> = {},
+    body?: string,
+  ): Promise<AcmeAnswer> => {
+    live();
+    let answer: AcmeAnswer;
+    try {
+      answer = await deps.request({
+        method,
+        url,
+        headers: { 'user-agent': USER_AGENT, ...headers },
+        ...(body === undefined ? {} : { body }),
+        signal,
+      });
+    } catch (error) {
+      live();
+      throw new AcmeError(
+        `the certificate authority could not be reached (${words(messageOf(error))})`,
+      );
+    }
+    live();
+    return answer;
+  };
+  const wait = (ms: number): Promise<void> =>
+    new Promise((resolve, reject) => {
+      if (signal.aborted) {
+        reject(new AcmeError(GIVEN_UP));
+        return;
+      }
+      const ended = (): void => {
+        cancel();
+        reject(new AcmeError(GIVEN_UP));
+      };
+      const cancel = deps.timer(ms, () => {
+        signal.removeEventListener('abort', ended);
+        resolve();
+      });
+      signal.addEventListener('abort', ended, { once: true });
+    });
+  /** The JSON object `answer` holds. */
+  const objectIn = (answer: AcmeAnswer): Json => {
+    const value = jsonObject(answer.body);
+    if (value === undefined) throw new AcmeError(OFF_PROTOCOL);
+    return value;
+  };
+  const accepted = (what: string, answer: AcmeAnswer): AcmeAnswer => {
+    if (answer.status < 200 || answer.status > 299) throw refusedAnswer(what, answer);
+    return answer;
+  };
+
+  const directory = objectIn(accepted('for its directory', await send('GET', request.directory)));
+  const newNonce = httpsAddress(directory.newNonce);
+  const newAccount = httpsAddress(directory.newAccount);
+  const newOrder = httpsAddress(directory.newOrder);
+
+  let nonce: string | undefined;
+  let kid: string | undefined;
+  const keep = (answer: AcmeAnswer): void => {
+    const given = answer.headers['replay-nonce'];
+    nonce = typeof given === 'string' && NONCE.test(given) ? given : undefined;
+  };
+  /** POST `payload` to `url`, signed; with no payload, a POST-as-GET. */
+  const post = async (
+    what: string,
+    url: string,
+    payload?: unknown,
+    headers: Readonly<Record<string, string>> = {},
+  ): Promise<AcmeAnswer> => {
+    for (let resends = 0; ; resends += 1) {
+      if (nonce === undefined) {
+        keep(accepted('for a nonce', await send('HEAD', newNonce)));
+        if (nonce === undefined) throw new AcmeError(OFF_PROTOCOL);
+      }
+      const header = base64url(
+        JSON.stringify({ alg: 'ES256', nonce, url, ...(kid === undefined ? { jwk } : { kid }) }),
+      );
+      nonce = undefined;
+      const body = payload === undefined ? '' : base64url(JSON.stringify(payload));
+      const signature = base64url(
+        sign('sha256', Buffer.from(`${header}.${body}`), {
+          key: account,
+          dsaEncoding: 'ieee-p1363',
+        }),
+      );
+      const answer = await send(
+        'POST',
+        url,
+        { 'content-type': 'application/jose+json', ...headers },
+        JSON.stringify({ protected: header, payload: body, signature }),
+      );
+      keep(answer);
+      const stale = answer.status === 400 && jsonObject(answer.body)?.type === BAD_NONCE;
+      if (!stale || resends >= NONCE_RESENDS) return accepted(what, answer);
+    }
+  };
+
+  const registered = await post('the account', newAccount, { termsOfServiceAgreed: true });
+  kid = httpsAddress(registered.headers.location);
+  const { termsOfService } = (directory.meta ?? {}) as { termsOfService?: unknown };
+  const terms =
+    registered.status === 201 && typeof termsOfService === 'string'
+      ? words(termsOfService)
+      : undefined;
+
+  /** The authority's reason in an object that turned `invalid`. */
+  const reasonIn = (errors: readonly unknown[]): string => {
+    const said = errors.map(problemWords).find((text) => text !== '');
+    return said === undefined ? '' : ` (${said})`;
+  };
+
+  /** Have the authority hold `url`'s authorization valid, answering its challenge if it asks. */
+  const authorized = async (url: string): Promise<void> => {
+    let look = await post('for an authorization', url);
+    let authorization = objectIn(look);
+    const named = authorization.identifier as Partial<Identifier> | undefined;
+    if (named?.type !== identifier.type || named.value !== identifier.value) {
+      throw new AcmeError('the certificate authority asked to authorize another name');
+    }
+    const challenges = Array.isArray(authorization.challenges) ? authorization.challenges : [];
+    const refusal = (): AcmeError =>
+      new AcmeError(
+        `the certificate authority could not confirm ${identifier.value} is this server${reasonIn(
+          (challenges as { error?: unknown }[]).map((challenge) => challenge?.error),
+        )}`,
+        true,
+      );
+    if (authorization.status === 'valid') return;
+    if (authorization.status === 'invalid') throw refusal();
+    if (authorization.status !== 'pending') throw new AcmeError(OFF_PROTOCOL);
+    const challenge = (challenges as Json[]).find((offered) => offered?.type === 'http-01');
+    if (challenge === undefined) {
+      throw new AcmeError('the certificate authority offers no http-01 challenge for this name');
+    }
+    const challengeUrl = httpsAddress(challenge.url);
+    const { token } = challenge;
+    if (typeof token !== 'string' || !CHALLENGE_TOKEN.test(token)) {
+      throw new AcmeError(OFF_PROTOCOL);
+    }
+    const pending = {
+      name: identifier.value,
+      token,
+      keyAuthorization: `${token}.${thumbprint}`,
+    };
+    live();
+    let answerer: Answerer;
+    try {
+      answerer = await deps.listen(request.address, request.port, (asked) =>
+        challengeAnswer(asked, pending),
+      );
+    } catch (error) {
+      throw new AcmeError(
+        `the challenge cannot be answered on ${request.address}:${request.port} (${words(messageOf(error))})`,
+      );
+    }
+    open.add(answerer);
+    await post('the answer to its challenge', challengeUrl, {});
+    for (let first = true; ; first = false) {
+      if (!first) await wait(pollMs(look));
+      look = await post('for an authorization', url);
+      authorization = objectIn(look);
+      if (authorization.status === 'valid') break;
+      if (authorization.status === 'invalid') {
+        const settled = Array.isArray(authorization.challenges) ? authorization.challenges : [];
+        throw new AcmeError(
+          `the certificate authority could not confirm ${identifier.value} is this server${reasonIn(
+            (settled as { error?: unknown }[]).map((offered) => offered?.error),
+          )}`,
+          true,
+        );
+      }
+      if (authorization.status !== 'pending' && authorization.status !== 'processing') {
+        throw new AcmeError(OFF_PROTOCOL);
+      }
+    }
+    open.delete(answerer);
+    await answerer.close();
+  };
+
+  const ordered = await post('the order', newOrder, {
+    identifiers: [{ type: identifier.type, value: identifier.value }],
+    ...(request.profile === undefined ? {} : { profile: request.profile }),
+  });
+  const orderUrl = httpsAddress(ordered.headers.location);
+  const begun = objectIn(ordered);
+  const orderRefused = (state: Json): AcmeError =>
+    new AcmeError(`the certificate authority refused the order${reasonIn([state.error])}`, true);
+  if (begun.status === 'invalid') throw orderRefused(begun);
+  if (!Array.isArray(begun.authorizations)) throw new AcmeError(OFF_PROTOCOL);
+  const finalize = httpsAddress(begun.finalize);
+  for (const url of begun.authorizations.map(httpsAddress)) await authorized(url);
+
+  const csr = base64url(certificateRequest(request.keyPem, identifier));
+  let look = await post('the certificate request', finalize, { csr });
+  let state = objectIn(look);
+  for (let first = true; state.status !== 'valid'; first = false) {
+    if (state.status === 'invalid') throw orderRefused(state);
+    if (state.status !== 'processing') throw new AcmeError(OFF_PROTOCOL);
+    if (!first) await wait(pollMs(look));
+    look = await post('for the order', orderUrl);
+    state = objectIn(look);
+  }
+  const chain = await post('for the certificate', httpsAddress(state.certificate), undefined, {
+    accept: 'application/pem-certificate-chain',
+  });
+  return { certPem: chain.body, ...(terms === undefined ? {} : { terms }) };
+}
+
+/** What a certifier is asked to keep certified. */
+export interface CertifyRequest {
+  /** The world's directory: its key is `<dir>/tls/key.pem` (./worldCert `ensureWorldCert`). */
+  readonly dir: string;
+  readonly directory: string;
+  readonly identifier: Identifier;
+  readonly profile?: string;
+  /** Where the authority's challenge is answered. */
+  readonly address: string;
+  readonly port: number;
+}
+
+export interface CertifierDeps {
+  /** One order: `order` over the real transport. */
+  order(request: OrderRequest): Promise<Issued>;
+  readonly tokens: TokenDeps;
+  readonly files: WorldFiles;
+  /** The wall clock. */
+  nowMs(): number;
+  /** Run `run` after `ms` unless the returned function is called first. */
+  timer(ms: number, run: () => void): () => void;
+  say(line: string): void;
+  warn(line: string): void;
+}
+
+export interface Certified {
+  readonly certPem: string;
+  readonly keyPem: string;
+  /** Whether the world is to list the name the certificate is for. */
+  readonly named: boolean;
+}
+
+export interface CertifierHooks {
+  /** Serve this certificate from now on. May throw. */
+  serve(certPem: string, keyPem: string): void;
+  /** Tell the world whether it lists the name. Rejects when the world was not told. */
+  name(listed: boolean): Promise<void>;
+}
+
+export interface Certifier {
+  /** The certificate to serve now: the one kept in `<dir>/tls/acme/` for this authority and
+   *  name when it can be served and has not expired (no order is placed, not even for one that
+   *  is due: the loop renews it), else one order's. Rejects with a `WorldRefusal`, serving
+   *  nothing, when the world's key or the account's cannot be used, when the last ask failed
+   *  less than `RETRY_FIRST_MS` ago, and when the order gives no certificate to serve. */
+  start(): Promise<Certified>;
+  /** Keep the certificate current from now on, once `start` resolved. It wakes at least every
+   *  `WAKE_MAX_MS`. A wake tells the world whether it lists the name (it does while the
+   *  certificate has not expired and the authority's last word on the name was not a refusal),
+   *  and places an order when the certificate is due (two thirds of its life gone), none is in
+   *  flight and the spacing allows one. A renewed certificate is kept, served and named at
+   *  once; one that was not renewed leaves the certificate held being served, and a refusal
+   *  takes the name off the world at once. Nothing it does throws: each fault is warned. */
+  keep(hooks: CertifierHooks): void;
+  /** Stop at once: no timer stays armed, an order in flight is given up, and nothing is served,
+   *  named, said or warned for what settles afterwards. Resolves once the order given up and any
+   *  hook that was running have settled. Safe to call at any time, and more than once. */
+  stop(): Promise<void>;
+}
+
+const ACCOUNT: KeptFile = {
+  name: 'account.pem',
+  called: 'ACME account key',
+  a: 'a key',
+  maxBytes: 8192,
+};
+
+/** What is recorded of the asks made of one authority for one name. `askedAt` is the wall-clock
+ *  time of the last order placed, written before its first request. */
+interface Asks {
+  readonly directory: string;
+  readonly name: string;
+  readonly askedAt: number;
+  readonly failures: number;
+  readonly refused: boolean;
+}
+
+/** The record in `text` when it is one of `directory` and `name`. */
+function asksOf(text: string | undefined, directory: string, name: string): Asks | undefined {
+  const value = text === undefined ? undefined : jsonObject(text);
+  if (value === undefined || value.directory !== directory || value.name !== name) return undefined;
+  const { askedAt, failures, refused } = value;
+  if (typeof askedAt !== 'number' || !Number.isFinite(askedAt)) return undefined;
+  if (typeof failures !== 'number' || !Number.isInteger(failures) || failures < 0) return undefined;
+  if (typeof refused !== 'boolean') return undefined;
+  return { directory, name, askedAt, failures, refused };
+}
+
+/** A certificate held, and the wall-clock times its life runs between. */
+interface Held {
+  readonly certPem: string;
+  readonly from: number;
+  readonly to: number;
+}
+
+function heldOf(certPem: string): Held {
+  const leaf = new X509Certificate(certPem);
+  return { certPem, from: leaf.validFromDate.getTime(), to: leaf.validToDate.getTime() };
+}
+
+/** When a certificate is due for renewal: two thirds of its life gone. */
+const dueAt = ({ from, to }: Held): number => from + Math.floor(((to - from) * 2) / 3);
+
+/** `<dir>/tls/acme`, a real directory for the user alone, made when it is missing. */
+function keptDirectory(dir: string): string {
+  const path = join(dir, 'tls', 'acme');
+  const found = lstatSync(path, { throwIfNoEntry: false });
+  if (found === undefined) {
+    mkdirSync(path, { mode: 0o700 });
+    chmodSync(path, 0o700);
+  } else if (!found.isDirectory()) {
+    throw keptFileRefusal(ACCOUNT, 'tls/acme is not a directory');
+  }
+  return path;
+}
+
+/** The account's key in `kept`, made when there is none. A key that cannot be used is refused,
+ *  never replaced: the authority knows the account by it. */
+function accountKey(kept: string, tokens: TokenDeps): string {
+  const stored = readForUserAlone(kept, ACCOUNT, tokens);
+  if (stored !== undefined) {
+    if (p256Key(stored) === undefined) throw keptFileRefusal(ACCOUNT, 'it is not a key');
+    return stored;
+  }
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const keyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+  writeForUserAlone(kept, ACCOUNT, keyPem, tokens);
+  return keyPem;
+}
+
+const day = (ms: number): string => new Date(ms).toISOString();
+const minutes = (ms: number): number => Math.max(1, Math.ceil(ms / 60_000));
+
+/** A certifier of `request.identifier` for the world in `request.dir`.
+ *
+ *  It keeps three files in `<dir>/tls/acme/`: `account.pem` (the account's key, for the user
+ *  alone), `cert.pem` (the chain last issued) and `state.json` (the asks made of this authority
+ *  for this name). What is kept for another authority or name counts as absent.
+ *
+ *  The spacing of its asks, by the wall clock: an order is recorded before its first request, as
+ *  a failure until it gives a certificate, and is not placed when that cannot be written. After n
+ *  failed asks in a row the next is no sooner than `min(RETRY_MAX_MS, RETRY_FIRST_MS * 2^(n-1))`
+ *  after the last; after a certificate, no sooner than `min(ISSUED_WAIT_MAX_MS, a third of its
+ *  life)`. A start with no certificate to serve waits `RETRY_FIRST_MS` at most. A record made at
+ *  a time the clock has since gone back behind counts from now. One order is given
+ *  `ORDER_LIMIT_MS`. An order ended by `stop` is not counted. */
+export function createCertifier(deps: CertifierDeps, request: CertifyRequest): Certifier {
+  const { identifier, directory } = request;
+  const name = identifier.value;
+  let stopped = false;
+  let stopping: Promise<void> | undefined;
+  let keyPem = '';
+  let kept = '';
+  let asks: Asks | undefined;
+  let held: Held | undefined;
+  let hooks: CertifierHooks | undefined;
+  let cancelWake: () => void = () => undefined;
+  let giveUp: () => void = () => undefined;
+  /** The certificate whose expiry was said. */
+  let expirySaid: string | undefined;
+  /** What `stop` waits for: an order in flight, hooks that are running. */
+  const inFlight = new Set<Promise<unknown>>();
+  let ordering = false;
+
+  const tracked = <T>(work: Promise<T>): Promise<T> => {
+    const settled = work.then(
+      () => undefined,
+      () => undefined,
+    );
+    inFlight.add(settled);
+    void settled.then(() => inFlight.delete(settled));
+    return work;
+  };
+  const certPath = (): string => join(kept, 'cert.pem');
+  const statePath = (): string => join(kept, 'state.json');
+  const record = async (next: Asks): Promise<void> => {
+    await deps.files.writeWhole(statePath(), JSON.stringify(next));
+    asks = next;
+  };
+  const warn = (line: string): void => {
+    if (!stopped) deps.warn(line);
+  };
+  /** A record made after `now`, by a clock that has since gone back, counts from now. */
+  const settleClock = async (now: number): Promise<void> => {
+    if (asks === undefined || asks.askedAt <= now) return;
+    const next = { ...asks, askedAt: now };
+    asks = next;
+    await record(next);
+  };
+
+  /** One order, recorded before it is made; resolves with a certificate that can be served. */
+  const asked = async (): Promise<Issued> => {
+    const accountKeyPem = accountKey(kept, deps.tokens);
+    const before = asks;
+    // A certificate kept for another authority or name must not come to stand beside this
+    // record.
+    if (before === undefined) await deps.files.removeTree(certPath());
+    await record({
+      directory,
+      name,
+      askedAt: deps.nowMs(),
+      failures: (before?.failures ?? 0) + 1,
+      refused: before?.refused ?? false,
+    });
+    const controller = new AbortController();
+    giveUp = () => controller.abort();
+    const cancelLimit = deps.timer(ORDER_LIMIT_MS, giveUp);
+    try {
+      const issued = await deps.order({
+        directory,
+        identifier,
+        ...(request.profile === undefined ? {} : { profile: request.profile }),
+        accountKeyPem,
+        keyPem,
+        address: request.address,
+        port: request.port,
+        signal: controller.signal,
+      });
+      const refusal = certificateRefusal(issued.certPem, {
+        identifier,
+        keyPem,
+        nowMs: deps.nowMs(),
+      });
+      if (refusal !== undefined) {
+        throw new AcmeError(`the certificate the authority gave cannot be used: ${refusal}`);
+      }
+      return issued;
+    } catch (error) {
+      if (stopped) {
+        // The host ended it: not an ask that failed.
+        await (before === undefined ? deps.files.removeTree(statePath()) : record(before)).catch(
+          () => undefined,
+        );
+      } else if (error instanceof AcmeError && error.refused && asks !== undefined) {
+        await record({ ...asks, refused: true }).catch(() => undefined);
+      }
+      throw error;
+    } finally {
+      cancelLimit();
+      giveUp = () => undefined;
+    }
+  };
+
+  /** Keep `issued` as the certificate held. */
+  const keepIssued = async (issued: Issued): Promise<Held> => {
+    await deps.files.writeWhole(certPath(), issued.certPem);
+    if (asks !== undefined) await record({ ...asks, failures: 0, refused: false });
+    return heldOf(issued.certPem);
+  };
+
+  const tell = async (listed: boolean): Promise<void> => {
+    const hook = hooks;
+    if (stopped || hook === undefined) return;
+    await tracked(
+      (async () => hook.name(listed))().catch((error: unknown) => {
+        warn(`the world was not told its names: ${words(messageOf(error))}`);
+      }),
+    );
+  };
+
+  const renew = async (): Promise<void> => {
+    try {
+      const issued = await asked();
+      if (stopped) return;
+      // A certificate that cannot be kept is still the one to serve: the next start asks again.
+      const next = await keepIssued(issued).catch((error: unknown) => {
+        warn(`the certificate for ${name} could not be kept: ${words(messageOf(error))}`);
+        return heldOf(issued.certPem);
+      });
+      if (stopped) return;
+      held = next;
+      try {
+        hooks?.serve(issued.certPem, keyPem);
+      } catch (error) {
+        warn(`the certificate for ${name} is not served yet: ${words(messageOf(error))}`);
+      }
+      deps.say(`certificate for ${name} renewed, valid until ${day(next.to)}`);
+      await tell(true);
+    } catch (error) {
+      if (stopped) return;
+      warn(`the certificate for ${name} was not renewed: ${messageOf(error)}`);
+      if (error instanceof AcmeError && error.refused) await tell(false);
+    } finally {
+      ordering = false;
+    }
+  };
+
+  /** The earliest wall-clock time the next order may be placed. */
+  const allowedAt = (certificate: Held, made: Asks): number =>
+    made.askedAt +
+    (made.failures >= 1
+      ? Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** (made.failures - 1))
+      : Math.min(ISSUED_WAIT_MAX_MS, Math.floor((certificate.to - certificate.from) / 3)));
+
+  /** Arm the next wake: at the next time something could change (the certificate due or
+   *  expired, an order allowed), at once when an order could be placed now. */
+  const arm = (): void => {
+    if (stopped || held === undefined) return;
+    const now = deps.nowMs();
+    const due = dueAt(held);
+    const times = [due, held.to];
+    if (asks !== undefined && now >= due && !ordering) {
+      times.push(Math.max(allowedAt(held, asks), now + WAKE_MIN_MS));
+    }
+    const next = times
+      .filter((time) => time > now)
+      .reduce((soonest, time) => Math.min(soonest, time), now + WAKE_MAX_MS);
+    cancelWake = deps.timer(Math.min(WAKE_MAX_MS, Math.max(WAKE_MIN_MS, next - now)), () => {
+      void wake();
+    });
+  };
+
+  const wake = async (): Promise<void> => {
+    try {
+      if (stopped || held === undefined) return;
+      const now = deps.nowMs();
+      await settleClock(now).catch((error: unknown) => {
+        warn(`the certificate's record could not be written: ${words(messageOf(error))}`);
+      });
+      const expired = now >= held.to;
+      if (expired && expirySaid !== held.certPem) {
+        expirySaid = held.certPem;
+        warn(
+          `the certificate for ${name} has expired; it is still served, and the world no longer lists ${name}`,
+        );
+      }
+      await tell(!expired && asks?.refused !== true);
+      if (stopped || ordering || asks === undefined) return;
+      if (now >= dueAt(held) && deps.nowMs() >= allowedAt(held, asks)) {
+        ordering = true;
+        void tracked(renew());
+      }
+    } catch (error) {
+      warn(`the certificate for ${name} was not looked after: ${words(messageOf(error))}`);
+    } finally {
+      arm();
+    }
+  };
+
+  const started = async (): Promise<Certified> => {
+    keyPem = ensureWorldCert(request.dir, deps.tokens).keyPem;
+    kept = keptDirectory(request.dir);
+    asks = asksOf(recordOf(statePath()), directory, name);
+    const now = deps.nowMs();
+    const certPem = asks === undefined ? undefined : recordOf(certPath());
+    if (
+      asks !== undefined &&
+      certPem !== undefined &&
+      certificateRefusal(certPem, { identifier, keyPem, nowMs: now }) === undefined
+    ) {
+      held = heldOf(certPem);
+      return { certPem, keyPem, named: !asks.refused };
+    }
+    await settleClock(now);
+    if (asks !== undefined && asks.failures >= 1 && now < asks.askedAt + RETRY_FIRST_MS) {
+      throw new WorldRefusal(
+        `the certificate authority was asked for a certificate for ${name} ${minutes(now - asks.askedAt)} minutes ago and gave none; it can be asked again in ${minutes(asks.askedAt + RETRY_FIRST_MS - now)} minutes`,
+      );
+    }
+    const issued = await asked();
+    held = await keepIssued(issued);
+    if (!stopped) {
+      deps.say(`certificate for ${name} issued, valid until ${day(held.to)}`);
+      if (issued.terms !== undefined) {
+        deps.say(
+          `the certificate authority's terms, which using --domain accepts: ${issued.terms}`,
+        );
+      }
+    }
+    return { certPem: issued.certPem, keyPem, named: true };
+  };
+
+  return {
+    start: () =>
+      tracked(
+        (async () => {
+          if (stopped) throw new WorldRefusal(GIVEN_UP);
+          try {
+            return await started();
+          } catch (error) {
+            if (error instanceof WorldRefusal) throw error;
+            throw new WorldRefusal(`no certificate for ${name}: ${messageOf(error)}`);
+          }
+        })(),
+      ),
+    keep: (given) => {
+      if (stopped || held === undefined || hooks !== undefined) return;
+      hooks = given;
+      arm();
+    },
+    stop: () => {
+      stopping ??= (async () => {
+        stopped = true;
+        cancelWake();
+        giveUp();
+        while (inFlight.size > 0) await Promise.all([...inFlight]);
+      })();
+      return stopping;
+    },
+  };
+}
+
+/** How long the authority has to answer one request, whole. */
+const REQUEST_MS = 30_000;
+/** More than a directory, an order or a certificate chain holds. */
+const ANSWER_MAX_BYTES = 262_144;
+/** The connections the challenge answerer holds: one more drops the oldest, so the authority's
+ *  own is never the one turned away. */
+const ANSWERER_MAX = 16;
+/** How long one connection to the answerer lasts, whatever it sends. */
+const EXCHANGE_MS = 5_000;
+
+function nodeRequest({ method, url, headers, body, signal }: AcmeAsk): Promise<AcmeAnswer> {
+  return new Promise((resolve, reject) => {
+    let target: URL;
+    try {
+      target = new URL(url);
+    } catch {
+      reject(new Error('not an address'));
+      return;
+    }
+    if (target.protocol !== 'https:') {
+      reject(new Error('not an https: address'));
+      return;
+    }
+    const sent = https.request(
+      target,
+      {
+        method,
+        headers: {
+          ...headers,
+          ...(body === undefined ? {} : { 'content-length': Buffer.byteLength(body) }),
+        },
+        agent: false,
+        signal,
+        // Whatever the environment says: the authority is always checked.
+        rejectUnauthorized: true,
+      },
+      (response) => {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        response.on('data', (chunk: Buffer) => {
+          size += chunk.length;
+          if (size > ANSWER_MAX_BYTES) sent.destroy(new Error('its answer is too large'));
+          else chunks.push(chunk);
+        });
+        response.on('end', () => {
+          clearTimeout(limit);
+          const flat: Record<string, string | undefined> = {};
+          for (const [key, value] of Object.entries(response.headers)) {
+            flat[key] = Array.isArray(value) ? value[0] : value;
+          }
+          resolve({
+            status: response.statusCode ?? 0,
+            headers: flat,
+            body: Buffer.concat(chunks).toString('utf8'),
+          });
+        });
+      },
+    );
+    const limit = setTimeout(
+      () => sent.destroy(new Error(`no whole answer in ${REQUEST_MS / 1000} seconds`)),
+      REQUEST_MS,
+    );
+    sent.on('error', (error) => {
+      clearTimeout(limit);
+      reject(error);
+    });
+    sent.end(body);
+  });
+}
+
+function nodeListen(
+  address: string,
+  port: number,
+  answer: (request: ChallengeRequest) => string | undefined,
+): Promise<Answerer> {
+  return new Promise((resolve, reject) => {
+    /** The connections held, oldest first. */
+    const sockets: Socket[] = [];
+    // A request with no Host is `answer`'s to refuse, as every other.
+    const server = http.createServer({ requireHostHeader: false }, (request, response) => {
+      const body = answer({
+        method: request.method ?? '',
+        target: request.url ?? '',
+        host: request.headers.host,
+      });
+      if (body === undefined) {
+        response.writeHead(404, { connection: 'close', 'content-length': 0 }).end();
+        return;
+      }
+      response
+        .writeHead(200, {
+          connection: 'close',
+          'content-type': 'application/octet-stream',
+          'content-length': Buffer.byteLength(body),
+        })
+        .end(body);
+    });
+    server.on('connection', (socket) => {
+      if (sockets.length >= ANSWERER_MAX) sockets[0].destroy();
+      sockets.push(socket);
+      const limit = setTimeout(() => socket.destroy(), EXCHANGE_MS);
+      socket.on('error', () => undefined);
+      socket.once('close', () => {
+        clearTimeout(limit);
+        const at = sockets.indexOf(socket);
+        if (at !== -1) sockets.splice(at, 1);
+      });
+    });
+    // What Node would answer by itself gets no answer at all.
+    const drop = (_request: unknown, socket: { destroy(): unknown }): void => {
+      socket.destroy();
+    };
+    server.on('checkContinue', (request) => request.socket.destroy());
+    server.on('checkExpectation', (request) => request.socket.destroy());
+    server.on('clientError', drop);
+    server.on('upgrade', drop);
+    server.on('connect', drop);
+    server.once('error', reject);
+    server.listen(port, address, () => {
+      server.off('error', reject);
+      server.on('error', () => undefined);
+      resolve({
+        close: () =>
+          new Promise((closed) => {
+            server.close(() => closed());
+            for (const socket of [...sockets]) socket.destroy();
+          }),
+      });
+    });
+  });
+}
+
+/** The real transport and answerer. A request is an `https:` one, its certificate checked
+ *  against the system's authorities (and `NODE_EXTRA_CA_CERTS`), with 30 s for its whole answer
+ *  of at most 256 KiB; no redirect is followed. The answerer holds at most 16 connections (one
+ *  more drops the oldest), gives each 5 s, and sends nothing Node would send by itself. */
+export function nodeAcmeDeps(): AcmeDeps {
+  return {
+    request: nodeRequest,
+    listen: nodeListen,
+    timer: (ms, run) => {
+      const timer = setTimeout(run, ms);
+      return () => clearTimeout(timer);
+    },
+  };
+}
