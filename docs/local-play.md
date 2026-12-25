@@ -3683,8 +3683,9 @@ exec systemd-run --user --scope --quiet --unit=<run> -p MemoryMax=2G -p MemorySw
 Three runs at once (E1 to E3), each with its own directory of worlds, the hosts on threads
 2 and 3, 4 and 5, 6 and 7, the commands and the scripts sampling them pinned to threads 26 to 31.
 A run is:
-`node monster-realm-server.cjs --dir <run> create <name>`, then `start <id> --access open --address
-<the machine's address>`, wait for its `serving` line, wait 60 seconds, then the window, sampled
+`node monster-realm-server.cjs --dir <run> create <name>`, then `start <id> --access open` (the
+machine has one address, which the command then listens on with no `--address`), wait for its
+`serving` line, wait 60 seconds, then the window, sampled
 as above every 5 seconds, with the command's processor time read from `/proc/<pid>/stat` and its
 resident memory from `/proc/<pid>/status` at each sample; then SIGTERM to the command. Nothing
 connected to any listener in a window.

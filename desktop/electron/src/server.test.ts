@@ -2026,6 +2026,42 @@ describe('serve, held at its last steps before friends', () => {
     await aborted;
     expectWentNoFurther(r, step.later);
   });
+
+  // The write of the time served alone: the host's exit ends the other step's wait by itself.
+  const [timeServed] = LAST_STEPS;
+
+  it.each([
+    'stop',
+    'abort',
+  ] as const)('[lpw-17.8] a %s stays unresolved while the step it ended is held', async (how) => {
+    const { r, serving, held } = await heldAtLastStep(timeServed);
+    const settled: string[] = [];
+    void serving.ended.then(() => settled.push('ended'));
+    const told = serving[how]().then(() => settled.push(how));
+    await soon(() => {
+      expect(r.calls('child.kill')).toHaveLength(1);
+    });
+    await settle();
+    // Only the held step is left to wait for.
+    expectAllStopped(r);
+    expect(settled).toEqual([]);
+    held.resolve();
+    await told;
+  });
+
+  it.each([
+    'stop',
+    'abort',
+  ] as const)('[lpw-17.8] a %s resolves after the serving has ended', async (how) => {
+    const { serving, held } = await heldAtLastStep(timeServed);
+    const settled: string[] = [];
+    void serving.ended.then(() => settled.push('ended'));
+    const told = serving[how]().then(() => settled.push(how));
+    await settle();
+    held.resolve();
+    await told;
+    expect(settled).toEqual(['ended', how]);
+  });
 });
 
 // --- backing up -------------------------------------------------------------------------------
