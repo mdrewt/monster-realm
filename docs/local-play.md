@@ -2608,6 +2608,15 @@ artefact with its SHA-256. The shell, the standalone server and the official dep
 publish that artefact by its hash. The artefact is the thing checked, because
 `spacetime describe --json` reads the same for every profile.
 
+**The desktop app's build records which release it is.** `RELEASE_ORDINAL` in
+`desktop/electron/build.mjs` is written to `module.json` beside the module's hash, and a release of
+the desktop app raises it by one in its own commit, whatever it changed. The app refuses to open a
+world that a build with a greater number published last, and upgrades one from a lower or equal
+number. A release that keeps the number of the one before it is treated as a rebuild of it, so the
+two publish over each other's worlds; nothing checks the number. A build from before the number
+existed lists a world that records one as unreadable, and offers only to delete it. See
+`docs/DECISIONS.md`, "A world's upgrade is undone from a copy, by one file's say".
+
 Every site that builds or publishes for anonymous play names `open_join`: in `justfile` (`build`,
 `publish`, the playtest recipes, and the first line of `just test`, `ci-fast` and the mutation
 recipes, since the module's own tests join), `scripts/smoke-republish.sh`, the local fallback of
