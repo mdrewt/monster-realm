@@ -2837,7 +2837,10 @@ the game and to update the game. The ordinal alone decides this, even when the r
 build's own, and the world stays listed and can be deleted. A lower, equal or absent ordinal is not
 refused: an absent one counts as older than every build, and equal ordinals with different hashes
 are two builds of one release, which upgrade in either direction. A world already on the build's
-module has no ordinal written by the open. A malformed `ordinal` makes `state.json` unreadable.
+module has no ordinal written by the open. A malformed `ordinal` makes `state.json` unreadable, and
+so does a key or a value the build does not know, whatever the ordinal beside it: the world is
+listed as one that cannot be read, opens for nobody and can be deleted. A release that adds to
+`state.json` is met by earlier builds that way, not with the newer-version refusal.
 
 Opening a published world that passes that check and whose `module` differs from the build's copies
 `data/` to a directory beside the worlds while no host runs, then, with the host up, writes
@@ -2849,16 +2852,16 @@ world; the open after it tries the upgrade again. The copy stays after a finishe
 newer whole copy replaces it or its world is deleted. The copy never holds the owner token, and no
 step asks the host to delete data.
 
-Whoever cuts a release raises `RELEASE_ORDINAL` by one in that release's own commit, for every
-release whatever it changes: a change to reducer logic alone or to content alone changes the
-module and has to be ordered too. The number is one sequence across every release line, never
-lowered and never used for two releases; lowering it would make every world published by a build
-with the higher number refuse to open. A release that forgets carries the number of the one before
-it, and the two are then indistinguishable from two builds of one release: each upgrades the
-other's worlds, so between those two the older publishes its module over a world the newer one
-played. Nothing checks the number. A fix released on an older release line keeps its line's number:
-it counts as equal against its own line, and the newer line's worlds are refused. A new highest
-number would let old-line code be published over a newer world.
+Whoever cuts a release of the newest release line raises `RELEASE_ORDINAL` by one in that release's
+own commit, whatever the release changes: a change to reducer logic alone or to content alone
+changes the module and has to be ordered too. A fix released on an older line keeps that line's
+number: it and the release it fixes are two builds of one release to each other, and it refuses the
+newer line's worlds; a new highest number would let old-line code be published over a newer world.
+No other two releases share a number, and the number is never lowered: lowering it would make every
+world published by a build with the higher number refuse to open. A release that forgets to raise
+it carries the number of the one before, and the two are then indistinguishable from two builds of
+one release: each upgrades the other's worlds, so between those two the older publishes its module
+over a world the newer one played. Nothing checks that a release raised it.
 
 **Why.** A hash says that two modules differ, not which is later. An older build that publishes over
 a newer world's data gives the player old rules and content with no notice, and the next real

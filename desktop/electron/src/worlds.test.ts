@@ -15,6 +15,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -1857,6 +1858,21 @@ describe('a world last played on a newer version of the game', () => {
       writeFileSync(join(world.dir, name, 'half'), 'half');
     }
     await expectRefusedUntouched(world);
+  });
+
+  // As a shell that died between the two renames of a restore leaves it.
+  it('[wr261225-a.1] is refused with no data directory, in the middle of a restore', async () => {
+    const world = worldWithBackup({ ...PLAYED_ON_NEW, upgrading: 'c3'.repeat(32) });
+    cpSync(world.backup, join(world.dir, 'data.restoring'), { recursive: true });
+    renameSync(world.data, join(world.dir, 'data.failed'));
+    await expectRefusedUntouched(world);
+    expect(existsSync(world.data)).toBe(false);
+  });
+
+  it('[wr261225-a.1] is refused when it was never published', async () => {
+    const world = worldWithBackup({ module: null, ordinal: OLD.ordinal + 1 });
+    await expectRefusedUntouched(world);
+    expect(existsSync(world.data)).toBe(true);
   });
 
   it('[wr261225-a.1] is refused with its certificate left as it was', async () => {

@@ -2,10 +2,10 @@
 // shell drew. `world.json` is the host's (./host); `state.json` holds the name the player gave,
 // the module the data was last published with and that build's release ordinal, while an upgrade
 // is unfinished the module it was moving to, and who the host lets join when the world is opened
-// to friends; `owner-token` is the
-// credential that published the world, kept for the user alone; `tls/` holds the world's key and certificate (./worldCert) and `tls/named` the
-// fingerprint the world was last told its name by. The copy of a world's data made before an
-// upgrade lives beside the worlds, never inside one, and holds neither the token nor the key.
+// to friends; `owner-token` is the credential that published the world, kept for the user alone;
+// `tls/` holds the world's key and certificate (./worldCert) and `tls/named` the fingerprint the
+// world was last told its name by. The copy of a world's data made before an upgrade lives beside
+// the worlds, never inside one, and holds neither the token nor the key.
 //
 // docs/DECISIONS.md "A world's upgrade is undone from a copy, by one file's say".
 import { execFileSync } from 'node:child_process';
@@ -52,7 +52,7 @@ export interface WorldState {
    *  database has been created. */
   readonly module: string | null;
   /** The release ordinal of the build that published `module` over the data; absent on a world
-   *  whose module was last published by a build that recorded none. */
+   *  never published, and on one whose module was last published by a build that recorded none. */
   readonly ordinal?: number;
   readonly lastPlayed: number | null;
   /** The module an unfinished upgrade was moving to: from the moment its publish may have

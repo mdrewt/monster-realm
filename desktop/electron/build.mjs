@@ -18,10 +18,11 @@ import { build } from 'esbuild';
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 
 /** Which release this build is, counted from 1. The app refuses to open a world a build with a
- *  greater ordinal published last, and upgrades one from a build with a lower or equal one. Every
- *  release raises it by one in its own commit, whatever the release changed; it is never lowered
- *  and never used for two releases. docs/DECISIONS.md "A world's upgrade is undone from a copy,
- *  by one file's say". */
+ *  greater ordinal published last; one from a build with a lower or equal ordinal it upgrades
+ *  when the module differs. Every release of the newest release line raises it by one in its own
+ *  commit, whatever the release changed; a fix released on an older line keeps that line's
+ *  number. It is never lowered. docs/DECISIONS.md "A world's upgrade is undone from a copy, by
+ *  one file's say". */
 const RELEASE_ORDINAL = 1;
 
 const refuse = (why) => {
