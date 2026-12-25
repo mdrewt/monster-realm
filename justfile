@@ -219,6 +219,21 @@ desktop-build module="": _desktop-unembed wasm desktop-install desktop-wasm
     # Written this way because bash before 4.4 calls an empty array unset under `set -u`.
     node electron/build.mjs ${embed[@]+"${embed[@]}"}
 
+# The standalone server package (docs/hosting.md): the server command, the module it creates and
+# upgrades worlds with, the `spacetimedb-standalone` binary from the directory of the `spacetime`
+# CLI on PATH, the client's production bundle and the rules crate's wasm build, put together in
+# desktop/dist/monster-realm-server/. Run it with `node monster-realm-server.cjs`. `module` is
+# `world` (the default: a package to give out) or `open_join` (anonymous play, for tests), as for
+# `desktop-build`, which runs first.
+server-package module="world": (desktop-build module)
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cli="$(spacetime --version | sed -n 's/^spacetime Path: //p')"
+    [ -n "$cli" ] || { echo "server-package: \`spacetime --version\` prints no path" >&2; exit 1; }
+    host="$(dirname "$cli")/spacetimedb-standalone"
+    case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) host="$host.exe" ;; esac
+    node desktop/electron/build.mjs --server-package={{quote(justfile_directory() / "desktop" / "dist" / "monster-realm-server")}} --host="$host"
+
 # The Tauri app (desktop/tauri/src-tauri, a Cargo workspace of its own with its own lock file).
 # It links the system webview: on Linux that is WebKitGTK 4.1 (Debian and Ubuntu:
 # libwebkit2gtk-4.1-dev), which `just ci` does not need and these recipes do. Its build embeds the
@@ -250,14 +265,14 @@ desktop-tauri-package: desktop-build
 
 # The desktop end-to-end spec through one shell's driver (`electron` or `tauri`), against a
 # loopback SpacetimeDB the spec's setup starts on a free port with its own data directory and stops
-# again; it needs the `spacetime` CLI and nothing running. The Electron app is built with the
-# `open_join` module embedded, which the worlds it creates in the spec are published with. `args`
-# go to Playwright. On Linux with no display it runs under `xvfb-run`. Electron's window is sandboxed: where the kernel refuses
+# again; it needs the `spacetime` CLI and nothing running. The Electron app and the server package
+# are built with the `open_join` module embedded, which the worlds they create in the spec are
+# published with. `args` go to Playwright. On Linux with no display it runs under `xvfb-run`. Electron's window is sandboxed: where the kernel refuses
 # unprivileged user namespaces (Ubuntu 24.04's AppArmor default) Electron exits at start, and
 # `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` allows them. The Tauri driver
 # runs on Linux and needs `tauri-driver` (`cargo install tauri-driver --locked`) and
 # `WebKitWebDriver` (Ubuntu 26.04: webkitgtk-webdriver; earlier releases: webkit2gtk-driver) on PATH.
-desktop-e2e shell *args: (desktop-build "open_join")
+desktop-e2e shell *args: (server-package "open_join")
     #!/usr/bin/env bash
     set -euo pipefail
     shell={{quote(shell)}}
