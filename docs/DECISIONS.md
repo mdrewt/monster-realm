@@ -4319,23 +4319,24 @@ Every order is recorded before its first request and counts as failed until it y
 for that name and key: after n failures in a row the running server waits `min(24 h, 15 min *
 2^(n-1))`, a start with nothing to serve asks once in 15 minutes at most, an order has 120 s, and
 after an issue the next is `min(1 h, a third of the certificate's life)` away, or half of what is
-left of its life, 24 h at most, when the certificate was due already as it was issued (a clock far
-ahead). A record that cannot be written places no order and counts nothing. A renewal is due at two
-thirds of the certificate's life. A renewal that fails leaves the certificate held being served,
-past its expiry too, and the world is never served in plaintext; the world's `dns:` name is removed
-when the authority refuses the name and when the certificate expires. The challenge answerer is open
-only while an authorization is pending and answers one path for one `Host`.
+left of its life (no less than that, 24 h at most) when the certificate was due already as it was
+issued (a clock far ahead). A record that cannot be written places no order and counts nothing. A
+renewal is due at two thirds of the certificate's life. A renewal that fails leaves the certificate
+held being served, past its expiry too, and the world is never served in plaintext; the world's
+`dns:` name is removed when the authority refuses the name and when the certificate expires. The
+challenge answerer is open only while an authorization is pending and answers one path for one
+`Host`.
 
 **Why.** The flow needed is one order for one name: a JWS over ES256, a certificate request with one
 name, and polling, all of which Node's `crypto` does. The maintained libraries bring an HTTP client
 and an ASN.1 and X.509 stack into a process that holds a world's keys and answers the internet, for
 code this small. `http-01` needs only the port the authority dials; `tls-alpn-01` would put a second
-certificate path on the world's own listener, and the DNS challenge needs a DNS provider's credentials. A
-host that restarts in a loop, a firewall that closes port 80, or a name that stopped resolving must
-not spend the authority's rate limits (Let's Encrypt allows an account five failed validations an
-hour for a name), so the count is kept on disk and written before the request, where a crash cannot
-lose it. An expired certificate is still served because the desktop app authenticates the key, not
-the dates, and the alternative is no server at all.
+certificate path on the world's own listener, and the DNS challenge needs a DNS provider's
+credentials. A host that restarts in a loop, a firewall that closes port 80, or a name that stopped
+resolving must not spend the authority's rate limits (Let's Encrypt allows an account five failed
+validations an hour for a name), so the count is kept on disk and written before the request, where
+a crash cannot lose it. An expired certificate is still served because the desktop app authenticates
+the key, not the dates, and the alternative is no server at all.
 
 **Rules out.** An ACME dependency for this flow; a new key per renewal (every invite would end); a
 contact address or a prompt for the terms (the command runs unattended); starting under the world's
