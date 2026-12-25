@@ -3728,10 +3728,11 @@ its address. For a pinned target the client keys its stored reconnect token on t
 the database name, not the address. Operator ruling, 2026-11-16,
 <https://github.com/mdrewt/monster-realm/issues/821>. Built: the client's `ws:` rule and its
 reconnect key, and in the Electron app each listed world's key and certificate, the pin, the host
-gate's TLS listener, and opening a world to friends with its door. The Tauri app refuses an address
-with a fingerprint. Not built: a browser joiner's password prompt, a certificate from a certificate
-authority, ACME and the standalone server's own TLS, and a browser's bind (`docs/local-play.md` §2,
-"The Electron app's encrypted transport").
+gate's TLS listener, and opening a world to friends with its door; in the standalone server, the
+same listener with the world's certificate or with a certificate and key the host gives as files
+(`docs/hosting.md`). The Tauri app refuses an address with a fingerprint. Not built: a browser
+joiner's password prompt, ACME, a certificate from a certificate authority in the app, and a
+browser's bind (`docs/local-play.md` §2, "The Electron app's encrypted transport").
 
 **Why.** The case that matters is a player hosting for friends over the internet, by bare IP or
 domain, the way Minecraft servers are run. A home host has no certificate a browser trusts, so
@@ -4276,3 +4277,28 @@ password (a holder of the password could then have identities made without limit
 door to the host, or letting the module check the password; the host itself listening beyond
 loopback; leaving a world on `password` across restarts; keeping the listener when the friends window
 is gone.
+
+## The standalone server is the app's hosting code with no window; it takes no password as an argument, and its backups hold no credential
+
+**Decision.** The server command (`desktop/electron/src/serverCli.ts` over `server.ts`) composes the
+modules the Electron app hosts with (`host.ts`, `hostGate.ts`, `worlds.ts`, `worldCert.ts`,
+`worldDoor.ts`, `openToFriends.ts`) in the order the app runs them, and owns no rule of its own: a
+rule the app kept in `main.ts` moved to the module that owns it, and where a module assumed a window
+or a player its contract says so (`FriendsDeps` with neither). Who may join and the world's password
+are asked before anything starts, on the terminal or as lines of input; no option and no environment
+variable carries a password. A stop waits for a creation or an upgrade in flight. `backup` copies
+`data/`, `world.json` and what `state.json` says of the data; `restore` needs the world's `keys/` and
+owner token already in its directory.
+
+**Why.** A host for friends and a host for a player's own game must not drift apart in what they let
+through: the gate, the door and the upgrade steps are the security and the data safety of both. A
+password in an argument or the environment is readable by other users of the computer (`ps`,
+`/proc`) and stays in shell history. An upgrade cut by a stop is undone at the next start and
+refuses that start once, which an operator's ordinary restart must not meet. Backups go to shared
+and off-site disks: one that held the owner token and the certificate key would hand whoever reads
+it the world and every invite's trust. The credentials do not change in play, so they are kept
+once, apart.
+
+**Rules out.** A server that reimplements a gate or a door rule; a `--password` option or variable;
+ending a publish to stop sooner; a backup that includes `keys/`, `owner-token`, `tls/` or
+`door-password`, and a restore that makes new ones (the players' tokens and the invites would end).

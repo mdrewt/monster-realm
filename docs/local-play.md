@@ -603,8 +603,9 @@ target keeps its `(uri, db)` key.
 
 **Not built:** a browser joiner's password prompt; `Allowlist` in the app and a source of tickets for
 the shell; a public name or address for a host behind a router; closing an admitted identity's
-connections when its admission is withdrawn (changing the password removes nobody); a certificate
-from a certificate authority, ACME and the standalone server's own TLS; a browser's bind.
+connections when its admission is withdrawn (changing the password removes nobody); in the app, a
+certificate from a certificate authority (the standalone server serves one its host gives it as
+files: `docs/hosting.md`); ACME; a browser's bind.
 
 **Run:** opening, joining and closing against the Electron app on Linux
 (`desktop/e2e/friends.spec.ts`).
