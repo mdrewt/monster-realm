@@ -266,8 +266,8 @@ Known gaps, each open to anyone who can reach the port:
   can, and so can one behind a forwarder that connects under its own address (a port proxy, a
   reverse tunnel), since the command then sees every connection as the forwarder's. The order then
   fails, the certificate held stays served, the domain's name is taken off the world until the next
-  certificate, and the next attempt follows the spacing in [A certificate for a
-  domain](#a-certificate-for-a-domain).
+  certificate, and the next attempt follows the spacing in
+  [A certificate for a domain](#a-certificate-for-a-domain).
 
 Under `Open` there is no check at all of who connects. The gate does not hide the host's address
 from the people it serves, and it does not filter traffic: a firewall or a provider's protection
