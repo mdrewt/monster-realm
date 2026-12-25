@@ -1,6 +1,13 @@
 // A world's key pair and certificate: made once, the same at every later call, repaired only from
 // the same key, and refused, never replaced, when the key cannot be used.
-import { createHash, createPublicKey, generateKeyPairSync, X509Certificate } from 'node:crypto';
+import { execFileSync, spawn } from 'node:child_process';
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  X509Certificate,
+} from 'node:crypto';
 import { once } from 'node:events';
 import {
   chmodSync,
@@ -26,15 +33,25 @@ import * as tls from 'node:tls';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type OpenSteps, WorldRefusal } from './host';
 import type { Endpoint } from './hostGate';
+import type { OwnerSession } from './publish';
 import {
   certificateFingerprint,
   ensureWorldCert,
   FINGERPRINT,
+  givenCertificate,
+  nameByCertificate,
+  readCertificateFile,
   selfSignedCertificate,
   type WorldCert,
   withWorldCert,
 } from './worldCert';
-import { nodeTokenDeps, type TokenDeps } from './worlds';
+import {
+  nodeTokenDeps,
+  nodeWorldFiles,
+  type PrepareDeps,
+  type TokenDeps,
+  type WorldPaths,
+} from './worlds';
 
 const FAULTS = vi.hoisted(() => ({
   /** The path a look at (`lstatSync`) fails, and the code it fails with. */
@@ -590,5 +607,283 @@ describe('withWorldCert', () => {
     expect(abort).not.toHaveBeenCalled();
     wrapped.abort?.();
     expect(abort).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('nameByCertificate', () => {
+  const ID = '0123456789abcdef';
+  const DB = `world-${ID}`;
+  const HOST: Endpoint = { address: '127.44.5.6', port: 40_123 };
+  /** Shaped as a token is; the fake host checks no signature. */
+  const OWNER_TOKEN = ['aGVhZA', 'Ym9keQ', 'c2lnbmVk'].join('.');
+
+  interface Named {
+    readonly db: string;
+    readonly token: string;
+    readonly names: readonly string[];
+  }
+
+  /** A world with its owner token and no certificate, and a host that notes what it is told. */
+  function rig() {
+    const root = temporaryDirectory();
+    const paths: WorldPaths = { worlds: join(root, 'worlds'), backups: join(root, 'backups') };
+    const dir = join(paths.worlds, ID);
+    mkdirSync(join(dir, 'keys'), { recursive: true });
+    writeFileSync(join(dir, 'world.json'), JSON.stringify({ db: DB, port: 23_456 }));
+    writeFileSync(join(dir, 'keys', 'id_ecdsa.pub'), 'the public key of the world');
+    writeFileSync(join(dir, 'owner-token'), OWNER_TOKEN, { mode: 0o600 });
+    const told: Named[] = [];
+    const opened: Endpoint[] = [];
+    const session: OwnerSession = {
+      minted: { identity: '44'.repeat(32), token: OWNER_TOKEN },
+      createDatabase: async () => undefined,
+      upgradeDatabase: async () => undefined,
+      syncContent: async () => undefined,
+      setAccess: async () => undefined,
+      ruleInForce: async () => 'open',
+      holdsAdmission: async () => false,
+      liveIdentities: async () => [],
+      checkAccountFor: async () => false,
+      nameWorld: async (db, token, names) => {
+        told.push({ db, token, names });
+      },
+      close: () => undefined,
+    };
+    const deps: PrepareDeps = {
+      files: nodeWorldFiles(),
+      tokens: TOKENS,
+      module: () => {
+        throw new WorldRefusal('no module is needed here');
+      },
+      nowMs: () => 0,
+      session: async (host) => {
+        opened.push(host);
+        return session;
+      },
+    };
+    return { dir, told, opened, name: () => nameByCertificate(paths, ID, HOST, deps) };
+  }
+
+  it("[lpw-17.1] tells the world, as its owner, its certificate's name", async () => {
+    const { dir, told, opened, name } = rig();
+    await name();
+    const fingerprint = certificateFingerprint(readFileSync(certPath(dir), 'utf8'));
+    expect(fingerprint).toMatch(FINGERPRINT);
+    expect(opened).toEqual([HOST]);
+    expect(told).toEqual([{ db: DB, token: OWNER_TOKEN, names: [`spki:${fingerprint}/${DB}`] }]);
+  });
+
+  it('[lpw-17.1] sends nothing the second time', async () => {
+    const { told, opened, name } = rig();
+    await name();
+    await name();
+    expect(opened).toHaveLength(1);
+    expect(told).toHaveLength(1);
+  });
+
+  it('[lpw-17.1] rejects and tells nothing without the owner token', async () => {
+    const { dir, told, name } = rig();
+    rmSync(join(dir, 'owner-token'));
+    await expect(name()).rejects.toBeInstanceOf(WorldRefusal);
+    expect(told).toEqual([]);
+  });
+
+  it('[lpw-17.1] rejects with why the certificate cannot be used, and asks no host', async () => {
+    const { dir, opened, name } = rig();
+    writeFileSync(join(dir, 'tls'), 'a file');
+    const words = refusalOf(() => ensureWorldCert(dir, TOKENS));
+    await expect(name()).rejects.toMatchObject({ message: words });
+    expect(opened).toEqual([]);
+  });
+});
+
+describe('readCertificateFile', () => {
+  const TEXT = selfSignedCertificate(newKey());
+
+  /** `path` is not read, by a reader that reads the good file beside it. */
+  function expectUnread(path: string): void {
+    const good = join(dirname(path), 'good.pem');
+    writeFileSync(good, TEXT);
+    expect(readCertificateFile(good)).toBe(TEXT);
+    expect(() => readCertificateFile(path)).toThrow();
+  }
+
+  it('[lpw-17.5] reads the text of a file', () => {
+    const path = join(temporaryDirectory(), 'cert.pem');
+    writeFileSync(path, TEXT);
+    expect(readCertificateFile(path)).toBe(TEXT);
+  });
+
+  posixIt('[lpw-17.5] reads through a link', () => {
+    const target = join(temporaryDirectory(), 'cert1.pem');
+    writeFileSync(target, TEXT);
+    const link = join(temporaryDirectory(), 'cert.pem');
+    symlinkSync(target, link);
+    expect(readCertificateFile(link)).toBe(TEXT);
+  });
+
+  it('[lpw-17.5] throws for a file that is not there', () => {
+    expectUnread(join(temporaryDirectory(), 'cert.pem'));
+  });
+
+  it('[lpw-17.5] throws for a directory', () => {
+    const path = join(temporaryDirectory(), 'cert.pem');
+    mkdirSync(path);
+    expectUnread(path);
+  });
+
+  it('[lpw-17.5] reads a file of 65536 bytes and throws for one of 65537', () => {
+    const path = join(temporaryDirectory(), 'cert.pem');
+    writeFileSync(path, TEXT.padEnd(65_536, '\n'));
+    expect(readCertificateFile(path)).toBe(TEXT.padEnd(65_536, '\n'));
+    writeFileSync(path, TEXT.padEnd(65_537, '\n'));
+    expect(() => readCertificateFile(path)).toThrow();
+  });
+
+  posixIt(
+    '[lpw-17.5] throws for a pipe without waiting on it',
+    () => {
+      const dir = temporaryDirectory();
+      const path = join(dir, 'cert.pem');
+      const waited = join(dir, 'waited');
+      execFileSync('mkfifo', [path]);
+      // A blocked open stops this whole thread, its timers with it: after 2 s another process says
+      // so and frees the pipe.
+      const script = 'sleep 2; : > "$2"; exec 3<> "$1"; sleep 2';
+      const child = spawn('sh', ['-c', script, 'sh', path, waited], { stdio: 'ignore' });
+      cleanups.push(async () => {
+        if (child.exitCode !== null || child.signalCode !== null) return;
+        const gone = once(child, 'exit');
+        child.kill('SIGKILL');
+        await gone;
+      });
+      expectUnread(path);
+      expect(existsSync(waited)).toBe(false);
+    },
+    10_000,
+  );
+});
+
+describe('givenCertificate', () => {
+  const CERT_AT = '/given/chain.pem';
+  const KEY_AT = '/given/private.pem';
+  const DAY = Date.UTC(2026, 11, 25);
+  const KEY = newKey();
+  const CERT = selfSignedCertificate(KEY);
+  const OTHER_CERT = selfSignedCertificate(newKey());
+  const WORDS = 'hunter2 is the word';
+
+  /** The two files; an absent one cannot be read. */
+  interface Files {
+    readonly cert?: string;
+    readonly key?: string;
+  }
+
+  function given({ cert, key }: Files, nowMs = DAY) {
+    const read = vi.fn((path: string): string => {
+      const text = path === CERT_AT ? cert : path === KEY_AT ? key : undefined;
+      if (text === undefined) throw new Error('no such file (test)');
+      return text;
+    });
+    return { read, take: () => givenCertificate(CERT_AT, KEY_AT, { read, nowMs: () => nowMs }) };
+  }
+
+  /** Why the files are refused, in a message that holds no line of either. */
+  function refused(files: Files, nowMs = DAY): string {
+    const message = refusalOf(given(files, nowMs).take);
+    const lines = [files.cert, files.key]
+      .flatMap((text) => (text ?? '').split('\n'))
+      // A PEM's last line may be a few characters that any words hold.
+      .filter((line) => line.length >= 8);
+    expect(lines.filter((line) => message.includes(line))).toEqual([]);
+    return message;
+  }
+
+  it('[lpw-17.5] gives the two texts as read, the certificate first and each once', () => {
+    const files = { cert: `${CERT}\n\n`, key: `${KEY}\n` };
+    const { read, take } = given(files);
+    expect(take()).toEqual({ certPem: files.cert, keyPem: files.key });
+    expect(read.mock.calls).toEqual([[CERT_AT], [KEY_AT]]);
+  });
+
+  it('[lpw-17.5] gives a chain file whole', () => {
+    const cert = `${CERT}${OTHER_CERT}`;
+    expect(given({ cert, key: KEY }).take()).toEqual({ certPem: cert, keyPem: KEY });
+  });
+
+  it('[lpw-17.5] refuses a chain file whose second certificate is the one over the key', () => {
+    expect(refused({ cert: `${OTHER_CERT}${CERT}`, key: KEY })).toContain('is not for the key');
+  });
+
+  it('[lpw-17.5] refuses a certificate that cannot be read, ahead of the key', () => {
+    const message = refused({});
+    expect(message).toContain('cannot be read');
+    expect(message).toContain(CERT_AT);
+    expect(message).not.toContain(KEY_AT);
+  });
+
+  it('[lpw-17.5] refuses a key that cannot be read', () => {
+    const message = refused({ cert: CERT });
+    expect(message).toContain('cannot be read');
+    expect(message).toContain(KEY_AT);
+  });
+
+  it.each([
+    { label: 'nothing', cert: '' },
+    { label: 'words', cert: WORDS },
+    { label: 'a private key', cert: KEY },
+    { label: 'a certificate cut short', cert: CERT.slice(0, 120) },
+  ])('[lpw-17.5] refuses a certificate file that holds $label', ({ cert }) => {
+    const message = refused({ cert, key: KEY });
+    expect(message).toContain('does not hold a PEM certificate');
+    expect(message).toContain(CERT_AT);
+  });
+
+  it.each([
+    { label: 'nothing', keyText: () => '' },
+    { label: 'words', keyText: () => WORDS },
+    { label: 'a certificate', keyText: () => CERT },
+    {
+      label: 'the public key',
+      keyText: () => createPublicKey(KEY).export({ type: 'spki', format: 'pem' }).toString(),
+    },
+    {
+      label: 'the key, encrypted',
+      keyText: () =>
+        createPrivateKey(KEY)
+          .export({
+            type: 'pkcs8',
+            format: 'pem',
+            cipher: 'aes-256-cbc',
+            passphrase: ['fern', 'moss'].join(' '),
+          })
+          .toString(),
+    },
+  ])('[lpw-17.5] refuses a key file that holds $label', ({ keyText }) => {
+    const message = refused({ cert: CERT, key: keyText() });
+    expect(message).toContain('does not hold a private key');
+    expect(message).toContain(KEY_AT);
+  });
+
+  it.each([
+    { label: 'the same kind', curve: 'prime256v1' },
+    { label: 'another kind', curve: 'secp384r1' },
+  ])('[lpw-17.5] refuses a certificate that is over another key, of $label', ({ curve }) => {
+    expect(refused({ cert: CERT, key: newKey(curve) })).toContain('is not for the key');
+  });
+
+  // The certificate is valid from the first second of 2020 to the last of 9999.
+  it('[lpw-17.5] refuses a certificate past its last second, and not in it', () => {
+    const end = Date.UTC(9999, 11, 31, 23, 59, 59);
+    const files = { cert: CERT, key: KEY };
+    expect(given(files, end).take()).toEqual({ certPem: CERT, keyPem: KEY });
+    expect(refused(files, Date.UTC(10_000, 0, 1))).toContain('expired');
+  });
+
+  it('[lpw-17.5] refuses a certificate before its first second, and not in it', () => {
+    const start = Date.UTC(2020, 0, 1);
+    const files = { cert: CERT, key: KEY };
+    expect(given(files, start).take()).toEqual({ certPem: CERT, keyPem: KEY });
+    expect(refused(files, start - 1)).toContain('not valid before');
   });
 });

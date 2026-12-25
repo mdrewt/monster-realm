@@ -32,7 +32,9 @@ import { ensureWorldCert, type WorldCert, withWorldCert } from './worldCert';
 import {
   type AccessRule,
   admitPlayer,
+  assertBuildHosts,
   CANNOT_OPEN,
+  CopyRefusal,
   type CreateDeps,
   changeRule,
   chromiumRefusesPort,
@@ -41,14 +43,17 @@ import {
   embeddedModule,
   inTurn,
   type KeptFile,
+  LISTED_OPEN_LIMIT_MS,
   listWorlds,
   nameWorld,
   newerRefusal,
+  newerRefusalAt,
   nodeCreateDeps,
   nodeTokenDeps,
   nodeWorldFiles,
   type PrepareDeps,
   parseWorldState,
+  putBack,
   readForUserAlone,
   readOwnerToken,
   recordAccess,
@@ -3395,4 +3400,256 @@ describe("a world's records", () => {
     },
     10_000,
   );
+});
+
+// --- what a world's own command asks as well ----------------------------------------------------
+
+/** `tree` with each entry's inode and the time it last changed: a rewrite of the same bytes
+ *  shows. */
+function entriesOf(root: string): Record<string, string> {
+  const found: Record<string, string> = {};
+  for (const [name, content] of Object.entries(tree(root))) {
+    const { ino, mtimeNs } = lstatSync(join(root, name), { bigint: true });
+    found[name] = `${ino} ${mtimeNs} ${content}`;
+  }
+  return found;
+}
+
+describe('LISTED_OPEN_LIMIT_MS', () => {
+  it('[lpw-17.1] is 300 seconds', () => {
+    expect(LISTED_OPEN_LIMIT_MS).toBe(300_000);
+  });
+});
+
+describe('assertBuildHosts', () => {
+  const NO_HOST = 'this build has no host to run a world with';
+
+  /** The path of a file where a build has its host. */
+  function hostBinary(): string {
+    const path = join(temporaryDirectory(), 'host');
+    writeFileSync(path, 'a program');
+    return path;
+  }
+
+  it('[lpw-17.1] lets a build through once it has read its module', () => {
+    const bytes = vi.fn(() => NEW.bytes());
+    expect(assertBuildHosts(hostBinary(), () => ({ ...NEW, bytes }))).toBeUndefined();
+    expect(bytes).toHaveBeenCalled();
+  });
+
+  it('[lpw-17.1] refuses a build with no host binary', () => {
+    const missing = join(temporaryDirectory(), 'host');
+    const message = thrownRefusal(() => assertBuildHosts(missing, () => NEW));
+    expect(message.startsWith(NO_HOST)).toBe(true);
+  });
+
+  it('[lpw-17.1] refuses a build that embeds no module, in its own words', () => {
+    const empty = temporaryDirectory();
+    const words = thrownRefusal(() => embeddedModule(empty));
+    expect(thrownRefusal(() => assertBuildHosts(hostBinary(), () => embeddedModule(empty)))).toBe(
+      words,
+    );
+  });
+
+  it('[lpw-17.1] refuses a build whose module is not the one on record, in its own words', () => {
+    const dir = temporaryDirectory();
+    const description = { sha256: NEW.sha256, profile: 'world', ordinal: NEW.ordinal };
+    writeFileSync(join(dir, 'module.json'), JSON.stringify(description));
+    writeFileSync(join(dir, 'module.wasm'), OLD.bytes());
+    const words = thrownRefusal(() => embeddedModule(dir).bytes());
+    expect(thrownRefusal(() => assertBuildHosts(hostBinary(), () => embeddedModule(dir)))).toBe(
+      words,
+    );
+  });
+});
+
+describe('newerRefusalAt', () => {
+  const ON_NEW: WorldState = {
+    name: 'My world',
+    module: NEW.sha256,
+    ordinal: NEW.ordinal,
+    lastPlayed: 1_000,
+  };
+
+  /** A directory under no worlds root that holds only a `state.json`, or nothing. */
+  function copyWith(text: string | undefined): string {
+    const dir = join(temporaryDirectory(), 'a copy');
+    mkdirSync(dir);
+    if (text !== undefined) writeFileSync(join(dir, 'state.json'), text);
+    return dir;
+  }
+
+  /** What it answers of `dir` in the build of `module`, having changed no entry there. */
+  function askedOnly(dir: string, module: () => EmbeddedModule = () => OLD): string | undefined {
+    const before = entriesOf(dir);
+    const answer = newerRefusalAt(dir, module);
+    expect(entriesOf(dir)).toEqual(before);
+    return answer;
+  }
+
+  it('[lpw-17.2] says of a copy from a newer build what is said of such a world', () => {
+    const world = makeWorld(ON_NEW);
+    const answer = askedOnly(copyWith(JSON.stringify(ON_NEW)));
+    expect(answer?.startsWith(`${CANNOT_OPEN}: `)).toBe(true);
+    expect(answer).toBe(newerRefusal(world.paths, world.id, () => OLD));
+  });
+
+  it.each([
+    { label: 'a newer build', state: ON_NEW, refused: true },
+    { label: 'this build', state: { ...ON_NEW, ordinal: OLD.ordinal }, refused: false },
+  ])('[lpw-17.2] equals newerRefusal for a listed world of $label', ({ state, refused }) => {
+    const world = makeWorld(state);
+    const answer = askedOnly(world.dir);
+    expect(answer !== undefined).toBe(refused);
+    expect(answer).toBe(newerRefusal(world.paths, world.id, () => OLD));
+  });
+
+  it.each([
+    { label: 'the same ordinal', ordinal: OLD.ordinal },
+    { label: 'a lower ordinal', ordinal: OLD.ordinal - 1 },
+    { label: 'no ordinal', ordinal: undefined },
+  ])('[lpw-17.2] says nothing of a copy with $label', ({ ordinal }) => {
+    expect(askedOnly(copyWith(JSON.stringify({ ...ON_NEW, ordinal })))).toBeUndefined();
+  });
+
+  it.each([
+    { label: 'missing', text: undefined },
+    { label: 'not JSON', text: '{' },
+  ])('[lpw-17.2] says nothing of a copy whose state.json is $label', ({ text }) => {
+    expect(askedOnly(copyWith(text))).toBeUndefined();
+  });
+
+  it('[lpw-17.2] says nothing in a build whose own module cannot be read', () => {
+    const module = (): EmbeddedModule => {
+      throw new WorldRefusal('this build embeds no module');
+    };
+    expect(askedOnly(copyWith(JSON.stringify(ON_NEW)), module)).toBeUndefined();
+  });
+});
+
+describe('putBack', () => {
+  interface Restorable {
+    readonly world: Fixture;
+    /** The copy to put in the place of the world's data. */
+    readonly from: string;
+    /** The state to record. */
+    readonly state: WorldState;
+  }
+
+  function restorable(): Restorable {
+    const world = makeWorld({ access: 'password', player: PLAYER });
+    const from = join(temporaryDirectory(), 'copy');
+    mkdirSync(join(from, 'replicas', '2'), { recursive: true });
+    mkdirSync(join(from, 'replicas', 'bare'));
+    writeFileSync(join(from, 'program-bytes'), NEW.sha256);
+    writeFileSync(join(from, 'replicas', '2', 'log'), Buffer.from([128, 10, 13, 255, 0]));
+    const state: WorldState = {
+      name: 'Another name',
+      module: NEW.sha256,
+      ordinal: NEW.ordinal,
+      lastPlayed: 2_000,
+    };
+    return { world, from, state };
+  }
+
+  const partOf = ({ dir }: Fixture, name: string): string => join(dir, name);
+
+  /** The world has the copy's data and the state, and neither working directory. */
+  function expectPutBack({ world, from, state }: Restorable): void {
+    expect(tree(world.data)).toEqual(tree(from));
+    expect(readFileSync(partOf(world, 'state.json'), 'utf8')).toBe(JSON.stringify(state));
+    expect(readdirSync(world.dir).sort()).toEqual([
+      'data',
+      'keys',
+      'owner-token',
+      'state.json',
+      'world.json',
+    ]);
+  }
+
+  it.each([
+    { label: 'in the place of the data there', present: true },
+    { label: 'where there is no data', present: false },
+  ])('[lpw-17.2] puts the copy $label and records the state', async ({ present }) => {
+    const given = restorable();
+    const { world, from, state } = given;
+    if (!present) rmSync(world.data, { recursive: true });
+    const kept = ['keys', 'owner-token', 'world.json'].map((name) => partOf(world, name));
+    const before = [from, ...kept].map(entriesOf);
+    await putBack(world.dir, from, state, nodeWorldFiles());
+    expectPutBack(given);
+    expect([from, ...kept].map(entriesOf)).toEqual(before);
+  });
+
+  it.each([
+    { label: 'with data there', present: true },
+    { label: 'with no data there', present: false },
+  ])('[lpw-17.2] takes its file steps in order $label', async ({ present }) => {
+    const { world, from, state } = restorable();
+    if (!present) rmSync(world.data, { recursive: true });
+    const { files, ops } = notedFiles();
+    await putBack(world.dir, from, state, files);
+    const [restoring, failed] = ['data.restoring', 'data.failed'].map((name) =>
+      partOf(world, name),
+    );
+    expect(ops).toEqual([
+      `removeTree ${restoring}`,
+      `removeTree ${failed}`,
+      `copyTree ${from} ${restoring}`,
+      ...(present ? [`rename ${world.data} ${failed}`] : []),
+      `rename ${restoring} ${world.data}`,
+      `writeWhole ${partOf(world, 'state.json')}`,
+      `removeTree ${failed}`,
+    ]);
+  });
+
+  it('[lpw-17.2] a copy that fails is a CopyRefusal that leaves data and state as they were', async () => {
+    const { world, from, state } = restorable();
+    const kept = [from, world.data, partOf(world, 'state.json')];
+    const before = kept.map(entriesOf);
+    const failure = await failureOf(putBack(world.dir, from, state, fullDisk()));
+    expect(failure).toBeInstanceOf(CopyRefusal);
+    expect((failure as CopyRefusal).message).toBe(diskFull().message);
+    expect(kept.map(entriesOf)).toEqual(before);
+    expect(existsSync(partOf(world, 'data.restoring'))).toBe(false);
+  });
+
+  it.each([
+    'removeTree',
+    'rename',
+    'writeWhole',
+  ] as const)('[lpw-17.2] a %s that fails is told as it is', async (step) => {
+    const { world, from, state } = restorable();
+    const error = diskFull();
+    const files: WorldFiles = {
+      ...nodeWorldFiles(),
+      [step]: async (): Promise<void> => {
+        throw error;
+      },
+    };
+    expect(await failureOf(putBack(world.dir, from, state, files))).toBe(error);
+  });
+
+  it('[lpw-17.2] cut at any file step, is completed by a second one from the same copy', async () => {
+    let steps: number | undefined;
+    for (let last = 1; steps === undefined && last <= 20; last += 1) {
+      const given = restorable();
+      const { world, from, state } = given;
+      const before = entriesOf(from);
+      const life = shellThatDies(world, last);
+      const failure = await failureOf(putBack(world.dir, from, state, life.files));
+      expect(entriesOf(from)).toEqual(before);
+      if (life.died()) {
+        expect(failure).toBeInstanceOf(Error);
+        await putBack(world.dir, from, state, nodeWorldFiles());
+        expect(entriesOf(from)).toEqual(before);
+      } else {
+        expect(failure).toBeUndefined();
+        steps = last - 1;
+      }
+      expectPutBack(given);
+    }
+    // Two removals, the copy, both renames, the state, the replaced data.
+    expect(steps).toBe(7);
+  }, 30_000);
 });

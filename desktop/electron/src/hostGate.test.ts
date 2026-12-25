@@ -23,8 +23,10 @@ import {
   type GateAnswer,
   type GateOptions,
   type GateWorld,
+  gameOrigin,
   gateAnswer,
   HOST_ISSUER,
+  isAuthority,
   PLAIN_MAX,
   PLAIN_PER_ADDRESS_MAX,
   sourceOf,
@@ -3390,5 +3392,76 @@ describe('listenBeyond, closing the world to friends', () => {
     expect((await postDoor(port, '{}')).status).toBe(200);
     await carriedUpgrades(port, UPGRADED_PER_ADDRESS_MAX);
     await expectUpgradeRefused(port);
+  });
+});
+
+// --- the names a world is reached by ------------------------------------------------------------
+
+describe('gameOrigin', () => {
+  it("[lpw-17.1] is the origin of a desktop shell's game page", () => {
+    expect(gameOrigin()).toBe('mr://app');
+  });
+});
+
+describe('isAuthority', () => {
+  it.each([
+    'play.example.org',
+    'play.example.org:21000',
+    '203.0.113.7:21000',
+  ])('[lpw-17.1] accepts %s', (name) => {
+    expect(isAuthority(name)).toBe(true);
+  });
+
+  it.each([
+    { label: 'an upper-case letter', name: 'Play.example.org' },
+    { label: 'the port a browser leaves out', name: 'play.example.org:443' },
+    { label: 'a path', name: 'play.example.org/world' },
+    { label: 'a space', name: 'play example.org' },
+    { label: 'userinfo', name: 'user@play.example.org' },
+    { label: 'nothing', name: '' },
+  ])('[lpw-17.1] refuses a name with $label', ({ name }) => {
+    expect(isAuthority(name)).toBe(false);
+  });
+});
+
+describe('listenBeyond, a second name', () => {
+  const SECOND = 'play.example.org:21000';
+
+  /** A listener that answers to its own address and to SECOND. */
+  async function openWithTwoNames(host: Endpoint): Promise<{ port: number; first: string }> {
+    const gate = await openGate(host);
+    const options = await beyondOptions();
+    const first = `127.0.0.1:${options.port}`;
+    await gate.listenBeyond({ ...options, names: [first, SECOND] });
+    return { port: options.port, first };
+  }
+
+  it('[lpw-17.1] is answered as the first is', async () => {
+    const host = await standInHost();
+    const { port, first } = await openWithTwoNames(host.endpoint);
+    const replies = [
+      await askTls(port, '/v1/ping', { Host: first }),
+      await askTls(port, '/v1/ping', { Host: SECOND }),
+    ];
+    const answer = { status: 200, body: '{"asked":"/v1/ping"}' };
+    expect(replies.map(({ status, body }) => ({ status, body }))).toEqual([answer, answer]);
+    expect(host.requests).toHaveLength(2);
+  });
+
+  it('[lpw-17.1] is the address its page connects to', async () => {
+    const host = await standInHost();
+    const { port } = await openWithTwoNames(host.endpoint);
+    const reply = await askTls(port, '/shell-config.js', { Host: SECOND });
+    expect(reply.status).toBe(200);
+    expect(reply.body).toBe(documentFor(SECOND));
+  });
+
+  it('[lpw-17.1] leaves a third refused with 403', async () => {
+    const host = await standInHost();
+    const { port } = await openWithTwoNames(host.endpoint);
+    const reply = await askTls(port, '/v1/ping', { Host: 'other.example.org:21000' });
+    expect(reply.status).toBe(403);
+    expect(host.requests).toEqual([]);
+    expect((await askTls(port, '/v1/ping', { Host: SECOND })).status).toBe(200);
   });
 });
