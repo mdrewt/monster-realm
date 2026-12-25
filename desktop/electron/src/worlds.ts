@@ -773,12 +773,14 @@ export function changeRule(
  *  Before the host starts: a world whose `state.json` records a release ordinal greater than this
  *  build's is refused ahead of every step below, with its data, the copy of its data and its
  *  `state.json` as they were: it was published last by a later release, and this build's module
- *  over it would be a downgrade. A world with a lower ordinal, an equal one or none goes on. A world whose `state.json` says an upgrade did not finish is restored from the
- *  copy of its data (every step repeatable, because the copy is the source and stays), and
- *  refused unless the module it is back on is this build's. A world never published has its
- *  half-made data removed. A world on another module has its data copied, the copy replacing the
- *  last one only once it is whole; nothing is marked yet, so a shell that dies here leaves the
- *  world as it was.
+ *  over it would be a downgrade. Whoever starts an opening asks `newerRefusal` first, so this
+ *  refusal is met only by a record that changed in between. A world with a lower ordinal, an
+ *  equal one or none goes on. A world whose `state.json` says an upgrade did not finish is
+ *  restored from the copy of its data (every step repeatable, because the copy is the source and
+ *  stays), and refused unless the module it is back on is this build's. A world never published
+ *  has its half-made data removed. A world on another module has its data copied, the copy
+ *  replacing the last one only once it is whole; nothing is marked yet, so a shell that dies here
+ *  leaves the world as it was.
  *
  *  With the host running: a new world gets its owner token (kept before anything is published),
  *  its database and its content, and is recorded as on this build's module and release ordinal

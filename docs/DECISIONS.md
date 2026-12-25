@@ -2830,19 +2830,23 @@ write, when the world is created and in the write that ends an upgrade. Every ot
 `state.json` keeps the ordinal it finds, so after a restore it names the release of the data put
 back.
 
-Opening a world whose `ordinal` is greater than the build's is refused before a restore, a removal
-of leftovers or a copy, and so before any publish or content sync; `data/`, the copy and
-`state.json` are unchanged. Two steps of an opening come before that refusal: a world with no
-usable certificate is given one under `tls/`, and a host that a dead shell left running on the
-world is stopped and its `host.json` removed. The player is told that the world was last played on
-a newer version of the game and to update the game. The ordinal alone decides this, even when the
-recorded hash is the build's own, and the world stays listed and can be deleted. A lower, equal or
+Opening a world whose `ordinal` is greater than the build's is refused before the opening starts,
+from the world's own button and from "Play and open to friends" alike: before its port is held,
+before a host that a dead shell left running on it is stopped and before a missing certificate is
+made. Nothing in the world's directory or in its copy changes, and no process is stopped. The
+opening's own steps hold the same refusal, ahead of a restore, a removal of leftovers or a copy, for
+a record that changed after it was asked. A host left running on such a world keeps running, with
+its `host.json`, until a build that opens the world stops it or the world is deleted. The player is
+told that the world was last played on a newer version of the game and to update the game. The
+ordinal alone decides this, even when the recorded hash is the build's own, and the world stays
+listed and can be deleted; deleting it stops a host left on it, as for any world. A lower, equal or
 absent ordinal is not refused: an absent one counts as older than every build, and equal ordinals
 with different hashes are two builds of one release, which upgrade in either direction. A world
-already on the build's module has no ordinal written by the open. A malformed `ordinal` makes `state.json` unreadable, and
-so does a key or a value the build does not know, whatever the ordinal beside it: the world is
-listed as one that cannot be read, opens for nobody and can be deleted. A release that adds to
-`state.json` is met by earlier builds that way, not with the newer-version refusal.
+already on the build's module has no ordinal written by the open. A malformed `ordinal` makes
+`state.json` unreadable, and so does a key or a value the build does not know, whatever the ordinal
+beside it: the world is listed as one that cannot be read, opens for nobody and can be deleted. A
+release that adds to `state.json` is met by earlier builds that way, not with the newer-version
+refusal.
 
 Opening a published world that passes that check and whose `module` differs from the build's copies
 `data/` to a directory beside the worlds while no host runs, then, with the host up, writes
@@ -2892,7 +2896,8 @@ builds of one release would differ, and a rebuilt old release would outrank a ne
 world with a greater ordinal because its hash is the build's own; raising the recorded ordinal when
 a world on the build's own module is opened (the record would stop naming the data's release, and a
 return to an earlier release with the identical module would be refused); a second check once the
-host runs (by then the host has written under `data/`).
+host runs (by then the host has written under `data/`); asking only inside the opening's steps (an
+opening has by then stopped a host left running and made a missing certificate).
 
 ## The Electron build embeds the module it is given by hash, and no other
 
