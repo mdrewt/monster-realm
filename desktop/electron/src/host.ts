@@ -666,7 +666,7 @@ const STDERR_TAIL_CHARS = 2_000;
 /** Control characters but the line break and the tab: the host's words go to a terminal. */
 const CONTROL = /[^\P{Cc}\n\t]/gu;
 
-function spawnHost(binary: string, args: readonly string[]): HostChild {
+function spawnHost(binary: string, args: readonly string[], detached = false): HostChild {
   // stderr goes to a file, not a pipe: a host must not be bound to the life of the shell that
   // reads it (a shell that died leaves a host the next start stops by its record).
   const logDir = mkdtempSync(join(tmpdir(), 'mr-host-'));
@@ -682,7 +682,11 @@ function spawnHost(binary: string, args: readonly string[]): HostChild {
   try {
     const log = openSync(logPath, 'w');
     try {
-      child = spawn(binary, [...args], { stdio: ['ignore', 'ignore', log], windowsHide: true });
+      child = spawn(binary, [...args], {
+        stdio: ['ignore', 'ignore', log],
+        windowsHide: true,
+        detached,
+      });
     } finally {
       closeSync(log);
     }
@@ -767,10 +771,12 @@ function get(endpoint: Endpoint, path: string): Promise<{ status: number; body: 
   });
 }
 
-/** The real `HostDeps`. */
-export function nodeHostDeps(): HostDeps {
+/** The real `HostDeps`. With `detached`, the host leads a process group of its own (a session of
+ *  its own on POSIX): a signal a terminal sends its foreground group reaches the caller alone,
+ *  which then stops the host itself. */
+export function nodeHostDeps(options: { readonly detached?: boolean } = {}): HostDeps {
   return {
-    spawn: spawnHost,
+    spawn: (binary, args) => spawnHost(binary, args, options.detached === true),
     identify: identifyProcess,
     kill: (pid, signal) => {
       try {

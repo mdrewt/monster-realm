@@ -39,7 +39,9 @@ A second computer has no way to reach that server. The host keeps the server and
 loopback (`--listen-addr 127.0.0.1:3000`, as above): plaintext `ws:` is allowed only to a loopback
 address ([`DECISIONS.md`](DECISIONS.md), "Private servers carry their own encryption"), and a server
 started by hand serves no encrypted transport. (The desktop app can open a world of its own to a
-second computer: [`local-play.md`](local-play.md) §2.) On this server both testers play at the
+second computer: [`local-play.md`](local-play.md) §2. The standalone server package serves one over
+`wss:` from a computer with no app: [`hosting.md`](hosting.md); no playtest has been run that way.)
+On this server both testers play at the
 host's computer, each in a browser tab or window of their own: every tab is a separate player
 (section 4). The keyboard goes to the window that has the focus, so the two take turns, or keep
 the two windows side by side and switch between them.

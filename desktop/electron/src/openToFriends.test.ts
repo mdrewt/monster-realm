@@ -3,6 +3,7 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -14,7 +15,7 @@ import {
 import { type NetworkInterfaceInfo, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { FriendsRequest } from '../../launcher/src/bridge';
+import type { FriendsRequest, FriendsStatus } from '../../launcher/src/bridge';
 import { worldEntryFromText } from '../../launcher/src/worldEntry';
 import { pinned_document } from './core';
 import { WorldRefusal } from './host';
@@ -23,14 +24,17 @@ import {
   createFriends,
   doorOwner,
   type Friends,
+  type FriendsDeps,
   friendsSettings,
   inviteText,
   lanAddresses,
   NO_FRIENDS_WINDOW,
   openRefusal,
+  passwordKept,
+  requestRefusal,
 } from './openToFriends';
 import type { OwnerSession } from './publish';
-import { certificateFingerprint, ensureWorldCert } from './worldCert';
+import { certificateFingerprint, ensureWorldCert, selfSignedCertificate } from './worldCert';
 import { type DoorAnswer, type HashPassword, keepPassword, keptPassword } from './worldDoor';
 import {
   type AccessRule,
@@ -202,6 +206,12 @@ interface RigOptions {
   readonly beside?: () => boolean;
   /** The build's module; it cannot be read when not given. */
   readonly module?: () => EmbeddedModule;
+  /** Served with no player and no window: neither `joined` nor `beside` is given. */
+  readonly alone?: boolean;
+  /** The host's own certificate and key. */
+  readonly certificate?: { readonly certPem: string; readonly keyPem: string };
+  /** The authority friends dial. */
+  readonly dialled?: string;
 }
 
 interface Told {
@@ -283,7 +293,8 @@ function rigFor(world: Fixture, options: RigOptions = {}) {
     },
   };
   const page = { dir: world.dir, files: ['index.html'] };
-  const friends: Friends = createFriends({
+  /** What an opening needs with no window beside it. */
+  const deps = {
     paths: world.paths,
     id: ID,
     host: HOST_AT,
@@ -297,11 +308,20 @@ function rigFor(world: Fixture, options: RigOptions = {}) {
     nowMs: () => NOW,
     page,
     addresses: () => [...ADDRESSES],
-    joined: options.joined ?? Promise.resolve(),
-    beside: options.beside ?? (() => true),
-  });
+    ...(options.certificate === undefined ? {} : { certificate: options.certificate }),
+    ...(options.dialled === undefined ? {} : { dialled: options.dialled }),
+  };
+  const friends: Friends =
+    options.alone === true
+      ? createFriends(deps)
+      : createFriends({
+          ...deps,
+          joined: options.joined ?? Promise.resolve(),
+          beside: options.beside ?? (() => true),
+        });
   return {
     friends,
+    deps,
     prepare,
     events,
     told,
@@ -1237,5 +1257,398 @@ describe('doorOwner', () => {
     const r = ownerOf(makeWorld(), { checked: false });
     expect(await r.owner.checkAccount(JOINER, TICKET)).toEqual({ checked: false });
     expect(r.checks).toEqual([{ identity: JOINER, ticket: TICKET }]);
+  });
+});
+
+// --- a world served with no player and no window ------------------------------------------------
+
+const NOT_AN_ADDRESS = "choose one of this computer's addresses to listen on";
+const STILL_LEAVING = 'players are still leaving; try again in a moment';
+
+const aloneFor = (world: Fixture, options: RigOptions = {}): ReturnType<typeof rigFor> =>
+  rigFor(world, { ...options, alone: true });
+
+/** The host's own key, and a chain file whose first certificate is over it. */
+function ownPair(): { readonly certPem: string; readonly keyPem: string } {
+  const newKey = (): string =>
+    generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+      .privateKey.export({ type: 'pkcs8', format: 'pem' })
+      .toString();
+  const keyPem = newKey();
+  return {
+    keyPem,
+    certPem: `${selfSignedCertificate(keyPem)}${selfSignedCertificate(newKey())}`,
+  };
+}
+
+/** What the invite of an open world holds. */
+function inviteOf(answer: FriendsStatus): unknown {
+  if (answer.open === null) throw new Error('the world is not open to friends');
+  return JSON.parse(answer.open.invite) as unknown;
+}
+
+const certMade = (world: Fixture): boolean => existsSync(join(world.dir, 'tls'));
+
+describe('requestRefusal', () => {
+  it.each(NO_CHOICE)('[lpw-17.7] asks the host to choose when access is $label', ({ request }) => {
+    expect(requestRefusal(request, ADDRESSES)).toBe(CHOOSE);
+  });
+
+  it('[lpw-17.7] asks for the choice before it looks at the address', () => {
+    const [{ request }] = NO_CHOICE;
+    expect(requestRefusal({ ...request, address: '203.0.113.9' }, ADDRESSES)).toBe(CHOOSE);
+  });
+
+  it.each(['open', 'password'] as const)('[lpw-17.7] wants a listed address under %s', (access) => {
+    expect(requestRefusal({ access, address: ADDRESS }, ADDRESSES)).toBeUndefined();
+    expect(requestRefusal({ access, address: '203.0.113.9' }, ADDRESSES)).toBe(NOT_AN_ADDRESS);
+    expect(requestRefusal({ access, address: ADDRESS }, [])).toBe(NOT_AN_ADDRESS);
+  });
+});
+
+describe('passwordKept', () => {
+  it('[lpw-17.7] is true once a password is kept', async () => {
+    const world = makeWorld();
+    expect(passwordKept(world.dir, TOKENS)).toBe(false);
+    await keepRight(world);
+    expect(passwordKept(world.dir, TOKENS)).toBe(true);
+  });
+
+  it('[lpw-17.7] is false for a record that cannot be used', async () => {
+    const world = makeWorld();
+    await keepRight(world);
+    writeFileSync(join(world.dir, 'door-password'), '{');
+    expect(passwordKept(world.dir, TOKENS)).toBe(false);
+  });
+});
+
+describe("openRefusal, with the host's own certificate", () => {
+  /** The module of the build that is asked. */
+  const BUILD: EmbeddedModule = {
+    sha256: 'b0'.repeat(32),
+    ordinal: 7,
+    bytes: () => {
+      throw new Error('no bytes are needed here');
+    },
+  };
+  const refusal = (world: Fixture, request: FriendsRequest, given = true): string | undefined =>
+    openRefusal(
+      world.paths,
+      ID,
+      request,
+      { tokens: TOKENS, module: () => BUILD },
+      ADDRESSES,
+      given,
+    );
+
+  /** Every entry of the world's directory: its bytes, its inode and when it last changed. */
+  function entriesOf(world: Fixture): Record<string, string> {
+    const names = ['.', ...readdirSync(world.dir, { recursive: true, encoding: 'utf8' })];
+    return Object.fromEntries(
+      names.map((name) => {
+        const path = join(world.dir, name);
+        const stat = lstatSync(path, { bigint: true });
+        const text = stat.isFile() ? readFileSync(path).toString('base64') : 'directory';
+        return [name, `${stat.ino} ${stat.mtimeNs} ${text}`];
+      }),
+    );
+  }
+
+  /** What is answered of `request`, having changed nothing of the world. */
+  function untouchedRefusal(world: Fixture, request: FriendsRequest): string | undefined {
+    const before = entriesOf(world);
+    const answer = refusal(world, request);
+    expect(entriesOf(world)).toEqual(before);
+    return answer;
+  }
+
+  it.each([
+    { access: 'open', request: OPEN },
+    { access: 'password', request: WITH_PASSWORD },
+  ])('[lpw-17.5] makes the world no certificate under $access', ({ request }) => {
+    const world = makeWorld();
+    expect(untouchedRefusal(world, request)).toBeUndefined();
+    expect(certMade(world)).toBe(false);
+    expect(refusal(world, request, false)).toBeUndefined();
+    expect(certMade(world)).toBe(true);
+  });
+
+  it("[lpw-17.5] does not refuse for the world's own damaged key", () => {
+    const world = makeWorld();
+    ensureWorldCert(world.dir, TOKENS);
+    writeFileSync(join(world.dir, 'tls', 'key.pem'), 'not one');
+    expect(untouchedRefusal(world, OPEN)).toBeUndefined();
+    expect(refusal(world, OPEN, false)).toBe(`${NO_CERTIFICATE}${certificateRefusal(world)}`);
+  });
+
+  it('[lpw-17.5] refuses a world of a newer version', () => {
+    const world = makeWorld({ ordinal: BUILD.ordinal + 1 });
+    const answer = untouchedRefusal(world, OPEN);
+    expect(answer?.startsWith(`${CANNOT_OPEN}: `)).toBe(true);
+    expect(answer).toBe(newerRefusal(world.paths, ID, () => BUILD));
+  });
+
+  it('[lpw-17.5] refuses no choice and a foreign address in their own words', () => {
+    const [{ request }] = NO_CHOICE;
+    expect(untouchedRefusal(makeWorld(), request)).toBe(CHOOSE);
+    const foreign: FriendsRequest = { access: 'open', address: '203.0.113.9' };
+    expect(untouchedRefusal(makeWorld(), foreign)).toBe(NOT_AN_ADDRESS);
+  });
+
+  it.each([
+    { label: 'none given and none kept', request: NO_PASSWORD },
+    { label: 'a short one', request: { ...NO_PASSWORD, password: RIGHT.slice(0, 7) } },
+  ])('[lpw-17.5] refuses a password that is $label as without one', ({ request }) => {
+    const answer = untouchedRefusal(makeWorld(), request);
+    expect(answer).toEqual(expect.stringMatching(/\S/));
+    expect(answer).toBe(refusal(makeWorld(), request, false));
+  });
+
+  it('[lpw-17.5] takes the password that is kept', async () => {
+    const world = makeWorld();
+    await keepRight(world);
+    expect(untouchedRefusal(world, NO_PASSWORD)).toBeUndefined();
+  });
+});
+
+describe('inviteText with no fingerprint', () => {
+  it('[lpw-17.5] is the address and the world alone, as the address form accepts it', () => {
+    const text = inviteText(ADDRESS, PORT, DB);
+    const entry = { uri: `wss://${ADDRESS}:${PORT}`, db: DB };
+    expect(JSON.parse(text)).toStrictEqual(entry);
+    expect(worldEntryFromText(text)).toStrictEqual({ ok: true, entry });
+  });
+});
+
+describe('Friends.open with no player and no window, under open', () => {
+  it('[lpw-17.1] tells the world the rule, reads it back, listens and records it', async () => {
+    const world = makeWorld();
+    const before = stateOf(world);
+    const r = aloneFor(world);
+    const answer = await r.friends.open(OPEN);
+    expect(r.events).toEqual(['told open', 'read back', 'listens']);
+    expect(r.told).toEqual([{ db: DB, token: OWNER_TOKEN, rule: 'open', admit: [] }]);
+    expect(stateOf(world)).toEqual({ ...before, access: 'open' });
+    expect(r.friends.status()).toEqual(answer);
+  });
+
+  it('[lpw-17.1] opens beside whoever is connected', async () => {
+    const r = aloneFor(makeWorld(), { live: [JOINER] });
+    await r.friends.open(OPEN);
+    expect(r.listeners()).toBe(1);
+  });
+
+  it('[lpw-17.1] closed while the world is told its rule, never listens', async () => {
+    const telling = waiting();
+    const r = aloneFor(makeWorld(), { telling: () => telling.promise });
+    const refused = refusalOf(r.friends.open(OPEN));
+    await soon(() => expect(r.told).toHaveLength(1));
+    const close = r.friends.close();
+    telling.resolve();
+    expect(await refused).toBe(CLOSED_MEANWHILE);
+    await close;
+    await settle();
+    expect(r.asked).toEqual([]);
+    expect(r.friends.status().open).toBeNull();
+  });
+
+  it('[lpw-17.1] closed while it starts to listen, leaves no listener', async () => {
+    const listening = waiting();
+    const r = aloneFor(makeWorld(), { listening: () => listening.promise });
+    const refused = refusalOf(r.friends.open(OPEN));
+    await soon(() => expect(r.asked).toHaveLength(1));
+    const close = r.friends.close();
+    listening.resolve();
+    expect(await refused).toBe(CLOSED_MEANWHILE);
+    await close;
+    expect(r.listeners()).toBe(0);
+  });
+});
+
+describe('Friends.open with no player and no window, under password', () => {
+  it.each(NO_CHOICE)('[lpw-17.7] opens nothing when access is $label', async ({ request }) => {
+    const world = makeWorld();
+    const before = stateOf(world);
+    const r = aloneFor(world);
+    expect(await refusalOf(r.friends.open(request))).toBe(CHOOSE);
+    expectNothingDone(world, r, before);
+  });
+
+  it('[lpw-17.7] admits nobody when no player is on record, and then listens', async () => {
+    const world = makeWorld();
+    const before = stateOf(world);
+    const r = aloneFor(world);
+    await r.friends.open(WITH_PASSWORD);
+    expect(r.told).toEqual([{ db: DB, token: OWNER_TOKEN, rule: 'password', admit: [] }]);
+    expect(r.events).toEqual(['told password', 'read back', 'listens']);
+    expect(stateOf(world)).toEqual({ ...before, access: 'password' });
+  });
+
+  it('[lpw-17.7] keeps the password as its record, not its text', async () => {
+    const world = makeWorld();
+    await aloneFor(world).friends.open(WITH_PASSWORD);
+    const record = keptPassword(world.dir, TOKENS);
+    if (record === undefined) throw new Error('no password was kept');
+    expect(Buffer.from(record.hash)).toEqual(Buffer.from(await hash(RIGHT, record.salt)));
+    expect(readFileSync(join(world.dir, 'door-password'), 'utf8')).not.toContain(RIGHT);
+  });
+
+  it('[lpw-17.7] opens with the password that is kept', async () => {
+    const world = makeWorld();
+    await keepRight(world);
+    const before = readFileSync(join(world.dir, 'door-password'));
+    const r = aloneFor(world);
+    await r.friends.open(NO_PASSWORD);
+    expect(r.listeners()).toBe(1);
+    expect(readFileSync(join(world.dir, 'door-password'))).toEqual(before);
+  });
+
+  it('[lpw-17.7] opens nothing with no password given and none kept', async () => {
+    const world = makeWorld();
+    const before = stateOf(world);
+    const r = aloneFor(world);
+    const words = openRefusal(makeWorld().paths, ID, NO_PASSWORD, r.prepare, ADDRESSES);
+    expect(await refusalOf(r.friends.open(NO_PASSWORD))).toBe(words);
+    expectNothingDone(world, r, before);
+  });
+
+  it('[lpw-17.7] admits the player on record, who may be connected', async () => {
+    const r = aloneFor(makeWorld({ player: PLAYER }), { live: [PLAYER] });
+    await r.friends.open(WITH_PASSWORD);
+    expect(r.told.map(({ rule, admit }) => [rule, admit])).toEqual([['password', [PLAYER]]]);
+    expect(r.listeners()).toBe(1);
+  });
+
+  it('[lpw-17.7] opens beside the owner, who may stay', async () => {
+    const r = aloneFor(makeWorld(), { live: [OWNER] });
+    await r.friends.open(WITH_PASSWORD);
+    expect(r.told.map(({ admit }) => admit)).toEqual([[]]);
+    expect(r.listeners()).toBe(1);
+  });
+
+  it.each([
+    { label: 'no player is on record', state: {}, others: [OWNER] },
+    { label: 'the player on record is there', state: { player: PLAYER }, others: [OWNER, PLAYER] },
+  ])('[lpw-17.7] waits for a stranger to leave while $label', async ({ state, others }) => {
+    const live = [...others, JOINER];
+    const r = aloneFor(makeWorld(state), { live });
+    expect(await refusalOf(r.friends.open(WITH_PASSWORD))).toBe(STILL_LEAVING);
+    expect(r.events).toEqual([]);
+    expect(r.asked).toEqual([]);
+    live.pop();
+    await r.friends.open(WITH_PASSWORD);
+    expect(r.listeners()).toBe(1);
+  });
+
+  it('[lpw-17.7] never listens when the world does not hold the rule it was told', async () => {
+    const r = aloneFor(makeWorld(), { holds: 'open' });
+    await refusalOf(r.friends.open(WITH_PASSWORD));
+    expect(r.told.map(({ rule }) => rule)).toEqual(['password']);
+    expect(r.asked).toEqual([]);
+  });
+
+  it('[lpw-17.7] closed while it asks who is connected, changes nothing', async () => {
+    const world = makeWorld();
+    const before = stateOf(world);
+    const asking = waiting();
+    const answer = waiting();
+    const r = aloneFor(world, {
+      counting: () => {
+        asking.resolve();
+        return answer.promise;
+      },
+    });
+    const refused = refusalOf(r.friends.open(WITH_PASSWORD));
+    // An opening that ends before it asks is told by its refusal.
+    await Promise.race([asking.promise, refused]);
+    const close = r.friends.close();
+    answer.resolve();
+    expect(await refused).toBe(CLOSED_MEANWHILE);
+    await close;
+    expect(r.events).toEqual([]);
+    expect(stateOf(world)).toEqual(before);
+    expect(keptPassword(world.dir, TOKENS)).toBeUndefined();
+  });
+});
+
+describe("Friends.open with the host's own certificate", () => {
+  it('[lpw-17.5] serves the pair byte for byte and makes the world none', async () => {
+    const world = makeWorld();
+    const certificate = ownPair();
+    const r = aloneFor(world, { certificate });
+    await r.friends.open(OPEN);
+    expect(r.asked).toHaveLength(1);
+    expect(r.asked[0].certPem).toBe(certificate.certPem);
+    expect(r.asked[0].keyPem).toBe(certificate.keyPem);
+    expect(certMade(world)).toBe(false);
+  });
+
+  it("[lpw-17.5] opens a world whose own key is damaged, and leaves that key's file", async () => {
+    const world = makeWorld();
+    ensureWorldCert(world.dir, TOKENS);
+    const path = join(world.dir, 'tls', 'key.pem');
+    writeFileSync(path, 'not one');
+    const certificate = ownPair();
+    const r = aloneFor(world, { certificate });
+    await r.friends.open(OPEN);
+    expect(r.asked.map(({ certPem }) => certPem)).toEqual([certificate.certPem]);
+    expect(readFileSync(path, 'utf8')).toBe('not one');
+  });
+
+  it('[lpw-17.5] under open gives an invite with no fingerprint', async () => {
+    const r = aloneFor(makeWorld(), { certificate: ownPair() });
+    const answer = await r.friends.open(OPEN);
+    expect(inviteOf(answer)).toStrictEqual({ uri: `wss://${ADDRESS}:${PORT}`, db: DB });
+  });
+
+  it("[lpw-17.5] under password gives an invite with that certificate's fingerprint", async () => {
+    const world = makeWorld();
+    const certificate = ownPair();
+    const fingerprint = certificateFingerprint(certificate.certPem);
+    expect(fingerprint).toMatch(/^[0-9a-f]{64}$/);
+    const answer = await aloneFor(world, { certificate }).friends.open(WITH_PASSWORD);
+    expect(inviteOf(answer)).toStrictEqual({
+      uri: `wss://${ADDRESS}:${PORT}`,
+      db: DB,
+      fingerprint,
+    });
+    expect(certMade(world)).toBe(false);
+  });
+});
+
+describe('Friends.open with a name friends dial', () => {
+  const LISTENED = `${ADDRESS}:${PORT}`;
+
+  it.each([
+    {
+      label: 'a name and a port',
+      dialled: 'play.example.org:21000',
+      names: [LISTENED, 'play.example.org:21000'],
+    },
+    { label: 'a bare name', dialled: 'play.example.org', names: [LISTENED, 'play.example.org'] },
+    { label: 'the address listened on', dialled: LISTENED, names: [LISTENED] },
+  ])('[lpw-17.5] answers to it and gives it in the invite: $label', async ({ dialled, names }) => {
+    const world = makeWorld();
+    const r = aloneFor(world, { dialled });
+    const answer = await r.friends.open(OPEN);
+    const { fingerprint } = ensureWorldCert(world.dir, TOKENS);
+    expect(r.asked).toHaveLength(1);
+    expect(r.asked[0]).toMatchObject({ address: ADDRESS, port: PORT });
+    expect(r.asked[0].names).toEqual(names);
+    expect(inviteOf(answer)).toStrictEqual({ uri: `wss://${dialled}`, db: DB, fingerprint });
+  });
+});
+
+describe('FriendsDeps, as the shell gives them', () => {
+  it('[lpw-17.1] opens only beside the friends window it was given', async () => {
+    const { deps, listeners } = aloneFor(makeWorld());
+    let beside = false;
+    const shell: FriendsDeps = { ...deps, joined: Promise.resolve(), beside: () => beside };
+    const friends = createFriends(shell);
+    expect(await refusalOf(friends.open(OPEN))).toBe(NO_FRIENDS_WINDOW);
+    expect(listeners()).toBe(0);
+    beside = true;
+    await friends.open(OPEN);
+    expect(listeners()).toBe(1);
   });
 });

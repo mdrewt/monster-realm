@@ -23,10 +23,12 @@ import { renderShellConfigScript } from '../../../client/src/net/shellDocument';
 import {
   content_security_policy,
   content_type,
+  game_scheme,
   permissions_policy,
   served_file,
   world_origin,
 } from './core';
+import { APP_HOST } from './origin';
 import type { Door } from './worldDoor';
 
 /** The largest token the gate reads, in bytes. */
@@ -554,8 +556,14 @@ function refuseUpgrade(socket: Duplex, status: number, headers: Headers): void {
 
 const validPort = (port: number): boolean => Number.isInteger(port) && port >= 1 && port <= 65_535;
 
+/** The game page's origin under a desktop shell: the origin a gate is given, by the shell that
+ *  hosts a world and by a world served with no shell alike, since a friend's shell sends it. */
+export function gameOrigin(): string {
+  return `${game_scheme()}://${APP_HOST}`;
+}
+
 /** Whether `name` is an authority as a browser writes it in `Host` for a `wss:` page. */
-function isAuthority(name: string): boolean {
+export function isAuthority(name: string): boolean {
   if (typeof name !== 'string' || name.endsWith(':443')) return false;
   try {
     return world_origin(`wss://${name}`) === `wss://${name}`;

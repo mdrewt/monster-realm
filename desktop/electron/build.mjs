@@ -9,8 +9,25 @@
 // dist/module/module.json, after checking that the file has that hash and says it is that
 // profile. With no `--module` the app embeds none, and a module an earlier build left is removed:
 // nothing stands in for a module that was not named.
+//
+// Every build also bundles the standalone server command (src/serverCli.ts) to dist/server.cjs,
+// and fails if anything it imports reaches `electron` or `steamworks.js`: the command runs under
+// plain Node. `--server-package=<dir> --host=<spacetimedb-standalone>` builds nothing: it puts
+// what the last build left, the host binary, the client's production bundle and the rules crate's
+// wasm build together in <dir> as the server package (docs/hosting.md), and refuses when that
+// build embedded no module or a part is missing.
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { build } from 'esbuild';
@@ -35,9 +52,63 @@ const { values: named } = parseArgs({
     module: { type: 'string' },
     'module-sha256': { type: 'string' },
     'module-profile': { type: 'string' },
+    'server-package': { type: 'string' },
+    host: { type: 'string' },
   },
 });
 const moduleDir = here('./dist/module');
+
+/** The server package in `dir`: the command's file at its top, and under `lib/server` the bundle
+ *  with the module, the host and the page at the places the command looks for them beside itself
+ *  (src/serverCli.ts). The rules crate's wasm build sits where the bundle resolves it from: two
+ *  directories above the bundle (src/core.ts). */
+function assembleServerPackage(dir, host) {
+  if (host === undefined)
+    refuse('--server-package needs --host=<the spacetimedb-standalone binary>');
+  // The directory is emptied first, so it is one of that name and no other.
+  if (basename(dir) !== 'monster-realm-server') {
+    refuse('--server-package takes a directory named monster-realm-server');
+  }
+  const parts = {
+    bundle: here('./dist/server.cjs'),
+    module: moduleDir,
+    host,
+    page: here('../../client/dist'),
+    rules: here('../shell-core-wasm/pkg'),
+  };
+  for (const part of [parts.bundle, `${moduleDir}/module.json`, `${moduleDir}/module.wasm`]) {
+    if (!existsSync(part)) {
+      refuse(`${part} is missing: build with a module first (just server-package)`);
+    }
+  }
+  for (const part of [
+    parts.host,
+    `${parts.page}/index.html`,
+    `${parts.rules}/shell_core_wasm.js`,
+  ]) {
+    if (!existsSync(part)) refuse(`${part} is missing`);
+  }
+  const lib = join(dir, 'lib', 'server');
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(join(lib, 'host'), { recursive: true });
+  copyFileSync(parts.bundle, join(lib, 'server.cjs'));
+  cpSync(parts.module, join(lib, 'module'), { recursive: true });
+  const binary = join(lib, 'host', basename(host));
+  copyFileSync(host, binary);
+  chmodSync(binary, 0o755);
+  cpSync(parts.page, join(lib, 'page'), { recursive: true });
+  cpSync(parts.rules, join(dir, 'shell-core-wasm', 'pkg'), { recursive: true });
+  writeFileSync(join(dir, 'monster-realm-server.cjs'), "require('./lib/server/server.cjs');\n");
+  const { sha256, profile } = JSON.parse(readFileSync(`${moduleDir}/module.json`, 'utf8'));
+  console.log(`desktop build: server package in ${dir}, with the ${profile} module ${sha256}`);
+}
+
+if (named['server-package'] !== undefined) {
+  assembleServerPackage(named['server-package'], named.host);
+  process.exit(0);
+}
+if (named.host !== undefined) refuse('--host was given with no --server-package');
+
 /** The checked module, written last of all: a build that fails leaves none beside the app. */
 let embed;
 rmSync(moduleDir, { recursive: true, force: true });
@@ -74,15 +145,14 @@ if (named.module === undefined) {
   embed = { bytes, sha256, profile };
 }
 
-const shared = {
-  outdir: here('./dist'),
-  outExtension: { '.js': '.cjs' },
+const common = {
   bundle: true,
   platform: 'node',
   format: 'cjs',
   target: 'node22',
   logLevel: 'info',
 };
+const shared = { ...common, outdir: here('./dist'), outExtension: { '.js': '.cjs' } };
 
 await build({
   ...shared,
@@ -92,6 +162,30 @@ await build({
   // as `__filename`.
   define: { 'import.meta.url': '__mrFileUrl' },
   banner: { js: "const __mrFileUrl = require('node:url').pathToFileURL(__filename).href;" },
+});
+
+// The server command: the same rules as the main process, and nothing of a shell's windows.
+await build({
+  ...common,
+  stdin: {
+    contents: "import { run } from './src/serverCli.ts';\nrun();\n",
+    resolveDir: here('.'),
+    sourcefile: 'server-entry.ts',
+    loader: 'ts',
+  },
+  outfile: here('./dist/server.cjs'),
+  define: { 'import.meta.url': '__mrFileUrl' },
+  banner: { js: "const __mrFileUrl = require('node:url').pathToFileURL(__filename).href;" },
+  plugins: [
+    {
+      name: 'no-shell-imports',
+      setup(bundle) {
+        bundle.onResolve({ filter: /^(electron|steamworks\.js)(\/|$)/ }, ({ path, importer }) => ({
+          errors: [{ text: `the server command must not import ${path} (from ${importer})` }],
+        }));
+      },
+    },
+  ],
 });
 
 // No banner: the sandbox gives a preload `electron` and no Node module.
