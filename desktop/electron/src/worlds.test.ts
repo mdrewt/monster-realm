@@ -2408,14 +2408,45 @@ describe('nameWorld', () => {
     expect(readFileSync(named, 'utf8')).toBe(fingerprint);
   });
 
-  it('[lpw-48.3] keeps the record when the host refuses to take a further name back', async () => {
+  it('[lpw-48.3] has no record while the host is told to take a further name back', async () => {
     const { world, fingerprint, named } = certified();
-    const record = `${fingerprint}\n${SECOND}`;
-    writeFileSync(named, record);
+    writeFileSync(named, `${fingerprint}\n${SECOND}`);
+    const seen: boolean[] = [];
+    const host = fakeHost(world, {
+      onCall: () => {
+        seen.push(existsSync(named));
+      },
+    });
+    await name(world, host, fingerprint);
+    expect(seen).toEqual([false]);
+  });
+
+  it('[lpw-48.3] leaves no record when the host refuses to take a further name back', async () => {
+    const { world, fingerprint, named } = certified();
+    writeFileSync(named, `${fingerprint}\n${SECOND}`);
     const host = fakeHost(world, { refuse: 'nameWorld' });
     expect(await failureOf(name(world, host, fingerprint))).toBeInstanceOf(Error);
     expect(sent(host)).toHaveLength(1);
-    expect(readFileSync(named, 'utf8')).toBe(record);
+    expect(existsSync(named)).toBe(false);
+  });
+
+  it('[lpw-48.3] takes a further name back after the host refused to once', async () => {
+    const { world, fingerprint, named } = certified();
+    writeFileSync(named, `${fingerprint}\n${SECOND}`);
+    await failureOf(name(world, fakeHost(world, { refuse: 'nameWorld' }), fingerprint));
+    const host = fakeHost(world);
+    await name(world, host, fingerprint);
+    expect(sent(host)).toEqual([[`spki:${fingerprint}/world-${ID}`]]);
+    expect(readFileSync(named, 'utf8')).toBe(fingerprint);
+  });
+
+  it('[lpw-48.3] keeps a record of a fingerprint alone when the host refuses another', async () => {
+    const { world, fingerprint, named } = certified();
+    writeFileSync(named, OTHER_FINGERPRINT);
+    const host = fakeHost(world, { refuse: 'nameWorld' });
+    expect(await failureOf(name(world, host, fingerprint))).toBeInstanceOf(Error);
+    expect(sent(host)).toHaveLength(1);
+    expect(readFileSync(named, 'utf8')).toBe(OTHER_FINGERPRINT);
   });
 });
 

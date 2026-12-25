@@ -17,10 +17,21 @@ import {
 } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { type AddressInfo, createServer, connect as netConnect, type Server } from 'node:net';
+import {
+  type AddressInfo,
+  createServer,
+  connect as netConnect,
+  type Server,
+  type Socket,
+} from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
-import { type SecureVersion, type TLSSocket, connect as tlsConnect } from 'node:tls';
+import {
+  createServer as createTlsServer,
+  type SecureVersion,
+  type TLSSocket,
+  connect as tlsConnect,
+} from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 import { shellDriver } from './driver';
@@ -30,9 +41,10 @@ import { shellDriver } from './driver';
 // sockets to this computer's own network address, the files under the world's directory, and SQL
 // asked of the world's host as its owner.
 //
-// Each test has its own Pebble, world and domain name, and ends everything it started. No name
-// leaves this computer: Pebble asks a DNS answerer of the test. Linux only (/proc). No fixed
-// sleep: every wait polls a predicate with a bound.
+// Each test has its own authority (Pebble, or a TLS server of the test where the authority must
+// misbehave), world and domain name, and ends everything it started. No name leaves this computer:
+// Pebble asks a DNS answerer of the test. Linux only (/proc). No fixed sleep: every wait polls a
+// predicate with a bound.
 
 /** This computer's first IPv4 address beyond loopback: the one the worlds are opened on. */
 const LAN =
@@ -66,6 +78,8 @@ const DOCKER_MS = 180_000;
 const OPEN_MS = 40_000;
 /** How long a command that was told to stop, or that does one thing, may take to exit. */
 const EXIT_MS = 20_000;
+/** How long a start told to stop while the authority owes it an answer may take to exit. */
+const CUT_SHORT_MS = 15_000;
 /** How long one request or connection may take. */
 const REQUEST_MS = 15_000;
 /** How long Pebble may take to answer its first request. */
@@ -1035,6 +1049,55 @@ async function startPebble(validityPeriod: number, address = LAN): Promise<Pebbl
   };
 }
 
+interface FakeAuthority extends Authority {
+  /** How many connections were made to it. */
+  connections(): number;
+  /** When its last whole request arrived, in wall-clock ms. */
+  askedAt(): number | undefined;
+}
+
+/** An authority on 127.0.0.1 that shows Pebble's own certificate and does `answer` with each
+ *  connection a whole request arrived on, and nothing else. */
+async function startFake(answer: (socket: TLSSocket) => void): Promise<FakeAuthority> {
+  const [port, challengePort] = await freePorts(2);
+  const own = join(pebbleDir(), 'test', 'certs', 'localhost');
+  const held = new Set<Socket>();
+  let connections = 0;
+  let askedAt: number | undefined;
+  const server = createTlsServer(
+    { cert: readFileSync(join(own, 'cert.pem')), key: readFileSync(join(own, 'key.pem')) },
+    (socket) => {
+      let got = '';
+      socket.on('error', () => undefined);
+      socket.on('data', (chunk: Buffer) => {
+        got += chunk.toString('latin1');
+        if (!got.endsWith('\r\n\r\n')) return;
+        askedAt = Date.now();
+        answer(socket);
+      });
+    },
+  );
+  server.on('tlsClientError', () => undefined);
+  server.on('connection', (socket: Socket) => {
+    connections += 1;
+    held.add(socket);
+    socket.on('error', () => undefined);
+    socket.on('close', () => held.delete(socket));
+  });
+  closers.push(() => {
+    server.close();
+    for (const socket of held) socket.destroy();
+  });
+  server.listen(port, '127.0.0.1');
+  await emitted(server, 'listening');
+  return {
+    directory: `https://localhost:${port}/dir`,
+    challengePort,
+    connections: () => connections,
+    askedAt: () => askedAt,
+  };
+}
+
 // --- Hooks ----------------------------------------------------------------------------------
 
 test.beforeAll(() => {
@@ -1266,6 +1329,43 @@ test('[lpw-48.2] the key of the world and the key of the account are in no other
   expect(readdirSync(to), 'the backup').toContain('world.json');
   expect(readdirSync(to), 'the backup').not.toContain('tls');
   expect(filesHolding(to, ...keys), 'files of the backup').toEqual([]);
+});
+
+test('[lpw-48.2] a first start whose authority cuts its answer short is refused soon after', async () => {
+  const domain = 'fern.cut.test';
+  const authority = await startFake((socket) => {
+    const head = ['HTTP/1.1 200 OK', 'content-type: application/json', 'content-length: 100'];
+    socket.end(`${head.join('\r\n')}\r\n\r\n{"newNonce`);
+  });
+  const world = await create(freshDir('cut'), 'Fern Hollow');
+
+  const exit = await neverServed(world, startUnder(world, domain, authority));
+  const asked = authority.askedAt();
+  if (asked === undefined) throw new Error(`the authority was not asked. ${exit.stderr}`);
+  expect(Date.now() - asked, 'from the short answer to the exit').toBeLessThan(EXIT_MS);
+  expectRefused(exit, `no certificate for ${domain}`, 'could not be reached');
+});
+
+test('[lpw-48.2] a start stopped while the authority owes it an answer counts as an ask the next start waits for', async () => {
+  const domain = 'moss.stopped.test';
+  const authority = await startFake(() => undefined);
+  const world = await create(freshDir('stopped'), 'Moss Gate');
+  const run = startUnder(world, domain, authority);
+  await until(
+    () => authority.askedAt() !== undefined || run.exit() !== undefined,
+    OPEN_MS,
+    () => `the authority is asked. stderr: ${run.stderr()}`,
+  );
+  expect(run.exit(), 'PRECONDITION: the command waits for its answer').toBeUndefined();
+
+  process.kill(run.pid, 'SIGTERM');
+  const exit = await exited(run, CUT_SHORT_MS);
+  expect({ code: exit.code, signal: exit.signal }, exit.stderr).toEqual({ code: 0, signal: null });
+
+  const connections = authority.connections();
+  const second = await neverServed(world, startUnder(world, domain, authority));
+  expectRefused(second, 'can be asked again in');
+  expect(authority.connections(), 'connections to the authority').toBe(connections);
 });
 
 test('[lpw-48.3] with a certificate held the world lists the name of its domain beside the name of its key', async () => {

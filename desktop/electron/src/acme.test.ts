@@ -1,6 +1,7 @@
 // A world's certificate for a domain name: what is refused before an authority is asked, one order
-// against a scripted authority, and the certifier that keeps the certificate current. No test here
-// reaches a network, reads the wall clock or waits on a real timer.
+// against a scripted authority, the certifier that keeps the certificate current, and the real
+// answerer of the authority's challenge, over sockets of 127.0.0.1. No test here reaches beyond
+// loopback, reads the wall clock or waits on a real timer.
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   createHash,
@@ -12,6 +13,7 @@ import {
   verify,
   X509Certificate,
 } from 'node:crypto';
+import { once } from 'node:events';
 import {
   chmodSync,
   existsSync,
@@ -25,6 +27,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { type AddressInfo, connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import fc from 'fast-check';
@@ -44,6 +47,7 @@ import {
   type Identifier,
   ISSUED_WAIT_MAX_MS,
   type Issued,
+  nodeAcmeDeps,
   ORDER_LIMIT_MS,
   type OrderRequest,
   order,
@@ -802,6 +806,59 @@ describe('order, the requests', () => {
   });
 });
 
+describe('order, the terms when it fails', () => {
+  it.each<{ label: string; script: Script; options?: OrderRigOptions }>([
+    { label: 'is refused', script: { order: () => problem(403, 'rejectedIdentifier') } },
+    { label: 'gets no answer', script: { order: () => Promise.reject(new Error('cut (test)')) } },
+    {
+      label: 'cannot answer its challenge',
+      script: {},
+      options: { listen: () => Promise.reject(new Error('listen EACCES')) },
+    },
+    { label: 'fails at its last answer', script: { certificate: () => ({ status: 500 }) } },
+  ])('[lpw-48.1] are given by an order of a new account that $label', async (failing) => {
+    expect((await orderRig(failing.script, failing.options).failed()).terms).toBe(TERMS);
+  });
+
+  it('[lpw-48.1] are given by an order of a new account that was given up', async () => {
+    const aborter = new AbortController();
+    const { failed } = orderRig(
+      {
+        order: () => {
+          aborter.abort();
+          return undefined;
+        },
+      },
+      { request: { signal: aborter.signal } },
+    );
+    expect((await failed()).terms).toBe(TERMS);
+  });
+
+  const away = (): Reply => problem(500, 'serverInternal');
+  it.each<{ label: string; script: Script }>([
+    {
+      label: 'the account was there',
+      script: { account: () => ({ status: 200 }), order: away },
+    },
+    {
+      label: 'the directory names none',
+      script: { directory: () => ({ json: directoryBody({ meta: undefined }) }), order: away },
+    },
+    { label: 'the account was not made', script: { account: away } },
+  ])('[lpw-48.1] are not given when $label', async ({ script }) => {
+    expect((await orderRig(script).failed()).terms).toBeUndefined();
+  });
+
+  it('[lpw-48.2] are the same cleaned line as when the order succeeds', async () => {
+    const termsOfService = `${TERMS}\r\ninvite: ${'x'.repeat(300)}`;
+    const directory = () => ({ json: directoryBody({ meta: { termsOfService } }) });
+    const { terms } = await orderRig({ directory, order: away }).failed();
+    expect(terms).toMatch(/^[\x20-\x7e]{1,200}$/);
+    expect(terms).toContain(TERMS);
+    expect(terms).toBe((await orderRig({ directory }).place()).terms);
+  });
+});
+
 describe('order, a stale nonce', () => {
   const stale = (): Reply => problem(400, 'badNonce');
 
@@ -1276,6 +1333,8 @@ function rig(options: RigOptions = {}) {
   const faults: {
     /** The end of the path of a file that cannot be written. */
     write?: string;
+    /** Called with the path of each file about to be written; the write waits for it. */
+    beforeWrite?: (path: string) => Promise<void>;
     serve?: Error;
     name?: () => Promise<void>;
   } = {};
@@ -1286,6 +1345,7 @@ function rig(options: RigOptions = {}) {
     ...real,
     writeWhole: async (path, text) => {
       if (faults.write !== undefined && path.endsWith(faults.write)) throw new Error('disk full');
+      await faults.beforeWrite?.(path);
       writing += 1;
       try {
         await real.writeWhole(path, text);
@@ -1427,6 +1487,43 @@ async function keeping(
   await eventually(() => expect(running.armed()).toHaveLength(1));
   return { ...running, certPem };
 }
+
+type Faults = ReturnType<typeof rig>['faults'];
+
+/** Hold the next write of `state.json` open: `reached` once it waits, until `release`. */
+function holdRecord(faults: Faults): { reached(): boolean; release(): void } {
+  let waiting = false;
+  let release = (): void => undefined;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  faults.beforeWrite = async (path) => {
+    if (!path.endsWith('state.json')) return;
+    waiting = true;
+    await released;
+  };
+  return { reached: () => waiting, release: () => release() };
+}
+
+/** One telling of the names the test holds open. */
+interface Telling {
+  resolve(): void;
+  reject(error: Error): void;
+}
+
+/** Hold every telling of the names open from now on, in the order they were made. */
+function holdNames(faults: Faults): Telling[] {
+  const tellings: Telling[] = [];
+  faults.name = () =>
+    new Promise<void>((resolve, reject) => {
+      tellings.push({ resolve, reject });
+    });
+  return tellings;
+}
+
+/** What an order that ends in `error` rejects with when it registered a new account. */
+const withTerms = (error: AcmeError): AcmeError => Object.assign(error, { terms: TERMS });
+const TERMS_LINE = `the certificate authority's terms, which using --domain accepts: ${TERMS}`;
 
 describe('start, with a certificate kept', () => {
   it('[lpw-48.4] a kept certificate that is not due is served and no order is placed', async () => {
@@ -1795,6 +1892,24 @@ describe('start, the order fails', () => {
     expect((await refused(starting)).startsWith(NONE)).toBe(true);
     expect(recordAt(dir)).toEqual({ ...RECORD, failures: 1 });
   });
+
+  it('[lpw-48.1] says the address of the terms, and is refused as before', async () => {
+    const { begin, placed, refused, said } = rig();
+    const starting = begin();
+    (await placed()).reject(withTerms(new AcmeError('the authority is away (test)')));
+    const message = await refused(starting);
+    expect(message.startsWith(NONE)).toBe(true);
+    expect(message).toContain('the authority is away (test)');
+    expect(said).toEqual([TERMS_LINE]);
+  });
+
+  it('[lpw-48.1] says the address of the terms beside a certificate it cannot use', async () => {
+    const { begin, placed, refused, said } = rig();
+    const starting = begin();
+    (await placed()).resolve({ certPem: mint(newKey()), terms: TERMS });
+    expect((await refused(starting)).startsWith(NONE)).toBe(true);
+    expect(said).toEqual([TERMS_LINE]);
+  });
 });
 
 describe('keep, when it wakes', () => {
@@ -1848,10 +1963,32 @@ describe('keep, when it wakes', () => {
     expect(orders).toHaveLength(1);
     expect(events).toEqual(['name true', 'name true', 'name true']);
   });
+
+  it('[lpw-48.2] leaves the record of an order in flight alone when the clock goes back', async () => {
+    const { dir, keyPem, wake, placed, settle } = await keeping(DUE - 1);
+    await wake(DUE);
+    const asked = await placed();
+    await wake(DUE - HOUR);
+    expect(readFileSync(statePath(dir), 'utf8')).toBe(asked.record);
+    asked.resolve({ certPem: mint(keyPem, { from: DUE, to: DUE + 60 * DAY }) });
+    await settle();
+    expect(recordAt(dir)).toEqual({ ...RECORD, askedAt: DUE });
+  });
 });
 
 describe('keep, a renewal', () => {
   const RENEWED = { from: DUE, to: DUE + 60 * DAY };
+
+  it('[lpw-48.1] says the address of the terms of an account it made anew, once', async () => {
+    const { keyPem, wake, placed, settle, said, warned } = await keeping(DUE - 1);
+    await wake(DUE);
+    (await placed()).resolve({ certPem: mint(keyPem, RENEWED), terms: TERMS });
+    await settle();
+    expect(said.filter((line) => line === TERMS_LINE)).toHaveLength(1);
+    expect(said.filter((line) => line.includes('renewed'))).toHaveLength(1);
+    expect(said).toHaveLength(2);
+    expect(warned).toEqual([]);
+  });
 
   async function renewed() {
     const running = await keeping(DUE - 1);
@@ -1933,6 +2070,19 @@ describe('keep, a renewal that fails', () => {
     expect(recordAt(dir)).toEqual({ ...RECORD, askedAt: DUE, failures: 1 });
     await wake(DUE + MINUTE);
     expect(events).toEqual(['name true', 'name true']);
+  });
+
+  it.each([
+    { label: 'fails', refused: false },
+    { label: 'is refused', refused: true },
+  ])('[lpw-48.1] says the address of the terms once when it $label', async ({ refused }) => {
+    const { wake, placed, settle, said, warned } = await keeping(DUE - 1);
+    await wake(DUE);
+    (await placed()).reject(withTerms(new AcmeError('no (test)', refused)));
+    await settle();
+    expect(said).toEqual([TERMS_LINE]);
+    expect(warned).toHaveLength(1);
+    expect(warned[0].startsWith(NOT_RENEWED)).toBe(true);
   });
 
   it.each([
@@ -2069,7 +2219,134 @@ describe('keep, the name', () => {
   });
 });
 
+describe('keep, the name is told one call at a time', () => {
+  const NEXT_END = DUE + 60 * DAY;
+
+  /** A renewal in flight, and the telling of the next wake, at `now`, held open. */
+  async function telling(now: number) {
+    const running = await keeping(DUE - 1);
+    await running.wake(DUE);
+    const asked = await running.placed();
+    const tellings = holdNames(running.faults);
+    running.clock.now = now;
+    running.fire(running.armed()[0]);
+    await eventually(() => expect(tellings).toHaveLength(1));
+    return { ...running, asked, tellings };
+  }
+
+  it('[lpw-48.3] gives the name back only once its withdrawal has ended', async () => {
+    const { asked, tellings, keyPem, events, settle } = await telling(END);
+    asked.resolve({ certPem: mint(keyPem, { from: END, to: END + 30 * DAY }) });
+    await eventually(() => expect(events).toContain('serve'));
+    await settle();
+    expect(events).toEqual(['name true', 'name false', 'serve']);
+    tellings[0].resolve();
+    await eventually(() => expect(tellings).toHaveLength(2));
+    tellings[1].resolve();
+    await settle();
+    expect(events).toEqual(['name true', 'name false', 'serve', 'name true']);
+  });
+
+  it.each([
+    { label: 'was taken', taken: true },
+    { label: 'was not taken', taken: false },
+  ])('[lpw-48.3] withdraws the name once the telling before $label', async ({ taken }) => {
+    const { asked, tellings, events, warned, settle } = await telling(DUE + MINUTE);
+    asked.reject(new AcmeError('not this name (test)', true));
+    await eventually(() => expect(warned).toHaveLength(1));
+    await settle();
+    expect(events).toEqual(['name true', 'name true']);
+    if (taken) tellings[0].resolve();
+    else tellings[0].reject(new Error('the host is busy (test)'));
+    await eventually(() => expect(tellings).toHaveLength(2));
+    expect(events).toEqual(['name true', 'name true', 'name false']);
+    tellings[1].resolve();
+    await settle();
+  });
+
+  it('[lpw-48.3] tells what holds when the call is made, not when it fell due', async () => {
+    const { asked, tellings, keyPem, clock, events, settle } = await telling(DUE + MINUTE);
+    asked.resolve({ certPem: mint(keyPem, { from: DUE, to: NEXT_END }) });
+    await eventually(() => expect(events).toContain('serve'));
+    await settle();
+    clock.now = NEXT_END;
+    tellings[0].resolve();
+    await eventually(() => expect(tellings).toHaveLength(2));
+    expect(events).toEqual(['name true', 'name true', 'serve', 'name false']);
+    tellings[1].resolve();
+    await settle();
+  });
+
+  it('[lpw-48.3] makes one call for all that fell due while one was open', async () => {
+    const running = await keeping(FROM + DAY);
+    const { armed, fire, clock, settle, events, faults, orders } = running;
+    const tellings = holdNames(faults);
+    const [first] = armed();
+    fire(first);
+    await eventually(() => expect(tellings).toHaveLength(1));
+    // A wake that waits for the open call arms no timer: its own is then run again.
+    for (let count = 0; count < 3; count += 1) {
+      clock.now += MINUTE;
+      const [next] = armed();
+      if (next === undefined) first.run();
+      else fire(next);
+      await settle();
+    }
+    expect(events).toEqual(['name true']);
+    tellings[0].resolve();
+    await eventually(() => expect(tellings).toHaveLength(2));
+    tellings[1].resolve();
+    await settle();
+    expect(events).toEqual(['name true', 'name true']);
+    expect(orders).toEqual([]);
+  });
+
+  it('[lpw-48.2] never makes the call that was waiting when it was stopped', async () => {
+    const { asked, tellings, keyPem, events, settle, certifier } = await telling(DUE + MINUTE);
+    asked.resolve({ certPem: mint(keyPem, { from: DUE, to: NEXT_END }) });
+    await eventually(() => expect(events).toContain('serve'));
+    await settle();
+    const stopping = certifier.stop();
+    tellings[0].resolve();
+    await settle();
+    expect(events).toEqual(['name true', 'name true', 'serve']);
+    await stopping;
+  });
+});
+
 describe('keep, a fault it goes on after', () => {
+  it.each([
+    { label: 'the certificate', write: 'cert.pem' },
+    { label: 'the record', write: 'state.json' },
+    // Every path ends in nothing.
+    { label: 'either file', write: '' },
+  ])('[lpw-48.3] the name given back stays when a renewal cannot write: $label', async (fault) => {
+    const refusedBefore = { failures: 1, refused: true, askedAt: DUE - DAY };
+    const running = await keeping(DUE - 1, refusedBefore);
+    const { keyPem, wake, placed, settle, faults, events, warned } = running;
+    await wake(DUE);
+    const asked = await placed();
+    faults.write = fault.write;
+    asked.resolve({ certPem: mint(keyPem, { from: DUE, to: DUE + 60 * DAY }) });
+    await settle();
+    expect(warned.length).toBeGreaterThan(0);
+    expect(events).toEqual(['name false', 'serve', 'name true']);
+    await wake(DUE + MINUTE);
+    expect(events).toEqual(['name false', 'serve', 'name true', 'name true']);
+  });
+
+  it('[lpw-48.3] a refusal that cannot be recorded still withdraws the name', async () => {
+    const { wake, placed, settle, faults, events } = await keeping(DUE - 1);
+    await wake(DUE);
+    const asked = await placed();
+    faults.write = 'state.json';
+    asked.reject(new AcmeError('not this name (test)', true));
+    await settle();
+    expect(events).toEqual(['name true', 'name false']);
+    await wake(DUE + MINUTE);
+    expect(events).toEqual(['name true', 'name false', 'name false']);
+  });
+
   it('[lpw-48.2] a certificate the listener does not take is warned', async () => {
     const { keyPem, wake, placed, settle, faults, warned, events } = await keeping(DUE - 1);
     faults.serve = new Error('no server (test)');
@@ -2181,6 +2458,119 @@ describe('stop', () => {
     expect(armed()).toEqual([]);
   });
 
+  const live = ({ timers }: ReturnType<typeof rig>): Timer[] =>
+    timers.filter((timer) => timer.live);
+
+  it('[lpw-48.2] places no order when a start is stopped while its record is written', async () => {
+    const running = rig();
+    const { certifier, faults, begin, orders, settle } = running;
+    const { reached, release } = holdRecord(faults);
+    const starting = begin();
+    await eventually(() => expect(reached()).toBe(true));
+    const stopping = certifier.stop();
+    release();
+    await settle();
+    expect(orders).toEqual([]);
+    expect(live(running)).toEqual([]);
+    expect((await starting).error).toBeInstanceOf(Error);
+    await expect(stopping).resolves.toBeUndefined();
+  });
+
+  it('[lpw-48.2] places no order when a wake is stopped while its record is written', async () => {
+    const running = await keeping(DUE - 1);
+    const { certifier, faults, armed, fire, clock, orders, settle } = running;
+    const { reached, release } = holdRecord(faults);
+    clock.now = DUE;
+    fire(armed()[0]);
+    await eventually(() => expect(reached()).toBe(true));
+    const stopping = certifier.stop();
+    release();
+    await settle();
+    expect(orders).toEqual([]);
+    expect(live(running)).toEqual([]);
+    await expect(stopping).resolves.toBeUndefined();
+  });
+
+  /** A first order asked at `FROM` and ended by a stop a minute later. */
+  async function stoppedStart() {
+    const running = rig();
+    const starting = running.begin();
+    await running.placed();
+    running.clock.now = FROM + MINUTE;
+    const stopping = running.certifier.stop();
+    await starting;
+    await stopping;
+    return running;
+  }
+
+  it('[lpw-48.2] leaves the order of a start on record as an ask that failed', async () => {
+    const { dir } = await stoppedStart();
+    expect(existsSync(statePath(dir))).toBe(true);
+    expect(recordAt(dir)).toEqual({ ...RECORD, askedAt: FROM, failures: 1 });
+  });
+
+  it('[lpw-48.2] lets no start ask again within 15 minutes of the order it ended', async () => {
+    const { dir } = await stoppedStart();
+    const { refused, orders } = rig({ dir, now: FROM + RETRY_FIRST_MS - 1 });
+    expect(await refused()).toContain('can be asked again in');
+    expect(orders).toEqual([]);
+  });
+
+  it.each([0, 2])('[lpw-48.2] counts a renewal it ended after %i failures', async (failures) => {
+    const before = { failures, askedAt: DUE - DAY };
+    const { dir, certifier, wake, placed } = await keeping(DUE - 1, before);
+    await wake(DUE);
+    await placed();
+    await certifier.stop();
+    expect(recordAt(dir)).toEqual({ ...RECORD, askedAt: DUE, failures: failures + 1 });
+  });
+
+  it('[lpw-48.2] keeps the certificate of a renewal that ends after it, in silence', async () => {
+    const running = await stoppedInFlight();
+    const { dir, asked, stopping, settle, keyPem, events, said, warned } = running;
+    const certPem = mint(keyPem, { from: DUE, to: DUE + 60 * DAY });
+    asked.resolve({ certPem });
+    await stopping;
+    await settle();
+    expect(readFileSync(keptCertPath(dir), 'utf8')).toBe(certPem);
+    expect(recordAt(dir)).toEqual({ ...RECORD, askedAt: DUE });
+    expect(events).toEqual(['name true']);
+    expect([...said, ...warned]).toEqual([]);
+    expect(live(running)).toEqual([]);
+  });
+
+  it('[lpw-48.2] keeps no certificate it cannot use, and counts the failure', async () => {
+    const { dir, certPem, asked, stopping, keyPem } = await stoppedInFlight();
+    asked.resolve({ certPem: mint(keyPem, { name: OTHER_NAME }) });
+    await stopping;
+    expect(readFileSync(keptCertPath(dir), 'utf8')).toBe(certPem);
+    expect(recordAt(dir)).toEqual({ ...RECORD, askedAt: DUE, failures: 1 });
+  });
+
+  it('[lpw-48.2] keeps the certificate of a start that ends after it, in silence', async () => {
+    const running = rig({ heedsAbort: false });
+    const { dir, keyPem, certifier, begin, placed, said, warned } = running;
+    const starting = begin();
+    const asked = await placed();
+    const stopping = certifier.stop();
+    const certPem = mint(keyPem);
+    asked.resolve({ certPem, terms: TERMS });
+    await starting;
+    await stopping;
+    expect(readFileSync(keptCertPath(dir), 'utf8')).toBe(certPem);
+    expect(recordAt(dir)).toEqual(RECORD);
+    expect([...said, ...warned]).toEqual([]);
+    expect(live(running)).toEqual([]);
+  });
+
+  it('[lpw-48.2] says no terms of an order that fails after it', async () => {
+    const { asked, stopping, settle, said, warned } = await stoppedInFlight();
+    asked.reject(withTerms(new AcmeError('given up (test)')));
+    await stopping;
+    await settle();
+    expect([...said, ...warned]).toEqual([]);
+  });
+
   it('[lpw-48.2] can be asked for before a start, and twice', async () => {
     const { certifier } = rig();
     await expect(certifier.stop()).resolves.toBeUndefined();
@@ -2219,5 +2609,225 @@ describe('what the certifier tells the host', () => {
     const lines = [...said, ...warned].join('\n');
     expectNoKey(lines, keyPem);
     expectNoKey(lines, readFileSync(accountPath(dir), 'utf8'));
+  });
+});
+
+// --- the real transport and answerer --------------------------------------------------------
+
+describe('nodeAcmeDeps, the answerer', () => {
+  const LOOPBACK = '127.0.0.1';
+  const EXCHANGE_MS = 5_000;
+  const HELD_MAX = 16;
+  const BODY = `${CHALLENGE}.thumbprint`;
+  const ASK = `GET /asked HTTP/1.1\r\nHost: ${NAME}\r\n\r\n`;
+
+  /** Let the sockets of this process take what was sent to them. */
+  const flush = async (turns = 50): Promise<void> => {
+    for (let turn = 0; turn < turns; turn += 1) await nextTurn();
+  };
+
+  async function freePort(): Promise<number> {
+    const server = createServer();
+    server.listen(0, LOOPBACK);
+    await once(server, 'listening');
+    const { port } = server.address() as AddressInfo;
+    server.close();
+    await once(server, 'close');
+    return port;
+  }
+
+  /** The answerer on a free port, giving `body` to every request. The limits of its connections
+   *  pass only when the test advances them. */
+  async function answering(body?: string) {
+    const port = await freePort();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    cleanups.push(() => {
+      vi.useRealTimers();
+    });
+    const asked: ChallengeRequest[] = [];
+    const answerer = await nodeAcmeDeps().listen(LOOPBACK, port, (request) => {
+      asked.push(request);
+      return body;
+    });
+    cleanups.push(() => {
+      void answerer.close();
+    });
+
+    /** A connection to it; `ended` gives all it was sent once it is closed. */
+    const dial = async () => {
+      const socket = connect(port, LOOPBACK);
+      cleanups.push(() => {
+        socket.destroy();
+      });
+      let got = '';
+      let open = true;
+      socket.on('data', (chunk) => {
+        got += chunk.toString('latin1');
+      });
+      // A reset ends the connection as an orderly close does.
+      socket.on('error', () => undefined);
+      const ended = new Promise<string>((resolve) => {
+        socket.on('close', () => {
+          open = false;
+          resolve(got);
+        });
+      });
+      await once(socket, 'connect');
+      return { write: (text: string) => socket.write(text), ended, open: () => open };
+    };
+
+    /** Everything it sends for `text`. */
+    const exchange = async (text: string): Promise<string> => {
+      const { write, ended } = await dial();
+      write(text);
+      return ended;
+    };
+
+    /** Wait until it holds `count` connections: each has the timer of its limit. */
+    const holding = async (count: number): Promise<void> => {
+      for (let turn = 0; vi.getTimerCount() < count && turn < 10_000; turn += 1) await nextTurn();
+      expect(vi.getTimerCount()).toBe(count);
+    };
+
+    return { port, asked, answerer, dial, exchange, holding };
+  }
+
+  /** An HTTP answer in its parts, header names in lower case. */
+  function parts(text: string) {
+    const end = text.indexOf('\r\n\r\n');
+    const [status, ...lines] = text.slice(0, end).split('\r\n');
+    const headers: Record<string, string> = {};
+    for (const line of lines) {
+      const colon = line.indexOf(':');
+      headers[line.slice(0, colon).toLowerCase()] = line.slice(colon + 1).trim();
+    }
+    return { status, headers, body: text.slice(end + 4) };
+  }
+
+  it.each<{ label: string; text: string; request: ChallengeRequest }>([
+    {
+      label: 'a query and a host in mixed case with a port',
+      text: 'GET /a/%41?b=1&c HTTP/1.1\r\nHost: Play.Example.org:80\r\n\r\n',
+      request: { method: 'GET', target: '/a/%41?b=1&c', host: 'Play.Example.org:80' },
+    },
+    {
+      label: 'a whole address and another method',
+      text: `POST http://${NAME}/a HTTP/1.1\r\nHost: ${NAME}\r\nContent-Length: 0\r\n\r\n`,
+      request: { method: 'POST', target: `http://${NAME}/a`, host: NAME },
+    },
+    {
+      label: 'no host',
+      text: 'GET /a HTTP/1.1\r\n\r\n',
+      request: { method: 'GET', target: '/a', host: undefined },
+    },
+  ])('[lpw-48.2] is asked with the request as sent: $label', async ({ text, request }) => {
+    const { asked, exchange } = await answering();
+    await exchange(text);
+    expect(asked).toEqual([request]);
+  });
+
+  it('[lpw-48.1] sends the answer it is given and closes the connection', async () => {
+    const { exchange } = await answering(BODY);
+    const { status, headers, body } = parts(await exchange(ASK));
+    expect(status).toMatch(/^HTTP\/1\.1 200 /);
+    expect(headers).toMatchObject({
+      'content-type': 'application/octet-stream',
+      'content-length': String(BODY.length),
+      connection: 'close',
+    });
+    expect(body).toBe(BODY);
+  });
+
+  it('[lpw-48.2] sends a 404 with no body when it is given none', async () => {
+    const { exchange } = await answering();
+    const { status, headers, body } = parts(await exchange(ASK));
+    expect(status).toMatch(/^HTTP\/1\.1 404 /);
+    expect(headers).toMatchObject({ 'content-length': '0', connection: 'close' });
+    expect(body).toBe('');
+  });
+
+  const asking = (...headers: readonly string[]): string =>
+    `${['GET /asked HTTP/1.1', `Host: ${NAME}`, ...headers].join('\r\n')}\r\n\r\n`;
+  it.each([
+    { label: 'an upgrade', text: asking('Connection: Upgrade', 'Upgrade: websocket') },
+    { label: 'a CONNECT', text: `CONNECT ${NAME}:443 HTTP/1.1\r\nHost: ${NAME}:443\r\n\r\n` },
+    { label: 'Expect: 100-continue', text: asking('Expect: 100-continue') },
+    { label: 'another Expect', text: asking('Expect: a-reply') },
+    { label: 'what is no request', text: 'NOT HTTP\r\n\r\n' },
+  ])('[lpw-48.2] sends nothing and closes on $label', async ({ text }) => {
+    const { asked, exchange } = await answering(BODY);
+    expect(await exchange(text)).toBe('');
+    expect(asked).toEqual([]);
+  });
+
+  it.each([
+    { label: 'sends nothing', sent: [] },
+    { label: 'never ends its request', sent: ['GET /asked HTTP/1.1\r\n', `Host: ${NAME}\r\n`] },
+  ])('[lpw-48.2] closes a connection that $label after 5 s', async ({ sent }) => {
+    const { asked, dial, holding } = await answering(BODY);
+    const { write, ended, open } = await dial();
+    await holding(1);
+    for (const text of sent) {
+      write(text);
+      await flush();
+      vi.advanceTimersByTime(1_000);
+    }
+    vi.advanceTimersByTime(EXCHANGE_MS - 1 - sent.length * 1_000);
+    await flush();
+    expect(open()).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(await ended).toBe('');
+    expect(asked).toEqual([]);
+  });
+
+  it('[lpw-48.2] drops the oldest of 16 connections for one more, which it answers', async () => {
+    const { dial, exchange, holding } = await answering(BODY);
+    const clients: Awaited<ReturnType<typeof dial>>[] = [];
+    while (clients.length < HELD_MAX) {
+      clients.push(await dial());
+      await holding(clients.length);
+    }
+    expect(clients.filter(({ open }) => open())).toHaveLength(HELD_MAX);
+    expect(parts(await exchange(ASK)).body).toBe(BODY);
+    await clients[0].ended;
+    await flush();
+    expect(clients.map(({ open }) => open())).toEqual(clients.map((_client, index) => index > 0));
+  });
+
+  it('[lpw-48.2] holds at most 16 of 40 connections made at once', async () => {
+    const { dial } = await answering(BODY);
+    const clients = await Promise.all(Array.from({ length: 40 }, () => dial()));
+    await flush(500);
+    const open = clients.filter((client) => client.open()).length;
+    expect(open).toBeGreaterThan(0);
+    expect(open).toBeLessThanOrEqual(HELD_MAX);
+  });
+
+  it('[lpw-48.2] closes with its connections, and its port answers no more', async () => {
+    const { port, answerer, dial, holding } = await answering(BODY);
+    const [idle, asking] = [await dial(), await dial()];
+    asking.write('GET /asked HTTP/1.1\r\n');
+    await holding(2);
+    await answerer.close();
+    expect(await Promise.all([idle.ended, asking.ended])).toEqual(['', '']);
+    const socket = connect(port, LOOPBACK);
+    await expect(once(socket, 'connect')).rejects.toMatchObject({ code: 'ECONNREFUSED' });
+  });
+
+  it('[lpw-48.2] is refused a port that is taken', async () => {
+    const { port } = await answering();
+    const second = nodeAcmeDeps().listen(LOOPBACK, port, () => undefined);
+    await expect(second).rejects.toMatchObject({ code: 'EADDRINUSE' });
+  });
+});
+
+describe('nodeAcmeDeps, a request', () => {
+  it.each([
+    { label: 'plain http', url: 'http://127.0.0.1:1/x', reason: 'not an https: address' },
+    { label: 'no address', url: 'nonsense', reason: 'not an address' },
+  ])('[lpw-48.2] is not made to $label', async ({ url, reason }) => {
+    const { signal } = new AbortController();
+    const made = nodeAcmeDeps().request({ method: 'GET', url, headers: {}, signal });
+    await expect(made).rejects.toThrow(reason);
   });
 });
