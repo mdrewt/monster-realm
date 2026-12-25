@@ -1,7 +1,7 @@
 //! The world password's hash against answers another Argon2id implementation gave (Node's
 //! `crypto.argon2Sync`: 19456 KiB, 2 passes, 1 lane, a 32-byte tag), and the inputs it refuses.
 
-use shell_core_wasm::argon2id;
+use crate::argon2id;
 
 const PASSWORD: &[u8] = b"correct horse battery staple";
 

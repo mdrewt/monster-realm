@@ -118,3 +118,6 @@ pub fn game_scheme() -> String {
 pub fn launcher_scheme() -> String {
     shell_core::LAUNCHER_SCHEME.to_owned()
 }
+
+#[cfg(test)]
+mod lib_tests;
