@@ -1,8 +1,15 @@
 // The main-process side of the bridges: who may call, and what each verb refuses.
 import { describe, expect, it, vi } from 'vitest';
-import type { OpenWorldResult, WorldSummary } from '../../launcher/src/bridge';
+import type {
+  FriendsRequest,
+  FriendsStatus,
+  OpenWorldResult,
+  WorldSummary,
+} from '../../launcher/src/bridge';
 import { worldEntryFromValue } from '../../launcher/src/worldEntry';
 import {
+  type DoorOutcome,
+  type OpenedAddress,
   openExternalHandler,
   openWorldHandler,
   saveFileHandler,
@@ -342,9 +349,9 @@ function worldRig(busy = false) {
 }
 
 describe('openWorldHandler', () => {
-  it('[lpw-11.5] opens a private world document and its policy for a valid address', () => {
+  it('[lpw-11.5] opens a private world document and its policy for a valid address', async () => {
     const rig = worldRig();
-    expect(rig.handler(true, { uri: WORLD_URI, db: WORLD_DB })).toEqual({ ok: true });
+    expect(await rig.handler(true, { uri: WORLD_URI, db: WORLD_DB })).toEqual({ ok: true });
     expect(rig.open.mock.calls).toEqual([
       [
         {
@@ -356,9 +363,9 @@ describe('openWorldHandler', () => {
     ]);
   });
 
-  it('[lpw-11.5] the opened document parses to kind private and host desktop', () => {
+  it('[lpw-11.5] the opened document parses to kind private and host desktop', async () => {
     const rig = worldRig();
-    rig.handler(true, { uri: WORLD_URI, db: WORLD_DB });
+    await rig.handler(true, { uri: WORLD_URI, db: WORLD_DB });
     const world = rig.open.mock.calls[0]?.[0];
     expect(JSON.parse(world?.documentJson ?? 'null')).toEqual({
       connection: { uri: WORLD_URI, db: WORLD_DB, kind: 'private' },
@@ -366,9 +373,9 @@ describe('openWorldHandler', () => {
     });
   });
 
-  it("[lpw-11.5] builds the document from the resolver's trimmed address", () => {
+  it("[lpw-11.5] builds the document from the resolver's trimmed address", async () => {
     const rig = worldRig();
-    expect(rig.handler(true, { uri: `  ${WORLD_URI}  `, db: ` ${WORLD_DB} ` })).toEqual({
+    expect(await rig.handler(true, { uri: `  ${WORLD_URI}  `, db: ` ${WORLD_DB} ` })).toEqual({
       ok: true,
     });
     expect(rig.open.mock.calls[0]?.[0]?.documentJson).toBe(
@@ -376,18 +383,18 @@ describe('openWorldHandler', () => {
     );
   });
 
-  it('[lpw-11.5] refuses an untrusted caller', () => {
+  it('[lpw-11.5] refuses an untrusted caller', async () => {
     const rig = worldRig();
-    expect(rig.handler(false, { uri: WORLD_URI, db: WORLD_DB })).toEqual({
+    expect(await rig.handler(false, { uri: WORLD_URI, db: WORLD_DB })).toEqual({
       ok: false,
       reason: 'refused',
     });
     expect(rig.open).not.toHaveBeenCalled();
   });
 
-  it('[lpw-11.5] refuses while a world is already open', () => {
+  it('[lpw-11.5] refuses while a world is already open', async () => {
     const rig = worldRig(true);
-    expect(rig.handler(true, { uri: WORLD_URI, db: WORLD_DB })).toEqual({
+    expect(await rig.handler(true, { uri: WORLD_URI, db: WORLD_DB })).toEqual({
       ok: false,
       reason: 'a world is already open',
     });
@@ -401,18 +408,18 @@ describe('openWorldHandler', () => {
     { label: 'a db with a space', value: { uri: WORLD_URI, db: 'bad name' } },
     { label: 'no db', value: { uri: WORLD_URI } },
     { label: 'null', value: null },
-  ])("[lpw-11.5] refuses $label with the address reader's reason", ({ value }) => {
+  ])("[lpw-11.5] refuses $label with the address reader's reason", async ({ value }) => {
     const rig = worldRig();
-    expect(rig.handler(true, value)).toEqual({ ok: false, reason: refusalReason(value) });
+    expect(await rig.handler(true, value)).toEqual({ ok: false, reason: refusalReason(value) });
     expect(rig.open).not.toHaveBeenCalled();
   });
 
   // The resolver accepts an IPv6 literal; the core's origin rule refuses it.
-  it("[lpw-11.5] refuses an address the core's origin rule refuses, with its reason", () => {
+  it("[lpw-11.5] refuses an address the core's origin rule refuses, with its reason", async () => {
     const uri = 'ws://[::1]:3000/';
     expect(worldEntryFromValue({ uri, db: WORLD_DB }).ok).toBe(true);
     const rig = worldRig();
-    expect(rig.handler(true, { uri, db: WORLD_DB })).toEqual({
+    expect(await rig.handler(true, { uri, db: WORLD_DB })).toEqual({
       ok: false,
       reason: thrownMessage(() => core.world_origin(uri)),
     });
@@ -422,10 +429,10 @@ describe('openWorldHandler', () => {
   const PINNED_URI = 'wss://h.example:24000';
   const PIN = 'a1'.repeat(32);
 
-  it('[lpw-18.3] opens an address with a fingerprint once, with its pin, uri and policy', () => {
+  it('[lpw-18.3] opens an address with a fingerprint once, with its pin, uri and policy', async () => {
     const rig = worldRig();
     const entry = { uri: PINNED_URI, db: WORLD_DB, fingerprint: PIN };
-    expect(rig.handler(true, entry)).toEqual({ ok: true });
+    expect(await rig.handler(true, entry)).toEqual({ ok: true });
     expect(rig.open.mock.calls).toEqual([
       [
         {
@@ -438,18 +445,18 @@ describe('openWorldHandler', () => {
     ]);
   });
 
-  it('[lpw-18.3] the document of a pinned world carries the fingerprint', () => {
+  it('[lpw-18.3] the document of a pinned world carries the fingerprint', async () => {
     const rig = worldRig();
-    rig.handler(true, { uri: PINNED_URI, db: WORLD_DB, fingerprint: PIN });
+    await rig.handler(true, { uri: PINNED_URI, db: WORLD_DB, fingerprint: PIN });
     expect(JSON.parse(rig.open.mock.calls[0]?.[0]?.documentJson ?? 'null')).toEqual({
       connection: { uri: PINNED_URI, db: WORLD_DB, kind: 'private', fingerprint: PIN },
       host: 'desktop',
     });
   });
 
-  it('[lpw-18.3] an address with no fingerprint opens with no pin, in the call or the document', () => {
+  it('[lpw-18.3] an address with no fingerprint opens with no pin, in the call or the document', async () => {
     const rig = worldRig();
-    expect(rig.handler(true, { uri: PINNED_URI, db: WORLD_DB })).toEqual({ ok: true });
+    expect(await rig.handler(true, { uri: PINNED_URI, db: WORLD_DB })).toEqual({ ok: true });
     expect(rig.open).toHaveBeenCalledTimes(1);
     const world = rig.open.mock.calls[0]?.[0];
     expect(world?.uri).toBe(PINNED_URI);
@@ -460,11 +467,11 @@ describe('openWorldHandler', () => {
     });
   });
 
-  it('[lpw-18.5] an address opened with a pin before opens with none when it has no fingerprint', () => {
+  it('[lpw-18.5] an address opened with a pin before opens with none when it has no fingerprint', async () => {
     const rig = worldRig();
     const address = { uri: PINNED_URI, db: WORLD_DB };
-    expect(rig.handler(true, { ...address, fingerprint: PIN })).toEqual({ ok: true });
-    expect(rig.handler(true, address)).toEqual({ ok: true });
+    expect(await rig.handler(true, { ...address, fingerprint: PIN })).toEqual({ ok: true });
+    expect(await rig.handler(true, address)).toEqual({ ok: true });
     expect(rig.open.mock.calls.map(([world]) => world.pin)).toEqual([PIN, undefined]);
     expect(rig.open.mock.calls[1]?.[0]).toStrictEqual({
       documentJson: core.private_document(PINNED_URI, WORLD_DB),
@@ -480,11 +487,129 @@ describe('openWorldHandler', () => {
     { label: 'a numeric fingerprint', uri: PINNED_URI, fingerprint: 7 },
     { label: 'a null fingerprint', uri: PINNED_URI, fingerprint: null },
     { label: 'a list holding a fingerprint', uri: PINNED_URI, fingerprint: [PIN] },
-  ])('[lpw-18.3] opens nothing for $label and says why', ({ uri, fingerprint }) => {
+  ])('[lpw-18.3] opens nothing for $label and says why', async ({ uri, fingerprint }) => {
     const rig = worldRig();
     const value = { uri, db: WORLD_DB, fingerprint };
-    expect(rig.handler(true, value)).toEqual({ ok: false, reason: refusalReason(value) });
+    expect(await rig.handler(true, value)).toEqual({ ok: false, reason: refusalReason(value) });
     expect(rig.open).not.toHaveBeenCalled();
+  });
+
+  // --- the door ---
+
+  const PINNED = { uri: PINNED_URI, db: WORLD_DB, fingerprint: PIN };
+  const BUSY = { ok: false, reason: 'the shell is busy' };
+
+  function doorRig(answer: () => Promise<DoorOutcome> = async () => ({ enter: true })) {
+    let busy = false;
+    const order: string[] = [];
+    const open = vi.fn((_world: OpenedAddress): void => {
+      order.push('open');
+    });
+    const door = vi.fn((_world: OpenedAddress, _db: string, _password: string | undefined) => {
+      order.push('door');
+      return answer();
+    });
+    return {
+      handler: openWorldHandler({ busy: () => busy, open, door }),
+      open,
+      door,
+      order,
+      nowBusy: () => {
+        busy = true;
+      },
+    };
+  }
+
+  it('[lpw-14.10] knocks at no door for an address with no fingerprint', async () => {
+    const rig = doorRig();
+    expect(await rig.handler(true, { uri: PINNED_URI, db: WORLD_DB })).toEqual({ ok: true });
+    expect(rig.order).toEqual(['open']);
+  });
+
+  it('[lpw-14.10] knocks for an address with a fingerprint before it opens it', async () => {
+    const rig = doorRig();
+    expect(await rig.handler(true, PINNED)).toEqual({ ok: true });
+    expect(rig.order).toEqual(['door', 'open']);
+    const [world] = rig.open.mock.calls[0] ?? [];
+    expect(world?.pin).toBe(PIN);
+    expect(rig.door.mock.calls).toEqual([[world, WORLD_DB, undefined]]);
+  });
+
+  it.each([
+    'required',
+    'wrong',
+    'locked',
+  ] as const)('[lpw-14.10] opens nothing and says the password is %s', async (password) => {
+    const reason = 'the door says no (test)';
+    const rig = doorRig(async () => ({ enter: false, reason, password }));
+    expect(await rig.handler(true, PINNED)).toEqual({ ok: false, reason, password });
+    expect(rig.open).not.toHaveBeenCalled();
+  });
+
+  it('[lpw-14.10] a refusal that is not about the password names none', async () => {
+    const reason = 'another certificate (test)';
+    const rig = doorRig(async () => ({ enter: false, reason }));
+    expect(await rig.handler(true, PINNED)).toStrictEqual({ ok: false, reason });
+    expect(rig.open).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: '1 character', password: 'a' },
+    { label: '1024 characters', password: 'a'.repeat(1024) },
+  ])('[lpw-14.10] hands the door a password of $label', async ({ password }) => {
+    const rig = doorRig();
+    await rig.handler(true, PINNED, password);
+    expect(rig.door.mock.calls.map((call) => call[2])).toEqual([password]);
+  });
+
+  it.each([
+    { label: 'a number', password: 7 },
+    { label: 'an object', password: { toString: () => 'a' } },
+    { label: 'a list', password: ['a'] },
+    { label: 'null', password: null },
+    { label: 'empty text', password: '' },
+    { label: '1025 characters', password: 'a'.repeat(1025) },
+  ])('[lpw-14.10] hands the door no password for $label', async ({ password }) => {
+    const rig = doorRig();
+    await rig.handler(true, PINNED, password);
+    expect(rig.door.mock.calls.map((call) => call[2])).toEqual([undefined]);
+  });
+
+  it('[lpw-14.10] refuses a second call while the first waits on the door, then accepts', async () => {
+    const waiting = deferred<DoorOutcome>();
+    const rig = doorRig(() => waiting.promise);
+    const first = rig.handler(true, PINNED);
+    expect(await rig.handler(true, PINNED)).toEqual(BUSY);
+    expect(await rig.handler(true, { uri: WORLD_URI, db: WORLD_DB })).toEqual(BUSY);
+    expect(rig.order).toEqual(['door']);
+    waiting.resolve({ enter: false, reason: 'no (test)' });
+    expect(await first).toEqual({ ok: false, reason: 'no (test)' });
+    expect(await rig.handler(true, { uri: WORLD_URI, db: WORLD_DB })).toEqual({ ok: true });
+  });
+
+  it('[lpw-14.10] opens nothing when a world opened while the door was asked', async () => {
+    const waiting = deferred<DoorOutcome>();
+    const rig = doorRig(() => waiting.promise);
+    const call = rig.handler(true, PINNED);
+    rig.nowBusy();
+    waiting.resolve({ enter: true });
+    expect(await call).toEqual({ ok: false, reason: 'a world is already open' });
+    expect(rig.open).not.toHaveBeenCalled();
+  });
+
+  it('[lpw-14.10] says why the door could not be asked, opens nothing and accepts again', async () => {
+    const rig = doorRig(async () => {
+      throw new Error('no window (test)');
+    });
+    expect(await rig.handler(true, PINNED)).toEqual({ ok: false, reason: 'no window (test)' });
+    expect(rig.open).not.toHaveBeenCalled();
+    expect(await rig.handler(true, { uri: WORLD_URI, db: WORLD_DB })).toEqual({ ok: true });
+  });
+
+  it('[lpw-14.10] an untrusted caller reaches no door', async () => {
+    const rig = doorRig();
+    expect(await rig.handler(false, PINNED, 'a')).toEqual({ ok: false, reason: 'refused' });
+    expect(rig.order).toEqual([]);
   });
 });
 
@@ -957,5 +1082,298 @@ describe('worldsHandlers', () => {
     fail(new Error('failed (test)'));
     await waiting;
     expect(idle).toBe(true);
+  });
+
+  // --- friends ---
+
+  describe('friends', () => {
+    const CHOOSE = {
+      ok: false,
+      reason: 'choose who may join first: Open or Password',
+    };
+    const ADDRESS = '192.168.1.20';
+    const REQUEST: FriendsRequest = { access: 'open', address: ADDRESS };
+    const INVITE = 'the invite text (test)';
+    const CLOSED: FriendsStatus = {
+      access: null,
+      passwordSet: false,
+      addresses: [ADDRESS],
+      open: null,
+    };
+    const OPENED: FriendsStatus = {
+      access: 'open',
+      passwordSet: false,
+      addresses: [ADDRESS],
+      open: { address: ADDRESS, invite: INVITE },
+    };
+
+    interface FriendsOptions {
+      /** The world being played now. */
+      readonly hosted?: WorldSummary;
+      /** Whether a world is open or opening; as `hosted` says when absent. */
+      readonly busy?: boolean;
+      readonly status?: FriendsStatus;
+      readonly refusal?: string;
+      readonly start?: () => Promise<void>;
+      readonly open?: () => Promise<FriendsStatus>;
+    }
+
+    function friendsRig(options: FriendsOptions = {}) {
+      const { hosted } = options;
+      const order: string[] = [];
+      const base = rig({ busy: options.busy ?? hosted !== undefined }).deps;
+      const friends = {
+        hosted: vi.fn(() =>
+          hosted === undefined ? undefined : { id: hosted.id, name: hosted.name },
+        ),
+        status: vi.fn((_id: string) => options.status ?? CLOSED),
+        refusal: vi.fn((_id: string, _request: FriendsRequest) => options.refusal),
+        start: vi.fn(async (_id: string): Promise<void> => {
+          order.push('start');
+          await options.start?.();
+        }),
+        open: vi.fn(async (_request: FriendsRequest): Promise<FriendsStatus> => {
+          order.push('open');
+          return options.open === undefined ? OPENED : options.open();
+        }),
+        close: vi.fn(async (): Promise<void> => undefined),
+        copy: vi.fn((_text: string): void => undefined),
+      };
+      return { handlers: worldsHandlers({ ...base, friends }), friends, base, order };
+    }
+
+    type FriendsRig = ReturnType<typeof friendsRig>;
+
+    function expectNothingOpened({ friends }: FriendsRig): void {
+      expect(friends.start).not.toHaveBeenCalled();
+      expect(friends.open).not.toHaveBeenCalled();
+    }
+
+    // --- who may ask ---
+
+    it('[lpw-14.1] refuses an untrusted caller everything and calls nothing', async () => {
+      const r = friendsRig({ hosted: FERN, status: OPENED });
+      const { friends } = r.handlers;
+      expect(friends.hosted(false)).toBeNull();
+      expect(friends.status(false, FERN.id)).toEqual(REFUSED);
+      expect(await friends.open(false, FERN.id, REQUEST)).toEqual(REFUSED);
+      expect(await friends.close(false)).toEqual(REFUSED);
+      expect(friends.copyInvite(false)).toBe(false);
+      expect(r.friends.refusal).not.toHaveBeenCalled();
+      expectNothingOpened(r);
+      expect(r.friends.close).not.toHaveBeenCalled();
+      expect(r.friends.copy).not.toHaveBeenCalled();
+    });
+
+    it('[lpw-14.1] refuses everything in a shell that opens no world to friends', async () => {
+      const { friends } = rig().handlers;
+      expect(friends.hosted(true)).toBeNull();
+      expect(friends.status(true, FERN.id)).toEqual(REFUSED);
+      expect(await friends.open(true, FERN.id, REQUEST)).toEqual(REFUSED);
+      expect(await friends.close(true)).toEqual(REFUSED);
+      expect(friends.copyInvite(true)).toBe(false);
+    });
+
+    // --- what may be opened ---
+
+    const NOT_WORLDS = [
+      { label: 'an id that is not listed', id: ABSENT_ID },
+      { label: 'a world that cannot be read', id: BROKEN.id },
+      { label: 'no id', id: undefined },
+      { label: 'a list holding an id', id: [FERN.id] },
+    ];
+
+    it.each(NOT_WORLDS)('[lpw-14.1] open knows no world by $label', async ({ id }) => {
+      const r = friendsRig();
+      expect(await r.handlers.friends.open(true, id, REQUEST)).toEqual(NO_SUCH_WORLD);
+      expectNothingOpened(r);
+    });
+
+    it.each([
+      { label: 'no access', request: { address: ADDRESS } },
+      { label: 'the access allowlist', request: { ...REQUEST, access: 'allowlist' } },
+      { label: 'a null access', request: { ...REQUEST, access: null } },
+      { label: 'a list holding an access', request: { ...REQUEST, access: ['open'] } },
+    ])('[lpw-14.1] asks the host to choose, opening nothing, for $label', async ({ request }) => {
+      const r = friendsRig();
+      expect(await r.handlers.friends.open(true, FERN.id, request)).toEqual(CHOOSE);
+      expect(r.friends.refusal).not.toHaveBeenCalled();
+      expectNothingOpened(r);
+    });
+
+    it.each([
+      { label: 'null', request: null },
+      { label: 'text', request: 'open' },
+      { label: 'an extra key', request: { ...REQUEST, port: 1 } },
+      { label: 'a numeric address', request: { ...REQUEST, address: 7 } },
+      { label: 'no address', request: { access: 'open' } },
+      {
+        label: 'a numeric password',
+        request: { access: 'password', address: ADDRESS, password: 7 },
+      },
+    ])('[lpw-14.1] refuses $label as the request and opens nothing', async ({ request }) => {
+      const r = friendsRig();
+      expect(await r.handlers.friends.open(true, FERN.id, request)).toMatchObject({ ok: false });
+      expect(r.friends.refusal).not.toHaveBeenCalled();
+      expectNothingOpened(r);
+    });
+
+    it('[lpw-14.1] starts nothing for settings that cannot open the world, and says why', async () => {
+      const r = friendsRig({ refusal: 'no usable certificate (test)' });
+      expect(await r.handlers.friends.open(true, FERN.id, REQUEST)).toEqual({
+        ok: false,
+        reason: 'no usable certificate (test)',
+      });
+      expect(r.friends.refusal.mock.calls).toEqual([[FERN.id, REQUEST]]);
+      expectNothingOpened(r);
+    });
+
+    // --- opening ---
+
+    it('[lpw-14.2] starts a world that is not being played, then opens it', async () => {
+      const r = friendsRig();
+      const request: FriendsRequest = {
+        access: 'password',
+        password: 'a'.repeat(8),
+        address: ADDRESS,
+      };
+      expect(await r.handlers.friends.open(true, FERN.id, request)).toEqual({
+        ok: true,
+        status: OPENED,
+      });
+      expect(r.order).toEqual(['start', 'open']);
+      expect(r.friends.start.mock.calls).toEqual([[FERN.id]]);
+      expect(r.friends.open.mock.calls).toEqual([[request]]);
+    });
+
+    it('[lpw-14.2] opens the world being played without starting it again', async () => {
+      const r = friendsRig({ hosted: FERN });
+      expect(await r.handlers.friends.open(true, FERN.id, REQUEST)).toEqual({
+        ok: true,
+        status: OPENED,
+      });
+      expect(r.order).toEqual(['open']);
+    });
+
+    it.each([
+      { label: 'another listed world', hosted: MOSS },
+      { label: 'a world from elsewhere', hosted: undefined },
+    ])('[lpw-14.2] opens nothing while $label is being played', async ({ hosted }) => {
+      const r = friendsRig({ hosted, busy: true });
+      expect(await r.handlers.friends.open(true, FERN.id, REQUEST)).toEqual(WORLD_OPEN);
+      expectNothingOpened(r);
+    });
+
+    it('[lpw-14.2] says why the world did not start, and does not open it', async () => {
+      const r = friendsRig({ start: () => Promise.reject(new Error('no host (test)')) });
+      expect(await r.handlers.friends.open(true, FERN.id, REQUEST)).toEqual({
+        ok: false,
+        reason: 'no host (test)',
+      });
+      expect(r.friends.open).not.toHaveBeenCalled();
+    });
+
+    it('[lpw-14.2] says why the world did not open to friends', async () => {
+      const r = friendsRig({ open: () => Promise.reject(new Error('port taken (test)')) });
+      expect(await r.handlers.friends.open(true, FERN.id, REQUEST)).toEqual({
+        ok: false,
+        reason: 'port taken (test)',
+      });
+      expect(r.handlers.working()).toBe(false);
+    });
+
+    // --- one at a time ---
+
+    it('[lpw-14.2] is the one action in flight, and idle waits for it', async () => {
+      const step = held<void>();
+      const r = friendsRig({ start: () => step.promise });
+      const call = r.handlers.friends.open(true, FERN.id, REQUEST);
+      await drain();
+      expect(r.handlers.working()).toBe(true);
+      expect(await r.handlers.create(true, 'Second')).toEqual(SHELL_BUSY);
+      expect(await r.handlers.open(true, MOSS.id)).toEqual(SHELL_BUSY);
+      expect(await r.handlers.remove(true, MOSS.id)).toEqual(SHELL_BUSY);
+      expect(await r.handlers.friends.open(true, FERN.id, REQUEST)).toEqual(SHELL_BUSY);
+      let idle = false;
+      const waitingForIdle = r.handlers.idle().then(() => {
+        idle = true;
+      });
+      await drain();
+      expect(idle).toBe(false);
+      step.resolve(undefined);
+      expect(await call).toEqual({ ok: true, status: OPENED });
+      await waitingForIdle;
+      expect(r.handlers.working()).toBe(false);
+      expect(r.friends.start).toHaveBeenCalledTimes(1);
+    });
+
+    it('[lpw-14.2] is refused while a world is being removed', async () => {
+      const r = friendsRig();
+      const removing = held<void>();
+      r.base.remove.mockImplementation(() => removing.promise);
+      const call = r.handlers.remove(true, MOSS.id);
+      await drain();
+      expect(await r.handlers.friends.open(true, FERN.id, REQUEST)).toEqual(SHELL_BUSY);
+      expectNothingOpened(r);
+      removing.resolve(undefined);
+      expect(await call).toEqual({ ok: true });
+    });
+
+    // --- closing ---
+
+    it('[lpw-14.4] close closes the world to friends and answers with its status', async () => {
+      const r = friendsRig({ hosted: FERN });
+      expect(await r.handlers.friends.close(true)).toEqual({ ok: true, status: CLOSED });
+      expect(r.friends.close).toHaveBeenCalledTimes(1);
+      expect(r.friends.status.mock.calls).toEqual([[FERN.id]]);
+    });
+
+    it('[lpw-14.4] close goes through while the world is still being opened to friends', async () => {
+      const step = held<FriendsStatus>();
+      const r = friendsRig({ hosted: FERN, open: () => step.promise });
+      const call = r.handlers.friends.open(true, FERN.id, REQUEST);
+      await drain();
+      expect(await r.handlers.friends.close(true)).toEqual({ ok: true, status: CLOSED });
+      expect(r.friends.close).toHaveBeenCalledTimes(1);
+      step.reject(new Error('closed while opening (test)'));
+      expect(await call).toEqual({ ok: false, reason: 'closed while opening (test)' });
+    });
+
+    // --- the invite and the status ---
+
+    it('[lpw-14.5] copyInvite copies exactly the invite of the world being played', () => {
+      const r = friendsRig({ hosted: FERN, status: OPENED });
+      expect(r.handlers.friends.copyInvite(true)).toBe(true);
+      expect(r.friends.copy.mock.calls).toEqual([[INVITE]]);
+      expect(r.friends.status.mock.calls).toEqual([[FERN.id]]);
+    });
+
+    it.each([
+      { label: 'no world is hosted', hosted: undefined, status: OPENED },
+      { label: 'the world is not open to friends', hosted: FERN, status: CLOSED },
+    ])('[lpw-14.5] copyInvite copies nothing when $label', ({ hosted, status }) => {
+      const r = friendsRig({ hosted, status });
+      expect(r.handlers.friends.copyInvite(true)).toBe(false);
+      expect(r.friends.copy).not.toHaveBeenCalled();
+    });
+
+    it('[lpw-14.5] status answers for the world asked about', () => {
+      const r = friendsRig();
+      expect(r.handlers.friends.status(true, MOSS.id)).toEqual({ ok: true, status: CLOSED });
+      expect(r.friends.status.mock.calls).toEqual([[MOSS.id]]);
+    });
+
+    it.each(NOT_WORLDS)('[lpw-14.5] status knows no world by $label', ({ id }) => {
+      const r = friendsRig();
+      expect(r.handlers.friends.status(true, id)).toEqual(NO_SUCH_WORLD);
+      expect(r.friends.status).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { label: 'the world being played', hosted: FERN, answer: { id: FERN.id, name: FERN.name } },
+      { label: 'null when there is none', hosted: undefined, answer: null },
+    ])('[lpw-14.5] hosted answers $label', ({ hosted, answer }) => {
+      expect(friendsRig({ hosted }).handlers.friends.hosted(true)).toEqual(answer);
+    });
   });
 });

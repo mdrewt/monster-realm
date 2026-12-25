@@ -1,8 +1,8 @@
 // The worlds this shell hosts: one directory each under the app's own data, named by an id the
 // shell drew. `world.json` is the host's (./host); `state.json` holds the name the player gave,
-// the module the data was last published with and, while an upgrade is unfinished, the module it
-// was moving to; `owner-token` is the credential that published the world, kept for the user
-// alone; `tls/` holds the world's key and certificate (./worldCert) and `tls/named` the
+// the module the data was last published with, while an upgrade is unfinished the module it was
+// moving to, and who the host lets join when the world is opened to friends; `owner-token` is the
+// credential that published the world, kept for the user alone; `tls/` holds the world's key and certificate (./worldCert) and `tls/named` the
 // fingerprint the world was last told its name by. The copy of a world's data made before an
 // upgrade lives beside the worlds, never inside one, and holds neither the token nor the key.
 //
@@ -28,12 +28,12 @@ import {
 import { copyFile, lstat, mkdir, open, readdir, rename, rm } from 'node:fs/promises';
 import * as net from 'node:net';
 import { dirname, join, win32 } from 'node:path';
-import type { WorldSummary } from '../../launcher/src/bridge';
+import type { AccessRule, WorldSummary } from '../../launcher/src/bridge';
 import { messageOf, type OpenSteps, parseWorld, textOf, type World, WorldRefusal } from './host';
 import type { Endpoint } from './hostGate';
 import { isTokenShaped, type OwnerSession, PublishRefusal, tokenIdentity } from './publish';
 
-export type { WorldSummary };
+export type { AccessRule, WorldSummary };
 
 export const WORLD_ID = /^[0-9a-f]{16}$/;
 /** How every refusal of a world this build cannot move to its module begins. */
@@ -56,6 +56,8 @@ export interface WorldState {
   readonly upgrading?: string;
   /** The identity this shell admitted as its own player. */
   readonly player?: string;
+  /** Who may join when the world is opened to friends: the host's choice, absent until made. */
+  readonly access?: AccessRule;
 }
 
 const HASH = /^[0-9a-f]{64}$/;
@@ -106,7 +108,8 @@ export function worldNameRefusal(value: unknown): string | undefined {
 
 /** The state `state.json`'s text holds, or `undefined` for anything but a JSON object of exactly
  *  `name`, `module` (64 lowercase hex or null), `lastPlayed` (a non-negative safe integer or
- *  null) and optionally `upgrading` and `player` (64 lowercase hex each). */
+ *  null) and optionally `upgrading` and `player` (64 lowercase hex each) and `access` (`open` or
+ *  `password`). */
 export function parseWorldState(text: string): WorldState | undefined {
   let value: unknown;
   try {
@@ -115,11 +118,11 @@ export function parseWorldState(text: string): WorldState | undefined {
     return undefined;
   }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
-  const known = ['name', 'module', 'lastPlayed', 'upgrading', 'player'];
+  const known = ['name', 'module', 'lastPlayed', 'upgrading', 'player', 'access'];
   const keys = Object.keys(value);
   if (keys.some((key) => !known.includes(key))) return undefined;
   if (!['name', 'module', 'lastPlayed'].every((key) => keys.includes(key))) return undefined;
-  const { name, module, lastPlayed, upgrading, player } = value as Record<string, unknown>;
+  const { name, module, lastPlayed, upgrading, player, access } = value as Record<string, unknown>;
   const hash = (field: unknown): field is string => typeof field === 'string' && HASH.test(field);
   if (typeof name !== 'string' || worldNameRefusal(name) !== undefined) return undefined;
   if (module !== null && !hash(module)) return undefined;
@@ -128,12 +131,15 @@ export function parseWorldState(text: string): WorldState | undefined {
   }
   if (keys.includes('upgrading') && !hash(upgrading)) return undefined;
   if (keys.includes('player') && !hash(player)) return undefined;
+  const rule = access === 'open' || access === 'password' ? access : undefined;
+  if (keys.includes('access') && rule === undefined) return undefined;
   return {
     name,
     module,
     lastPlayed: lastPlayed as number | null,
     ...(hash(upgrading) ? { upgrading } : {}),
     ...(hash(player) ? { player } : {}),
+    ...(rule === undefined ? {} : { access: rule }),
   };
 }
 
@@ -369,18 +375,21 @@ export function keptFileRefusal(file: KeptFile, why: string): WorldRefusal {
   return new WorldRefusal(`the world's ${file.called} cannot be used: ${why}`);
 }
 
-/** Write `<dir>/<file.name>` for the user alone, whole or not at all, never over an existing
- *  one. The file is closed to others while it is still empty: created 0600 on POSIX (and refused
- *  unless it reads back so); on Windows given an access list of the user's SID alone before the
- *  text is written. The text is in no command's argument and no error's message. */
+/** Write `<dir>/<file.name>` for the user alone, whole or not at all; over an existing one only
+ *  with `replace`. The file is closed to others while it is still empty: created 0600 on POSIX
+ *  (and refused unless it reads back so); on Windows given an access list of the user's SID alone
+ *  before the text is written. The text is in no command's argument and no error's message. */
 export function writeForUserAlone(
   dir: string,
   file: KeptFile,
   text: string,
   deps: TokenDeps,
+  options: { readonly replace?: boolean } = {},
 ): void {
   const path = join(dir, file.name);
-  if (present(path)) throw new WorldRefusal(`this world already has its ${file.called}`);
+  if (options.replace !== true && present(path)) {
+    throw new WorldRefusal(`this world already has its ${file.called}`);
+  }
   const scratch = `${path}.new`;
   rmSync(scratch, { force: true });
   try {
@@ -600,19 +609,24 @@ export interface PrepareDeps {
   session(host: Endpoint, publicKeyPem: string): Promise<OwnerSession>;
 }
 
-function stateOf(dir: string): WorldState {
+/** The state of the world in `dir`; throws a `WorldRefusal` when it cannot be read. */
+export function stateOf(dir: string): WorldState {
   const state = parseWorldState(recordOf(join(dir, 'state.json')) ?? '');
   if (state === undefined) throw new WorldRefusal("this world's state.json cannot be read");
   return state;
 }
 
-function hostWorldOf(dir: string): World {
+/** The host's record of the world in `dir` (its database and port); throws a `WorldRefusal` when
+ *  it cannot be read. */
+export function hostWorldOf(dir: string): World {
   const world = hostWorld(dir);
   if (world === undefined) throw new WorldRefusal("this world's world.json cannot be read");
   return world;
 }
 
-function publicKeyOf(dir: string): string {
+/** The public key of the host of the world in `dir` (PEM); throws a `WorldRefusal` when it cannot
+ *  be read. */
+export function publicKeyOf(dir: string): string {
   const key = textOf(join(dir, 'keys', 'id_ecdsa.pub'));
   if (key === undefined) throw new WorldRefusal("this world's public key cannot be read");
   return key;
@@ -620,6 +634,97 @@ function publicKeyOf(dir: string): string {
 
 const writeState = (dir: string, state: WorldState, files: WorldFiles): Promise<void> =>
   files.writeWhole(join(dir, 'state.json'), JSON.stringify(state));
+
+/** The last of the work queued for each world directory. */
+const turns = new Map<string, Promise<unknown>>();
+
+/** Run `work` once every earlier `inTurn` of the same `dir` has settled, and settle as it does.
+ *  Everything that tells a world who may join, and everything that rewrites its `state.json`
+ *  after it opened, runs in a turn: one call at a time, in the order asked. */
+export function inTurn<T>(dir: string, work: () => Promise<T>): Promise<T> {
+  const before = turns.get(dir) ?? Promise.resolve();
+  const mine = before.then(work, work);
+  const settled = mine.catch(() => undefined);
+  turns.set(dir, settled);
+  void settled.then(() => {
+    if (turns.get(dir) === settled) turns.delete(dir);
+  });
+  return mine;
+}
+
+/** The rule this process last told the world in each directory. */
+const told = new Map<string, AccessRule>();
+
+/** The access rule in force for the world in `dir`: what this process last told it
+ *  (`changeRule`), and `open` until then. Every `set_world_access` call writes the rule, so each
+ *  names this one, read inside its turn. */
+export function ruleInForce(dir: string): AccessRule {
+  return told.get(dir) ?? 'open';
+}
+
+/** Run `work` with an owner session to the host of the listed world `id`, its database name and
+ *  its owner token; the session is closed afterwards. Rejects with a `WorldRefusal` when the
+ *  world has no owner token. */
+export async function withOwner<T>(
+  paths: WorldPaths,
+  id: string,
+  host: Endpoint,
+  deps: PrepareDeps,
+  work: (session: OwnerSession, db: string, token: string) => Promise<T>,
+): Promise<T> {
+  const dir = join(paths.worlds, id);
+  const token = readOwnerToken(dir, deps.tokens);
+  if (token === undefined) throw new WorldRefusal("this world's owner token is missing");
+  const { db } = hostWorldOf(dir);
+  const session = await deps.session(host, publicKeyOf(dir));
+  try {
+    return await work(session, db, token);
+  } finally {
+    session.close();
+  }
+}
+
+/** With `session`, tell the world in `dir` that its rule is `rule`, admitting `admit`, and read
+ *  the rule back. The record of the rule in force changes before the call: a call that failed
+ *  part-way is followed by calls that name the rule the host asked for. */
+async function ruleChanged(
+  dir: string,
+  session: OwnerSession,
+  db: string,
+  token: string,
+  rule: AccessRule,
+  admit: readonly string[],
+): Promise<void> {
+  told.set(dir, rule);
+  await session.setAccess(db, token, rule, admit);
+  const held = await session.ruleInForce(db, token);
+  if (held !== rule) {
+    throw new WorldRefusal(`the world did not take the rule: it answers ${held}`);
+  }
+}
+
+/** Change the access rule of the listed world `id` to `rule`, admitting `admit` in the same
+ *  call, in the world's turn. Rejects with a `WorldRefusal` unless the world then answers that
+ *  rule. */
+export function changeRule(
+  paths: WorldPaths,
+  id: string,
+  host: Endpoint,
+  rule: AccessRule,
+  admit: readonly string[],
+  deps: PrepareDeps,
+): Promise<void> {
+  const dir = join(paths.worlds, id);
+  return inTurn(dir, async () => {
+    try {
+      await withOwner(paths, id, host, deps, (session, db, token) =>
+        ruleChanged(dir, session, db, token, rule, admit),
+      );
+    } catch (error) {
+      throw error instanceof WorldRefusal ? error : new WorldRefusal(messageOf(error));
+    }
+  });
+}
 
 /** The steps `openWorld` runs for the listed world `id`, which bring its data to the module this
  *  build embeds or put it back as it was.
@@ -635,8 +740,11 @@ const writeState = (dir: string, state: WorldState, files: WorldFiles): Promise<
  *  its database and its content. A world on another module is marked as upgrading, then
  *  published over and its content loaded, then recorded as on this build's module in the one
  *  write that also clears the mark. A refusal between those two writes leaves the mark, and the
- *  next open restores. `abort` closes the session in use, and one still being opened is closed
- *  as soon as it is and sends nothing. */
+ *  next open restores. Last, a world whose host chose `password` for friends is told `open`: the
+ *  module's rule is `password` only from an opening to friends until the world's next start, so
+ *  the page that loads next always connects, whatever a shell that died left in force. `abort`
+ *  closes the session in use, and one still being opened is closed as soon as it is and sends
+ *  nothing. */
 export function worldSteps(paths: WorldPaths, id: string, deps: PrepareDeps): OpenSteps {
   const { files } = deps;
   const dir = join(paths.worlds, id);
@@ -693,6 +801,63 @@ export function worldSteps(paths: WorldPaths, id: string, deps: PrepareDeps): Op
     await files.rename(partial, backup);
   };
 
+  /** Run `work` with an owner session the opening's `abort` can close; an opening aborted before
+   *  the session was there sends nothing. */
+  const inSession = async (
+    host: Endpoint,
+    work: (opened: OwnerSession) => Promise<void>,
+  ): Promise<void> => {
+    const opened = await deps.session(host, publicKeyOf(dir));
+    session = opened;
+    try {
+      if (aborted) throw new WorldRefusal('the world was closed while it was opening');
+      await work(opened);
+    } finally {
+      session = undefined;
+      opened.close();
+    }
+  };
+
+  /** Bring the world's database to this build's module: create it, or publish over it. */
+  const published = async (host: Endpoint): Promise<void> => {
+    const state = stateOf(dir);
+    const embedded = embeddedOnce();
+    if (state.module === embedded.sha256) return;
+    const creating = state.module === null;
+    const { db } = hostWorldOf(dir);
+    const wasm = embedded.bytes();
+    try {
+      await inSession(host, async (opened) => {
+        if (creating) {
+          let token = readOwnerToken(dir, deps.tokens);
+          if (token === undefined) {
+            token = opened.minted.token;
+            writeOwnerToken(dir, token, deps.tokens);
+          }
+          await opened.createDatabase(db, token, wasm);
+          await opened.syncContent(db, token);
+          await writeState(dir, { ...state, module: embedded.sha256 }, files);
+        } else {
+          const token = readOwnerToken(dir, deps.tokens);
+          if (token === undefined) {
+            throw new WorldRefusal(`${CANNOT_OPEN}: its owner token is missing`);
+          }
+          await writeState(dir, { ...state, upgrading: embedded.sha256 }, files);
+          await opened.upgradeDatabase(db, token, wasm);
+          await opened.syncContent(db, token);
+          await writeState(dir, { ...state, module: embedded.sha256 }, files);
+        }
+      });
+    } catch (error) {
+      if (!(error instanceof PublishRefusal)) throw error;
+      throw new WorldRefusal(
+        creating
+          ? `the world could not be created: ${error.message}`
+          : `${CANNOT_OPEN}: ${error.message}`,
+      );
+    }
+  };
+
   return {
     beforeHost: async () => {
       const state = stateOf(dir);
@@ -718,48 +883,18 @@ export function worldSteps(paths: WorldPaths, id: string, deps: PrepareDeps): Op
       if (state.module !== embedded.sha256) await copy();
     },
     withHost: async (host) => {
-      const state = stateOf(dir);
-      const embedded = embeddedOnce();
-      if (state.module === embedded.sha256) return;
-      const creating = state.module === null;
+      await published(host);
+      if (stateOf(dir).access !== 'password') return;
+      const token = readOwnerToken(dir, deps.tokens);
+      if (token === undefined) throw new WorldRefusal(`${CANNOT_OPEN}: its owner token is missing`);
       const { db } = hostWorldOf(dir);
-      const wasm = embedded.bytes();
-      const key = publicKeyOf(dir);
       try {
-        const opened = await deps.session(host, key);
-        session = opened;
-        try {
-          if (aborted) throw new WorldRefusal('the world was closed while it was opening');
-          if (creating) {
-            let token = readOwnerToken(dir, deps.tokens);
-            if (token === undefined) {
-              token = opened.minted.token;
-              writeOwnerToken(dir, token, deps.tokens);
-            }
-            await opened.createDatabase(db, token, wasm);
-            await opened.syncContent(db, token);
-            await writeState(dir, { ...state, module: embedded.sha256 }, files);
-          } else {
-            const token = readOwnerToken(dir, deps.tokens);
-            if (token === undefined) {
-              throw new WorldRefusal(`${CANNOT_OPEN}: its owner token is missing`);
-            }
-            await writeState(dir, { ...state, upgrading: embedded.sha256 }, files);
-            await opened.upgradeDatabase(db, token, wasm);
-            await opened.syncContent(db, token);
-            await writeState(dir, { ...state, module: embedded.sha256 }, files);
-          }
-        } finally {
-          session = undefined;
-          opened.close();
-        }
+        await inTurn(dir, () =>
+          inSession(host, (opened) => ruleChanged(dir, opened, db, token, 'open', [])),
+        );
       } catch (error) {
         if (!(error instanceof PublishRefusal)) throw error;
-        throw new WorldRefusal(
-          creating
-            ? `the world could not be created: ${error.message}`
-            : `${CANNOT_OPEN}: ${error.message}`,
-        );
+        throw new WorldRefusal(`${CANNOT_OPEN}: ${error.message}`);
       }
     },
     abort: () => {
@@ -769,15 +904,26 @@ export function worldSteps(paths: WorldPaths, id: string, deps: PrepareDeps): Op
   };
 }
 
-/** Record in `state.json` that the listed world `id` was opened at `now`. */
-export async function touchPlayed(
+/** Record in `state.json` that the listed world `id` was opened at `now`, in the world's turn. */
+export function touchPlayed(
   paths: WorldPaths,
   id: string,
   now: number,
   files: WorldFiles,
 ): Promise<void> {
   const dir = join(paths.worlds, id);
-  await writeState(dir, { ...stateOf(dir), lastPlayed: now }, files);
+  return inTurn(dir, () => writeState(dir, { ...stateOf(dir), lastPlayed: now }, files));
+}
+
+/** Record in `state.json` who the host lets join the listed world `id`, in the world's turn. */
+export function recordAccess(
+  paths: WorldPaths,
+  id: string,
+  access: AccessRule,
+  files: WorldFiles,
+): Promise<void> {
+  const dir = join(paths.worlds, id);
+  return inTurn(dir, () => writeState(dir, { ...stateOf(dir), access }, files));
 }
 
 /** How many of a page's stored strings are looked at for the player's token. */
@@ -787,8 +933,8 @@ const CANDIDATES_MAX = 16;
  *  and only the first 16 are read) that is a token signed by this world's key. A page proves an
  *  identity is the one it plays as by holding that token; nothing else it says is believed.
  *  Resolves with the identity once `state.json` records it as `player` (when it already does,
- *  nothing is sent), or with `undefined` when no candidate is such a token. The rule the call
- *  names is `Open`, the rule in force: nothing in this shell sets another. */
+ *  nothing is sent), or with `undefined` when no candidate is such a token. The call and the
+ *  record run in the world's turn, and the call names the rule in force then. */
 export async function admitPlayer(
   paths: WorldPaths,
   id: string,
@@ -804,18 +950,15 @@ export async function admitPlayer(
     if (identity !== undefined) break;
   }
   if (identity === undefined) return undefined;
-  if (stateOf(dir).player === identity) return identity;
-  const token = readOwnerToken(dir, deps.tokens);
-  if (token === undefined) throw new WorldRefusal("this world's owner token is missing");
-  const { db } = hostWorldOf(dir);
-  const session = await deps.session(host, key);
-  try {
-    await session.admit(db, token, identity);
-  } finally {
-    session.close();
-  }
-  await writeState(dir, { ...stateOf(dir), player: identity }, deps.files);
-  return identity;
+  const player = identity;
+  return inTurn(dir, async () => {
+    if (stateOf(dir).player === player) return player;
+    await withOwner(paths, id, host, deps, (session, db, token) =>
+      session.setAccess(db, token, ruleInForce(dir), [player]),
+    );
+    await writeState(dir, { ...stateOf(dir), player }, deps.files);
+    return player;
+  });
 }
 
 /** Tell the listed world `id` the name its certificate gives it, `spki:<fingerprint>/<db>`, as

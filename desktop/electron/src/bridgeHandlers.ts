@@ -2,7 +2,14 @@
 // whether its caller is the window it serves and trusts nothing else the page sent; what it does
 // to the system (the browser, a save dialog, a new window) is handed in.
 
-import type { OpenWorldResult, SaveFileResult, WorldSummary } from '../../launcher/src/bridge';
+import type {
+  FriendsRequest,
+  FriendsResult,
+  FriendsStatus,
+  OpenWorldResult,
+  SaveFileResult,
+  WorldSummary,
+} from '../../launcher/src/bridge';
 import { worldEntryFromValue } from '../../launcher/src/worldEntry';
 import {
   content_security_policy,
@@ -11,6 +18,7 @@ import {
   private_document,
   saved_file_refusal,
 } from './core';
+import { CHOOSE_ACCESS } from './openToFriends';
 import { isOwnUrl } from './origin';
 import { WORLD_ID, worldNameRefusal } from './worlds';
 
@@ -105,20 +113,43 @@ export interface OpenedAddress {
   readonly pin?: string;
 }
 
+/** What the door of a friend's world answered this shell's knock. */
+export type DoorOutcome =
+  | { readonly enter: true }
+  | {
+      readonly enter: false;
+      readonly reason: string;
+      /** Set when the door wants a password, or another one. */
+      readonly password?: 'required' | 'wrong' | 'locked';
+    };
+
+/** The longest password `openWorld` hands on, in characters. */
+const DOOR_PASSWORD_MAX_CHARS = 1024;
+const SHELL_BUSY = 'the shell is busy';
+const WORLD_OPEN = 'a world is already open';
+
 /**
  * `openWorld`: resolves the address again in this process, takes the world's origin for its
  * policy, and opens a document that `private_document` wrote, or `pinned_document` for an
  * address with a fingerprint, which is opened with that fingerprint as its `pin`. Any refusal
- * opens nothing and answers with its reason. It answers before it returns: nothing is awaited
- * between the busy check and the open.
+ * opens nothing and answers with its reason.
+ *
+ * An address with a fingerprint is a friend's world, which may have a door: `door` knocks first,
+ * with `password` when the page sent a string of 1 to 1024 characters, and a door that does not
+ * let the player in opens nothing and says why. One call waits on a door at a time, and the busy
+ * check is made again once the door answered. For any other address nothing is awaited between
+ * the busy check and the open.
  */
 export function openWorldHandler(deps: {
   busy(): boolean;
   open(world: OpenedAddress): void;
-}): (trusted: boolean, value: unknown) => OpenWorldResult {
-  return (trusted, value) => {
+  door?(world: OpenedAddress, db: string, password: string | undefined): Promise<DoorOutcome>;
+}): (trusted: boolean, value: unknown, password?: unknown) => Promise<OpenWorldResult> {
+  let knocking = false;
+  return async (trusted, value, password) => {
     if (!trusted) return { ok: false, reason: 'refused' };
-    if (deps.busy()) return { ok: false, reason: 'a world is already open' };
+    if (knocking) return { ok: false, reason: SHELL_BUSY };
+    if (deps.busy()) return { ok: false, reason: WORLD_OPEN };
     const resolved = worldEntryFromValue(value);
     if (!resolved.ok) return resolved;
     const { uri, db, fingerprint } = resolved.entry;
@@ -132,17 +163,79 @@ export function openWorldHandler(deps: {
     } catch (error) {
       return { ok: false, reason: error instanceof Error ? error.message : 'refused' };
     }
+    if (opened.pin !== undefined && deps.door !== undefined) {
+      const given =
+        typeof password === 'string' &&
+        password.length >= 1 &&
+        password.length <= DOOR_PASSWORD_MAX_CHARS
+          ? password
+          : undefined;
+      knocking = true;
+      try {
+        const outcome = await deps.door(opened, db, given);
+        if (!outcome.enter) {
+          return {
+            ok: false,
+            reason: outcome.reason,
+            ...(outcome.password === undefined ? {} : { password: outcome.password }),
+          };
+        }
+      } catch (error) {
+        return { ok: false, reason: error instanceof Error ? error.message : 'refused' };
+      } finally {
+        knocking = false;
+      }
+      if (deps.busy()) return { ok: false, reason: WORLD_OPEN };
+    }
     deps.open(opened);
     return { ok: true };
   };
 }
 
+/** What `worldsHandlers` needs to open the worlds this shell hosts to friends. */
+export interface FriendsActions {
+  /** The world being played now, when this shell hosts it from its list. */
+  hosted(): { readonly id: string; readonly name: string } | undefined;
+  /** The running world's status, or the settings on disk of one that is not running. */
+  status(id: string): FriendsStatus;
+  /** Why the settings cannot open `id` (./openToFriends `openRefusal`), or `undefined`. */
+  refusal(id: string, request: FriendsRequest): string | undefined;
+  /** Start world `id` for friends; resolves once it is being played. */
+  start(id: string): Promise<void>;
+  /** Open the world being played to friends; rejects with the reason. */
+  open(request: FriendsRequest): Promise<FriendsStatus>;
+  close(): Promise<void>;
+  /** Put `text` on the clipboard. */
+  copy(text: string): void;
+}
+
+/** The request a page sent, when it is one: `access` and `address`, and optionally `password`,
+ *  and nothing else. A missing or unknown `access` is the host not having chosen. */
+function friendsRequest(value: unknown): FriendsRequest | string {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return 'refused';
+  const { access, address, password } = value as Record<string, unknown>;
+  if (access !== 'open' && access !== 'password') return CHOOSE_ACCESS;
+  if (
+    Object.keys(value).some((key) => !['access', 'address', 'password'].includes(key)) ||
+    typeof address !== 'string' ||
+    (password !== undefined && typeof password !== 'string')
+  ) {
+    return 'refused';
+  }
+  return { access, address, ...(password === undefined ? {} : { password }) };
+}
+
 /**
- * The launcher's four functions for the worlds this shell hosts. A page is believed about
- * nothing: a world is named by its id and must be one `list()` holds, a new world's name passes
+ * The launcher's functions for the worlds this shell hosts. A page is believed about nothing: a
+ * world is named by its id and must be one `list()` holds, a new world's name passes
  * `worldNameRefusal`, and a removal goes ahead only when `confirmRemove`, the shell's own
- * question to the player, answers yes. One create, open or remove runs at a time, the question
- * included.
+ * question to the player, answers yes. One create, open, remove or opening to friends runs at a
+ * time, the question included.
+ *
+ * `friends` opens a listed, readable world to friends, and only on the host's own choice: a
+ * request that names neither `open` nor `password` opens nothing. The settings are checked
+ * (`friends.refusal`) before anything starts; a world that is not being played is started first.
+ * Closing goes through whatever is in flight. Without `deps.friends` every call is refused.
  */
 export function worldsHandlers(deps: {
   /** Whether a world is open or opening. */
@@ -154,18 +247,30 @@ export function worldsHandlers(deps: {
   open(id: string): Promise<void>;
   confirmRemove(world: WorldSummary): Promise<boolean>;
   remove(id: string): Promise<void>;
+  readonly friends?: FriendsActions;
 }): {
   list(trusted: boolean): WorldSummary[];
   create(trusted: boolean, name: unknown): Promise<OpenWorldResult>;
   open(trusted: boolean, id: unknown): Promise<OpenWorldResult>;
   remove(trusted: boolean, id: unknown): Promise<OpenWorldResult>;
-  /** Whether a create, open or remove is in flight. */
+  readonly friends: {
+    hosted(trusted: boolean): { readonly id: string; readonly name: string } | null;
+    status(trusted: boolean, id: unknown): FriendsResult;
+    open(trusted: boolean, id: unknown, request: unknown): Promise<FriendsResult>;
+    close(trusted: boolean): Promise<FriendsResult>;
+    /** Put the open world's invite on the clipboard; false when none is open. */
+    copyInvite(trusted: boolean): boolean;
+  };
+  /** Whether a create, open, remove or opening to friends is in flight. */
   working(): boolean;
   /** Resolves when nothing is in flight. */
   idle(): Promise<void>;
 } {
   let inFlight: Promise<void> | undefined;
-  const refuse = (reason: string): OpenWorldResult => ({ ok: false, reason });
+  const refuse = (reason: string): { readonly ok: false; readonly reason: string } => ({
+    ok: false,
+    reason,
+  });
   const done: OpenWorldResult = { ok: true };
 
   const listed = (id: unknown): WorldSummary | undefined => {
@@ -180,13 +285,15 @@ export function worldsHandlers(deps: {
   /** Why no action may start now, or `undefined`. */
   const closed = (trusted: boolean): OpenWorldResult | undefined => {
     if (!trusted) return refuse('refused');
-    if (inFlight !== undefined) return refuse('the shell is busy');
-    if (deps.busy()) return refuse('a world is already open');
+    if (inFlight !== undefined) return refuse(SHELL_BUSY);
+    if (deps.busy()) return refuse(WORLD_OPEN);
     return undefined;
   };
 
   /** Run `work` as the one action in flight; a rejection is its reason. */
-  const act = async (work: () => Promise<OpenWorldResult>): Promise<OpenWorldResult> => {
+  const act = async <T extends OpenWorldResult | FriendsResult>(
+    work: () => Promise<T>,
+  ): Promise<T | { readonly ok: false; readonly reason: string }> => {
     let settle: () => void = () => undefined;
     inFlight = new Promise<void>((resolve) => {
       settle = resolve;
@@ -239,6 +346,61 @@ export function worldsHandlers(deps: {
         await deps.remove(world.id);
         return done;
       });
+    },
+    friends: {
+      hosted: (trusted) => (trusted ? (deps.friends?.hosted() ?? null) : null),
+      status: (trusted, id) => {
+        const { friends } = deps;
+        if (!trusted || friends === undefined) return refuse('refused');
+        const world = listed(id);
+        if (world?.readable !== true) return refuse('no such world');
+        try {
+          return { ok: true, status: friends.status(world.id) };
+        } catch (error) {
+          return refuse(error instanceof Error ? error.message : String(error));
+        }
+      },
+      open: async (trusted, id, value) => {
+        const { friends } = deps;
+        if (!trusted || friends === undefined) return refuse('refused');
+        if (inFlight !== undefined) return refuse(SHELL_BUSY);
+        const world = listed(id);
+        if (world?.readable !== true) return refuse('no such world');
+        const request = friendsRequest(value);
+        if (typeof request === 'string') return refuse(request);
+        const refusal = friends.refusal(world.id, request);
+        if (refusal !== undefined) return refuse(refusal);
+        const playing = friends.hosted()?.id === world.id;
+        if (!playing && deps.busy()) return refuse(WORLD_OPEN);
+        return act(async () => {
+          if (!playing) await friends.start(world.id);
+          return { ok: true, status: await friends.open(request) };
+        });
+      },
+      close: async (trusted) => {
+        const { friends } = deps;
+        const hosted = trusted ? friends?.hosted() : undefined;
+        if (friends === undefined || hosted === undefined) return refuse('refused');
+        try {
+          await friends.close();
+          return { ok: true, status: friends.status(hosted.id) };
+        } catch (error) {
+          return refuse(error instanceof Error ? error.message : String(error));
+        }
+      },
+      copyInvite: (trusted) => {
+        const { friends } = deps;
+        const hosted = trusted ? friends?.hosted() : undefined;
+        if (friends === undefined || hosted === undefined) return false;
+        try {
+          const invite = friends.status(hosted.id).open?.invite;
+          if (invite === undefined) return false;
+          friends.copy(invite);
+          return true;
+        } catch {
+          return false;
+        }
+      },
     },
     working: () => inFlight !== undefined,
     idle: () => inFlight ?? Promise.resolve(),

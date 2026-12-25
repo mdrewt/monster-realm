@@ -11,7 +11,13 @@ export const LAUNCHER_BRIDGE_GLOBAL = '__MR_LAUNCHER__';
 
 export type OpenWorldResult =
   | { readonly ok: true }
-  | { readonly ok: false; readonly reason: string };
+  | {
+      readonly ok: false;
+      readonly reason: string;
+      /** The world's door asked for its password (`required`), refused the one given (`wrong`)
+       *  or takes no more attempts for now (`locked`). */
+      readonly password?: 'required' | 'wrong' | 'locked';
+    };
 
 /** A world this shell hosts, as its list shows it. */
 export interface WorldSummary {
@@ -32,12 +38,54 @@ export interface WorldsBridge {
   open(id: string): Promise<OpenWorldResult>;
   /** Delete the world `id` once the player confirms in the shell's own dialog. */
   remove(id: string): Promise<OpenWorldResult>;
+  /** Present only in a shell that opens its worlds to friends. */
+  readonly friends?: FriendsBridge;
+}
+
+/** Who may join a world opened to friends: anyone who has its invite, or only those who also
+ *  give its password. */
+export type AccessRule = 'open' | 'password';
+
+/** A hosted world's settings for friends, and whether it is open to them now. */
+export interface FriendsStatus {
+  /** The host's choice; `null` until they have made one. */
+  readonly access: AccessRule | null;
+  /** Whether the world has a password kept. */
+  readonly passwordSet: boolean;
+  /** This computer's addresses a friend could reach. */
+  readonly addresses: readonly string[];
+  /** The address the world listens on and the invite to give out; `null` while it is closed. */
+  readonly open: { readonly address: string; readonly invite: string } | null;
+}
+
+export type FriendsResult =
+  | { readonly ok: true; readonly status: FriendsStatus }
+  | { readonly ok: false; readonly reason: string };
+
+export interface FriendsRequest {
+  readonly access: AccessRule;
+  /** A new password for the world; absent keeps the one it has. */
+  readonly password?: string;
+  readonly address: string;
+}
+
+/** Opening a hosted world to friends and closing it again. The shell checks every argument. */
+export interface FriendsBridge {
+  /** The world being played now when this shell hosts it from its list, else `null`. */
+  hosted(): Promise<{ readonly id: string; readonly name: string } | null>;
+  status(id: string): Promise<FriendsResult>;
+  /** Open world `id` to friends, starting it first when it is not the one being played. */
+  open(id: string, request: FriendsRequest): Promise<FriendsResult>;
+  close(): Promise<FriendsResult>;
+  /** Put the open world's invite on the clipboard; `false` when none is open. */
+  copyInvite(): Promise<boolean>;
 }
 
 export interface LauncherBridge {
   /** Open the world at `entry`: the shell checks the address again and answers with a refusal
-   *  the page shows, or opens the game window. */
-  openWorld(entry: WorldEntry): Promise<OpenWorldResult>;
+   *  the page shows, or opens the game window. `password` is the world's, for a server whose
+   *  door asked for it. */
+  openWorld(entry: WorldEntry, password?: string): Promise<OpenWorldResult>;
   /** Present only in a shell that hosts worlds. */
   readonly worlds?: WorldsBridge;
 }

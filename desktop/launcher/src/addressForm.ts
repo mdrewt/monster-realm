@@ -1,12 +1,14 @@
-// The address form: the launcher page's one screen. Two fields, Join, Close and a button per
-// address opened before. It runs under the launcher's content security policy, so it sets no
-// `style` attribute and writes every string as text.
+// The address form: the launcher page's screen for joining a world. Two fields, Join, Close and a
+// button per address opened before, and a password field once a world asks for its password. It
+// runs under the launcher's content security policy, so it sets no `style` attribute and writes
+// every string as text.
 
 import type { OpenWorldResult } from './bridge';
 import { type WorldEntry, worldEntryFromText, worldEntryFromValue } from './worldEntry';
 
 export interface AddressFormDeps {
-  readonly openWorld: (entry: WorldEntry) => Promise<OpenWorldResult>;
+  /** Open `entry`, with the password its world asked for when the player typed one. */
+  readonly openWorld: (entry: WorldEntry, password?: string) => Promise<OpenWorldResult>;
   readonly storage: Pick<Storage, 'getItem' | 'setItem'>;
   readonly close: () => void;
 }
@@ -51,13 +53,20 @@ function readStored(storage: AddressFormDeps['storage']): WorldEntry[] {
   return entries.slice(0, MAX_STORED);
 }
 
-function field(doc: Document, name: 'uri' | 'db', label: string): HTMLLabelElement {
+/** What the status line says of each answer about a world's password. */
+const PASSWORD_SAID = {
+  required: 'this world needs its password',
+  wrong: "that is not the world's password",
+  locked: 'too many wrong passwords: try again in ten minutes',
+} as const;
+
+function field(doc: Document, name: 'uri' | 'db' | 'password', label: string): HTMLLabelElement {
   const wrapper = doc.createElement('label');
   wrapper.htmlFor = `launcher-${name}`;
   wrapper.textContent = label;
   const input = doc.createElement('input');
   input.id = wrapper.htmlFor;
-  input.type = 'text';
+  input.type = name === 'password' ? 'password' : 'text';
   input.dataset.field = name;
   input.setAttribute('aria-label', label);
   input.spellcheck = false;
@@ -79,14 +88,20 @@ function button(doc: Document, label: string): HTMLButtonElement {
  * Keys: ArrowDown and ArrowUp move the focus through the fields, Join, Close and the stored
  * buttons, wrapping; Enter submits from a field or Join and activates Close or a stored button;
  * Escape closes. A refused address shows its reason in the status line and opens nothing. An
- * address the shell opened is saved first in the stored list.
+ * address the shell opened is saved first in the stored list, without any password.
+ *
+ * A world that asks for its password gets a password field, which belongs to the address that
+ * asked: Join sends that address again with what was typed. Typing in the address or world-name
+ * field, and opening a stored address, take the field and its text away.
  */
 export function mountAddressForm(root: HTMLElement, deps: AddressFormDeps): void {
   const doc = root.ownerDocument;
   const uriLabel = field(doc, 'uri', 'Server address');
   const dbLabel = field(doc, 'db', 'World name');
+  const passwordLabel = field(doc, 'password', 'World password');
   const uri = uriLabel.querySelector('input') as HTMLInputElement;
   const db = dbLabel.querySelector('input') as HTMLInputElement;
+  const password = passwordLabel.querySelector('input') as HTMLInputElement;
   const join = button(doc, 'Join');
   join.dataset.action = 'join';
   const close = button(doc, 'Close');
@@ -100,17 +115,42 @@ export function mountAddressForm(root: HTMLElement, deps: AddressFormDeps): void
   let stored = readStored(deps.storage);
   let pending = false;
 
-  const open = (entry: WorldEntry): void => {
+  /** The address the password field was shown for; `undefined` while it is not shown. */
+  let asked: WorldEntry | undefined;
+  /** Counts what the player did to the address since the form was made. */
+  let changes = 0;
+
+  const forget = (): void => {
+    asked = undefined;
+    changes += 1;
+    password.value = '';
+    passwordLabel.remove();
+  };
+
+  const ask = (entry: WorldEntry): void => {
+    if (asked === undefined || !sameEntry(asked, entry)) password.value = '';
+    asked = entry;
+    if (passwordLabel.isConnected) return;
+    dbLabel.after(passwordLabel);
+    password.focus();
+  };
+
+  const open = (entry: WorldEntry, typed?: string): void => {
     if (pending) return;
     pending = true;
     status.textContent = '';
-    deps.openWorld(entry).then(
+    const at = changes;
+    (typed === undefined ? deps.openWorld(entry) : deps.openWorld(entry, typed)).then(
       (result) => {
         pending = false;
         if (!result.ok) {
-          status.textContent = result.reason;
+          const about = result.password;
+          status.textContent = about === undefined ? result.reason : PASSWORD_SAID[about];
+          // An answer about an address the player has since left asks for nothing.
+          if (about !== undefined && at === changes) ask(entry);
           return;
         }
+        if (at === changes) forget();
         stored = [entry, ...stored.filter((kept) => !sameEntry(kept, entry))].slice(0, MAX_STORED);
         try {
           deps.storage.setItem(STORED_WORLDS_KEY, JSON.stringify(stored));
@@ -131,7 +171,11 @@ export function mountAddressForm(root: HTMLElement, deps: AddressFormDeps): void
       ...stored.map((entry) => {
         const control = button(doc, labelOf(entry));
         control.dataset.stored = '';
-        control.addEventListener('click', () => open(entry));
+        control.addEventListener('click', () => {
+          if (pending) return;
+          forget();
+          open(entry);
+        });
         return control;
       }),
     );
@@ -139,6 +183,10 @@ export function mountAddressForm(root: HTMLElement, deps: AddressFormDeps): void
 
   const submit = (): void => {
     if (pending) return;
+    if (asked !== undefined) {
+      open(asked, password.value === '' ? undefined : password.value);
+      return;
+    }
     const typed = uri.value.trim();
     const result = typed.startsWith('{')
       ? worldEntryFromText(typed)
@@ -153,12 +201,14 @@ export function mountAddressForm(root: HTMLElement, deps: AddressFormDeps): void
   const controls = (): HTMLElement[] => [
     uri,
     db,
+    ...(passwordLabel.isConnected ? [password] : []),
     join,
     close,
     ...storedList.querySelectorAll<HTMLElement>('button'),
   ];
 
   join.addEventListener('click', submit);
+  for (const input of [uri, db]) input.addEventListener('input', forget);
   close.addEventListener('click', () => deps.close());
   root.addEventListener('keydown', (event) => {
     const order = controls();
@@ -177,7 +227,7 @@ export function mountAddressForm(root: HTMLElement, deps: AddressFormDeps): void
         if (focused === undefined) break;
         // Prevented: a button would otherwise also take its own click from this key.
         event.preventDefault();
-        if (focused === uri || focused === db) submit();
+        if (focused === uri || focused === db || focused === password) submit();
         else focused.click();
         break;
       }

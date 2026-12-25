@@ -10,4 +10,6 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 shell-core = { path = "../shell-core" }
+# The world password's hash (Argon2id): Electron's own crypto has no Argon2.
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 wasm-bindgen = { workspace = true }

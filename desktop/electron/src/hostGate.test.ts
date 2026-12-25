@@ -18,17 +18,24 @@ import {
   type BeyondFace,
   type BeyondListener,
   type BeyondOptions,
+  DOOR_BODY_MAX_BYTES,
   type Endpoint,
   type GateAnswer,
   type GateOptions,
   type GateWorld,
   gateAnswer,
   HOST_ISSUER,
+  PLAIN_MAX,
+  PLAIN_PER_ADDRESS_MAX,
+  sourceOf,
   startGate,
   TOKEN_MAX_BYTES,
   tokenRefusal,
+  UPGRADED_MAX,
+  UPGRADED_PER_ADDRESS_MAX,
 } from './hostGate';
 import { certificateFingerprint, selfSignedCertificate } from './worldCert';
+import type { Door, DoorAnswer, DoorRequest } from './worldDoor';
 
 const APP_ORIGIN = 'mr://app';
 const DB = 'my-world';
@@ -2502,6 +2509,26 @@ describe('listenBeyond, the time a connection has', () => {
     await closed;
     expect(client.body().length).toBe(BIG_FILE_BYTES);
   }, 15_000);
+
+  it('[lpw-14.3] closes a connection with no whole request head 10 s after its handshake', async () => {
+    const host = await standInHost();
+    const { port, name } = await openWithDoor(host.endpoint, fakeDoor().door);
+    fakeTimeouts();
+    const client = await connectTls(port);
+    client.socket.write(`POST /v1/door HTTP/1.1\r\nHost: ${name}\r\n`);
+    await expectDroppedAtLimit(port, client);
+  });
+
+  it('[lpw-14.6] drops a door request whose body has not all come 10 s after its head', async () => {
+    const host = await standInHost();
+    const { door, requests } = fakeDoor();
+    const { port, name } = await openWithDoor(host.endpoint, door);
+    fakeTimeouts();
+    const client = await connectTls(port);
+    client.socket.write(`${doorHead(name, 40)}{"password":`);
+    await expectDroppedAtLimit(port, client);
+    expect(requests).toEqual([]);
+  });
 });
 
 describe('listenBeyond, the files it opens', () => {
@@ -2870,5 +2897,498 @@ describe('listenBeyond, what it refuses to open', () => {
     await gate.close();
     await expect(gate.listenBeyond(options)).rejects.toBeInstanceOf(Error);
     await expectNoListener(options.port);
+  });
+});
+
+// --- the door of a world opened to friends ------------------------------------------------------
+
+describe('sourceOf', () => {
+  it.each([
+    { address: '1.2.3.4', source: '1.2.3.4' },
+    { address: '::ffff:1.2.3.4', source: '1.2.3.4' },
+    { address: '::FFFF:1.2.3.4', source: '1.2.3.4' },
+    { address: 'FE80::AB', source: 'fe80::ab' },
+    { address: '::1', source: '::1' },
+    { address: undefined, source: '' },
+  ])('[lpw-14.6] counts $address as "$source"', ({ address, source }) => {
+    expect(sourceOf(address)).toBe(source);
+  });
+});
+
+const DOOR_PATH = '/v1/door';
+const DOOR_FACE: BeyondFace = { ...FACE, door: true };
+/** The shell's own request: neither header a browser adds. */
+const DOOR: Sent = {
+  method: 'POST',
+  target: DOOR_PATH,
+  upgrade: false,
+  head: 0,
+  headers: [
+    ['Host', NAME],
+    ['Content-Type', 'application/json'],
+    ['Content-Length', '2'],
+  ],
+};
+
+const doorTo = (sent: Sent): GateAnswer => beyondTo(sent, DOOR_FACE);
+const refusedAs = (status: number) => ({ kind: 'refuse', status, headers: NO_STORE });
+
+describe('gateAnswer beyond loopback, the door', () => {
+  it("[lpw-14.6] is answered for the shell's own request", () => {
+    expect(doorTo(DOOR)).toEqual({
+      kind: 'door',
+      authorization: undefined,
+      headers: { ...NO_STORE, 'Content-Type': 'application/json' },
+    });
+  });
+
+  it('[lpw-14.6] is given the Authorization value', () => {
+    const sent = plus(DOOR, ['Authorization', `Bearer ${GOOD}`]);
+    expect(doorTo(sent)).toMatchObject({ kind: 'door', authorization: `Bearer ${GOOD}` });
+  });
+
+  it.each([APP_ORIGIN, `https://${NAME}`])('[lpw-14.6] is answered for a page at %s', (origin) => {
+    const sent = plus(DOOR, ['Origin', origin], ['Sec-Fetch-Site', 'cross-site']);
+    expect(doorTo(sent).kind).toBe('door');
+  });
+
+  it('[lpw-14.6] is not there on a listener with none', () => {
+    expect(doorTo(DOOR).kind).toBe('door');
+    expect(beyondTo(DOOR)).toMatchObject(refusedAs(404));
+    expect(beyondTo(DOOR, { ...FACE, door: false })).toMatchObject(refusedAs(404));
+  });
+
+  it('[lpw-14.6] is not there on loopback', () => {
+    const local = swap(DOOR, 'Host', HOST[1]);
+    expect(beyondTo(local, { ...DOOR_FACE, names: [HOST[1]] }).kind).toBe('door');
+    expect(answerTo(local)).toEqual(refusal(404));
+    expect(answerTo(plus(local, ORIGIN))).toEqual(refusal(404));
+  });
+
+  it.each<{ label: string; change: Partial<Sent> }>([
+    { label: 'a GET', change: { method: 'GET' } },
+    { label: 'an OPTIONS', change: { method: 'OPTIONS' } },
+    { label: 'an upgrade', change: { method: 'GET', upgrade: true } },
+    { label: 'a query', change: { target: `${DOOR_PATH}?a=b` } },
+    { label: 'a trailing slash', change: { target: `${DOOR_PATH}/` } },
+  ])('[lpw-14.6] is not named by $label', ({ change }) => {
+    expect(doorTo(DOOR).kind).toBe('door');
+    expect(doorTo({ ...DOOR, ...change })).toMatchObject(refusedAs(404));
+  });
+
+  it.each<{ label: string; status: number; sent: Sent }>([
+    { label: 'another Host', status: 403, sent: swap(DOOR, 'Host', 'rebind.evil') },
+    { label: 'no Host', status: 403, sent: swap(DOOR, 'Host') },
+    { label: 'a foreign Origin', status: 403, sent: plus(DOOR, ['Origin', 'https://evil.test']) },
+    { label: 'the Origin null', status: 403, sent: plus(DOOR, ['Origin', 'null']) },
+    { label: 'two Origins', status: 403, sent: swap(DOOR, 'Origin', APP_ORIGIN, APP_ORIGIN) },
+    {
+      label: 'a Sec-Fetch-Site and no Origin',
+      status: 403,
+      sent: plus(DOOR, ['Sec-Fetch-Site', 'same-origin']),
+    },
+    { label: 'no Content-Length', status: 400, sent: swap(DOOR, 'Content-Length') },
+    { label: 'two Content-Lengths', status: 400, sent: swap(DOOR, 'Content-Length', '2', '2') },
+    { label: 'a signed Content-Length', status: 400, sent: swap(DOOR, 'Content-Length', '+2') },
+    { label: 'a hex Content-Length', status: 400, sent: swap(DOOR, 'Content-Length', '0x2') },
+    { label: 'an empty Content-Length', status: 400, sent: swap(DOOR, 'Content-Length', '') },
+    {
+      label: 'a Content-Length over the limit',
+      status: 400,
+      sent: swap(DOOR, 'Content-Length', String(DOOR_BODY_MAX_BYTES + 1)),
+    },
+    {
+      label: 'a Transfer-Encoding',
+      status: 400,
+      sent: plus(DOOR, ['Transfer-Encoding', 'chunked']),
+    },
+    { label: 'no Content-Type', status: 400, sent: swap(DOOR, 'Content-Type') },
+    { label: 'a form Content-Type', status: 400, sent: swap(DOOR, 'Content-Type', 'text/plain') },
+    {
+      label: 'two Content-Types',
+      status: 400,
+      sent: swap(DOOR, 'Content-Type', 'application/json', 'application/json'),
+    },
+    {
+      label: 'two Authorizations',
+      status: 401,
+      sent: swap(DOOR, 'Authorization', `Bearer ${GOOD}`, `Bearer ${GOOD}`),
+    },
+    {
+      label: 'an Authorization that is not Bearer',
+      status: 401,
+      sent: swap(DOOR, 'Authorization', `Basic ${GOOD}`),
+    },
+    {
+      label: "another issuer's token",
+      status: 401,
+      sent: swap(DOOR, 'Authorization', `Bearer ${EVIL}`),
+    },
+  ])('[lpw-14.6] refuses $label with $status', ({ status, sent }) => {
+    expect(doorTo(DOOR).kind).toBe('door');
+    expect(doorTo(sent)).toMatchObject(refusedAs(status));
+  });
+
+  it('[lpw-14.6] takes a body of exactly 2048 bytes', () => {
+    expect(DOOR_BODY_MAX_BYTES).toBe(2048);
+    expect(doorTo(swap(DOOR, 'Content-Length', '2048')).kind).toBe('door');
+  });
+});
+
+/** A door that records what it is asked and answers `answer`. */
+function fakeDoor(
+  answer: DoorAnswer | 'never' = { status: 200, body: '{"rule":"open","admitted":true}' },
+): { door: Door; requests: DoorRequest[] } {
+  const requests: DoorRequest[] = [];
+  return {
+    requests,
+    door: {
+      answer: (request) => {
+        requests.push(request);
+        return answer === 'never' ? new Promise(() => undefined) : Promise.resolve(answer);
+      },
+    },
+  };
+}
+
+interface FriendsListener {
+  readonly gate: OpenGate;
+  readonly listener: BeyondListener;
+  readonly port: number;
+  readonly name: string;
+  readonly options: BeyondOptions;
+}
+
+async function openWithDoor(host: Endpoint, door: Door): Promise<FriendsListener> {
+  const gate = await openGate(host);
+  const options: BeyondOptions = { ...(await beyondOptions()), door };
+  const listener = await gate.listenBeyond(options);
+  return { gate, listener, port: options.port, name: `127.0.0.1:${options.port}`, options };
+}
+
+const doorHead = (name: string, length: number): string =>
+  wire('POST', DOOR_PATH, [
+    ['Host', name],
+    ['Content-Type', 'application/json'],
+    ['Content-Length', String(length)],
+  ]);
+
+function postDoor(
+  port: number,
+  body: string,
+  headers: http.OutgoingHttpHeaders = {},
+): Promise<Reply> {
+  const request = https.request({
+    host: '127.0.0.1',
+    port,
+    method: 'POST',
+    path: DOOR_PATH,
+    agent: false,
+    rejectUnauthorized: false,
+    headers: {
+      Host: `127.0.0.1:${port}`,
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(body),
+      ...headers,
+    },
+  });
+  request.write(body);
+  return replyTo(request);
+}
+
+describe('listenBeyond, the door', () => {
+  it('[lpw-14.6] asks the door and carries its answer, and the host hears nothing', async () => {
+    const host = await standInHost();
+    const { door, requests } = fakeDoor({ status: 403, body: '{"error":"wrong-password"}' });
+    const { port } = await openWithDoor(host.endpoint, door);
+    const body = JSON.stringify({ password: `caf${E_ACUTE} by the harbour` });
+    const reply = await postDoor(port, body, { Authorization: `Bearer ${GOOD}` });
+    expect(requests).toEqual([{ address: '127.0.0.1', authorization: `Bearer ${GOOD}`, body }]);
+    expect(reply.status).toBe(403);
+    expect(reply.body).toBe('{"error":"wrong-password"}');
+    expect(valuesOf(reply.headers, 'cache-control')).toEqual(['no-store']);
+    expect(valuesOf(reply.headers, 'content-type')).toEqual(['application/json']);
+    expect(valuesOf(reply.headers, 'connection')).toEqual(['close']);
+    expect(host.requests).toEqual([]);
+  });
+
+  it('[lpw-14.6] gives the door the whole of a body that comes in pieces', async () => {
+    const host = await standInHost();
+    const { door, requests } = fakeDoor();
+    const { port, name } = await openWithDoor(host.endpoint, door);
+    const body = '{"password":"seven lamps"}';
+    const client = await connectTls(port);
+    client.socket.write(doorHead(name, body.length));
+    client.socket.write(body.slice(0, 9));
+    // A whole other exchange: the pieces so far have reached the gate by now.
+    expect((await askTls(port, '/')).status).toBe(200);
+    expect(requests).toEqual([]);
+    client.socket.write(body.slice(9));
+    await soon(() => {
+      expect(client.closed()).toBe(true);
+    });
+    expect(client.text()).toMatch(/^HTTP\/1\.1 200 /);
+    expect(requests.map((request) => request.body)).toEqual([body]);
+  });
+
+  it('[lpw-14.6] answers 404 on a listener that was given no door', async () => {
+    const host = await standInHost();
+    const { port } = await openBeyond(host.endpoint);
+    expect((await postDoor(port, '{}')).status).toBe(404);
+    expect(host.requests).toEqual([]);
+    const other = await openWithDoor(host.endpoint, fakeDoor().door);
+    expect((await postDoor(other.port, '{}')).status).toBe(200);
+  });
+
+  it.each([
+    { label: 'an unlisted route', status: 404, path: '/v1/identity', headers: {} },
+    {
+      label: 'a foreign Origin on the token route',
+      status: 403,
+      path: EXCHANGE_PATH,
+      headers: { Origin: 'https://evil.test', Authorization: `Bearer ${GOOD}` },
+    },
+    {
+      label: "another issuer's token",
+      status: 401,
+      path: EXCHANGE_PATH,
+      headers: { Authorization: `Bearer ${EVIL}` },
+    },
+  ])('[lpw-14.2] beside a door, refuses $label with $status as loopback does', async ({
+    status,
+    path,
+    headers,
+  }) => {
+    const host = await standInHost();
+    const { gate, port } = await openWithDoor(host.endpoint, fakeDoor().door);
+    expect((await postDoor(port, '{}')).status).toBe(200);
+    const sent = { Origin: APP_ORIGIN, 'Content-Length': '0', ...headers };
+    expect((await askTls(port, path, sent, { method: 'POST' })).status).toBe(status);
+    expect((await ask(gate.port, 'POST', path, sent)).status).toBe(status);
+    expect(host.requests).toEqual([]);
+  });
+});
+
+// --- how many connections come in beyond loopback -------------------------------------------------
+
+/** Connect over TLS from another of this machine's loopback addresses (all of 127/8 on Linux). */
+const connectTlsFrom =
+  (localAddress: string) =>
+  (port: number): Promise<RawClient<tls.TLSSocket>> => {
+    const socket = net.connect({ host: '127.0.0.1', port, localAddress });
+    return recorded(tls.connect({ socket, rejectUnauthorized: false }), 'secureConnect');
+  };
+
+/** `count` upgrades carried over TLS, opened one after the other. */
+async function carriedUpgrades(
+  port: number,
+  count: number,
+  open = connectTls,
+): Promise<RawClient[]> {
+  const clients: RawClient[] = [];
+  for (let i = 0; i < count; i += 1) clients.push(await upgraded(port, open));
+  return clients;
+}
+
+async function expectUpgradeRefused(port: number, open = connectTls): Promise<void> {
+  const client = await open(port);
+  client.socket.write(upgradeText(port));
+  await soon(() => {
+    expect(client.closed()).toBe(true);
+  });
+  expect(client.text()).toMatch(/^HTTP\/1\.1 503 /);
+}
+
+/** `count` TCP connections that send nothing. */
+async function idleConnections(port: number, count: number): Promise<RawClient[]> {
+  const clients: RawClient[] = [];
+  for (let i = 0; i < count; i += 1) clients.push(await connect(port));
+  return clients;
+}
+
+async function expectClosedUnanswered(client: RawClient): Promise<void> {
+  await soon(() => {
+    expect(client.closed()).toBe(true);
+  });
+  expect(client.text()).toBe('');
+}
+
+const closedOf = (clients: readonly RawClient[]): number =>
+  clients.filter((client) => client.closed()).length;
+
+describe('listenBeyond, how many connections it holds', () => {
+  /** How many connections a browser opens to one HTTP/1.1 host at a time. */
+  const BROWSER_CONNECTIONS = 6;
+
+  it('[lpw-14.3] the caps: 32 upgraded, 4 from one address, and room for a browser', () => {
+    expect(UPGRADED_MAX).toBe(32);
+    expect(UPGRADED_PER_ADDRESS_MAX).toBe(4);
+    expect(PLAIN_PER_ADDRESS_MAX).toBeGreaterThan(BROWSER_CONNECTIONS);
+    expect(PLAIN_MAX).toBeGreaterThan(PLAIN_PER_ADDRESS_MAX);
+  });
+
+  it('[lpw-14.3] refuses a fifth upgrade from one address until one of the four ends', async () => {
+    const host = await standInHost();
+    const { port } = await openBeyond(host.endpoint);
+    const four = await carriedUpgrades(port, UPGRADED_PER_ADDRESS_MAX);
+    await expectUpgradeRefused(port);
+    expect(host.upgrades).toHaveLength(UPGRADED_PER_ADDRESS_MAX);
+    expect(closedOf(four)).toBe(0);
+    four[0]?.socket.destroy();
+    await soon(() => {
+      expect(host.open.size).toBe(UPGRADED_PER_ADDRESS_MAX - 1);
+    });
+    const next = await upgraded(port, connectTls);
+    await expectEcho(next, 'carried');
+  });
+
+  it('[lpw-14.3] carries four of forty upgrades sent at once from one address', async () => {
+    // The host answers none, so an upgrade counted only once it is accepted would let all through.
+    const host = await standInHost({ onUpgrade: () => undefined });
+    const { port } = await openBeyond(host.endpoint);
+    const flood = 40;
+    let ended = 0;
+    for (let i = 0; i < flood; i += 1) {
+      const socket = tls.connect({ host: '127.0.0.1', port, rejectUnauthorized: false });
+      cleanups.push(() => {
+        socket.destroy();
+      });
+      socket.on('error', () => undefined);
+      socket.on('close', () => {
+        ended += 1;
+      });
+      socket.on('secureConnect', () => {
+        socket.write(upgradeText(port));
+      });
+      socket.resume();
+    }
+    await vi.waitFor(
+      () => {
+        expect(ended).toBe(flood - UPGRADED_PER_ADDRESS_MAX);
+        expect(host.upgrades).toHaveLength(UPGRADED_PER_ADDRESS_MAX);
+      },
+      { timeout: 8_000, interval: 20 },
+    );
+  }, 15_000);
+
+  it.skipIf(process.platform !== 'linux')(
+    '[lpw-14.3] refuses the 33rd upgrade, from an address that has none',
+    async () => {
+      const host = await standInHost();
+      const { port } = await openBeyond(host.endpoint);
+      const addresses = UPGRADED_MAX / UPGRADED_PER_ADDRESS_MAX;
+      const held: RawClient[] = [];
+      for (let i = 0; i < addresses; i += 1) {
+        const open = connectTlsFrom(`127.0.0.${10 + i}`);
+        held.push(...(await carriedUpgrades(port, UPGRADED_PER_ADDRESS_MAX, open)));
+      }
+      const newcomer = connectTlsFrom('127.0.0.99');
+      await expectUpgradeRefused(port, newcomer);
+      expect(host.upgrades).toHaveLength(UPGRADED_MAX);
+      expect(closedOf(held)).toBe(0);
+      held[0]?.socket.destroy();
+      await soon(() => {
+        expect(host.open.size).toBe(UPGRADED_MAX - 1);
+      });
+      await expectEcho(await upgraded(port, newcomer), 'carried');
+    },
+    30_000,
+  );
+
+  it('[lpw-14.3] puts no cap on the loopback listener', async () => {
+    const host = await standInHost();
+    const { gate, port } = await openBeyond(host.endpoint);
+    await carriedUpgrades(port, UPGRADED_PER_ADDRESS_MAX);
+    await expectUpgradeRefused(port);
+    const local: RawClient[] = [];
+    for (let i = 0; i <= UPGRADED_PER_ADDRESS_MAX; i += 1) local.push(await upgraded(gate.port));
+    expect(closedOf(local)).toBe(0);
+  });
+
+  it('[lpw-14.3] closes one idle connection too many from one address, unanswered', async () => {
+    const host = await standInHost();
+    const { port } = await openBeyond(host.endpoint);
+    const idle = await idleConnections(port, PLAIN_PER_ADDRESS_MAX);
+    await expectClosedUnanswered(await connect(port));
+    expect(closedOf(idle)).toBe(0);
+    await expect(askTls(port, '/')).rejects.toThrow();
+    idle[0]?.socket.destroy();
+    // The gate may accept the next one before it reads that this one ended.
+    await vi.waitFor(
+      async () => {
+        expect((await askTls(port, '/')).status).toBe(200);
+      },
+      { timeout: 3_000, interval: 20 },
+    );
+  });
+
+  it.skipIf(process.platform !== 'linux')(
+    '[lpw-14.3] closes one idle connection too many from all addresses together',
+    async () => {
+      const host = await standInHost();
+      const { port } = await openBeyond(host.endpoint);
+      const idle: RawClient[] = [];
+      for (let i = 0; i < PLAIN_MAX; i += 1) {
+        const localAddress = `127.0.0.${10 + Math.floor(i / PLAIN_PER_ADDRESS_MAX)}`;
+        const socket = net.connect({ host: '127.0.0.1', port, localAddress });
+        idle.push(await recorded(socket, 'connect'));
+      }
+      await expectClosedUnanswered(await connect(port));
+      expect(closedOf(idle)).toBe(0);
+    },
+    15_000,
+  );
+
+  it('[lpw-14.3] counts a carried upgrade no longer among the others', async () => {
+    const host = await standInHost();
+    const { port } = await openBeyond(host.endpoint);
+    const four = await carriedUpgrades(port, UPGRADED_PER_ADDRESS_MAX);
+    const idle = await idleConnections(port, PLAIN_PER_ADDRESS_MAX);
+    await expectClosedUnanswered(await connect(port));
+    expect(closedOf([...four, ...idle])).toBe(0);
+  });
+});
+
+describe('listenBeyond, closing the world to friends', () => {
+  it("[lpw-14.4] ends all that came in that way and leaves the host's own player", async () => {
+    const host = await standInHost();
+    const { door, requests } = fakeDoor('never');
+    const { gate, listener, port, name } = await openWithDoor(host.endpoint, door);
+    const local = await upgraded(gate.port);
+    const friends = await carriedUpgrades(port, 2);
+    const idle = await connect(port);
+    const shaken = await connectTls(port);
+    const asking = await connectTls(port);
+    asking.socket.write(`${doorHead(name, 2)}{}`);
+    await soon(() => {
+      expect(requests).toHaveLength(1);
+    });
+    const came = [...friends, idle, shaken, asking];
+    expect(closedOf(came)).toBe(0);
+    await listener.close();
+    await soon(() => {
+      expect(closedOf(came)).toBe(came.length);
+      expect(host.open.size).toBe(1);
+    });
+    expect(asking.text()).toBe('');
+    await expectNoListener(port);
+    await expectEcho(local, 'still-playing');
+    expect(local.closed()).toBe(false);
+  });
+
+  it('[lpw-14.4] can be opened again on its port, its caps empty', async () => {
+    const host = await standInHost();
+    const { gate, listener, port, options } = await openWithDoor(host.endpoint, fakeDoor().door);
+    const before = await carriedUpgrades(port, UPGRADED_PER_ADDRESS_MAX);
+    const idle = await idleConnections(port, PLAIN_PER_ADDRESS_MAX);
+    await expectClosedUnanswered(await connect(port));
+    await listener.close();
+    await soon(() => {
+      expect(closedOf([...before, ...idle])).toBe(before.length + idle.length);
+    });
+    await gate.listenBeyond(options);
+    expect((await postDoor(port, '{}')).status).toBe(200);
+    await carriedUpgrades(port, UPGRADED_PER_ADDRESS_MAX);
+    await expectUpgradeRefused(port);
   });
 });

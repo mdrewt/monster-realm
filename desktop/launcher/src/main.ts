@@ -1,31 +1,55 @@
 // The launcher page's entry: mount the address form on the shell's launcher bridge, and the
-// list of the shell's own worlds where the shell hosts any.
+// list of the shell's own worlds where the shell hosts any. Where the shell can open a world to
+// friends, a world's Friends button shows its friends panel in the place of both; a launcher
+// that opens while this shell is hosting a world shows that world's panel from the start.
 
 import { mountAddressForm } from './addressForm';
 import { LAUNCHER_BRIDGE_GLOBAL, type LauncherBridge } from './bridge';
 import './style.css';
 import { mountWorldList } from './worldList';
+import { mountWorldSettings } from './worldSettings';
 
 const bridge = (globalThis as unknown as Record<string, LauncherBridge | undefined>)[
   LAUNCHER_BRIDGE_GLOBAL
 ];
-// One way to close for both halves of the page. Closing the launcher ends the app, which would
-// cut short whatever the shell is doing for the world list, so nothing closes it meanwhile.
+// One way to close for every part of the page. Closing the launcher ends the app or closes the
+// world to friends, which would cut short whatever the shell is doing for the world list or the
+// friends panel, so nothing closes it meanwhile.
 let worldList: { busy(): boolean } | undefined;
+let worldSettings: { busy(): boolean } | undefined;
 const close = (): void => {
-  if (worldList?.busy() !== true) window.close();
+  if (worldList?.busy() !== true && worldSettings?.busy() !== true) window.close();
 };
 const root = document.getElementById('launcher');
 if (root !== null) {
   mountAddressForm(root, {
-    openWorld: (entry) =>
+    openWorld: (entry, password) =>
       bridge === undefined
         ? Promise.resolve({ ok: false, reason: 'this page is not running in the desktop shell' })
-        : bridge.openWorld(entry),
+        : bridge.openWorld(entry, password),
     storage: window.localStorage,
     close,
   });
 }
+const friendsRoot = document.getElementById('friends');
+const start = document.getElementById('start');
+const friends = bridge?.worlds?.friends;
+/** Show the friends panel of `world` in the place of the list and the form; `back` returns. */
+const showFriends = (world: { id: string; name: string }, back: boolean): void => {
+  if (friendsRoot === null || friends === undefined || worldSettings?.busy() === true) return;
+  const leave = (): void => {
+    if (worldSettings?.busy() === true) return;
+    worldSettings = undefined;
+    friendsRoot.replaceChildren();
+    if (start !== null) start.hidden = false;
+  };
+  if (start !== null) start.hidden = true;
+  worldSettings = mountWorldSettings(friendsRoot, {
+    friends,
+    world,
+    ...(back ? { back: leave } : {}),
+  });
+};
 const worldsRoot = document.getElementById('worlds');
 if (worldsRoot !== null && bridge?.worlds !== undefined) {
   // After the address form, which takes the focus first: the list moves it to the first world
@@ -34,5 +58,13 @@ if (worldsRoot !== null && bridge?.worlds !== undefined) {
     worlds: bridge.worlds,
     close,
     formatTime: (ms) => new Date(ms).toLocaleString(),
+    ...(friends === undefined ? {} : { friends: (world) => showFriends(world, true) }),
   });
 }
+// A launcher beside a world this shell is hosting is that world's friends window.
+void friends?.hosted().then(
+  (hosted) => {
+    if (hosted !== null) showFriends(hosted, false);
+  },
+  () => undefined,
+);

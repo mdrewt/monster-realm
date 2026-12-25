@@ -1,8 +1,10 @@
 // The shell's rules: the wasm build of `desktop/shell-core` (`wasm-pack --target nodejs`), which
 // Node instantiates when the package is required, so every function is there before the app is
-// ready. This module adds no rule; it gives the package's exports their types.
+// ready. This module adds no rule; it gives the package's exports their types, and runs the one
+// slow export, the password hash, on a thread of its own.
 
 import { createRequire } from 'node:module';
+import { Worker } from 'node:worker_threads';
 
 export interface ShellCore {
   /** The index in `files` of the file a scheme serves for `path`; `undefined`: answer 404. */
@@ -24,12 +26,16 @@ export interface ShellCore {
   saved_file_refusal(name: string, mime_type: string, byte_len: bigint): string | undefined;
   game_scheme(): string;
   launcher_scheme(): string;
+  /** The Argon2id hash (32 bytes) of a world's password under `salt` (16 to 64 bytes); throws an
+   *  `Error` holding the reason for an empty or over-long password or another salt. It takes
+   *  about a tenth of a second and 19 MiB: `passwordHasher` runs it off the calling thread. */
+  password_hash(password: string, salt: Uint8Array): Uint8Array;
 }
 
 // The same relative path from this file and from the built main file (electron/dist).
-const core: ShellCore = createRequire(import.meta.url)(
-  '../../shell-core-wasm/pkg/shell_core_wasm.js',
-);
+const load = createRequire(import.meta.url);
+const PACKAGE = '../../shell-core-wasm/pkg/shell_core_wasm.js';
+const core: ShellCore = load(PACKAGE);
 
 export const {
   served_file,
@@ -44,4 +50,84 @@ export const {
   saved_file_refusal,
   game_scheme,
   launcher_scheme,
+  password_hash,
 } = core;
+
+export interface PasswordHasher {
+  /** `password_hash`, on the hasher's own thread: one hash at a time, in the order asked.
+   *  Rejects with the function's reason, and once the hasher is closed. */
+  hash(password: string, salt: Uint8Array): Promise<Uint8Array>;
+  /** End the thread; a hash still waiting is rejected. Safe to call more than once. */
+  close(): Promise<void>;
+}
+
+/** What the hasher's thread runs: the package again, in that thread, answering one message at a
+ *  time. */
+const HASHER_THREAD = `
+const { parentPort, workerData } = require('node:worker_threads');
+const core = require(workerData);
+parentPort.on('message', ({ id, password, salt }) => {
+  try {
+    parentPort.postMessage({ id, hash: core.password_hash(password, salt) });
+  } catch (error) {
+    parentPort.postMessage({ id, error: error instanceof Error ? error.message : String(error) });
+  }
+});
+`;
+
+/** A thread that hashes passwords, started at the first hash. The main process never runs the
+ *  hash itself: a guess at a world's door must not hold up the windows. */
+export function passwordHasher(): PasswordHasher {
+  type Waiting = { resolve(hash: Uint8Array): void; reject(error: Error): void };
+  const waiting = new Map<number, Waiting>();
+  let worker: Worker | undefined;
+  let closed = false;
+  let next = 0;
+
+  const failAll = (why: string): void => {
+    for (const asked of waiting.values()) asked.reject(new Error(why));
+    waiting.clear();
+  };
+
+  const started = (): Worker => {
+    if (worker !== undefined) return worker;
+    const thread = new Worker(HASHER_THREAD, { eval: true, workerData: load.resolve(PACKAGE) });
+    thread.on('message', (answer: { id: number; hash?: Uint8Array; error?: string }) => {
+      const asked = waiting.get(answer.id);
+      waiting.delete(answer.id);
+      if (answer.hash !== undefined) asked?.resolve(answer.hash);
+      else asked?.reject(new Error(answer.error ?? 'the password could not be hashed'));
+    });
+    // A thread that died takes its queue with it; the next hash starts another.
+    const ended = (): void => {
+      if (worker === thread) worker = undefined;
+      failAll('the password could not be hashed');
+    };
+    thread.on('error', ended);
+    thread.on('exit', ended);
+    // The thread alone does not keep the app running.
+    thread.unref();
+    worker = thread;
+    return thread;
+  };
+
+  return {
+    hash: (password, salt) =>
+      new Promise((resolve, reject) => {
+        if (closed) {
+          reject(new Error('the password hasher is closed'));
+          return;
+        }
+        const id = next++;
+        waiting.set(id, { resolve, reject });
+        started().postMessage({ id, password, salt });
+      }),
+    close: async () => {
+      closed = true;
+      const thread = worker;
+      worker = undefined;
+      failAll('the password hasher is closed');
+      await thread?.terminate();
+    },
+  };
+}

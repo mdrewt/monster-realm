@@ -7,7 +7,13 @@
 // proc does not clear it, so a session holds one pin for good: each pin has a session partition
 // of its own, and the default session, which every unpinned world uses, has none.
 //
+// The shell's own request to a pinned server (`pinnedPost`) goes from Node, not through a
+// session: it checks the certificate against the pin itself, before it writes anything.
+//
 // docs/DECISIONS.md "Private servers carry their own encryption".
+import * as http from 'node:http';
+import { isIP } from 'node:net';
+import * as tls from 'node:tls';
 import { certificateFingerprint, FINGERPRINT } from './worldCert';
 
 export const PIN_REFUSED = "the server's certificate does not match the fingerprint in its invite";
@@ -100,4 +106,72 @@ export function toPinnedServer(url: string, uri: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** `POST https://<authority of uri><path>` from Node with `headers` and `body`, to a server whose
+ *  certificate has exactly the fingerprint `pin`: TLS 1.3, the certificate checked by `pinVerdict`
+ *  after the handshake and before any HTTP byte is written. Rejects with an Error whose message is
+ *  `PIN_REFUSED` on any other certificate (nothing was sent); rejects for a `uri` that is not
+ *  `wss:`, when the exchange is not over within `limits.timeoutMs`, and when the answer's body is
+ *  over `limits.maxBytes`. */
+export function pinnedPost(
+  uri: string,
+  path: string,
+  pin: string,
+  headers: Readonly<Record<string, string>>,
+  body: string,
+  limits: { readonly timeoutMs: number; readonly maxBytes: number },
+): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const url = new URL(uri);
+    if (url.protocol !== 'wss:') throw new Error('not a wss: address');
+    const host = url.hostname.replace(/^\[|\]$/g, '');
+    const socket = tls.connect({
+      host,
+      port: url.port === '' ? 443 : Number(url.port),
+      minVersion: 'TLSv1.3',
+      // The pin decides, below: the name in the certificate and its signer are not read.
+      rejectUnauthorized: false,
+      ...(isIP(host) === 0 ? { servername: host } : {}),
+    });
+    const fail = (error: Error): void => {
+      clearTimeout(late);
+      socket.destroy();
+      reject(error);
+    };
+    const late = setTimeout(() => fail(new Error('no answer in time')), limits.timeoutMs);
+    socket.on('error', fail);
+    socket.once('secureConnect', () => {
+      const certificate = socket.getPeerX509Certificate();
+      if (certificate === undefined || pinVerdict(pin, certificate.toString()) !== 0) {
+        fail(new Error(PIN_REFUSED));
+        return;
+      }
+      const sent = Buffer.from(body);
+      const request = http.request({
+        // With a connection given and no agent named, Node uses this socket and no other.
+        createConnection: () => socket,
+        method: 'POST',
+        path,
+        headers: { ...headers, Host: url.host, 'Content-Length': sent.length },
+      });
+      request.on('error', fail);
+      request.on('response', (response) => {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        response.on('error', fail);
+        response.on('data', (chunk: Buffer) => {
+          size += chunk.length;
+          if (size > limits.maxBytes) fail(new Error('the answer is too large'));
+          else chunks.push(chunk);
+        });
+        response.on('end', () => {
+          clearTimeout(late);
+          socket.destroy();
+          resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString() });
+        });
+      });
+      request.end(sent);
+    });
+  });
 }

@@ -163,3 +163,95 @@ describe('the client store link', () => {
     expect(core.external_allowed(OWNERSHIP_STORE_URL)).toBe(true);
   });
 });
+
+/** Salt bytes 0, 1, 2, … */
+const COUNTING_SALT = Uint8Array.from({ length: 16 }, (_, i) => i);
+const PHRASE = 'correct horse battery staple';
+const [A_UML, O_UML, U_UML, I_UML] = [0xe4, 0xf6, 0xfc, 0xef].map((c) => String.fromCharCode(c));
+
+const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString('hex');
+
+// The answers of Node's own crypto.argon2Sync: argon2id, 19456 KiB, 2 passes, 1 lane, 32 bytes.
+const KNOWN = [
+  {
+    label: 'a phrase',
+    text: PHRASE,
+    salt: COUNTING_SALT,
+    tag: '818259b6310026a8e0dbac5d2e6927abcfdb07b32258fac4f61b18b80f929085',
+  },
+  {
+    label: 'the phrase with another last letter',
+    text: 'correct horse battery staplf',
+    salt: COUNTING_SALT,
+    tag: '207fbae75e7edb4031900f18b47a8c59bac26bd3856ec4556d365fe8b2da462e',
+  },
+  {
+    label: 'letters outside ASCII and a salt of 32 bytes',
+    text: `p${A_UML}ssw${O_UML}rd-${U_UML}n${I_UML}code`,
+    salt: new Uint8Array(32).fill(0xa5),
+    tag: 'c5cfb1a10200c732c4488eefd576faa57800b3a2944dedf3cdd978044eac210f',
+  },
+];
+
+describe('password_hash', () => {
+  it.each(KNOWN)('[lpw-14.6] gives the known Argon2id answer for $label', ({ text, salt, tag }) => {
+    expect(hex(core.password_hash(text, salt))).toBe(tag);
+  });
+
+  it.each([
+    { label: 'an empty password', text: '', salt: COUNTING_SALT },
+    { label: 'a salt of 15 bytes', text: PHRASE, salt: new Uint8Array(15).fill(7) },
+    { label: 'a salt of 65 bytes', text: PHRASE, salt: new Uint8Array(65).fill(7) },
+  ])('[lpw-14.6] throws for $label', ({ text, salt }) => {
+    expect(core.password_hash(PHRASE, new Uint8Array(64).fill(7))).toHaveLength(32);
+    expect(() => core.password_hash(text, salt)).toThrow(Error);
+  });
+});
+
+describe('passwordHasher', () => {
+  it('[lpw-14.6] hashes as password_hash does', async () => {
+    const hasher = core.passwordHasher();
+    try {
+      expect(hex(await hasher.hash(PHRASE, COUNTING_SALT))).toBe(KNOWN[0]?.tag);
+    } finally {
+      await hasher.close();
+    }
+  });
+
+  it('[lpw-14.6] answers hashes asked together in the order they were asked', async () => {
+    const hasher = core.passwordHasher();
+    const answered: string[] = [];
+    try {
+      await Promise.all(
+        KNOWN.map(async ({ text, salt }) => {
+          answered.push(hex(await hasher.hash(text, salt)));
+        }),
+      );
+      expect(answered).toEqual(KNOWN.map(({ tag }) => tag));
+    } finally {
+      await hasher.close();
+    }
+  });
+
+  it('[lpw-14.6] rejects a refused input and hashes the next one', async () => {
+    const hasher = core.passwordHasher();
+    try {
+      await expect(hasher.hash('', COUNTING_SALT)).rejects.toThrow();
+      expect(hex(await hasher.hash(PHRASE, COUNTING_SALT))).toBe(KNOWN[0]?.tag);
+    } finally {
+      await hasher.close();
+    }
+  });
+
+  it('[lpw-14.6] rejects every hash once it is closed', async () => {
+    const hasher = core.passwordHasher();
+    let hashed: Uint8Array;
+    try {
+      hashed = await hasher.hash(PHRASE, COUNTING_SALT);
+    } finally {
+      await hasher.close();
+    }
+    expect(hashed).toHaveLength(32);
+    await expect(hasher.hash(PHRASE, COUNTING_SALT)).rejects.toThrow();
+  });
+});

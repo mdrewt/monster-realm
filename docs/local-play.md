@@ -31,9 +31,10 @@ Two players side by side play by default on a disk-backed server on the computer
 `spacetime start --listen-addr 127.0.0.1:3000`, without `--in-memory`. A distant host adds its
 round trip to how late each screen shows the other walker (`docs/remote-timeline.md`). "Private
 servers carry their own encryption" (`docs/DECISIONS.md`) allows plaintext `ws:` only to loopback.
-A server started by hand serves no encrypted transport (the Electron app's host gate has one, which
-no shipped path opens), so a second computer has no route to that server yet:
-both players play at the host's computer, each in a tab of their own, taking turns at the keyboard.
+A server started by hand serves no encrypted transport, so a second computer has no route to that
+server: both players play at the host's computer, each in a tab of their own, taking turns at the
+keyboard. A world the Electron app hosts can be opened to a second computer (§2, "The Electron app's
+encrypted transport").
 An SSH tunnel is not offered in its place. An SSH login is an account on the host's computer; the
 form of the tunnel that grants only the two ports depends on steps on the host that the game cannot
 check, and scored below offering no route (`docs/local-play-transport-security.md`, which also sets
@@ -489,8 +490,8 @@ sets Chromium's `disable_non_proxied_udp` handling policy and nothing more).
 
 ### The Electron app's encrypted transport
 
-This is what is built, not a measurement: nothing here was timed or sized. Nothing in the shipped
-app opens a world to another computer.
+This is what is built, not a measurement: nothing here was timed or sized. A world is played alone
+until its host opens it to friends.
 
 **The world's certificate.** Each listed world has an EC P-256 key and a self-signed certificate
 over it, in `<world>/tls/key.pem` and `cert.pem` (`desktop/electron/src/worldCert.ts`). Both are
@@ -509,12 +510,51 @@ restore leaves the pair as it was; a copy of the whole world directory made by h
 which stops the call at later opens. A failure is reported on stderr and tried again at the next
 open.
 
+**Opening to friends** (`openToFriends.ts`, `launcher/src/worldSettings.ts`). Each readable listed
+world has a Friends button. Its panel asks who may join, `Open` or `Password`, and opens nothing
+until the host has chosen. Under `Password` a world with no kept password asks for one of 8 to 128
+characters. The host picks one of the computer's non-internal IPv4 addresses. "Play and open to
+friends" starts the world with the launcher kept open beside the game as its friends window: it shows
+the invite (the `wss:` `uri`, `db` and certificate `fingerprint`, as text the address form accepts),
+copies it, and closes the world to friends. A world is open to friends only beside that window:
+closing it, or the game, stops the listener beyond loopback and closes every connection that came
+through it, while the host's own player keeps playing on loopback. A world started from its plain
+button listens on loopback alone. A world with no usable certificate is not opened and says why.
+
+**The rule.** `state.json` holds the host's choice as `access`. Every `set_world_access` call names
+the rule in force, and the calls for one world go one at a time (`worlds.ts` `inTurn`). The record
+says `password` from before the module is told that rule until after it was told `open` by an
+opening under `Open`. A listed world whose record says `password` is also told `open` when it starts,
+before its page loads, so the host's own page connects; the record keeps the choice. Opening under
+`Password` waits for the world's own player to be admitted, names that player in the rule change, and
+refuses while another player is connected.
+
+**The door** (`worldDoor.ts`). The listener beyond loopback answers `POST /v1/door` itself and never
+forwards it. The body is JSON of at most 2048 bytes: `{}`, `{"password": …}` or `{"ticket": …}`; the
+caller's token for the world may come as a Bearer credential. Under `Open` everyone is admitted.
+Under `Password` an identity already admitted enters unasked, and a right password has the owner
+admit the caller through `set_world_access`; a caller with no token gets an identity the host mints,
+and its token in the answer. The module receives no password and nothing derived from one. The
+password's Argon2id hash (version 0x13, 19456 KiB, 2 passes, 1 lane, 32-byte tag, 16-byte salt) is
+made by the Rust `argon2` crate through `desktop/shell-core-wasm` on a worker thread, one at a time,
+with at most 4 checks waiting or running (`503` beyond). Salt and hash are kept in the world's
+directory in `door-password`, protected as the owner token is and outside `data/`. Passwords are
+counted before they are hashed, and a count is never given back: 5 per source address and 5 per
+identity in 10 minutes, 30 over all sources, then `429` with nothing hashed. The counts are in
+memory for as long as the world is being played, so closing to friends and opening again keeps them.
+A ticket is counted apart, under the same limits, and relayed once through the owner's
+`check_account_for`; the door keeps only a keyed digest of it and logs nothing of it.
+
 **TLS at the host gate.** The gate's `listenBeyond` (`hostGate.ts`) adds a listener on an IPv4
-address its caller names: TLS 1.3 only, with the world's certificate. Only tests call it. The host
-itself stays on loopback.
+address its caller names: TLS 1.3 only, with the world's certificate. Opening to friends is what
+calls it. The host itself stays on loopback.
 
 - The forwarding rules are the loopback listener's: the same routes and the same token issuer rule.
-  `Host` must be one of the listener's names, and `Origin` the app's or `https://<Host>`.
+  `Host` must be one of the listener's names, and `Origin` the app's or `https://<Host>`. The door is
+  this listener's alone, and also takes a request with neither `Origin` nor `Sec-Fetch-Site`.
+- It carries at most 32 upgraded connections, 4 from one address, and holds at most 64 connections
+  that are not upgraded, 16 from one address. An IPv4-mapped IPv6 address counts as its IPv4
+  address.
 - It also serves a browser the client page: the client bundle's files, and a `/shell-config.js`
   naming `wss://<Host>` with kind `private`. Those carry the policy for that origin, `nosniff` and
   the permissions policy. A file is served only when it is a plain file in the bundle directory that
@@ -541,6 +581,15 @@ certificate check.
 - A pinned partition refuses every TLS host that does not show the pinned key, so a page in it can
   reach no other `https:` origin.
 
+**The joiner.** Before the Electron app opens a pinned address, its main process knocks at the door
+(`main.ts` `knockAtDoor`) over a connection that checks the certificate against the pin before any
+HTTP byte is sent (`tlsPin.ts` `pinnedPost`). The address form asks for the world's password when
+the door requires one, and says when it is wrong, when attempts are refused, and when the door let
+nobody in for another reason. A server with no door (404), or one that does not answer, is left to
+the game page to open or report. The reconnect token is read from the pinned partition's storage, and
+a token the door gives is put there, through a window nobody sees. A browser is served the client
+page from the open address and plays a world whose rule is `Open`; it has no password prompt.
+
 **The Tauri app** enforces no pin, because the system webview gives it no say over which certificate
 a connection takes. It refuses an address that has a `fingerprint` member, whatever it holds: `this
 app cannot check a server's certificate fingerprint; join this server with the app that can`.
@@ -552,14 +601,18 @@ a desktop shell, a `wss:` target with a fingerprint keeps its reconnect token un
 db)`, so a server that moves address with the same certificate resumes the same player. Every other
 target keeps its `(uri, db)` key.
 
-**Not built:** opening a world to friends from the shell and everything a player sees of it (the
-access rule, the password door, connection limits, the invite text); a certificate from a
-certificate authority, ACME and the standalone server's own TLS; a browser's bind.
+**Not built:** a browser joiner's password prompt; `Allowlist` in the app and a source of tickets for
+the shell; a public name or address for a host behind a router; closing an admitted identity's
+connections when its admission is withdrawn (changing the password removes nobody); a certificate
+from a certificate authority, ACME and the standalone server's own TLS; a browser's bind.
 
-**Not run:** anything on Windows or macOS, the Windows access list of the key included. No run used
-a certificate a public authority issued. That the pin refuses one rests on the check function, which
-never reads Chromium's own verdict, and on an end-to-end run in which one self-signed server is
-refused under another pin (`desktop/e2e/tls.spec.ts`).
+**Run:** opening, joining and closing against the Electron app on Linux
+(`desktop/e2e/friends.spec.ts`).
+
+**Not run:** anything on Windows or macOS, the Windows access lists of the key and of the password
+record included. No run used a certificate a public authority issued. That the pin refuses one rests
+on the check function, which never reads Chromium's own verdict, and on an end-to-end run in which
+one self-signed server is refused under another pin (`desktop/e2e/tls.spec.ts`).
 
 ### The Tauri app on its own schemes
 
@@ -2114,10 +2167,12 @@ names, so that a hostile host cannot relay one world's attestation to another; a
 enforces ownership, and how a connection reaches the admission and binding calls before
 `join_game`. Question (d), plaintext `ws:` to a friends server, is decided in DECISIONS.md ("Private
 servers carry their own encryption…"). Fork (a)'s module half is built (`server-module/src/access.rs`);
-its gate half is not. The module halves of forks (b) and (c) are built (`server-module/src/world_binding.rs`),
-as are the certificate, the pin and the shell's naming of its world (§2, "The Electron app's encrypted
-transport"); the client's bind flow, the rest of the shell and gate halves and the run over two real
-hosts are not. Fork (e) is built: its features, constants, check, artefact
+of its gate half, the door and its password check are built (`desktop/electron/src/worldDoor.ts`) and
+closing a removed identity's sockets is not. The module halves of forks (b) and (c) are built
+(`server-module/src/world_binding.rs`), as are the certificate, the pin, the shell's naming of its
+world and opening a world to friends (§2, "The Electron app's encrypted transport"); the client's
+bind flow, the rest of the shell and gate halves and the run over two real hosts are not. Fork (e) is
+built: its features, constants, check, artefact
 section and recipe (`server-module/Cargo.toml`, `server-module/src/accounts.rs`, `justfile`), and
 a default feature list that holds nothing. Work is named by its id in the
 harness specs `M-local-play.spec.md` (lpw-9: the open or password rule; lpw-11 to lpw-14: the
@@ -2195,10 +2250,11 @@ left a stranger 1 of its 20 rows over `/sql` and in a subscription, while the ow
   table), so no unadmitted connection is left open, with or without a gate. Among the owner's
   ways to remove an identity, `drop_world_binding` of one other than the owner's own that holds an
   admission row and neither a `world_account` row nor a binding deletes the admission row and its
-  bind nonce. While the rule is not `Open`, a removed identity's reducer calls are refused at once. Its reads end when its socket closes: the host gate records
-  the identity behind each socket it forwards and closes the sockets of an identity the owner
-  removes. On a host with no gate the removed identity keeps reading what it subscribed to until
-  it disconnects, and is refused when it returns.
+  bind nonce. While the rule is not `Open`, a removed identity's reducer calls are refused at once.
+  Its reads end when its socket closes. Designed, not built: the host gate records the identity
+  behind each socket it forwards and closes the sockets of an identity the owner removes. Without
+  that, a removed identity keeps reading what it subscribed to until it disconnects, and is refused
+  when it returns.
 - _What the module never declares._ An HTTP handler, which the host serves without the connect
   reducer and without authentication, an HTTP route to one, or a row filter. A check of the
   generated module definition refuses each, at any submodule depth, and any section kind it does
@@ -2227,21 +2283,21 @@ left a stranger 1 of its 20 rows over `/sql` and in a subscription, while the ow
   hash of one or a value derived from one (operator ruling monster-realm#840), because the
   host's commit log keeps every committed call's arguments in the clear (the last row of the table
   below); `world_access` holds the `Password` rule with an empty salt and hash, and the module reads
-  neither. The host gate checks the password itself: it keeps the Argon2id salt and hash
-  in the world's directory with the owner credential's permissions, never in a backup copy's
-  readable part or a log, and serves one door endpoint of its own, which it never forwards; for a
-  joiner with no token it creates an identity on the host's internal port, checks the password,
-  admits the identity through the owner's `set_world_access` naming the rule in force, and returns
-  the token only then. The owner identity the gate calls as never joins the game, so the connect
-  and disconnect that each call brings touch no player's state. A host with no gate has no password
-  door: its owner admits identities from the command line, and until the gate is built that is the
-  only way into a `Password` world.
-- _Attempts._ The gate counts wrong passwords by source address and by identity, five in ten
-  minutes, and refuses both after that; the module keeps no count and never sees a source address.
+  neither. The host gate checks the password itself: the Argon2id salt and hash are kept in the
+  world's directory with the owner credential's permissions, outside `data/`, so no copy an upgrade
+  makes holds them, and the gate serves one door endpoint of its own, which it never forwards; for a
+  joiner with no token it checks the password, then has the host mint an identity, admits it through
+  the owner's `set_world_access` naming the rule in force, and returns the token only then. The
+  owner identity the gate calls as never joins the game, so the connect and disconnect that each
+  call brings touch no player's state. A host with no gate has no password door: its owner admits
+  identities from the command line.
+- _Attempts._ The gate counts each password before it hashes it, right or wrong: five in ten minutes
+  by source address and by identity, thirty over all sources, and refuses beyond that; the module
+  keeps no count and never sees a source address.
 - _The shell's own player._ On a world whose rule is not `Open` a new identity cannot connect to
-  become known, so the shell admits its own player before the rule leaves `Open`: connected, it is
-  admitted by the rule change; otherwise the shell creates that identity on the internal port and
-  admits it.
+  become known, so before the rule leaves `Open` the shell waits for its own player to join and be
+  admitted and names that identity in the rule change; without it, or while another player is
+  connected, it does not open the world under `Password`.
 
 A world with no access rule is `Open` (an operator default), so a database recreated without its
 rows is open until the rule is written again. The gate therefore listens beyond loopback only
@@ -2486,9 +2542,9 @@ refused on the victim, and binds on a world that holds that name. That is the mo
 client's half, that the name the client asks for is a function of the authenticated target alone,
 is not built: `client/src/net/attestation.ts`, the name function, the bind flow and the not-owned
 message for a bind do not exist. The run over two real hosts and their certificates (a relay, a
-proxy, invites that mix one world's fingerprint with the other's address) needs the gate and the
-pin, which are built, and a world opened to friends, which is not; no slice's criterion asks for
-the run. Until it has run,
+proxy, invites that mix one world's fingerprint with the other's address) needs the gate, the pin
+and a world opened to friends, which are built; no slice's criterion asks for the run. Until it has
+run,
 the relay is closed by design and proved in halves, and no `world` build is given the production
 attestation keys (`PRODUCTION_ATTESTATION_KEYS` is empty).
 
@@ -2625,7 +2681,7 @@ watch.
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | lpw-9          | Admission is the owner's: an unadmitted identity is refused every reducer, where lpw-9.2 reads as if its own connection called one. The module takes no password (lpw-20): lpw-9.3's door and count are the gate's (lpw-14.6). The reducer that sets the rule admits the identities then connected. The executing roster test covers the reducer check, and a handler or a filter cannot be declared with the `unstable` feature off. The connect refusal's log line is rate-limited, as the unlisted-issuer one is                                                                                                                                                                                |
 | lpw-11         | The preload exposes one more function, which takes a nonce and returns an attestation; lpw-11.1 and lpw-11.3 allow the shell document and no channel. No typed or imported entry carries a reconnect token                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| lpw-12, lpw-14 | The gate gains the door endpoint, which it serves itself and never forwards; the password check, with the Argon2id salt and hash in the world's directory and a count of wrong passwords by source address and by identity; the identity behind each socket, and the closing of a removed identity's sockets; and reading the world's rule back before it listens beyond loopback. On the right password it admits the joiner through the owner's `set_world_access`, which also writes the rule, so the call names the rule in force. The two-host relay run of fork (c) has no owner yet                                                                                                         |
+| lpw-12, lpw-14 | The gate has the door endpoint, which it serves itself and never forwards, and the password check, with the Argon2id salt and hash in the world's directory and a count of password checks by source, by identity and over all; the shell reads the rule back before the gate listens beyond loopback. A right password admits the joiner through the owner's `set_world_access`, which also writes the rule, so the call names the rule in force. Not built: the identity behind each socket and the closing of a removed identity's sockets. The two-host relay run of fork (c) has no owner yet                                                                                                     |
 | lpw-13         | The shell admits its own player before the rule leaves `Open`; the password the host chooses goes to the gate, never to the module; it writes the world's names at each start, and embeds the artefact `just release-module` wrote, by its hash                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | lpw-15         | It builds the world's private table of names and the owner-only reducer that writes it, and a development recipe that writes one fingerprint into both the shell document and that table; it needs the shell document's fingerprint field, which lpw-18 specifies. The bind and the nonce reducer each gain an owner-only form that takes the joiner's identity, for `Allowlist`. A page a gate serves does not sign in, where the slice has every browser sign in. Its run under the `official` build needs a line in `justfile`, which acs-6 holds. It proves the relay closed in halves, where the slice has it close the relay with a hostile-host rig: that stays open until the two-host run |
 | lpw-17         | The standalone command writes the world's names: `spki:` for the world's own key, `dns:` for a domain it holds a certificate for. A host behind its own proxy states its public name and port. The browser design below adds a certificate and a name for a bare address                                                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -2644,9 +2700,9 @@ default fork (c) recorded, under which a page a world's gate serves told the pla
 the desktop app. Two questions are decided here: (f) how a page a gate serves obtains an
 attestation, when that page may be a hostile host's own code and must never hold a login token; and
 (g) what names a server a browser reached by a bare IP address. Nothing here is built: the account
-service has no bind route, the client no bind flow, the gate no `/bind-return` or door, and the
-standalone server does not exist. A bind asks nothing new of the module: a world's names are strings
-its owner writes, and
+service has no bind route, the client no bind flow, the gate no `/bind-return`, its door relays no
+bind, and the standalone server does not exist. A bind asks nothing new of the module: a world's
+names are strings its owner writes, and
 `bind_world_account` compares an attestation's `aud` with them byte for byte
 (`server-module/src/world_binding.rs`). The one rule the design wants from it, refusing a second
 account for a bound identity, is the lpw-23 row of the last table.
@@ -3021,7 +3077,7 @@ the world's names, whatever its form.
 | lpw-18                                               | lpw-18.7's browser joiner plays on an enforcing build where the gate serves a publicly trusted certificate, and "without any other origin" excepts the account service, reached by one navigation and one request during a bind. The gate serves the client page at `/bind-return`. The shell document it serves to a browser carries the fingerprint exactly when the certificate it serves is the self-signed one; the shell takes its fingerprint from the invite, whatever certificate the gate serves. Its page sends a `Referrer-Policy` that discloses its origin, and a content security policy whose `form-action` and `connect-src` name the account service and itself                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | acs-3                                                | A second way to an attestation beside `POST /attest`, which is unchanged and merged; a new slice of the account service builds it: `POST /bind`, the consent page and `POST /bind/redeem`, with the checks, the cap and the headers of fork (f). It signs the same eight claims under the same key and log line and one limiter shared by both routes, with `aud` derived and never taken from the caller. The public suffix list and the special-purpose address blocks are snapshots held in the repository and refreshed with a release; a suffix or a block the snapshot lacks is refused. acs-3.5's rule covers the return address, the database, the nonce and the challenge, in logs and in the database. The sign-in step is reached from the bind route as well as from an authorization request, which adds the bind's cookie to the four the request handler passes on (acs-2) and a second address Steam returns to (acs-10)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | The world's names                                    | One more form, `ip:<address>:<port>/<db>`, beside `spki:` and `dns:`. A `dns:` or an `ip:` name is what a browser or an unpinned shell authenticated through a certificate authority, and the account service derives it for a browser; `spki:` is the world's own key, which an address certificate also carries. A name is listed only under an unexpired, publicly trusted certificate, rewritten at every start and renewal and removed at a refused renewal or an expiry. The name the account service derives and the name the one name function computes, for the shell and for whatever writes a world's names, are held equal by one table of vectors                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| lpw-14                                               | A world the shell opens to friends serves its self-signed certificate, so on an enforcing build a browser cannot bind it; the standalone server is what certifies an address. The gate's door serves a browser joiner under `Allowlist`: it gives a new identity its token and nonce before the bind, since an unadmitted identity's token connects to nothing, and relays the nonce request and the bind only for the identity whose token the caller presents                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| lpw-14                                               | A world the shell opens to friends serves its self-signed certificate, so on an enforcing build a browser cannot bind it; the standalone server is what certifies an address. The gate's door is to serve a browser joiner under `Allowlist`: it gives a new identity its token and nonce before the bind, since an unadmitted identity's token connects to nothing, and relays the nonce request and the bind only for the identity whose token the caller presents. Not built: the door relays a ticket, no nonce request or bind                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | lpw-23                                               | `bind_world_account` for an identity that already has a binding refuses an attestation for another account; `unbind_world_account` (lpw-22) is the way to change it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | lpw-2                                                | A world's token in a browser's `localStorage` outlives the visit, at a public computer too, and a player in another browser is another identity. Both stand as specified and are named in R-lpw-19-SHAREDCOMPUTER                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
@@ -3078,8 +3134,9 @@ decided, an attestation route beside our own account service, which exists
 official server refusing attestation binding (fork (b)) and the relay between private worlds
 closed (fork (c)), the latter in halves. What is not built: the client's bind flow (asking for an
 attestation, the name function `spki:`/`dns:`/`ip:` in `client/src/net/attestation.ts`, the
-not-owned message for a bind), the shell and gate halves beyond the certificate, the pin and the
-shell's naming of its world, the development recipe that writes a world's names,
+not-owned message for a bind), the shell and gate halves beyond the certificate, the pin, the
+shell's naming of its world and opening a world to friends, the development recipe that writes a
+world's names,
 the run over two real hosts, and everything of a browser's bind (the account service's bind route,
 the page's half and a certificate for a bare address). On a `world` build no account exists, so `delete_account` and
 `request_data_export` cannot be reached by a bound player there; the host owns that data and

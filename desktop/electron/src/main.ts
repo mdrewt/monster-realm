@@ -3,14 +3,18 @@
 // a path, a link or a save: those are `shell-core`'s rules (./core) and the launcher's world
 // entry. What reaches a bundled host is the host gate's to decide (./hostGate); what a world's
 // directory holds and how its data moves to a new module is ./worlds. A world joined by an invite
-// that pins its server's certificate runs in that pin's own session (./tlsPin).
+// that pins its server's certificate runs in that pin's own session (./tlsPin), after a knock at
+// its door (./worldDoor). A listed world is opened to friends and closed again by ./openToFriends;
+// here are only the windows and the calls that say when.
 
+import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   type IpcMainInvokeEvent,
   ipcMain,
@@ -20,9 +24,11 @@ import {
   session,
   shell,
 } from 'electron';
+import { reconnectKey } from '../../../client/src/net/authToken';
 import { resolveConnectionConfig } from '../../../client/src/net/connectionConfig';
 import { answerRequest, type SchemeSite } from './appProtocol';
 import {
+  type DoorOutcome,
   type OpenedAddress,
   openExternalHandler,
   openWorldHandler,
@@ -32,6 +38,11 @@ import {
 } from './bridgeHandlers';
 import { listBundleFiles } from './bundleFiles';
 import {
+  FRIENDS_CLOSE_CHANNEL,
+  FRIENDS_COPY_CHANNEL,
+  FRIENDS_HOSTED_CHANNEL,
+  FRIENDS_OPEN_CHANNEL,
+  FRIENDS_STATUS_CHANNEL,
   OPEN_EXTERNAL_CHANNEL,
   OPEN_WORLD_CHANNEL,
   SAVE_FILE_CHANNEL,
@@ -40,7 +51,13 @@ import {
   WORLDS_OPEN_CHANNEL,
   WORLDS_REMOVE_CHANNEL,
 } from './channels';
-import { content_security_policy, game_scheme, launcher_policy, launcher_scheme } from './core';
+import {
+  content_security_policy,
+  game_scheme,
+  launcher_policy,
+  launcher_scheme,
+  passwordHasher,
+} from './core';
 import {
   localDocument,
   messageOf,
@@ -53,14 +70,29 @@ import {
   textOf,
   worldUri,
 } from './host';
-import type { Endpoint } from './hostGate';
+import { type Endpoint, type HostGate, startGate } from './hostGate';
+import {
+  createFriends,
+  type Friends,
+  friendsSettings,
+  lanAddresses,
+  openRefusal,
+} from './openToFriends';
 import { APP_HOST } from './origin';
-import { nodeConnect, openOwnerSession } from './publish';
+import { isTokenShaped, nodeConnect, openOwnerSession } from './publish';
 import { initSteam, type SteamBinding } from './steam';
 import { chromiumSwitches } from './switches';
-import { PIN_REFUSED, pinCheck, pinPartition, pinSession, toPinnedServer } from './tlsPin';
+import {
+  PIN_REFUSED,
+  pinCheck,
+  pinnedPost,
+  pinPartition,
+  pinSession,
+  toPinnedServer,
+} from './tlsPin';
 import { gameWindowOptions, hardenContents, hardenSession, launcherWindowOptions } from './windows';
 import { ensureWorldCert, withWorldCert } from './worldCert';
+import { knock } from './worldDoor';
 import {
   admitPlayer,
   chromiumRefusesPort,
@@ -73,6 +105,7 @@ import {
   nodeWorldFiles,
   type PrepareDeps,
   removeWorld,
+  stateOf,
   touchPlayed,
   type WorldPaths,
   worldSteps,
@@ -129,6 +162,11 @@ const storedTokens = (db: string): string => `(() => {
 /** How long a pinned server has to answer the question of whether its certificate is the pinned
  *  one. */
 const PIN_CHECK_MS = 10_000;
+/** How long the door of a friend's world has to answer a knock, and the largest answer read. */
+const DOOR_LIMITS = { timeoutMs: 10_000, maxBytes: 4096 };
+/** How long the hidden window of a knock may live: its page load, two requests at the door and
+ *  what it reads and writes of the page's storage. */
+const GAME_STORAGE_LIMIT_MS = 30_000;
 /** How long a quit waits for the hosted world's host to stop. A host that outlives it keeps its
  *  record, and the next start stops it. */
 const QUIT_STOP_MS = 12_000;
@@ -143,6 +181,16 @@ let launcherWindow: BrowserWindow | undefined;
 let gameWindow: BrowserWindow | undefined;
 /** The world this shell hosts, from the start of its opening until its host has stopped. */
 let hosted: OpeningWorld | undefined;
+/** The listed world being played, and its opening to friends. */
+let playing:
+  | {
+      readonly id: string;
+      readonly name: string;
+      readonly friends: Friends;
+    }
+  | undefined;
+/** The worker that hashes world passwords, started at the first one. */
+const hasher = passwordHasher();
 let quitting = false;
 /** The scheme of the window being constructed, for the hardening its contents get at creation. */
 let creating: string | undefined;
@@ -207,9 +255,14 @@ function openLauncher(): void {
   }
   const win = createWindow(LAUNCHER, launcherWindowOptions(join(__dirname, 'launcherPreload.cjs')));
   launcherWindow = win;
+  // The launcher that stays beside a world is its friends window: without it nobody could close
+  // the world to friends again, so the world closes to them with it.
+  const closeToFriends = (): void => void playing?.friends.close();
   win.on('closed', () => {
     if (launcherWindow === win) launcherWindow = undefined;
+    closeToFriends();
   });
+  win.webContents.on('render-process-gone', closeToFriends);
   load(win, LAUNCHER);
 }
 
@@ -262,7 +315,9 @@ async function checkPin(win: BrowserWindow, pinned: Session, uri: string): Promi
   if ((await pinCheck(fetch, uri, PIN_CHECK_MS)) === 'refused') refusePin(win);
 }
 
-function openGame(opened: OpenedAddress): BrowserWindow {
+/** Open the game window on `opened`. The launcher goes once the page has loaded, unless
+ *  `keepLauncher`: a world started for friends keeps it as its friends window. */
+function openGame(opened: OpenedAddress, keepLauncher = false): BrowserWindow {
   const preload = join(__dirname, 'gamePreload.cjs');
   const pinned = opened.pin === undefined ? undefined : pinnedSession(opened.pin);
   const win = createWindow(
@@ -293,8 +348,10 @@ function openGame(opened: OpenedAddress): BrowserWindow {
     launcherWindow = undefined;
     going?.close();
   };
-  win.webContents.once('did-finish-load', closeLauncher);
-  win.webContents.once('did-fail-load', closeLauncher);
+  if (!keepLauncher) {
+    win.webContents.once('did-finish-load', closeLauncher);
+    win.webContents.once('did-fail-load', closeLauncher);
+  }
   load(win, GAME);
   return win;
 }
@@ -319,6 +376,10 @@ interface HostedOptions {
   readonly steps?: OpenSteps;
   /** Called with the world's window once it exists. */
   readonly opened?: (win: BrowserWindow) => void;
+  /** Called with the gate in front of the world's host once it listens. */
+  readonly gate?: (gate: HostGate) => void;
+  /** Leave the launcher open beside the world's window. */
+  readonly keepLauncher?: boolean;
 }
 
 /** Host the world in `dir` and open its page once its host answers through the gate. The host
@@ -327,7 +388,15 @@ interface HostedOptions {
  *  of it is left running. */
 function openHosted(dir: string, options: HostedOptions): Promise<void> {
   const origin = `${GAME}://${APP_HOST}`;
-  const opening = openWorld(dir, HOST_BINARY, origin, nodeHostDeps(), options.steps);
+  const deps = {
+    ...nodeHostDeps(),
+    startGate: async (given: Parameters<typeof startGate>[0]) => {
+      const gate = await startGate(given);
+      options.gate?.(gate);
+      return gate;
+    },
+  };
+  const opening = openWorld(dir, HOST_BINARY, origin, deps, options.steps);
   hosted = opening;
   let win: BrowserWindow | undefined;
   // An opening that never finishes would leave the app running with no window.
@@ -352,7 +421,10 @@ function openHosted(dir: string, options: HostedOptions): Promise<void> {
       // why instead of meeting a page that cannot connect.
       resolveConnectionConfig(JSON.parse(documentJson), false);
       const uri = worldUri(opened);
-      const page = openGame({ documentJson, policy: content_security_policy(uri), uri });
+      const page = openGame(
+        { documentJson, policy: content_security_policy(uri), uri },
+        options.keepLauncher,
+      );
       win = page;
       page.on('closed', () => void opening.close());
       options.opened?.(page);
@@ -419,19 +491,24 @@ function prepareDeps(): PrepareDeps {
 /** Admit the player of the listed world `id` once its page holds the token it plays with: the
  *  page is asked until `admitPlayer` finds that token, the window closes or the limit passes.
  *  Nothing is asked before `after` settles: the admission and what `after` stands for each
- *  rewrite the world's `state.json`, one at a time. */
+ *  rewrite the world's `state.json`, one at a time. Resolves once the player is admitted or
+ *  nothing more is asked. */
 function admitWhenConnected(
   win: BrowserWindow,
   id: string,
   host: Endpoint,
   deps: PrepareDeps,
   after: Promise<void>,
-): void {
+): Promise<void> {
   const until = Date.now() + ADMIT_LIMIT_MS;
   let told = false;
+  let done: () => void = () => undefined;
   const look = async (): Promise<void> => {
     await after;
-    if (win.isDestroyed() || Date.now() > until) return;
+    if (win.isDestroyed() || Date.now() > until) {
+      done();
+      return;
+    }
     let admitted: string | undefined;
     try {
       const { db } = parseWorld(textOf(join(worldPaths().worlds, id, 'world.json')) ?? '');
@@ -447,8 +524,169 @@ function admitWhenConnected(
       told = true;
     }
     if (admitted === undefined) setTimeout(() => void look(), ADMIT_POLL_MS);
+    else done();
   };
   win.webContents.once('did-finish-load', () => void look());
+  return new Promise((resolve) => {
+    // A page that never loads is never looked at: the limit is counted from here.
+    const limit = setTimeout(resolve, ADMIT_LIMIT_MS);
+    done = () => {
+      clearTimeout(limit);
+      resolve();
+    };
+    win.once('closed', done);
+  });
+}
+
+/** Make the listed world `id`, being played in `win` behind `gate`, one its host can open to
+ *  friends, until its window closes: closing the window closes the world to them. `stayed` is
+ *  the launcher that was kept open as its friends window, when one was. */
+function playListed(
+  win: BrowserWindow,
+  id: string,
+  host: Endpoint,
+  gate: HostGate,
+  deps: PrepareDeps,
+  admitted: Promise<void>,
+  stayed: BrowserWindow | undefined,
+): void {
+  let mine: typeof playing;
+  try {
+    const paths = worldPaths();
+    const friends = createFriends({
+      paths,
+      id,
+      host,
+      gate,
+      prepare: deps,
+      hash: (password, salt) => hasher.hash(password, salt),
+      salt: () => randomBytes(16),
+      nowMs: () => performance.now(),
+      page: { dir: CLIENT_DIR, files: clientFiles },
+      addresses: () => lanAddresses(),
+      joined: admitted,
+      // A window whose page died shows no invite and closes nothing: it is not there.
+      beside: () =>
+        stayed !== undefined &&
+        launcherWindow === stayed &&
+        !stayed.isDestroyed() &&
+        !stayed.webContents.isCrashed(),
+    });
+    mine = { id, name: stateOf(join(paths.worlds, id)).name, friends };
+  } catch (error) {
+    console.error(`this world cannot be opened to friends: ${messageOf(error)}`);
+    return;
+  }
+  playing = mine;
+  win.on('closed', () => {
+    if (playing === mine) playing = undefined;
+    void mine?.friends.close();
+    // The friends window shows the world list again.
+    if (!quitting && stayed !== undefined && launcherWindow === stayed && !stayed.isDestroyed()) {
+      stayed.webContents.reload();
+    }
+  });
+}
+
+/** Run `work` with the storage the game page has in the session of `pin`: `run` evaluates a
+ *  script at the game's origin in a window nobody sees, which holds none of the page's scripts. */
+async function withGameStorage<T>(
+  pin: string,
+  work: (run: (code: string) => Promise<unknown>) => Promise<T>,
+): Promise<T> {
+  pinnedSession(pin);
+  const win = createWindow(GAME, {
+    show: false,
+    webPreferences: {
+      partition: pinPartition(pin),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      webviewTag: false,
+      devTools: false,
+    },
+  });
+  let limit: NodeJS.Timeout | undefined;
+  const failed = new Promise<never>((_, reject) => {
+    const fail = (): void => reject(new Error('the world could not be asked; try again'));
+    win.webContents.once('render-process-gone', fail);
+    limit = setTimeout(fail, GAME_STORAGE_LIMIT_MS);
+  });
+  const asked = (async () => {
+    // A path the game scheme has no file for: the origin and its storage, and nothing else.
+    await win.loadURL(`${GAME}://${APP_HOST}/door`);
+    return work((code) =>
+      win.webContents.executeJavaScriptInIsolatedWorld(ADMIT_WORLD_ID, [{ code }]),
+    );
+  })();
+  try {
+    return await Promise.race([asked, failed]);
+  } finally {
+    clearTimeout(limit);
+    win.destroy();
+  }
+}
+
+/** Knock at the door of the friend's world `opened` (database `db`) before its window is made,
+ *  over a connection that sends nothing to a server with another certificate. The knock carries
+ *  the reconnect token the game page holds for that server, and a token the door gives a new
+ *  player is put where the page will look for it. A server with no door, and one that does not
+ *  answer, are the page's to open or report. */
+async function knockAtDoor(
+  opened: OpenedAddress,
+  db: string,
+  password: string | undefined,
+): Promise<DoorOutcome> {
+  const { pin, uri } = opened;
+  if (pin === undefined) return { enter: true };
+  const key = JSON.stringify(reconnectKey(uri, db, pin));
+  return withGameStorage(pin, async (run) => {
+    const held = await run(
+      `(() => { try { return localStorage.getItem(${key}); } catch { return null; } })()`,
+    );
+    const outcome = await knock(
+      (body, token) =>
+        pinnedPost(
+          uri,
+          '/v1/door',
+          pin,
+          {
+            'Content-Type': 'application/json',
+            ...(token === undefined ? {} : { Authorization: `Bearer ${token}` }),
+          },
+          body,
+          DOOR_LIMITS,
+        ),
+      {
+        ...(isTokenShaped(held) ? { token: held } : {}),
+        ...(password === undefined ? {} : { password }),
+      },
+    );
+    switch (outcome.kind) {
+      case 'password':
+        return {
+          enter: false,
+          reason: `the world's password is ${outcome.why}`,
+          password: outcome.why,
+        };
+      case 'certificate':
+        // Told as a pinned window's refusal is: by name, over the launcher.
+        tellPlayer('this world could not be joined', PIN_REFUSED);
+        return { enter: false, reason: PIN_REFUSED };
+      case 'refused':
+        return {
+          enter: false,
+          reason: 'the world did not let you in just now; try again in a moment',
+        };
+      case 'enter':
+        if (outcome.token !== undefined) {
+          await run(`localStorage.setItem(${key}, ${JSON.stringify(outcome.token)})`);
+        }
+        return { enter: true };
+      default:
+        return { enter: true };
+    }
+  });
 }
 
 /** Tell the listed world `id` the name its certificate gives it (./worlds `nameWorld`). */
@@ -469,8 +707,8 @@ async function nameByCertificate(
 }
 
 /** Open the listed world `id`: its data is brought to this build's module, or put back, inside
- *  the opening (./worlds `worldSteps`). */
-function openListed(id: string): Promise<void> {
+ *  the opening (./worlds `worldSteps`). `forFriends` keeps the launcher open beside it. */
+function openListed(id: string, forFriends = false): Promise<void> {
   const paths = worldPaths();
   const deps = prepareDeps();
   // A quit that has begun has already asked what there is to stop.
@@ -484,8 +722,14 @@ function openListed(id: string): Promise<void> {
   });
   // Where the host listens comes from the opening itself, never from the world's directory.
   let host: Endpoint | undefined;
+  let gate: HostGate | undefined;
+  const stayed = forFriends ? launcherWindow : undefined;
   return openHosted(dir, {
     limitMs: LISTED_OPEN_LIMIT_MS,
+    keepLauncher: forFriends,
+    gate: (made) => {
+      gate = made;
+    },
     steps: {
       beforeHost: steps.beforeHost,
       withHost: async (at) => {
@@ -500,7 +744,8 @@ function openListed(id: string): Promise<void> {
       });
       const at = host;
       if (at === undefined) return;
-      admitWhenConnected(win, id, at, deps, touched);
+      const admitted = admitWhenConnected(win, id, at, deps, touched);
+      if (gate !== undefined) playListed(win, id, at, gate, deps, admitted, stayed);
       if (certified) void nameByCertificate(dir, id, at, deps);
     },
   });
@@ -535,7 +780,24 @@ function main(): void {
       embeddedModule(MODULE_DIR).bytes();
       return createWorldDirectory(worldPaths(), name, nodeCreateDeps());
     },
-    open: openListed,
+    open: (id) => openListed(id),
+    friends: {
+      hosted: () => (playing === undefined ? undefined : { id: playing.id, name: playing.name }),
+      status: (id) =>
+        playing?.id === id
+          ? playing.friends.status()
+          : friendsSettings(worldPaths(), id, nodeTokenDeps(), lanAddresses()),
+      refusal: (id, request) =>
+        openRefusal(worldPaths(), id, request, nodeTokenDeps(), lanAddresses()),
+      start: (id) => openListed(id, true),
+      open: async (request) => {
+        const world = playing;
+        if (world === undefined) throw new Error('this world is not being played');
+        return world.friends.open(request);
+      },
+      close: async () => playing?.friends.close(),
+      copy: (text) => clipboard.writeText(text),
+    },
     confirmRemove: async (summary) => {
       if (launcherWindow === undefined) return false;
       const played =
@@ -616,7 +878,16 @@ function main(): void {
   const openPrivateWorld = openWorldHandler({
     busy: () =>
       world !== undefined || gameWindow !== undefined || hosted !== undefined || worlds.working(),
-    open: openGame,
+    open: (opened) => {
+      openGame(opened);
+    },
+    door: async (opened, db, password) => {
+      const outcome = await knockAtDoor(opened, db, password);
+      // A player who closed the launcher meanwhile asked for no game.
+      return launcherWindow === undefined
+        ? { enter: false, reason: 'the launcher was closed' }
+        : outcome;
+    },
   });
   const fromGame = (event: IpcMainInvokeEvent): boolean => senderIs(event, gameWindow, GAME);
   ipcMain.handle(OPEN_EXTERNAL_CHANNEL, (event, url: unknown) =>
@@ -625,8 +896,8 @@ function main(): void {
   ipcMain.handle(SAVE_FILE_CHANNEL, (event, file: unknown) => saveFile(fromGame(event), file));
   const fromLauncher = (event: IpcMainInvokeEvent): boolean =>
     senderIs(event, launcherWindow, LAUNCHER);
-  ipcMain.handle(OPEN_WORLD_CHANNEL, (event, value: unknown) =>
-    openPrivateWorld(fromLauncher(event), value),
+  ipcMain.handle(OPEN_WORLD_CHANNEL, (event, value: unknown, password: unknown) =>
+    openPrivateWorld(fromLauncher(event), value, password),
   );
   ipcMain.handle(WORLDS_LIST_CHANNEL, (event) => worlds.list(fromLauncher(event)));
   ipcMain.handle(WORLDS_CREATE_CHANNEL, (event, name: unknown) =>
@@ -636,6 +907,15 @@ function main(): void {
   ipcMain.handle(WORLDS_REMOVE_CHANNEL, (event, id: unknown) =>
     worlds.remove(fromLauncher(event), id),
   );
+  ipcMain.handle(FRIENDS_HOSTED_CHANNEL, (event) => worlds.friends.hosted(fromLauncher(event)));
+  ipcMain.handle(FRIENDS_STATUS_CHANNEL, (event, id: unknown) =>
+    worlds.friends.status(fromLauncher(event), id),
+  );
+  ipcMain.handle(FRIENDS_OPEN_CHANNEL, (event, id: unknown, request: unknown) =>
+    worlds.friends.open(fromLauncher(event), id, request),
+  );
+  ipcMain.handle(FRIENDS_CLOSE_CHANNEL, (event) => worlds.friends.close(fromLauncher(event)));
+  ipcMain.handle(FRIENDS_COPY_CHANNEL, (event) => worlds.friends.copyInvite(fromLauncher(event)));
 
   app
     .whenReady()

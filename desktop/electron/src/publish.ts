@@ -1,5 +1,6 @@
 // What this shell asks of a bundled host as the world's owner: its database created or upgraded
-// with the module the build embeds, its content loaded, the shell's own player admitted. These
+// with the module the build embeds, its content loaded, its access rule set and read back, an
+// identity admitted, a joiner's account check relayed. These
 // requests go to the host's own address, never through the host gate, and carry the owner token,
 // so the host first proves it holds the world's private key and every later request rides the
 // connection that proof came on. No request asks for data to be deleted.
@@ -8,6 +9,7 @@
 import { createPublicKey, verify } from 'node:crypto';
 import * as http from 'node:http';
 import type { Socket } from 'node:net';
+import type { AccessRule } from '../../launcher/src/bridge';
 import { DB_NAME, type Endpoint, HOST_ISSUER, TOKEN_MAX_BYTES } from './hostGate';
 
 export interface HostRequest {
@@ -188,11 +190,85 @@ export interface OwnerSession {
   createDatabase(db: string, token: string, wasm: Uint8Array): Promise<void>;
   upgradeDatabase(db: string, token: string, wasm: Uint8Array): Promise<void>;
   syncContent(db: string, token: string): Promise<void>;
-  admit(db: string, token: string, identity: string): Promise<void>;
+  /** The module's `set_world_access(rule, admit)`: set the world's rule to `rule` and admit each
+   *  identity of `admit` (64 lowercase hex). The call always writes the rule, so its caller
+   *  names the rule in force. Refuses, sending nothing, any other rule or identity. */
+  setAccess(db: string, token: string, rule: AccessRule, admit: readonly string[]): Promise<void>;
+  /** The rule the world holds, read from its `world_access` table; a world never told one is
+   *  `open`. */
+  ruleInForce(db: string, token: string): Promise<'open' | 'password' | 'allowlist'>;
+  /** Whether `identity` (64 lowercase hex) holds an admission to the world. */
+  holdsAdmission(db: string, token: string, identity: string): Promise<boolean>;
+  /** The identities with a connection to the world now, each once. */
+  liveIdentities(db: string, token: string): Promise<string[]>;
+  /** The module's `check_account_for(identity, ticket)`: whether the account the ticket was
+   *  issued to owns the game. A refusal's message is fixed: it holds neither the ticket nor
+   *  anything the world answered. */
+  checkAccountFor(db: string, token: string, identity: string, ticket: string): Promise<boolean>;
   /** Replace the world's set of names (the module's `set_world_names`) with `names`, each 1 to
    *  256 visible ASCII characters. */
   nameWorld(db: string, token: string, names: readonly string[]): Promise<void>;
   close(): void;
+}
+
+/** A ticket the account service issues: 43 base64url characters. */
+const TICKET = /^[A-Za-z0-9_-]{43}$/;
+/** An identity as a row of an SQL answer holds it. */
+const IDENTITY_CELL = /^0x[0-9a-f]{64}$/;
+
+/** The rows of the one result an SQL answer holds, and the type of its first column; `undefined`
+ *  for any other text. */
+function sqlResult(body: string): { rows: unknown[][]; type: unknown } | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parsed) || parsed.length !== 1) return undefined;
+  const result: unknown = parsed[0];
+  if (typeof result !== 'object' || result === null) return undefined;
+  const rows = own(result as Record<string, unknown>, 'rows');
+  if (!Array.isArray(rows) || !rows.every((row) => Array.isArray(row))) return undefined;
+  const schema = own(result as Record<string, unknown>, 'schema');
+  const elements =
+    typeof schema === 'object' && schema !== null
+      ? own(schema as Record<string, unknown>, 'elements')
+      : undefined;
+  const first: unknown = Array.isArray(elements) ? elements[0] : undefined;
+  const type =
+    typeof first === 'object' && first !== null
+      ? own(first as Record<string, unknown>, 'algebraic_type')
+      : undefined;
+  return { rows: rows as unknown[][], type };
+}
+
+/** The name of variant `index` of the sum type `type`, as an SQL answer's schema writes it. */
+function variantName(type: unknown, index: unknown): string | undefined {
+  if (typeof type !== 'object' || type === null || typeof index !== 'number') return undefined;
+  const sum = own(type as Record<string, unknown>, 'Sum');
+  const variants =
+    typeof sum === 'object' && sum !== null
+      ? own(sum as Record<string, unknown>, 'variants')
+      : undefined;
+  const variant: unknown =
+    Array.isArray(variants) && Number.isInteger(index) ? variants[index] : undefined;
+  const name =
+    typeof variant === 'object' && variant !== null
+      ? own(variant as Record<string, unknown>, 'name')
+      : undefined;
+  const some =
+    typeof name === 'object' && name !== null
+      ? own(name as Record<string, unknown>, 'some')
+      : undefined;
+  return typeof some === 'string' ? some : undefined;
+}
+
+/** The identity in the first cell of an SQL row, without its `0x`. */
+function identityOf(row: readonly unknown[]): string | undefined {
+  const cell: unknown = row[0];
+  const value: unknown = Array.isArray(cell) ? cell[0] : cell;
+  return typeof value === 'string' && IDENTITY_CELL.test(value) ? value.slice(2) : undefined;
 }
 
 /** A name a world may be told it has. */
@@ -282,6 +358,28 @@ export async function openOwnerSession(
     'Content-Type': 'application/json',
   });
 
+  const unreadable = (step: string): PublishRefusal =>
+    new PublishRefusal(`${step}: the host's answer cannot be read`);
+
+  /** The result of `sql`, asked as the owner. */
+  const rows = async (
+    step: string,
+    db: string,
+    token: string,
+    sql: string,
+  ): Promise<{ rows: unknown[][]; type: unknown }> => {
+    checked(step, db, token);
+    const body = await ask(step, token, {
+      method: 'POST',
+      path: `/v1/database/${db}/sql`,
+      headers: { Authorization: `Bearer ${token}` },
+      body: sql,
+    });
+    const result = sqlResult(body);
+    if (result === undefined) throw unreadable(step);
+    return result;
+  };
+
   const minted = { identity, token };
   return {
     minted,
@@ -335,18 +433,89 @@ export async function openOwnerSession(
         body: '[]',
       });
     },
-    admit: async (db, token, player) => {
-      const step = 'admitting the player';
+    setAccess: async (db, token, rule, admit) => {
+      const step = 'setting who may join';
       checked(step, db, token);
-      if (typeof player !== 'string' || !IDENTITY.test(player)) {
+      if (rule !== 'open' && rule !== 'password') {
+        throw new PublishRefusal(`${step}: that is not a rule`);
+      }
+      if (
+        !Array.isArray(admit) ||
+        !admit.every((identity) => typeof identity === 'string' && IDENTITY.test(identity))
+      ) {
         throw new PublishRefusal(`${step}: that is not an identity`);
       }
       await ask(step, token, {
         method: 'POST',
         path: `/v1/database/${db}/call/set_world_access`,
         headers: asOwner(token),
-        body: JSON.stringify([{ open: [] }, [[`0x${player}`]]]),
+        body: JSON.stringify([{ [rule]: [] }, admit.map((identity) => [`0x${identity}`])]),
       });
+    },
+    ruleInForce: async (db, token) => {
+      const step = 'reading who may join';
+      const result = await rows(step, db, token, 'SELECT rule FROM world_access');
+      const [row] = result.rows;
+      if (row === undefined && result.rows.length === 0) return 'open';
+      const cell: unknown = result.rows.length === 1 ? row?.[0] : undefined;
+      const rule = variantName(result.type, Array.isArray(cell) ? cell[0] : undefined);
+      if (rule !== 'open' && rule !== 'password' && rule !== 'allowlist') throw unreadable(step);
+      return rule;
+    },
+    holdsAdmission: async (db, token, identity) => {
+      const step = 'reading an admission';
+      checked(step, db, token);
+      if (typeof identity !== 'string' || !IDENTITY.test(identity)) {
+        throw new PublishRefusal(`${step}: that is not an identity`);
+      }
+      const result = await rows(
+        step,
+        db,
+        token,
+        `SELECT identity FROM world_admission WHERE identity = 0x${identity}`,
+      );
+      if (!result.rows.every((row) => identityOf(row) === identity)) throw unreadable(step);
+      return result.rows.length > 0;
+    },
+    liveIdentities: async (db, token) => {
+      const step = 'reading who is connected';
+      const result = await rows(step, db, token, 'SELECT identity FROM player_session');
+      const identities = result.rows.map(identityOf);
+      if (identities.some((identity) => identity === undefined)) throw unreadable(step);
+      return [...new Set(identities as string[])];
+    },
+    checkAccountFor: async (db, token, identity, ticket) => {
+      const step = 'checking the account';
+      checked(step, db, token);
+      if (typeof identity !== 'string' || !IDENTITY.test(identity)) {
+        throw new PublishRefusal(`${step}: that is not an identity`);
+      }
+      if (typeof ticket !== 'string' || !TICKET.test(ticket)) {
+        throw new PublishRefusal(`${step}: that is not a ticket`);
+      }
+      // What the world answers may name the account, and an error may hold the request: neither
+      // is shown.
+      const refused = new PublishRefusal(`${step}: the world refused`);
+      let got: HostAnswer;
+      try {
+        got = await connection.send({
+          method: 'POST',
+          path: `/v1/database/${db}/call/check_account_for`,
+          headers: asOwner(token),
+          body: JSON.stringify([[`0x${identity}`], ticket]),
+        });
+      } catch {
+        throw refused;
+      }
+      let answer: unknown;
+      try {
+        answer = got.status === 200 ? JSON.parse(got.body) : undefined;
+      } catch {
+        answer = undefined;
+      }
+      if (!Array.isArray(answer) || answer.length !== 2 || answer[0] !== 0) throw refused;
+      if (typeof answer[1] !== 'boolean') throw refused;
+      return answer[1];
     },
     nameWorld: async (db, token, names) => {
       const step = 'naming the world';
