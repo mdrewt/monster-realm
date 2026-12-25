@@ -14,6 +14,7 @@ import {
   chmodSync,
   closeSync,
   constants,
+  existsSync,
   fstatSync,
   fsyncSync,
   lstatSync,
@@ -39,6 +40,9 @@ export type { AccessRule, WorldSummary };
 export const WORLD_ID = /^[0-9a-f]{16}$/;
 /** How every refusal of a world this build cannot move to its module begins. */
 export const CANNOT_OPEN = 'this build cannot open this world';
+/** How long a listed world may take to open, copying its data and publishing a module on the way,
+ *  before the opening is ended and the host told. */
+export const LISTED_OPEN_LIMIT_MS = 300_000;
 
 /** Where the worlds and the copies of their data live: two directories side by side. */
 export interface WorldPaths {
@@ -533,6 +537,16 @@ export function embeddedModule(dir: string): EmbeddedModule {
   };
 }
 
+/** Refuse, with a `WorldRefusal`, a build that can host no world: no host binary at `binary`, no
+ *  module embedded, or a module that is not the one the build recorded. Asked before a world's
+ *  directory is made or anything of a world is started. */
+export function assertBuildHosts(binary: string, module: () => EmbeddedModule): void {
+  if (!existsSync(binary)) {
+    throw new WorldRefusal(`this build has no host to run a world with: ${binary} is missing`);
+  }
+  module().bytes();
+}
+
 /** The mutating file operations of an upgrade, a restore and a removal: each is a point the
  *  process can die at, and what is on disk between any two of them is a state an open repairs or
  *  refuses, never one it opens on part of a world's data. */
@@ -656,25 +670,62 @@ function laterRelease(state: WorldState, embedded: EmbeddedModule): string | und
   return `${CANNOT_OPEN}: it was last played on a newer version of the game. Its saved data was left as it was; update the game to open it`;
 }
 
-/** Why the listed world `id` is not opened by the build of `module`: a later release recorded it
- *  (`laterRelease`). Asked ahead of an opening, before a port is held, a host stopped or a file
- *  made in the world's directory; it only reads. `undefined` also when `state.json` or the
- *  build's module record cannot be read: the opening's own steps refuse those. */
-export function newerRefusal(
-  paths: WorldPaths,
-  id: string,
-  module: () => EmbeddedModule,
-): string | undefined {
+/** Why the build of `module` does not open the world whose `state.json` is in `dir` (a world's
+ *  directory, or a copy of one): a later release recorded it (`laterRelease`). It only reads.
+ *  `undefined` also when `state.json` or the build's module record cannot be read: whoever goes
+ *  on to use them refuses those. */
+export function newerRefusalAt(dir: string, module: () => EmbeddedModule): string | undefined {
   try {
-    return laterRelease(stateOf(join(paths.worlds, id)), module());
+    return laterRelease(stateOf(dir), module());
   } catch (error) {
     if (!(error instanceof WorldRefusal)) throw error;
     return undefined;
   }
 }
 
+/** `newerRefusalAt` for the listed world `id`. Asked ahead of an opening, before a port is held, a
+ *  host stopped or a file made in the world's directory. */
+export function newerRefusal(
+  paths: WorldPaths,
+  id: string,
+  module: () => EmbeddedModule,
+): string | undefined {
+  return newerRefusalAt(join(paths.worlds, id), module);
+}
+
 const writeState = (dir: string, state: WorldState, files: WorldFiles): Promise<void> =>
   files.writeWhole(join(dir, 'state.json'), JSON.stringify(state));
+
+/** A copy of a world's data that could not be read into the world's directory; `message` is the
+ *  copy's own failure. */
+export class CopyRefusal extends Error {}
+
+/** Put the copy of a world's data at `from` in the place of `<dir>/data` and record `state`.
+ *  Every step is repeatable, because `from` is the source and stays: cut anywhere, a second call
+ *  completes it. The state is written only once the copy is whole and in place. A copy that
+ *  cannot be made rejects with a `CopyRefusal` and leaves the data and the state as they were. */
+export async function putBack(
+  dir: string,
+  from: string,
+  state: WorldState,
+  files: WorldFiles,
+): Promise<void> {
+  const data = join(dir, 'data');
+  const restoring = join(dir, 'data.restoring');
+  const failed = join(dir, 'data.failed');
+  await files.removeTree(restoring);
+  await files.removeTree(failed);
+  try {
+    await files.copyTree(from, restoring);
+  } catch (error) {
+    await files.removeTree(restoring).catch(() => undefined);
+    throw new CopyRefusal(messageOf(error));
+  }
+  if (present(data)) await files.rename(data, failed);
+  await files.rename(restoring, data);
+  await writeState(dir, state, files);
+  await files.removeTree(failed);
+}
 
 /** The last of the work queued for each world directory. */
 const turns = new Map<string, Promise<unknown>>();
@@ -815,21 +866,15 @@ export function worldSteps(paths: WorldPaths, id: string, deps: PrepareDeps): Op
         `${CANNOT_OPEN}: its upgrade did not finish and its backup copy is missing; nothing was changed`,
       );
     }
-    await files.removeTree(restoring);
-    await files.removeTree(failed);
+    const { upgrading: _unfinished, ...restored } = state;
     try {
-      await files.copyTree(backup, restoring);
+      await putBack(dir, backup, restored, files);
     } catch (error) {
-      await files.removeTree(restoring).catch(() => undefined);
+      if (!(error instanceof CopyRefusal)) throw error;
       throw new WorldRefusal(
-        `${CANNOT_OPEN}: its upgrade did not finish, and its backup copy could not be put back (${messageOf(error)})`,
+        `${CANNOT_OPEN}: its upgrade did not finish, and its backup copy could not be put back (${error.message})`,
       );
     }
-    if (present(data)) await files.rename(data, failed);
-    await files.rename(restoring, data);
-    const { upgrading: _unfinished, ...restored } = state;
-    await writeState(dir, restored, files);
-    await files.removeTree(failed);
   };
 
   const copy = async (): Promise<void> => {

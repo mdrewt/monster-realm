@@ -16,7 +16,7 @@ import type { FriendsRequest, FriendsStatus } from '../../launcher/src/bridge';
 import { messageOf, WorldRefusal } from './host';
 import type { BeyondListener, Endpoint, HostGate } from './hostGate';
 import { tokenIdentity } from './publish';
-import { ensureWorldCert } from './worldCert';
+import { certificateFingerprint, ensureWorldCert } from './worldCert';
 import {
   createDoor,
   type DoorOwner,
@@ -53,14 +53,29 @@ export function lanAddresses(
   return [...new Set(found)].sort();
 }
 
+/** The invite of the world friends dial at `authority` (`host` or `host:port`). */
+function inviteAt(authority: string, db: string, fingerprint: string | undefined): string {
+  return JSON.stringify({
+    uri: `wss://${authority}`,
+    db,
+    ...(fingerprint === undefined ? {} : { fingerprint }),
+  });
+}
+
 /** The invite a friend pastes into the address form: where the world listens, its database and
- *  the fingerprint of its certificate. */
-export function inviteText(address: string, port: number, db: string, fingerprint: string): string {
-  return JSON.stringify({ uri: `wss://${address}:${port}`, db, fingerprint });
+ *  the fingerprint of its certificate. With no fingerprint the friend's client checks the
+ *  certificate as a browser does. */
+export function inviteText(
+  address: string,
+  port: number,
+  db: string,
+  fingerprint?: string,
+): string {
+  return inviteAt(`${address}:${port}`, db, fingerprint);
 }
 
 /** Whether a usable password record is kept for the world in `dir`. */
-function passwordKept(dir: string, tokens: TokenDeps): boolean {
+export function passwordKept(dir: string, tokens: TokenDeps): boolean {
   try {
     return keptPassword(dir, tokens) !== undefined;
   } catch {
@@ -68,28 +83,44 @@ function passwordKept(dir: string, tokens: TokenDeps): boolean {
   }
 }
 
+/** Why `request` opens no world to friends, by what it alone says: no choice of who may join, or
+ *  an address that is not one of `addresses`. It reads nothing but its arguments. */
+export function requestRefusal(
+  request: Pick<FriendsRequest, 'access' | 'address'>,
+  addresses: readonly string[],
+): string | undefined {
+  const { access, address } = request;
+  if (access !== 'open' && access !== 'password') return CHOOSE_ACCESS;
+  if (!addresses.includes(address)) return "choose one of this computer's addresses to listen on";
+  return undefined;
+}
+
 /** Why world `id` cannot be opened to friends with `request`, checked without a host; `undefined`
- *  when it can. In this order: no choice of who may join; an address that is not one of
- *  `addresses`; a world a later release recorded (./worlds `newerRefusal`), for which nothing is
- *  made; a certificate that cannot be made or used (it is made here when the world has none);
- *  under `password`, a password that cannot be used, or none given and none kept. */
+ *  when it can. In this order: `requestRefusal`; a world a later release recorded (./worlds
+ *  `newerRefusal`), for which nothing is made; a certificate that cannot be made or used (it is
+ *  made here when the world has none); under `password`, a password that cannot be used, or none
+ *  given and none kept. With `given`, the host's own certificate is served: the world's is
+ *  neither made nor read. */
 export function openRefusal(
   paths: WorldPaths,
   id: string,
   request: FriendsRequest,
   { tokens, module }: Pick<PrepareDeps, 'tokens' | 'module'>,
   addresses: readonly string[],
+  given = false,
 ): string | undefined {
-  const { access, address, password } = request;
-  if (access !== 'open' && access !== 'password') return CHOOSE_ACCESS;
-  if (!addresses.includes(address)) return "choose one of this computer's addresses to listen on";
+  const { access, password } = request;
+  const asked = requestRefusal(request, addresses);
+  if (asked !== undefined) return asked;
   const newer = newerRefusal(paths, id, module);
   if (newer !== undefined) return newer;
   const dir = join(paths.worlds, id);
-  try {
-    ensureWorldCert(dir, tokens);
-  } catch (error) {
-    return `this world cannot be opened to friends: ${messageOf(error)}`;
+  if (!given) {
+    try {
+      ensureWorldCert(dir, tokens);
+    } catch (error) {
+      return `this world cannot be opened to friends: ${messageOf(error)}`;
+    }
   }
   if (access !== 'password') return undefined;
   if (password !== undefined) return passwordRefusal(password);
@@ -111,7 +142,7 @@ export function friendsSettings(
   };
 }
 
-export interface FriendsDeps {
+interface ServedDeps {
   readonly paths: WorldPaths;
   readonly id: string;
   /** Where the world's host listens, and the gate in front of it. */
@@ -127,12 +158,29 @@ export interface FriendsDeps {
   readonly page: { readonly dir: string; readonly files: readonly string[] };
   /** `lanAddresses()`. */
   addresses(): string[];
+  /** The host's own certificate and key, served in place of the world's. */
+  readonly certificate?: { readonly certPem: string; readonly keyPem: string };
+  /** The authority friends dial when it is not the address listened on, as a browser writes it
+   *  (`host`, or `host:port`): a second name the listener answers to, and the invite's. */
+  readonly dialled?: string;
+}
+
+/** A world played in a window of this shell. */
+interface PlayedDeps {
   /** Settles once the world's own player has joined and been admitted, or will not be. An
    *  opening under `password` waits for it: that rule names the player. */
   readonly joined: Promise<void>;
   /** Whether the friends window is there: a world is open to friends only beside it. */
   beside(): boolean;
 }
+
+/** A world served with no player and no window: there is neither to wait for. */
+interface UnplayedDeps {
+  readonly joined?: undefined;
+  readonly beside?: undefined;
+}
+
+export type FriendsDeps = ServedDeps & (PlayedDeps | UnplayedDeps);
 
 export interface Friends {
   /** The world's settings, and where it is open while it is. */
@@ -142,7 +190,9 @@ export interface Friends {
    *  (`NO_FRIENDS_WINDOW`); for `openRefusal`'s reasons; under `password` when the world's own
    *  player did not join or while another player is connected (a rule change admits whoever is
    *  connected); when the world does not take the rule; when the listener cannot open; and when
-   *  `close` was called or the friends window went meanwhile. */
+   *  `close` was called or the friends window went meanwhile. A world served with no player and
+   *  no window has neither to wait for: under `password` it admits the player on record, or
+   *  nobody. */
   open(request: FriendsRequest): Promise<FriendsStatus>;
   /** Close the world to friends: end an opening in flight, close the listener and every
    *  connection that came in through it. Resolves once nothing listens beyond loopback. */
@@ -221,24 +271,42 @@ export function createFriends(deps: FriendsDeps): Friends {
     open,
   });
 
+  const { joined, certificate: given } = deps;
+  const beside = (): boolean => deps.beside === undefined || deps.beside();
+
   const opened = async (request: FriendsRequest, run: Opening): Promise<FriendsStatus> => {
-    if (!deps.beside()) throw new WorldRefusal(NO_FRIENDS_WINDOW);
-    const refusal = openRefusal(paths, id, request, prepare, deps.addresses());
+    if (!beside()) throw new WorldRefusal(NO_FRIENDS_WINDOW);
+    const refusal = openRefusal(
+      paths,
+      id,
+      request,
+      prepare,
+      deps.addresses(),
+      given !== undefined,
+    );
     if (refusal !== undefined) throw new WorldRefusal(refusal);
     const stillWanted = (): void => {
-      if (run.ended || !deps.beside()) throw new WorldRefusal(CLOSED_MEANWHILE);
+      if (run.ended || !beside()) throw new WorldRefusal(CLOSED_MEANWHILE);
     };
     const { access, address, password } = request;
     const { db, port } = hostWorldOf(dir);
-    const { certPem, keyPem, fingerprint } = ensureWorldCert(dir, prepare.tokens);
+    const own = given === undefined ? ensureWorldCert(dir, prepare.tokens) : undefined;
+    const { certPem, keyPem } = given ?? (own as NonNullable<typeof own>);
+    // A friend's shell knocks at a door only of a server it pinned, so under `password` the
+    // invite pins whichever certificate is served; the host's own under `open` is checked as a
+    // browser checks it.
+    const fingerprint =
+      own?.fingerprint ?? (access === 'password' ? certificateFingerprint(certPem) : undefined);
     const admit: string[] = [];
     if (access === 'password') {
       // A change to this rule admits every identity connected at that moment, so the world's own
       // player must be the only one: it is named, and anyone else must have left.
-      await Promise.race([deps.joined.catch(() => undefined), run.stopped]);
-      stillWanted();
+      if (joined !== undefined) {
+        await Promise.race([joined.catch(() => undefined), run.stopped]);
+        stillWanted();
+      }
       const { player } = stateOf(join(paths.worlds, id));
-      if (player === undefined) {
+      if (player === undefined && joined !== undefined) {
         throw new WorldRefusal("this world's own player has not joined yet; try again in a moment");
       }
       // The owner's own calls show as a connection for as long as each lasts, and the owner is
@@ -251,7 +319,7 @@ export function createFriends(deps: FriendsDeps): Friends {
       if (others.length > 0) {
         throw new WorldRefusal('players are still leaving; try again in a moment');
       }
-      admit.push(player);
+      if (player !== undefined) admit.push(player);
       stillWanted();
       if (password !== undefined) {
         await keepPassword(dir, password, {
@@ -269,10 +337,12 @@ export function createFriends(deps: FriendsDeps): Friends {
     stillWanted();
     if (access === 'open') await recordAccess(paths, id, access, prepare.files);
     stillWanted();
+    const listened = `${address}:${port}`;
+    const dialled = deps.dialled ?? listened;
     const made = await deps.gate.listenBeyond({
       address,
       port,
-      names: [`${address}:${port}`],
+      names: dialled === listened ? [listened] : [listened, dialled],
       certPem,
       keyPem,
       page: deps.page,
@@ -280,7 +350,7 @@ export function createFriends(deps: FriendsDeps): Friends {
     });
     try {
       stillWanted();
-      const shown = { address, invite: inviteText(address, port, db, fingerprint) };
+      const shown = { address, invite: inviteAt(dialled, db, fingerprint) };
       const answer = { ...status(), open: shown };
       listener = made;
       open = shown;

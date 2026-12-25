@@ -17,15 +17,28 @@ import {
   sign,
   X509Certificate,
 } from 'node:crypto';
-import { chmodSync, lstatSync, mkdirSync } from 'node:fs';
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { type OpenSteps, WorldRefusal } from './host';
+import type { Endpoint } from './hostGate';
 import {
   type KeptFile,
   keptFileRefusal,
+  nameWorld,
+  type PrepareDeps,
   readForUserAlone,
   recordOf,
   type TokenDeps,
+  type WorldPaths,
   writeForUserAlone,
   writeWholeSync,
 } from './worlds';
@@ -201,4 +214,86 @@ export function withWorldCert(
       await steps.beforeHost?.();
     },
   };
+}
+
+/** Tell the listed world `id` the name its own certificate gives it (./worlds `nameWorld`), the
+ *  certificate made when the world has none. Rejects with the refusal of ./worldCert, ./worlds or
+ *  ./publish, none of which holds a key or a token. */
+export async function nameByCertificate(
+  paths: WorldPaths,
+  id: string,
+  host: Endpoint,
+  deps: PrepareDeps,
+): Promise<void> {
+  const { fingerprint } = ensureWorldCert(join(paths.worlds, id), deps.tokens);
+  await nameWorld(paths, id, host, fingerprint, deps);
+}
+
+/** More than a certificate chain or a key file holds. */
+const GIVEN_MAX_BYTES = 65_536;
+
+/** The text of the certificate or key file a host named at `path`, a link followed. Throws
+ *  unless it is a regular file of at most 64 KiB; opened without waiting, so a pipe put there
+ *  holds nothing up. */
+export function readCertificateFile(path: string): string {
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile()) throw new Error('not a regular file');
+    if (opened.size > GIVEN_MAX_BYTES) throw new Error('larger than 64 KiB');
+    return readFileSync(fd, 'utf8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** The certificate and key a host gave by path, to serve in place of the world's own: each file
+ *  read once through `read`, and returned as read (a chain file whole). Throws a `WorldRefusal`
+ *  that quotes neither file when one cannot be read, the first is not a PEM certificate, the
+ *  second is not a private key that loads with no passphrase, the first certificate of the file
+ *  is not over that key, or `nowMs()` (the wall clock) is outside that certificate's dates. No
+ *  name is checked: the host says which name friends dial. */
+export function givenCertificate(
+  certPath: string,
+  keyPath: string,
+  deps: { read(path: string): string; nowMs(): number },
+): { readonly certPem: string; readonly keyPem: string } {
+  const textAt = (path: string): string => {
+    try {
+      return deps.read(path);
+    } catch {
+      throw new WorldRefusal(`${path} cannot be read`);
+    }
+  };
+  const certPem = textAt(certPath);
+  const keyPem = textAt(keyPath);
+  let certificate: X509Certificate;
+  try {
+    certificate = new X509Certificate(certPem);
+  } catch {
+    throw new WorldRefusal(`${certPath} does not hold a PEM certificate`);
+  }
+  let key: KeyObject;
+  try {
+    key = createPrivateKey(keyPem);
+  } catch {
+    throw new WorldRefusal(
+      `${keyPath} does not hold a private key that can be used without a passphrase`,
+    );
+  }
+  let pair = false;
+  try {
+    pair = certificate.checkPrivateKey(key);
+  } catch {
+    // A key of a kind the certificate cannot be checked against is not its key.
+  }
+  if (!pair) throw new WorldRefusal(`the certificate in ${certPath} is not for the key in ${keyPath}`);
+  const now = deps.nowMs();
+  if (certificate.validToDate.getTime() < now) {
+    throw new WorldRefusal(`the certificate in ${certPath} has expired`);
+  }
+  if (certificate.validFromDate.getTime() > now) {
+    throw new WorldRefusal(`the certificate in ${certPath} is not valid before a later day`);
+  }
+  return { certPem, keyPem };
 }

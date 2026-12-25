@@ -70,7 +70,7 @@ import {
   textOf,
   worldUri,
 } from './host';
-import { type Endpoint, type HostGate, startGate } from './hostGate';
+import { type Endpoint, gameOrigin, type HostGate, startGate } from './hostGate';
 import {
   createFriends,
   type Friends,
@@ -91,15 +91,16 @@ import {
   toPinnedServer,
 } from './tlsPin';
 import { gameWindowOptions, hardenContents, hardenSession, launcherWindowOptions } from './windows';
-import { ensureWorldCert, withWorldCert } from './worldCert';
+import { nameByCertificate, withWorldCert } from './worldCert';
 import { knock } from './worldDoor';
 import {
   admitPlayer,
+  assertBuildHosts,
   chromiumRefusesPort,
   createWorldDirectory,
   embeddedModule,
+  LISTED_OPEN_LIMIT_MS,
   listWorlds,
-  nameWorld,
   newerRefusal,
   nodeCreateDeps,
   nodeTokenDeps,
@@ -130,8 +131,6 @@ const MODULE_DIR = join(__dirname, 'module');
 const WORLD_SWITCH = 'mr-world';
 /** How long a world may take to open before the opening is ended and the player told. */
 const OPEN_LIMIT_MS = 60_000;
-/** The same for a world of the list, whose opening may copy its data and publish a module. */
-const LISTED_OPEN_LIMIT_MS = 300_000;
 /** How often, and for how long, a world's page is asked for the token it plays with. */
 const ADMIT_POLL_MS = 500;
 const ADMIT_LIMIT_MS = 60_000;
@@ -388,7 +387,7 @@ interface HostedOptions {
  *  window exists; rejects with the reason for the player once the opening has ended and nothing
  *  of it is left running. */
 function openHosted(dir: string, options: HostedOptions): Promise<void> {
-  const origin = `${GAME}://${APP_HOST}`;
+  const origin = gameOrigin();
   const deps = {
     ...nodeHostDeps(),
     startGate: async (given: Parameters<typeof startGate>[0]) => {
@@ -690,23 +689,6 @@ async function knockAtDoor(
   });
 }
 
-/** Tell the listed world `id` the name its certificate gives it (./worlds `nameWorld`). */
-async function nameByCertificate(
-  dir: string,
-  id: string,
-  host: Endpoint,
-  deps: PrepareDeps,
-): Promise<void> {
-  try {
-    const { fingerprint } = ensureWorldCert(dir, deps.tokens);
-    await nameWorld(worldPaths(), id, host, fingerprint, deps);
-  } catch (error) {
-    // The refusals of ./worldCert, ./worlds and ./publish hold no key and no token. The next
-    // open tries again.
-    console.error(`this world was not told its name: ${messageOf(error)}`);
-  }
-}
-
 /** Open the listed world `id`: its data is brought to this build's module, or put back, inside
  *  the opening (./worlds `worldSteps`). `forFriends` keeps the launcher open beside it. */
 function openListed(id: string, forFriends = false): Promise<void> {
@@ -752,7 +734,13 @@ function openListed(id: string, forFriends = false): Promise<void> {
       if (at === undefined) return;
       const admitted = admitWhenConnected(win, id, at, deps, touched);
       if (gate !== undefined) playListed(win, id, at, gate, deps, admitted, stayed);
-      if (certified) void nameByCertificate(dir, id, at, deps);
+      if (certified) {
+        nameByCertificate(paths, id, at, deps).catch((error: unknown) => {
+          // The refusals of ./worldCert, ./worlds and ./publish hold no key and no token. The
+          // next open tries again.
+          console.error(`this world was not told its name: ${messageOf(error)}`);
+        });
+      }
     },
   });
 }
@@ -780,10 +768,7 @@ function main(): void {
     list: () => listWorlds(worldPaths()),
     create: async (name) => {
       // Checked before a directory is made: a build with no host or no module makes no world.
-      if (!existsSync(HOST_BINARY)) {
-        throw new Error(`this build has no host to run a world with: ${HOST_BINARY} is missing`);
-      }
-      embeddedModule(MODULE_DIR).bytes();
+      assertBuildHosts(HOST_BINARY, () => embeddedModule(MODULE_DIR));
       return createWorldDirectory(worldPaths(), name, nodeCreateDeps());
     },
     open: (id) => openListed(id),
@@ -823,8 +808,7 @@ function main(): void {
     },
     remove: async (id) => {
       const paths = worldPaths();
-      const origin = `${GAME}://${APP_HOST}`;
-      const release = await takeWorld(join(paths.worlds, id), origin, nodeHostDeps());
+      const release = await takeWorld(join(paths.worlds, id), gameOrigin(), nodeHostDeps());
       try {
         await removeWorld(paths, id, nodeWorldFiles());
       } finally {
