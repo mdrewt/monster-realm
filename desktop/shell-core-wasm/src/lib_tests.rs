@@ -3,7 +3,7 @@
 //! Then the policy exports against `shell-core`'s own answers. A `JsError` cannot be made outside
 //! wasm, so their refusals are tested through the wasm build (desktop/electron/src/core.test.ts).
 
-use crate::{argon2id, content_security_policy, telemetry_origin};
+use crate::{argon2id, content_security_policy, official_document, telemetry_origin};
 
 const PASSWORD: &[u8] = b"correct horse battery staple";
 
@@ -80,6 +80,12 @@ fn lpw_16_4_policy_with_an_endpoint_is_the_cores_with_telemetry() {
             &endpoint()
         ))
     );
+}
+
+#[test]
+fn acs_12_1_official_document_is_the_cores_answer() {
+    let written = shell_core::official_document(WORLD, "realm").expect("the address is accepted");
+    assert_eq!(official_document(WORLD, "realm").ok(), Some(written));
 }
 
 #[test]

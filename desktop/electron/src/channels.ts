@@ -13,3 +13,6 @@ export const FRIENDS_STATUS_CHANNEL = 'mr:friends-status';
 export const FRIENDS_OPEN_CHANNEL = 'mr:friends-open';
 export const FRIENDS_CLOSE_CHANNEL = 'mr:friends-close';
 export const FRIENDS_COPY_CHANNEL = 'mr:friends-copy-invite';
+export const OFFICIAL_OFFERED_CHANNEL = 'mr:official-offered';
+export const OFFICIAL_OPEN_CHANNEL = 'mr:official-open';
+export const ACCOUNT_TOKEN_CHANNEL = 'mr:account-token';

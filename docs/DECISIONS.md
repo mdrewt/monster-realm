@@ -3038,8 +3038,9 @@ and §7.
 
 **Decision.** The shell document names the target's kind (`official`, `test`, `local` or `private`),
 and the kind decides at run time whether the client sends telemetry and whether it offers an account
-sign-in. `official` and `test` get both. A `local` target gets telemetry only when its document
-carries `connection.telemetry: 'on'`, and never an account sign-in; a `private` target gets neither.
+sign-in. `official` and `test` get both; on an `official` target the sign-in is OIDC in a browser
+and the shell's Steam sign-in in the desktop shell. A `local` target gets telemetry only when its
+document carries `connection.telemetry: 'on'`, and never an account sign-in; a `private` target gets neither.
 The telemetry resolver takes the kind and the document's flag as required inputs and decides on them
 before it reads any env value, so a `private` target, and a `local` one without the flag, resolves
 disabled and the OpenTelemetry SDK never loads. The resolver of the document refuses `telemetry`
@@ -3067,9 +3068,11 @@ build with one that the shell core refuses (anything but an `https` origin) or t
 reads as another origin than the shell core does, so the page and its policy name one endpoint.
 
 The client reads the build's login issuer in one module-scope assignment that keeps it only for
-`official` or `test`, and hands the connection the client id under the same kind test; that one
-issuer value decides both whether the connection signs in and whether the Profile screen offers
-Sign In. With no issuer the connection runs with sign-in off: it builds no OIDC client, so every
+`official` or `test`, and hands the connection the client id under the same kind test; outside the
+shell's sign-in that one issuer value decides both whether the connection signs in and whether the
+Profile screen offers Sign In. `SIGN_IN_MODE` is `'shell'` for an `official` page in a desktop
+shell that offers `accountToken` (no OIDC client; the offer is the shell's), else `'oidc'` with an
+issuer and `'off'` without. With sign-in off the connection builds no OIDC client, so every
 connection is anonymous and no OIDC request leaves it whatever its URL or storage holds. Toward
 `local` and `private` the one sign-in a browser page can make is for a world's ticket, only when the
 build names a ticket issuer, through an OIDC client built apart from the connection; its token goes
@@ -3112,7 +3115,7 @@ world's page has the origin `mr://app`, so one world's choice would be another's
 it); repairing a document that carries the flag with the wrong kind; naming the endpoint in the
 policy of a world left off; an ingest that reflects the request's origin, matches it by pattern or
 answers `*`; an opt-in for a `private` target. Reading `import.meta.env.VITE_MR_OIDC_ISSUER`
-anywhere but that one assignment, or deciding the Sign In control from anything but the value
+anywhere but that one assignment, or deciding the OIDC Sign In control from anything but the value
 `connect` received (a second read or a second kind test lets the control and the connection
 disagree); treating the hidden control or the empty issuer as a complete off switch (hiding is
 presentation: a hidden button still dispatches, so the `claimSignIn` command checks the offer
@@ -4089,16 +4092,20 @@ roster, the claim scanner, the artefact's profile section, the release recipe an
 
 **Decision.** Nothing in the module tells a client whether it enforces ownership before `join_game`
 answers, so the connection has two sources. The client tells it up front for an `official` target
-whose build names an issuer: the official module always enforces, so an anonymous connection there
-sends no `join_game` at all. Toward every other target the first `join_game` the server refuses with
+whose build names an issuer, or whose page runs in a desktop shell whether or not it can sign in:
+the official module always enforces, so an anonymous connection there sends no `join_game` at all.
+Toward every other target the first `join_game` the server refuses with
 `ownership required` turns the same flag on for the rest of the page, and no later anonymous
 connection of that page joins. A refusal is reported apart from the error line, whose text is shown
 as it is. While the flag is on, the sign-in begins the OIDC redirect with no claim code (the
 connection never joined, and the claim's start refuses a caller with no player row) and leaves a
-code already in storage untouched. The screen is the main menu frame in a gate mode: a sign-in row,
+code already in storage untouched. In the desktop shell's sign-in there is no redirect: the row asks
+the shell again, and a failure's reason is Steam not running, the exchange refused or no answer.
+The screen is the main menu frame in a gate mode: a sign-in row,
 and after a refusal the not-owned title and a row that opens the store. Nothing closes it, Escape
-included, and it goes down when the own `player` row is in the store. A build with no issuer, and a
-`local` or `private` target, show one status line and no sign-in screen; a `local` or `private`
+included, and it goes down when the own `player` row is in the store. A browser build with no
+issuer, and a `local` or `private` target, show one status line and no sign-in screen; a `local`
+or `private`
 world's own account check uses the same frame's gate mode.
 
 **Why.** A `test` target may be open (the browser suite and the playtests are) or enforcing (a
@@ -4436,3 +4443,31 @@ instead); an `ip:` name under the world's self-signed certificate (fork (g), G4b
 one more than 53 hours behind renews after the certificate has expired. A certificate the command
 cannot write to its directory is asked for again at the next start. An authority named by
 `--acme-directory` that no browser trusts still gets the name listed, as for a domain.
+
+## The desktop shell signs its player in to the official server in its main process: Steam's ticket is exchanged there, the page is handed only the account token, and the server's address is the build's
+
+**Decision.** The Electron build names the official server and the account service
+(`MR_OFFICIAL_*`, all four or none; `docs/account-service.md`, "The desktop build's settings").
+The main process asks Steam for a ticket, exchanges it at the account service and hands the page
+the account token through one bridge verb, `accountToken`, answered only to the official window's
+main frame. The token is kept in memory alone, and a fresh ticket replaces it 300 s before it
+expires. A desktop page on the official server never joins anonymously, even when the shell cannot
+sign in. A failed exchange is held before the service is asked again. The e2e suite stands Steam in
+with a fake module that its driver preloads, steered by `MR_E2E_STEAM`.
+
+**Why.** A page that could name the issuer could have the player's Steam ticket sent anywhere, so
+the address and the issuer come from the build. The ticket is a bearer credential for the Steam
+account at any service that accepts its identity; the token is what the page must send anyway, and
+it is short-lived. The ticket grant issues no refresh token, so there is nothing to store and
+nothing on disk to steal. The official module admits only an account that owns the game. A refused
+exchange counts against the player's 30 an hour, which a page asking in a loop would spend. The
+test machines run no Steam client.
+
+**Rules out.** The page doing the exchange with a ticket handed over the bridge (it hands the page
+the credential); the OIDC redirect in the shell's window (a prompt and Steam's browser sign-in,
+where the shell can prove the player silently); persisting the token; reading the address or the
+issuer from the shell document, which a page can influence; an anonymous fallback.
+
+**Accepted.** The Tauri shell has no such verb. A `local` or `private` world's one-use ticket from
+the desktop shell is a separate matter. A release build must name its server, and release packaging
+must refuse loopback values, which the build accepts for the e2e suite.

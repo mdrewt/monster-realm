@@ -39,8 +39,11 @@ import { claimCode } from './claimCode';
 import {
   type ConnectCredential,
   decideConnectCredential,
+  decideShellCredential,
   mayReachOidc,
+  type ShellAccountOutcome,
   type SignInMode,
+  shellAccountOutcome,
 } from './credentialDecision';
 import { type SendLogger, wrapReducerLogging } from './devLog';
 import { createOidcClient, type OidcClient } from './oidc';
@@ -174,8 +177,14 @@ export interface ConnectionOptions {
   /** The guest-claim reducer settled. */
   readonly onClaimResult?: (result: { readonly ok: boolean; readonly message: string }) => void;
   /** Whether this connection may sign in to an account. `'off'` builds no OIDC client: every
-   *  build is anonymous, no OIDC request is made, and startSignIn reports `'sign-in-off'`. */
+   *  build is anonymous, no OIDC request is made, and startSignIn reports `'sign-in-off'`.
+   *  `'shell'` builds none either: every attempt asks `shellAccount` for the account token, and
+   *  startSignIn starts a fresh attempt. */
   readonly signIn: SignInMode;
+  /** The desktop shell's account-token verb, called once per credential attempt when `signIn` is
+   *  `'shell'`. Absent, a throw and a rejection count as an answer of `unavailable`; what it
+   *  answers is read by `shellAccountOutcome` and believed about nothing else. */
+  readonly shellAccount?: () => unknown;
   /** The OIDC issuer / client-id / redirect for this target, read only when `signIn` is
    *  `'oidc'`. */
   readonly authIssuer?: string;
@@ -239,7 +248,8 @@ export interface Connection {
   sessionState(): SessionState;
   /** mint a claim code, then begin the OIDC sign-in redirect; with sign-in off, only report
    *  `'sign-in-off'` through onSignInFailed. While the server needs an account the redirect begins
-   *  with no claim code: a connection it never admitted has no progress to claim. */
+   *  with no claim code: a connection it never admitted has no progress to claim. Where the
+   *  desktop shell signs in, it starts a fresh connect attempt, which asks the shell again. */
   startSignIn(): void;
   /** Fire a fresh connect attempt for the session 'retry' affordance. It replaces a live link:
    *  the socket is closed, the store wiped and input frozen, with no lost-link report. */
@@ -381,13 +391,16 @@ export function connect(opts: ConnectionOptions): Connection {
   // (NOT per build/attempt): a per-attempt copy resets on every reconnect and defeats each one.
   let isReturnLegAttempt = false; // set once from the OIDC return leg below; SINGLE-USE (D12)
   let consecutiveTransientErrors = 0; // AUTH_SERVICE_TRANSIENT_THRESHOLD's counter (D17)
-  let forcedAnon = false; // set ONLY by continueAnonymously(); sticky for the tab's page life
+  // Set by continueAnonymously(), and kept for the page's life in every mode but `'shell'`, where
+  // startSignIn() clears it.
+  let forcedAnon = false;
   // The session terminal state the registry-external overlay reads through sessionState().
   let sessionMode: SessionState = 'hidden';
-  // Whether the server admits no player without an account: what the caller said, or what the
-  // first ownership refusal of this page taught. It only ever turns on. While it is on an
-  // anonymous build sends no joinGame, and a sign-in starts with no claim code.
-  let accountRequired = opts.accountRequired === true;
+  // Whether the server admits no player without an account: what the caller said, what the
+  // first ownership refusal of this page taught, or that the desktop shell signs this connection
+  // in (it then has no anonymous play, whatever the caller said). It only ever turns on. While it
+  // is on an anonymous build sends no joinGame, and a sign-in starts with no claim code.
+  let accountRequired = opts.accountRequired === true || opts.signIn === 'shell';
   // Whether `current` connected with an account token.
   let currentIsAccount = false;
   // In `'oidc'` mode, consume the OIDC return leg exactly once on cold start (D12): a matched state
@@ -1523,6 +1536,17 @@ export function connect(opts: ConnectionOptions): Connection {
    */
   async function resolveCredential(): Promise<ConnectCredential> {
     if (forcedAnon) return { kind: 'anon', token: auth.tokenForNextAttempt() };
+    if (opts.signIn === 'shell') {
+      const gen = buildGen;
+      const outcome = await shellAccountAnswer();
+      // An attempt superseded while the shell answered is dropped by its caller, so its answer
+      // counts toward nothing.
+      if (gen === buildGen) {
+        consecutiveTransientErrors =
+          outcome.kind === 'unavailable' ? consecutiveTransientErrors + 1 : 0;
+      }
+      return decideShellCredential(outcome, consecutiveTransientErrors);
+    }
     const attemptGateOpen = mayReachOidc({
       signIn: opts.signIn,
       everAuthenticated: wasEverAuthenticated(globalThis, opts.uri, opts.db),
@@ -1546,9 +1570,20 @@ export function connect(opts: ConnectionOptions): Connection {
     );
   }
 
+  /** What the desktop shell answers this attempt's ask for the account token. Total: no verb, a
+   *  throw and a rejection are `unavailable`. */
+  async function shellAccountAnswer(): Promise<ShellAccountOutcome> {
+    try {
+      if (opts.shellAccount === undefined) return { kind: 'unavailable' };
+      return shellAccountOutcome(await opts.shellAccount());
+    } catch {
+      return { kind: 'unavailable' };
+    }
+  }
+
   /**
    * The ONE caller of build(), and so the entry of every build path: the rebuild timer, the cold
-   * start, reconnectNow and continueAnonymously. It replaces whatever came before it: a pending
+   * start, reconnectNow, continueAnonymously and, where the desktop shell signs in, startSignIn. It replaces whatever came before it: a pending
    * rebuild is cancelled, and the previous build is superseded, its socket closed and its rows
    * wiped, the connected link included. It starts the reconnect attempt and its watchdog
    * before the async gap, resolves the credential inside an exception boundary (C1: an ordinary
@@ -1648,8 +1683,15 @@ export function connect(opts: ConnectionOptions): Connection {
    *  While the server needs an account (`accountRequired`) there is no guest to claim from: the
    *  connection never joined, and `start_guest_claim` refuses a caller with no player row. The
    *  redirect then begins at once, link or no link, with no code minted and a code already in
-   *  storage left as it is (it is an earlier guest's only way to move its progress). */
+   *  storage left as it is (it is an earlier guest's only way to move its progress).
+   *  Where the desktop shell signs in (`'shell'`) there is no redirect and no claim code: a fresh
+   *  attempt asks the shell again, and reports what it answers. */
   function startSignIn(): void {
+    if (opts.signIn === 'shell') {
+      forcedAnon = false;
+      void attemptBuild();
+      return;
+    }
     if (oidc === undefined) {
       opts.onSignInFailed?.('sign-in-off');
       return;

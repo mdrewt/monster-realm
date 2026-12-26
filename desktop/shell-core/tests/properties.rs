@@ -2,6 +2,7 @@
 
 use proptest::prelude::*;
 use serde::Deserialize;
+use shell_core::official_document;
 use shell_core::{answer_request, document_script, Site, GAME_SCHEME};
 use shell_core::{
     content_security_policy, content_type, private_document, saved_file_refusal, served_file,
@@ -279,6 +280,56 @@ proptest! {
     ) {
         prop_assume!(!name.ends_with(".json"));
         prop_assert!(saved_file_refusal(&name, "application/json", byte_len).is_some(), "{name:?} was accepted");
+    }
+}
+
+/// An official address: well formed or nearly so, at this computer or elsewhere, or any text.
+fn official_uri_text() -> impl Strategy<Value = String> {
+    prop_oneof![
+        uri_text(),
+        document_text(),
+        r#"[wW][sS][sS]?://(localhost|LocalHost|127\.0\.0\.1|127\.[0-9]\.[0-9]\.[0-9]|127\.[0-9a]\.[0-9a]\.example|126\.0\.0\.1|play\.example)(:[1-9][0-9]{0,3})?(/["\\a-z]{0,5})?"#,
+    ]
+}
+
+/// A database's name, mostly well formed.
+fn official_db_text() -> impl Strategy<Value = String> {
+    prop_oneof![3 => "[A-Za-z0-9_-]{1,12}", 1 => document_text()]
+}
+
+/// Whether the server at a canonical `origin` is reached over TLS or is this computer.
+fn is_secure_or_local(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("ws://") else {
+        return origin.starts_with("wss://");
+    };
+    let host = rest.split(':').next().unwrap_or(rest);
+    host == "localhost"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|address| address.is_loopback())
+}
+
+proptest! {
+    /// Whatever the uri and db, a document parses to exactly them, kind "official" and host "desktop".
+    #[test]
+    fn acs_12_1_official_document_is_official_for_any_text(uri in official_uri_text(), db in official_db_text()) {
+        if let Ok(text) = official_document(&uri, &db) {
+            let doc: Document = serde_json::from_str(&text)
+                .map_err(|e| TestCaseError::fail(format!("{text:?} is not the document: {e}")))?;
+            prop_assert_eq!(doc.connection.kind.as_str(), "official");
+            prop_assert_eq!(doc.host.as_str(), "desktop");
+            prop_assert_eq!(&doc.connection.uri, &uri);
+            prop_assert_eq!(&doc.connection.db, &db);
+        }
+    }
+
+    /// A document is written exactly for an address world_origin accepts, over TLS or at this computer, with a plain db.
+    #[test]
+    fn acs_12_1_official_document_is_written_only_for_a_safe_address(uri in official_uri_text(), db in official_db_text()) {
+        let safe = world_origin(&uri).is_ok_and(|origin| is_secure_or_local(origin.as_str()));
+        let plain = !db.is_empty()
+            && db.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        prop_assert_eq!(official_document(&uri, &db).is_ok(), safe && plain, "uri {:?} db {:?}", uri, db);
     }
 }
 

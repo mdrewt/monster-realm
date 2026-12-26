@@ -42,6 +42,11 @@ const SAVED_TYPE: Refusal = Refusal("the file type must be application/json");
 const SAVED_SIZE: Refusal = Refusal("the file is larger than 32 MiB");
 const PIN_FINGERPRINT: Refusal = Refusal("the fingerprint must be 64 characters of 0-9 and a-f");
 const PIN_SCHEME: Refusal = Refusal("an address with a fingerprint must start with wss://");
+const OFFICIAL_SCHEME: Refusal = Refusal(
+    "the official server's address must start with wss:// unless its host is this computer",
+);
+const OFFICIAL_DB: Refusal =
+    Refusal("the official server's database must be letters, digits, hyphens and underscores");
 const BUNDLE_NAME: Refusal =
     Refusal("the bundle file's name holds a character a request cannot match");
 const BUNDLE_TYPE: Refusal = Refusal("the bundle file has no content type");
@@ -385,15 +390,15 @@ struct Document<'a> {
 /// `{"connection":{"uri":…,"db":…,"kind":"private"},"host":"desktop"}`. It takes two strings, so
 /// no input reaches `kind` and no other field exists to carry one.
 pub fn private_document(uri: &str, db: &str) -> String {
-    document(uri, db, None)
+    document(uri, db, "private", None)
 }
 
-fn document(uri: &str, db: &str, fingerprint: Option<&str>) -> String {
+fn document(uri: &str, db: &str, kind: &'static str, fingerprint: Option<&str>) -> String {
     let document = Document {
         connection: Connection {
             uri,
             db,
-            kind: "private",
+            kind,
             fingerprint,
         },
         host: "desktop",
@@ -421,7 +426,41 @@ pub fn pinned_document(uri: &str, db: &str, fingerprint: &str) -> Result<String,
     if !secure {
         return Err(PIN_SCHEME);
     }
-    Ok(document(uri, db, Some(fingerprint)))
+    Ok(document(uri, db, "private", Some(fingerprint)))
+}
+
+/// Whether the server at `origin` is this computer: the host is `localhost`, or a dotted quad
+/// whose first part is `127`.
+fn is_this_computer(origin: &WorldOrigin) -> bool {
+    let authority = origin
+        .as_str()
+        .split_once("://")
+        .map_or("", |(_, rest)| rest);
+    let host = authority
+        .split_once(':')
+        .map_or(authority, |(host, _)| host);
+    let parts: Vec<&str> = host.split('.').collect();
+    host == "localhost"
+        || (parts.len() == 4 && parts[0] == "127" && parts.iter().all(|part| is_ipv4_part(part)))
+}
+
+/// The shell document for the official server a build names, as JSON:
+/// `{"connection":{"uri":…,"db":…,"kind":"official"},"host":"desktop"}`.
+///
+/// The address must be one `world_origin` accepts (its refusal is answered), and must start with
+/// `wss://` in any letter case unless its host is this computer: the player's account token
+/// travels on this connection. `db` is one or more of `[A-Za-z0-9_-]`. The address is checked
+/// first. No input reaches `kind`, and the address is written as given.
+pub fn official_document(uri: &str, db: &str) -> Result<String, Refusal> {
+    let origin = world_origin(uri)?;
+    if !origin.as_str().starts_with("wss://") && !is_this_computer(&origin) {
+        return Err(OFFICIAL_SCHEME);
+    }
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    if db.is_empty() || !db.bytes().all(plain) {
+        return Err(OFFICIAL_DB);
+    }
+    Ok(document(uri, db, "official", None))
 }
 
 /// The text of the script that defines the shell document for a shell that injects script (a

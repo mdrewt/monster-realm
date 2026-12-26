@@ -3,6 +3,7 @@
 // to the system (the browser, a save dialog, a new window) is handed in.
 
 import type {
+  AccountTokenResult,
   FriendsRequest,
   FriendsResult,
   FriendsStatus,
@@ -105,13 +106,16 @@ export function saveFileHandler(deps: {
   };
 }
 
-/** What `openWorld` opens: the document for the game page, the page's policy, the address the
- *  document names and, for an invite that carried a fingerprint, the pin its window is held to. */
+/** What a game window is opened on: the document for the game page, the page's policy, the
+ *  address the document names and, for an invite that carried a fingerprint, the pin its window
+ *  is held to. `official` marks the official server the build names, and nothing a page sent can
+ *  set it. */
 export interface OpenedAddress {
   readonly documentJson: string;
   readonly policy: string;
   readonly uri: string;
   readonly pin?: string;
+  readonly official?: true;
 }
 
 /** What the door of a friend's world answered this shell's knock. */
@@ -191,6 +195,67 @@ export function openWorldHandler(deps: {
     }
     deps.open(opened);
     return { ok: true };
+  };
+}
+
+const NO_OFFICIAL = 'this build names no official server';
+
+/**
+ * The launcher's functions for the official server. The page sends no argument: the address is
+ * the build's, read through `address()`, which answers `undefined` for a build that names none
+ * and throws the reason for one the shell's rules refuse. Nothing is awaited between the busy
+ * check and the open.
+ */
+export function officialHandlers(deps: {
+  address(): OpenedAddress | undefined;
+  busy(): boolean;
+  open(world: OpenedAddress): void;
+}): { offered(trusted: boolean): boolean; open(trusted: boolean): Promise<OpenWorldResult> } {
+  return {
+    offered: (trusted) => {
+      if (!trusted) return false;
+      try {
+        return deps.address() !== undefined;
+      } catch {
+        return false;
+      }
+    },
+    open: async (trusted) => {
+      if (!trusted) return { ok: false, reason: 'refused' };
+      if (deps.busy()) return { ok: false, reason: WORLD_OPEN };
+      let address: OpenedAddress | undefined;
+      try {
+        address = deps.address();
+      } catch (error) {
+        return { ok: false, reason: error instanceof Error ? error.message : 'refused' };
+      }
+      if (address === undefined) return { ok: false, reason: NO_OFFICIAL };
+      deps.open(address);
+      return { ok: true };
+    },
+  };
+}
+
+/**
+ * `accountToken`: the player's account token, for the page of the window on the official server
+ * and for no other caller. `official()` is asked before the token and again once it has been
+ * answered, so a token that arrives after the window's world changed goes nowhere. Only the
+ * answer's kind and, with it, the token cross to the page.
+ */
+export function accountTokenHandler(deps: {
+  official(): boolean;
+  token(): Promise<AccountTokenResult>;
+}): (trusted: boolean) => Promise<AccountTokenResult> {
+  return async (trusted) => {
+    if (!trusted || !deps.official()) return { kind: 'none' };
+    let answer: AccountTokenResult;
+    try {
+      answer = await deps.token();
+    } catch {
+      return { kind: 'unavailable' };
+    }
+    if (!deps.official()) return { kind: 'none' };
+    return answer.kind === 'token' ? { kind: 'token', token: answer.token } : { kind: answer.kind };
   };
 }
 

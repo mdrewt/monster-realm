@@ -23,6 +23,15 @@
 // and names its origin in the policy of a world whose player turned telemetry on. A value the
 // shell's rules refuse, or one they read as another origin than the client posts to, fails the
 // build.
+//
+// The official server is named by four environment variables, all or none: `MR_OFFICIAL_URI` and
+// `MR_OFFICIAL_DB` (where its game is), `MR_OFFICIAL_ISSUER` (the account service's origin) and
+// `MR_OFFICIAL_CLIENT_ID` (this app's client id there). The main process is built with them
+// (`__MR_OFFICIAL__`, `null` for none), and no page or client bundle supplies them: the game page
+// is handed the address and the database in its document, and nothing of the account service.
+// With none the app offers no official server. A part missing, an address the shell's rules
+// refuse, an issuer that is not an `https:` origin (or `http:` on this computer) and a malformed
+// client id fail the build.
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
@@ -183,6 +192,55 @@ function telemetryEndpoint() {
   return endpoint;
 }
 
+/** The official server this build names; `null`: none. */
+function officialServer() {
+  const names = [
+    'MR_OFFICIAL_URI',
+    'MR_OFFICIAL_DB',
+    'MR_OFFICIAL_ISSUER',
+    'MR_OFFICIAL_CLIENT_ID',
+  ];
+  const given = names.map((name) => (process.env[name] ?? '').trim());
+  const missing = names.filter((_name, index) => given[index] === '');
+  if (missing.length === names.length) return null;
+  if (missing.length > 0) {
+    refuse(`the official server is named in part: set ${missing.join(' and ')} too, or none`);
+  }
+  const [uri, db, issuer, clientId] = given;
+  const core = createRequire(import.meta.url)('../shell-core-wasm/pkg/shell_core_wasm.js');
+  try {
+    core.official_document(uri, db);
+  } catch (error) {
+    refuse(
+      `MR_OFFICIAL_URI or MR_OFFICIAL_DB is refused: ${error instanceof Error ? error.message : error}`,
+    );
+  }
+  let parsed;
+  try {
+    parsed = new URL(issuer);
+  } catch {
+    // Left undefined: refused below.
+  }
+  const local = parsed?.hostname === 'localhost' || parsed?.hostname === '127.0.0.1';
+  const reached = parsed?.protocol === 'https:' || (parsed?.protocol === 'http:' && local);
+  if (parsed === undefined || parsed.origin !== issuer || !reached || parsed.port === '0') {
+    refuse(
+      'MR_OFFICIAL_ISSUER must be an origin as a URL parser writes it, https:// or http:// on localhost or 127.0.0.1, and not on port 0',
+    );
+  }
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(clientId)) {
+    refuse('MR_OFFICIAL_CLIENT_ID must be 1 to 64 letters, digits, dots, hyphens and underscores');
+  }
+  return { uri, db, issuer, clientId };
+}
+
+const official = officialServer();
+console.log(
+  official === null
+    ? 'desktop build: no official server named; the launcher offers none'
+    : `desktop build: the official server is ${official.uri} (${official.db}), signed in at ${official.issuer}`,
+);
+
 const common = {
   bundle: true,
   platform: 'node',
@@ -201,6 +259,7 @@ await build({
   define: {
     'import.meta.url': '__mrFileUrl',
     __MR_OTLP_ENDPOINT__: JSON.stringify(telemetryEndpoint()),
+    __MR_OFFICIAL__: JSON.stringify(official),
   },
   banner: { js: "const __mrFileUrl = require('node:url').pathToFileURL(__filename).href;" },
 });

@@ -67,6 +67,7 @@ import {
   OPERATED_BY_US,
   PARTY_SLOT_NONE,
   PROTOCOL_VERSION,
+  SHELL_ACCOUNT,
   SIGN_IN_MODE,
   sendLogger,
   TARGET_KIND,
@@ -848,6 +849,7 @@ async function main(): Promise<void> {
     db: DB,
     store,
     signIn: SIGN_IN_MODE,
+    shellAccount: SHELL_ACCOUNT,
     targetKind: TARGET_KIND,
     desktop: DESKTOP_SHELL,
     world: WORLD_ACCESS,
@@ -1023,8 +1025,12 @@ async function main(): Promise<void> {
     // paint opens Profile on Account, and a Profile already open moves its cursor there.
     // The sign-in gate records every failure and says it while it is up. Where a gate is up, or
     // will be (a target that requires an account up front), the claim UI is not opened as well.
+    // The account service refuses a Steam ticket with one answer whatever its cause, and the one
+    // a player can act on is a Steam account that does not own the game: that refusal raises
+    // the not-owned screen, with the store row, under its own line.
     onSignInFailed: (reason) => {
       const gateUp = signInGateView() !== undefined;
+      if (reason === 'steam-refused') applySignInGate({ kind: 'ownership-refused' });
       applySignInGate({ kind: 'sign-in-failed', reason });
       if (gateUp || ACCOUNT_REQUIRED) return;
       const wasOpen = profileView?.visible === true;

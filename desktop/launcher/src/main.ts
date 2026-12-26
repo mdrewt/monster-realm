@@ -1,11 +1,13 @@
-// The launcher page's entry: mount the address form on the shell's launcher bridge, and the
-// list of the shell's own worlds where the shell hosts any. Where the shell can open a world to
+// The launcher page's entry: mount the address form on the shell's launcher bridge, the entry
+// for the official server where the shell offers one, and the list of the shell's own worlds
+// where the shell hosts any. Where the shell can open a world to
 // friends, a world's Friends button shows its settings panel in the place of both (who may join
 // and, where the shell keeps it, the world's telemetry setting); a launcher that opens while this
 // shell is hosting a world shows that world's panel from the start.
 
 import { mountAddressForm } from './addressForm';
 import { LAUNCHER_BRIDGE_GLOBAL, type LauncherBridge } from './bridge';
+import { mountOfficialEntry } from './officialEntry';
 import './style.css';
 import { mountWorldList } from './worldList';
 import { mountWorldSettings } from './worldSettings';
@@ -34,6 +36,13 @@ if (root !== null) {
 }
 const friendsRoot = document.getElementById('friends');
 const start = document.getElementById('start');
+if (start !== null) {
+  // After the address form, whose status line is the page's first.
+  const officialRoot = document.createElement('section');
+  officialRoot.id = 'official';
+  start.append(officialRoot);
+  mountOfficialEntry(officialRoot, { official: bridge?.official });
+}
 const friends = bridge?.worlds?.friends;
 const telemetry = bridge?.worlds?.telemetry;
 /** Show the friends panel of `world` in the place of the list and the form; `back` returns. */
