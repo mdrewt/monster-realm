@@ -11,10 +11,10 @@
 //! - [`apply_ability_modifiers`] — call once per turn before pre-turn action
 //!   blocking checks (enforces ongoing passives like status immunity).
 //!
-//! Both hooks are called from `resolve.rs`: `apply_ability_modifiers` in Phase 0
-//! of `resolve_full_turn`, and `apply_entry_ability` after an attack knocks a
-//! monster out and the next one switches in. No production path builds an
-//! `AbilityStore`.
+//! Both hooks are called from `resolve.rs`: `apply_ability_modifiers` in
+//! Phase 0 of `resolve_full_turn`, and `apply_entry_ability` after an attack
+//! knocks a monster out and the next conscious monster of that side switches
+//! in.
 
 use serde::{Deserialize, Serialize};
 

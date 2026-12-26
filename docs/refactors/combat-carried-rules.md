@@ -2,7 +2,8 @@
 
 The tactical engine (`game-core/src/tactics/`) is the only battle engine a player can reach.
 `game-core/src/combat/` still holds most of the 1v1 engine that the tactical engine took over
-from: 20,207 lines, of which a production path reaches a small part. This file is the plan for the rest. It classes
+from: 20,207 lines at `485e8bca`, of which a production path reaches a small part. This file is
+the plan for the rest. It classes
 every `pub` item of `combat/`, gives every test of the 1v1 rules a place, lists the gates that
 name a function the plan removes, records the values the removed weather and ability rules
 produce, and lists the extractions still to make. The decision and what it rules out are in
@@ -126,8 +127,7 @@ tactics test executes it as its expected value, or builds it to call the functio
 
 The `pub mod` declarations stay except `resolve` (line 4). Each `pub use` in `combat/mod.rs`,
 and the `pub use combat::{…}` in `game-core/src/lib.rs`, loses a name in the line that removes
-the item. The five `#[cfg(test)] pub mod` declarations follow their test
-files.
+the item. The five `#[cfg(test)] pub mod` declarations follow their test files.
 
 ## The tests
 
@@ -286,10 +286,12 @@ The Poison and Burn numbers are `apply_post_turn_effects`' own output at `485e8b
 | `docs/DECISIONS.md` ("Reject, don't clamp") | `BattleSide::set_active` and `SwapError` as an example in code | 6 |
 | Module and item docs in `combat/mod.rs`, `pvp.rs`, `ability.rs`, `status.rs`, `damage.rs`, `tactics/upkeep.rs`, `tactics/queue.rs`, `tactics/resolve.rs`, and comments at `game-core/src/content.rs` (the doc of `status_token_key` names `StatusKind::matches`), `game-core/src/world.rs` (`SwapError`), `client-wasm/src/tactics_tests.rs` | Text that names a removed item | The line that removes the item |
 
-The mutation gate does not block any line. With every test that reaches an item of lines 3 to
-5 filtered out (125 tests), `cargo mutants` over the eight `combat/` files that stay tests 216
-mutants: 141 caught, 27 unviable, 48 missed, and all 48 are in `TurnVariance::from_ctx_random`,
-`StatusVariance::from_ctx_random` and `BattleSide::has_conscious_member`, which line 4 removes.
+The mutation gate does not block any line. With every test that reaches an item of lines 4 and
+5, or the swap, failed-recruit and enemy-turn resolvers and the enemy skill picker that
+`485e8bca` holds, filtered out (125 tests), `cargo mutants` over the eight `combat/` files that
+stay tests 216 mutants: 141 caught, 27 unviable, 48 missed, and all 48 are in
+`TurnVariance::from_ctx_random`, `StatusVariance::from_ctx_random` and
+`BattleSide::has_conscious_member`, which line 4 removes.
 With the tests of line 6 filtered out as well, all but the nine that name only
 `StatusKind::matches` or `WeatherEffect::turns_remaining` (171 tests), the 75 missed are all in
 functions lines 4 and 6 remove. No mutant of `calc_damage`, `accuracy_check`,
