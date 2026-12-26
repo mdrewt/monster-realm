@@ -2416,7 +2416,7 @@ describe('worldTicketHandler (rb-176)', () => {
 
   it.each(STEPS)('[rb-176.3] a failure of %s does not block later calls', async (step) => {
     const r = ticketRig();
-    r[step].mockImplementationOnce(() => Promise.reject(new Error('lost (test)')));
+    r[step].mockImplementationOnce((): Promise<never> => Promise.reject(new Error('lost (test)')));
     await r.handler(true);
     r.clock.ms = START + 60_000;
     expect(await r.handler(true)).toStrictEqual(ticketAnswer(1));

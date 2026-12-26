@@ -4469,5 +4469,42 @@ where the shell can prove the player silently); persisting the token; reading th
 issuer from the shell document, which a page can influence; an anonymous fallback.
 
 **Accepted.** The Tauri shell has no such verb. A `local` or `private` world's one-use ticket from
-the desktop shell is a separate matter. A release build must name its server, and release packaging
+the desktop shell is the next entry's. A release build must name its server, and release packaging
 must refuse loopback values, which the build accepts for the e2e suite.
+
+## The desktop shell asks for a world's ticket in its main process, under the name it authenticated: the pin for a pinned world, never the address
+
+**Decision.** In an Electron build that names an account service for worlds (`MR_WORLD_ISSUER` and
+`MR_WORLD_CLIENT_ID`, both or neither; with an official server named too, the same service), the
+game page's bridge has one more verb, `worldTicket`, which takes no argument. The main process
+names the world from what it opened the window on: `spki:<pin>/<db>` for an invite with a
+fingerprint, `spki:<certificate>/<db>` for a world it hosts, the `dns:` or `ip:` name a browser
+would use for a `wss:` address it did not pin, and no name for anything else. It signs the player
+in through the one session it holds, sends the ID token to `<issuer>/ticket` alone and hands the
+page the ticket or the kind of the failure. Only the game window's main frame is answered, and
+only while the window it asked from is still the open one. One answer is in flight per window; a
+request that gave no ticket is held before the next is sent. With no name the page is answered
+`none` and joins as a client with no ticket source does. Details: `docs/account-service.md`, "The
+desktop shell's world tickets".
+
+**Why.** A world redeems a ticket only under one of its own names, so the name is what stops a
+host passing a player's ticket on to another world. In the shell a pinned server is vouched for by
+its pin and by nothing else: the name a browser page computes is the address, and a ticket naming
+the address of an invite that carries somebody else's fingerprint could be redeemed by the world
+that really is at that address. The page cannot be asked for the name for the same reason it is
+not handed the token: whatever it sends could be chosen by whoever got script into it. A world the
+shell hosts has no fingerprint in its document, so only the main process, which told that world
+its name, knows it. The account service for worlds is a setting of its own because it must be the
+one the embedded module asks, which need not be where the official server's players sign in: in
+the e2e build it is not, and a page given a ticket there would raise every world's gate and have
+its world ask a service on the internet.
+
+**Rules out.** A verb that takes the world's name or address; the page computing the name
+(`worldNameFor` is a browser's rule and ignores a fingerprint); handing the page the ID token for
+its own `POST /ticket`; turning the verb on wherever an official server is named; a join for an
+identity the world does not know when no ticket could be had; a second token store.
+
+**Accepted.** The build cannot check that the service it names is the one its module asks. The
+world's gate says only that the account check failed when Steam is not running. No run has had a
+world redeem a ticket the shell got: a module refuses a check address on loopback. The Tauri shell
+has no such verb.

@@ -559,8 +559,10 @@ whatever holds them.
 
 The Electron app signs its player in to the official server from its main process
 (`desktop/electron/src/steam.ts`, `steamTicket.ts`); the page asks for the token and never holds a
-Steam ticket. The Tauri app has no such sign-in. It exists only in a build that names an official
-server (below).
+Steam ticket. The same sign-in gets the page of any other world that world's one-use ticket ("The
+desktop shell's world tickets", below). The Tauri app has no such sign-in. It exists only in a
+build that names an official server or an account service for worlds ("The desktop build's
+settings").
 
 - **The ticket.** The main process asks `steamworks.js` for
   `getAuthTicketForWebApi('monster-realm-account', 20)`, the identity this service names to Steam.
@@ -600,8 +602,6 @@ server (below).
 
 Known limits:
 
-- A `local` or `private` world's one-use ticket (`POST /ticket`) is not asked for from the desktop
-  shell: it signs in to the official server only.
 - A token the server stops accepting while its life is not over is retried on the reconnect ladder
   until it expires; nothing asks Steam earlier.
 - A release build is not refused a loopback issuer or a `ws://` loopback server, which the e2e
@@ -614,6 +614,72 @@ started with `MR_STEAM_APP_ID=480` and the Web API key, and an enforcing server.
 what the e2e does not: that the ticket `steamworks.js` really gets is one Steam's
 `AuthenticateUserTicket` accepts for the identity `monster-realm-account`.
 
+### The desktop shell's world tickets
+
+A single-player world or a friends server checks an account from a one-use ticket ("World
+tickets", above). In an Electron build that names an account service for worlds, the main process
+gets that ticket for the page (`desktop/electron/src/bridgeHandlers.ts` `worldTicketHandler`,
+`steamTicket.ts` `requestWorldTicket`). The Tauri app has no such verb, and neither has an Electron
+build that names no such service: their pages join as a client with no ticket source does.
+
+- **The verb.** `__MR_SHELL_HOST__.worldTicket()` takes no argument and answers `{kind:'ticket',
+  ticket}`, or a `kind` of `steam-not-running`, `refused`, `unavailable` or `none`. The page never
+  holds the ID token, and its content security policy does not name the account service.
+- **The name is the shell's.** The main process works it out from what it opened the window on
+  (`worldTicketName`), and nothing the page sends reaches the request:
+
+  | The window | The name asked under |
+  |---|---|
+  | An invite with a fingerprint (the window's session takes that certificate key and no other) | `spki:<fingerprint>/<db>`, never the address |
+  | A world this shell hosts from its list, which has a certificate | `spki:<its certificate's fingerprint>/<db>`, the name the shell told that world |
+  | A `wss:` address with no fingerprint | `dns:<host>:<port>/<db>` or `ip:<address>:<port>/<db>`, as a browser page names it (`worldNameFor`) |
+  | A `ws:` address, a hosted world with no certificate, a world named by `--mr-world`, the official server | none: `none` is answered, nobody is signed in and no request is sent |
+
+  A pinned server is vouched for by its pin alone. A ticket that named the address of an invite
+  carrying somebody else's fingerprint could be passed on to the world that really is at that
+  address; under the `spki:` name only the holder of that key can have it redeemed.
+- **Who is answered.** The main frame of the game window, and only while the window it asked from
+  is still the open one: that is checked again after each wait, and a ticket that arrives for a
+  window that has gone is answered to nobody. Every other caller gets `none`.
+- **The request.** One `POST <issuer>/ticket` with the session's ID token as its bearer credential
+  and `{"world": "<name>"}` as its body. No redirect is followed, the request is given up after
+  15 s and an answer is read no further than 16,384 bytes. A `200` with a ticket of 43 base64url
+  characters is a ticket; a `401` means the service does not take the token; anything else is no
+  usable answer. The token is sent to that address and to no other.
+- **The sign-in.** The session above: its one sign-in at a time, its holds and its token. For a
+  window that is not the official one nothing keeps the token fresh: it is asked for when a ticket
+  is. A ticket for a world this shell hosts first waits, up to 10 s, until that world has been told
+  its name.
+- **One at a time, and held.** One answer is in flight per window; every call made meanwhile gets
+  it. A request that gave no ticket is not repeated for the `Retry-After` of a `429`, else for
+  2 s: until then every call is answered `unavailable` with nothing asked. A token the service
+  did not take is dropped, so the next ask signs in again, at most once in 150 s.
+- **What is logged.** Nothing more than the sign-in logs. Never a ticket, a token or a world's name.
+- **What the player sees.** The page asks at its first contact with a world that does not know it,
+  with no prompt (`client/src/net/worldTicket.ts` `createShellTicketSource`). A ticket goes to the
+  world's `check_account`. `unavailable` raises the world's gate saying the account service cannot
+  be reached, and `steam-not-running` or `refused` the gate saying the account check failed; each
+  has a row that asks again, and no `join_game` is sent meanwhile. `none` joins as a client with no
+  ticket source does, at every later connection too.
+
+Known limits:
+
+- The gate's line does not say that Steam is not running, or that the sign-in was refused.
+- A link that drops while the page's first ask is still unanswered leaves the sign-in gate up at
+  the next connection, whose row asks again.
+- The build cannot check that the account service it names for worlds is the one the embedded
+  module asks: whoever builds it must name that one.
+- Two worlds at one host and port whose addresses differ only in their path have one `dns:` or
+  `ip:` name, as in a browser.
+
+**Not run end to end.** The e2e (`desktop/e2e/steam.spec.ts`, against the Steam fake and the
+`local-dev` service) runs as far as the ticket: a pinned window's page is answered a ticket from
+one `POST /ticket`, and the service redeems it under `spki:<fingerprint>/<db>` and not under the
+address. No run has a world redeem a ticket the shell got (`check_account`): a module refuses a
+check address on loopback, so no local service can be the one a world asks. The ticket for a world
+the shell hosts, and for a `wss:` address with no fingerprint, is covered by unit tests only. No
+run against Steam itself has been made.
+
 ### The desktop build's settings
 
 `desktop/electron/build.mjs` reads these when it builds the Electron app and writes them into the
@@ -625,11 +691,18 @@ main-process bundle. No page, client bundle or run-time setting supplies any of 
 | `MR_OFFICIAL_DB` | Its database. | Anything but letters, digits, `_` and `-`. |
 | `MR_OFFICIAL_ISSUER` | The account service's origin. | Anything but an origin exactly as a URL parser writes it, `https://`, or `http://` on `localhost` or `127.0.0.1`; port 0. |
 | `MR_OFFICIAL_CLIENT_ID` | The client id the Steam ticket grant is asked with. | Anything but 1 to 64 letters, digits, `.`, `_` and `-`. |
+| `MR_WORLD_ISSUER` | The origin of the account service that issues world tickets: the one the embedded module asks about an account. | As `MR_OFFICIAL_ISSUER`. |
+| `MR_WORLD_CLIENT_ID` | The client id the Steam ticket grant is asked with there. | As `MR_OFFICIAL_CLIENT_ID`. |
 
-A build takes all four or none: one given some of them is refused. A build that names none offers
-no official-server entry in the launcher. No official server is deployed, so no release build names
+A build takes the four `MR_OFFICIAL_*` settings or none of them, and the two `MR_WORLD_*` settings
+or neither: one given part of a group is refused. A build that names both groups must give the same
+issuer and client id in each, because the app holds one sign-in. A build that names no official
+server offers no official-server entry in the launcher; one that names no account service for
+worlds offers no page a world ticket. No official server is deployed, so no release build names
 one; `just desktop-e2e` names its own loopback one (database `mr-desktop-e2e-official`, client id
-`monster-realm`).
+`monster-realm`), and names the same service for worlds only for the world-ticket tests, in a
+second build of the app's bundles: the module it embeds asks another service, so a world of the
+other specs would raise its gate.
 
 ## Settings
 

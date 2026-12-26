@@ -2480,6 +2480,11 @@ own software authenticated it:
   client, and the shell imports it as it imports the connection resolver. In the desktop shell the main process calls it with the pin it enforced or the address
   it dialled, and calls the attestation route; toward a `local` or `private` target the page calls
   one function that takes the nonce and returns the attestation, and is given no login token.
+  The Electron app names a world this way for the one-use ticket of "A private world checks an
+  account itself" (`desktop/electron/src/bridgeHandlers.ts` `worldTicketName`; the page's verb
+  takes no argument): `spki:<pin>/<db>` under a pin, `spki:<certificate>/<db>` for a world it
+  hosts, and the address only for a `wss:` server it did not pin
+  (`docs/account-service.md`, "The desktop shell's world tickets").
 - _What the world holds._ Its own names, in a private table only its owner writes, and
   `bind_world_account` accepts an attestation only when its `aud` equals one of them, byte for
   byte. The shell and the standalone server write `spki:` for the world's own key; a certificate
