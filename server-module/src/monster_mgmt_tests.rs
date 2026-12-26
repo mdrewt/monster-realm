@@ -2297,8 +2297,21 @@ fn wr225_battles() -> [(&'static str, Battle); 3] {
     ]
 }
 
-/// A's move is refused with exactly `reason`, makes no write call, changes no stored monster
-/// or projection, and logs exactly one structured reject line.
+/// The section's world with A in `ongoing`. A's ended battle 699 in the same role comes first
+/// in the table, as when a player's latest finished battle stays beside a new one.
+fn wr225_in_battle<'a>(fx: &'a Fixture, ongoing: &Battle) -> DwWorld<'a> {
+    let (w, battles) = wr225_world(fx);
+    let mut ended = ongoing.clone();
+    ended.battle_id = 699;
+    ended.state.outcome = game_core::BattleOutcome::SideAWins;
+    battles.seed(&ended);
+    battles.seed(ongoing);
+    w
+}
+
+/// A's move is refused with exactly `reason`, makes no write call to any table `dw_world`
+/// makes writable, changes no stored monster or projection, and logs exactly one structured
+/// reject line.
 fn wr225_refused(fx: &Fixture, w: &DwWorld<'_>, label: &str, mv: (u64, u8), reason: &str) {
     let ((id, slot), me) = (mv, dw_a());
     let label = format!("{label}: {id} -> slot {slot}");
@@ -2308,7 +2321,15 @@ fn wr225_refused(fx: &Fixture, w: &DwWorld<'_>, label: &str, mv: (u64, u8), reas
     fx.reset_writes();
     let got = ih2_move(fx, me, id, slot);
     assert_eq!(got, Err(reason.to_string()), "{label}");
-    for table in ["monster", "monster_pub", "player", "battle"] {
+    for table in [
+        "monster",
+        "monster_pub",
+        "player",
+        "battle",
+        "inventory",
+        "player_wallet",
+        "playtest_event",
+    ] {
         assert_eq!(fx.writes_to(table), 0, "{label}: {table} took a write");
     }
     assert!(stored() == before, "{label}: a stored row changed");
@@ -2333,43 +2354,34 @@ fn wr225_accepted(fx: &Fixture, w: &DwWorld<'_>, label: &str, (id, slot): (u64, 
     assert!(rejects.is_empty(), "{label}: logged {rejects:?}");
 }
 
-/// Every move is refused in every role, and the refusal writes nothing.
+/// Every move, and the fighter's move to the slot it already holds, is refused in every role,
+/// and the refusal writes nothing.
 ///
 /// kills: no check; the player arm only (PvP side B moves); the opponent arm only (both side A
-/// roles move); a check of the moved monster only (12 and 13 move); a write before the check;
-/// a refusal that skips `log_reject`.
+/// roles move); a check of each role's first battle row only (the ended 699); a check of the
+/// moved monster only (12 and 13 move); a check that lets a move to the current slot through;
+/// a write before the check; a refusal that skips `log_reject`.
 #[test]
 fn set_party_slot_is_refused_in_an_ongoing_battle_in_every_role_wr261225_b_1() {
     for (role, battle) in wr225_battles() {
         let fx = fixture();
-        let (w, battles) = wr225_world(&fx);
-        battles.seed(&battle);
-        for mv in WR225_MOVES {
+        let w = wr225_in_battle(&fx, &battle);
+        for mv in WR225_MOVES.into_iter().chain([(11, 0)]) {
             wr225_refused(&fx, &w, role, mv, WR225_REFUSAL);
         }
     }
 }
 
-/// In one world, each move is refused while battle 700 is ongoing and accepted once the same
-/// row carries a result, won or lost, in every role.
+/// With A's only battle ended, by any result and in every role, each move is accepted.
 ///
-/// kills: no check; an ended battle that still blocks; a check that knows one result only.
+/// kills: an ended battle that still blocks; a check that takes only some results as ended.
 #[test]
 fn set_party_slot_is_accepted_once_the_battle_has_ended_wr261225_b_1() {
-    use game_core::BattleOutcome::{SideAWins, SideBWins};
-    for outcome in [SideAWins, SideBWins] {
+    use game_core::BattleOutcome::{Fled, SideAWins, SideBWins};
+    for outcome in [SideAWins, SideBWins, Fled] {
         for (role, mut battle) in wr225_battles() {
             let fx = fixture();
             let (w, battles) = wr225_world(&fx);
-            battles.seed(&battle);
-            for mv in WR225_MOVES {
-                wr225_refused(&fx, &w, role, mv, WR225_REFUSAL);
-            }
-            assert_eq!(
-                battles.remove(700),
-                1,
-                "fixture: the battle row is replaced"
-            );
             battle.state.outcome = outcome;
             battles.seed(&battle);
             for mv in WR225_MOVES {
@@ -2406,8 +2418,7 @@ fn set_party_slot_ignores_other_players_battles_wr261225_b_1() {
 fn set_party_slot_judges_ownership_before_the_battle_wr261225_b_1() {
     for (role, battle) in wr225_battles() {
         let fx = fixture();
-        let (w, battles) = wr225_world(&fx);
-        battles.seed(&battle);
+        let w = wr225_in_battle(&fx, &battle);
         wr225_refused(&fx, &w, role, (31, 2), "not owner");
     }
 }
@@ -2419,8 +2430,7 @@ fn set_party_slot_judges_ownership_before_the_battle_wr261225_b_1() {
 fn set_party_slot_judges_the_battle_before_the_slot_wr261225_b_1() {
     for (role, battle) in wr225_battles() {
         let fx = fixture();
-        let (w, battles) = wr225_world(&fx);
-        battles.seed(&battle);
+        let w = wr225_in_battle(&fx, &battle);
         wr225_refused(&fx, &w, role, (13, 1), WR225_REFUSAL);
     }
 }
