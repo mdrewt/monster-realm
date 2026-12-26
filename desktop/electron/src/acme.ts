@@ -1,4 +1,5 @@
-// A certificate for a world's domain name, from a certificate authority, over ACME (RFC 8555).
+// A certificate for a world's domain name or public IPv4 address, from a certificate authority,
+// over ACME (RFC 8555; an address: RFC 8738).
 //
 // The certificate is ordered for the world's own key (./worldCert), so a renewal changes the
 // certificate and never the key: the fingerprint in every invite and the world's `spki:` name
@@ -12,7 +13,8 @@
 // thing of a served world that answers beyond loopback without the gate: it is open only while an
 // authorization is pending, and gives the one token's answer and nothing else.
 //
-// docs/DECISIONS.md "The standalone server certifies its domain over ACME with its own client".
+// docs/DECISIONS.md "The standalone server certifies its domain over ACME with its own client"
+// and "The standalone server certifies a public IPv4 address, and no other kind of address".
 import {
   createHash,
   createPrivateKey,
@@ -48,9 +50,14 @@ export const ORDER_LIMIT_MS = 120_000;
 /** The longest one wait between two looks at an authorization or an order. */
 export const POLL_MAX_MS = 10_000;
 /** After n failed asks in a row the authority is not asked again for
- *  min(RETRY_MAX_MS, RETRY_FIRST_MS * 2^(n-1)): 15 min, 30 min, 1 h and so on to 24 h. */
+ *  RETRY_FIRST_MS * 2^(n-1): 15 min, 30 min, 1 h and so on, to the longest wait there is:
+ *  RETRY_MAX_MS (24 h), or for a certificate that lives under 20 days one part in
+ *  RETRY_LIFE_SHARE of its life, and never under RETRY_FIRST_MS. A certificate of 160 hours is
+ *  asked for every 8 h at the least, so the 53 h between its renewal falling due and its expiry
+ *  hold eleven asks. */
 export const RETRY_FIRST_MS = 900_000;
 export const RETRY_MAX_MS = 86_400_000;
+export const RETRY_LIFE_SHARE = 20;
 /** After a certificate was issued the authority is not asked again for
  *  min(ISSUED_WAIT_MAX_MS, a third of that certificate's life). */
 export const ISSUED_WAIT_MAX_MS = 3_600_000;
@@ -77,9 +84,10 @@ const CHALLENGE_TOKEN = /^[A-Za-z0-9_-]{1,512}$/;
 const CHALLENGE_PATH = '/.well-known/acme-challenge/';
 const GIVEN_UP = 'the order was given up';
 
-/** What a certificate is ordered for. */
+/** What a certificate is ordered for: a domain name (`dns`), or an IPv4 address in the one
+ *  spelling `addressRefusal` accepts (`ip`). */
 export interface Identifier {
-  readonly type: 'dns';
+  readonly type: 'dns' | 'ip';
   readonly value: string;
 }
 
@@ -100,6 +108,73 @@ export function domainRefusal(name: string): string | undefined {
   return DIGITS.test(labels[labels.length - 1]) ? NOT_A_DOMAIN : undefined;
 }
 
+/** What an address that is no IPv4 address is told, and one the internet does not reach. */
+export const NOT_AN_ADDRESS =
+  '--public-address takes an IPv4 address: four numbers from 0 to 255 with dots between, and no leading zero';
+export const NOT_PUBLIC =
+  '--public-address takes an address the internet reaches: a private, shared, loopback, link-local, documentation, multicast or reserved address is given no certificate';
+/** The longest life a certificate for an address may have: 7 days, the most a short-lived
+ *  certificate is given (Let's Encrypt's live 160 hours). An address can change hands, so its
+ *  name is never listed under one validation for longer. */
+export const ADDRESS_LIFE_MAX_MS = 604_800_000;
+
+const NUMBER = '(?:0|[1-9][0-9]{0,2})';
+const IPV4 = new RegExp(`^${NUMBER}(?:\\.${NUMBER}){3}$`);
+
+/** The four numbers of `address` when it is an IPv4 address in its one spelling: decimal, dots
+ *  between, no leading zero. */
+function ipv4Bytes(address: unknown): number[] | undefined {
+  if (typeof address !== 'string' || !IPV4.test(address)) return undefined;
+  const bytes = address.split('.').map(Number);
+  return bytes.every((byte) => byte <= 255) ? bytes : undefined;
+}
+
+/** `bytes` as one number from 0 to 2^32 - 1. */
+const numberOf = (bytes: readonly number[]): number =>
+  bytes.reduce((sum, byte) => sum * 256 + byte, 0);
+
+/** The blocks no certificate is asked for: every block of the IANA IPv4 special-purpose address
+ *  registry, multicast (224.0.0.0/4) and what is reserved above it (240.0.0.0/4). That is more
+ *  than the addresses the internet does not reach: the registry's anycast blocks
+ *  (192.31.196.0/24, 192.52.193.0/24, 192.175.48.0/24) are no server's own address either, and
+ *  Let's Encrypt refuses the whole registry. */
+const UNCERTIFIED = [
+  '0.0.0.0/8',
+  '10.0.0.0/8',
+  '100.64.0.0/10',
+  '127.0.0.0/8',
+  '169.254.0.0/16',
+  '172.16.0.0/12',
+  '192.0.0.0/24',
+  '192.0.2.0/24',
+  '192.31.196.0/24',
+  '192.52.193.0/24',
+  '192.88.99.0/24',
+  '192.168.0.0/16',
+  '192.175.48.0/24',
+  '198.18.0.0/15',
+  '198.51.100.0/24',
+  '203.0.113.0/24',
+  '224.0.0.0/4',
+  '240.0.0.0/4',
+].map((block) => {
+  const [first, prefix] = block.split('/');
+  return { first: numberOf(first.split('.').map(Number)), size: 2 ** (32 - Number(prefix)) };
+});
+
+/** Why `address` is not an address the command certifies; `undefined` when it is one: an IPv4
+ *  address written as four decimal numbers with dots between and no leading zero, outside every
+ *  block of `UNCERTIFIED`. So no IPv6 address in any spelling, no octal, hexadecimal or short
+ *  form, no port and no brackets. Never throws. */
+export function addressRefusal(address: string): string | undefined {
+  const bytes = ipv4Bytes(address);
+  if (bytes === undefined) return NOT_AN_ADDRESS;
+  const at = numberOf(bytes);
+  return UNCERTIFIED.some(({ first, size }) => at >= first && at < first + size)
+    ? NOT_PUBLIC
+    : undefined;
+}
+
 /** One request the challenge answerer received. `host` is the Host header as sent. */
 export interface ChallengeRequest {
   readonly method: string;
@@ -108,8 +183,8 @@ export interface ChallengeRequest {
 }
 
 /** What the answerer sends for `request` while the challenge `pending` is open: the key
- *  authorization, for a `GET` of exactly the token's path whose Host is the name, in any case,
- *  with or without a port. `undefined`, which the answerer sends as a 404 with no body, for
+ *  authorization, for a `GET` of exactly the token's path whose Host is the name (a domain or
+ *  an IPv4 address), in any case, with or without a port. `undefined`, which the answerer sends as a 404 with no body, for
  *  anything else. */
 export function challengeAnswer(
   request: ChallengeRequest,
@@ -131,12 +206,20 @@ function dnsNamesOf(certificate: X509Certificate): string[] {
     .map((entry) => entry.slice('DNS:'.length));
 }
 
+/** Whether `leaf` is a certificate for `identifier`: its subjectAltName has a DNS entry equal to
+ *  the domain, or an IP address entry equal to the address. A wildcard does not count, nor a
+ *  common name, nor a DNS entry that spells an address. */
+function isFor(leaf: X509Certificate, { type, value }: Identifier): boolean {
+  if (type === 'dns') return dnsNamesOf(leaf).includes(value);
+  return ipv4Bytes(value) !== undefined && leaf.checkIP(value) !== undefined;
+}
+
 /** Why the certificate file text `certPem` (its first certificate is the leaf) is not one to
  *  serve for `identifier` with the key `keyPem` at the wall-clock time `nowMs`; `undefined` when
  *  it is. Refused: text of more bytes than a record kept in the world's directory is read back
  *  with (./worlds `recordOf`); text with no PEM certificate; a leaf over another key; a leaf
- *  whose subjectAltName has no DNS entry equal to the name (a wildcard does not count, nor a
- *  common name); a leaf that has expired; a pair the listener's TLS 1.3 server cannot be made
+ *  that is not for the identifier (`isFor`); a leaf for an address whose life is over
+ *  `ADDRESS_LIFE_MAX_MS`; a leaf that has expired; a pair the listener's TLS 1.3 server cannot be made
  *  from (./hostGate `listenBeyond`). A leaf that is not valid yet is served: the authority's
  *  clock may run ahead. Never throws, and quotes neither the key nor the certificate. */
 export function certificateRefusal(
@@ -158,7 +241,11 @@ export function certificateRefusal(
     // A key the certificate cannot be checked against is not its key.
   }
   if (!pair) return "it is not for the world's key";
-  if (!dnsNamesOf(leaf).includes(identifier.value)) return `it is not for ${identifier.value}`;
+  if (!isFor(leaf, identifier)) return `it is not for ${identifier.value}`;
+  const life = leaf.validToDate.getTime() - leaf.validFromDate.getTime();
+  if (identifier.type === 'ip' && life > ADDRESS_LIFE_MAX_MS) {
+    return 'it lives longer than a certificate for an address may';
+  }
   if (leaf.validToDate.getTime() <= nowMs) return 'it has expired';
   try {
     createSecureContext({ cert: certPem, key: keyPem, minVersion: 'TLSv1.3' });
@@ -322,6 +409,11 @@ function generalName({ type, value }: Identifier): Buffer {
   switch (type) {
     case 'dns':
       return tlv(0x82, Buffer.from(value, 'ascii'));
+    case 'ip': {
+      const bytes = ipv4Bytes(value);
+      if (bytes === undefined) throw new AcmeError(NOT_AN_ADDRESS);
+      return tlv(0x87, Buffer.from(bytes));
+    }
   }
 }
 
@@ -344,7 +436,8 @@ function certificateRequest(keyPem: string, identifier: Identifier): Buffer {
 }
 
 /** Place one order (RFC 8555) for `request.identifier` and resolve with the certificate; reject
- *  with an `AcmeError`.
+ *  with an `AcmeError`. An address `addressRefusal` refuses is rejected with that refusal before
+ *  any request.
  *
  *  It reads the directory, takes a nonce, registers the account key (agreeing to the authority's
  *  terms; a key the authority knows gets its account back), places the order, and for each
@@ -364,6 +457,9 @@ function certificateRequest(keyPem: string, identifier: Identifier): Buffer {
  *  is made after `signal` aborts. It checks nothing of the certificate it is given. An order that
  *  fails after it registered a new account rejects with the terms' address (`AcmeError.terms`). */
 export async function order(deps: AcmeDeps, request: OrderRequest): Promise<Issued> {
+  const { identifier } = request;
+  const unfit = identifier.type === 'ip' ? addressRefusal(identifier.value) : undefined;
+  if (unfit !== undefined) throw new AcmeError(unfit);
   const open = new Set<Answerer>();
   const learnt: { terms?: string } = {};
   try {
@@ -794,7 +890,9 @@ const minutes = (ms: number): number => Math.max(1, Math.ceil(ms / 60_000));
  *  The spacing of its asks, by the wall clock: an order is recorded before its first request, as
  *  a failure until it gives a certificate; when that cannot be written it is not placed and
  *  nothing is counted. After n failed asks in a row the next is no sooner than
- *  `min(RETRY_MAX_MS, RETRY_FIRST_MS * 2^(n-1))` after the last; after a certificate, no sooner
+ *  `min(RETRY_MAX_MS, RETRY_FIRST_MS * 2^(n-1))` after the last, and for a certificate held that
+ *  lives under 20 days no later than one part in `RETRY_LIFE_SHARE` of its life (`RETRY_FIRST_MS`
+ *  at the least); after a certificate, no sooner
  *  than `min(ISSUED_WAIT_MAX_MS, a third of its life)`; for a certificate that was due already
  *  when it was asked for (which is warned), half of what was left of its life then, no less
  *  than that and no more than `RETRY_MAX_MS`. A start with no certificate to serve waits
@@ -847,7 +945,8 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
   };
   const sayTerms = (terms: string | undefined): void => {
     if (stopped || terms === undefined) return;
-    deps.say(`the certificate authority's terms, which using --domain accepts: ${terms}`);
+    const option = identifier.type === 'ip' ? '--public-address' : '--domain';
+    deps.say(`the certificate authority's terms, which using ${option} accepts: ${terms}`);
   };
 
   /** One order, recorded before it is made as an ask that failed; resolves with a certificate
@@ -979,10 +1078,12 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
 
   /** How long after an ask the next may follow. */
   const spacing = (certificate: Held, made: Asks): number => {
+    const life = certificate.to - certificate.from;
     if (made.failures >= 1) {
-      return Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** (made.failures - 1));
+      const longest = Math.max(RETRY_FIRST_MS, Math.floor(life / RETRY_LIFE_SHARE));
+      return Math.min(RETRY_MAX_MS, longest, RETRY_FIRST_MS * 2 ** (made.failures - 1));
     }
-    const usual = Math.min(ISSUED_WAIT_MAX_MS, Math.floor((certificate.to - certificate.from) / 3));
+    const usual = Math.min(ISSUED_WAIT_MAX_MS, Math.floor(life / 3));
     if (!dueWhenAsked(certificate, made)) return usual;
     // Asking at the usual spacing would ask for as long as the clock is wrong.
     const left = Math.floor((certificate.to - made.askedAt) / 2);
