@@ -991,7 +991,7 @@ fn finish(
     // The whiteout, last: it reads the party as the write-back above left it.
     if let Some(anchor) = &anchor {
         for participant in [anchor.player_identity, anchor.opponent_identity] {
-            crate::raising::white_out_if_fainted(ctx, participant);
+            let _ = crate::raising::white_out_if_fainted(ctx, participant);
         }
     }
 }
@@ -2036,6 +2036,8 @@ pub(crate) fn start_wild_prepared(
         pending_pad_ms: 0,
         attack_damage_dealt_a: 0,
         attack_damage_dealt_b: 0,
+        whiteout_zone_a: None,
+        whiteout_zone_b: None,
     });
     ctx.db.battle_secret().insert(BattleSecret {
         battle_id,
@@ -2287,6 +2289,8 @@ pub(crate) fn start_pvp_tactical(
         pending_pad_ms: 0,
         attack_damage_dealt_a: 0,
         attack_damage_dealt_b: 0,
+        whiteout_zone_a: None,
+        whiteout_zone_b: None,
     });
     ctx.db.battle_secret().insert(BattleSecret {
         battle_id,

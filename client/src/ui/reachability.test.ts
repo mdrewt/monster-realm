@@ -3522,6 +3522,7 @@ describe('the deploy and results panels are reachable (bt-12, BT12.6)', () => {
         // bt-15 increment B (type-only fixture update): the rating and reason lines, absent here.
         rating: null,
         endHow: null,
+        whiteoutPlace: null,
       });
       panel.show();
       await bt12rTick();

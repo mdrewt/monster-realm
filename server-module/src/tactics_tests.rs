@@ -11419,6 +11419,553 @@ fn a_whiteout_charges_nothing_and_neither_reads_nor_writes_the_heal_cooldown_wr2
     );
 }
 
+// The whiteout signal: the finish that whites a side's player out stores the destination's zone id
+// in that side's column of the battle's `battle_tactical` row (`whiteout_zone_a` for the anchor's
+// `player_identity`, `whiteout_zone_b` for its `opponent_identity`), and `my_tactical_battle`
+// returns each side its own column only. Every test reads the row before any `movement_tick`.
+
+/// `(whiteout_zone_a, whiteout_zone_b)` of battle `id`'s stored `battle_tactical` row.
+fn wo_signals(w: &World<'_>, id: u64) -> (Option<u32>, Option<u32>) {
+    let row = w.tactical(id);
+    (row.whiteout_zone_a, row.whiteout_zone_b)
+}
+
+/// `(battle_id, whiteout_zone_a, whiteout_zone_b)` of every row `my_tactical_battle` gives `who`.
+fn wo_read_signals(fx: &Fixture, who: Identity) -> Vec<(u64, Option<u32>, Option<u32>)> {
+    fx.call_view::<BattleTactical>(crate::native_host_tests::VIEW_MY_TACTICAL_BATTLE, who)
+        .iter()
+        .map(|r| (r.battle_id, r.whiteout_zone_a, r.whiteout_zone_b))
+        .collect()
+}
+
+/// A ends `u1`'s turn at `now` in a battle armed so that the wild then knocks out A's last fielded
+/// unit: the battle is lost.
+fn wo_lose_to_the_wild(fx: &Fixture, w: &World<'_>, id: u64, u1: u32, now: i64) {
+    submit(fx, a(), now, id, u1, vec![QueuedAction::EndTurn]).expect("u1 ends live");
+    assert_eq!(
+        w.anchor(id).expect("anchor").state.outcome,
+        BattleOutcome::SideBWins,
+        "PRECONDITION: the wild's knockout of the last fielded unit lost battle {id}"
+    );
+}
+
+/// A, whose stored party is `QUAD` with monsters 11, 12 and 13 conscious, starts a pack-1 wild
+/// battle on map 1 at `now` and loses it with every fielded unit (11, 12, 13) knocked out while
+/// monster 14 stays on the bench at 90 HP. Returns the battle's id.
+fn wo_lose_with_a_conscious_bench(fx: &Fixture, w: &World<'_>, now: i64) -> u64 {
+    w.edit_monster(14, |m| m.current_hp = 90);
+    let id = start(fx, a(), seed_for(1, Some(1)), None, now);
+    let players = w.side_units(id, SideRow::A);
+    let fielded: Vec<Option<u64>> = players.iter().map(|u| u.monster_id).collect();
+    assert_eq!(
+        fielded,
+        vec![Some(11), Some(12), Some(13)],
+        "PRECONDITION: monsters 11, 12 and 13 are fielded and 14 stays on the bench"
+    );
+    let u1 = players[0].unit_id;
+    let wild = w.side_units(id, SideRow::B)[0].unit_id;
+    assert_eq!(
+        w.tactical(id).turn_state,
+        TurnState::Waiting(u1),
+        "PRECONDITION: monster 11's unit holds the first window"
+    );
+    seat_in_light_range(w, u1, wild);
+    w.edit_unit(u1, |u| {
+        u.cur_hp = 1;
+        u.first_stand = false;
+    });
+    for unit in [players[1].unit_id, players[2].unit_id] {
+        w.edit_unit(unit, |u| {
+            u.cur_hp = 0;
+            u.state = UnitState::Fainted;
+        });
+    }
+    let action_seq = w.secret(id).action_seq;
+    let lands = |s: u64, i: u64| splitmix64(s ^ action_seq.wrapping_add(i)).is_multiple_of(100);
+    let seed = (1..1_000_000u64)
+        .find(|&s| lands(s, 0) && lands(s, 1))
+        .expect("a seed steers the next two rolls");
+    assert_eq!(
+        w.secrets.remove(id),
+        1,
+        "battle {id}'s secret row edited in place"
+    );
+    w.secrets.seed(&BattleSecret {
+        battle_id: id,
+        seed,
+        action_seq,
+    });
+
+    wo_lose_to_the_wild(fx, w, id, u1, now + 2_000);
+    assert_eq!(
+        wo_hp(w, 14),
+        (90, 90),
+        "PRECONDITION: the bench monster 14 is conscious after the loss"
+    );
+    id
+}
+
+/// A (side A, the challenger) and B (side B, the accepter) fight a PvP battle that the round-9
+/// Surge ends with A's units at `a_hp` and B's at `b_hp` before it. Returns the battle's id.
+fn wo_surged_pvp(fx: &Fixture, w: &World<'_>, a_hp: u16, b_hp: u16, outcome: BattleOutcome) -> u64 {
+    let live = live_pvp(fx, w, &PAIR, &B_PAIR);
+    let t = T0 + 50_000;
+    let row = wo_arm_surge(
+        fx,
+        w,
+        live.id,
+        &[
+            (a(), live.a.as_slice(), a_hp),
+            (b(), live.b.as_slice(), b_hp),
+        ],
+        t,
+    );
+    fire_advance(fx, t, row).expect("the round-9 advance fires");
+    assert_eq!(
+        w.anchor(live.id).expect("anchor").state.outcome,
+        outcome,
+        "PRECONDITION: the Surge ended the battle"
+    );
+    live.id
+}
+
+/// A wild battle lost with the whole party down stores the destination's zone, 0, in side A's
+/// column of its tactical row and leaves side B's `None`.
+///
+/// kills: the columns never written; the write left to the movement tick; the wild side marked.
+#[test]
+fn a_lost_wild_battle_that_whites_the_player_out_marks_side_a_wr261225d_1() {
+    wo_assert_shipped_destination();
+    let fx = fixture();
+    let (w, _tables) = wo_world(&fx);
+    let (id, u1) = wo_wild_ko_armed(&fx, &w);
+    assert_eq!(
+        wo_signals(&w, id),
+        (None, None),
+        "PRECONDITION: a running battle carries no signal"
+    );
+
+    wo_lose_to_the_wild(&fx, &w, id, u1, T0 + 2_000);
+    assert_eq!(
+        wo_signals(&w, id),
+        (Some(0), None),
+        "side A's player was whited out to zone 0; the wild side has no player"
+    );
+}
+
+/// A whiteout of a character standing in zone 1 stores the DESTINATION's zone, 0.
+///
+/// kills: the zone the character stood in stored in place of the destination's.
+#[test]
+fn a_whiteout_from_zone_one_marks_the_destination_zone_wr261225d_1() {
+    wo_assert_shipped_destination();
+    let fx = fixture();
+    let (w, _tables) = wo_world(&fx);
+    let (id, u1) = wo_wild_ko_armed(&fx, &w);
+    wo_stand_a_on_zone_one(&w);
+
+    wo_lose_to_the_wild(&fx, &w, id, u1, T0 + 2_000);
+    assert_eq!(
+        wo_signals(&w, id),
+        (Some(0), None),
+        "the stored zone is the destination's, not the character's zone 1"
+    );
+}
+
+/// A whiteout of a character that already stands on the destination tile, zone 0 (8, 3), is
+/// signalled like any other.
+///
+/// kills: a signal written only when the character's tile or zone changes.
+#[test]
+fn a_whiteout_on_the_destination_tile_is_still_marked_wr261225d_1() {
+    wo_assert_shipped_destination();
+    let fx = fixture();
+    let (w, _tables) = wo_world(&fx);
+    let (id, u1) = wo_wild_ko_armed(&fx, &w);
+    let stands = npd_character_of(&w, 1);
+    assert_eq!(
+        w.characters.remove(1),
+        1,
+        "PRECONDITION: A's character row is re-seeded"
+    );
+    w.characters.seed(&Character {
+        zone_id: 0,
+        tile_x: 8,
+        tile_y: 3,
+        ..stands
+    });
+
+    wo_lose_to_the_wild(&fx, &w, id, u1, T0 + 2_000);
+    assert_eq!(
+        wo_signals(&w, id),
+        (Some(0), None),
+        "the whiteout is signalled although the character does not move"
+    );
+}
+
+/// A wild battle lost while a party monster that did not fight is conscious stores no signal.
+///
+/// kills: the signal inferred from the `SideBWins` outcome; the fielded units read in place of the
+/// stored party.
+#[test]
+fn a_loss_with_a_conscious_bench_monster_marks_nobody_wr261225d_1() {
+    let fx = fixture();
+    let (w, _tables) = wo_world(&fx);
+    w.join(a(), 1);
+    w.seed_party(a(), &QUAD);
+
+    let id = wo_lose_with_a_conscious_bench(&fx, &w, T0);
+    assert_eq!(
+        wo_signals(&w, id),
+        (None, None),
+        "the player was not whited out"
+    );
+}
+
+/// A won wild battle with a standing party stores no signal.
+///
+/// kills: the columns written on every finish; the destination computed without a whiteout.
+#[test]
+fn a_won_wild_battle_marks_nobody_wr261225d_1() {
+    let fx = fixture();
+    let (w, _tables) = wo_world(&fx);
+    let live = live_pair(&fx, &w);
+    seat_in_light_range(&w, live.u1, live.wild);
+    w.edit_unit(live.wild, |u| {
+        u.cur_hp = 1;
+        u.first_stand = false;
+    });
+    let u1 = w.unit(live.u1);
+
+    submit(
+        &fx,
+        a(),
+        T0 + 25_000,
+        live.id,
+        live.u1,
+        vec![light(&u1, live.wild)],
+    )
+    .expect("the KO submit is accepted");
+    assert_eq!(
+        w.anchor(live.id).expect("anchor").state.outcome,
+        BattleOutcome::SideAWins,
+        "PRECONDITION: the KO won the battle"
+    );
+    assert_eq!(
+        wo_signals(&w, live.id),
+        (None, None),
+        "a win with a standing party whites nobody out"
+    );
+}
+
+/// A finish that leaves the party of a player with no character in the game at 0 HP whites nobody
+/// out, so it stores no signal.
+///
+/// kills: the signal taken from the fainted party alone.
+#[test]
+fn a_finish_for_a_player_without_a_character_marks_nobody_wr261225d_1() {
+    let fx = fixture();
+    let (w, _tables) = wo_world(&fx);
+    let live = wo_unloadable_wiped_pair(&fx, &w);
+    assert_eq!(
+        (
+            w.players.remove(a()),
+            w.characters.remove(1),
+            w.intents.remove(1)
+        ),
+        (1, 1, 1),
+        "PRECONDITION: A's player, character and move_intent rows are removed"
+    );
+
+    wo_close_on_disconnect(&fx, &w, live.id, T0 + 7_000);
+    for mid in [11u64, 12] {
+        assert_eq!(
+            wo_hp(&w, mid),
+            (0, 0),
+            "PRECONDITION: monster {mid} was left fainted, not whited out"
+        );
+    }
+    assert_eq!(
+        wo_signals(&w, live.id),
+        (None, None),
+        "no character, no whiteout, no signal"
+    );
+}
+
+/// A player whited out by one battle loses the next with a conscious party member: the second
+/// battle's row carries no signal, and the first battle's row is gone (the second settlement
+/// sweeps the player's earlier terminal battles), so the player reads one unmarked row.
+///
+/// kills: a signal carried over from the player's previous battle; a signal kept per player.
+#[test]
+fn a_later_loss_does_not_carry_an_earlier_battles_whiteout_wr261225d_1() {
+    wo_assert_shipped_destination();
+    let fx = fixture();
+    let (w, _tables) = wo_world(&fx);
+    let first = wo_unloadable_wiped_pair(&fx, &w).id;
+    wo_close_on_disconnect(&fx, &w, first, T0 + 7_000);
+    assert_eq!(
+        wo_signals(&w, first),
+        (Some(0), None),
+        "the first battle's row is marked"
+    );
+    npd_tick(&fx, T0 + 8_000);
+    w.seed_monster(&party_monster(a(), QUAD[2]));
+    w.seed_monster(&party_monster(a(), QUAD[3]));
+
+    let second = wo_lose_with_a_conscious_bench(&fx, &w, T0 + 20_000);
+    assert_ne!(first, second, "PRECONDITION: two battles");
+    assert_eq!(
+        wo_signals(&w, second),
+        (None, None),
+        "the second loss whited nobody out"
+    );
+    assert!(
+        w.try_tactical(first).is_none(),
+        "the first battle's row is swept by the second settlement"
+    );
+    assert_eq!(
+        wo_read_signals(&fx, a()),
+        vec![(second, None, None)],
+        "A reads the second battle only, unmarked"
+    );
+}
+
+/// A battle that cannot be loaded, closed through the fallback with every party unit down, whites
+/// the player out and stores the signal.
+///
+/// kills: the signal written by the settled-close arm only.
+#[test]
+fn a_fallback_close_that_whites_the_player_out_marks_side_a_wr261225d_1() {
+    wo_assert_shipped_destination();
+    let fx = fixture();
+    let (w, _tables) = wo_world(&fx);
+    let live = wo_unloadable_wiped_pair(&fx, &w);
+
+    wo_close_on_disconnect(&fx, &w, live.id, T0 + 7_000);
+    assert_eq!(
+        wo_signals(&w, live.id),
+        (Some(0), None),
+        "the fallback close's whiteout is signalled"
+    );
+}
+
+/// `white_out_if_fainted_onto` answers the destination it asked for: over a heal location in zone
+/// 0 (id 1) and one in zone 1 (id 5), a wiped party whose character stands in zone 1 gets zone 1
+/// tile (4, 6), one in zone 0 gets zone 0 tile (8, 3).
+///
+/// kills: a fixed zone answered; the character's own position answered.
+#[test]
+fn the_whiteout_answers_the_destination_it_asked_for_wr261225d_1() {
+    let defs = [wo_heal_location(1, 0, 8, 3), wo_heal_location(5, 1, 4, 6)];
+    let zone_one = crate::schema::Relocation {
+        zone_id: 1,
+        tile_x: 4,
+        tile_y: 6,
+    };
+    for (zone, want) in [(1u32, zone_one), (0, WO_DESTINATION)] {
+        let fx = fixture();
+        let (w, _tables) = wo_world(&fx);
+        w.join(a(), 1);
+        for spec in PAIR {
+            let mut m = party_monster(a(), spec);
+            m.current_hp = 0;
+            w.seed_monster(&m);
+        }
+        if zone == 1 {
+            wo_stand_a_on_zone_one(&w);
+        }
+
+        assert_eq!(
+            crate::raising::white_out_if_fainted_onto(&fx.ctx_at(at(T0)), a(), &defs),
+            Some(want),
+            "zone {zone}: the destination is answered"
+        );
+    }
+}
+
+/// `white_out_if_fainted_onto` answers `None` for each identity it does not white out: A with a
+/// conscious party monster beside a fainted lead, B in the game with no party, and C with a
+/// fainted party and no character. A, once its last monster is down too, gets the destination.
+///
+/// kills: a destination answered for any identity asked; the fainted lead read as a wiped party.
+#[test]
+fn the_whiteout_answers_none_when_it_whites_nobody_out_wr261225d_1() {
+    let defs = [wo_heal_location(1, 0, 8, 3)];
+    let fx = fixture();
+    let (w, _tables) = wo_world(&fx);
+    w.join(a(), 1);
+    w.seed_party(a(), &PAIR);
+    w.edit_monster(11, |m| m.current_hp = 0);
+    w.join(b(), 2);
+    let mut wiped = party_monster(c(), (31, 1, 0, 100));
+    wiped.current_hp = 0;
+    w.seed_monster(&wiped);
+    let ask =
+        |who: Identity| crate::raising::white_out_if_fainted_onto(&fx.ctx_at(at(T0)), who, &defs);
+
+    assert_eq!(ask(a()), None, "monster 12 is conscious");
+    assert_eq!(ask(b()), None, "B has no party");
+    assert_eq!(ask(c()), None, "C has no character in the game");
+
+    w.edit_monster(12, |m| m.current_hp = 0);
+    assert_eq!(
+        ask(a()),
+        Some(WO_DESTINATION),
+        "with monster 12 down too A is whited out"
+    );
+}
+
+/// `white_out_if_fainted` answers what the whiteout over the shipped heal locations did: the
+/// shipped destination for a wiped party, `None` when asked again of the party it healed.
+///
+/// kills: the shipped wrapper dropping the answer.
+#[test]
+fn the_shipped_whiteout_answers_the_shipped_destination_wr261225d_1() {
+    wo_assert_shipped_destination();
+    let fx = fixture();
+    let (w, _tables) = wo_world(&fx);
+    w.join(a(), 1);
+    w.seed_party(a(), &PAIR);
+    for mid in [11u64, 12] {
+        w.edit_monster(mid, |m| m.current_hp = 0);
+    }
+
+    let ctx = fx.ctx_at(at(T0));
+    assert_eq!(
+        crate::raising::white_out_if_fainted(&ctx, a()),
+        Some(WO_DESTINATION),
+        "the wiped party is whited out to zone 0 tile (8, 3)"
+    );
+    assert_eq!(
+        crate::raising::white_out_if_fainted(&ctx, a()),
+        None,
+        "the healed party is conscious"
+    );
+}
+
+/// The accepter (side B) of a PvP battle loses with its whole party down: B reads its own column
+/// as zone 0, the challenger A reads the same battle with both columns `None`, and a third
+/// identity reads no row.
+///
+/// kills: only side A's player checked; the two columns swapped; the loser's whiteout shown to the
+/// winner.
+#[test]
+fn a_whited_out_accepter_alone_reads_its_whiteout_wr261225d_1() {
+    wo_assert_shipped_destination();
+    let fx = fixture();
+    let (w, _tables) = wo_world(&fx);
+    let id = wo_surged_pvp(&fx, &w, 300, 1, BattleOutcome::SideAWins);
+
+    assert_eq!(
+        wo_read_signals(&fx, b()),
+        vec![(id, None, Some(0))],
+        "B, whited out, reads its own signal"
+    );
+    assert_eq!(
+        wo_read_signals(&fx, a()),
+        vec![(id, None, None)],
+        "A reads the battle without B's signal"
+    );
+    assert!(wo_read_signals(&fx, c()).is_empty(), "C reads no battle");
+}
+
+/// The challenger (side A) of a PvP battle loses with its whole party down: A reads its own column
+/// as zone 0, the accepter B reads the same battle with both columns `None`, and a third identity
+/// reads no row.
+///
+/// kills: side A's column shown to side B; every PvP whiteout written to side B's column.
+#[test]
+fn a_whited_out_challenger_alone_reads_its_whiteout_wr261225d_1() {
+    wo_assert_shipped_destination();
+    let fx = fixture();
+    let (w, _tables) = wo_world(&fx);
+    let id = wo_surged_pvp(&fx, &w, 1, 300, BattleOutcome::SideBWins);
+
+    assert_eq!(
+        wo_read_signals(&fx, a()),
+        vec![(id, Some(0), None)],
+        "A, whited out, reads its own signal"
+    );
+    assert_eq!(
+        wo_read_signals(&fx, b()),
+        vec![(id, None, None)],
+        "B reads the battle without A's signal"
+    );
+    assert!(wo_read_signals(&fx, c()).is_empty(), "C reads no battle");
+}
+
+/// A PvP battle that wipes both parties (A's units fall from 10 HP, B's from 1, so A wins on HP
+/// percent) whites both players out: the stored row holds both signals, and each side reads its
+/// own only.
+///
+/// kills: the winner's whiteout skipped (a signal inferred from the outcome); the second side's
+/// write overwriting the first's; a view that hides a column only when the reader's own is `None`.
+#[test]
+fn a_pvp_battle_that_whites_both_out_shows_each_only_its_own_wr261225d_1() {
+    wo_assert_shipped_destination();
+    let fx = fixture();
+    let (w, _tables) = wo_world(&fx);
+    let id = wo_surged_pvp(&fx, &w, 10, 1, BattleOutcome::SideAWins);
+
+    assert_eq!(
+        wo_signals(&w, id),
+        (Some(0), Some(0)),
+        "the stored row holds both whiteouts"
+    );
+    assert_eq!(
+        wo_read_signals(&fx, a()),
+        vec![(id, Some(0), None)],
+        "A reads its own signal only"
+    );
+    assert_eq!(
+        wo_read_signals(&fx, b()),
+        vec![(id, None, Some(0))],
+        "B reads its own signal only"
+    );
+}
+
+/// A Practice battle (one identity on both sides) that fells the player's whole party reaches the
+/// player as one row, read as side A: its column zone 0, side B's `None`.
+///
+/// kills: a Practice battle returned once per side; the player read as side B, so its signal is
+/// hidden from it; the second visit of the one identity clearing the signal.
+#[test]
+fn a_practice_whiteout_reads_once_as_side_a_wr261225d_1() {
+    wo_assert_shipped_destination();
+    let fx = fixture();
+    let (w, _tables) = wo_world(&fx);
+    w.join(a(), 1);
+    w.seed_party(a(), &QUAD);
+    let id = start_pvp(&fx, a(), &[11, 12], a(), &[13, 14], 2, pvp_seed(7), T0);
+    deploy(&fx, a(), T0 + 2_000, id, vec![pick(11, 0), pick(12, 1)]).expect("side A staged");
+    deploy(&fx, a(), T0 + 3_000, id, vec![pick(13, 0), pick(14, 1)])
+        .expect("side B staged: the reveal");
+    let side = |s: SideRow| -> Vec<u32> { w.side_units(id, s).iter().map(|u| u.unit_id).collect() };
+    let (ua, ub) = (side(SideRow::A), side(SideRow::B));
+    let t = T0 + 50_000;
+    let row = wo_arm_surge(
+        &fx,
+        &w,
+        id,
+        &[(a(), ua.as_slice(), 10), (a(), ub.as_slice(), 1)],
+        t,
+    );
+
+    fire_advance(&fx, t, row).expect("the round-9 advance fires");
+    let tactical = w.tactical(id);
+    assert_eq!(
+        (tactical.kind, tactical.phase),
+        (BattleKind::Practice, Phase::Finished),
+        "PRECONDITION: a Practice battle finished"
+    );
+    assert_eq!(
+        wo_read_signals(&fx, a()),
+        vec![(id, Some(0), None)],
+        "the player reads one row, its whiteout on side A"
+    );
+}
+
 // ===========================================================================
 // The shell's map-derived board fields and wild spawn tiles come from game-core's
 // `map_fields` / `wild_spawn`: what `load` builds, how a wild off `spawn_b` is skipped by the

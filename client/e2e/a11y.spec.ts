@@ -1324,6 +1324,7 @@ test.describe
         monsterName: (id) => ({ 101: 'Sproutle', 102: 'Mossling', 103: 'Tidepup' })[String(id)] ?? '#' + String(id),
         speciesName: () => 'Emberfang',
         rating: { before: 1000, after: 1016 },
+        whiteoutPlace: null,
       };
     })()`;
     const MOUNT_BATTLE = `(async () => {

@@ -17,6 +17,7 @@ import type {
 } from '../net/store';
 import { popPlayerFramesOverBattle } from '../ui/battlePolicy';
 import type { Stack } from '../ui/contextStack';
+import { CATALOG_EN } from '../ui/i18n/catalog.en';
 import type { Command } from '../ui/screens/types';
 import type { BattlePort } from './battleFrame';
 
@@ -285,6 +286,99 @@ function showResults(m: Loaded, battleId: bigint): void {
   finishPvp(m, battleId);
   m.bf.refreshBattle();
 }
+
+const EM_DASH = String.fromCharCode(0x2014);
+/** The whiteout line for zone 0. */
+const HEALED_IN_HOLLOW = `You whited out ${EM_DASH} your party was healed at Verdant Hollow`;
+
+/** The own character's row, in `zoneId`. */
+function putOwnCharacter(m: Loaded, zoneId: number): void {
+  m.session.store.upsertCharacter(
+    {
+      entityId: 1n,
+      zoneId,
+      tileX: 1,
+      tileY: 1,
+      facing: 'South',
+      action: 'Idle',
+      moveStartedAtMs: 0n,
+      ackedSeq: 0n,
+      writtenAtMs: 0n,
+      held: false,
+    },
+    1_000,
+  );
+}
+
+/** ME's player and character in `zoneId`, with zones 0 and 1 named. */
+function standIn(m: Loaded, zoneId: number): void {
+  m.session.store.upsertZoneName(0, 'Verdant Hollow');
+  m.session.store.upsertZoneName(1, 'Tideglass Cove');
+  m.session.store.upsertPlayer({
+    identity: ME,
+    entityId: 1n,
+    name: 'me',
+    online: true,
+    discriminator: 1,
+    leadLevel: 0,
+  });
+  putOwnCharacter(m, zoneId);
+}
+
+type WhiteoutZones = Pick<StoreTacticalBattle, 'whiteoutZoneA' | 'whiteoutZoneB'>;
+
+/** The PvP battle `battleId`, ME on `side`, is seen Deploying and then ends with the raw `outcome`
+ *  and the whiteout zones `zones`; the rows `earlier` stay in the store beside it. */
+function playPvp(
+  m: Loaded,
+  battleId: bigint,
+  side: 'A' | 'B',
+  outcome: string,
+  zones: WhiteoutZones,
+  earlier: readonly StoreTacticalBattle[] = [],
+): void {
+  const store = m.session.store;
+  const raw = (out: string): StoreBattle =>
+    side === 'A'
+      ? anchor(battleId, out)
+      : {
+          ...anchor(battleId, out),
+          playerIdentity: PEER,
+          opponentIdentity: ME,
+          partyMonsterIds: [],
+          opponentMonsterIds: [P],
+        };
+  store.upsertMonster(ownMonster(P));
+  store.upsertBattle(raw('Ongoing'));
+  store.reconcileTacticalBattlesFromView([...earlier, tactical(battleId, 'Pvp', 'Deploying')]);
+  m.bf.refreshBattle();
+  expect(m.bf.deployPanel?.visible, 'fixture: the battle is seen before it ends').toBe(true);
+  store.upsertBattle(raw(outcome));
+  store.reconcileTacticalBattlesFromView([
+    ...earlier,
+    { ...tactical(battleId, 'Pvp', 'Finished'), ...zones },
+  ]);
+  m.bf.refreshBattle();
+}
+
+/** The results panel is shown with the title of `key`. */
+function expectResults(
+  m: Loaded,
+  el: HTMLElement,
+  key: 'battle.outcome.defeat' | 'battle.outcome.victory',
+): void {
+  expect(m.bf.resultsPanel?.visible, 'the results are shown').toBe(true);
+  expect(
+    el.querySelector('.tactics-results [data-testid="battle-title"]')?.textContent,
+    'the results title',
+  ).toBe(CATALOG_EN[key]);
+}
+
+/** The text of every whiteout line the results panel paints. */
+const whiteoutLines = (el: HTMLElement): string[] =>
+  [...el.querySelectorAll('.tactics-results li[data-line="whiteout"]')].map(
+    (li) => li.textContent ?? '',
+  );
 
 /** The wall clock while a feed runs: an epoch reading far from every performance.now() below. */
 const WALL_MS = 1_750_000_000_000;
@@ -947,6 +1041,135 @@ describe('shell/battleFrame', () => {
       expect(m.bf.resultsAwaitDrain).toBeNull();
       expect(m.bf.resultsPanel?.visible).toBe(true);
       expect(m.bf.tacticsBattle?.visible).toBe(false);
+    });
+
+    // kills: a whiteout read before the hold and lost, or dropped by the zone switch under it
+    it('results held for the playback across a whiteout into another zone show the whiteout line at the drain [wr261225-d.1]', async () => {
+      const { m, el } = await booted();
+      const mv = await import('./movement');
+      m.bf.installBattlePort(spyPort(BATTLE_UNDER_FRAMES));
+      standIn(m, 1);
+      mv.switchZone(1);
+      seedWildActive(m, 71n, [roundEvent(71n, 0)]);
+      m.bf.refreshBattle();
+      m.session.store.upsertBattle(anchor(71n, 'SideBWins', WILD));
+      m.session.store.reconcileTacticalBattlesFromView([
+        { ...tactical(71n, 'Wild', 'Finished'), whiteoutZoneA: 0 },
+      ]);
+      m.session.store.reconcileBattleEventsFromView([roundEvent(71n, 0), roundEvent(71n, 1)]);
+      m.bf.refreshBattle();
+      expect(m.bf.resultsAwaitDrain, 'fixture: the results wait').toBe(71n);
+      putOwnCharacter(m, 0);
+      mv.switchZone(0);
+      expect(mv.rawMap.zone_id, 'fixture: the zone switched').toBe(0);
+      m.bf.tacticsBattle?.skip();
+      m.bf.refreshBattle();
+      expectResults(m, el, 'battle.outcome.defeat');
+      expect(whiteoutLines(el)).toEqual([HEALED_IN_HOLLOW]);
+    });
+  });
+
+  describe('the whiteout line of the results', () => {
+    async function ready(zoneId: number): Promise<{ m: Loaded; el: HTMLElement }> {
+      const { m, el } = await booted();
+      m.bf.installBattlePort(spyPort(WORLD_OUTCOME));
+      standIn(m, zoneId);
+      return { m, el };
+    }
+
+    // kills: the place read from the character's zone, or zone 0 read as no whiteout
+    it('a lost battle that whited the player out names the zone of its own row, not the one the character still stands in [wr261225-d.1]', async () => {
+      const { m, el } = await ready(1);
+      playPvp(m, 31n, 'A', 'SideBWins', { whiteoutZoneA: 0 });
+      expect(m.session.store.ownCharacter(ME)?.row.zoneId, 'fixture: still in zone 1').toBe(1);
+      expectResults(m, el, 'battle.outcome.defeat');
+      expect(whiteoutLines(el)).toEqual([HEALED_IN_HOLLOW]);
+    });
+
+    // kills: a whiteout inferred from the loss
+    it('a lost battle whose row holds no whiteout zone shows the defeat and no whiteout line [wr261225-d.1]', async () => {
+      const { m, el } = await ready(0);
+      playPvp(m, 31n, 'A', 'SideBWins', {});
+      expectResults(m, el, 'battle.outcome.defeat');
+      expect(whiteoutLines(el)).toEqual([]);
+    });
+
+    // kills: the opponent's whiteout shown as the player's
+    it('a player on side B is not told of a whiteout of side A [wr261225-d.1]', async () => {
+      const { m, el } = await ready(0);
+      playPvp(m, 31n, 'B', 'SideAWins', { whiteoutZoneA: 0 });
+      expectResults(m, el, 'battle.outcome.defeat');
+      expect(whiteoutLines(el)).toEqual([]);
+    });
+
+    // kills: side A's key read for every player
+    it('a player on side B is told of the whiteout of side B [wr261225-d.1]', async () => {
+      const { m, el } = await ready(1);
+      playPvp(m, 31n, 'B', 'SideAWins', { whiteoutZoneB: 0 });
+      expectResults(m, el, 'battle.outcome.defeat');
+      expect(whiteoutLines(el)).toEqual([HEALED_IN_HOLLOW]);
+    });
+
+    // kills: a whiteout detected by a change of the character row
+    it('a whiteout that leaves the character row unchanged is still told [wr261225-d.1]', async () => {
+      const { m, el } = await ready(0);
+      const before = m.session.store.ownCharacter(ME)?.row;
+      playPvp(m, 31n, 'A', 'SideBWins', { whiteoutZoneA: 0 });
+      expect(m.session.store.ownCharacter(ME)?.row, 'fixture: the row never changed').toBe(before);
+      expect(whiteoutLines(el)).toEqual([HEALED_IN_HOLLOW]);
+    });
+
+    // kills: a line dropped by the switch, or by the refresh that follows it
+    it('the whiteout line stays through the switch into the zone the player was sent to [wr261225-d.1]', async () => {
+      const { m, el } = await ready(1);
+      const mv = await import('./movement');
+      mv.switchZone(1);
+      expect(mv.rawMap.zone_id, 'fixture: zone 1 is drawn').toBe(1);
+      playPvp(m, 31n, 'A', 'SideBWins', { whiteoutZoneA: 0 });
+      putOwnCharacter(m, 0);
+      mv.switchZone(0);
+      expect(mv.rawMap.zone_id, 'fixture: the zone switched').toBe(0);
+      m.bf.refreshBattle();
+      expectResults(m, el, 'battle.outcome.defeat');
+      expect(whiteoutLines(el)).toEqual([HEALED_IN_HOLLOW]);
+    });
+
+    // kills: the line of an earlier battle carried over, or read from any row in the store
+    it('the whiteout of an earlier battle is not told for a later loss without one [wr261225-d.1]', async () => {
+      const { m, el } = await ready(0);
+      playPvp(m, 30n, 'A', 'SideBWins', { whiteoutZoneA: 0 });
+      expect(whiteoutLines(el), 'fixture: told for its own battle').toEqual([HEALED_IN_HOLLOW]);
+      const earlier = { ...tactical(30n, 'Pvp', 'Finished'), whiteoutZoneA: 0 };
+      playPvp(m, 31n, 'A', 'SideBWins', {}, [earlier]);
+      expect(
+        [30n, 31n].map((id) => m.session.store.tacticalBattle(id)?.battleId),
+        'fixture: both rows are in the store',
+      ).toEqual([30n, 31n]);
+      expectResults(m, el, 'battle.outcome.defeat');
+      expect(whiteoutLines(el)).toEqual([]);
+    });
+
+    // kills: a line shown for every finished battle
+    it('a won battle whose row holds no whiteout zone shows no whiteout line [wr261225-d.1]', async () => {
+      const { m, el } = await ready(0);
+      playPvp(m, 31n, 'A', 'SideAWins', {});
+      expectResults(m, el, 'battle.outcome.victory');
+      expect(whiteoutLines(el)).toEqual([]);
+    });
+
+    // kills: a line held back unless the battle was lost (a double KO whites the winner out too)
+    it('a won battle that whited the player out shows the whiteout line [wr261225-d.1]', async () => {
+      const { m, el } = await ready(1);
+      playPvp(m, 31n, 'A', 'SideAWins', { whiteoutZoneA: 0 });
+      expectResults(m, el, 'battle.outcome.victory');
+      expect(whiteoutLines(el)).toEqual([HEALED_IN_HOLLOW]);
+    });
+
+    // kills: "undefined" printed, or the line dropped, for a zone the store has no name for
+    it('a whiteout to a zone with no name in the store names it by its id [wr261225-d.1]', async () => {
+      const { m, el } = await ready(0);
+      playPvp(m, 31n, 'A', 'SideBWins', { whiteoutZoneA: 9 });
+      expect(whiteoutLines(el)).toEqual([`You whited out ${EM_DASH} your party was healed at #9`]);
     });
   });
 

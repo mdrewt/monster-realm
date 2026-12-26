@@ -4739,6 +4739,8 @@ const BT7_COLUMNS_BATTLE_TACTICAL: &[&str] = &[
     "pending_pad_ms",
     "attack_damage_dealt_a",
     "attack_damage_dealt_b",
+    "whiteout_zone_a",
+    "whiteout_zone_b",
 ];
 
 const BT7_COLUMNS_BATTLE_UNIT: &[&str] = &[
@@ -6051,6 +6053,8 @@ mod acct_nh {
             pending_pad_ms: 400,
             attack_damage_dealt_a: 12,
             attack_damage_dealt_b: 9,
+            whiteout_zone_a: None,
+            whiteout_zone_b: None,
         }
     }
 

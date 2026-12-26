@@ -9083,6 +9083,8 @@ mod character_owner {
                 pending_pad_ms: 400,
                 attack_damage_dealt_a: 12,
                 attack_damage_dealt_b: 9,
+                whiteout_zone_a: None,
+                whiteout_zone_b: None,
             }
         }
 

@@ -1389,6 +1389,8 @@ fn seed_prior(w: &World<'_>, id: u64, player: Identity, outcome: BattleOutcome, 
         pending_pad_ms: 0,
         attack_damage_dealt_a: 7,
         attack_damage_dealt_b: 0,
+        whiteout_zone_a: None,
+        whiteout_zone_b: None,
     });
     w.events.seed(&BattleEvent {
         event_id: 9_000 + id,

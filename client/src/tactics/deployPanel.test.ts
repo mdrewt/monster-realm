@@ -1363,6 +1363,7 @@ describe('the battle frame switch (bt-12, BT12.1)', () => {
       // bt-15 increment B (type-only fixture update): the rating and reason lines, absent here.
       rating: null,
       endHow: null,
+      whiteoutPlace: null,
     };
 
     expect(switchTo(deploy), 'to the deploy panel: nothing is visible, nothing hidden').toEqual([]);

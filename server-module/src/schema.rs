@@ -1552,6 +1552,10 @@ pub struct BattleTactical {
     pub pending_pad_ms: u32,
     pub attack_damage_dealt_a: u32,
     pub attack_damage_dealt_b: u32,
+    #[default(None)]
+    pub whiteout_zone_a: Option<u32>,
+    #[default(None)]
+    pub whiteout_zone_b: Option<u32>,
 }
 
 /// PRIVATE deployed unit (design §8.1 `battle_unit`): `side` and `owner` are

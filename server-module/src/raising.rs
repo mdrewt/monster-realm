@@ -447,7 +447,7 @@ pub(crate) fn whiteout_destination(defs: &[HealLocationDef], zone: u32) -> Reloc
 /// The whiteout, asked for the identity of each side of a battle that has just finished
 /// (`tactics::finish`, after the HP write-back): `white_out_if_fainted_onto` over the shipped
 /// heal locations. Content that fails to load is logged and read as no heal location.
-pub(crate) fn white_out_if_fainted(ctx: &ReducerContext, player: Identity) {
+pub(crate) fn white_out_if_fainted(ctx: &ReducerContext, player: Identity) -> Option<Relocation> {
     let heal_locations = match crate::content_cache::cached_heal_locations() {
         Ok(defs) => defs.as_slice(),
         Err(e) => {
@@ -458,7 +458,7 @@ pub(crate) fn white_out_if_fainted(ctx: &ReducerContext, player: Identity) {
             &[]
         }
     };
-    white_out_if_fainted_onto(ctx, player, heal_locations);
+    white_out_if_fainted_onto(ctx, player, heal_locations)
 }
 
 /// A player whose party holds no conscious monster is healed in full, at no cost and with
@@ -474,19 +474,19 @@ pub(crate) fn white_out_if_fainted_onto(
     ctx: &ReducerContext,
     player: Identity,
     heal_locations: &[HealLocationDef],
-) {
+) -> Option<Relocation> {
     let Some(party) = lead_party_ids(ctx, player) else {
-        return;
+        return None;
     };
     let conscious = party.iter().any(|&monster_id| {
         let m = ctx.db.monster().monster_id().find(monster_id);
         m.is_some_and(|m| m.current_hp > 0)
     });
     if conscious {
-        return;
+        return None;
     }
     let Some(ch) = character_of(ctx, player) else {
-        return;
+        return None;
     };
     if let Err(e) = restore_party(ctx, player) {
         log::error!(
@@ -502,6 +502,7 @@ pub(crate) fn white_out_if_fainted_onto(
         to.tile_x,
         to.tile_y
     );
+    None // RED-STUB
 }
 
 // ===========================================================================
