@@ -1219,7 +1219,7 @@ describe('account session: the log', () => {
   });
 });
 
-// --- requestWorldTicket (rb-176) --------------------------------------------------------------
+// --- requestWorldTicket -----------------------------------------------------------------------
 
 describe('requestWorldTicket (rb-176)', () => {
   const ISSUER = 'http://localhost:4455';
@@ -1391,7 +1391,7 @@ describe('requestWorldTicket (rb-176)', () => {
   });
 });
 
-// --- AccountSession.forget (rb-176) -----------------------------------------------------------
+// --- AccountSession.forget --------------------------------------------------------------------
 
 describe('account session: forget (rb-176)', () => {
   /** How long after one honoured `forget` the next is not honoured. */

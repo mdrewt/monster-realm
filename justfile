@@ -286,7 +286,7 @@ world_tickets := "off"
 #
 # That app names no account service for worlds, so its pages ask for no world ticket: a world of
 # the spec would raise its account gate otherwise, and its module would ask an account service
-# on the internet. The world-ticket tests (`e2e/steam.spec.ts`, `rb-176`) need an app that names
+# on the internet. The world-ticket tests of `e2e/steam.spec.ts` need an app that names
 # one, so they run against the Electron bundles built again with `MR_WORLD_ISSUER` and
 # `MR_WORLD_CLIENT_ID` set to the run's account service, and skip everywhere else. With no `args`
 # under Electron the recipe runs them first; `world_tickets=on` runs `args` (which it then needs)
