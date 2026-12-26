@@ -1280,6 +1280,53 @@ describe('RemoteWatcher: the moves left after a placing where due', () => {
     expect(drawAt(w, 1290).x).toBe(2);
     expect(drawAt(w, 1400).x).toBeCloseTo(2.5, 9);
   });
+
+  it('a step and a turn left by a placing before their slots both start on their slots, over their full durations [rb-173 C2.1 due]', () => {
+    const w = atRest();
+    w.row(row(2, 1, { held: false, slotMs: 800, writtenAtMs: 790 }));
+    w.row(row(3, 1, { held: false, slotMs: 1300, writtenAtMs: 990 }));
+    w.row(row(3, 1, { held: false, facing: 'North', slotMs: 1500, writtenAtMs: 995 }));
+    // Behind the two late steps, the third would start at 1359 and the turn at 1539.
+    expect(drawAt(w, 999).why.branch).not.toBe('place');
+    const d = drawAt(w, 1010);
+    expect(d.why.branch).toBe('place');
+    expect([d.x, d.y]).toEqual([2, 1]);
+    expect(stepsOf(d)).toEqual([[2, 3, 1300, 1300, STEP_MS, false]]);
+    const turn = moveIn(d, (m) => m.kind === 'turn', 'turn');
+    expect([turn.dir, turn.slotMs, turn.startMs, turn.durationMs, turn.compressed]).toEqual([
+      'North',
+      1500,
+      1500,
+      TURN_MS,
+      false,
+    ]);
+  });
+
+  it('the first frame after a gap places a remote whose scheduled steps end 2 tiles from its due tile, though the frame before drew it on that tile [rb-173 C2.1 due]', () => {
+    const w = new RemoteWatcher(OPTS);
+    w.row(row(0, 0, { held: false, slotMs: 0 }));
+    drawAt(w, 100);
+    w.event(ev('Move', 0, 0, 600));
+    w.row(row(2, 0, { held: true, slotMs: 800, writtenAtMs: 810 }));
+    const before = drawAt(w, 500);
+    expect([before.x, before.y]).toEqual([0, 0]);
+    expect(stepsOf(before)).toEqual([
+      [0, 1, 600, 600, STEP_MS, false],
+      [1, 2, 800, 800, STEP_MS, false],
+    ]);
+    // No frame until 3000: the walk East ends on (2,0), and a walk back West ends on (0,0) at 1950.
+    w.event(ev('StopReleased', 2, 0, 1000));
+    w.event(ev('Turn', 2, 0, 1400, { dir: 'West' }));
+    w.event(ev('Move', 2, 0, 1550, { dir: 'West', prevDir: 'West' }));
+    w.event(ev('StopReleased', 0, 0, 1950, { dir: 'West', prevDir: 'West' }));
+    const d = drawAt(w, 3000);
+    expect([d.x, d.y, d.facing, d.why.branch]).toEqual([0, 0, 'West', 'place']);
+    expect(d.why.knownMoves).toEqual([]);
+    for (const f of drawFrames(w, 3000 + FRAME_60, 3600)) {
+      expect([f.d.x, f.d.y], `at ${f.t}`).toEqual([0, 0]);
+      expect(f.d.why.branch, `at ${f.t}`).not.toBe('place');
+    }
+  });
 });
 
 describe('RemoteWatcher: an event with `from` behind the known tile or off the line of prevDir', () => {
