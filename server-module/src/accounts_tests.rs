@@ -1126,12 +1126,9 @@ fn player_dialogue_state_basis_names_both_sys_records_rb170() {
     }
 }
 
-/// The `world_account` basis says what the owner's drop keeps: every clause that mentions the
-/// drop carries the character-owner exception, and the basis names the drop's delist and the
-/// re-check's handle replace.
-///
-/// kills: a basis that says the drop deletes the row with no exception, alone or beside a
-/// clause that states it; one that leaves out the delist or the replace.
+/// The `world_account` basis says what the owner's drop keeps: every clause that mentions a
+/// drop carries the character-owner exception, a drop clause names the delist, and a clause
+/// names the re-check's handle replace.
 #[test]
 fn world_account_basis_states_what_the_owners_drop_keeps_rb170() {
     let manifest: &[DataLifecycleEntry] = DATA_LIFECYCLE_MANIFEST;
@@ -1143,23 +1140,27 @@ fn world_account_basis_states_what_the_owners_drop_keeps_rb170() {
 
     let drop_clauses: Vec<&str> = basis
         .split(';')
-        .filter(|clause| clause.contains("owner's drop"))
+        .filter(|clause| clause.contains("drop"))
         .collect();
     assert!(
-        !drop_clauses.is_empty(),
+        drop_clauses
+            .iter()
+            .any(|clause| clause.contains("owner's drop")),
         "the `world_account` basis does not mention the owner's drop: {basis}"
     );
-    for clause in drop_clauses {
+    for clause in &drop_clauses {
         assert!(
             clause.contains("owns a character") && clause.contains("keeps the row"),
-            "a clause on the owner's drop leaves out that an identity that owns a character \
-             keeps the row: {clause}"
+            "a clause on the drop leaves out that an identity that owns a character keeps the \
+             row: {clause}"
         );
     }
     assert!(
-        basis.contains("off the host's list"),
-        "the `world_account` basis does not say the drop takes the account off the host's \
-         list: {basis}"
+        drop_clauses
+            .iter()
+            .any(|clause| clause.contains("off the host's list")),
+        "no drop clause of the `world_account` basis says the drop takes the handle off the \
+         host's list: {basis}"
     );
     assert!(
         basis

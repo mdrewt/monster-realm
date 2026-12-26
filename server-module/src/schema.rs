@@ -2256,11 +2256,11 @@ pub struct WorldName {
 /// this world. PRIVATE. Written only by `world_binding.rs`. The owner's `set_world_allowlist`
 /// replaces the list. A change to `Allowlist` adds the handles of the identities the previous
 /// rule admitted, and a ticket check of the owner's identity under `Allowlist` adds that
-/// identity's. A re-check, the host's own included, answered under a newer handle that no other
-/// identity holds puts it in the listed one's place. The erase sweep (`accounts::erase_all`)
-/// takes the erased identity's handle off. So does the owner's drop of an identity that owns a
-/// character, which keeps that identity's `world_account` row; the owner identity's own handle
-/// stays listed.
+/// identity's. When a re-check, the host's own included, is answered under a newer handle that
+/// no other identity holds, that handle replaces the listed one. The erase sweep
+/// (`accounts::erase_all`) takes the erased identity's handle off. The owner's drop of an
+/// identity that owns a character keeps its `world_account` row, and takes its handle off
+/// unless that identity is the owner's own.
 #[spacetimedb::table(accessor = world_allowlist)]
 pub struct WorldAllowlist {
     #[primary_key]
@@ -2337,7 +2337,7 @@ pub const DATA_LIFECYCLE_MANIFEST: &[DataLifecycleEntry] = &[
     DataLifecycleEntry {
         table: "player_dialogue_state",
         policy: DeletionPolicy::Erase,
-        basis: "owned single-player NPC dialogue progress, and in `flags` the server's own records: `sys:starter_claimed`, which bars another starter grant, and `sys:name:` followed by the profile name the player set; deleted outright at cascade time; a guest claim gives the account the row and leaves the retired guest one with the starter marker and the done quests, without the name",
+        basis: "owned single-player NPC dialogue progress, and in `flags` the server's own records: `sys:starter_claimed`, which bars another starter grant, and `sys:name:` followed by the profile name the player set; deleted outright at cascade time; a guest claim moves the row to the account and leaves the retired guest a row with the starter marker and the done quests, without the name; the account's deletion does not erase that guest row",
         exportable: true,
     },
     DataLifecycleEntry {
@@ -2487,7 +2487,7 @@ pub const DATA_LIFECYCLE_MANIFEST: &[DataLifecycleEntry] = &[
     DataLifecycleEntry {
         table: "world_account",
         policy: DeletionPolicy::Erase,
-        basis: "the handle of the account an identity plays under in this world and whether it owns the game, deleted outright at cascade time; a guest claim deletes the retired guest's row and moves none; the identity's own unbind deletes it too, and so does the owner's drop unless the identity owns a character: then the drop keeps the row and takes its handle off the host's list, the owner identity's own handle excepted; a re-check answered under a newer handle that no other identity holds replaces the row, and its handle where the host's list holds it; exported as what the world holds about the player's account",
+        basis: "the handle of the account an identity plays under in this world and whether it owns the game, deleted outright at cascade time; a guest claim deletes the retired guest's row and moves none; a ticket check of the same account from another identity moves the row to that identity; the identity's own unbind deletes it too, and so does the owner's drop unless the identity owns a character: then the drop keeps the row and takes its handle off the host's list, the owner identity's own handle excepted; a re-check answered under a newer handle that no other identity holds replaces the row, and its handle where the host's list holds it; exported as what the world holds about the player's account",
         exportable: true,
     },
     DataLifecycleEntry {
