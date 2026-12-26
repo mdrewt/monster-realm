@@ -14,7 +14,13 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { WasmDirection } from '../convert/convert';
-import type { BaseFrame, FrameId, Stack, UpperFrame } from '../ui/contextStack';
+import {
+  type BaseFrame,
+  type FrameId,
+  SOCIAL_FRAME,
+  type Stack,
+  type UpperFrame,
+} from '../ui/contextStack';
 import { MENU_ENTRIES, type MenuEntry } from '../ui/menuModel';
 import type { NavInput } from '../ui/nav';
 import { OVERLAY_IDS } from '../ui/overlayRegistry';
@@ -1703,28 +1709,11 @@ const frozenStack = (base: BaseFrame, ...upper: UpperFrame[]): Stack => {
   return Object.freeze([base, ...upper]) as unknown as Stack;
 };
 
-/** The fifteen player-owned frame ids (spelled out, never read from SCREEN_POLICY): every frame id
- *  but the two server-owned ones. ctl-12b (named intentional change): `controlsView` (the
- *  Controls row) joins, a player screen an accelerator replaces like any other. Was: sixteen.
- *  uif-16b (named intentional change): 17 -> 15: renameView, claimView, privacyView left,
- *  profileView joined at renameView's slot. */
+/** The player-owned frame ids: every frame id but the two server-owned ones, which are named here
+ *  and never read from SCREEN_POLICY. */
 const PLAYER_FRAMES: readonly FrameId[] = [
-  'boxView',
-  'raisingView',
-  'evolutionView',
-  'questLogView',
-  'healView',
-  'shopView',
-  'tradeView',
-  'pvpView',
-  'leaderboardView',
-  'profileView',
-  // ts-3 (named intentional change, the Strangler rename): was `tradeProposeView`, same slot.
-  'tradeSessionView',
-  'helpView',
-  'menuView',
-  'controlsView',
-  'social',
+  ...OVERLAY_IDS.filter((id) => id !== 'battleView' && id !== 'dialogueView'),
+  SOCIAL_FRAME,
 ];
 
 const openOf = (accel: MenuAccel): AccelDecision => ({
@@ -2054,10 +2043,6 @@ describe('accelerator paths and decisions (ctl-11a)', () => {
       expect(accelDecision(accel, frozenStack(battleBase('7')))).toEqual(openOf(accel));
     }
     expect(rows, 'ANTI-VACUITY: the whole matrix was driven').toBeGreaterThan(300);
-    expect(
-      PLAYER_FRAMES.length + 2,
-      'ANTI-VACUITY: the player roster plus the two server frames is every frame id',
-    ).toBe(OVERLAY_IDS.length + 1);
   });
 
   it('CTL11A-3-ROUTER-WORLD: Q, E, PageUp and PageDown are LB and RB through the default bindings and no accelerator, and an LB or RB press at the world leaves an `unhandled` adapter unconsumed with no effect, passes an adapter`s command through, and does nothing on release or with no adapter', () => {

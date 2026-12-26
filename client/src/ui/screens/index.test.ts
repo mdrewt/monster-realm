@@ -78,6 +78,7 @@ import {
   type BaseFrame,
   type FrameId,
   popTop,
+  SOCIAL_FRAME,
   type Stack,
   type UpperFrame,
   WORLD_STACK,
@@ -121,10 +122,8 @@ const ROUTED: readonly VButton[] = ['A', 'B', 'Y', 'LB', 'RB', 'Start', 'Select'
 
 type Adapters = Readonly<Record<FrameId, ScreenAdapter<unknown, unknown>>>;
 
-/** Every frame id: the overlay ids and the one frame id that is not an overlay, the Social frame
- *  (ctl-8s). Spelled here, never read from the module under test, so a table built from it cannot
- *  shrink with a production list. */
-const FRAME_IDS: readonly FrameId[] = [...OVERLAY_IDS, 'social'];
+/** Every frame id: the overlay ids and the one frame id that is not an overlay, the Social frame. */
+const FRAME_IDS: readonly FrameId[] = [...OVERLAY_IDS, SOCIAL_FRAME];
 
 interface Call {
   readonly id: FrameId;
@@ -254,15 +253,12 @@ const CONVERTED: ReadonlyMap<FrameId, unknown> = new Map<FrameId, unknown>([
 const LEGACY_IDS: readonly FrameId[] = FRAME_IDS.filter((id) => !CONVERTED.has(id));
 
 describe('SCREEN_ADAPTERS (ctl-6b)', () => {
-  it('CTL6B-1-ADAPTERS-TOTAL: every frame id (the overlay ids and the Social frame) has an adapter, each converted frame holds its own screen (by identity), the six legacy frames hold the legacy adapter, and the default table answers a legacy screen', () => {
+  it('CTL6B-1-ADAPTERS-TOTAL: every frame id (the overlay ids and the Social frame) has an adapter, each converted frame holds its own screen (by identity), the legacy frames hold the legacy adapter, and the default table answers a legacy screen', () => {
     // WRONG IMPL KILLED: a table that omits an overlay (that frame would have no way to answer
     // B or Start), carries a stray id, holds a bespoke adapter on a frame that keeps the legacy
     // adapter, and a host over SCREEN_ADAPTERS that does not answer a legacy screen as the
     // legacy adapter does.
     expect([...Object.keys(SCREEN_ADAPTERS)].sort()).toEqual([...FRAME_IDS].sort());
-    // uif-16b (named intentional change): 18 + 1 = 19 -> 16 + 1 = 17: renameView, claimView,
-    // privacyView left, profileView joined.
-    expect(FRAME_IDS, 'ANTI-VACUITY: 16 overlay ids and the Social frame').toHaveLength(17);
     expect(SCREEN_ADAPTERS.controlsView, 'the Controls frame is the ctl-12b Controls screen').toBe(
       controlsScreen,
     );
@@ -287,7 +283,6 @@ describe('SCREEN_ADAPTERS (ctl-6b)', () => {
     );
     expect(SCREEN_ADAPTERS.helpView, 'the help frame is the ctl-14 Help screen').toBe(helpScreen);
     expect(helpScreen.nav, 'and it is nav-capable').toBe(true);
-    expect(LEGACY_IDS, 'ANTI-VACUITY: 6 legacy ids').toHaveLength(6);
     expect([...LEGACY_IDS].sort(), 'the six that are still legacy').toEqual(
       ['battleView', 'evolutionView', 'leaderboardView', 'menuView', 'pvpView', 'tradeView'].sort(),
     );

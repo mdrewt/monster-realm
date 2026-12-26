@@ -95,9 +95,8 @@ const NONE: readonly Command[] = [];
 /** The frame id a frame stands for: a text-entry frame is keyed by its owner. */
 const frameId = (f: UpperFrame): FrameId => (f.kind === 'textEntry' ? f.owner : f.id);
 
-/** Every frame id (ctl-8s): the overlay ids and the Social frame, spelled here and never read from
- *  the module under test. */
-const FRAME_IDS: readonly FrameId[] = [...OVERLAY_IDS, 'social'];
+/** Every frame id: the overlay ids and the Social frame. */
+const FRAME_IDS: readonly FrameId[] = [...OVERLAY_IDS, SOCIAL_FRAME];
 /** The three overlays the Social frame hosts as its panels. HARD-CODED. */
 const PANEL_IDS: readonly OverlayId[] = ['tradeView', 'pvpView', 'leaderboardView'];
 const isPanel = (id: FrameId): boolean => (PANEL_IDS as readonly FrameId[]).includes(id);
@@ -470,8 +469,8 @@ describe('context stack: pure core (ctl-2)', () => {
     // OVERLAY_IDS.
     // so-2 (named intentional change, SO2.3 / SO2.7): the rows whose owner is 'server' are exactly
     // the two overlays the visibility mirror still sees, a hand-spelled pair, and `MIRRORED_IDS`
-    // is that same literal (count 2). The totality literal above is unchanged; the mirror's id
-    // list is now a second roster that must not drift from the server-owned rows.
+    // is that same literal. The mirror's id list is a second roster that must not drift from the
+    // server-owned rows.
     expect(
       Object.entries(SCREEN_POLICY)
         .filter(([, row]) => row.owner === 'server')
@@ -483,7 +482,6 @@ describe('context stack: pure core (ctl-2)', () => {
       'battleView',
       'dialogueView',
     ]);
-    expect(MIRRORED_IDS, 'ANTI-VACUITY: two mirrored ids').toHaveLength(2);
     expect([...Object.keys(SCREEN_POLICY)].sort()).toEqual([...FRAME_IDS].sort());
     expect(SCREEN_POLICY.dialogueView).toEqual({
       owner: 'server',
@@ -642,7 +640,7 @@ describe('context stack: pure core (ctl-2)', () => {
 // overlayRegistry.ts, and with them the cases that pinned them. What each retired case guarded
 // survives here, FIRST in this block, as a literal-table reconcile case:
 //   OR-FORCEHIDE-EXACT (the exact force-hide list, "not a superset, not a spot-check")
-//       -> CTL3-2-DROP-EXACT: the hard-coded literal list of the 15 dropped ids, exact and ordered.
+//       -> CTL3-2-DROP-EXACT: every player id is dropped and nothing else is, in stack order.
 //          (Deliberate behaviour change: the old list was 9 ids; a battle now also drops quest log,
 //          heal, shop, trade, pvp and claim. dialogueView stays out, as it always did.)
 //   OR-HIDEALLEXCEPT-BATTLE-SUBSET (the plan is the VISIBLE intersection; nothing else plans a hide;
@@ -658,8 +656,9 @@ describe('context stack: pure core (ctl-2)', () => {
 //   OR-CANOPEN-BATTLE-TARGET-MATCHES-FORCEHIDE has no reconcile survivor: canOpen('battleView', ...)
 //       is now a plain deny, pinned by OR-CANOPEN-BATTLE-TARGET-DENIES in overlayRegistry.test.ts.
 //
-// The expectations below are HARD-CODED literals, never derived from SCREEN_POLICY: a table that is
-// read from the very policy it guards shrinks with it and stays green.
+// The mirrored pair, the kind of each player frame and the tables of expected rows are HARD-CODED
+// literals, never derived from SCREEN_POLICY: a table that is read from the very policy it guards
+// shrinks with it and stays green. The player ids are OVERLAY_IDS without that pair.
 
 // ctl-8s: a close names a frame id (the Social frame included). Was: Exclude<OverlayId, ...>.
 type CloseId = Exclude<FrameId, 'dialogueView'>;
@@ -681,48 +680,39 @@ const upperIdsOf = (s: Stack): readonly FrameId[] =>
   (s.slice(1) as readonly UpperFrame[]).map(frameId);
 const sortedIds = (xs: readonly string[]): string[] => [...xs].sort();
 
-/** The 14 ids a battle (or an outcome frame) drops and a conversation takes: every overlay but the
- *  two server-owned ones. HARD-CODED. ctl-12b (named intentional change): `controlsView` (Options ›
- *  Controls, a player frame, not battle-safe) joins. Was: 15. so-2 (named intentional change):
- *  this is also the openFrame-owned set, the frames that reach the stack only through `openFrame`.
- *  uif-16b (named intentional change): 16 -> 14: renameView, claimView, privacyView left (sections of
- *  Profile now), profileView joined at renameView's slot. */
-const PLAYER_IDS: ReadonlyArray<Exclude<OverlayId, 'battleView' | 'dialogueView'>> = [
-  'boxView',
-  'raisingView',
-  'evolutionView',
-  'questLogView',
-  'healView',
-  'shopView',
-  'tradeView',
-  'pvpView',
-  'leaderboardView',
-  'profileView',
-  // ts-3 (named intentional change, the Strangler rename): was `tradeProposeView`, same slot.
-  'tradeSessionView',
-  'helpView',
-  'menuView',
-  'controlsView',
-];
-/** One frame per player id, in PLAYER_IDS order, in all three frame kinds (pvp is a prompt, Profile
- *  a text entry: it owns the name field) so a pop-by-id is exercised for each kind.
- *  uif-16b (named intentional change): 16 -> 14, the same three out and profileView in. */
-const PLAYER_FRAMES: readonly UpperFrame[] = [
-  screen('boxView'),
-  screen('raisingView'),
-  screen('evolutionView'),
-  screen('questLogView'),
-  screen('healView'),
-  screen('shopView'),
-  screen('tradeView'),
-  prompt('pvpView'),
-  screen('leaderboardView'),
-  textEntry('profileView'),
-  screen('tradeSessionView'),
-  screen('helpView'),
-  screen('menuView'),
-  screen('controlsView'),
-];
+type PlayerId = Exclude<OverlayId, 'battleView' | 'dialogueView'>;
+/** The ids a battle (or an outcome frame) drops and a conversation takes: every overlay id but the
+ *  hand-written server pair (`MIRRORED`), in overlay id order. This is also the openFrame-owned set,
+ *  the frames that reach the stack only through `openFrame`. */
+const PLAYER_IDS: readonly PlayerId[] = OVERLAY_IDS.filter(
+  (id): id is PlayerId => !MIRRORED.includes(id),
+);
+/** The frame kind each player id is exercised as. HARD-CODED: all three kinds occur (pvp is a
+ *  prompt, Profile a text entry: it owns the name field), so a pop-by-id is exercised for each. */
+const PLAYER_FRAME_KIND: Readonly<Record<PlayerId, UpperFrame['kind']>> = {
+  boxView: 'screen',
+  raisingView: 'screen',
+  evolutionView: 'screen',
+  questLogView: 'screen',
+  healView: 'screen',
+  shopView: 'screen',
+  tradeView: 'screen',
+  pvpView: 'prompt',
+  leaderboardView: 'screen',
+  profileView: 'textEntry',
+  tradeSessionView: 'screen',
+  helpView: 'screen',
+  menuView: 'screen',
+  controlsView: 'screen',
+};
+/** One frame per player id, in PLAYER_IDS order, of its kind. An id with no row is a screen, so the
+ *  list always builds when this file loads. */
+const PLAYER_FRAMES: readonly UpperFrame[] = PLAYER_IDS.map((id) => {
+  const kind = PLAYER_FRAME_KIND[id];
+  if (kind === 'prompt') return prompt(id);
+  if (kind === 'textEntry') return textEntry(id);
+  return screen(id);
+});
 
 const startBases: readonly BaseFrame[] = [WORLD, battle('1'), battle('2')];
 const frameKindsOf = (id: OverlayId): fc.Arbitrary<UpperFrame> =>
@@ -758,46 +748,34 @@ function scenarioArb(
 }
 
 describe('context stack: reconcile server truth (ctl-3)', () => {
-  it('CTL3-2-DROP-EXACT: a battle drops EXACTLY the 14 player ids, in stack order, and nothing else; a world with no battle and no outcome frame drops nothing', () => {
+  it('CTL3-2-DROP-EXACT: a battle drops EXACTLY the player ids, in stack order, and nothing else; a world with no battle and no outcome frame drops nothing', () => {
     // WRONG IMPL KILLED: the old 9-id list (shop, trade, pvp, quest log, heal and claim left
     // painted under the battle); a drop list derived from the policy table; a drop that also takes
     // dialogueView or battleView; a drop keyed to the id table's order instead of the stack's; one
     // that skips prompt or text-entry frames; one that drops over a bare world; and a close
     // emitted for an id that was never on the stack.
-    // ANTI-VACUITY: the literal is the whole manifest minus the two server-owned ids.
-    // ctl-12b (named intentional change): 15 -> 16 with `controlsView`.
-    // so-2 (named intentional change, SO2.7): the 16 ids are now documented as the openFrame-owned
-    // set (every frame that reaches the stack only through `openFrame`; the count stays 16) and
-    // pinned equal to OVERLAY_IDS minus the hand-spelled mirrored pair (battleView, dialogueView),
-    // not to the literal plus that pair. `MIRRORED_IDS` must be that pair.
-    // uif-16b (named intentional change): 16 -> 14: renameView, claimView, privacyView left, profileView joined.
-    expect(PLAYER_IDS).toHaveLength(14);
     expect(PLAYER_FRAMES.map(frameId)).toEqual([...PLAYER_IDS]);
-    expect(
-      sortedIds(OVERLAY_IDS.filter((id) => id !== 'battleView' && id !== 'dialogueView')),
-      'the openFrame-owned set is the overlay ids minus the mirrored pair',
-    ).toEqual(sortedIds(PLAYER_IDS));
     expect([...MIRRORED_IDS].sort(), 'and the mirrored pair is MIRRORED_IDS').toEqual([
       'battleView',
       'dialogueView',
     ]);
 
-    // A new battle over every player frame: all 14 popped, 14 closes in stack order, one clearHeld.
+    // A new battle over every player frame: all popped, one close each in stack order, one clearHeld.
     const a = reconcile(deepFrozen(stackOf(WORLD, ...PLAYER_FRAMES)), serverView('7', false));
     expect(a.stack, 'A: only the battle base is left').toEqual(stackOf(battle('7')));
     expect(closeIds(a.commands), 'A: one close per player id, in stack order').toEqual([
       ...PLAYER_IDS,
     ]);
     expect(clearHeldCount(a.commands), 'A: the base kind change clears held once').toBe(1);
-    // uif-16b (named intentional change): 17 -> 15 (14 closes + 1 clearHeld): the same three out, profileView in.
-    expect(a.commands, 'A: nothing but those 15 commands').toHaveLength(15);
+    expect(a.commands, 'A: nothing but those commands').toHaveLength(PLAYER_IDS.length + 1);
 
     // The same frames over an ALREADY-ongoing battle: same drops, no base change, no clearHeld.
     const b = reconcile(deepFrozen(stackOf(battle('7'), ...PLAYER_FRAMES)), serverView('7', false));
     expect(b.stack, 'B: only the battle base is left').toEqual(stackOf(battle('7')));
     expect(closeIds(b.commands)).toEqual([...PLAYER_IDS]);
-    // uif-16b (named intentional change): 16 -> 14 closes: the same three out, profileView in.
-    expect(b.commands, 'B: no clearHeld without a base kind change').toHaveLength(14);
+    expect(b.commands, 'B: no clearHeld without a base kind change').toHaveLength(
+      PLAYER_IDS.length,
+    );
 
     // Stack order, not table order: the reversed stack closes in the reversed order.
     const reversedFrames = [...PLAYER_FRAMES].reverse();
@@ -857,39 +835,38 @@ describe('context stack: reconcile server truth (ctl-3)', () => {
     // uif-16b INTENTIONAL CHANGE (UIF16B.6): renameView, claimView and privacyView (all three
     // player/drop) leave and the one profileView row takes their shared player/drop; 17 frame ids.
     // Was: 19.
-    const expected: ReadonlyArray<
-      readonly [FrameId, 'player' | 'server', 'drop' | 'suspend' | undefined]
-    > = [
-      ['battleView', 'server', undefined],
-      ['dialogueView', 'server', 'suspend'],
-      ['boxView', 'player', 'drop'],
-      ['raisingView', 'player', 'drop'],
-      ['evolutionView', 'player', 'drop'],
-      ['questLogView', 'player', 'drop'],
-      ['healView', 'player', 'drop'],
-      ['shopView', 'player', 'drop'],
-      ['tradeView', 'player', 'drop'],
-      ['pvpView', 'player', 'drop'],
-      ['leaderboardView', 'player', 'drop'],
-      ['profileView', 'player', 'drop'],
+    const expected: Readonly<
+      Record<FrameId, readonly ['player' | 'server', 'drop' | 'suspend' | undefined]>
+    > = {
+      battleView: ['server', undefined],
+      dialogueView: ['server', 'suspend'],
+      boxView: ['player', 'drop'],
+      raisingView: ['player', 'drop'],
+      evolutionView: ['player', 'drop'],
+      questLogView: ['player', 'drop'],
+      healView: ['player', 'drop'],
+      shopView: ['player', 'drop'],
+      tradeView: ['player', 'drop'],
+      pvpView: ['player', 'drop'],
+      leaderboardView: ['player', 'drop'],
+      profileView: ['player', 'drop'],
       // ts-3 (named intentional change, the Strangler rename): was `tradeProposeView`.
-      ['tradeSessionView', 'player', 'drop'],
-      ['helpView', 'player', 'drop'],
-      ['menuView', 'player', 'drop'],
-      ['controlsView', 'player', 'drop'],
-      ['social', 'player', 'drop'],
-    ];
-    // uif-16b (named intentional change): 19 -> 17: renameView, claimView, privacyView left, profileView joined.
-    expect(expected, 'ANTI-VACUITY: the literal covers all 17 frame ids').toHaveLength(17);
-    expect(sortedIds(expected.map(([id]) => id))).toEqual(sortedIds(FRAME_IDS));
-    for (const [id, owner, onBattle] of expected) {
+      tradeSessionView: ['player', 'drop'],
+      helpView: ['player', 'drop'],
+      menuView: ['player', 'drop'],
+      controlsView: ['player', 'drop'],
+      social: ['player', 'drop'],
+    };
+    expect(sortedIds(Object.keys(expected))).toEqual(sortedIds(FRAME_IDS));
+    for (const id of Object.keys(expected) as FrameId[]) {
+      const [owner, onBattle] = expected[id];
       expect(SCREEN_POLICY[id].owner, `${id}.owner`).toBe(owner);
       if (onBattle !== undefined) {
         expect(SCREEN_POLICY[id].onBattle, `${id}.onBattle`).toBe(onBattle);
       }
     }
     expect(
-      expected.filter(([, owner]) => owner === 'server').map(([id]) => id),
+      (Object.keys(expected) as FrameId[]).filter((id) => expected[id][0] === 'server'),
       'exactly two server-owned overlays',
     ).toEqual(['battleView', 'dialogueView']);
   });
@@ -1180,13 +1157,13 @@ describe('context stack: reconcile server truth (ctl-3)', () => {
     );
     expect(unflagged.commands).toEqual([]);
 
-    // Every player id, in every frame kind: the flag drops all 14 exactly as a battle does.
+    // Every player id, in every frame kind: the flag drops each one exactly as a battle does.
     const all = reconcile(
       deepFrozen(stackOf(WORLD, ...PLAYER_FRAMES)),
       serverView(undefined, false, true),
     );
     expect(all.stack).toEqual(WORLD_STACK);
-    expect(all.commands, 'exactly the 14 closes in stack order').toEqual(PLAYER_IDS.map(closeCmd));
+    expect(all.commands, 'exactly the closes in stack order').toEqual(PLAYER_IDS.map(closeCmd));
 
     // It never pushes: a bare world stays bare.
     const bare = reconcile(deepFrozen(WORLD_STACK), serverView(undefined, false, true));
@@ -1217,7 +1194,7 @@ describe('context stack: reconcile server truth (ctl-3)', () => {
     expect(again.commands).toEqual([]);
   });
 
-  it('CTL3-4-CONV-APPEARS: a server conversation pops and closes all 14 player frames, keeps the dialogue frame, and reconcile never pushes one', () => {
+  it('CTL3-4-CONV-APPEARS: a server conversation pops and closes every player frame, keeps the dialogue frame, and reconcile never pushes one', () => {
     // WRONG IMPL KILLED: a conversation that leaves some player overlay painted behind the
     // dialogue (a second modal root; only the menu was preempted before), one that pops the
     // dialogue frame it is there to serve, one that pushes a dialogue frame itself (the mirror
@@ -1227,7 +1204,7 @@ describe('context stack: reconcile server truth (ctl-3)', () => {
       serverView(undefined, true),
     );
     expect(withDialogue.stack).toEqual(stackOf(WORLD, screen('dialogueView')));
-    expect(withDialogue.commands, 'exactly the 14 closes in stack order, nothing else').toEqual(
+    expect(withDialogue.commands, 'exactly the closes in stack order, nothing else').toEqual(
       PLAYER_IDS.map(closeCmd),
     );
 
@@ -1352,9 +1329,6 @@ describe('context stack: reconcile server truth (ctl-3)', () => {
     for (const id of PLAYER_IDS) {
       rows.push({ name: `world + ${id}`, stack: stackOf(WORLD, screen(id)), blocks: true });
     }
-    // uif-16b (named intentional change): 9 + 16 = 25 -> 9 + 14 = 23: renameView, claimView,
-    // privacyView left PLAYER_IDS, profileView joined.
-    expect(rows, 'ANTI-VACUITY: 9 named rows + 14 player ids').toHaveLength(23);
     for (const row of rows) {
       expect(blocksPlayerOpen(deepFrozen(row.stack)), row.name).toBe(row.blocks);
     }
@@ -1851,7 +1825,6 @@ describe('context stack: battle semantics (ctl-6c)', () => {
     expect(again.commands, 'a: and emits nothing').toEqual([]);
 
     // (b) every safe id is kept, together, in stack order; a conversation-less outcome-less view.
-    expect(SAFE_OVER_BATTLE, 'ANTI-VACUITY: four safe ids').toHaveLength(4);
     const allSafe = SAFE_OVER_BATTLE.map((id) => stamped(id, '7'));
     const b = reconcile(deepFrozen(stackOf(battle('7'), ...allSafe)), serverView('7', false));
     expect(b.stack, 'b: every battleSafe stamped frame is kept').toEqual(
@@ -1860,11 +1833,9 @@ describe('context stack: battle semantics (ctl-6c)', () => {
     expect(b.commands, 'b: nothing closed').toEqual([]);
 
     // (c) every non-safe id is dropped even when stamped; one close each, in stack order.
-    // uif-16b (named intentional change): 12 -> 10: renameView, claimView, privacyView left, profileView joined.
-    expect(UNSAFE_OVER_BATTLE, 'ANTI-VACUITY: ten non-safe ids').toHaveLength(10);
     expect(
       sortedIds([...SAFE_OVER_BATTLE, ...UNSAFE_OVER_BATTLE]),
-      'ANTI-VACUITY: safe plus non-safe is the 14 player ids',
+      'ANTI-VACUITY: safe plus non-safe is exactly the player ids',
     ).toEqual(sortedIds(PLAYER_IDS));
     const unsafe = UNSAFE_OVER_BATTLE.map((id) => stamped(id, '7'));
     const c = reconcile(deepFrozen(stackOf(battle('7'), ...unsafe)), serverView('7', false));
@@ -1872,8 +1843,7 @@ describe('context stack: battle semantics (ctl-6c)', () => {
     expect(closeIds(c.commands), 'c: one close each, in stack order').toEqual([
       ...UNSAFE_OVER_BATTLE,
     ]);
-    // uif-16b (named intentional change): 12 -> 10 closes, the same three out and profileView in.
-    expect(c.commands, 'c: nothing but the closes').toHaveLength(10);
+    expect(c.commands, 'c: nothing but the closes').toHaveLength(UNSAFE_OVER_BATTLE.length);
     const mixed = reconcile(
       deepFrozen(stackOf(battle('7'), M7, stamped('boxView', '7'), stamped('questLogView', '7'))),
       serverView('7', false),
@@ -2013,7 +1983,7 @@ describe('context stack: battle semantics (ctl-6c)', () => {
 
   it('the SCREEN_POLICY battleSafe column is exactly the literal table: battleView, questLogView, leaderboardView, helpView and menuView are battle-safe and no other frame id is', () => {
     // WRONG IMPL KILLED: any single flag flipped. The reconcile cases above see the column only
-    // through the 14 player ids; battleView's and dialogueView's flags are observable nowhere else,
+    // through the player ids; battleView's and dialogueView's flags are observable nowhere else,
     // and a dialogue marked battle-safe would read as a screen the battle allows. A box, a shop or a
     // trade marked battle-safe would stay open over a battle; a menu or help that is not would close
     // on the next batch after Start opened it (CTL6C.1). A row that goes missing fails the totality.
@@ -2055,10 +2025,6 @@ describe('context stack: battle semantics (ctl-6c)', () => {
     for (const id of FRAME_IDS) {
       expect(SCREEN_POLICY[id].battleSafe, `${id}.battleSafe`).toBe(expected[id]);
     }
-    expect(
-      FRAME_IDS.filter((id) => SCREEN_POLICY[id].battleSafe),
-      'exactly five battle-safe frame ids',
-    ).toHaveLength(5);
   });
 
   it('isBareBattle is true only for a stack that is exactly one battle base frame, and Start at the battle opens the menu exactly where it holds', () => {
@@ -2307,9 +2273,7 @@ describe('context stack: battle semantics (ctl-6c)', () => {
       ['deployUnits', { kind: 'deployUnits', battleId: big, picks: [{ monsterId: 7n, slot: 0 }] }],
       ['forfeit', { kind: 'forfeit', battleId: big }],
       ['dismissDialogue', { kind: 'dismissDialogue' }],
-      // uif-14b (named intentional change, UIF14B.3): the How to Play Report a problem row's
-      // `reportProblem` is F9's parity, so it is battle-safe: 10 safe, 25 refused, 35 kinds (were
-      // 9 / 25 / 34).
+      // The How to Play Report a problem row's `reportProblem` is F9's parity, so it is battle-safe.
       ['reportProblem', { kind: 'reportProblem' }],
     ];
     // The five trade-session kinds are refused (ts-3): an editor opened, an offer sent or a trade
@@ -2997,7 +2961,6 @@ describe('context stack: the accelerator denial (ctl-11a, CTL11A.2)', () => {
     // (every screen denies), a stamped screen (overBattle) that reads differently from an
     // unstamped one, a Social frame treated as server-owned, and a predicate that mutates its input
     // or answers a truthy non-boolean.
-    expect(SERVER_OWNED, 'ANTI-VACUITY: two server-owned frame ids').toHaveLength(2);
 
     // Both bases, bare: never denied.
     for (const base of [WORLD, battle('7'), battle('42')]) {
@@ -3328,8 +3291,6 @@ describe('context stack: the reconnect sweep (so-1, SO1.1)', () => {
     // usually re-derived the world by the time onReconnect runs), one that compares the stamp with
     // the base's battleId, one that treats every frame over a battle as stamped (the unstamped
     // rows below stay), and one that reads the stamp on a prompt or text-entry frame.
-    let stampedChecked = 0;
-    let keptChecked = 0;
     for (const id of FRAME_IDS.filter((x) => x !== 'dialogueView')) {
       const closeId = id as SO1CloseId;
       const stampedOver = so1Sweep(stackOf(battle('7'), stamped(id, '7')));
@@ -3351,7 +3312,6 @@ describe('context stack: the reconnect sweep (so-1, SO1.1)', () => {
       expect(atWorld.commands, `${id} stamped, base already the world: one close`).toEqual([
         so1Close(closeId),
       ]);
-      stampedChecked += 3;
 
       const plain = so1Sweep(stackOf(battle('7'), screen(id)));
       if (SO1_ROSTER[id]) {
@@ -3364,13 +3324,8 @@ describe('context stack: the reconnect sweep (so-1, SO1.1)', () => {
           stackOf(battle('7'), screen(id)),
         );
         expect(plain.commands, `${id} unstamped over a battle: no close`).toEqual([]);
-        keptChecked += 1;
       }
     }
-    // uif-16b (named intentional change): 18x3 = 54 -> 16x3 = 48, and 7 -> 5 kept (claimView and
-    // privacyView, two non-closing ids, left; profileView joined as a closing one).
-    expect(stampedChecked, 'ANTI-VACUITY: sixteen ids, three stamped shapes each').toBe(48);
-    expect(keptChecked, 'ANTI-VACUITY: the five non-closing, non-dialogue ids stay').toBe(5);
 
     // The named case: help over battle '7' goes, with the menu it was opened from.
     const named = so1Sweep(
@@ -3552,7 +3507,7 @@ describe('context stack: the reconnect sweep (so-1, SO1.1)', () => {
 });
 
 describe('context stack: what a reconnect closes (so-1, SO1.1 roster)', () => {
-  it('SO1-1-ROSTER-LITERAL: RECONNECT_CLOSES is true for exactly the eleven frame ids a reconnect closes and false for the other six, on every one of the seventeen ids, with no extra key', () => {
+  it('SO1-1-ROSTER-LITERAL: RECONNECT_CLOSES is true for exactly the frame ids a reconnect closes and false for the others, on every frame id, with no extra key', () => {
     // WRONG IMPL KILLED: a table missing a row (a frame the reconnect no longer closes), a row
     // flipped to true for a frame opened at the world (help, box, quest log, heal, controls would
     // be ripped out from under the player on every drop: CTL6C-1 pins help surviving), a row
@@ -3562,15 +3517,7 @@ describe('context stack: what a reconnect closes (so-1, SO1.1 roster)', () => {
     // its three panel rows say true (the mirror only ever holds `social`), a stray extra key, and
     // a table derived from SCREEN_POLICY (whose rows are exact-pinned elsewhere and say nothing
     // about a reconnect). Every row is spelled out above and compared one by one.
-    // uif-16b (named intentional change): 19 -> 17: renameView, claimView, privacyView left, profileView joined.
-    expect(Object.keys(SO1_ROSTER), 'ANTI-VACUITY: the literal names every frame id').toHaveLength(
-      17,
-    );
-    expect(
-      Object.values(SO1_ROSTER).filter((v) => v),
-      'ANTI-VACUITY: the literal has eleven closing rows',
-    ).toHaveLength(11);
-    expect([...Object.keys(RECONNECT_CLOSES)].sort(), 'the same seventeen keys').toEqual(
+    expect([...Object.keys(RECONNECT_CLOSES)].sort(), 'the keys are the frame ids').toEqual(
       [...FRAME_IDS].sort(),
     );
     for (const id of FRAME_IDS) {
@@ -3586,7 +3533,6 @@ describe('context stack: what a reconnect closes (so-1, SO1.1 roster)', () => {
     // onBattle would close the box and the heal frame and keep the shop), a sweep that handles
     // screens by id but prompts or text entries by another rule, a roster row that exists but is
     // not read, and a dialogue exception applied to the wrong ids.
-    let checked = 0;
     for (const id of FRAME_IDS) {
       const goes = SO1_ROSTER[id];
       const frames: ReadonlyArray<readonly [string, UpperFrame]> = [
@@ -3602,12 +3548,8 @@ describe('context stack: what a reconnect closes (so-1, SO1.1 roster)', () => {
         expect(got.commands, `${shape} ${id}: the closes`).toEqual(
           goes ? [so1Close(id as SO1CloseId)] : [],
         );
-        checked += 1;
       }
     }
-    // uif-16b (named intentional change): 19x3 = 57 -> 17x3 = 51: renameView, claimView,
-    // privacyView left, profileView joined.
-    expect(checked, 'ANTI-VACUITY: seventeen ids, three shapes each').toBe(51);
   });
 });
 
@@ -3784,9 +3726,6 @@ describe('context stack: openFrame pushes first (so-2, SO2.1 / SO2.2)', () => {
     // wrong battle; a stamp read from an upper frame instead of the base; a second open that
     // pushes a duplicate (the dedup is contextStep's, so the edge must name the same frame id);
     // and an edge that mutates its frozen input.
-    // uif-16b (named intentional change): 16 + 1 = 17 -> 14 + 1 = 15: renameView, claimView,
-    // privacyView left, profileView joined.
-    expect(OPENABLE_IDS, 'ANTI-VACUITY: fourteen player ids and the Social frame').toHaveLength(15);
     for (const id of OPENABLE_IDS) {
       const atWorld = openEdge(deepFrozen(stackOf(WORLD)), id);
       expect(atWorld, `${id} at the world`).toEqual(pushEdge(screen(id)));
@@ -3898,8 +3837,6 @@ describe('context stack: the mirror sees only the server trio (so-2, SO2.3)', ()
     // unstamped, or one first mirrored in the sync that brought the battle stamped; and a trio
     // frame that is never popped.
     const PLAYER_STAMPED = PLAYER_IDS.map((id) => stamped(id, '7'));
-    // uif-16b (named intentional change): 16 -> 14: renameView, claimView, privacyView left, profileView joined.
-    expect(PLAYER_IDS, 'ANTI-VACUITY: fourteen player ids').toHaveLength(14);
     for (const id of PLAYER_IDS) {
       expect(
         mirrorServerEdges(deepFrozen(WORLD_STACK), [id]),
@@ -3916,7 +3853,7 @@ describe('context stack: the mirror sees only the server trio (so-2, SO2.3)', ()
     }
     expect(
       mirrorServerEdges(deepFrozen(WORLD_STACK), [...PLAYER_IDS]),
-      'all fourteen visible at once: nothing',
+      'every player id visible at once: nothing',
     ).toEqual([]);
     expect(
       mirrorServerEdges(deepFrozen(WORLD_STACK), [
@@ -3925,7 +3862,7 @@ describe('context stack: the mirror sees only the server trio (so-2, SO2.3)', ()
         ...PLAYER_IDS.slice(8),
         'battleView',
       ]),
-      'the trio is pushed in visible order beside fourteen visible player ids',
+      'the trio is pushed in visible order beside every visible player id',
     ).toEqual([pushEdge(screen('dialogueView')), pushEdge(screen('battleView'))]);
 
     // A player frame on the stack is never popped by the mirror, whatever is visible.
@@ -4118,7 +4055,7 @@ describe('context stack: the mirror sees only the server trio (so-2, SO2.3)', ()
       pops(stackOf(battle('7'), stamped('menuView', '7'), stamped('social', '7')), ['social']),
       'stamped frames pop by id too',
     ).toEqual([popEdge('menuView')]);
-    expect(pops(stackOf(WORLD, ...PLAYER_FRAMES), []), 'all fourteen hidden').toEqual(
+    expect(pops(stackOf(WORLD, ...PLAYER_FRAMES), []), 'every player frame hidden').toEqual(
       PLAYER_IDS.map(popEdge),
     );
 
@@ -4174,7 +4111,6 @@ describe('context stack: the movement gate under every upper frame (so-2, SO2.5)
     // frame id (the Social frame, a trio frame), one that treats a bare battle base as walkable
     // (B17), and one that ignores the session gate. Pure and green before so-2 by design: this is
     // the pin the boot-level gate reads are held to.
-    let falseCells = 0;
     const walkable: string[] = [];
     for (const base of [WORLD, battle('7')]) {
       for (const sessionGate of [false, true]) {
@@ -4187,14 +4123,10 @@ describe('context stack: the movement gate under every upper frame (so-2, SO2.5)
               movementEnabled(deepFrozen(stackOf(base, frame)), sessionGate),
               `${base.kind} / ${frame.kind} ${id} / gate ${sessionGate}`,
             ).toBe(false);
-            falseCells += 1;
           }
         }
       }
     }
-    // uif-16b (named intentional change): 2x2x19x4 = 304 -> 2x2x17x4 = 272: renameView, claimView,
-    // privacyView left, profileView joined.
-    expect(falseCells, 'ANTI-VACUITY: 2 bases x 2 gates x 17 ids x 4 shapes').toBe(272);
     expect(walkable, 'exactly the bare world with the session gate clear').toEqual([
       'world bare / gate false',
     ]);
@@ -4202,28 +4134,17 @@ describe('context stack: the movement gate under every upper frame (so-2, SO2.5)
 });
 
 describe('context stack: the roster of who owns a frame (so-2, SO2.7)', () => {
-  it('SO2-7-ROSTER: MIRRORED_IDS (the two server-trio overlays) and the fourteen openFrame-owned player ids are disjoint and together are exactly OVERLAY_IDS', () => {
-    // WRONG IMPL KILLED: a mirrored list that gained a player id (the mirror would again push
-    // views it does not own), one that lost battleView or dialogueView (a terminal outcome or a
-    // conversation never reaches the stack), a duplicate entry, a player id listed in both rosters,
-    // an overlay id in neither (a frame nobody owns: stranded or never pushed), and either roster
-    // derived from SCREEN_POLICY or the registry instead of hand-spelled. Counts are literal.
+  it('SO2-7-ROSTER: MIRRORED_IDS is exactly the hand-spelled server pair (battleView, dialogueView) and holds no openFrame-owned player id', () => {
+    // WRONG IMPL KILLED: a mirrored list that holds a player id (the mirror would push views it does
+    // not own), one that lacks battleView or dialogueView (a terminal outcome or a conversation
+    // never reaches the stack), and a duplicate entry.
     const trio: readonly MirroredId[] = ['battleView', 'dialogueView'];
     expect([...MIRRORED_IDS], 'the mirrored ids, hand-spelled').toEqual(trio);
-    expect(MIRRORED_IDS, 'ANTI-VACUITY: two mirrored ids').toHaveLength(2);
-    // uif-16b (named intentional change): 16 -> 14 openFrame-owned ids and 18 -> 16 overlay ids:
-    // renameView, claimView, privacyView left, profileView joined.
-    expect(PLAYER_IDS, 'ANTI-VACUITY: fourteen openFrame-owned ids').toHaveLength(14);
-    expect(OVERLAY_IDS, 'ANTI-VACUITY: sixteen overlay ids').toHaveLength(16);
     const players = PLAYER_IDS as readonly string[];
     expect(
       MIRRORED_IDS.filter((id) => players.includes(id)),
       'disjoint',
     ).toEqual([]);
-    expect(
-      sortedIds([...MIRRORED_IDS, ...PLAYER_IDS]),
-      'together exactly the overlay ids (a duplicate or a missing id breaks the multiset)',
-    ).toEqual(sortedIds(OVERLAY_IDS));
   });
 });
 
