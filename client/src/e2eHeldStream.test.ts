@@ -3,7 +3,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   explainingStep,
+  formatGap,
   formatHeldSteps,
+  gapEndingAt,
   type HeldStep,
   heldSteps,
   isLateStep,
@@ -11,6 +13,7 @@ import {
   type StampedRow,
   type StreamCheck,
   type StreamFault,
+  type StreamGap,
   streamFailure,
   TILE_CHECKS,
 } from '../e2e/heldStream';
@@ -43,13 +46,25 @@ const ms = (tile: number, lateMs: number): HeldStep => ({ tile, kind: 'ms', late
 const onEnd = (tile: number): HeldStep => ({ tile, kind: 'onEnd' });
 const unknown = (tile: number): HeldStep => ({ tile, kind: 'unknown' });
 
+function gap(startTile: number, endTile: number, gapMs = 200, endAtMs = 11138): StreamGap {
+  return { startTile, endTile, ms: gapMs, endAtMs };
+}
+
 function fault(
   check: StreamCheck,
-  tiles: number[],
+  gaps: StreamGap[],
   message = `PRECONDITION: ${check}`,
 ): StreamFault {
-  return { check, tiles, message };
+  return { check, gaps, message };
 }
+
+/** The walk of master CI's red np-a.9 run: the tiles its watcher held and when it first held each. */
+const CI_TILES = [1, 2, 3, 4, 5, 6, 7];
+const CI_ARRIVALS = [9972, 10305, 10938, 11138, 11522, 11921, 12338];
+/** The first line of that run's failed check. */
+const CI_MESSAGE =
+  'PRECONDITION: two position changes on consecutive ticks at or before the release ' +
+  '(gaps 200 ms ending at 4@11138; arrivals 1@9972 2@10305 3@10938 4@11138 5@11522 6@11921 7@12338)';
 
 const NO_TILE_CHECKS: StreamCheck[] = [
   'idle-rows',
@@ -217,27 +232,18 @@ describe('explainingStep', () => {
   });
 
   for (const check of ['missed-two-ticks', 'consecutive-ticks'] as const) {
-    it(`${check}: a late step on a named tile explains it, not a late step on another tile [wr261204-np1.1]`, () => {
-      const steps = [ms(3, 150), ms(4, 300), ms(5, 250)];
-      expect(explainingStep(fault(check, [5]), steps)).toBe(steps[2]);
-    });
-
-    it(`${check}: a late step only on another tile explains nothing [wr261204-np1.1]`, () => {
-      expect(explainingStep(fault(check, [4]), [ms(3, 300), ms(4, 150)])).toBeUndefined();
-    });
-
     it(`${check}: an on-time step on a named tile explains nothing [wr261204-np1.1]`, () => {
-      expect(explainingStep(fault(check, [4]), [ms(3, 150), ms(4, 199)])).toBeUndefined();
+      expect(explainingStep(fault(check, [gap(3, 4)]), [ms(3, 150), ms(4, 199)])).toBeUndefined();
     });
 
     it(`${check}: an on-end step on a named tile explains it [wr261204-np1.1]`, () => {
       const steps = [ms(3, 150), onEnd(4)];
-      expect(explainingStep(fault(check, [4]), steps)).toBe(steps[1]);
+      expect(explainingStep(fault(check, [gap(3, 4)]), steps)).toBe(steps[1]);
     });
 
     it(`${check}: an unknown step on a named tile explains it [wr261204-np1.1]`, () => {
       const steps = [ms(3, 150), unknown(4)];
-      expect(explainingStep(fault(check, [4]), steps)).toBe(steps[1]);
+      expect(explainingStep(fault(check, [gap(3, 4)]), steps)).toBe(steps[1]);
     });
 
     it(`${check}: no named tiles explains nothing [wr261204-np1.1]`, () => {
@@ -246,9 +252,45 @@ describe('explainingStep', () => {
 
     it(`${check}: returns the first explaining step in walk order [wr261204-np1.1]`, () => {
       const steps = [ms(3, 250), ms(4, 150), ms(5, 300)];
-      expect(explainingStep(fault(check, [5, 3]), steps)).toBe(steps[0]);
+      expect(explainingStep(fault(check, [gap(4, 5), gap(2, 3)]), steps)).toBe(steps[0]);
+    });
+
+    it(`${check}: the answer does not change with the tiles its message names [ci-fix-20261226T2204.4]`, () => {
+      const steps = [ms(3, 150), ms(4, 250), ms(5, 150), ms(6, 300)];
+      for (const message of [
+        'PRECONDITION: x',
+        'PRECONDITION: x (gaps 200 ms ending at 4@11138)',
+        'PRECONDITION: x (gaps 200 ms ending at 6@11921)',
+      ]) {
+        expect(explainingStep(fault(check, [gap(3, 4)], message), steps), message).toBe(steps[1]);
+      }
+    });
+
+    it(`${check}: a gap named only in the message explains nothing [ci-fix-20261226T2204.4]`, () => {
+      const f = fault(check, [], 'PRECONDITION: x (gaps 200 ms ending at 4@11138)');
+      expect(explainingStep(f, [ms(3, 300), ms(4, 300)])).toBeUndefined();
     });
   }
+
+  it('missed-two-ticks: a late step on a named tile explains it, not a late step on another tile [wr261204-np1.1]', () => {
+    const steps = [ms(3, 150), ms(4, 300), ms(5, 250)];
+    expect(explainingStep(fault('missed-two-ticks', [gap(4, 5, 600)]), steps)).toBe(steps[2]);
+  });
+
+  it('consecutive-ticks: a late step on a named tile explains it, not a late step on another tile [wr261204-np1.1]', () => {
+    const steps = [ms(3, 300), ms(4, 150), ms(5, 250)];
+    expect(explainingStep(fault('consecutive-ticks', [gap(4, 5)]), steps)).toBe(steps[2]);
+  });
+
+  it('missed-two-ticks: a late step only on another tile explains nothing [wr261204-np1.1] [ci-fix-20261226T2204.2]', () => {
+    const f = fault('missed-two-ticks', [gap(3, 4, 600)]);
+    expect(explainingStep(f, [ms(3, 300), ms(4, 150)])).toBeUndefined();
+  });
+
+  it('consecutive-ticks: a late step only on another tile, before the gap, explains nothing [wr261204-np1.1] [ci-fix-20261226T2204.3]', () => {
+    const f = fault('consecutive-ticks', [gap(4, 5)]);
+    expect(explainingStep(f, [ms(3, 300), ms(4, 150), ms(5, 150)])).toBeUndefined();
+  });
 
   for (const check of NO_TILE_CHECKS) {
     it(`${check}: the first late step anywhere explains it [wr261204-np1.1]`, () => {
@@ -271,9 +313,177 @@ describe('explainingStep', () => {
   }
 });
 
+describe('explainingStep: a short gap (consecutive-ticks)', () => {
+  const explain = (gaps: StreamGap[], steps: HeldStep[]): HeldStep | undefined =>
+    explainingStep(fault('consecutive-ticks', gaps), steps);
+
+  it('the late step on the starting tile explains the gap of the red CI run [ci-fix-20261226T2204.1]', () => {
+    const steps = [ms(3, 200), ms(4, 142), ms(5, 167), ms(6, 178), ms(7, 160)];
+    const f = fault('consecutive-ticks', [gapEndingAt(CI_TILES, CI_ARRIVALS, 3)], CI_MESSAGE);
+    expect(explainingStep(f, steps)).toBe(steps[0]);
+  });
+
+  it('a late step on the ending tile only explains it [ci-fix-20261226T2204.1]', () => {
+    const steps = [ms(3, 150), ms(4, 250)];
+    expect(explain([gap(3, 4)], steps)).toBe(steps[1]);
+  });
+
+  it('with late steps on both tiles, the first in walk order explains it [ci-fix-20261226T2204.1]', () => {
+    const steps = [ms(3, 200), ms(4, 250)];
+    expect(explain([gap(3, 4)], steps)).toBe(steps[0]);
+  });
+
+  it('an on-end step on the starting tile explains it [ci-fix-20261226T2204.1]', () => {
+    const steps = [onEnd(3), ms(4, 150)];
+    expect(explain([gap(3, 4)], steps)).toBe(steps[0]);
+  });
+
+  it('an unknown step on the starting tile explains it [ci-fix-20261226T2204.1]', () => {
+    const steps = [unknown(3), ms(4, 150)];
+    expect(explain([gap(3, 4)], steps)).toBe(steps[0]);
+  });
+
+  it('a late step on the starting tile explains a gap that skips a tile [ci-fix-20261226T2204.1]', () => {
+    const steps = [ms(3, 200), ms(5, 150)];
+    expect(explain([gap(3, 5)], steps)).toBe(steps[0]);
+  });
+
+  it('two gaps each with a late step of their own are explained by the first in walk order [ci-fix-20261226T2204.1]', () => {
+    const steps = [ms(3, 200), ms(4, 100), ms(5, 100), ms(6, 100), ms(7, 250)];
+    expect(explain([gap(3, 4), gap(6, 7)], steps)).toBe(steps[0]);
+  });
+
+  it('one gap explained by its ending tile and the next by its starting tile are both explained [ci-fix-20261226T2204.1]', () => {
+    const steps = [ms(3, 100), ms(4, 250), ms(5, 250), ms(6, 100)];
+    expect(explain([gap(3, 4), gap(5, 6)], steps)).toBe(steps[1]);
+  });
+
+  it('one late step that ends a gap and starts the next explains both [ci-fix-20261226T2204.1]', () => {
+    const steps = [ms(3, 100), ms(4, 250), ms(5, 100)];
+    expect(explain([gap(3, 4), gap(4, 5)], steps)).toBe(steps[1]);
+  });
+
+  it('steps 199 ms after their ticks on both tiles explain nothing [ci-fix-20261226T2204.3]', () => {
+    expect(explain([gap(3, 4)], [ms(3, 199), ms(4, 199)])).toBeUndefined();
+  });
+
+  it('a late step only after the gap explains nothing [ci-fix-20261226T2204.3]', () => {
+    expect(explain([gap(3, 4)], [ms(3, 150), ms(4, 150), ms(5, 300)])).toBeUndefined();
+  });
+
+  it('a late step on a tile the gap skips explains nothing [ci-fix-20261226T2204.3]', () => {
+    expect(explain([gap(3, 5)], [ms(3, 150), ms(4, 300), ms(5, 150)])).toBeUndefined();
+  });
+
+  it('a late step only between two gaps explains nothing [ci-fix-20261226T2204.3]', () => {
+    const steps = [ms(3, 100), ms(4, 100), ms(5, 300), ms(6, 100), ms(7, 100)];
+    expect(explain([gap(3, 4), gap(6, 7)], steps)).toBeUndefined();
+  });
+
+  it('two gaps of which only the first has a late step are not explained [ci-fix-20261226T2204.3]', () => {
+    const steps = [ms(3, 200), ms(4, 98), ms(5, 100), ms(6, 101)];
+    expect(explain([gap(3, 4), gap(5, 6)], steps)).toBeUndefined();
+  });
+
+  it('two gaps of which only the second has a late step are not explained [ci-fix-20261226T2204.3]', () => {
+    const steps = [ms(3, 100), ms(4, 100), ms(5, 250), ms(6, 100)];
+    expect(explain([gap(3, 4), gap(5, 6)], steps)).toBeUndefined();
+  });
+
+  it('a late step on the start of the first of two adjoining gaps does not explain the second [ci-fix-20261226T2204.3]', () => {
+    const steps = [ms(3, 250), ms(4, 100), ms(5, 100)];
+    expect(explain([gap(3, 4), gap(4, 5)], steps)).toBeUndefined();
+  });
+});
+
+describe('explainingStep: a long gap (missed-two-ticks)', () => {
+  const explain = (gaps: StreamGap[], steps: HeldStep[]): HeldStep | undefined =>
+    explainingStep(fault('missed-two-ticks', gaps), steps);
+
+  it('a step SERVER_STEP_MS after its tick on the starting tile only explains nothing [ci-fix-20261226T2204.2]', () => {
+    expect(explain([gap(3, 4, 600)], [ms(3, 200), ms(4, 142)])).toBeUndefined();
+  });
+
+  it('a late step on the ending tile explains it [ci-fix-20261226T2204.2]', () => {
+    const steps = [ms(3, 150), ms(4, 247)];
+    expect(explain([gap(3, 4, 600)], steps)).toBe(steps[1]);
+  });
+
+  it('an on-end step on the starting tile only explains nothing [ci-fix-20261226T2204.2]', () => {
+    expect(explain([gap(3, 4, 600)], [onEnd(3), ms(4, 150)])).toBeUndefined();
+  });
+
+  it('an unknown step on the starting tile only explains nothing [ci-fix-20261226T2204.2]', () => {
+    expect(explain([gap(3, 4, 600)], [unknown(3), ms(4, 150)])).toBeUndefined();
+  });
+
+  it('with late steps on both tiles, the one on the ending tile explains it [ci-fix-20261226T2204.2]', () => {
+    const steps = [ms(3, 200), ms(4, 247)];
+    expect(explain([gap(3, 4, 600)], steps)).toBe(steps[1]);
+  });
+
+  it('a late step on the ending tile of one of two gaps explains the fault [ci-fix-20261226T2204.2]', () => {
+    const steps = [ms(3, 100), ms(4, 100), ms(5, 100), ms(6, 250)];
+    expect(explain([gap(3, 4, 600), gap(5, 6, 600)], steps)).toBe(steps[3]);
+  });
+});
+
+describe('gapEndingAt', () => {
+  it('reads the tiles, length and end of the gap that ends at a change [ci-fix-20261226T2204.4]', () => {
+    expect(gapEndingAt(CI_TILES, CI_ARRIVALS, 3)).toEqual({
+      startTile: 3,
+      endTile: 4,
+      ms: 200,
+      endAtMs: 11138,
+    });
+    expect(gapEndingAt(CI_TILES, CI_ARRIVALS, 2)).toEqual({
+      startTile: 2,
+      endTile: 3,
+      ms: 633,
+      endAtMs: 10938,
+    });
+  });
+
+  it('starts a gap that skips a tile on the tile the watcher held before it [ci-fix-20261226T2204.4]', () => {
+    expect(gapEndingAt([1, 2, 3, 5], [0, 400, 800, 1000], 3)).toEqual({
+      startTile: 3,
+      endTile: 5,
+      ms: 200,
+      endAtMs: 1000,
+    });
+  });
+
+  it('does not round its times [ci-fix-20261226T2204.4]', () => {
+    expect(gapEndingAt([1, 2, 3], [0, 100.25, 300.75], 2)).toEqual({
+      startTile: 2,
+      endTile: 3,
+      ms: 200.5,
+      endAtMs: 300.75,
+    });
+  });
+});
+
+describe('formatGap', () => {
+  it('names the gap`s length, ending tile and end [ci-fix-20261226T2204.4]', () => {
+    expect(formatGap(gap(3, 4, 200, 11138))).toBe('200 ms ending at 4@11138');
+  });
+
+  it('rounds the length and the end to whole ms [ci-fix-20261226T2204.4]', () => {
+    expect(formatGap(gap(3, 4, 200.4, 11137.6))).toBe('200 ms ending at 4@11138');
+  });
+
+  it('names the ending tile of a gap that skips a tile [ci-fix-20261226T2204.4]', () => {
+    expect(formatGap(gap(3, 5, 200, 11138))).toBe('200 ms ending at 5@11138');
+  });
+});
+
 describe('repeatRecord', () => {
   it('records the setup, the check`s message and the held-step log [wr261204-np1.2]', () => {
-    const f = fault('missed-two-ticks', [5], 'PRECONDITION: a step missed two ticks (gaps 600 ms)');
+    const f = fault(
+      'missed-two-ticks',
+      [gap(4, 5, 600)],
+      'PRECONDITION: a step missed two ticks (gaps 600 ms)',
+    );
     expect(repeatRecord(2, f, [ms(3, 150), ms(5, 300)])).toBe(
       'setup 2: PRECONDITION: a step missed two ticks (gaps 600 ms); held steps 3@150 5@300',
     );
@@ -286,7 +496,22 @@ describe('repeatRecord', () => {
 });
 
 describe('streamFailure', () => {
-  const f = fault('consecutive-ticks', [4], 'PRECONDITION: two changes on consecutive ticks');
+  const f = fault(
+    'consecutive-ticks',
+    [gap(3, 4)],
+    'PRECONDITION: two changes on consecutive ticks',
+  );
+
+  it('fails the red CI run`s fault with every step on time, with its log and the earlier setup [ci-fix-20261226T2204.3]', () => {
+    const steps = [ms(3, 150), ms(4, 142), ms(5, 167), ms(6, 178), ms(7, 160)];
+    const ciFault = fault('consecutive-ticks', [gap(3, 4)], CI_MESSAGE);
+    expect(explainingStep(ciFault, steps)).toBeUndefined();
+    expect(streamFailure(2, ciFault, steps, ['setup 1: PRECONDITION: x; held steps 3@250'])).toBe(
+      `STREAM: setup 2 failed a stream check that no late step explains: ${CI_MESSAGE}` +
+        '; held steps 3@150 4@142 5@167 6@178 7@160' +
+        '; earlier setups repeated: setup 1: PRECONDITION: x; held steps 3@250',
+    );
+  });
 
   it('fails with the setup, the check`s message and the held-step log [wr261204-np1.1]', () => {
     expect(streamFailure(1, f, [ms(3, 150), ms(4, 199)], [])).toBe(
