@@ -1,7 +1,7 @@
 // net/serverClock.ts — the one per-connection server-time estimate: the battle countdowns read it,
-// and so does remote playback when its flag selects the clock (a battle clock's deadline is a SERVER epoch instant; measured
-// against the raw device clock, a clock 60 s behind hides the "Still there?" warning until after the
-// auto-pass).
+// and so do the watchers that draw the remotes (render/remoteTimeline.ts). A battle clock's
+// deadline is a SERVER epoch instant; measured against the raw device clock, a clock 60 s behind
+// hides the "Still there?" warning until after the auto-pass.
 //
 // Write stamps. Every write of a `character` row stamps `written_at_ms`, the writing transaction's
 // time. A sample is an UPDATE of a character row of the zone the watcher draws, in that zone before

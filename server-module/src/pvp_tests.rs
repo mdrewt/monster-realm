@@ -400,8 +400,8 @@ fn pv_challenge(id: u64, challenger: PvId, target: PvId, status: PvStatus) -> Pv
 type PvTile = (u32, i32, i32);
 /// The one tile `PvWorld::join` stands every joined player's character on.
 const PV_HERE: PvTile = (crate::ZONE_0, 1, 1);
-/// A character's tile, what it is doing and its queued moves.
-type PvPose = (PvTile, game_core::ActionState, Vec<game_core::MoveInput>);
+/// A character's tile and what it is doing.
+type PvPose = (PvTile, game_core::ActionState);
 
 /// The character `entity_id` `PvWorld::join` writes on `who`'s `player` row.
 fn pv_entity(who: PvId) -> u64 {
@@ -553,13 +553,13 @@ impl PvWorld<'_> {
         assert_eq!(self.players.remove(who), 1, "rejoin_as: no player row");
         self.join_as(who, entity_id, online);
     }
-    /// A character row `entity_id` standing at `at`, Idle with an empty move queue.
+    /// A character row `entity_id` standing at `at`, Idle.
     fn place(&self, entity_id: u64, at: PvTile) {
-        self.place_posed(entity_id, (at, game_core::ActionState::Idle, Vec::new()));
+        self.place_posed(entity_id, (at, game_core::ActionState::Idle));
     }
-    /// A character row `entity_id` in `pose`: its tile, its action and its queued moves.
+    /// A character row `entity_id` in `pose`: its tile and its action.
     fn place_posed(&self, entity_id: u64, pose: PvPose) {
-        let ((zone_id, tile_x, tile_y), action, move_queue) = pose;
+        let ((zone_id, tile_x, tile_y), action) = pose;
         self.characters.seed(&PvCharacter {
             entity_id,
             zone_id,
@@ -569,7 +569,6 @@ impl PvWorld<'_> {
             action,
             move_started_at_ms: 0,
             sprite_id: 0,
-            move_queue,
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
@@ -2452,62 +2451,58 @@ fn ts5_challenge_range_refuses_a_far_target_for_a_party_of_two_or_the_maximum_si
 
 /// The range rule judges each character's stored tile, whatever it is doing. With the two
 /// characters in range a challenge is accepted when the target, the caller or both are Walking
-/// with moves queued, when the target is Jumping with a jump queued and when the caller is
-/// Jumping with nothing queued. With the characters 3 tiles apart, a Walking character whose
-/// queued steps lead to the other is refused with the range text and writes nothing.
+/// and when either is Jumping. With the characters 3 tiles apart and either one Walking, it is
+/// refused with the range text and writes nothing.
 #[test]
 fn ts5_challenge_range_judges_the_stored_tile_of_a_walking_or_jumping_character() {
-    use game_core::{ActionState as PvActing, Direction as PvDir, MoveInput as PvMove};
+    use game_core::ActionState as PvActing;
     // (label, the caller's pose, the target's pose, accepted)
     type Posed = (&'static str, PvPose, PvPose, bool);
     let (zone, x, y) = PV_HERE;
     let beside: PvTile = (zone, x + 1, y);
     let two_south: PvTile = (zone, x, y + 2);
     let far: PvTile = (zone, x + 3, y);
-    let north = PvMove::Step(PvDir::North);
-    let east = PvMove::Step(PvDir::East);
-    let west = PvMove::Step(PvDir::West);
     let cases: [Posed; 7] = [
         (
-            "the target walking east, beside the caller",
-            (PV_HERE, PvActing::Idle, vec![]),
-            (beside, PvActing::Walking, vec![east]),
+            "the target walking, beside the caller",
+            (PV_HERE, PvActing::Idle),
+            (beside, PvActing::Walking),
             true,
         ),
         (
-            "the caller walking north, beside the target",
-            (PV_HERE, PvActing::Walking, vec![north; 2]),
-            (beside, PvActing::Idle, vec![]),
+            "the caller walking, beside the target",
+            (PV_HERE, PvActing::Walking),
+            (beside, PvActing::Idle),
             true,
         ),
         (
-            "both walking toward each other, side by side",
-            (PV_HERE, PvActing::Walking, vec![east]),
-            (beside, PvActing::Walking, vec![west]),
+            "both walking, side by side",
+            (PV_HERE, PvActing::Walking),
+            (beside, PvActing::Walking),
             true,
         ),
         (
             "the target jumping on the caller's tile",
-            (PV_HERE, PvActing::Idle, vec![]),
-            (PV_HERE, PvActing::Jumping, vec![PvMove::Jump]),
+            (PV_HERE, PvActing::Idle),
+            (PV_HERE, PvActing::Jumping),
             true,
         ),
         (
             "the caller jumping, 2 tiles from the target",
-            (two_south, PvActing::Jumping, vec![]),
-            (PV_HERE, PvActing::Idle, vec![]),
+            (two_south, PvActing::Jumping),
+            (PV_HERE, PvActing::Idle),
             true,
         ),
         (
-            "the target walking to the caller from 3 tiles away",
-            (PV_HERE, PvActing::Idle, vec![]),
-            (far, PvActing::Walking, vec![west; 3]),
+            "the target walking, 3 tiles from the caller",
+            (PV_HERE, PvActing::Idle),
+            (far, PvActing::Walking),
             false,
         ),
         (
-            "the caller walking to the target from 3 tiles away",
-            (far, PvActing::Walking, vec![west; 3]),
-            (PV_HERE, PvActing::Idle, vec![]),
+            "the caller walking, 3 tiles from the target",
+            (far, PvActing::Walking),
+            (PV_HERE, PvActing::Idle),
             false,
         ),
     ];
@@ -2550,7 +2545,6 @@ fn pv_walk(who: PvId, tile: PvTile, slot_start_ms: i64) -> crate::schema::MoveIn
     let (zone_id, x, y) = tile;
     crate::schema::MoveIntent {
         entity_id: pv_entity(who),
-        queue: Vec::new(),
         last_input_seq: 4,
         lock_allowance: 0,
         pending_relocation: None,
@@ -2632,7 +2626,6 @@ fn pv_walk_case(caller: PvParty, target: PvParty) -> Result<(), String> {
 /// The caller's latest slot starting 1 ms past the effect lead refuses the challenge "moving".
 #[test]
 fn a_challenge_by_a_caller_whose_slot_starts_past_the_effect_lead_is_refused_moving_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     let late = PV_T0 + game_core::EFFECT_LEAD_MS + 1;
     assert_eq!(
         pv_walk_case(
@@ -2646,7 +2639,6 @@ fn a_challenge_by_a_caller_whose_slot_starts_past_the_effect_lead_is_refused_mov
 /// The target's latest slot starting 1 ms past the effect lead refuses the challenge "moving".
 #[test]
 fn a_challenge_to_a_target_whose_slot_starts_past_the_effect_lead_is_refused_moving_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     let late = PV_T0 + game_core::EFFECT_LEAD_MS + 1;
     assert_eq!(
         pv_walk_case(
@@ -2661,7 +2653,6 @@ fn a_challenge_to_a_target_whose_slot_starts_past_the_effect_lead_is_refused_mov
 /// is accepted.
 #[test]
 fn a_challenge_with_slots_starting_exactly_at_the_effect_lead_is_not_refused_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     let edge = PV_T0 + game_core::EFFECT_LEAD_MS;
     assert_eq!(
         pv_walk_case(
@@ -2676,7 +2667,6 @@ fn a_challenge_with_slots_starting_exactly_at_the_effect_lead_is_not_refused_wr2
 /// challenge "moving".
 #[test]
 fn a_pending_effect_on_either_party_refuses_the_challenge_moving_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     assert_eq!(
         pv_walk_case(
             (PV_HERE, Some(pv_warping(pv_a(), PV_HERE))),
@@ -2699,7 +2689,6 @@ fn a_pending_effect_on_either_party_refuses_the_challenge_moving_wr261204_x16() 
 /// 3 tiles away: the challenge gets the out-of-range refusal.
 #[test]
 fn a_challenge_is_refused_out_of_range_on_a_far_private_tile_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     let (zone, x, y) = PV_HERE;
     let far: PvTile = (zone, x + 3, y);
     let started = PV_T0 - 100;
@@ -2725,7 +2714,6 @@ fn a_challenge_is_refused_out_of_range_on_a_far_private_tile_wr261204_x16() {
 /// the same tile: the challenge is accepted.
 #[test]
 fn a_challenge_is_accepted_on_near_private_tiles_whatever_the_character_rows_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     let (zone, x, y) = PV_HERE;
     let far: PvTile = (zone, x + 3, y);
     let started = PV_T0 - 100;
@@ -2747,36 +2735,9 @@ fn a_challenge_is_accepted_on_near_private_tiles_whatever_the_character_rows_wr2
     );
 }
 
-/// With the tick mode pinned, a slot past the effect lead is not moving and range is the
-/// `character` rows': far private tiles are accepted, a far `character` row is refused.
-#[test]
-fn under_the_tick_mode_a_challenge_is_judged_on_the_character_rows_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
-    let (zone, x, y) = PV_HERE;
-    let far: PvTile = (zone, x + 3, y);
-    let late = PV_T0 + game_core::EFFECT_LEAD_MS + 1;
-    assert_eq!(
-        pv_walk_case(
-            (PV_HERE, Some(pv_walk(pv_a(), far, late))),
-            (PV_HERE, Some(pv_walk(pv_b(), far, late))),
-        ),
-        pv_guest_verdict(),
-        "late slots, private tiles far, character rows near"
-    );
-    assert_eq!(
-        pv_walk_case(
-            (PV_HERE, Some(pv_walk(pv_a(), PV_HERE, late))),
-            (far, Some(pv_walk(pv_b(), PV_HERE, late))),
-        ),
-        Err(PV_OUT_OF_RANGE.to_string()),
-        "late slots, private tiles near, the target's character row far"
-    );
-}
-
 /// A caller with no intent row is never moving and is judged on its `character` row.
 #[test]
 fn a_caller_with_no_intent_row_is_judged_on_its_character_row_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     let (zone, x, y) = PV_HERE;
     let far: PvTile = (zone, x + 3, y);
     assert_eq!(

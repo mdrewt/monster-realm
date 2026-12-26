@@ -1,14 +1,12 @@
 // AuthoritativeStore behaviour suite — vitest + fast-check.
 // The store is the READ-ONLY mirror of subscription truth: keyed Maps (idempotent
-// on reconnect), each character recording receivedAt + up to INTERP_MAX_DEPTH=4
-// snapshots for interpolation (prior 2-snapshot cap superseded), and a
-// per-transaction batch-applied signal so the loop reconciles once on a coherent
-// snapshot. Pure + synchronous: the live SDK + the microtask coalescing live in
-// the (untested-here, M5 e2e) connection adapter.
+// on reconnect), each character's newest row with its arrival and its feed of rows
+// and move events, and a per-transaction batch-applied signal so the loop reconciles
+// once on a coherent snapshot. Pure + synchronous: the live SDK + the microtask
+// coalescing live in the (untested-here, M5 e2e) connection adapter.
 
 import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
-import { BURST_EPSILON_MS, JITTER_IDLE_GAP_STEPS } from '../shared/interpConfig';
 // The boundary converter, used by the npc-interaction integration
 // tooth at the foot of this file (adapter path: upsertNpc(npcRowToStore(row))).
 // 12r-d [E2]: healLocationRowToStore joins it for the heal-cost currency adapter tooth
@@ -68,7 +66,6 @@ function char(entityId: bigint, tileX: number, tileY: number): StoreCharacter {
     facing: 'East',
     action: 'Idle',
     moveStartedAtMs: 0n,
-    moveQueue: [],
     ackedSeq: 0n,
     writtenAtMs: 0n,
     held: false,
@@ -104,210 +101,16 @@ describe('AuthoritativeStore: keyed-Map idempotency (no array-store duplication)
   });
 });
 
-describe('AuthoritativeStore: receivedAt + snapshot ring buffer history (interp source)', () => {
-  it('records receivedAt; prev=second-newest, latest=newest across ring buffer growth', () => {
-    const s = new AuthoritativeStore();
-    s.upsertCharacter(char(1n, 0, 0), 1000); // snap A
-    expect(s.character(1n)!.receivedAt).toBe(1000);
-    expect(s.character(1n)!.latest).toMatchObject({ tileX: 0, tileY: 0, receivedAt: 1000 });
-    expect(s.character(1n)!.prev).toBeUndefined();
-
-    s.upsertCharacter(char(1n, 1, 0), 1200); // snap B
-    expect(s.character(1n)!.latest).toMatchObject({ tileX: 1, receivedAt: 1200 });
-    expect(s.character(1n)!.prev).toMatchObject({ tileX: 0, receivedAt: 1000 });
-
-    s.upsertCharacter(char(1n, 2, 0), 1400); // snap C — ring grows (≥ 3 kept up to INTERP_MAX_DEPTH=4)
-    expect(s.character(1n)!.latest).toMatchObject({ tileX: 2, receivedAt: 1400 });
-    expect(s.character(1n)!.prev).toMatchObject({ tileX: 1, receivedAt: 1200 }); // B (second-newest)
-  });
-});
-
-describe('AuthoritativeStore: each snapshot carries its row write stamp', () => {
-  const stamped = (
-    tileX: number,
-    tileY: number,
-    writtenAtMs: bigint,
-    zoneId = 0,
-  ): StoreCharacter => ({
-    ...char(1n, tileX, tileY),
-    zoneId,
-    moveStartedAtMs: writtenAtMs + 77n,
-    writtenAtMs,
-  });
-
-  it('a position row makes a snapshot whose writtenAtMs is the row stamp, beside its arrival time', () => {
-    const s = new AuthoritativeStore();
-    s.upsertCharacter(stamped(0, 0, 1_700_000_000_000n), 1000);
-    s.upsertCharacter(stamped(1, 0, 1_700_000_000_200n), 1230);
-    const snaps = s.character(1n)!.snapshots;
-    expect(snaps).toEqual([
-      { tileX: 0, tileY: 0, receivedAt: 1000, writtenAtMs: 1_700_000_000_000 },
-      { tileX: 1, tileY: 0, receivedAt: 1230, writtenAtMs: 1_700_000_000_200 },
-    ]);
-    expect(s.character(1n)!.latest.writtenAtMs).toBe(1_700_000_000_200);
-  });
-
-  it('a same-tile row with a newer stamp changes no snapshot writtenAtMs', () => {
-    const s = new AuthoritativeStore();
-    s.upsertCharacter(stamped(0, 0, 1_700_000_000_000n), 1000);
-    s.upsertCharacter(stamped(1, 0, 1_700_000_000_200n), 1200);
-    s.upsertCharacter(stamped(1, 0, 1_700_000_000_400n), 1400);
-    const stored = s.character(1n)!;
-    expect(stored.snapshots.map((snap) => snap.writtenAtMs)).toEqual([
-      1_700_000_000_000, 1_700_000_000_200,
-    ]);
-    expect(stored.row.writtenAtMs).toBe(1_700_000_000_400n);
-  });
-
-  it('a snap on a jump of more than one tile starts the ring with the new row stamp', () => {
-    const s = new AuthoritativeStore();
-    s.upsertCharacter(stamped(0, 0, 1_700_000_000_000n), 1000);
-    s.upsertCharacter(stamped(1, 0, 1_700_000_000_200n), 1200);
-    s.upsertCharacter(stamped(5, 0, 1_700_000_000_400n), 1400);
-    expect(s.character(1n)!.snapshots).toEqual([
-      { tileX: 5, tileY: 0, receivedAt: 1400, writtenAtMs: 1_700_000_000_400 },
-    ]);
-  });
-
-  it('a snap on a zone change starts the ring with the new row stamp', () => {
-    const s = new AuthoritativeStore();
-    s.upsertCharacter(stamped(0, 0, 1_700_000_000_000n), 1000);
-    s.upsertCharacter(stamped(1, 0, 1_700_000_000_200n), 1200);
-    s.upsertCharacter(stamped(1, 1, 1_700_000_000_600n, 3), 1400);
-    expect(s.character(1n)!.snapshots).toEqual([
-      { tileX: 1, tileY: 1, receivedAt: 1400, writtenAtMs: 1_700_000_000_600 },
-    ]);
-  });
-});
-
 // =============================================================================
-// Burst detection + jitter EWMA (AuthoritativeStore(stepMs > 0))
-// These tests require new AuthoritativeStore(STEP_MS) so burst detection fires.
-// With stepMs=0 (the default for all other tests) both behaviours are disabled.
-// =============================================================================
-describe('AuthoritativeStore ADR-0090: burst detection + jitter EWMA', () => {
-  const STEP_MS = 200;
-
-  it('BITES: two upserts within BURST_EPSILON_MS get a synthetic receivedAt', () => {
-    // WHY: burst co-arrivals share wall-clock time → span=0 → position pop.
-    // The synthetic stamp spreads them so interpolateHistory can bracket.
-    // WRONG IMPL KILLED: an impl without burst detection gives latest.receivedAt=now (1005).
-    const s = new AuthoritativeStore(STEP_MS);
-    s.upsertCharacter(char(1n, 0, 0), 1000); // first arrival
-    s.upsertCharacter(char(1n, 1, 0), 1005); // burst: 5 ms later (< BURST_EPSILON_MS=20)
-    const stored = s.character(1n)!;
-    // Synthetic: 1000 + STEP_MS = 1200. Guard: 1200 <= 1005 + 20 = 1025? NO → falls back to now.
-    // Actually 1000+200=1200 > 1025 → guard fires → receivedAt stays at now=1005.
-    // So with STEP_MS=200 and gap=5ms, synthetic (1200) > now+epsilon (1025) → no synthetic.
-    // To trigger synthetic: gap must be small AND stepMs must be small OR gap close to stepMs.
-    // Use STEP_MS=100 so synthetic=1100, now+epsilon=1025 → 1100>1025 → still no synthetic.
-    // Use STEP_MS=10 so synthetic=1010, now+epsilon=1025 → 1010<=1025 → synthetic fires!
-    expect(stored.latest.receivedAt).toBe(1005); // stepMs=200 → synthetic (1200) > 1025, no synthetic
-    // Even without synthetic timestamps, ring buffer still has 2 snapshots
-    expect(stored.snapshots).toHaveLength(2);
-  });
-
-  it('BITES: burst with small stepMs gives synthetic receivedAt = first.receivedAt + stepMs', () => {
-    // With stepMs=10: synthetic=1010, guard: 1010 <= 1005 + 20 (=1025) → YES → synthetic fires.
-    const s = new AuthoritativeStore(10); // small step so synthetic stays near now
-    s.upsertCharacter(char(1n, 0, 0), 1000);
-    s.upsertCharacter(char(1n, 1, 0), 1005); // burst: 5 ms later
-    const stored = s.character(1n)!;
-    expect(stored.latest.receivedAt).toBe(1010); // synthetic: 1000 + stepMs(10)
-    expect(stored.snapshots[0]!.receivedAt).toBe(1000); // first snap unchanged
-    expect(stored.snapshots[1]!.receivedAt).toBe(1010); // burst snap: synthetic
-  });
-
-  it('two upserts spaced > BURST_EPSILON_MS apart do NOT trigger synthetic timestamp', () => {
-    const s = new AuthoritativeStore(STEP_MS);
-    s.upsertCharacter(char(1n, 0, 0), 1000);
-    s.upsertCharacter(char(1n, 1, 0), 1100); // 100 ms later — well above BURST_EPSILON_MS=20
-    const stored = s.character(1n)!;
-    expect(stored.latest.receivedAt).toBe(1100); // no synthetic: uses wall-clock time
-  });
-
-  it('jitterEwma stays near zero on smooth cadence arrivals', () => {
-    // Smooth: each upsert spaced exactly STEP_MS ms apart → |interval-stepMs|≈0 → ewma≈0.
-    const s = new AuthoritativeStore(STEP_MS);
-    s.upsertCharacter(char(1n, 0, 0), 1000);
-    s.upsertCharacter(char(1n, 1, 0), 1200); // exactly STEP_MS=200
-    s.upsertCharacter(char(1n, 2, 0), 1400);
-    s.upsertCharacter(char(1n, 3, 0), 1600);
-    const stored = s.character(1n)!;
-    expect(stored.jitterEwma).toBeCloseTo(0, 5); // smooth arrivals → near-zero jitter
-  });
-
-  it('jitterEwma rises after irregular arrivals', () => {
-    const s = new AuthoritativeStore(STEP_MS);
-    s.upsertCharacter(char(1n, 0, 0), 1000);
-    // Arrival 50 ms late (250ms interval vs 200ms stepMs → deviation=50)
-    s.upsertCharacter(char(1n, 1, 0), 1250);
-    const stored = s.character(1n)!;
-    // After one update with deviation=50: ewma = alpha*50 + (1-alpha)*0 = 0.125*50 = 6.25
-    expect(stored.jitterEwma).toBeCloseTo(6.25, 5);
-  });
-});
-
-describe('AuthoritativeStore: a remote walker written once per step fills the ring with real positions', () => {
-  const STEP_MS = 200;
-  // Arrival offsets of a few ms either side of the tick: ordinary delivery jitter.
-  const JITTER = [0, 8, -6, 4, -3, 7, -5, 2];
-
-  it('BITES: one update per STEP_MS leaves four distinct consecutive tiles in the ring and a near-zero jitter estimate', () => {
-    const s = new AuthoritativeStore(STEP_MS);
-    JITTER.forEach((j, k) => {
-      s.upsertCharacter(char(1n, k, 0), 1000 + k * STEP_MS + j);
-    });
-    const stored = s.character(1n)!;
-    expect(stored.snapshots.map((snap) => snap.tileX)).toEqual([4, 5, 6, 7]);
-    for (let i = 1; i < stored.snapshots.length; i++) {
-      const span = stored.snapshots[i]!.receivedAt - stored.snapshots[i - 1]!.receivedAt;
-      expect(Math.abs(span - STEP_MS), `bracket ${i} spans about one step`).toBeLessThanOrEqual(15);
-    }
-    // Every interval is within 15 ms of STEP_MS, so the EWMA of the deviation is too.
-    expect(stored.jitterEwma).toBeGreaterThan(0);
-    expect(stored.jitterEwma).toBeLessThan(15);
-  });
-
-  it('a second same-tile write between steps leaves the ring and the jitter estimate as the steps alone make them [np-a.3]', () => {
-    // Named intentional change (np-a): a same-tile update replaces the stored row and appends no
-    // snapshot and no jitter sample.
-    // The same walk, with one extra row update 60 ms after each step that changes no tile (a
-    // queue-only write). A control store receives the steps alone.
-    const s = new AuthoritativeStore(STEP_MS);
-    const control = new AuthoritativeStore(STEP_MS);
-    JITTER.forEach((j, k) => {
-      const t = 1000 + k * STEP_MS + j;
-      s.upsertCharacter(char(1n, k, 0), t);
-      s.upsertCharacter(char(1n, k, 0), t + 60);
-      control.upsertCharacter(char(1n, k, 0), t);
-    });
-    const stored = s.character(1n)!;
-    expect(
-      stored.snapshots.map((snap) => snap.tileX),
-      'four snapshots, four positions',
-    ).toEqual([4, 5, 6, 7]);
-    expect(stored.snapshots).toEqual(control.character(1n)!.snapshots);
-    // Every step interval is within 15 ms of STEP_MS, so the estimate stays small; the extra
-    // writes, sampled as intervals (60 / 140 ms), would drive it past 50.
-    expect(stored.jitterEwma).toBe(control.character(1n)!.jitterEwma);
-    expect(stored.jitterEwma).toBeLessThan(15);
-  });
-});
-
-// =============================================================================
-// np-a: same-tile updates are debounced; the store records the last two position changes.
+// Every character row replaces the entry.
 //
-// A walking character's server row is written once per step, and again on the same tile with
-// `action: 'Idle'` whenever a tick finds its move queue empty. A same-zone, same-tile update
-// replaces the stored row (facing, action, queue and ack stay current) and changes nothing
-// else: no snapshot, no jitter sample, no position change. `receivedAt` is the arrival of the
-// newest snapshot, so the jitter interval between two steps is the time between the steps.
+// The zone tick writes a walking character's server row when what it publishes changed: the
+// tile of the latest accepted step, and the same tile again with `action: 'Idle'` from the end
+// of that step's slot. Each row, a same-tile one too, becomes the entry's `row` (facing, action,
+// held and ack stay current) in a new entry object stamped with its arrival.
 // =============================================================================
-describe('AuthoritativeStore np-a: same-tile debounce and the position-change record', () => {
-  const STEP_MS = 200;
-
-  /** A row with every field the debounce must keep current set to a distinguishable value. */
+describe('AuthoritativeStore: every character row replaces the entry', () => {
+  /** A row with every field an update must keep current set to a distinguishable value. */
   function rowAt(
     tileX: number,
     tileY: number,
@@ -317,428 +120,54 @@ describe('AuthoritativeStore np-a: same-tile debounce and the position-change re
     return { ...char(entityId, tileX, tileY), ...over };
   }
 
-  it('a straight walk with Idle same-tile rows between its steps keeps one snapshot per tile and takes its jitter samples from the step intervals only [np-a.3]', () => {
-    // Steps every 400 ms (two STEP_MS), an Idle row on the same tile 200 ms after each step.
-    // A control store receives the steps alone.
-    const walk = new AuthoritativeStore(STEP_MS);
-    const control = new AuthoritativeStore(STEP_MS);
-    for (let k = 0; k < 8; k++) {
-      const t = 1000 + 400 * k;
-      walk.upsertCharacter(rowAt(k, 0, { action: 'Walking' }), t);
-      control.upsertCharacter(rowAt(k, 0, { action: 'Walking' }), t);
-      walk.upsertCharacter(rowAt(k, 0, { action: 'Idle' }), t + 200);
-    }
-    const w = walk.character(1n)!;
-    expect(w.snapshots).toEqual([
-      { tileX: 4, tileY: 0, receivedAt: 2600, writtenAtMs: 0 },
-      { tileX: 5, tileY: 0, receivedAt: 3000, writtenAtMs: 0 },
-      { tileX: 6, tileY: 0, receivedAt: 3400, writtenAtMs: 0 },
-      { tileX: 7, tileY: 0, receivedAt: 3800, writtenAtMs: 0 },
-    ]);
-    expect(w.latest).toEqual({ tileX: 7, tileY: 0, receivedAt: 3800, writtenAtMs: 0 });
-    expect(w.prev).toEqual({ tileX: 6, tileY: 0, receivedAt: 3400, writtenAtMs: 0 });
-    expect(w.receivedAt).toBe(3800);
-    // Seven step intervals of 400 ms, each deviating 200 ms from STEP_MS:
-    //   e_n = 0.125 * 200 + 0.875 * e_(n-1) = 25 + 0.875 * e_(n-1)
-    //   25, 46.875, 66.015625, 82.763671875, 97.418212890625, 110.240936279296875,
-    //   121.460819244384765625 (every term dyadic, so exact).
-    // Fed the Idle rows too, the estimator would see 200 ms intervals (deviation 0) instead.
-    let expected = 0;
-    for (let n = 0; n < 7; n++) expected = 0.125 * 200 + 0.875 * expected;
-    expect(w.jitterEwma).toBe(expected);
-    expect(w.jitterEwma).toBeCloseTo(121.4608, 4);
-    expect(w.jitterEwma).toBe(control.character(1n)!.jitterEwma);
-    // The stored row is the newest one: the Idle row on tile 7.
-    expect(w.row.action).toBe('Idle');
-    expect(w.row.tileX).toBe(7);
-  });
-
-  it('a same-tile update replaces the row, leaves history, estimate and record exactly as they were, and still fires the batch signal [np-a.3]', () => {
-    const s = new AuthoritativeStore(STEP_MS);
+  it('a same-tile update replaces the row in a new entry stamped with its arrival, and still fires the batch signal [np-a.3]', () => {
+    const s = new AuthoritativeStore();
     s.upsertCharacter(rowAt(3, 4), 1000);
     s.upsertCharacter(rowAt(4, 4, { facing: 'East', action: 'Walking' }), 1250);
     s.flushBatch();
     const cb = vi.fn();
     s.onBatchApplied(cb);
     const before = s.character(1n)!;
+    expect(before.rowReceivedAt).toBe(1250);
 
     const turned = rowAt(4, 4, {
       facing: 'North',
       action: 'Idle',
-      moveQueue: [{ Step: 'West' }],
       ackedSeq: 9n,
     });
     s.upsertCharacter(turned, 1400);
     const after = s.character(1n)!;
     expect(after.row).toEqual(turned);
-    expect(after.snapshots).toEqual(before.snapshots);
-    expect(after.latest).toEqual(before.latest);
-    expect(after.prev).toEqual(before.prev);
-    expect(after.receivedAt).toBe(1250);
-    expect(after.jitterEwma).toBe(before.jitterEwma);
-    expect(after.positionChanges).toEqual(before.positionChanges);
-    expect(after.positionChanges).toEqual([{ dx: 1, dy: 0, arrivedAt: 1250 }]);
-    expect(after.turnedInPlace, 'the row faces another way than before').toBe(true);
+    expect(after.rowReceivedAt).toBe(1400);
+    expect(after, 'a row between two reads gives a new entry object').not.toBe(before);
+    expect(before.row.facing, 'an entry already handed out is unchanged').toBe('East');
     s.flushBatch();
     expect(cb, 'a same-tile update still marks the batch dirty').toHaveBeenCalledTimes(1);
 
-    // A second same-tile update replaces the row again; still nothing else moves.
+    // A second same-tile update replaces the row again.
     const again = rowAt(4, 4, { facing: 'South', action: 'Walking', ackedSeq: 10n });
     s.upsertCharacter(again, 1500);
     expect(s.character(1n)!.row).toEqual(again);
-    expect(s.character(1n)!.snapshots).toEqual(before.snapshots);
-    expect(s.character(1n)!.jitterEwma).toBe(before.jitterEwma);
-  });
-
-  it('the jitter interval between two steps runs from the newest snapshot, whatever same-tile rows arrived in between [np-a.3]', () => {
-    // Steps at 1000 and 1200, same-tile rows at 1100 and 1150. The interval the estimator sees is
-    // 1200 - 1000 = 200 = STEP_MS, deviation 0, so the estimate stays exactly 0. Measured from
-    // the last same-tile row it would be 50 ms (deviation 150, estimate 18.75).
-    const s = new AuthoritativeStore(STEP_MS);
-    s.upsertCharacter(rowAt(0, 0), 1000);
-    s.upsertCharacter(rowAt(0, 0, { action: 'Walking' }), 1100);
-    s.upsertCharacter(rowAt(0, 0, { action: 'Idle' }), 1150);
-    expect(s.character(1n)!.jitterEwma).toBe(0);
-    expect(s.character(1n)!.receivedAt).toBe(1000);
-    s.upsertCharacter(rowAt(1, 0), 1200);
-    expect(s.character(1n)!.jitterEwma).toBe(0);
-    expect(s.character(1n)!.receivedAt).toBe(1200);
-  });
-
-  it('the debounce applies on the default store too (stepMs 0) [np-a.3]', () => {
-    const s = new AuthoritativeStore();
-    s.upsertCharacter(rowAt(2, 2), 100);
-    s.upsertCharacter(rowAt(3, 2), 200);
-    s.upsertCharacter(rowAt(3, 2, { facing: 'West' }), 300);
-    const stored = s.character(1n)!;
-    expect(stored.snapshots.map((sn) => [sn.tileX, sn.receivedAt])).toEqual([
-      [2, 100],
-      [3, 200],
-    ]);
-    expect(stored.receivedAt).toBe(200);
-    expect(stored.row.facing).toBe('West');
-    expect(stored.positionChanges).toEqual([{ dx: 1, dy: 0, arrivedAt: 200 }]);
-    expect(stored.turnedInPlace).toBe(true);
-  });
-
-  it('first sight records no position change; each step records its delta and its arrival; a third evicts the oldest [np-a.1]', () => {
-    const s = new AuthoritativeStore(STEP_MS);
-    s.upsertCharacter(rowAt(0, 0), 1000);
-    expect(s.character(1n)!.positionChanges).toEqual([]);
-
-    s.upsertCharacter(rowAt(1, 0, { facing: 'East' }), 1200);
-    expect(s.character(1n)!.positionChanges).toEqual([{ dx: 1, dy: 0, arrivedAt: 1200 }]);
-
-    s.upsertCharacter(rowAt(1, 1, { facing: 'South' }), 1400);
-    expect(s.character(1n)!.positionChanges).toEqual([
-      { dx: 1, dy: 0, arrivedAt: 1200 },
-      { dx: 0, dy: 1, arrivedAt: 1400 },
-    ]);
-
-    s.upsertCharacter(rowAt(0, 1, { facing: 'West' }), 1600);
-    expect(s.character(1n)!.positionChanges).toEqual([
-      { dx: 0, dy: 1, arrivedAt: 1400 },
-      { dx: -1, dy: 0, arrivedAt: 1600 },
-    ]);
-  });
-
-  it('turnedInPlace is set by a same-tile row facing a new way, stays set until the next position change, and is false at first sight, after a step and after a snap [np-a.5]', () => {
-    const s = new AuthoritativeStore(STEP_MS);
-    const turned = (): boolean | undefined => s.character(1n)!.turnedInPlace;
-    s.upsertCharacter(rowAt(0, 0, { facing: 'East' }), 1000);
-    expect(turned(), 'first sight').toBe(false);
-    s.upsertCharacter(rowAt(1, 0, { facing: 'East' }), 1200);
-    expect(turned(), 'after a step').toBe(false);
-    // An Idle row on the same tile with the same facing is not a turn.
-    s.upsertCharacter(rowAt(1, 0, { facing: 'East', action: 'Idle' }), 1300);
-    expect(turned(), 'same tile, same facing').toBe(false);
-    // Facing South on the same tile: a turn in place.
-    s.upsertCharacter(rowAt(1, 0, { facing: 'South', action: 'Idle' }), 1400);
-    expect(turned(), 'same tile, new facing').toBe(true);
-    // Facing East again: still a turn (it is sticky until the next position change).
-    s.upsertCharacter(rowAt(1, 0, { facing: 'East', action: 'Idle' }), 1500);
-    expect(turned(), 'faced back the original way').toBe(true);
-    // A further same-tile row facing the same way as the one before it (an ordinary Idle /
-    // queue / ack write): still a turn.
-    s.upsertCharacter(rowAt(1, 0, { facing: 'East', action: 'Idle', ackedSeq: 3n }), 1550);
-    expect(turned(), 'a later row with an unchanged facing').toBe(true);
-    expect(s.character(1n)!.positionChanges).toEqual([{ dx: 1, dy: 0, arrivedAt: 1200 }]);
-    // The next position change clears it.
-    s.upsertCharacter(rowAt(2, 0, { facing: 'East' }), 1600);
-    expect(turned(), 'cleared by the next step').toBe(false);
-    // Set again, then a snap (a two-tile jump) clears it.
-    s.upsertCharacter(rowAt(2, 0, { facing: 'North' }), 1700);
-    expect(turned()).toBe(true);
-    s.upsertCharacter(rowAt(5, 0, { facing: 'North' }), 1800);
-    expect(turned(), 'after a snap').toBe(false);
-    // Set again, then a zone change on the same tile (a snap) clears it.
-    s.upsertCharacter(rowAt(5, 0, { facing: 'West' }), 1900);
-    expect(turned()).toBe(true);
-    s.upsertCharacter(rowAt(5, 0, { facing: 'West', zoneId: 2 }), 2000);
-    expect(turned(), 'after a zone change').toBe(false);
-  });
-
-  it('a position change records the wall clock it arrived at, not a synthetic snapshot stamp [np-a.1]', () => {
-    // stepMs 20 makes the burst stamp reachable: B at 919 is 19 ms after A, so its snapshot is
-    // stamped 900 + 20 = 920 (store.ts burst detection). The record keeps the `now` passed in.
-    const s = new AuthoritativeStore(20);
-    s.upsertCharacter(rowAt(0, 0), 900);
-    s.upsertCharacter(rowAt(1, 0, { facing: 'East' }), 919);
-    expect(s.character(1n)!.latest.receivedAt).toBe(920);
-    expect(s.character(1n)!.positionChanges).toEqual([{ dx: 1, dy: 0, arrivedAt: 919 }]);
-  });
-
-  it('a snap empties the record: a zone change (even on the same tile) and a two-tile jump [np-a.7]', () => {
-    const s = new AuthoritativeStore();
-    s.upsertCharacter(rowAt(0, 0), 100);
-    s.upsertCharacter(rowAt(1, 0), 200);
-    expect(s.character(1n)!.positionChanges).toHaveLength(1);
-
-    // Zone change on the same tile: a snap, not a same-tile update.
-    s.upsertCharacter(rowAt(1, 0, { zoneId: 2 }), 300);
-    expect(s.character(1n)!.positionChanges).toEqual([]);
-    expect(s.character(1n)!.snapshots).toEqual([
-      { tileX: 1, tileY: 0, receivedAt: 300, writtenAtMs: 0 },
-    ]);
-    expect(s.character(1n)!.row.zoneId).toBe(2);
-
-    s.upsertCharacter(rowAt(2, 0, { zoneId: 2 }), 400);
-    expect(s.character(1n)!.positionChanges).toEqual([{ dx: 1, dy: 0, arrivedAt: 400 }]);
-
-    // A two-tile jump: a snap.
-    s.upsertCharacter(rowAt(4, 0, { zoneId: 2 }), 500);
-    expect(s.character(1n)!.positionChanges).toEqual([]);
-    expect(s.character(1n)!.prev).toBeUndefined();
-  });
-
-  type Facing = StoreCharacter['facing'];
-  interface StepCase {
-    readonly name: string;
-    readonly from: readonly [number, number, Facing];
-    readonly to: readonly [number, number, Facing];
-    readonly turned: boolean;
-  }
-  // A one-tile step's row is a turn in place when its facing is not the step's own direction.
-  const stepCases: readonly StepCase[] = [
-    {
-      name: 'East step, row faces North',
-      from: [17, 7, 'East'],
-      to: [18, 7, 'North'],
-      turned: true,
-    },
-    { name: 'East step, row faces West', from: [17, 7, 'East'], to: [18, 7, 'West'], turned: true },
-    {
-      name: 'East step, row faces South',
-      from: [17, 7, 'East'],
-      to: [18, 7, 'South'],
-      turned: true,
-    },
-    {
-      name: 'East step, row faces East',
-      from: [17, 7, 'East'],
-      to: [18, 7, 'East'],
-      turned: false,
-    },
-    {
-      name: 'North step, row faces North',
-      from: [18, 8, 'North'],
-      to: [18, 7, 'North'],
-      turned: false,
-    },
-    {
-      name: 'North step, row faces East',
-      from: [18, 8, 'North'],
-      to: [18, 7, 'East'],
-      turned: true,
-    },
-    {
-      name: 'North step, row faces South',
-      from: [18, 8, 'North'],
-      to: [18, 7, 'South'],
-      turned: true,
-    },
-    {
-      name: 'South step, row faces North',
-      from: [18, 7, 'South'],
-      to: [18, 8, 'North'],
-      turned: true,
-    },
-    { name: 'West step, row faces East', from: [18, 7, 'West'], to: [17, 7, 'East'], turned: true },
-    {
-      name: 'East step, row faces North as the row before it did',
-      from: [17, 7, 'North'],
-      to: [18, 7, 'North'],
-      turned: true,
-    },
-    {
-      name: 'East step, row turned from North to East',
-      from: [17, 7, 'North'],
-      to: [18, 7, 'East'],
-      turned: false,
-    },
-  ];
-
-  it.each(stepCases)('a one-tile step row: $name -> turnedInPlace $turned [wr261204-x2.7]', ({
-    from,
-    to,
-    turned,
-  }) => {
-    const s = new AuthoritativeStore(STEP_MS);
-    s.upsertCharacter(rowAt(from[0], from[1], { facing: from[2] }), 1000);
-    s.upsertCharacter(rowAt(to[0], to[1], { facing: to[2], action: 'Walking' }), 1200);
-    const stored = s.character(1n)!;
-    expect(stored.positionChanges, 'the row is a recorded step').toEqual([
-      { dx: to[0] - from[0], dy: to[1] - from[1], arrivedAt: 1200 },
-    ]);
-    expect(stored.turnedInPlace, 'turnedInPlace after the step row').toBe(turned);
-  });
-
-  // A row facing along its step is a straight walk, whatever the row before it faced.
-  const alongCases: readonly StepCase[] = [
-    { name: 'East', from: [5, 5, 'North'], to: [6, 5, 'East'], turned: false },
-    { name: 'West', from: [5, 5, 'South'], to: [4, 5, 'West'], turned: false },
-    { name: 'South', from: [5, 5, 'East'], to: [5, 6, 'South'], turned: false },
-    { name: 'North', from: [5, 5, 'West'], to: [5, 4, 'North'], turned: false },
-  ];
-
-  it.each(
-    alongCases,
-  )('a step row facing along its step ($name) leaves turnedInPlace false [wr261204-x2.7]', ({
-    from,
-    to,
-  }) => {
-    const s = new AuthoritativeStore(STEP_MS);
-    s.upsertCharacter(rowAt(from[0], from[1], { facing: from[2] }), 1000);
-    s.upsertCharacter(rowAt(to[0], to[1], { facing: to[2], action: 'Walking' }), 1200);
-    expect(s.character(1n)!.turnedInPlace, 'an ordinary walking row').toBe(false);
-  });
-
-  it('a straight walk of rows facing along their steps never sets turnedInPlace, in each direction [wr261204-x2.7]', () => {
-    const s = new AuthoritativeStore(STEP_MS);
-    const turned = (): boolean | undefined => s.character(1n)!.turnedInPlace;
-    s.upsertCharacter(rowAt(10, 10, { facing: 'East' }), 1000);
-    s.upsertCharacter(rowAt(11, 10, { facing: 'East', action: 'Walking' }), 1200);
-    expect(turned(), 'East').toBe(false);
-    s.upsertCharacter(rowAt(11, 11, { facing: 'South', action: 'Walking' }), 1400);
-    expect(turned(), 'South').toBe(false);
-    s.upsertCharacter(rowAt(10, 11, { facing: 'West', action: 'Walking' }), 1600);
-    expect(turned(), 'West').toBe(false);
-    s.upsertCharacter(rowAt(10, 10, { facing: 'North', action: 'Walking' }), 1800);
-    expect(turned(), 'North').toBe(false);
-  });
-
-  it('a folded step-and-turn row stays a turn across later same-tile rows and is cleared by the next step facing along it [wr261204-x2.7]', () => {
-    const s = new AuthoritativeStore(STEP_MS);
-    const turned = (): boolean | undefined => s.character(1n)!.turnedInPlace;
-    s.upsertCharacter(rowAt(16, 7, { facing: 'East' }), 1000);
-    s.upsertCharacter(rowAt(17, 7, { facing: 'East', action: 'Walking' }), 1200);
-    expect(turned(), 'a straight step').toBe(false);
-    // A step East onto (18,7) and a turn North, published as one row.
-    s.upsertCharacter(rowAt(18, 7, { facing: 'North', action: 'Walking' }), 1400);
-    expect(turned(), 'the folded row').toBe(true);
-    // A same-tile row with the same facing keeps it.
-    s.upsertCharacter(rowAt(18, 7, { facing: 'North', action: 'Idle', ackedSeq: 4n }), 1500);
-    expect(turned(), 'a same-tile row facing the same way').toBe(true);
-    // A same-tile row facing back along the old walk keeps it too.
-    s.upsertCharacter(rowAt(18, 7, { facing: 'East', action: 'Idle' }), 1550);
-    expect(turned(), 'a same-tile row facing East again').toBe(true);
-    expect(s.character(1n)!.positionChanges).toEqual([
-      { dx: 1, dy: 0, arrivedAt: 1200 },
-      { dx: 1, dy: 0, arrivedAt: 1400 },
-    ]);
-    // The next step, North and facing North, clears it.
-    s.upsertCharacter(rowAt(18, 6, { facing: 'North', action: 'Walking' }), 1600);
-    expect(turned(), 'cleared by a step facing along it').toBe(false);
-  });
-
-  it('a folded row is followed by another folded row: the flag stays set [wr261204-x2.7]', () => {
-    const s = new AuthoritativeStore(STEP_MS);
-    s.upsertCharacter(rowAt(17, 7, { facing: 'East' }), 1000);
-    s.upsertCharacter(rowAt(18, 7, { facing: 'North', action: 'Walking' }), 1200);
-    expect(s.character(1n)!.turnedInPlace, 'the first folded row').toBe(true);
-    // A step North whose row faces West: not along the step either.
-    s.upsertCharacter(rowAt(18, 6, { facing: 'West', action: 'Walking' }), 1400);
-    expect(s.character(1n)!.turnedInPlace, 'a second step facing off its step').toBe(true);
-  });
-
-  it.each([
-    'North',
-    'South',
-    'East',
-    'West',
-  ] as const)('first sight facing %s gives turnedInPlace false [wr261204-x2.7]', (facing) => {
-    const s = new AuthoritativeStore(STEP_MS);
-    s.upsertCharacter(rowAt(17, 7, { facing }), 1000);
-    expect(s.character(1n)!.turnedInPlace, 'first sight is not a turn').toBe(false);
-  });
-
-  it('a far teleport whose row faces off its direction gives turnedInPlace false [wr261204-x2.7]', () => {
-    const s = new AuthoritativeStore(STEP_MS);
-    s.upsertCharacter(rowAt(17, 7, { facing: 'East' }), 1000);
-    s.upsertCharacter(rowAt(18, 7, { facing: 'North' }), 1200);
-    expect(s.character(1n)!.turnedInPlace, 'the folded row before the snap').toBe(true);
-    // Three tiles East, facing North: a snap, not a step.
-    s.upsertCharacter(rowAt(21, 7, { facing: 'North' }), 1400);
-    expect(s.character(1n)!.positionChanges).toEqual([]);
-    expect(s.character(1n)!.turnedInPlace, 'a snap is not a turn').toBe(false);
-  });
-
-  it('a zone change onto the next tile whose row faces off its direction gives turnedInPlace false [wr261204-x2.7]', () => {
-    const s = new AuthoritativeStore(STEP_MS);
-    s.upsertCharacter(rowAt(17, 7, { facing: 'East' }), 1000);
-    // One tile East into zone 2, facing South: a snap, not a step.
-    s.upsertCharacter(rowAt(18, 7, { facing: 'South', zoneId: 2 }), 1200);
-    expect(s.character(1n)!.positionChanges).toEqual([]);
-    expect(s.character(1n)!.turnedInPlace, 'a zone change is not a turn').toBe(false);
+    expect(s.character(1n)!.rowReceivedAt).toBe(1500);
   });
 
   // A facing the client does not know, as a newer module could send.
-  const UNKNOWN_FACING = 'Down' as unknown as Facing;
+  const UNKNOWN_FACING = 'Down' as unknown as StoreCharacter['facing'];
 
-  it('a first-sight row with an unknown facing is stored without throwing [wr261204-x2.7]', () => {
-    const s = new AuthoritativeStore(STEP_MS);
-    expect(() => s.upsertCharacter(rowAt(17, 7, { facing: UNKNOWN_FACING }), 1000)).not.toThrow();
-    const stored = s.character(1n)!;
-    expect(stored.row.facing).toBe(UNKNOWN_FACING);
-    expect(stored.positionChanges).toEqual([]);
-    expect(stored.turnedInPlace, 'first sight is not a turn').toBe(false);
-  });
+  it('rows with an unknown facing (first sight, same tile, a one-tile step) are stored as given without throwing [wr261204-x2.7]', () => {
+    const s = new AuthoritativeStore();
+    const first = rowAt(17, 7, { facing: UNKNOWN_FACING });
+    expect(() => s.upsertCharacter(first, 1000)).not.toThrow();
+    expect(s.character(1n)!.row).toEqual(first);
 
-  it('a same-tile row with an unknown facing is stored without throwing [wr261204-x2.7]', () => {
-    const s = new AuthoritativeStore(STEP_MS);
-    s.upsertCharacter(rowAt(17, 7, { facing: 'East' }), 1000);
-    expect(s.character(1n)!.turnedInPlace, 'fixture: not turned before the row').toBe(false);
-    expect(() =>
-      s.upsertCharacter(rowAt(17, 7, { facing: UNKNOWN_FACING, action: 'Idle' }), 1200),
-    ).not.toThrow();
-    expect(s.character(1n)!.row.facing).toBe(UNKNOWN_FACING);
-    expect(s.character(1n)!.positionChanges).toEqual([]);
-  });
+    const sameTile = rowAt(17, 7, { facing: UNKNOWN_FACING, action: 'Idle' });
+    expect(() => s.upsertCharacter(sameTile, 1200)).not.toThrow();
+    expect(s.character(1n)!.row).toEqual(sameTile);
 
-  it('a one-tile step row with an unknown facing does not throw, is stored as given and is a turn [wr261204-x2.7]', () => {
-    const s = new AuthoritativeStore(STEP_MS);
-    s.upsertCharacter(rowAt(16, 7, { facing: 'East' }), 1000);
-    s.upsertCharacter(rowAt(17, 7, { facing: 'East', action: 'Walking' }), 1200);
-    expect(s.character(1n)!.turnedInPlace, 'fixture: a straight step before the row').toBe(false);
     const stepped = rowAt(18, 7, { facing: UNKNOWN_FACING, action: 'Walking' });
     expect(() => s.upsertCharacter(stepped, 1400)).not.toThrow();
-    const stored = s.character(1n)!;
-    expect(stored.row).toEqual(stepped);
-    expect(stored.latest).toMatchObject({ tileX: 18, tileY: 7, receivedAt: 1400 });
-    expect(stored.positionChanges).toEqual([
-      { dx: 1, dy: 0, arrivedAt: 1200 },
-      { dx: 1, dy: 0, arrivedAt: 1400 },
-    ]);
-    expect(stored.turnedInPlace, 'an unknown facing is not along the step').toBe(true);
-  });
-
-  it('after a step row with an unknown facing, the next step facing along it clears the flag [wr261204-x2.7]', () => {
-    const s = new AuthoritativeStore(STEP_MS);
-    s.upsertCharacter(rowAt(17, 7, { facing: 'East' }), 1000);
-    s.upsertCharacter(rowAt(18, 7, { facing: UNKNOWN_FACING, action: 'Walking' }), 1200);
-    expect(s.character(1n)!.turnedInPlace, 'fixture: the unknown-facing step is a turn').toBe(true);
-    s.upsertCharacter(rowAt(19, 7, { facing: 'East', action: 'Walking' }), 1400);
-    expect(s.character(1n)!.turnedInPlace, 'cleared by a step facing along it').toBe(false);
+    expect(s.character(1n)!.row).toEqual(stepped);
+    expect(s.character(1n)!.row.facing).toBe(UNKNOWN_FACING);
   });
 });
 
@@ -791,8 +220,8 @@ describe('AuthoritativeStore: per-transaction batch-applied signal (ADR-0013)', 
   });
 });
 
-describe('AuthoritativeStore: despawn prunes the character + history', () => {
-  it('removeCharacter deletes the row and its snapshots (no ghost)', () => {
+describe('AuthoritativeStore: despawn prunes the character', () => {
+  it('removeCharacter deletes the row (no ghost)', () => {
     const s = new AuthoritativeStore();
     s.upsertCharacter(char(1n, 0, 0), 100);
     s.upsertCharacter(char(1n, 1, 0), 200);
@@ -829,6 +258,26 @@ describe('AuthoritativeStore: own-character identification (identity -> player -
     s.upsertPlayer(player('abc', 42n)); // player but no character yet
     expect(s.ownEntityId('abc')).toBe(42n);
     expect(s.ownCharacter('abc')).toBeUndefined();
+  });
+});
+
+describe('AuthoritativeStore: a character entry keeps no snapshot ring', () => {
+  // After several moves, neither the own nor a remote entry carries a ring or a jitter average.
+  it('characters() and ownCharacter() hand out entries with no snapshots and no jitterEwma [wr261204-z.3]', () => {
+    const s = new AuthoritativeStore();
+    s.upsertPlayer(player('abc', 42n));
+    for (const [i, x] of [3, 4, 5, 6].entries()) {
+      s.upsertCharacter(char(42n, x, 4), 1000 + i * 200);
+      s.upsertCharacter(char(7n, x, 9), 1010 + i * 170);
+    }
+    const own = s.ownCharacter('abc');
+    expect(own?.row.tileX).toBe(6);
+    const entries = [...s.characters()];
+    expect(entries.map((e) => e.row.tileX)).toEqual([6, 6]);
+    for (const entry of [own, ...entries]) {
+      expect(entry !== undefined && 'snapshots' in entry, 'snapshots').toBe(false);
+      expect(entry !== undefined && 'jitterEwma' in entry, 'jitterEwma').toBe(false);
+    }
   });
 });
 
@@ -910,41 +359,6 @@ describe('AuthoritativeStore: properties (fast-check)', () => {
         for (const id of ids) s.upsertCharacter(char(id, 0, 0), 100);
         expect(s.characterCount).toBe(new Set(ids).size);
       }),
-    );
-  });
-
-  it('history prev is always the second-newest (or absent on snap) regardless of ring depth', () => {
-    fc.assert(
-      fc.property(
-        fc.array(fc.integer({ min: 0, max: 9 }), { minLength: 2, maxLength: 30 }),
-        (xs) => {
-          const s = new AuthoritativeStore();
-          xs.forEach((x, i) => {
-            s.upsertCharacter(char(7n, x, 0), 100 + i);
-          });
-          const stored = s.character(7n)!;
-          expect(stored.latest.tileX).toBe(xs[xs.length - 1]);
-          // Named intentional change (np-a): a repeated tile is a same-tile update and leaves the
-          // history alone, so the oracle folds the sequence the way the store does: a repeat
-          // changes nothing, a delta above 1 snaps (prev dropped), any other delta is a step
-          // whose prev is the tile before it.
-          let cur: number | undefined;
-          let prevX: number | undefined;
-          for (const x of xs) {
-            if (cur === undefined) {
-              cur = x;
-            } else if (x !== cur) {
-              prevX = Math.abs(x - cur) > 1 ? undefined : cur;
-              cur = x;
-            }
-          }
-          expect(stored.prev?.tileX).toBe(prevX);
-          // No two consecutive snapshots share a tile.
-          for (let i = 1; i < stored.snapshots.length; i++) {
-            expect(stored.snapshots[i]!.tileX).not.toBe(stored.snapshots[i - 1]!.tileX);
-          }
-        },
-      ),
     );
   });
 });
@@ -2750,99 +2164,6 @@ describe('AuthoritativeStore EG4: evolutionPathCount property (fast-check)', () 
   });
 });
 
-// =============================================================================
-// upsertCharacter snap-on-teleport
-//
-// zone change or abs(Δtile)>1 on either axis causes prev to be dropped (undefined), so
-// the renderer snaps instead.
-// =============================================================================
-
-describe('AuthoritativeStore: upsertCharacter snap-on-teleport (M12.5d-2)', () => {
-  function charWithZone(
-    entityId: bigint,
-    zoneId: number,
-    tileX: number,
-    tileY: number,
-  ): StoreCharacter {
-    return {
-      entityId,
-      zoneId,
-      tileX,
-      tileY,
-      facing: 'East',
-      action: 'Idle',
-      moveStartedAtMs: 0n,
-      moveQueue: [],
-      ackedSeq: 0n,
-      writtenAtMs: 0n,
-      held: false,
-    };
-  }
-
-  it('BITES (M12.5d-2): zone change drops prev — snap, not smear', () => {
-    // Wrong impl killed: upsertCharacter that always sets prev=existing?.latest would
-    // set prev to the zone-0 snapshot when zone changes to 1. The renderer would then
-    // interpolate across the zone boundary, showing the character sliding from zone 0
-    // into zone 1. After fix: zone change → prev=undefined → renderer snaps immediately.
-    const s = new AuthoritativeStore();
-    // First insert at zone 0
-    s.upsertCharacter(charWithZone(1n, 0, 5, 5), 100);
-    // Zone changes to 1: prev must be dropped (would smear across zone boundary)
-    s.upsertCharacter(charWithZone(1n, 1, 5, 5), 300);
-    const stored = s.character(1n)!;
-    expect(stored.prev).toBeUndefined(); // snapped: no prev to interpolate from wrong zone
-    expect(stored.latest.tileX).toBe(5);
-  });
-
-  it('BITES (M12.5d-2): tile delta > 1 drops prev — snap, not smear (teleport)', () => {
-    // Wrong impl killed: upsertCharacter that always carries prev would set prev=(2,2)
-    // when a teleport to (10,2) arrives. The renderer would lerp from (2,2) to (10,2),
-    // showing an 8-tile slide instead of an instant warp. After fix: Δx=8 > 1 → prev=undefined.
-    const s = new AuthoritativeStore();
-    // First insert at (2, 2)
-    s.upsertCharacter(charWithZone(2n, 0, 2, 2), 100);
-    // Teleport to (10, 2): delta = 8 > 1
-    s.upsertCharacter(charWithZone(2n, 0, 10, 2), 300);
-    const stored = s.character(2n)!;
-    expect(stored.prev).toBeUndefined(); // snapped: large delta
-  });
-
-  it('BITES (M12.5d-2): adjacent tile (delta=1) preserves prev — normal movement', () => {
-    // This is the "teeth" inverse: a correct impl MUST preserve prev for normal 1-tile
-    // movement. Wrong impl killed (over-snap): dropping prev for delta=1 would break
-    // smooth interpolation for regular walking.
-    const s = new AuthoritativeStore();
-    s.upsertCharacter(charWithZone(3n, 0, 5, 5), 100);
-    // Move one tile east: delta = 1 in X, 0 in Y
-    s.upsertCharacter(charWithZone(3n, 0, 6, 5), 300);
-    const stored = s.character(3n)!;
-    // prev is preserved (normal walk)
-    expect(stored.prev).toBeDefined();
-    expect(stored.prev!.tileX).toBe(5);
-  });
-
-  it('BITES (M12.5d-2): first insert has no prev (no existing entity)', () => {
-    // Baseline contract: the first upsert for an entity always has prev=undefined
-    // (no prior snapshot to interpolate from). This must remain true after the fix.
-    const s = new AuthoritativeStore();
-    s.upsertCharacter(charWithZone(4n, 0, 3, 3), 100);
-    const stored = s.character(4n)!;
-    expect(stored.prev).toBeUndefined(); // no prior snapshot
-  });
-
-  it('BITES (M12.5d-2): diagonal delta-1 move preserves prev (max(|Δx|,|Δy|)=1)', () => {
-    // Game only allows cardinal moves, but verify our check is correct for each axis.
-    // Delta-1 in both x and y: still within the "adjacent" threshold for each axis independently.
-    // Wrong impl killed: using Euclidean distance (√2 > 1) would snap on diagonal moves.
-    const s = new AuthoritativeStore();
-    s.upsertCharacter(charWithZone(5n, 0, 5, 5), 100);
-    // Move diagonally (5,5) -> (6,6): both axis delta=1
-    s.upsertCharacter(charWithZone(5n, 0, 6, 6), 300);
-    const stored = s.character(5n)!;
-    expect(stored.prev).toBeDefined(); // delta=1 on each axis, not a teleport
-  });
-});
-
 describe('AuthoritativeStore M12b: playerCount vs characterCount (NPC isolation)', () => {
   it('BITES: playerCount only counts player rows, not NPC characters', () => {
     // Kills: an impl that uses characterCount for presenceCount — M12b NPCs inflate it.
@@ -3572,397 +2893,8 @@ describe('AuthoritativeStore M13d RT-SHOP-02: shopItemsByShopId returns ONLY ite
   });
 });
 
-// =============================================================================
-// ADR-0090 burst detection: synthetic timestamp and future-cap invariants
-//
-// RT-BURST-CHAIN-01: When two snapshots for the same entity arrive within
-// BURST_EPSILON_MS of each other (a WebSocket co-arrival burst), the burst
-// detection assigns a synthetic receivedAt = existing.latest.receivedAt + stepMs,
-// PROVIDED that synthetic does not exceed now + BURST_EPSILON_MS.
-//
-// The safety cap (synthetic <= now + BURST_EPSILON_MS) prevents runaway chaining:
-// if the first burst already produced a synthetic far in the future, subsequent
-// arrivals at the same 'now' get the real wall-clock timestamp (falling back to
-// the span-0 graceful degradation in interpolateHistory) rather than chaining off
-// the first synthetic.
-//
-// WHY gate these invariants:
-// 1. A bug that always uses 'now' for burst snapshots (skipping synthetic assignment)
-//    would collapse the interpolation span to 0 → instant position pop.
-// 2. A bug that ignores the future-cap (always chaining) would push snapshots far
-//    into the future, freezing the entity at its pre-burst position for stepMs of
-//    real time on each subsequent normal arrival.
-// 3. A bug that uses existing.latest.receivedAt for jitter measurement (vs real
-//    wall-clock existing.receivedAt) would compute negative intervals on bursts,
-//    causing wild jitter EWMA values and over-widening the adaptive delay.
-// =============================================================================
-
-describe('AuthoritativeStore ADR-0090 RT-BURST-CHAIN-01: burst detection synthetic timestamp invariants', () => {
-  function makeChar(entityId: bigint, tileX: number): StoreCharacter {
-    return {
-      entityId,
-      zoneId: 0,
-      tileX,
-      tileY: 0,
-      facing: 'East',
-      action: 'Idle',
-      moveStartedAtMs: 0n,
-      moveQueue: [],
-      ackedSeq: 0n,
-      writtenAtMs: 0n,
-      held: false,
-    };
-  }
-
-  it('BITES: first snapshot has real receivedAt (no burst on fresh entity)', () => {
-    // Kills: an impl that always applies synthetic timestamps regardless of existing state.
-    const s = new AuthoritativeStore(100); // stepMs=100
-    s.upsertCharacter(makeChar(1n, 0), 1000);
-    const stored = s.character(1n)!;
-    expect(stored.latest.receivedAt).toBe(1000); // real wall clock, no burst
-    expect(stored.snapshots).toHaveLength(1);
-    expect(stored.snapshots[0]!.receivedAt).toBe(1000);
-  });
-
-  it('BITES: burst snapshot gets synthetic receivedAt when synthetic ≤ now+BURST_EPSILON', () => {
-    // Two arrivals within BURST_EPSILON_MS where synthetic (T+stepMs) is within
-    // now+BURST_EPSILON_MS: synthetic IS assigned.
-    // Scenario: existing.latest.receivedAt = 900, stepMs=100 → synthetic=1000;
-    // now=1000+19=1019, BURST_EPSILON=20 → synthetic(1000) ≤ 1019+20=1039 → assigned.
-    // WRONG IMPL KILLED: using 'now' unconditionally for the burst snapshot — produces
-    // same receivedAt for both snapshots → 0-span interpolation → instant position pop.
-    const s = new AuthoritativeStore(100); // stepMs=100
-    s.upsertCharacter(makeChar(1n, 0), 900); // snap A: receivedAt=900 (real)
-    // Second arrival at now=919: delta = 919-900 = 19 < 20 (BURST_EPSILON) → burst fires
-    // synthetic = 900+100=1000; 1000 ≤ 919+20=939? NO: 1000 > 939 → cap prevents synthetic
-    // Try: now=990 → delta=990-900=90 ≥ 20 → no burst detected
-    // For burst to assign synthetic: delta < 20 AND synthetic ≤ now+20
-    // → existing.latest.receivedAt + stepMs ≤ now + 20
-    // → now ≥ existing.latest.receivedAt + stepMs - 20 = 900+100-20 = 980
-    // → AND now - 900 < 20 → now < 920
-    // These two constraints are incompatible for stepMs=100!
-    // (need now ≥ 980 AND now < 920 simultaneously — impossible)
-    // With stepMs=20 (tiny step): synthetic=900+20=920; now=919 → 920≤939 → assigned!
-    const s2 = new AuthoritativeStore(20); // stepMs=20 (makes synthetic within cap)
-    s2.upsertCharacter(makeChar(2n, 0), 900); // snap A: receivedAt=900
-    s2.upsertCharacter(makeChar(2n, 1), 919); // now=919, delta=19<20 → burst; synthetic=920 ≤ 939 → assigned
-    const stored2 = s2.character(2n)!;
-    expect(stored2.snapshots).toHaveLength(2);
-    expect(stored2.snapshots[0]!.receivedAt).toBe(900); // A: real
-    expect(stored2.snapshots[1]!.receivedAt).toBe(920); // B: synthetic = 900 + stepMs(20)
-  });
-
-  it('BITES: burst snapshot falls back to now when synthetic > now+BURST_EPSILON (future-cap)', () => {
-    // Scenario: existing.latest.receivedAt=1000, stepMs=100 → synthetic=1100.
-    // now=1000 → 1100 > 1000+20=1020 → future-cap fires → receivedAt=now=1000.
-    // This is the common "truly simultaneous" case where stepMs is large (e.g. 100ms).
-    // WRONG IMPL KILLED: an impl that ignores the future-cap and always assigns synthetic,
-    // which would push snapshots 100ms into the future — freezing the entity on the next
-    // normal arrival (the HOLD guard in interpolateHistory would not release for stepMs of
-    // real time, causing a visible lag spike).
-    const s = new AuthoritativeStore(100); // stepMs=100
-    s.upsertCharacter(makeChar(1n, 0), 1000); // snap A: receivedAt=1000
-    s.upsertCharacter(makeChar(1n, 1), 1000); // now=1000, delta=0<20 → burst; synthetic=1100 > 1020 → CAP
-    const stored = s.character(1n)!;
-    expect(stored.snapshots).toHaveLength(2);
-    expect(stored.snapshots[0]!.receivedAt).toBe(1000); // A: real
-    expect(stored.snapshots[1]!.receivedAt).toBe(1000); // B: falls back to now (cap prevents 1100)
-  });
-
-  it('BITES: non-burst arrival (gap ≥ BURST_EPSILON_MS) uses real receivedAt', () => {
-    // A gap of exactly BURST_EPSILON_MS does NOT trigger burst detection (condition is <, not ≤).
-    // WRONG IMPL KILLED: an impl that uses ≤ instead of < for the burst check — would
-    // incorrectly synthesize a timestamp at the boundary arrival.
-    const s = new AuthoritativeStore(100); // stepMs=100
-    s.upsertCharacter(makeChar(1n, 0), 1000); // snap A
-    s.upsertCharacter(makeChar(1n, 1), 1020); // gap = 1020-1000 = 20ms = BURST_EPSILON — NOT a burst
-    const stored = s.character(1n)!;
-    expect(stored.snapshots[1]!.receivedAt).toBe(1020); // real wall-clock, no synthetic
-  });
-
-  it('BITES: burst detection disabled when stepMs=0 (default constructor; all receivedAt = now)', () => {
-    // stepMs=0 disables all burst detection: every snapshot gets real wall-clock receivedAt.
-    // WRONG IMPL KILLED: an impl that runs burst detection even when stepMs=0 — would
-    // assign synthetic=0+0=0 for every arrival, collapsing all timestamps to 0.
-    const s = new AuthoritativeStore(); // stepMs=0 (default)
-    s.upsertCharacter(makeChar(1n, 0), 1000);
-    s.upsertCharacter(makeChar(1n, 1), 1000); // same now, but burst disabled
-    const stored = s.character(1n)!;
-    expect(stored.snapshots[0]!.receivedAt).toBe(1000);
-    expect(stored.snapshots[1]!.receivedAt).toBe(1000); // both real; no synthetic
-  });
-
-  it('BITES: jitter EWMA uses real wall-clock interval (not synthetic receivedAt)', () => {
-    // The jitter measurement reads now - existing.receivedAt (the real wall-clock field),
-    // NOT now - existing.latest.receivedAt (which may be synthetic/future).
-    // Using existing.latest.receivedAt for jitter would compute a NEGATIVE interval on
-    // burst arrivals where synthetic > now, producing a massive jitter over-estimate
-    // and incorrectly widening the adaptive interpolation delay.
-    // WRONG IMPL KILLED: interval = now - existing.latest.receivedAt (wrong source).
-    //
-    // Two on-time arrivals: A at t=1000, B at t=1100 (exactly stepMs=100ms apart).
-    // Interval = 1100 - 1000 = 100ms = stepMs → deviation = 0 → jitter stays 0.
-    const s = new AuthoritativeStore(100); // stepMs=100
-    s.upsertCharacter(makeChar(1n, 0), 1000); // snap A: wall receivedAt=1000
-    s.upsertCharacter(makeChar(1n, 1), 1100); // snap B: on-time arrival (no burst)
-    const stored = s.character(1n)!;
-    // interval = now(1100) - existing.receivedAt(1000) = 100ms = stepMs → deviation=0
-    expect(stored.jitterEwma).toBeCloseTo(0, 5);
-
-    // Now a burst arrival: C at now=1100 again (same as B).
-    // Wall clock interval = 1100 - 1100 = 0ms; deviation = |0-100| = 100ms.
-    // newJitter = 0.125 * 100 + 0.875 * 0 = 12.5ms.
-    // If jitter used latest.receivedAt instead of receivedAt, and latest was synthetic (1200),
-    // interval = 1100 - 1200 = -100ms (negative!) → deviation = |-100-100| = 200ms → newJitter=25ms.
-    s.upsertCharacter(makeChar(1n, 2), 1100); // snap C: burst at T=1100
-    const stored2 = s.character(1n)!;
-    expect(stored2.jitterEwma).toBeCloseTo(12.5, 1); // correct: based on real wall-clock
-  });
-});
-
-// =============================================================================
-// the jitter EWMA idle-gap gate
-//
-// SOURCE OF TRUTH: docs/adr/0171-resume-from-idle-interpolation.md D1 (amends
-// ADR-0090's ungated inline EWMA in `upsertCharacter`) + spec
-// M-postgate-eleventh-review-residuals §11r-f EARS E1 ("... no post-resume
-// max-delay clamp").
-//
-// THE RULE. Skip the EWMA update when `interval > JITTER_IDLE_GAP_STEPS x stepMs`
-// (K = 3). `<=` ADMITS, `>` SKIPS — at exactly 600 ms with stepMs=200 the sample is
-// admitted. The gate is ONE-SIDED: a burst co-arrival (interval ~ 0) is genuine
-// delivery jitter and STILL updates; only large intervals are idleness. The
-// `receivedAt: now` baseline write and the ring append stay UNCONDITIONAL, and the
-// EWMA is carried across the gap UNCHANGED (never reset).
-//
-// Case (xiv), (H-F), the burst legs of (xii) and the 2-tile leg of (xv) are
-// deliberately GREEN — they are the anti-regression / anti-alternative pins that
-// keep the gate one-sided, keep the interval measured from the wall clock, and keep
-// the fix out of the net layer's data model.
-// =============================================================================
-
 // Namespace import: the rb-53 block further down reaches `StoreExportChunk` through it.
 import type * as storeMod from './store';
-
-describe('11r-f EWMA idle-gap gate (ADR-0171)', () => {
-  const STEP = 200; // production STEP_MS; gate boundary = 3 x 200 = 600 ms
-
-  it('(xi) BITES: gate boundary — interval 601 is frozen out, interval 600 is admitted', () => {
-    // WRONG IMPL KILLED (three of them):
-    //   a) no gate at all — leg A would move the EWMA to 55.59375;
-    //   b) reset-to-0 across a gap — leg A would land on 0, not 6.25;
-    //   c) `>=` instead of `>` (or K != 3) — leg B's exactly-600 sample would be
-    //      skipped and the EWMA would still read 6.25.
-    const s = new AuthoritativeStore(STEP);
-    s.upsertCharacter(char(1n, 0, 0), 1000); // first sight: no interval yet → ewma 0
-    // interval 1250-1000 = 250 (admitted); deviation |250-200| = 50
-    //   ewma = 0.125*50 + 0.875*0 = 6.25
-    s.upsertCharacter(char(1n, 1, 0), 1250);
-    expect(s.character(1n)!.jitterEwma).toBe(6.25);
-
-    // leg A — interval 1851-1250 = 601 > 600 → SKIPPED. Carried across unchanged.
-    s.upsertCharacter(char(1n, 2, 0), 1851);
-    expect(s.character(1n)!.jitterEwma).toBe(6.25); // bit-identical: not updated, not reset
-
-    // leg B — interval 2451-1851 = 600 <= 600 → ADMITTED; deviation |600-200| = 400
-    //   ewma = 0.125*400 + 0.875*6.25 = 50 + 5.46875 = 55.46875
-    s.upsertCharacter(char(1n, 3, 0), 2451);
-    expect(s.character(1n)!.jitterEwma).toBe(55.46875);
-  });
-
-  it('(xi-b / H-B) BITES: sub-millisecond aliasing — a 600.3 ms interval is still outside the gate', () => {
-    // `performance.now()` is fractional, so real inter-arrival intervals never land on
-    // the integer grid. An integer-only boundary suite is passed by a slack gate such
-    // as `interval <= JITTER_IDLE_GAP_STEPS * stepMs + 0.5` (verified live against a
-    // golden reference), which quietly admits every idle gap in the 600.0-600.5 band.
-    // WRONG IMPL KILLED: any epsilon / rounding slack on the gate comparison.
-    const s = new AuthoritativeStore(STEP);
-    s.upsertCharacter(char(1n, 0, 0), 1000); // first sight
-    s.upsertCharacter(char(1n, 1, 0), 1250); // interval 250 → deviation 50 → ewma 6.25
-    expect(s.character(1n)!.jitterEwma).toBe(6.25);
-    // interval 1850.3 - 1250 = 600.3 > 600 → SKIPPED, bit-identical.
-    // Today (and under a +0.5 slack gate): deviation |600.3 - 200| = 400.3 →
-    //   0.125*400.3 + 0.875*6.25 = 50.0375 + 5.46875 = 55.50625
-    s.upsertCharacter(char(1n, 2, 0), 1850.3);
-    expect(s.character(1n)!.jitterEwma).toBe(6.25);
-  });
-
-  it('(xii) the gate is ONE-SIDED and scales with stepMs (3 x stepMs, not a 600 ms constant)', () => {
-    // WRONG IMPL KILLED: a TWO-SIDED gate (`Math.abs(interval - stepMs) > K*stepMs`
-    // or `interval < stepMs/K` short-circuits). That would silence exactly the
-    // burst-delivery signal ADR-0090's adaptive delay exists to absorb — a
-    // coalesced-tick spike presents as interval ~ 0 plus interval ~ 2 x stepMs.
-    const s = new AuthoritativeStore(STEP);
-    s.upsertCharacter(char(1n, 0, 0), 1000);
-    // interval 0 (admitted: 0 <= 600); deviation |0-200| = 200
-    //   ewma = 0.125*200 + 0.875*0 = 25
-    s.upsertCharacter(char(1n, 1, 0), 1000);
-    expect(s.character(1n)!.jitterEwma).toBe(25);
-
-    // the ADR-0090 12.5 case (stepMs=100: on-time arrival, then a burst) must survive
-    const s100 = new AuthoritativeStore(100); // gate boundary here is 3 x 100 = 300 ms
-    s100.upsertCharacter(char(2n, 0, 0), 1000);
-    s100.upsertCharacter(char(2n, 1, 0), 1100); // interval 100 = stepMs → deviation 0
-    expect(s100.character(2n)!.jitterEwma).toBe(0);
-    s100.upsertCharacter(char(2n, 2, 0), 1100); // interval 0 → deviation 100 → 12.5
-    expect(s100.character(2n)!.jitterEwma).toBe(12.5);
-
-    // The boundary MULTIPLIES by stepMs — it is not a 600 ms constant. Fresh store so
-    // the chain starts from 0; at stepMs=100 the gate sits at 3 x 100 = 300 ms.
-    // WRONG IMPL KILLED: `interval > 600` hardcoded (and any K != 3) — it admits the
-    // 301 ms sample and moves the estimate to
-    //   0.125*|301-100| + 0.875*25 = 0.125*201 + 21.875 = 25.125 + 21.875 = 47.
-    const s100b = new AuthoritativeStore(100);
-    s100b.upsertCharacter(char(3n, 0, 0), 1000); // first sight
-    // interval 300 = 3 x 100 → ADMIT; deviation |300-100| = 200 → 0.125*200 + 0 = 25
-    s100b.upsertCharacter(char(3n, 1, 0), 1300);
-    expect(s100b.character(3n)!.jitterEwma).toBe(25);
-    // interval 301 > 300 → SKIP → bit-identical
-    s100b.upsertCharacter(char(3n, 2, 0), 1601);
-    expect(s100b.character(3n)!.jitterEwma).toBe(25);
-  });
-
-  it('(xiii) BITES: the receivedAt baseline advances across a gated gap (the estimator never freezes)', () => {
-    // WRONG IMPL KILLED: "skip the whole block, receivedAt included" — the baseline
-    // would stay at 1000 forever, every later interval would measure G + n*stepMs, be
-    // gated again, and the estimator would be dead for the rest of the session. The
-    // 6450 arrival exposes it: it would still read 0 instead of 6.25.
-    //
-    // NOT killed here (deliberately not claimed): the `existing.latest.receivedAt`
-    // vs `existing.receivedAt` source mutant. Every interval in THIS fixture exceeds
-    // BURST_EPSILON_MS, so the synthetic-timestamp branch never fires and the two
-    // fields are equal throughout — the two formulas agree on every step below. Case
-    // (H-F) drives stepMs=20 to make them diverge and kills that mutant.
-    const s = new AuthoritativeStore(STEP);
-    s.upsertCharacter(char(1n, 0, 0), 1000); // first sight
-    s.upsertCharacter(char(1n, 1, 0), 6000); // interval 5000 > 600 → SKIPPED
-    expect(s.character(1n)!.jitterEwma).toBe(0);
-    expect(s.character(1n)!.receivedAt).toBe(6000); // baseline write is UNCONDITIONAL
-
-    // interval measured from 6000 (not 1000): 200 = stepMs → deviation 0 → stays 0
-    s.upsertCharacter(char(1n, 2, 0), 6200);
-    expect(s.character(1n)!.jitterEwma).toBe(0);
-    // interval 250 → deviation 50 → 0.125*50 + 0.875*0 = 6.25: the estimator LIVES
-    s.upsertCharacter(char(1n, 3, 0), 6450);
-    expect(s.character(1n)!.jitterEwma).toBe(6.25);
-  });
-
-  it('(H-F) BITES: the EWMA interval comes from the wall-clock receivedAt, never the synthetic latest stamp', () => {
-    // REPAIRS ILLUSORY COVERAGE. The pre-existing ADR-0090 fixture
-    // "BITES: jitter EWMA uses real wall-clock interval (not synthetic receivedAt)"
-    // claims to kill `interval = now - existing.latest.receivedAt`, but at its
-    // stepMs=100 the synthetic-timestamp branch is UNREACHABLE (the ptc5f pin in
-    // store.ts: synthetic fires only when stepMs < 2 * BURST_EPSILON_MS = 40), so
-    // latest.receivedAt === receivedAt throughout and the two formulas agree on every
-    // step — the mutant survives it. That test is left BYTE-UNTOUCHED; this one runs
-    // at stepMs=20 so the synthetic branch actually fires and the two sources diverge.
-    const s = new AuthoritativeStore(20); // < 2 x BURST_EPSILON_MS → synthetic reachable
-    s.upsertCharacter(char(1n, 0, 0), 900); // A: receivedAt = latest.receivedAt = 900
-
-    // B at 919: delta 19 < BURST_EPSILON_MS=20 → burst; synthetic = 900 + 20 = 920,
-    // and 920 <= 919 + 20 = 939 → assigned. Wall-clock baseline stays 919.
-    //   interval = 919 - 900 = 19 (gate: 19 <= 3 x 20 = 60 → admit)
-    //   deviation = |19 - 20| = 1  →  ewma = 0.125*1 + 0.875*0 = 0.125
-    s.upsertCharacter(char(1n, 1, 0), 919);
-    const afterBurst = s.character(1n)!;
-    expect(afterBurst.receivedAt).toBe(919); // real wall clock
-    expect(afterBurst.latest.receivedAt).toBe(920); // SYNTHETIC — the two now diverge
-    expect(afterBurst.jitterEwma).toBe(0.125);
-
-    // C at 925 — the discriminating step:
-    //   correct: interval = 925 - 919 = 6, deviation |6 - 20| = 14
-    //            ewma = 0.125*14 + 0.875*0.125 = 1.75 + 0.109375 = 1.859375
-    //   mutant : interval = 925 - 920 = 5, deviation |5 - 20| = 15
-    //            ewma = 0.125*15 + 0.875*0.125 = 1.875 + 0.109375 = 1.984375
-    s.upsertCharacter(char(1n, 2, 0), 925);
-    expect(s.character(1n)!.jitterEwma).toBe(1.859375);
-  });
-
-  it('(xiv) BITES: a gated arrival does NOT mutate the snapshot ring (no store-side re-anchor)', () => {
-    // PINS THE REJECTED ALTERNATIVE (ADR-0171 Considered alternatives; ADR-0090
-    // already rejected retroactive re-stamping). WRONG IMPL KILLED: a store-side fix
-    // that rewrites the prior snapshot's receivedAt to `now - stepMs` (5800 here) on
-    // a gap append — the ring must stay an immutable record of real wall-clock
-    // arrivals; the re-anchor is a RENDER policy and lives in interpolateHistory.
-    const s = new AuthoritativeStore(STEP);
-    s.upsertCharacter(char(1n, 0, 0), 1000);
-    s.upsertCharacter(char(1n, 1, 0), 6000); // 5 s idle, then one tile
-    const stored = s.character(1n)!;
-    expect(stored.snapshots).toHaveLength(2); // append is UNCONDITIONAL (not dropped)
-    expect(stored.snapshots.map((sn) => sn.receivedAt)).toEqual([1000, 6000]); // un-rewritten
-    expect(stored.prev).toMatchObject({ tileX: 0, tileY: 0, receivedAt: 1000 });
-    expect(stored.latest).toMatchObject({ tileX: 1, tileY: 0, receivedAt: 6000 });
-  });
-
-  it('(xv) shouldSnap interaction: a 2-tile resume resets the ring; a 1-tile diagonal keeps it and stays gated', () => {
-    // Scope boundary (ADR-0171 Consequences): 11r-f smooths the 1-TILE resume only.
-    // A >= 2-tile catch-up still trips shouldSnap → ring reset → teleport (M12.5d-2:
-    // interpolating multi-tile jumps smears sprites through walls).
-    const two = new AuthoritativeStore(STEP);
-    two.upsertCharacter(char(1n, 0, 0), 1000);
-    two.upsertCharacter(char(1n, 2, 0), 6000); // |dx| = 2 > 1 → shouldSnap
-    expect(two.character(1n)!.snapshots).toHaveLength(1); // ring reset to [latest]
-    expect(two.character(1n)!.snapshots[0]!.receivedAt).toBe(6000);
-    expect(two.character(1n)!.prev).toBeUndefined();
-    expect(two.character(1n)!.jitterEwma).toBe(0); // snap path never touches the EWMA
-
-    // WRONG IMPL KILLED: gating on Manhattan distance / treating a diagonal as a
-    // 2-tile jump. Chebyshev((1,1),(0,0)) = 1 → NOT a snap → the ring keeps both
-    // snapshots so the re-anchored bracket has its resume snapshot, and the 5000 ms
-    // interval is still gated (today this leg reds at 600).
-    const diag = new AuthoritativeStore(STEP);
-    diag.upsertCharacter(char(2n, 0, 0), 1000);
-    diag.upsertCharacter(char(2n, 1, 1), 6000); // one diagonal tile after a 5 s idle
-    expect(diag.character(2n)!.snapshots).toHaveLength(2);
-    expect(diag.character(2n)!.jitterEwma).toBe(0);
-  });
-
-  it('(xvi) PIN: JITTER_IDLE_GAP_STEPS is exported from shared/interpConfig.ts and equals 3 (ADR-0171 D5)', () => {
-    // Literal pin so an implementer cannot silently relax K.
-    // The twin pin (REANCHOR_SPAN_STEPS === 2) lives in render/interpolation.test.ts;
-    // ADR-0171 D5 keeps the two constants deliberately independent — do not unify.
-    expect(JITTER_IDLE_GAP_STEPS).toBe(3);
-  });
-
-  it('(xvii) T-E: genuine pre-idle jitter crosses a 5 s gap bit-identical (the gap must not amplify it)', () => {
-    // EARS E1's "no post-resume max-delay clamp" clause is scoped by ADR-0171 to
-    // *the resume interval itself must not cause the clamp*. Pre-existing genuine
-    // jitter legitimately keeps the delay high (and here already clamped) — what
-    // must never happen is the IDLE GAP inflating it further.
-    //
-    // Seed with four ADMITTED boundary samples (interval exactly 600 = 3 x stepMs,
-    // deviation |600-200| = 400 each). alpha = 0.125, so 0.125*400 = 50 per sample:
-    //   ewma0 = 0
-    //   ewma1 = 50 + 0.875 * 0          = 50
-    //   ewma2 = 50 + 0.875 * 50         = 50 + 43.75        = 93.75
-    //   ewma3 = 50 + 0.875 * 93.75      = 50 + 82.03125     = 132.03125
-    //   ewma4 = 50 + 0.875 * 132.03125  = 50 + 115.52734375 = 165.52734375
-    // (every term is a dyadic rational — the value is exact, hence toBe not toBeCloseTo)
-    const s = new AuthoritativeStore(STEP);
-    s.upsertCharacter(char(1n, 0, 0), 1000); // first sight
-    s.upsertCharacter(char(1n, 1, 0), 1600);
-    s.upsertCharacter(char(1n, 2, 0), 2200);
-    s.upsertCharacter(char(1n, 3, 0), 2800);
-    s.upsertCharacter(char(1n, 4, 0), 3400);
-    const seeded = s.character(1n)!.jitterEwma;
-    expect(seeded).toBe(165.52734375);
-
-    // That estimate already saturates the ADR-0090 max-delay clamp on its own:
-    //   clamp(200 + 2*165.52734375, 100, 500) = clamp(531.0546875, ...) = 500.
-    // The formula is inlined rather than imported from render/interpolation — a
-    // net-layer test must not import the render layer (ADR-0014 one-way flow); the
-    // delay function itself is pinned in render/interpolation.test.ts.
-    expect(Math.min(500, Math.max(100, 200 + 2 * seeded))).toBe(500);
-
-    // 5 s idle, then a 1-tile resume: interval 5000 > 600 → SKIPPED.
-    // WRONG IMPL KILLED: the ungated estimator computes
-    //   0.125*4800 + 0.875*165.52734375 = 600 + 144.83642578125 = 744.83642578125,
-    // i.e. the pause itself would nearly quintuple the estimate and pin the delay at
-    // the 500 ms clamp for ~10 further samples.
-    s.upsertCharacter(char(1n, 5, 0), 8400);
-    expect(s.character(1n)!.jitterEwma).toBe(seeded); // bit-identical across the gap
-  });
-});
 
 // =============================================================================
 // StoreProfile + upsertProfile / profile / allProfiles (RL-13 store layer)
@@ -4245,78 +3177,6 @@ describe('AuthoritativeStore sr-4a: profilesVersion (sr-4a.2)', () => {
     fromA.add(a.profilesVersion());
     fromB.add(b.profilesVersion());
     expect([...fromA].filter((v) => fromB.has(v))).toEqual([]);
-  });
-});
-
-// =============================================================================
-// ADR-0142 (D3): burst-spread reachability bound (pins ADR-0090)
-//
-// upsertCharacter's burst-synthetic branch (see store.ts's `#stepMs>0 && existing
-// !== undefined && !shouldSnap && now - existing.latest.receivedAt < BURST_EPSILON_MS`
-// guard) only ASSIGNS the synthetic receivedAt when
-// `existing.latest.receivedAt + stepMs <= now + BURST_EPSILON_MS`. Substituting
-// d = now - existing.latest.receivedAt (the outer guard bounds d only from ABOVE,
-// d < BURST_EPSILON_MS — there is NO d >= 0 check in the code) reduces the guard to
-// `stepMs <= d + BURST_EPSILON_MS`. A negative d (a chained future synthetic) only
-// SHRINKS the RHS, so the reachability supremum is at d -> BURST_EPSILON_MS: the
-// branch is reachable for SOME admissible d iff `stepMs < 2*BURST_EPSILON_MS`. At
-// the real production tick rate (STEP_MS=200,
-// surfaced to the client via the wasm `step_ms()` export in main.ts — not importable
-// into this node-only vitest run) the branch is provably DEAD CODE: these are
-// TDD pins of that existing (already-true) fact, not new behaviour.
-// =============================================================================
-
-describe('AuthoritativeStore ADR-0090/ptc5f: burst-spread reachability bound (Decision A pin)', () => {
-  // SYNCED LITERAL: game-core/src/world.rs STEP_MS, surfaced to the client via the
-  // wasm step_ms() export (main.ts). Not importable into node vitest — see ADR-0142
-  // D3 drift caveat: if the Rust constant changes, this literal must be updated by
-  // hand and this describe block re-verified.
-  const PRODUCTION_STEP_MS = 200;
-
-  it('the reachability bound holds: production STEP_MS >= 2*BURST_EPSILON_MS (branch inert)', () => {
-    // Raising BURST_EPSILON_MS past 100 (2*100=200) would break this and make the
-    // burst-synthetic branch reachable at STEP_MS=200 — this is the imported-constant
-    // tooth: it fails the moment BURST_EPSILON_MS drifts past the safe half of 200.
-    expect(PRODUCTION_STEP_MS).toBeGreaterThanOrEqual(2 * BURST_EPSILON_MS);
-  });
-
-  it('BITES: at production STEP_MS the synthetic branch is unreachable across the WHOLE burst-gap domain', () => {
-    // Sweep every non-negative burst gap d in [0, BURST_EPSILON_MS) — the
-    // reachability-maximizing sub-domain (negative d only shrinks reachability, so
-    // if no non-negative d fires, none does). At PRODUCTION_STEP_MS, synthetic
-    // (t0 + 200) always exceeds now + BURST_EPSILON_MS (at most t0 + 39), so the
-    // guard never fires and receivedAt stays at real wall-clock time for every d.
-    // Wrong impl killed: any impl that fires synthetic at this stepMs (e.g. a
-    // reversed guard, or one that forgets the B-2 cap) would report t0+200 for at
-    // least one d, failing this assertion.
-    for (let d = 0; d < BURST_EPSILON_MS; d++) {
-      const s = new AuthoritativeStore(PRODUCTION_STEP_MS);
-      const t0 = 1000;
-      s.upsertCharacter(char(1n, 0, 0), t0);
-      s.upsertCharacter(char(1n, 1, 0), t0 + d);
-      expect(s.character(1n)!.latest.receivedAt).toBe(t0 + d); // wall-clock, NEVER t0+200
-    }
-  });
-
-  it('BITES the exact threshold: reachable at stepMs=2*BURST_EPSILON_MS-1, unreachable at stepMs=2*BURST_EPSILON_MS', () => {
-    // Below the bound (stepMs=39): at the worst-case gap d=BURST_EPSILON_MS-1 (=19),
-    // synthetic = t0+39, guard = t0+39 <= (t0+19)+20 = t0+39 → true (equality) → fires.
-    const s = new AuthoritativeStore(2 * BURST_EPSILON_MS - 1); // 39
-    const t0 = 1000;
-    s.upsertCharacter(char(1n, 0, 0), t0);
-    s.upsertCharacter(char(1n, 1, 0), t0 + (BURST_EPSILON_MS - 1)); // t0 + 19
-    expect(s.character(1n)!.latest.receivedAt).toBe(t0 + (2 * BURST_EPSILON_MS - 1)); // t0+39, synthetic
-
-    // AT the bound (stepMs=40): sweep the whole domain again — every d must fall
-    // back to wall-clock time, proving 40 is unreachable and the bound is TIGHT.
-    // Wrong impl killed: an off-by-one guard (e.g. `<` instead of `<=`) would still
-    // fire at d=19, stepMs=40 for at least one d, failing this loop.
-    for (let d = 0; d < BURST_EPSILON_MS; d++) {
-      const s2 = new AuthoritativeStore(2 * BURST_EPSILON_MS); // 40
-      s2.upsertCharacter(char(1n, 0, 0), t0);
-      s2.upsertCharacter(char(1n, 1, 0), t0 + d);
-      expect(s2.character(1n)!.latest.receivedAt).toBe(t0 + d); // no synthetic — 40 is unreachable
-    }
   });
 });
 

@@ -265,10 +265,6 @@ export function decodeCharacter(rowBytes) {
     action: r.tag(ACTIONS, 'action'),
     move_started_at_ms: Number(r.i64()),
     sprite_id: r.u32(),
-    move_queue: r.array(() => {
-      const tag = r.tag(MOVE_INPUTS, 'move input');
-      return tag === 'Jump' ? { tag } : { tag, dir: r.tag(DIRECTIONS, 'direction') };
-    }),
     acked_seq: Number(r.u64()),
     written_at_ms: Number(r.i64()),
     held: r.bool(),

@@ -1428,7 +1428,6 @@ mod nh_range {
             action: ActionState::Idle,
             move_started_at_ms: 0,
             sprite_id: 0,
-            move_queue: vec![],
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
@@ -1680,7 +1679,6 @@ mod nh_range {
     fn walk_row(tile: (i32, i32), slot_start_ms: i64) -> crate::schema::MoveIntent {
         crate::schema::MoveIntent {
             entity_id: 1,
-            queue: vec![],
             last_input_seq: 4,
             lock_allowance: 0,
             pending_relocation: None,
@@ -1796,7 +1794,6 @@ mod nh_range {
     #[test]
     fn talk_and_the_step_by_a_caller_whose_slot_starts_past_the_effect_lead_are_refused_moving_wr261204_x16(
     ) {
-        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
         let late = WALK_T0 + game_core::EFFECT_LEAD_MS + 1;
         let moving = Err(MOVING.to_string());
         assert_eq!(walk_talk(NEAR, Some(walk_row(NEAR, late))), moving, "talk");
@@ -1811,7 +1808,6 @@ mod nh_range {
     /// check (and stop at the missing dialogue tree).
     #[test]
     fn talk_and_the_step_with_a_slot_exactly_at_the_effect_lead_are_not_refused_wr261204_x16() {
-        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
         let edge = WALK_T0 + game_core::EFFECT_LEAD_MS;
         let admitted = Err(ADMITTED.to_string());
         assert_eq!(
@@ -1830,7 +1826,6 @@ mod nh_range {
     /// the conversation step "moving".
     #[test]
     fn talk_and_the_step_with_a_pending_effect_are_refused_moving_wr261204_x16() {
-        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
         let moving = Err(MOVING.to_string());
         assert_eq!(walk_talk(NEAR, Some(walk_warping(NEAR))), moving, "talk");
         assert_eq!(
@@ -1844,7 +1839,6 @@ mod nh_range {
     /// and the conversation step get their out-of-range refusals.
     #[test]
     fn talk_and_the_step_are_refused_out_of_range_on_a_far_private_tile_wr261204_x16() {
-        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
         let started = WALK_T0 - 100;
         assert_eq!(
             walk_talk(NEAR, Some(walk_row(FAR, started))),
@@ -1862,7 +1856,6 @@ mod nh_range {
     /// the conversation step pass the range check.
     #[test]
     fn talk_and_the_step_pass_on_a_near_private_tile_whatever_the_character_row_wr261204_x16() {
-        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
         let started = WALK_T0 - 100;
         let admitted = Err(ADMITTED.to_string());
         assert_eq!(
@@ -1877,39 +1870,9 @@ mod nh_range {
         );
     }
 
-    /// With the tick mode pinned, a slot past the effect lead is not moving and range is the
-    /// `character` row's: a far private tile passes, a far `character` row is refused.
-    #[test]
-    fn under_the_tick_mode_talk_and_the_step_are_judged_on_the_character_row_wr261204_x16() {
-        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
-        let late = WALK_T0 + game_core::EFFECT_LEAD_MS + 1;
-        let admitted = Err(ADMITTED.to_string());
-        assert_eq!(
-            walk_talk(NEAR, Some(walk_row(FAR, late))),
-            admitted,
-            "talk, near row"
-        );
-        assert_eq!(
-            walk_advance(NEAR, Some(walk_row(FAR, late))),
-            admitted,
-            "advance_dialogue, near row"
-        );
-        assert_eq!(
-            walk_talk(FAR, Some(walk_row(NEAR, late))),
-            Err("too far away".to_string()),
-            "talk, far row"
-        );
-        assert_eq!(
-            walk_advance(FAR, Some(walk_row(NEAR, late))),
-            Err("walked too far away".to_string()),
-            "advance_dialogue, far row"
-        );
-    }
-
     /// A caller with no intent row is never moving and is judged on its `character` row.
     #[test]
     fn talk_and_the_step_with_no_intent_row_are_judged_on_the_character_row_wr261204_x16() {
-        let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
         let admitted = Err(ADMITTED.to_string());
         assert_eq!(walk_talk(NEAR, None), admitted, "talk, near");
         assert_eq!(walk_advance(NEAR, None), admitted, "advance_dialogue, near");
@@ -1997,7 +1960,6 @@ mod nh_dialogue_security {
                 action: ActionState::Idle,
                 move_started_at_ms: 0,
                 sprite_id: 0,
-                move_queue: vec![],
                 acked_seq: 0,
                 written_at_ms: 0,
                 held: false,
@@ -2013,7 +1975,6 @@ mod nh_dialogue_security {
             action: ActionState::Idle,
             move_started_at_ms: 0,
             sprite_id: 0,
-            move_queue: vec![],
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
@@ -2449,7 +2410,6 @@ mod ctl16_battle_guard {
                 action: ActionState::Idle,
                 move_started_at_ms: 0,
                 sprite_id: 0,
-                move_queue: vec![],
                 acked_seq: 0,
                 written_at_ms: 0,
                 held: false,
@@ -2851,7 +2811,6 @@ fn rw_world<'a>(fx: &'a RwFixture, npc_id: &str, tree_id: &str) -> RwWorld<'a> {
             action: game_core::ActionState::Idle,
             move_started_at_ms: 0,
             sprite_id: 0,
-            move_queue: vec![],
             acked_seq: 0,
             written_at_ms: 0,
             held: false,

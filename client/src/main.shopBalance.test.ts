@@ -28,7 +28,6 @@ import {
   wasmPkgWalkingMock,
   worldRendererMock,
 } from '../test-util/mainBootHarness';
-import type { WasmMoveInput } from './convert/convert';
 import type { ConnectionOptions } from './net/connection';
 
 const H = vi.hoisted(() => ({
@@ -141,7 +140,6 @@ function server(t: number): void {
       facing: 'East',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
       held: false,
@@ -175,7 +173,6 @@ function seedWorld(t: number, balance?: bigint): void {
       facing: 'South',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
       held: false,

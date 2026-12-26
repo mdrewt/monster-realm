@@ -22,7 +22,6 @@ import {
   wasmPkgWalkingMock,
   worldRendererMock,
 } from '../../test-util/mainBootHarness';
-import type { WasmMoveInput } from '../convert/convert';
 import type { Bindings } from '../input/bindings';
 import type { ConnectionOptions } from '../net/connection';
 import type { AuthoritativeStore, StoreNpcRow, StoreTradeSession } from '../net/store';
@@ -309,7 +308,6 @@ function server(): void {
       facing: 'East',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(H.sends.length),
       writtenAtMs: 0n,
       held: false,
@@ -386,7 +384,6 @@ function placeNpc(
       facing: 'South',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
       held: false,
@@ -499,7 +496,6 @@ function openEditor(sessionId: bigint): void {
       facing: 'West',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
       held: false,

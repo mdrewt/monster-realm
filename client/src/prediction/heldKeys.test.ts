@@ -1,4 +1,4 @@
-// prediction/heldKeys.test.ts — HeldDirections + reissueDir
+// prediction/heldKeys.test.ts — HeldDirections
 //
 // This suite is pure / node-only. No real timers. The ONE wasm touch is U-H8, which
 // reads the server cadence (game-core STEP_MS) from the built client-wasm binary's
@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { WasmDirection } from '../convert/convert';
-import { HeldDirections, HOLD_COMMIT_MS, reissueDir } from './heldKeys';
+import { HeldDirections, HOLD_COMMIT_MS } from './heldKeys';
 
 const WASM_BIN = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -50,65 +50,7 @@ function wasmStepMs(): number {
 }
 
 // ================================================================================
-// 1. reissueDir — pure dedup decision for the frame-loop CONTINUATION re-issue
-// ================================================================================
-
-describe('reissueDir: pure dedup logic', () => {
-  it('returns active when active !== lastQueuedDir (should re-issue)', () => {
-    // Kills: an impl that always returns undefined (never re-issues).
-    // When East is held but the last queued dir was North, we MUST re-issue East.
-    expect(reissueDir('East', 'North')).toBe('East');
-    expect(reissueDir('North', 'South')).toBe('North');
-    expect(reissueDir('West', 'East')).toBe('West');
-    expect(reissueDir('South', undefined)).toBe('South'); // queue was drained, re-issue
-  });
-
-  it('returns undefined when active === lastQueuedDir (dedup: already queued this dir)', () => {
-    // Kills: an impl that always re-issues (no dedup) — the queue/pending would
-    // over-fill with duplicate held-direction entries on every frame tick.
-    expect(reissueDir('East', 'East')).toBeUndefined();
-    expect(reissueDir('North', 'North')).toBeUndefined();
-    expect(reissueDir('South', 'South')).toBeUndefined();
-    expect(reissueDir('West', 'West')).toBeUndefined();
-  });
-
-  it('returns undefined when active === undefined (no key held)', () => {
-    // Kills: an impl that reads active without an undefined guard and crashes or
-    // returns a garbage value.
-    expect(reissueDir(undefined, 'East')).toBeUndefined();
-    expect(reissueDir(undefined, undefined)).toBeUndefined();
-    expect(reissueDir(undefined, 'North')).toBeUndefined();
-  });
-
-  it('returns active when lastQueuedDir === undefined (queue drained → re-issue resumes)', () => {
-    // Kills: an impl that treats undefined lastQueuedDir as "already queued" — i.e.
-    // one that does `lastQueuedDir === undefined ? undefined : ...`. When the queue
-    // drains (lastQueuedDir goes undefined), continuous movement MUST resume.
-    expect(reissueDir('East', undefined)).toBe('East');
-    expect(reissueDir('North', undefined)).toBe('North');
-    expect(reissueDir('South', undefined)).toBe('South');
-    expect(reissueDir('West', undefined)).toBe('West');
-  });
-
-  it('fast-check property: reissueDir returns active IFF (active !== undefined && active !== lastQueuedDir)', () => {
-    // Kills: any impl that deviates from the exact criterion on edge cases.
-    const dirArb = fc.constantFrom<WasmDirection>('North', 'South', 'East', 'West');
-    const maybeDirArb = fc.option(dirArb, { nil: undefined });
-    fc.assert(
-      fc.property(maybeDirArb, maybeDirArb, (active, lastQueuedDir) => {
-        const result = reissueDir(active, lastQueuedDir);
-        if (active !== undefined && active !== lastQueuedDir) {
-          expect(result).toBe(active);
-        } else {
-          expect(result).toBeUndefined();
-        }
-      }),
-    );
-  });
-});
-
-// ================================================================================
-// 2. HeldDirections — multi-key tracking with most-recently-pressed priority
+// 1. HeldDirections — multi-key tracking with most-recently-pressed priority
 // ================================================================================
 
 describe('HeldDirections: single key press/release', () => {
@@ -264,7 +206,7 @@ describe('HeldDirections: fast-check property — active() is the most-recent st
 });
 
 // ================================================================================
-// 4. committedActive — the HOLD-COMMIT threshold that separates a TAP from a
+// 2. committedActive — the HOLD-COMMIT threshold that separates a TAP from a
 //    deliberate WALK.
 //
 // SOURCE OF TRUTH: the movement-investigation spec. `committedActive(nowMs)` returns
@@ -276,7 +218,7 @@ describe('HeldDirections: fast-check property — active() is the most-recent st
 // entry, so `release`/`clear` evict it BY CONSTRUCTION. A parallel `Map<dir, pressedAt>`
 // is the mutant family this section exists to kill (a red-team PoC of one that forgets
 // to evict on release double-moves on a same-direction re-tap; U-H7 is its precise
-// killer and movementSim's S1 scenario (c) is its end-to-end killer).
+// killer).
 // ================================================================================
 
 describe('[mvi] HeldDirections.committedActive: the hold-commit threshold', () => {
@@ -332,9 +274,8 @@ describe('[mvi] HeldDirections.committedActive: the hold-commit threshold', () =
     // THE precise killer for the `activeSince`-scalar mutant family: an impl that stamps
     // "when the active dir last changed" restarts A's window at the moment B is released,
     // so a long-held A would have to be re-earned for another 150ms — a visible stutter
-    // mid-walk every time the player brushes a second arrow key (movementSim S8 is the
-    // end-to-end version of this, and only bites in high-latency cells; THIS is the
-    // parameter-free kill).
+    // mid-walk every time the player brushes a second arrow key. THIS is the
+    // parameter-free kill.
     const held = new HeldDirections(150);
     held.press('North', 0); // A, committed long before B appears
     held.press('South', 1000); // B becomes active (its own window opens at 1150)
@@ -379,7 +320,7 @@ describe('[mvi] HeldDirections.committedActive: the hold-commit threshold', () =
     // every legacy tooth stays green, and `committedActive` returns the dir IMMEDIATELY on
     // a re-tap of a direction the player walked in earlier — a guaranteed double-move on
     // the second tap. The fix keeps the stamp INSIDE the stack entry so eviction is
-    // structural. movementSim S1 scenario (c) is the end-to-end version.
+    // structural.
     const held = new HeldDirections(150);
     held.press('East', 0);
     expect(held.committedActive(500)).toBe('East'); // long-held: committed
@@ -392,12 +333,11 @@ describe('[mvi] HeldDirections.committedActive: the hold-commit threshold', () =
   it('U-H8 BUDGET PIN: 140 <= HOLD_COMMIT_MS and HOLD_COMMIT_MS + 1000/30 + 1 < STEP_MS (wasm)', () => {
     // The threshold is squeezed from BOTH sides and neither bound is arbitrary:
     //
-    // CEILING (< STEP_MS, 200 today): after the first step drains, the continuation must reach the
-    // server before the NEXT movement_tick 200ms later, or a deliberate walk stutters a
-    // whole slot on start. The worst-case budget is the threshold plus one frame at the
-    // slowest supported refresh rate (1000/30 ≈ 33.3ms) plus a millisecond of jitter =
-    // 184.3ms. movementSim S4 measures the real margin (min 22.9ms) and S5 proves that
-    // metric reds at 175.
+    // CEILING (< STEP_MS, 200 today): the frame loop sends a walk's second step on the frame the
+    // first predicted slide ends, and only for a committed direction, so a commit later than
+    // that frame leaves a deliberate walk standing between its first slide and its second. The
+    // pin keeps a margin under STEP_MS: the threshold plus one frame at the slowest supported
+    // refresh rate (1000/30 ≈ 33.3ms) plus a millisecond = 184.3ms.
     //
     // FLOOR (>= 140): a tap must be fully covered or the r2 defect survives. The sweep
     // measured taps up to 140ms as safe in EVERY (fps × tickPhase × scenario) cell, so
@@ -469,7 +409,6 @@ describe('[14r-e] HeldDirections.isHeld (ADR-0187): membership in the held set',
     //
     // It is also the shape ADR-0187 rejects in "Alternatives considered", and it would
     // red the ADR-0158 whole-file `held.active(` === 0 tooth in main.wiring.test.ts.
-    // The sim-level version of this kill is movementSim's S11.
     const held = new HeldDirections();
     held.press('East', 0);
     held.press('North', 10); // North is now the stack top / active dir
@@ -541,7 +480,7 @@ describe('[13r-f] HeldDirections.snapshot/restore (ADR-0192)', () => {
   it('U-W1: round-trip — a held dir survives clear() when it was captured first', () => {
     // Kills: the DEFECT ITSELF as a unit (no seam at all), and a `restore` that is a no-op
     // stub — after the rebuild the player is holding East and the tracker says nothing is
-    // held, so no continuation can ever be re-issued and movement halts at the boundary.
+    // held, so no held step can ever be sent and movement halts at the boundary.
     const held = new HeldDirections();
     held.press('East', 1000);
     const snap = held.snapshot();
@@ -751,377 +690,5 @@ describe('[13r-f] HeldDirections.snapshot/restore (ADR-0192)', () => {
         },
       ),
     );
-  });
-});
-
-// ================================================================================
-// 5. Integration: held-key / lag regression
-//    Wire HeldDirections + reissueDir + Predictor (cap-2 queue / small pendingCap)
-//    + injected applyMove over a fake frame loop with DELAYED acks.
-// ================================================================================
-
-import type { WasmCharacterState } from '../convert/convert';
-// Re-declare the applyMove fake here (same logic as predictor.test.ts — node-only,
-// no wasm). A West wall at x<=0; everything else walkable.
-import { type ApplyMove, type IntentToSend, Predictor } from './predictor';
-
-function fakeStep(dir: WasmDirection, x: number, y: number): { x: number; y: number } {
-  switch (dir) {
-    case 'North':
-      return { x, y: y - 1 };
-    case 'South':
-      return { x, y: y + 1 };
-    case 'East':
-      return { x: x + 1, y };
-    case 'West':
-      return { x: x - 1, y };
-  }
-}
-function walkable(p: { x: number; y: number }): boolean {
-  return p.x > 0;
-}
-const applyMove: ApplyMove = (state, input, now): WasmCharacterState => {
-  const stamp = Math.floor(now);
-  if (input === 'Jump') {
-    const target = fakeStep(state.facing, state.pos.x, state.pos.y);
-    const pos = walkable(target) ? target : state.pos;
-    return { ...state, pos, action: 'Jumping', move_started_at: stamp };
-  }
-  if ('Face' in input) throw new Error('this fake does not model Face');
-  const dir = input.Step;
-  const target = fakeStep(dir, state.pos.x, state.pos.y);
-  if (walkable(target)) {
-    return { pos: target, facing: dir, action: 'Walking', move_started_at: stamp };
-  }
-  return { ...state, facing: dir, action: 'Idle', move_started_at: stamp };
-};
-
-function fakeBaseline(
-  x: number,
-  y: number,
-  rebasedAt: number,
-  facing: WasmDirection = 'East',
-): WasmCharacterState {
-  return { pos: { x, y }, facing, action: 'Idle', move_started_at: rebasedAt };
-}
-
-const STEP_MS = 200;
-
-describe('Held-key / lag integration regression (M8.6c ADR-0013.5)', () => {
-  it('bounded arrays: queueDepth <= queueCap AND pendingCount <= pendingCap across a held-East run with delayed acks', () => {
-    // BITES: unbounded #pending (count blows up) AND a no-dedup re-issue (fills queue too fast).
-    // The predictor is constructed with queueCap=2 and pendingCap=4.
-    // Each "frame" we try to re-issue East using reissueDir. Acks are delayed by ~6 frames.
-    // Neither bound should ever be exceeded.
-
-    const QUEUE_CAP = 2;
-    const PENDING_CAP = 4;
-    const predictor = new Predictor(applyMove, STEP_MS, QUEUE_CAP, PENDING_CAP);
-    const held = new HeldDirections();
-
-    const t0 = 10_000;
-    // Seed at t0, baseline two steps ago so moves are immediately due.
-    predictor.reconcile(fakeBaseline(5, 5, t0 - 2 * STEP_MS), [], 0, t0);
-
-    // The player holds East for 30 sub-step-ms "frames".
-    held.press('East', 0);
-    const FRAME_MS = 50; // sub-step: 4 frames per step_ms
-    let now = t0;
-    const sentIntents: IntentToSend[] = [];
-
-    for (let frame = 0; frame < 30; frame++) {
-      now += FRAME_MS;
-
-      // frame-loop: re-issue held dir if dedup says to
-      const d = reissueDir(held.active(), predictor.lastQueuedDir);
-      if (d !== undefined) {
-        const intent = predictor.enqueue({ Step: d });
-        if (intent !== undefined) sentIntents.push(intent);
-      }
-
-      predictor.drain(now);
-
-      // Invariants hold every frame:
-      expect(predictor.queueDepth).toBeLessThanOrEqual(QUEUE_CAP);
-      expect(predictor.pendingCount).toBeLessThanOrEqual(PENDING_CAP);
-    }
-
-    // Delayed acks: server processes and acks the first batch of intents.
-    // Simulate authoritative East walk: 1 step east from x=5 = x=6.
-    const ackedSeq =
-      sentIntents.length > 0 ? sentIntents[Math.min(1, sentIntents.length - 1)]!.seq : 0;
-    const authX = 5 + Math.min(sentIntents.length, 2); // at most 2 due to pendingCap
-    predictor.reconcile(fakeBaseline(authX, 5, now - 2 * STEP_MS), [], ackedSeq, now);
-
-    // After reconcile: predicted tile should equal the authoritative truth.
-    expect(predictor.predicted!.pos.y).toBe(5); // y unchanged (East movement)
-    // Post-reconcile bounds hold.
-    expect(predictor.queueDepth).toBeLessThanOrEqual(QUEUE_CAP);
-    expect(predictor.pendingCount).toBeLessThanOrEqual(PENDING_CAP);
-  });
-
-  it('correct post-reconcile tile after bounded no-ack burst + delayed reconcile', () => {
-    // BITES: backpressure that corrupts prediction — after bounding #pending and
-    // reconciling against server truth, the predicted tile must converge to authority.
-    // Wrong impl killed: an impl that "loses" pending ops during backpressure,
-    // leaving a stale or garbled predicted position.
-
-    const QUEUE_CAP = 2;
-    const PENDING_CAP = 3;
-    const predictor = new Predictor(applyMove, STEP_MS, QUEUE_CAP, PENDING_CAP);
-    const held = new HeldDirections();
-
-    const t0 = 10_000;
-    predictor.reconcile(fakeBaseline(5, 5, t0 - 2 * STEP_MS), [], 0, t0);
-    held.press('East', 0);
-
-    let now = t0;
-    const FRAME_MS = 60;
-    const sentIntents: IntentToSend[] = [];
-
-    // Run 20 frames without any acks.
-    for (let frame = 0; frame < 20; frame++) {
-      now += FRAME_MS;
-      const d = reissueDir(held.active(), predictor.lastQueuedDir);
-      if (d !== undefined) {
-        const intent = predictor.enqueue({ Step: d });
-        if (intent !== undefined) sentIntents.push(intent);
-      }
-      predictor.drain(now);
-      // pendingCap invariant holds throughout
-      expect(predictor.pendingCount).toBeLessThanOrEqual(PENDING_CAP);
-    }
-
-    // Server accepted exactly 2 east steps (QUEUE_CAP=2 means at most 2 accepted before
-    // the server-side queue is full). Authority is at x=7.
-    const authEastSteps = Math.min(sentIntents.length, 2);
-    const authX = 5 + authEastSteps;
-    const ackedSeq = sentIntents.length > 0 ? (sentIntents[authEastSteps - 1]?.seq ?? 0) : 0;
-
-    predictor.reconcile(fakeBaseline(authX, 5, now - 2 * STEP_MS), [], ackedSeq, now);
-
-    // Convergence: predicted tile == authoritative tile.
-    expect(predictor.predicted!.pos.x).toBeGreaterThanOrEqual(authX);
-    expect(predictor.predicted!.pos.y).toBe(5);
-  });
-
-  // ============================================================================
-  // dropRejected integration with the held-key burst pattern
-  //
-  // nh3 made the epoch a REQUIRED second parameter, so both calls below
-  // pass an epoch read from an intent THAT SAME predictor issued (never a literal).
-  // These are SAME-EPOCH paths on purpose: they are the teeth that stay GREEN across
-  // nh3 and therefore kill an over-eager guard (a `!==` → `===` flip, or any guard
-  // that also rejects the legitimate live-epoch rejection). The CROSS-epoch guard is
-  // pinned in predictor.test.ts (nh3-2 block + N3/N4), not here.
-  // ============================================================================
-
-  it('13.5b-4 RED-LOCK: without dropRejected, burst-tail rejection leaves a permanent +1 x-offset with diverged=false', () => {
-    // Kills: any impl where the call site OMITS dropRejected after a rejection —
-    // the predictor stays permanently 1 east of authority, diverged=false (silent desync).
-    //
-    // Setup: held-East burst — fill queue+pending, the LAST sent seq is the "tail".
-    // The server rejects the tail (authority stays at the seeded x), ack = tailSeq-1.
-    // Without dropRejected, repeated reconciles at ack=tailSeq-1 keep replaying the
-    // tail East → predicted stays 1 ahead of authority, diverged=false every time.
-    const QUEUE_CAP = 2;
-    const PENDING_CAP = 4;
-    const predictor = new Predictor(applyMove, STEP_MS, QUEUE_CAP, PENDING_CAP);
-    const held = new HeldDirections();
-
-    const t0 = 10_000;
-    predictor.reconcile(fakeBaseline(5, 5, t0 - 2 * STEP_MS), [], 0, t0);
-    held.press('East', 0);
-
-    const FRAME_MS = 50;
-    let now = t0;
-    const sentIntents: IntentToSend[] = [];
-
-    // Run 8 frames to fill queue+pending (burst).
-    for (let frame = 0; frame < 8; frame++) {
-      now += FRAME_MS;
-      const d = reissueDir(held.active(), predictor.lastQueuedDir);
-      if (d !== undefined) {
-        const intent = predictor.enqueue({ Step: d });
-        if (intent !== undefined) sentIntents.push(intent);
-      }
-      predictor.drain(now);
-    }
-
-    expect(sentIntents.length).toBeGreaterThan(0);
-    const tailSeq = sentIntents[sentIntents.length - 1]!.seq;
-    const ackedSeqBeforeReject = tailSeq - 1;
-
-    // Server state: rejected the tail. Authority = whatever position excludes tail.
-    // For simplicity, authority stays at (5,5) baseline (server never moved us — the
-    // rejection scenario: the server applied none of them, e.g. movement forbidden).
-    const authBase = fakeBaseline(5, 5, now - 2 * STEP_MS);
-
-    // The tail intent must still be pending (review fix: this was a vacuous
-    // always-true helper). Nothing has been acked since the seed reconcile, so
-    // EVERY sent intent — tail included — survives the prune; seqs are consecutive
-    // (a cap-declined enqueue consumes no seq), so the count is exact.
-    expect(predictor.pendingCount).toBe(sentIntents.length);
-    expect(predictor.pendingCount).toBeGreaterThan(0);
-
-    // WITHOUT dropRejected: the first reconcile at ack=tailSeq-1 is a GENUINE PULLBACK
-    // (predicted ran ahead during the burst; corrected position still replays the tail
-    // East, so predicted lands 1 ahead of authority). d1 === true (tiles differ).
-    const d1 = predictor.reconcile(authBase, [], ackedSeqBeforeReject, now);
-    expect(d1).toBe(true); // genuine pullback on first reconcile — tiles differ
-
-    // The SILENT STEADY STATE: subsequent reconciles with the same ack keep replaying
-    // the phantom tail East (it is never acked, never dropped), so predicted stays
-    // 1 ahead of authority at the same tile — pre-reconcile pos equals post-reconcile
-    // pos → diverged=false. This is the bug class: reconcile "agrees" while staying
-    // wrong forever.
-    const posAfterD1 = predictor.predicted!.pos.x;
-    expect(posAfterD1).toBeGreaterThan(5); // off authority (5,5) by the phantom East
-
-    const d2 = predictor.reconcile(authBase, [], ackedSeqBeforeReject, now);
-    expect(d2).toBe(false); // silent desync: same wrong tile → diverged=false
-    expect(predictor.predicted!.pos.x).toBe(posAfterD1); // still off authority
-
-    const d3 = predictor.reconcile(authBase, [], ackedSeqBeforeReject, now);
-    expect(d3).toBe(false); // still locked in silent desync
-    expect(predictor.predicted!.pos.x).toBe(posAfterD1); // permanently off authority
-    // Kills: an impl without dropRejected that claims the desync is somehow resolved.
-  });
-
-  it('13.5b-4 GREEN: dropRejected(tailSeq) + one reconcile converges predicted to authority', () => {
-    // Kills: an impl where dropRejected does not evict the op (returns false or no-ops),
-    // leaving the predictor still 1 east of authority after the forced reconcile.
-    const QUEUE_CAP = 2;
-    const PENDING_CAP = 4;
-    const predictor = new Predictor(applyMove, STEP_MS, QUEUE_CAP, PENDING_CAP);
-    const held = new HeldDirections();
-
-    const t0 = 10_000;
-    predictor.reconcile(fakeBaseline(5, 5, t0 - 2 * STEP_MS), [], 0, t0);
-    held.press('East', 0);
-
-    const FRAME_MS = 50;
-    let now = t0;
-    const sentIntents: IntentToSend[] = [];
-
-    for (let frame = 0; frame < 8; frame++) {
-      now += FRAME_MS;
-      const d = reissueDir(held.active(), predictor.lastQueuedDir);
-      if (d !== undefined) {
-        const intent = predictor.enqueue({ Step: d });
-        if (intent !== undefined) sentIntents.push(intent);
-      }
-      predictor.drain(now);
-    }
-
-    expect(sentIntents.length).toBeGreaterThan(0);
-    // hoisted so the epoch passed to dropRejected below is
-    // read from an intent THIS predictor issued, never a literal.
-    const tail = sentIntents[sentIntents.length - 1]!;
-    const tailSeq = tail.seq;
-    const ackedSeqBeforeReject = tailSeq - 1;
-
-    // Authority at (5,5): server rejected the tail (and every op that moved us).
-    const authBase = fakeBaseline(5, 5, now - 2 * STEP_MS);
-
-    // THE FIX: drop the rejected tail, then force a reconcile.
-    // T3: capture queueDepth BEFORE dropRejected — #queue must be unchanged by the call.
-    const qDepthBefore = predictor.queueDepth;
-    // the op was present and is now evicted (epoch = this instance's own, via `tail`)
-    expect(predictor.dropRejected(tailSeq, tail.epoch)).toBe(true);
-    expect(predictor.queueDepth).toBe(qDepthBefore); // T3: #queue not spliced by dropRejected
-
-    // One reconcile at ack = tailSeq-1 (server hasn't acked the tail because it
-    // rejected it; all prior ops are acked at ackedSeqBeforeReject).
-    predictor.reconcile(authBase, [], ackedSeqBeforeReject, now);
-
-    // IMMEDIATE convergence (review fix: kills a lying always-true no-op
-    // dropRejected, which the full-ack reconcile below would forgive): seqs are
-    // consecutive, so ack tailSeq-1 prunes every survivor and the tail is dropped
-    // — NOTHING replays; predicted equals authority right here, after ONE reconcile.
-    expect(predictor.pendingCount).toBe(0);
-    expect(predictor.predicted!.pos).toEqual({ x: 5, y: 5 });
-
-    // Full-ack path stays converged (belt: the original assertion set).
-    predictor.reconcile(authBase, [], tailSeq, now); // ack everything
-    expect(predictor.pendingCount).toBe(0);
-    expect(predictor.predicted!.pos).toEqual({ x: 5, y: 5 });
-  });
-
-  it('T1: multi-pending selective drop — dropRejected(N) with M<N pending leaves M, replays only M', () => {
-    // Kills: a drop-all impl, a drop-wrong-index impl, and any impl that corrupts
-    // the surviving pending op so reconcile does not replay it correctly.
-    //
-    // Two pending ops M < N. dropRejected(N) → pendingCount 1, M survives.
-    // Reconcile at ack M-1 replays ONLY M (one East step), pendingCount 1 before.
-    const QUEUE_CAP = 8;
-    const predictor = new Predictor(applyMove, STEP_MS, QUEUE_CAP);
-    const t0 = 10_000;
-    predictor.reconcile(fakeBaseline(5, 5, t0 - 2 * STEP_MS), [], 0, t0);
-
-    const intM = predictor.enqueue({ Step: 'East' })!; // seq M
-    predictor.drain(t0); // drain so the queue slot is free
-
-    // reconcile at ackedSeq=0 (below M's seq, so M stays pending) to clear the
-    // rebuilt queue (drain consumed the prior queue entry) while keeping M unacked.
-    predictor.reconcile(fakeBaseline(5, 5, t0 - 2 * STEP_MS), [], 0, t0);
-
-    const intN = predictor.enqueue({ Step: 'East' })!; // seq N (> M)
-    expect(intN.seq).toBeGreaterThan(intM.seq);
-
-    expect(predictor.pendingCount).toBe(2); // M and N pending
-
-    // Drop N (the one we "reject").
-    // `intN` is in scope and was issued by THIS predictor — no hoist needed.
-    const dropped = predictor.dropRejected(intN.seq, intN.epoch);
-    expect(dropped).toBe(true);
-    expect(predictor.pendingCount).toBe(1); // only M remains (T1 + T3 queueDepth assertion)
-
-    // queueDepth unchanged by drop itself (T3).
-    // (We don't assert a specific value here since drain may have consumed earlier,
-    // but we confirm it did not change between the drop call and now.)
-
-    // Reconcile at ack M-1: M survives, replays one East step from (5,5) → predicted at (6,5).
-    predictor.reconcile(fakeBaseline(5, 5, t0 - 2 * STEP_MS), [], intM.seq - 1, t0);
-    expect(predictor.pendingCount).toBe(1); // M still unacked after reconcile at M-1
-    // The East from M was replayed onto authQueue=[] → queue=[East], then drained
-    // (because baseline is 2 steps ago, one step is due): predicted.x = 6.
-    expect(predictor.predicted!.pos.x).toBe(6);
-    expect(predictor.predicted!.pos.y).toBe(5);
-  });
-
-  it('reissueDir dedup prevents queue/pending overload vs a no-dedup impl', () => {
-    // BITES: an impl of reissueDir that always returns `active` regardless of
-    // lastQueuedDir — would fill the pending array far beyond pendingCap when the
-    // queueCap declines pushes (declined enqueue does NOT consume seq, but a
-    // no-dedup impl would keep calling enqueue on every frame from the frame loop).
-    // With correct dedup: once 'East' is the lastQueuedDir, reissueDir returns
-    // undefined, so enqueue is not called and no new intents accumulate.
-
-    const QUEUE_CAP = 2;
-    const PENDING_CAP = 4;
-    const predictor = new Predictor(applyMove, STEP_MS, QUEUE_CAP, PENDING_CAP);
-    const held = new HeldDirections();
-
-    const t0 = 10_000;
-    predictor.reconcile(fakeBaseline(2, 2, t0 - 2 * STEP_MS), [], 0, t0);
-    held.press('East', 0);
-
-    let now = t0;
-    // Run 50 sub-step frames. With correct dedup, pendingCount stays bounded.
-    for (let frame = 0; frame < 50; frame++) {
-      now += 40; // 40ms per frame (5 frames per STEP_MS=200)
-      const d = reissueDir(held.active(), predictor.lastQueuedDir);
-      if (d !== undefined) {
-        predictor.enqueue({ Step: d });
-      }
-      predictor.drain(now);
-      // This is the key assertion: with dedup + backpressure, pending stays bounded.
-      // Without dedup, every frame calls enqueue; each declined enqueue returns
-      // undefined and does NOT add to pending — BUT with a correct dedup, enqueue
-      // is not even called on frames where East is already the lastQueuedDir.
-      expect(predictor.pendingCount).toBeLessThanOrEqual(PENDING_CAP);
-      expect(predictor.queueDepth).toBeLessThanOrEqual(QUEUE_CAP);
-    }
   });
 });

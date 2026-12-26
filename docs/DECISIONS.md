@@ -234,8 +234,8 @@ client read path at all: `monster` (IVs, EVs, nature),
 `battle_wild_unit` (wild individuality seeds), `battle_secret` (the
 tactical seed), `battle_summary` (telemetry),
 `trade_session_snapshot` (the review copy of each monster offered in a trade session,
-genes included), `move_intent` (each character's undrained input queue and seq guard;
-`movement_tick` publishes a copy on the public `character` row), `last_position` (where
+genes included), `move_intent` (each character's seq guard and private walk state;
+`movement_tick` publishes the position and the ack on the public `character` row), `last_position` (where
 an account's character stood at its last disconnect), `heal_cooldown`,
 `guest_claim`, `player_session`, `encounter_budget` (each player's encounter countdown; the
 owner's row carries the part of it a client may know, `character.encounter_hint`). `encounter` has none either, and holds nothing hidden: the zone
@@ -336,53 +336,51 @@ currency grant is the asymmetry design §7 removes); a second caller of the rati
 
 Views, deploy, settlement and the erase step: `ARCHITECTURE.md` "Schema and privacy model".
 
-## Movement is public; only the raw input queue is private
+## Movement is public; only the input guard and the walk state are private
 
 **Decision.** Movement is public: every other player in a zone must see each character in it
 walk (decision issue <https://github.com/mdrewt/monster-realm/issues/983>). The zone's
 `movement_tick` publishes each character's position every tick on its public `character` row,
-and under `Accept` each change of input is also published as it is accepted, as a `move_event` row
-(below). What stays private is the raw input as it is accepted: the queue and the monotonic seq
-guard, with `lock_allowance`, `pending_relocation`, the walk state and the event ledger, in the
-private `move_intent` table, one row per player character. The tick publishes only a copy of what
-is left of the queue, and the ack, on the owner's `character` row (below). The intent reducers, a battle start setting the lock allowance and a battle's finish
-asking for a relocation write that row and, under `Tick`, touch no public row; `lock_allowance` and `pending_relocation` are part of the private
-row and are never published. The zone's `movement_tick`
-is the only writer of the published queue and ack on the `character` row: it copies the private
-pair there in the update that carries the position, writes the row only when something changed, and
-publishes whenever the private pair differs from the published one, so the owner learns of every
-accepted input within one tick. There is no view and no extra subscription; the owner reads the
-queue and the ack from its own `character` row.
+and each change of input is also published as it is accepted, as a `move_event` row (below). What
+stays private is the input as it is accepted: the monotonic seq guard, with `lock_allowance`,
+`pending_relocation`, the walk state and the event ledger, in the private `move_intent` table, one
+row per player character. The tick publishes only the ack, with the position, on the owner's
+`character` row (below). The input reducers (`enqueue_move`, `release_move`), a battle start
+setting the lock allowance and a battle's finish asking for a relocation write that row and touch
+no public row (except a warp's `arrive`, below); `lock_allowance` and `pending_relocation` are
+never published.
+The zone's `movement_tick` is the only writer of the published ack on the `character` row: it
+copies the private seq there in the update that carries the position, writes the row only when
+something changed, and publishes whenever the private seq differs from the published one, so the
+owner learns of every accepted input within one tick. There is no view and no extra subscription;
+the owner reads the ack from its own `character` row.
 
-The module holds two ways to apply an input, behind `game_core::MOVE_APPLY`, and runs `Accept`
-(decision issue <https://github.com/mdrewt/monster-realm/issues/977>). Under `Accept` the reducer
+There is one way to apply an input (`server-module/src/movement.rs`, `apply_at_accept`). The reducer
 that accepts an input applies it to private walk state on
-the same row and dates it (`game_core::next_slot`, and `game_core::next_held_slot` for a held
+the same row and dates it into a slot (`game_core::apply_move_dated`, which dates by
+`game_core::next_slot`, and by `game_core::next_held_slot` for a held
 step), a warp is taken within `EFFECT_LEAD_MS` of
 its step's slot, the range checks and a disconnect read the private tile, and the tick only
-publishes (decision issue <https://github.com/mdrewt/monster-realm/issues/954>, rulings M3, M4
-and M7). A held step (a `Step` input) in the previous step's direction that arrives more than
+publishes, and takes a warp or an encounter countdown that waited for its slot (decision issue
+<https://github.com/mdrewt/monster-realm/issues/954>, rulings M3, M4
+and M7; applying at accept: decision issue
+<https://github.com/mdrewt/monster-realm/issues/977>). The tick drains nothing. A held step (a `Step` input) in the previous step's direction that arrives more than
 `ALLOW_MS` after that step's end is dated up to `ALLOW_MS` before its arrival, never before that
 end, the back-dating falling to none at 250 ms late (ruling M9, operator, 2026-12-15, in
 session): 290 of the first overnight run's 323 uneven-link stand-stills traced to gaps this
 dating left. A press keeps `ALLOW_MS` alone, since back-dating presses too drew 65 % of tapped
 steps compressed in a replay of the watcher. An arrival through a warp or a relocation ends the
-walk, so the step after it continues nothing. Under `Tick` the tick applies one queued input per
-character, as above. The client's default sender sends a held walk's steps at the end of its own slide (`VITE_MR_MOVE_SENDER`
-unset or `cadence`; `ack` selects the ack-paced sender). Run together, the two draw no walk
-past its corner and take the walker's own stand-stills on a jittery link from 5.1 to 7.6 a walk
-to one, but the tick then samples moves that arrive on the client's clock, and a watcher on the
-40–120 ms and 20–140 ms links is shown 1.23 to 1.83 stand-stills of 100 ms or more a walk
-against 0.35 to 0.40 under `Tick` and the ack-paced sender (`docs/remote-timeline.md`, "The
-cadence sender: measured, in use"). The game owner accepted that watcher cost until remotes are
-drawn from change events (decision issue <https://github.com/mdrewt/monster-realm/issues/977>).
-The two switches turn together. Turning
-them raises no protocol number: under `Accept` `character.move_started_at_ms` holds the start of the move's slot where
-under `Tick` it holds the time of the tick that applied the move, the column keeps its type and
-position, so no wire-contract entry breaks, and no client reads it to draw or to predict (the
-own slide runs on a local clock, remote playback on arrival times and write stamps).
+walk, so the step after it continues nothing. The module refuses a move whose slot would start
+more than `TOO_EARLY_MS` ahead of the server's present, `"too early"` (`game_core::TOO_EARLY_MS`).
+What bounds a sender is that refusal, the monotonic seq guard (`guards::authorize_move`), the
+event ledger's tokens (below) and, during a battle, the lock allowance (`lock_allowance`, at most
+`MAX_INPUTS_IN_FLIGHT`); there is no queue to fill. The client sends a held walk's steps at the end
+of its own slide, so each is dated one per `STEP_MS` (`client/src/shell/movement.ts`, "the cadence
+sender"; "Held keys: commit threshold and warp continuity"). `character.move_started_at_ms` holds
+the start of the move's slot, which the watcher reads; an NPC's step is written by the tick with
+`move_started_at_ms` at its slot start, `written_at_ms` at the write and `held` false.
 
-Under `Accept` the module also publishes each change in a character's input, as one
+The module also publishes each change in a character's input, as one
 row of the public event table `move_event`: the first move after rest, a move in another
 direction, a turn, the first bump of a run, a jump, and a stop (a release, a battle lock, an
 encounter, a warp), published only for a character that has stepped onto a new tile since its
@@ -398,22 +396,21 @@ that lapses publishes no stop; the tick's `held = false` is its end. The rule is
 `stop_event`; its state is private columns of `move_intent`. `dir` and `prev_dir` are
 `Direction`, the type of `character.facing`. The client subscribes each wanted zone's events
 beside its rows and keeps the newest eight a character; the watcher draws from them ("The
-watcher: remotes drawn from dated moves, on by default"). Under `Tick` no change of input is
-published. In either mode the table also carries a `Leave` row for a character that leaves its
-zone other than by a door (the same "The watcher" entry). The table is in the wire contract from protocol 13 and
-`Leave` from protocol 15, which is also the oldest protocol served: a client built before it
-cannot decode the variant.
+watcher: remotes drawn from dated moves"). The table also carries a `Leave` row
+for a character that leaves its zone other than by a door (the same "The watcher" entry). The
+table is in the wire contract from protocol 13 and `Leave` from protocol 15; the protocol and the
+oldest protocol served are 16 (`game_core::PROTOCOL_VERSION`, `MIN_CLIENT_PROTOCOL`): a client
+built before 15 cannot decode the variant, and one built before 16 reads a `character` row by a
+column order the module does not write (it expects `move_queue`) and may call `set_move` or
+`clear_queue`, which the module does not have.
 
 **Why.** A public row written per input is delivered to every subscriber of the table, so the
-deliveries grow with the square of the players walking. With the input queue private, a walking character
+deliveries grow with the square of the players walking. With the input private, a walking character
 costs one public row write per step. An owner-scoped view for the ack would be evaluated on the
 module's single reducer thread for every subscriber on every write, which costs more of that thread
-than the bytes it saves. Publishing position, queue and ack as one row in one transaction also
-means the client can never see one without the others, so it cannot replay an input the position
-already includes. `Accept` stays off because of what a watcher saw with the client as it is: it
-keeps two steps in flight on a slow link, `Accept` applies both before one tick, and the row
-that tick publishes is two tiles on. At 100 and 150 ms each way the walker was drawn half a tile
-past its corner in 190 of 227 walks, against 0 of 500 with the tick applying inputs. An event
+than the bytes it saves. Publishing position and ack as one row in one transaction also
+means the client can never see one without the other, so it cannot replay an input the position
+already includes. An event
 for every accepted input costs a subscriber in a zone of 50 7.7 to 8.3 KB/s with 15 walking and
 24.3 KB/s with 48, over the 20 KB/s budget; an event for a change costs 3.8 to 3.9 and 10.5 to
 10.7 KB/s with each walker turning back once a second, 89 bytes a row
@@ -435,12 +432,12 @@ built": it brings 48 tap-walkers under the budget and leaves reversing walkers o
 cost of a stand after the first step of every held walk, and it is not built. The enum
 columns spare the client a copy of the direction codes.
 
-**Rules out.** A `character` or `player` write in an intent reducer, except a warp's `arrive` under `Accept`; a view or a second public
-table for the ack; any other writer of `character.move_queue` or `character.acked_seq`, except the
-load-test build's placement reducer, which clears and publishes the queue in its row write as the
-tick's warp arm does; a tick branch that holds an intent row and does not publish it; turning
-`Accept` on while the client paces a held walk by the acknowledgement; a `move_event` for a
-steady step or a steady bump, or under `Tick`; a stop or a run-ending change inside the bucket;
+**Rules out.** A `character` or `player` write in an intent reducer, except a warp's `arrive`; a
+view or a second public table for the ack; any other writer of `character.acked_seq`, except the
+load-test build's placement reducer, which publishes the accepted seq in its row write as the
+tick's warp arm does; a tick branch that holds an intent row and does not publish it; a tick
+that applies or drains an input; a reducer that queues an input for the tick; a `move_event` for a
+steady step or a steady bump; a stop or a run-ending change inside the bucket;
 reading `move_event.seq` as the owner's acknowledgement, which stays `character.acked_seq`; a
 stored table for input changes.
 
@@ -592,7 +589,7 @@ by no warp, still does. `player` is written at join, leave, a rename, a lead-lev
 account deletion, never per step, so scoping it would save little and change what the Players tab
 lists. The own-row set keeps the warp path intact: while it is held, the host delivers a warp as
 one update of the own row (no insert and no delete in 3,417 measured warps), so the zone switch
-and the row's position, queue and ack arrive together as they do unscoped. The rest was measured
+and the row's position and ack arrive together as they do unscoped. The rest was measured
 on SpacetimeDB 2.11.0, not assumed: the host shares a query among subscribers by its SQL text
 (50 clients in one zone add one zone query between them, plus 50 own-row queries), which is why
 one module builds it; both queries are pruned by value, so a write is evaluated only against
@@ -628,11 +625,15 @@ The sets, the prefetch, the linger and the failure path: `ARCHITECTURE.md` "Conn
 
 ## Bounded client prediction
 
-**Decision.** The client never predicts further ahead than the server would accept. The predictor
-refuses a move past the server's queue cap (`MOVE_QUEUE_CAP`, the game-core value) and applies
-backpressure at 16 unacknowledged operations. It records queue *operations* (enqueue, set, clear)
-rather than raw moves and replays them onto the server's queue on reconcile. The acknowledgement
-it prunes against arrives in the own `character` row, with the queue and the position. A rejection
+**Decision.** The client never predicts further ahead than the server would accept. At most
+`UNSETTLED_STEP_CAP` (2) steps and `UNSETTLED_INPUT_CAP` (3) inputs of any kind are sent and not
+yet settled, a call being unsettled until its reducer promise settles (`client/src/shell/movement.ts`):
+the two steps and one turn the server's `TOO_EARLY_MS` leaves room for when they reach it together
+after a stall. The predictor (`DatedPredictor`, `client/src/prediction/predictor.ts`) applies each
+input to its head when the input is sent and dates it with `game_core::apply_move_dated`, the rule
+the server dates it with. It declines an input the rule answers `'too early'`, and declines at 16
+unacknowledged inputs. On reconcile it replays the unacknowledged inputs onto the own row. The
+acknowledgement it prunes against arrives in the own `character` row, with the position. A rejection
 addressed to a predictor that a warp or a reconnect discarded does nothing, and a rebuilt predictor
 starts its sequence numbers above the highest one already sent. Zone warps resolve only on the
 server, in the zone's movement tick, and the client never predicts a zone crossing. It learns of
@@ -641,13 +642,15 @@ the change of zone. A mover with no player row never takes a warp, so an NPC nev
 zone.
 
 **Why.** A client that runs ahead of authority has to pull the player back, which is the
-rubber-band this architecture exists to prevent. Recording operations instead of moves is what
-makes a mid-flight set or clear replay correctly. A warp changes the map the predictor runs on, so
+rubber-band this architecture exists to prevent. Dating the input with the server's own rule makes
+the prediction the move the server will make, so a row that agrees with the replay leaves the own
+character's chain and its dates alone. A warp changes the map the predictor runs on, so
 only the server can resolve it; keeping every NPC in its home zone keeps NPC movement local to one
 zone's map.
 
-**Rules out.** Unbounded local queues; dropping unacknowledged ops to make room; reusing a sequence
-number after a rebuild; predicting a zone crossing client-side; an NPC crossing zones.
+**Rules out.** Sending past the unsettled caps; unbounded pending inputs; dropping unacknowledged
+inputs to make room; reusing a sequence number after a rebuild; predicting a zone crossing
+client-side; an NPC crossing zones.
 
 The predictor's intent, drain, reconcile and rejection steps: `ARCHITECTURE.md` "Prediction and
 reconciliation".
@@ -666,35 +669,24 @@ holds the direction of each `Face` or `Step` it accepts outside a battle in the 
 `release_move`, a battle start, an `arrive` (a warp, a relocation) and `dev_place_character` clear
 it. The zone tick publishes whether it holds as `character.held`, written only when it changes:
 with the step that moves the character, or as a same-tile row for one standing. A hold
-continues with `Step`. Under the ack-paced sender (`VITE_MR_MOVE_SENDER=ack`; the default is
-the cadence sender below) the frame loop, or the reconcile after a server correction, sends it
-only after the key has been held for the commit
-threshold (150 ms), only when the predictor has no outstanding steps and no sent input is still
-owed, and only while the world base takes input (no frame or sheet above it, the session gate
-open); a tap only turns. On a slow link the frame loop also sends a `Step` while one input is
-unanswered, and the reconcile never does. A link is slow when the smaller of the last two
-`enqueue_move` round trips is within 50 ms of the step interval, or longer. That step waits until
-it would reach the server 15 ms after the next movement tick, and it is not sent while the
-character is predicted on a warp tile. Every push of a frame, and every change of base kind,
-clears the held set. A zone warp keeps the held set across the prediction reset; a reconnect does
-not.
-
-The client's default sender (`VITE_MR_MOVE_SENDER` unset or `cadence`) is made for a server that
-applies a move when it accepts it, and the module runs `game_core::MOVE_APPLY = Accept`
-("Movement is public; only the raw input queue is private"); `ack` selects the ack-paced sender
-above, which is made for a server that applies inputs on the tick: against the `Accept` server
-the server dates many of its moves more than a step ahead (`docs/remote-timeline.md`, "The
-cadence sender: measured, in use"). It replaces one step in flight and the slow link's second step:
-a held walk's `Step` leaves on the frame the own predicted slide ends, one per `STEP_MS` on any
-link, with at most two `Step` calls whose reducer promise has not settled, and the reconcile
-sends nothing. A turn in place takes `TURN_MS` (150 ms) there, so a hold from another facing
-steps 150 ms after its `Face`. A step onto a warp tile waits while the client estimates the
-server would date it more than `EFFECT_SEND_LEAD_MS` (100 ms) ahead, and the zone swap and a
-battle's first show wait for the own slide onto that tile to be drawn (decision issues
+continues with `Step`. The client has one sender (the cadence sender, `cadenceFrame` in
+`client/src/shell/movement.ts`), made for a server that applies a move when it accepts it
+("Movement is public; only the input guard and the walk state are private"). The frame loop
+sends a held walk's `Step` only after the key has been held for the commit threshold (150 ms,
+`HOLD_COMMIT_MS`), only on the frame the own predicted slide ends (`heldStepMayGo`), one per
+`STEP_MS` on any link, and only while the world base takes input (no frame or sheet above it, the
+session gate open); a tap only turns. At most two `Step` calls, and three inputs, are unsettled at
+once (`UNSETTLED_STEP_CAP`, `UNSETTLED_INPUT_CAP`; "Bounded client prediction"), and the reconcile
+sends nothing. A turn in place takes `TURN_MS` (150 ms), so a hold from another facing steps 150
+ms after its `Face`. A step onto a warp tile waits while the client estimates the server would
+date it more than `EFFECT_SEND_LEAD_MS` (100 ms) ahead, and the zone swap and a battle's first
+show wait for the own slide onto that tile to be drawn (decision issues
 <https://github.com/mdrewt/monster-realm/issues/954>, rulings M6 and M7, and
-<https://github.com/mdrewt/monster-realm/issues/963>).
+<https://github.com/mdrewt/monster-realm/issues/963>). Every push of a frame, and every change of
+base kind, clears the held set. A zone warp keeps the held set across the prediction reset; a
+reconnect does not.
 
-Both senders stop a walk on the tile where a wild battle is about to start. The own `character`
+The sender stops a walk on the tile where a wild battle is about to start. The own `character`
 row carries the encounter countdown as it stands after every input the row acknowledges
 (`encounter_hint`, "A wild encounter is a countdown the server spends, not a roll per step"). The
 client folds the inputs it has sent past its newest own row over that hint with
@@ -703,8 +695,8 @@ client folds the inputs it has sent past its newest own row over that hint with
 - (a) sends no moving input while `ENCOUNTER_HORIZON` (3) inputs are unacknowledged past that row,
   with or without a hint on it;
 - (b) sends no moving input while one of those inputs is predicted to start a battle;
-- (c) sends the input predicted to start the battle itself, the cadence sender only once the
-  estimated lead is at or under `EFFECT_SEND_LEAD_MS`, as for a step onto a warp tile;
+- (c) sends the input predicted to start the battle itself, only once the estimated lead is at
+  or under `EFFECT_SEND_LEAD_MS`, as for a step onto a warp tile;
 - sends no input at all, a turn included, while the row acknowledges the last step sent and that
   step's countdown still waits for its slot (`game_core::taming::rules::stop_owed`): the server
   refuses every input until it has counted that step. A newer row, a prediction reset, a
@@ -712,42 +704,31 @@ client folds the inputs it has sent past its newest own row over that hint with
 
 A moving input is a `Step`, a `Jump`, or a `Face` of the direction already faced. A turn in place
 is otherwise sent. An input that waits is asked again: a held `Step` by the next frame, a press by
-the cadence sender's kept press; the ack-paced sender drops the press, and either sender drops a
-`Jump`. The walk goes on with the first own row whose fold predicts no stop. With no own row or no
+the kept press (`KEPT_PRESS_TTL_MS`, 2,000 ms); a `Jump` is dropped. The walk goes on with the
+first own row whose fold predicts no stop. With no own row or no
 player row nothing is folded, nor while a zone switch waits for the own slide: the row is then in
 a zone the predictor is not in, and the grace a countdown takes on arrival covers the inputs sent
-meanwhile. The fold reads the row as the `Accept` server writes it, with no queue behind it. Each
-sender has one sending point and the countdown gates it there:
-`sendDated` for the cadence sender, `sendIntent` for the ack-paced one. The fold ends at a warp,
+meanwhile. The fold reads the row as the server writes it. The sender has one sending point
+(`sendDated`) and the countdown gates it there. The fold ends at a warp,
 as the server's walk does: the countdown past a warp belongs to another zone.
 
 **Why.** Key-repeat rates vary by OS and flood the server. The threshold separates a tap
-(one input) from a hold (a walk), and waiting for outstanding steps stops the client queueing
-moves faster than the server drains them. One step in flight is the measured choice on a fast
-link (`docs/send-pipeline-depth.md`). A step already lands on every tick there, so a second gives
-a watcher nothing. It multiplies teleports of the own avatar unless only the frame loop sends it,
-and either way it fills the server's queue, which then refuses a press made mid-walk, and adds a
-tile to every committed hold. The cost of one step falls on a player whose delay each way nears
-half the step interval: every step misses its tick and the walk halves in speed. The slow link's
-second step removes that cost and keeps what one step protects. Only the frame loop sends it, so
-the own avatar teleports no more often. It reaches the server after the tick that drains the
-input before it, so the server's queue holds one input of the walk and has room for a press. It
-is not sent on a fast link, so a hold there travels what one step in flight gives it. What it
-leaves: at 150 ms each way a walk can pause once between its first tiles; for under 50 ms at a
-walk's start the server can hold two inputs of it and refuse a second direction pressed then.
-The continuation
+(one input) from a hold (a walk). The server dates each input after the one before, so steps
+that leave one per `STEP_MS` are dated one per `STEP_MS`; the caps on unsettled calls keep what
+reaches the server within what its `TOO_EARLY_MS` accepts when a stall delivers them together. The
+continuation
 sends `Step`, which turns and moves in one input, so a walk that falls back
 to a second held key or resumes after a server correction does not stop for a turn slot. Keeping
 the set across a warp lets a player walk through a door without re-pressing. A walk that resumes
 behind a closing menu is a step the player did not ask for, and stale hold stamps would skip the
 commit threshold. A step sent and then cancelled on keyup would take back steps the predictor has
 already drawn, pulling the own avatar backward. The release tells a watcher that a walk has
-stopped (the continued walk of "Remote interpolation: adaptive delay; hold, except a bounded
-continued walk" runs only while `character.held`); it travels in order behind the inputs sent
+stopped (a watcher's implied step runs only while `character.held`, "The watcher: remotes drawn
+from dated moves"); it travels in order behind the inputs sent
 before it and cancels none of them (decision issue
 <https://github.com/mdrewt/monster-realm/issues/954>, ruling M2). The lapse bounds a hold whose
 release never arrives (a closed tab, a lost link). An input a battle's lock allowance admits
-holds nothing, so the start's clearing stands while the battle drains the walk.
+holds nothing, so the start's clearing stands while the battle runs out the walk.
 
 A client that sends past the step a battle starts on has the next step on the wire when the
 battle starts. The server admits it (`lock_allowance`), so the avatar comes to rest a tile past
@@ -763,31 +744,30 @@ than about 200 ms each way is paced by its rows instead (by that arithmetic, not
 stop step waits for a short lead so the server counts it when it accepts it: a step dated further
 ahead waits on the server, and every input sent meanwhile is refused `"effect pending"`.
 
-**Rules out.** Repeat-driven movement or menus; continuation steps while earlier ones are in
-flight, other than the frame loop's one on a slow link; a second step from the reconcile, on a
-fast link, or behind a step onto a warp tile; three inputs in flight; a step cancelled on keyup
-(`clear_queue` or `set_move` on release); a release that cancels input; a held direction
+**Rules out.** Repeat-driven movement or menus; a step sent from the reconcile; a step sent
+before the own predicted slide ends; more than `UNSETTLED_STEP_CAP` steps or `UNSETTLED_INPUT_CAP`
+inputs unsettled; a step cancelled on keyup; a release that cancels input; a held direction
 that outlives `HELD_TTL_MS` with no input; resuming a held walk
 after a frame closes; `Step` on a fresh press (a tap would move instead of turning); `Face` from
 the continuation; a moving input sent past a predicted encounter stop, or with `ENCOUNTER_HORIZON`
 inputs unacknowledged; a countdown rule of the client's own (the fold is game-core's).
 
-The router, the held set and the owed inputs: `ARCHITECTURE.md` "Prediction and reconciliation".
+The router, the held set and the sender: `ARCHITECTURE.md` "Prediction and reconciliation".
 
 ## Turning in place: `Face` turns, or steps when already facing
 
 **Decision.** `MoveInput::Face(Direction)` is a press of a direction. game-core's one movement rule
 turns a character that does not face it, in place, and gives one that already faces it exactly the
-`Step` result. `Face` travels on the existing `enqueue_move` and `set_move` reducers and drains
-like any other input, so a turn takes one movement slot on the server and in the predictor's
+`Step` result. `Face` travels on the existing `enqueue_move` reducer and is applied like any
+other input, so a turn takes one movement slot on the server and in the predictor's
 replay, and it passes the same battle locks, deletion gate and sequence guard. The variant is
 appended after `Jump`.
 
 **Why.** The operator ruled that a player faces a direction before moving in it (feedback item
 pt3-2026-10-165), and interaction targets the faced tile, so facing needs an input that does not
-move. The turn-or-step choice is made when the input drains: the server and the predictor then
+move. The turn-or-step choice is made when the input is applied: the server and the predictor then
 both judge it against the facing left by the inputs before it, from the same compiled rule, and the
-client never works out an "effective facing" of its own. The existing reducers already carry every
+client never works out an "effective facing" of its own. The existing reducer already carries every
 guard a movement input needs.
 
 **Rules out.** A separate facing reducer (a second intake path with its own battle lock, deletion
@@ -795,8 +775,8 @@ gate and seq); an extra reducer argument (it changes every caller and the signat
 every deployed client calls); changing `Step` itself (NPC wander and the bump rule use it);
 choosing between `Face` and `Step` at intake or on the client; marshaling a variant the client
 does not know as `Step`; publishing a module that adds a `MoveInput` variant apart from the client
-bundle that decodes it — a bundle built before the variant cannot decode a `character` row whose
-public queue holds one, whoever queued it.
+bundle that decodes it — a bundle built before the variant does not know the `MoveInput` type
+that `enqueue_move` takes.
 
 The rule's two arms and how `Face` crosses the wasm boundary: `ARCHITECTURE.md` "Movement".
 
@@ -889,37 +869,21 @@ operator confirmed it on 2026-12-05 (decision issue <https://github.com/mdrewt/m
 one builder. Turning confirmed reads back on is a measured trade, not a cleanup: weigh it against
 the numbers in `docs/spacetimedb-2.16.md`, "Confirmed reads are off on every client connection".
 
-## Remote interpolation: adaptive delay; hold, except a bounded continued walk
+## The server clock: write stamps, `Delta` and the offset
 
-**Decision.** Other characters render at `now − delay` between buffered snapshots. The delay
-adapts per character from a jitter estimate that ignores intervals longer than three steps
-(idleness): one step, plus a flat 80 ms buffer, plus twice the estimate, bounded between 0.5 and
-2.5 steps. The buffer is one value for both renderers (movement design ruling M10: the operator
-set it "to give the watcher a little more time to receive data about the other player's movement
-before it would have to start rendering them"). Its 80 ms is the operator's ruling on the
-watcher's replayed candidates (decision issue
-<https://github.com/mdrewt/monster-realm/issues/1068>; "The watcher", Its values). What it
-does to this delay is not measured: the delay is 280 ms with no jitter and reaches its upper bound
-at an estimate of 110 ms. The server-clock playback
-that replaces this delay keeps the buffer. Its lateness percentile, `DELTA_PERCENTILE`, is 95,
+**Decision.** One server clock per connection (`net/serverClock.ts`) gives the frame loop the
+server's time. Every remote is drawn on it, by its watcher ("The watcher: remotes drawn from dated
+moves"), at the server-time estimate less `Delta` less a flat 80 ms buffer
+(`INTERP_FLAT_BUFFER_MS`, `render/config.ts`); the battle countdowns read it too. A frame with no
+reading of it (no write sample yet) draws each remote standing on its newest row's tile, facing as
+the row faces. Its lateness percentile, `DELTA_PERCENTILE`, is 95,
 kept by the pilot of the overnight experiment (2026-12-14, run `20261214T002101-ca510a9d`; harness
 spec `wr261204-y3`): against P95, P75 lowers the 95th-percentile first pixel by 10 ms or more on
 four of the six jittery links (by 16 to 151 ms) and P90 on two (by 17 and 134 ms), neither moves
 it by 1 ms on `bursty` or `loss-stall`, and a lower percentile is taken only when it gains 10 ms
-on all six (`docs/remote-timeline.md`, "The overnight run"). The store keeps one snapshot per
-position: a row update on the same tile replaces the row and is neither a snapshot nor a jitter
-sample. At the newest snapshot a remote holds position, with one exception: a remote whose last
-two position changes were the same one-tile step, at most three steps apart, the newer at most
-three steps ago, which has not turned since (a same-tile row that faces another way, or a row that
-steps and does not face along its step: a step and the turn after it published as one row), and
-whose newest row is `held` (its player still holds a direction, "Held keys: commit threshold and
-warp continuity"), is drawn on past its newest tile at the walk's cadence, at most half a tile and
-only toward a walkable tile. While its newest row is not held, a remote on such a walk is drawn no
-farther than that row's tile along it: one a continued walk drew past the tile is drawn back onto
-it in that frame, never behind it.
+on all six (`docs/remote-timeline.md`, "The overnight run").
 
-One server clock per connection exists beside it (`net/serverClock.ts`), and the battle
-countdowns read it. Every write of a `character` row stamps `written_at_ms` with the writing
+The clock's inputs and rules: every write of a `character` row stamps `written_at_ms` with the writing
 transaction's time. The clock samples the stamps of row updates that stay in the zone the frame
 loop draws, one sample per stamp: a subscription insert, a zone-changing update, a row of another
 zone and a stamp older than the last one sampled are no samples, and `move_started_at_ms` is never
@@ -929,25 +893,10 @@ is built from the largest stamp − arrival of the samples and observations of t
 and of the last 60 s, `M`: their midpoint up to a gap of 32 ms, falling to `m` at 64 ms. `Delta` is the
 nearest-rank percentile `DELTA_PERCENTILE` (95) of the lateness (arrival + offset − stamp) of the
 last 64 samples; it rises at once, falls by a sixth of the gap per sample, and is read floored at
-one frame and capped at `STEP_MS`. The
-renderer draws on the adaptive delay by default; the client flag `VITE_MR_REMOTE_PLAYBACK=clock`
-instead places each row at its stamp and reads every remote at `serverNow − Delta − STEP_MS`.
-A third renderer, the watcher, draws remotes from their dated moves on that clock, and it draws
-them by default ("The watcher: remotes drawn from dated moves, on by default"); a build that sets
-`VITE_MR_REMOTE_WATCHER=off` draws them as the playback flag picks.
+one frame and capped at `STEP_MS`.
 
-**Why.** Snapshots arrive in bursts: a fixed delay either pops under jitter or lags all the time,
-and treating a pause as jitter would inflate the delay after every stop. The own client sends one
-step at a time, so a walker's row stream often has an empty tick between steps, on which the server
-writes a same-tile `Idle` row. Holding at the newest snapshot draws that as a pause on every tile,
-so the operator ruled that a remote continues its last walk for a short window and then settles
-(feedback item pt3-2026-10-159). Without a release on the wire a stop was known only when the
-window ran out, and every stop on open ground drew the half-tile cap as a backward correction.
-The published `held` makes a stop known once the release reaches the server (decision issue
-<https://github.com/mdrewt/monster-realm/issues/954>, ruling M2); the half-tile cap is the
-correction left when the row that is not held arrives after the continued walk has begun. That
-correction is drawn in one frame rather than walked back: the player has stopped on the row's
-tile, and a walk back would keep drawing the remote past it.
+**Why.** Rows arrive in bursts, so a row's arrival time is not when it was written; its write
+stamp is. The watcher draws the moves the server dated, and the clock places them on the screen.
 
 The battle countdowns need the server's time, and the write stamps give it on every connection
 that sees a walker. Write stamps, not `move_started_at_ms`: that column can lead its write (a slot
@@ -965,27 +914,17 @@ gap between the two can as well be a delay that rose; a rise of more than 64 ms 
 within the 17 s (`docs/remote-timeline.md`, "The clock's offset: every update's stamp, and the
 60 s best", has the night's logs replayed and what each value costs). The offset is a receive-only
 estimate that reads behind the true offset by the link's smallest one-way delay; that bias is the
-same for every row. The `clock` playback stays
-off by default because, measured with tick-era rows, it stood still 2.80 to 3.50 times a walk on
-the uneven links against 0.62 to 1.44 for the adaptive delay (`docs/remote-timeline.md`, "One
-server clock on write stamps"); the operator ruled on decision issue
-<https://github.com/mdrewt/monster-realm/issues/963> that the clock merges with the adaptive
-default.
+same for every row. The operator ruled that the clock merges (decision issue
+<https://github.com/mdrewt/monster-realm/issues/963>); the measurements are in
+`docs/remote-timeline.md`, "One server clock on write stamps".
 
-**Rules out.** Continuing a remote that is not on a straight walk, whose newest row is not held,
-farther than half a tile, past the window, or toward a tile that is not walkable; drawing a
-remote whose newest row is not held past that row's tile on any frame; continuing from a single
-step (a tap, an NPC's wander); appending a same-tile row to the snapshot ring; a single global interpolation delay
-for the adaptive delay (the flag's `clock` value reads one and is off by default; the watcher's one
-render time is its own decision, below); sampling a
-subscription insert, a zone-changing update, another zone's row, an older stamp or
-`move_started_at_ms`; reading `Delta` from an offset observation's lateness; an offset from one
-window alone.
+**Rules out.** Sampling a subscription insert, a zone-changing update, another zone's row, an
+older stamp or `move_started_at_ms`; reading `Delta` from an offset observation's lateness; an
+offset from one window alone.
 
-The interpolation core, the clock and the resolver's arms: `ARCHITECTURE.md` "Rendering"; the
-measurements: `docs/remote-timeline.md` "One server clock on write stamps".
+The clock and the resolver: `ARCHITECTURE.md` "Rendering".
 
-## The watcher: remotes drawn from dated moves, on by default
+## The watcher: remotes drawn from dated moves
 
 **Decision.** `client/src/render/remoteTimeline.ts` is a pure module that draws a remote
 character from the server's dated moves: the slot start in each `character` row
@@ -1022,27 +961,32 @@ has drawn it at rest when its moves end on a warp tile, and at the latest 4 step
 after the first frame that saw the departure (`LEAVE_WAIT_MAX_STEPS`). The store keeps the feed of a character it no longer
 holds, the newest 64 departures (`DEPARTED_FEEDS_KEPT`), and a move event for such a character
 joins that feed, because the events of the transaction that removed it can arrive after the
-removal. A change of the drawn zone drops every watcher. The adaptive-delay, tiles and
-reduced-motion arms still draw by the row's zone on receipt.
+removal. A change of the drawn zone drops every watcher.
 
-The module is wired into `RenderResolver` and is on by default: a frame with a clock reading draws
-every remote through it whatever `VITE_MR_REMOTE_PLAYBACK` says, and a build that sets
-`VITE_MR_REMOTE_WATCHER=off` (`render/config.ts`) draws remotes as `VITE_MR_REMOTE_PLAYBACK` picks
-(the adaptive delay by default). The clock is
-sampled from row write stamps only; a move event's `accepted_at_ms` is never a sample.
+The module is wired into `RenderResolver` (`client/src/render/renderResolver.ts`) and is the one
+renderer of remotes: every remote, an NPC included, is drawn by its `RemoteWatcher` from its
+dated rows and move events, with no flag to turn it off. A frame with no reading of the server clock (it
+has no write sample yet), and a reduced-motion frame, draw each remote standing on its newest row's
+tile, facing as the row faces, by the row's zone on receipt: the position reads no clock. The clock
+is sampled from row write stamps only; a move event's `accepted_at_ms` is never a sample. The
+module's draws are pinned by a recorded walk of the confirmation night (`20261221T172813-adf269f2`)
+with the draws of the watcher of build `b887b9ef` (harness slice `wr261204-y12`):
+`client/src/render/remoteTimeline.fixture.json`, which `remoteTimeline.test.ts` and
+`renderResolver.test.ts` replay, comparing every draw.
 
-**Why.** The adaptive delay infers a walk from rows that arrive a tick apart and continues it by
-guessing; the server already states when each move starts and when the input changes. Drawing
+**Why.** A renderer that interpolates between rows infers a walk from rows that arrive a tick
+apart and continues it by guessing; the server already states when each move starts and when the
+input changes. Drawing
 those moves on the server's timeline removes the guess for every move the watcher is told of, and
 one implied step is the least continuation that keeps a held walk moving between ticks: its cost
 when wrong is one tile walked back (`docs/remote-timeline.md`, "The watcher",
 has the four recorded CI row streams replayed through it). Pure, with the clock and the feed
 injected, so its millisecond bounds are proved on an injected clock and the two-browser tests
-assert only the flow (harness `standards/testing-tdd.md`, Determinism). On by default by the
+assert only the flow (harness `standards/testing-tdd.md`, Determinism). It became the default by the
 operator's ruling (the movement design's ruling M11, 2026-12-20 and 2026-12-21), weighted by
 "Keep in mind that while optimizing all the metrics is important, the walkbacks, pauses, and locasl response times are slightly more noticable to players than the remote player's response times, and are more likely to be disruptive to a player's experience with the game. The highest priority is the overall player experience." The A/B night (`docs/remote-timeline.md`, "The A/B night: three renderers on the rig's
-rows") ran the watcher at head beside the adaptive delay and the first night's watcher, and its
-verdict as computed does not favour it: the watcher starts a remote 9.5 to 13.5 ms later than the
+rows") ran the watcher at head beside the adaptive delay (the renderer then in use, since
+deleted) and the first night's watcher, and its verdict as computed does not favour it: the watcher starts a remote 9.5 to 13.5 ms later than the
 first night's watcher (and 85 ms or more sooner than the adaptive delay, 171 ms or more on every
 link but 250 ms each way), and on the even links at
 60 Hz draws more moves a little fast than the adaptive delay, as the first night's watcher does. On walk-backs and pauses it is level with or better than
@@ -1051,7 +995,7 @@ fewer excess stand-stills a walk than the adaptive delay), and the best of the t
 exceptions are named there. On that night its clock was more than a frame behind in some walks on
 the uneven links, as the other two arms' was; the operator accepted that too ("Switch it on
 first, then fix the clock", harness spec `wr261204-y8`, amended 2026-12-21). The clock's fix is
-the offset of "Remote interpolation: adaptive delay; hold, except a bounded continued walk":
+the offset of "The server clock: write stamps, `Delta` and the offset":
 every update's write stamp bounds it, and it holds the best of `OFFSET_HOLD_WINDOW_MS` (60 s) at
 the midpoint with the best of 17 s. Replayed over that night's message logs it is within a frame
 in every frame of every walk (`docs/remote-timeline.md`, "The clock's offset: every update's
@@ -1075,8 +1019,7 @@ variant and not a table of its own, so it rides the zone's existing event subscr
 reaches the watcher in the feed, in order with the character's rows and moves. Its tile, facing
 and seq are read from the `character` row, never from the private walk state, so it names
 nothing the zone's subscribers were not already sent; the time of the departure is the one new
-fact. It is published under either `MOVE_APPLY`, since it is no change of input, and it spends
-no event token: a character publishes one each time it is taken out of a zone, and each of
+fact. It is no change of input, and it spends no event token: a character publishes one each time it is taken out of a zone, and each of
 those costs its player a join, a lost battle or an account.
 
 The confirmation night (`docs/remote-timeline.md`, "The confirmation night": run
@@ -1098,15 +1041,16 @@ is not met in six cells at 60 Hz, one of which the A/B night's watcher met; the 
 uneven links at 60 Hz draws 2.79 points more of its moves compressed; and after a delay switch
 the clock is back within a frame at 17.1 s at the latest, where the A/B night's was by 16.1 s.
 
-**Consequences.** The leave event appended a variant to a type a public table carries, which
-breaks the wire-contract entries that hold the type, 13 and 14: the protocol and the oldest served protocol are 15. A
-leave event that does not reach the watcher leaves the delete-only date: one whose `zone_id` is
-not the drawn zone is not read, and a watcher restarted because its feed lost the items it had
-read does not read the event either. An NPC's character removed by a content sync publishes no
-leave event. More than 32 later events, or more than 64 later departures, before the next frame lose a
-departed remote's walk to the door: it is then dropped at the server time. The three constants (2
-steps, 4 steps, 64 feeds) are bounds against a wrong stamp or an unbounded store, not tuned
-values.
+**Consequences.** The leave event appended a variant to a type a public table carries, which breaks
+the wire-contract entries that hold the type, 13 and 14, so the oldest served protocol has to be
+above both: it is 16, as is the protocol ("Movement is public; only the input guard and the walk
+state are private"). A leave event that does not reach the watcher leaves the delete-only date: one
+whose `zone_id` is not the drawn zone is not read, and a watcher restarted because its feed lost the
+items it had read does not read the event either. An NPC's character removed by a content sync
+publishes no leave event. More than 32 later events, or more than 64 later departures, before the
+next frame lose a departed remote's walk to the door: it is then dropped at the server time. The
+three constants (2 steps, 4 steps, 64 feeds) are bounds against a wrong stamp or an unbounded store,
+not tuned values.
 
 **Its values.** The watcher draws with an 80 ms flat buffer and `compress` 0.9 (`WATCHER_VALUES`:
 the share of its duration a late move is drawn over, and the bounds of the render clock's rate).
@@ -1155,8 +1099,7 @@ night and a night on the build after it; a second implied tile; placing or dropp
 change; drawing an implied step from a row that is not held, after a
 turn, off a warp tile or onto a tile that is not walkable; sampling the clock from `move_event`
 stamps; reading a wall clock or the store inside `remoteTimeline.ts`; a millisecond bound on drawn
-motion asserted in a browser test; deleting the adaptive delay before harness slice `wr261204-z`
-reruns its rows on the watcher's build.
+motion asserted in a browser test; a second renderer of remotes, or a flag that selects one.
 
 The module's rules: `docs/remote-timeline.md` "The watcher"; its rows on a link: "The overnight
 run", "The A/B night: three renderers on the rig's rows" and "The confirmation night"; its values: "The replay and the candidate values"; what is not measured: "Not measured"; the wiring: `ARCHITECTURE.md`
@@ -1176,8 +1119,7 @@ the lane's database, each cell's publish clearing it, and the runner publishes a
 own host issues, in a CLI config of the run's. A walk is the same walk on every
 night: its key phases and release point come from seeds of its row, link, rate and index, and its
 stall is fixed by its row. The first
-night's choice of percentile is under "Remote interpolation: adaptive delay; hold, except a
-bounded continued walk".
+night's choice of percentile is under "The server clock: write stamps, `Delta` and the offset".
 
 **Why.** Per-walk rows and exact paired counts do not fit the observability stack, whose ingest
 keeps allow-listed attributes under a cardinality budget; Prometheus is the machine's context,
@@ -1364,13 +1306,14 @@ changes the worksheet and this entry together.
 **Decision.** The battle table is private; participants read it through an owner-scoped
 view. Everything a battle must block checks both battle roles through the shared guards: a
 per-player predicate (movement, guest claims and the other player actions), or, for evolution
-and a trade side, a per-monster one. A battle start keeps each battler's private move queue and
-sequence guard and sets a lock allowance of `MAX_INPUTS_IN_FLIGHT` minus the queue's length, never
-below 0. During the battle the intake reducers admit that many more inputs, each taking one, and
-refuse the rest. The movement tick drains a battler's queue like anyone else's, warps included, and
-a battler's step starts no wild battle. So a battler moves at most `MAX_INPUTS_IN_FLIGHT` tiles
-after the start; the whiteout's relocation at a battle's end is not one of those tiles (see the
-next entry). Accepting a challenge opens a tactical battle: secret queue rows under
+and a trade side, a per-monster one. A battle start keeps what each battler has accepted, in its
+private walk state and sequence guard, and sets a lock allowance of `MAX_INPUTS_IN_FLIGHT` minus
+the moves the battler has accepted that begin after the start, never below 0
+(`game_core::lock_allowance`). During the battle `enqueue_move` admits that many more inputs, each
+taking one, and refuses the rest. The walk the battler accepted before the start is played out by
+its slots, warps included, and a battler's step starts no wild battle. So a battler moves at most
+`MAX_INPUTS_IN_FLIGHT` tiles after the start; the whiteout's relocation at a battle's end is not
+one of those tiles (see the next entry). Accepting a challenge opens a tactical battle: secret queue rows under
 a 30 s window each time the battle waits on a unit, forfeit on the fourth auto-pass or the last
 connection closing. Challenges expire after 120 s. Only battles between two distinct real players
 change the public rating (Elo from 1000, no floor). When an identity's last connection closes,
@@ -1381,14 +1324,15 @@ players to hold an account, but this is inactive until a real OIDC issuer is con
 handling keys on the *last* connection, so a second tab or an overlapping reconnect cannot forfeit
 the player's battle. A client has up to `MAX_INPUTS_IN_FLIGHT` inputs sent and unanswered
 when it learns of the battle; letting those finish keeps the walker's own screen from being pulled
-back by steps the server took away. The allowance, set by the server from its own queue, bounds what
-a stale or hostile client can add; the server does not rely on a client-sent `clear_queue`.
+back by steps the server took away. The allowance, set by the server from the moves it has
+accepted, bounds what a stale or hostile client can add; the server does not rely on a client-sent
+cancel of pre-battle movement.
 
 **Rules out.** Per-call-site battle checks; forfeiting on any single socket close; rating practice
-or wild battles; dropping the queue at a battle start; an unbounded or client-stated allowance; an
-allowance recomputed from the live queue during the battle (it is set once at the start, counts
-down, and is cleared when a whiteout relocates the character); relying on a client-sent
-`clear_queue` to end pre-battle movement.
+or wild battles; dropping the accepted moves at a battle start; an unbounded or client-stated
+allowance; an allowance recomputed from the accepted moves during the battle (it is set once at
+the start, counts down, and is cleared when a whiteout relocates the character); relying on a
+client message to end pre-battle movement.
 
 The guards, the disconnect sweep and the 1v1 tables no live path writes: `ARCHITECTURE.md`
 "server-module: the authority" ("Lifecycle"; "Battles, trades and the rest", PvE and PvP).
@@ -1400,7 +1344,8 @@ healed in full and sent to a heal location: the one with the lowest id in the ch
 else the lowest id in any zone, else the world spawn. The trigger is the party's state, whatever
 the battle's kind, its outcome or the way it closed. The finish heals and stores the destination
 in the private `move_intent` row; it moves no character. The zone's next tick applies the
-relocation ahead of any queued step, clearing the queue and the lock allowance, and a character
+relocation ahead of everything else it does for the character, clearing the lock allowance (no
+slot is left ahead), and a character
 deleted before that tick while its account lives on has the destination saved as its
 `last_position`. The whiteout charges nothing, neither reads nor starts the heal cooldown, and
 carries no penalty; no penalty is a default (`decision-defaulted:whiteout-penalty=none`) the
@@ -1409,8 +1354,8 @@ operator may overrule.
 **Why.** The operator asked for a whiteout, a return to the healer, after a lost battle. The party
 is the trigger because it is the state that needs one: a party with nothing standing is refused
 every wild battle until the player heals it or changes it. The tick stays the only writer of
-position, published queue and ack, so a client never receives the jump without the emptied queue
-and the ack that go with it, and a step kept from before the battle cannot land after the jump. The
+position and published ack, so a client never receives the jump without the ack that goes with
+it, and a step accepted before the battle cannot land after the jump. The
 destination is computed from content at the finish, so no home healer is stored, migrated,
 exported or erased per player. Healing is free at every shipped heal location, so the whiteout
 saves a walk and the heal's cooldown and nothing else; a player can lose on purpose to travel to

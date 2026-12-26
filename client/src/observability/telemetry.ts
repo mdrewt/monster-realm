@@ -1,7 +1,7 @@
 // observability/telemetry.ts — the imperative shell.
 //
 // Everything decision-shaped lives in the pure siblings (names/attributes/config/frameWindow/
-// interpGap/instruments); this file only adapts them onto the OTel Web SDK and makes the whole
+// instruments); this file only adapts them onto the OTel Web SDK and makes the whole
 // path FAIL-SILENT. Telemetry is strictly non-essential: the local Caddy terminates TLS with an
 // internal CA the browser may not trust yet, dev machines run without the stack entirely, and a
 // broken exporter must never put an error in front of a playing player. So `startClientTelemetry`

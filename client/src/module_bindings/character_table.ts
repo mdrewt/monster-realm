@@ -12,7 +12,6 @@ import {
 import {
   Direction,
   ActionState,
-  MoveInput,
   EncounterHint,
 } from "./types";
 
@@ -30,9 +29,6 @@ export default __t.row({
   },
   moveStartedAtMs: __t.i64().name("move_started_at_ms"),
   spriteId: __t.u32().name("sprite_id"),
-  get moveQueue() {
-    return __t.array(MoveInput).name("move_queue");
-  },
   ackedSeq: __t.u64().name("acked_seq"),
   writtenAtMs: __t.i64().name("written_at_ms"),
   held: __t.bool(),

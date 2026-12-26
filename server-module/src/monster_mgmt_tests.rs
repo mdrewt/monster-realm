@@ -622,7 +622,6 @@ fn dw_raising_sites() {
                 action: game_core::ActionState::Idle,
                 move_started_at_ms: 0,
                 sprite_id: 0,
-                move_queue: vec![],
                 acked_seq: 0,
                 written_at_ms: 0,
                 held: false,
@@ -763,7 +762,6 @@ fn dw_insert_sites() {
             action: game_core::ActionState::Idle,
             move_started_at_ms: 0,
             sprite_id: 0,
-            move_queue: vec![],
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
@@ -783,12 +781,12 @@ fn dw_insert_sites() {
         let intent_rows: Vec<_> = intents
             .rows()
             .into_iter()
-            .map(|i| (i.entity_id, i.queue, i.last_input_seq))
+            .map(|i| (i.entity_id, i.last_input_seq))
             .collect();
         assert_eq!(
             intent_rows,
-            vec![(joined[0], vec![], 0)],
-            "join_game creates the joiner's empty move_intent row, keyed by its character"
+            vec![(joined[0], 0)],
+            "join_game creates the joiner's move_intent row at seq 0, keyed by its character"
         );
         assert_eq!(
             ticks.rows().iter().map(|t| t.zone_id).collect::<Vec<_>>(),

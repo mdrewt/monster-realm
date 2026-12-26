@@ -1,54 +1,34 @@
 // render/renderResolver.ts — the M8.6b smoothness coordinator.
 //
 // Glue (functional-core/imperative-shell): the pure decision logic lives in
-// `SlideClock` (own char) and `interpolation.ts` (remotes); this stateful coordinator
+// `SlideClock` (own char) and `remoteTimeline.ts` (remotes); this stateful coordinator
 // just routes each stored character to the right one and folds the predicted state
-// in for the own entity. It owns the own `SlideClock`, each remote's last drawn position, each
-// remote's account of the last frame and the last clock frame's render time, and nothing else;
-// the accounts `whyRemote` hands out sit in one module-level map shared by every resolver, keyed
-// by the entity objects returned.
+// in for the own entity. It owns the own `SlideClock`, each remote's watcher and the render clock
+// they share, each remote's last drawn position and its account of the last frame, and nothing
+// else; the accounts `whyRemote` hands out sit in one module-level map shared by every resolver,
+// keyed by the entity objects returned.
 // It never reads/writes the store or the predictor, and never calls `performance.now()`: `now`
 // is injected, so it stays pure-of-IO and trivially testable.
 //
 // One-way flow: `server -> store -> resolve -> render`. The own
 // character animates on a LOCAL slide clock keyed to the predicted TARGET-TILE (never
-// the server's `move_started_at` — that re-stamps every tick and would restart the
-// slide, the v1 stutter). A remote is drawn in the past from the interpolation buffer — on the
-// adaptive delay (the client flag's default) or, on the flag's `clock`, with its rows placed at
-// their write stamps and read at serverNow − Delta — and HOLDS at its newest snapshot, except on a straight
-// walk whose newest row is `held` (its player still holds a direction): then it is continued at
-// most half a tile past its newest tile, toward a walkable tile, until the continuation window
-// after its newest step runs out. Its drawn position is walked to each frame's target at no more
-// than one tile per step, so a late step, a turn or the end of the window does not jump it; only a
-// remote two tiles or more from its target is drawn at the target. The one other jump: a row
-// that is not held ends a continued walk, and a remote drawn past that row's tile along its walk
-// is drawn back onto it in that frame, since its player has stopped there.
+// the server's `move_started_at`: the tick publishes it as the start of the latest slot the
+// server dated, and its row arrives after the predicted slide has begun, so a slide keyed to
+// it would restart, the v1 stutter).
 //
-// Built with a feed (the `REMOTE_WATCHER` flag), a frame with a clock reading draws its remotes
-// from `remoteTimeline.ts` instead: each remote has a `RemoteWatcher` fed the rows and move events
-// that arrived since the frame before, and all of them are read at one `RenderClock` time. The
-// resolver owns those watchers and that clock; a frame without a clock reading and a
-// reduced-motion frame drop them and draw as above. A watcher draws a remote's zone change on
-// its timeline: a remote that appears in a zone already on screen is first drawn when its row
-// takes effect, and one whose row left the zone (or the store) is drawn on until its watcher
-// says it is gone. A change of the drawn zone drops every watcher.
+// A frame with a clock reading draws its remotes from `remoteTimeline.ts`: each remote has a
+// `RemoteWatcher` fed the rows and move events that arrived since the frame before
+// (`WatcherSource.feed`), and all of them are read at one `RenderClock` time. A watcher draws a
+// remote's zone change on its timeline: a remote that appears in a zone already on screen is
+// first drawn when its row takes effect, and one whose row left the zone (or the store) is drawn
+// on until its watcher says it is gone. A change of the drawn zone drops every watcher.
+//
+// A frame without a clock reading and a reduced-motion frame drop the watchers and the render
+// clock and draw each remote standing on its newest row's tile, facing as the row faces.
 
 import type { WasmCharacterState } from '../convert/convert';
-import type { FeedItem, Snapshot, StoreCharacter, StoredCharacter } from '../net/store';
-import { JITTER_IDLE_GAP_STEPS, REMOTE_SNAP_TILES } from './config';
-import {
-  adaptiveInterpDelayMs,
-  continueWalk,
-  type InterpSample,
-  interpDelayMs,
-  interpolate,
-  interpolateHistory,
-  interpolateReducedMotion,
-  type RenderPos,
-  slewToward,
-  type Walk,
-  walkOf,
-} from './interpolation';
+import type { FeedItem, StoreCharacter, StoredCharacter } from '../net/store';
+import { interpolateReducedMotion, type RenderPos } from './interpolation';
 import {
   arrivalMs,
   RemoteWatcher,
@@ -99,18 +79,18 @@ export interface ResolveInput {
    *  S5 wires the live value at that call site and may then tighten it to required. */
   readonly reduceMotion?: boolean;
   /** Whether a character may stand on a tile of the current zone; false outside the map
-   *  (`walkableIn`). A remote's walk is continued only toward a tile this allows, so without
-   *  it no remote is drawn past its newest authoritative tile. */
+   *  (`walkableIn`). A watcher draws its one implied step only onto a tile this allows, so
+   *  without it no remote is drawn past its newest authoritative tile. */
   readonly walkable?: (tileX: number, tileY: number) => boolean;
-  /** Remote playback on the server clock. Absent: the adaptive delay (the flag's default).
-   *  Null: the clock has no write sample yet. */
+  /** This frame's reading of the server clock, which the remotes' watchers draw on. Null or
+   *  absent: the clock has no write sample yet, and each remote is drawn on its row's tile. */
   readonly timeline?: RemoteTimeline | null;
   /** Whether a tile of the current zone is a warp's `from` tile (`warpIn`). A watcher draws no
    *  implied step off one: the character leaves the zone there. */
   readonly isWarp?: (tileX: number, tileY: number) => boolean;
 }
 
-/** What a resolver built to draw remotes by their watchers is given: the turn duration, and each
+/** What a resolver draws remotes by their watchers from: the turn duration, and each
  *  character's rows and move events in arrival order (`AuthoritativeStore.feed`). */
 export interface WatcherSource {
   readonly turnMs: number;
@@ -131,22 +111,19 @@ export interface RemoteTimeline {
   readonly deltaMs: number;
 }
 
-/** What the clock playback reads of the server clock (`net/serverClock.ts`). */
+/** What a frame reads of the server clock (`net/serverClock.ts`). */
 export interface TimelineClock {
   now(localNowMs: number): number;
   deltaMs(frameMs: number): number | undefined;
 }
 
-/** The `timeline` a frame passes `resolve` under `playback`: none on the adaptive delay; on the
- *  server clock null before its first write sample, else the server time now and Delta read at a
- *  frame of `frameMs`. */
+/** The `timeline` a frame passes `resolve`: null before the server clock's first write sample,
+ *  else the server time now and Delta read at a frame of `frameMs`. */
 export function remoteTimeline(
-  playback: 'clock' | 'adaptive',
   clock: TimelineClock,
   frameMs: number,
   localNowMs: number,
-): RemoteTimeline | null | undefined {
-  if (playback === 'adaptive') return undefined;
+): RemoteTimeline | null {
   const deltaMs = clock.deltaMs(frameMs);
   return deltaMs === undefined ? null : { serverNowMs: clock.now(localNowMs), deltaMs };
 }
@@ -177,28 +154,14 @@ export function warpIn(grid: {
   return (x, y) => warps.some((w) => w.from.x === x && w.from.y === y);
 }
 
-/** Where a remote was last drawn, and when. */
-interface RemoteRender extends RenderPos {
-  readonly at: number;
-}
-
-/** The branch that set a remote's drawn position on a frame. The buffer first asks for a target:
- *  `continue` (a straight walk drawn on past its newest tile), `hold` (on the tile of a row it
- *  holds: at or past the newest row, clamped at the oldest, or waiting out an idle gap) or
- *  `interpolate` (between two held rows). The drawn position is then walked to the target, and
- *  two outcomes replace the target's kind: `slew` (the remote is short of the target: it moves
- *  at no more than one tile per step, or is kept from moving backward along a straight walk)
- *  and `place` (it was put on a target it was not drawn on the frame before, without walking
- *  there: its first frame, the first frame after reduced motion, a store snap, a clock that ran
- *  backward, or REMOTE_SNAP_TILES or more to cover).
- *  `reduced-motion` is the arm that draws the row's tile and nothing else.
- *  A remote drawn by its watcher reports the watcher's branch (`WatcherBranch`): `known`,
- *  `implied`, `withdraw`, `stand`, `place` or `reduced-motion`. */
+/** The branch that set a remote's drawn position on a frame. A remote drawn by its watcher
+ *  reports the watcher's branch (`WatcherBranch`): `known`, `implied`, `withdraw`, `stand` or
+ *  `place`. A frame with no clock reading draws the remote on its newest row's tile: `hold` when
+ *  the frame before drew it on that tile, `place` when it did not (its first frame, the first
+ *  frame after reduced motion, or a row that moved it). `reduced-motion` is the arm that draws
+ *  the row's tile and records no drawn position. */
 export type RemoteBranch =
-  | 'interpolate'
   | 'hold'
-  | 'continue'
-  | 'slew'
   | 'place'
   | 'reduced-motion'
   | 'known'
@@ -226,9 +189,9 @@ export interface BranchChange {
 export interface RemoteWhy {
   /** The store entry the frame read for this remote: the very object handed to `resolve`. */
   readonly character: StoredCharacter;
-  /** The interpolation delay in use this frame (ms): the render clock was `now - delayMs`.
-   *  0 under reduced motion, which reads no clock. For a remote drawn by its watcher, the
-   *  server-time estimate less the frame's render time. */
+  /** How far behind the server-time estimate the frame's render time is (ms), for a remote drawn
+   *  by its watcher. 0 under reduced motion and on a frame with no clock reading, which read no
+   *  clock. */
   readonly delayMs: number;
   readonly branch: RemoteBranch;
   /** The newest branch change of this remote; its first frame with an account counts as one. */
@@ -285,51 +248,21 @@ export function whyRemote(entity: RenderEntity): RemoteWhy | undefined {
   return accounts.get(entity);
 }
 
-/** How a frame plays remotes back: the adaptive delay (the flag's default), on their newest tile
- *  (the clock has no write sample yet), or on the server clock at render time `t`. */
-type Playback =
-  | { readonly kind: 'adaptive' }
-  | { readonly kind: 'tiles' }
-  | { readonly kind: 'clock'; readonly t: number; readonly deltaMs: number };
-
-/** A remote's snapshots on the server timeline, each at its write stamp: the newest run whose
- *  stamps never decrease. */
-function onServerTimeline(snapshots: readonly Snapshot[]): InterpSample[] {
-  let from = snapshots.length - 1;
-  while (
-    from > 0 &&
-    (snapshots[from - 1] as Snapshot).writtenAtMs <= (snapshots[from] as Snapshot).writtenAtMs
-  )
-    from -= 1;
-  return snapshots
-    .slice(from)
-    .map((s) => ({ tileX: s.tileX, tileY: s.tileY, receivedAt: s.writtenAtMs }));
-}
-
-/** Whether `p` is exactly the tile of a row the character's buffer holds. */
-function onHeldRow(c: StoredCharacter, p: RenderPos): boolean {
-  const on = (s: Snapshot | undefined): boolean =>
-    s !== undefined && s.tileX === p.x && s.tileY === p.y;
-  return c.snapshots.length > 0 ? c.snapshots.some(on) : on(c.latest) || on(c.prev);
-}
-
 export class RenderResolver {
   readonly #stepMs: number;
   /** The own character's self-owned slide clock; lazily seeded on first own frame. */
   #ownClock: SlideClock | undefined;
-  /** Where each remote was drawn on the last frame, so a change of target is walked, not
-   *  jumped. Rebuilt every frame: a remote that was not drawn (gone from the store, in another
-   *  zone, or drawn by the reduced-motion arm) starts over at its target. */
-  #remotes = new Map<bigint, RemoteRender>();
+  /** Where each remote was drawn on the last frame, so a frame with no clock reading can tell a
+   *  remote it keeps on its tile from one it puts there. Rebuilt every frame: a remote that was
+   *  not drawn (gone from the store, in another zone, or drawn by the reduced-motion arm) has
+   *  none. */
+  #remotes = new Map<bigint, RenderPos>();
   /** Each remote's account of the last frame, the reduced-motion ones too, so a branch change
    *  can name the branch it left. Rebuilt every frame: a remote that was not drawn starts over
    *  with a first-frame change. */
   #whys = new Map<bigint, RemoteWhy>();
-  /** The render time the last clock-playback frame read the remotes at; undefined after a frame
-   *  without a clock reading and after `reset()`. */
-  #clockT: number | undefined;
-  /** Set when remotes are drawn by their watchers on a frame with a clock reading. */
-  readonly #source: WatcherSource | undefined;
+  /** What the watchers are fed from and built with. */
+  readonly #source: WatcherSource;
   /** The values the watchers and their clock draw by. */
   readonly #values: WatcherValues;
   /** The watcher of each remote the last frame held one for: the remotes it drew, and those still
@@ -345,10 +278,10 @@ export class RenderResolver {
   /** The render time the last frame's watchers drew at; undefined after a frame they did not. */
   #renderT: number | undefined;
 
-  constructor(stepMs: number, watcher?: WatcherSource) {
+  constructor(stepMs: number, watcher: WatcherSource) {
     this.#stepMs = stepMs;
     this.#source = watcher;
-    this.#values = watcherValues(watcher?.values);
+    this.#values = watcherValues(watcher.values);
   }
 
   resolve(input: ResolveInput): RenderEntity[] {
@@ -367,7 +300,7 @@ export class RenderResolver {
       ownEntityId !== undefined && c.row.entityId === ownEntityId && predicted !== undefined;
     let watching: WatcherFrameState | undefined;
     const source = this.#source;
-    if (source !== undefined && timeline !== undefined && timeline !== null && !reduceMotion) {
+    if (timeline !== undefined && timeline !== null && !reduceMotion) {
       // Every watcher is fed before the render time moves, and the render time is one for all.
       const list = [...characters];
       characters = list;
@@ -407,29 +340,14 @@ export class RenderResolver {
       this.#renderT = watching.renderTimeMs;
       this.#watched = watched;
       this.#watchedView = { zoneId: currentZoneId };
-    } else if (source !== undefined) {
+    } else {
       this.#watched = new Map();
       this.#watchedView = undefined;
       this.#renderClock = undefined;
       this.#renderT = undefined;
     }
-    // Clock playback reads every remote at one render time, serverNow − Delta. A Delta that rises
-    // by up to a step holds the render time where it was instead of moving it back.
-    let clockT: number | undefined;
-    if (timeline !== undefined && timeline !== null) {
-      const target = timeline.serverNowMs - timeline.deltaMs;
-      const prev = this.#clockT;
-      clockT = prev !== undefined && target < prev && prev - target <= this.#stepMs ? prev : target;
-    }
-    this.#clockT = clockT;
-    const playback: Playback =
-      timeline === undefined
-        ? { kind: 'adaptive' }
-        : timeline === null || clockT === undefined
-          ? { kind: 'tiles' }
-          : { kind: 'clock', t: clockT, deltaMs: timeline.deltaMs };
     const out: RenderEntity[] = [];
-    const drawn = new Map<bigint, RemoteRender>();
+    const drawn = new Map<bigint, RenderPos>();
     const whys = new Map<bigint, RemoteWhy>();
 
     const visited = new Set<bigint>();
@@ -461,7 +379,7 @@ export class RenderResolver {
       });
       if (d.phase === 'gone') state.watched.delete(id);
       if (d.phase !== 'present') return;
-      drawn.set(id, { x: d.x, y: d.y, at: now });
+      drawn.set(id, { x: d.x, y: d.y });
       // A row's `Walking` says a tick found a move in progress; the watcher says whether one is
       // drawn.
       const resting = c.row.action === 'Walking' ? 'Idle' : c.row.action;
@@ -529,31 +447,25 @@ export class RenderResolver {
       } else if (watching !== undefined && watched !== undefined) {
         drawWatched(c.row.entityId, watching);
       } else {
-        // The reduced-motion arm comes FIRST and bypasses BOTH
-        // interpolation paths — the remote is drawn at its authoritative row tile,
-        // and `now` is not even referenced, so clock-independence holds by
-        // construction. It records no drawn position either.
-        let pos: RenderPos;
-        let delayMs = 0;
+        // A reduced-motion frame and a frame with no clock reading: the remote stands on its
+        // authoritative row tile, facing as the row faces. The position reads no clock, so it
+        // is the same at any `now`. Reduced motion records no drawn position.
+        const pos = interpolateReducedMotion(c.row);
         let branch: RemoteBranch = 'reduced-motion';
-        if (reduceMotion) {
-          pos = interpolateReducedMotion(c.row);
-        } else {
-          ({ pos, delayMs, branch } = this.#remotePosition(c, now, walkable, playback));
-          drawn.set(c.row.entityId, { x: pos.x, y: pos.y, at: now });
+        if (!reduceMotion) {
+          const last = this.#remotes.get(c.row.entityId);
+          branch = last !== undefined && last.x === pos.x && last.y === pos.y ? 'hold' : 'place';
+          drawn.set(c.row.entityId, pos);
         }
-        // The server writes `Idle` whenever a tick finds the queue empty, between the steps of
-        // a walk too. A remote that is not yet drawn on the row's tile is still walking.
-        const arrived = pos.x === c.row.tileX && pos.y === c.row.tileY;
         const entity: RenderEntity = {
           entityId: c.row.entityId,
           x: pos.x,
           y: pos.y,
-          action: !arrived && c.row.action === 'Idle' ? 'Walking' : c.row.action,
+          action: c.row.action,
           facing: c.row.facing,
         };
         out.push(entity);
-        const why = this.#account(c, now, delayMs, branch);
+        const why = this.#account(c, now, 0, branch);
         whys.set(c.row.entityId, why);
         accounts.set(entity, why);
       }
@@ -698,123 +610,6 @@ export class RenderResolver {
     return watcher === undefined ? why : { ...why, watcher };
   }
 
-  /** One remote's position this frame: its target, approached from where it was last drawn;
-   *  with the delay the target was read at and the branch that set the position. */
-  #remotePosition(
-    c: StoredCharacter,
-    now: number,
-    walkable: ResolveInput['walkable'],
-    playback: Playback,
-  ): { readonly pos: RenderPos; readonly delayMs: number; readonly branch: RemoteBranch } {
-    const stepMs = this.#stepMs;
-    let target: RenderPos;
-    let walk: Walk | undefined;
-    let delayMs: number;
-    let continued = false;
-    // The player still holds a direction: only then is a walk continued past the newest tile.
-    const held = c.row.held;
-    // Three playbacks of the snapshot ring: the newest tile (no clock sample yet), the server
-    // clock (rows at their write stamps, one render time for every remote), and the adaptive
-    // delay, the flag's default (a per-character render time from its EWMA jitter). Backward compat:
-    // when snapshots is empty (older fixtures / tests that only supply prev+latest), fall back to
-    // the fixed delay + 2-snapshot interpolate.
-    if (c.snapshots.length > 0 && playback.kind === 'tiles') {
-      // No clock sample yet: the newest row's tile.
-      delayMs = 0;
-      target = { x: c.latest.tileX, y: c.latest.tileY };
-    } else if (c.snapshots.length > 0 && playback.kind === 'clock') {
-      // Each row is placed at its write stamp: its step starts there and reaches the row's tile
-      // a step later, so the rows are read a step before the render time.
-      const windowMs = JITTER_IDLE_GAP_STEPS * stepMs;
-      delayMs = playback.deltaMs;
-      const samples = onServerTimeline(c.snapshots);
-      // biome-ignore lint/style/noNonNullAssertion: onServerTimeline keeps at least the newest snapshot
-      const newest = samples[samples.length - 1]!;
-      const readAt = playback.t - stepMs;
-      walk = walkOf(c.positionChanges ?? [], c.turnedInPlace === true, now, stepMs, windowMs);
-      target = interpolateHistory(
-        samples,
-        readAt,
-        stepMs,
-        walk === undefined ? undefined : windowMs,
-      );
-      if (
-        walk?.ahead !== undefined &&
-        held &&
-        readAt > newest.receivedAt &&
-        walkable?.(newest.tileX + walk.ahead.dx, newest.tileY + walk.ahead.dy) === true
-      ) {
-        target = continueWalk(newest, walk.ahead, walk.cadenceMs, readAt);
-        continued = true;
-      }
-    } else if (c.snapshots.length > 0) {
-      const windowMs = JITTER_IDLE_GAP_STEPS * stepMs;
-      delayMs = adaptiveInterpDelayMs(c.jitterEwma, stepMs);
-      const renderTime = now - delayMs;
-      walk = walkOf(c.positionChanges ?? [], c.turnedInPlace === true, now, stepMs, windowMs);
-      // The stepMs argument arms the idle-gap re-anchor — without it the
-      // resume-from-idle fix is inert in production (renderResolver.test.ts pins it). A
-      // walking remote's steps arrive up to the window apart, so for it only a longer gap is
-      // idle.
-      target = interpolateHistory(
-        c.snapshots,
-        renderTime,
-        stepMs,
-        walk === undefined ? undefined : windowMs,
-      );
-      if (
-        walk?.ahead !== undefined &&
-        held &&
-        renderTime > c.latest.receivedAt &&
-        walkable?.(c.latest.tileX + walk.ahead.dx, c.latest.tileY + walk.ahead.dy) === true
-      ) {
-        target = continueWalk(c.latest, walk.ahead, walk.cadenceMs, renderTime);
-        continued = true;
-      }
-    } else {
-      delayMs = interpDelayMs(stepMs);
-      target = interpolate(c.prev, c.latest, now - delayMs);
-    }
-
-    const ahead = walk?.ahead;
-    const last = this.#remotes.get(c.row.entityId);
-    let pos = target;
-    let walked = false;
-    // The remote is drawn AT its target when there is nowhere to walk from: no last position,
-    // a clock that moved backward, or `prev` undefined (first sight, or the store's snap on a
-    // zone change or a teleport).
-    if (last !== undefined && c.prev !== undefined && now - last.at >= 0) {
-      // Otherwise it is walked there, unless it has fallen REMOTE_SNAP_TILES behind.
-      if (Math.abs(target.x - last.x) + Math.abs(target.y - last.y) < REMOTE_SNAP_TILES) {
-        pos = slewToward(last, target, (now - last.at) / stepMs);
-        walked = true;
-      }
-      if (ahead !== undefined) {
-        // On a straight walk the target can step back (the delay grows as a step arrives, a
-        // late step re-anchors its bracket, or a burst evicts the snapshot under the render
-        // clock). The remote waits for it instead of moving backward.
-        const along = (pos.x - last.x) * ahead.dx + (pos.y - last.y) * ahead.dy;
-        if (along < 0) pos = { x: pos.x - along * ahead.dx, y: pos.y - along * ahead.dy };
-      }
-    }
-    const stepped = walk?.last;
-    if (stepped !== undefined && !held) {
-      // A row that is not held: the walk is not continued, and a remote a continued walk drew
-      // past the row's tile is drawn back onto it in this frame (not walked back: its player
-      // stopped on that tile), never behind it. Along the last step, not `ahead`: a row that is
-      // not held and also turns in place ends the straight walk but not the overshoot.
-      const past = (pos.x - c.latest.tileX) * stepped.dx + (pos.y - c.latest.tileY) * stepped.dy;
-      if (past > 0) pos = { x: pos.x - past * stepped.dx, y: pos.y - past * stepped.dy };
-    }
-
-    let branch: RemoteBranch;
-    if (pos.x !== target.x || pos.y !== target.y) branch = 'slew';
-    else if (!walked && (last === undefined || last.x !== target.x || last.y !== target.y))
-      branch = 'place';
-    else branch = continued ? 'continue' : onHeldRow(c, target) ? 'hold' : 'interpolate';
-    return { pos, delayMs, branch };
-  }
-
   /** Drop the own slide clock, every remote's last drawn position, account and watcher, and the
    *  watchers' render time, so the next frame re-seeds each from its target (no stale origin).
    *  main.ts calls it when it resets prediction state: on a zone switch and on a reconnect. */
@@ -823,7 +618,6 @@ export class RenderResolver {
     this.#remotes.clear();
     this.#whys.clear();
     this.#returned = new Set();
-    this.#clockT = undefined;
     this.#watched = new Map();
     this.#watchedView = undefined;
     this.#renderClock = undefined;

@@ -4400,7 +4400,6 @@ fn rb72_resolve_all_live_interactions_leaves_presence_rows() {
         action: ActionState::Idle,
         move_started_at_ms: 0,
         sprite_id: 0,
-        move_queue: Vec::new(),
         acked_seq: 0,
         written_at_ms: 0,
         held: false,
@@ -4408,7 +4407,6 @@ fn rb72_resolve_all_live_interactions_leaves_presence_rows() {
     });
     intent_t.seed(&MoveIntent {
         entity_id: ENTITY_ID,
-        queue: Vec::new(),
         last_input_seq: 0,
         lock_allowance: 0,
         pending_relocation: None,
@@ -5893,7 +5891,6 @@ mod acct_nh {
             action: game_core::ActionState::Idle,
             move_started_at_ms: 0,
             sprite_id: 0,
-            move_queue: Vec::new(),
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
@@ -5904,7 +5901,6 @@ mod acct_nh {
     fn intent_row(entity_id: u64) -> crate::schema::MoveIntent {
         crate::schema::MoveIntent {
             entity_id,
-            queue: vec![game_core::MoveInput::Jump],
             last_input_seq: 4,
             lock_allowance: 0,
             pending_relocation: None,

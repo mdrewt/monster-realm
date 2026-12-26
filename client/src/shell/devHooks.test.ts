@@ -238,7 +238,6 @@ function character(entityId: bigint, tileX: number, tileY: number): StoreCharact
     facing: 'South',
     action: 'Idle',
     moveStartedAtMs: 0n,
-    moveQueue: [{ Step: 'East' }],
     ackedSeq: BIG_A,
     writtenAtMs: 0n,
     held: false,
@@ -550,11 +549,10 @@ describe('shell/devHooks: snapshot()', () => {
     vi.unstubAllEnvs();
   });
 
-  it('reports the step interval and the queue cap of the config', async () => {
+  it('reports the step interval of the config', async () => {
     const m = await fresh();
     const snap = m.hooks.snapshot();
     expect(snap.stepMs).toBe(m.config.STEP_MS);
-    expect(snap.queueCap).toBe(m.config.QUEUE_CAP);
   });
 
   it('reads the identity live: a later adoptIdentity shows in the next snapshot', async () => {
@@ -606,25 +604,21 @@ describe('shell/devHooks: snapshot()', () => {
     expect(snap.ownAuthTile).toEqual({ x: 3, y: 4 });
     expect(snap.ownSync).toEqual({
       zoneId: 0,
-      moveQueue: [{ Step: 'East' }],
       ackedSeq: '9007199254740995',
     });
   });
 
-  it('clock() answers exactly the offset, a null Delta before a write sample, the write-sample count and the default adaptive playback [wr261204-p.8]', async () => {
-    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
+  it('clock() answers exactly the offset, a null Delta before a write sample, the write-sample count and the watcher [wr261204-p.8]', async () => {
     const m = await fresh();
     expect(m.hooks.snapshot().clock()).toStrictEqual({
       offsetMs: performance.timeOrigin,
       deltaMs: null,
       samples: 0,
-      playback: 'adaptive',
-      watcher: 'off',
+      watcher: 'on',
     });
   });
 
   it('clock() reads the server clock live: a write sample shows in the next answer, Delta at the frame length', async () => {
-    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
     const m = await fresh();
     const { serverClock } = await import('./battleFrame');
     const drawn = m.movement.rawMap.zone_id;
@@ -639,19 +633,8 @@ describe('shell/devHooks: snapshot()', () => {
       offsetMs: 1_750_000_000_000,
       deltaMs: 1000 / 60,
       samples: 1,
-      playback: 'adaptive',
-      watcher: 'off',
+      watcher: 'on',
     });
-  });
-
-  it('clock() reports the clock playback when the flag selects it', async () => {
-    vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'clock');
-    try {
-      const m = await fresh();
-      expect(m.hooks.snapshot().clock().playback).toBe('clock');
-    } finally {
-      vi.unstubAllEnvs();
-    }
   });
 
   it('own predicted tile is null before the predictor holds a prediction', async () => {
@@ -660,7 +643,7 @@ describe('shell/devHooks: snapshot()', () => {
     expect(m.hooks.snapshot().ownPredictedTile).toBeNull();
   });
 
-  it('maps every character with its interpolation history, oldest first', async () => {
+  it('maps every character with its newest row`s zone, tile, facing and action', async () => {
     const m = await fresh();
     m.session.store.upsertCharacter(character(OWN_EID, 3, 4), 1_000);
     m.session.store.upsertCharacter(character(OWN_EID, 4, 4), 2_000);
@@ -673,10 +656,6 @@ describe('shell/devHooks: snapshot()', () => {
         tileY: 4,
         facing: 'South',
         action: 'Idle',
-        history: [
-          { x: 3, y: 4 },
-          { x: 4, y: 4 },
-        ],
       },
       {
         entityId: '8',
@@ -685,9 +664,41 @@ describe('shell/devHooks: snapshot()', () => {
         tileY: 1,
         facing: 'South',
         action: 'Idle',
-        history: [{ x: 1, y: 1 }],
       },
     ]);
+  });
+
+  // A character entry carries no interpolation ring.
+  it('maps every character with no history [wr261204-z.3]', async () => {
+    const m = await fresh();
+    m.session.store.upsertCharacter(character(OWN_EID, 3, 4), 1_000);
+    m.session.store.upsertCharacter(character(OWN_EID, 4, 4), 2_000);
+    m.session.store.upsertCharacter(character(8n, 1, 1), 1_000);
+    const chars = m.hooks.snapshot().characters;
+    expect(chars.map((c) => [c.entityId, c.tileX, c.tileY])).toEqual([
+      ['9007199254740993', 4, 4],
+      ['8', 1, 1],
+    ]);
+    for (const c of chars) expect(Object.keys(c)).not.toContain('history');
+  });
+
+  // clock() names no playback, and its watcher is on whatever the removed variables say.
+  it('clock() has no playback key and its watcher is on with VITE_MR_REMOTE_WATCHER=off [wr261204-z.3]', async () => {
+    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
+    vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'clock');
+    const m = await fresh();
+    const c = m.hooks.snapshot().clock();
+    expect(Object.keys(c)).not.toContain('playback');
+    expect(c.watcher).toBe('on');
+    expect(c.samples).toBe(0);
+  });
+
+  // The snapshot has no queue cap.
+  it('the snapshot has no queueCap [wr261204-z.3]', async () => {
+    const m = await fresh();
+    const snap = m.hooks.snapshot();
+    expect(snap.stepMs).toBe(m.config.STEP_MS);
+    expect(Object.keys(snap)).not.toContain('queueCap');
   });
 
   it('reports the presence, monster, battle and inventory counts of the store', async () => {
@@ -840,7 +851,7 @@ describe('shell/devHooks: snapshot()', () => {
     // The own rows seed the predictor, which a sent step needs.
     m.session.adoptIdentity(ME);
     m.session.store.upsertPlayer(player(ME, OWN_EID, 'Me'));
-    m.session.store.upsertCharacter(whyRow(OWN_EID, 1, 1, { moveQueue: [], ackedSeq: 0n }), 1_000);
+    m.session.store.upsertCharacter(whyRow(OWN_EID, 1, 1, { ackedSeq: 0n }), 1_000);
     m.movement.reconcileFromStore();
     expect(m.hooks.snapshot().moveSendCount).toBe(0);
     m.hooks.snapshot().step('North');
@@ -855,7 +866,7 @@ describe('shell/devHooks: snapshot()', () => {
     // The own rows seed the predictor, which a sent step needs.
     m.session.adoptIdentity(ME);
     m.session.store.upsertPlayer(player(ME, OWN_EID, 'Me'));
-    m.session.store.upsertCharacter(whyRow(OWN_EID, 1, 1, { moveQueue: [], ackedSeq: 0n }), 1_000);
+    m.session.store.upsertCharacter(whyRow(OWN_EID, 1, 1, { ackedSeq: 0n }), 1_000);
     m.movement.reconcileFromStore();
     m.hooks.snapshot().step('North');
     await macrotask();
@@ -1513,15 +1524,10 @@ function bigintsIn(v: unknown): number {
 }
 
 describe('shell/devHooks: snapshot().why', () => {
-  // The branch and delay accounts below are the adaptive playback's (arrival-time placement): the
-  // hook reports whichever account the resolver kept. The watcher would draw remotes instead.
-  beforeEach(() => {
-    vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
-    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
-  });
+  // No write sample reaches the server clock in this block, so no frame has a clock reading: each
+  // remote stands on its newest row's tile (place, then hold) at no delay, with no watcher account.
   afterEach(() => {
     vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
   });
 
   it('[wr261204-v.4] why is a function whose answer for a drawn remote has exactly the contract keys', async () => {
@@ -1530,14 +1536,7 @@ describe('shell/devHooks: snapshot().why', () => {
     m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
     m.movement.stepWorldFrame(1_000);
     const w = whyOf(m, BIG_A);
-    expect(Object.keys(w).sort()).toEqual([
-      'branch',
-      'delayMs',
-      'lastCause',
-      'row',
-      'rows',
-      'watcher',
-    ]);
+    expect(Object.keys(w).sort()).toEqual(['branch', 'delayMs', 'lastCause', 'row', 'watcher']);
     expect(w.watcher, 'not drawn by a watcher').toBeNull();
     expect(Object.keys(w.row).sort()).toEqual([
       'action',
@@ -1549,43 +1548,7 @@ describe('shell/devHooks: snapshot().why', () => {
       'tileY',
       'writtenAtMs',
     ]);
-    expect(Object.keys(w.rows[0] ?? {}).sort()).toEqual([
-      'receivedAt',
-      'tileX',
-      'tileY',
-      'writtenAtMs',
-    ]);
     expect(Object.keys(w.lastCause).sort()).toEqual(['at', 'cause', 'from', 'to']);
-  });
-
-  it('[wr261204-v.4] rows are the interpolation ring oldest first, each with its arrival stamp', async () => {
-    const m = await fresh();
-    m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
-    m.session.store.upsertCharacter(whyRow(BIG_A, 4, 4), 1_200);
-    m.session.store.upsertCharacter(whyRow(BIG_A, 5, 4), 1_400);
-    m.movement.stepWorldFrame(1_400);
-    expect(whyOf(m, BIG_A).rows).toEqual([
-      { tileX: 3, tileY: 4, receivedAt: 1_000, writtenAtMs: 0 },
-      { tileX: 4, tileY: 4, receivedAt: 1_200, writtenAtMs: 0 },
-      { tileX: 5, tileY: 4, receivedAt: 1_400, writtenAtMs: 0 },
-    ]);
-  });
-
-  it('rows carry each row write stamp as a number, beside its arrival stamp', async () => {
-    const m = await fresh();
-    m.session.store.upsertCharacter(
-      whyRow(BIG_A, 3, 4, { writtenAtMs: 1_700_000_000_000n }),
-      1_000,
-    );
-    m.session.store.upsertCharacter(
-      whyRow(BIG_A, 4, 4, { writtenAtMs: 1_700_000_000_200n, moveStartedAtMs: 1_700_000_000_650n }),
-      1_230,
-    );
-    m.movement.stepWorldFrame(1_230);
-    expect(whyOf(m, BIG_A).rows).toStrictEqual([
-      { tileX: 3, tileY: 4, receivedAt: 1_000, writtenAtMs: 1_700_000_000_000 },
-      { tileX: 4, tileY: 4, receivedAt: 1_230, writtenAtMs: 1_700_000_000_200 },
-    ]);
   });
 
   it('[wr261204-v.4] row is the newest row with its move start as an exact decimal string', async () => {
@@ -1614,29 +1577,26 @@ describe('shell/devHooks: snapshot().why', () => {
     });
   });
 
-  it('[wr261204-v.4] a same-tile row adds no ring entry but stamps the newest row with its arrival', async () => {
+  it('[wr261204-v.4] a same-tile row stamps the newest row with its arrival', async () => {
     const m = await fresh();
     m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
     m.session.store.upsertCharacter(whyRow(BIG_A, 4, 4, { facing: 'East' }), 1_200);
     m.session.store.upsertCharacter(whyRow(BIG_A, 4, 4, { facing: 'North' }), 1_300);
     m.movement.stepWorldFrame(1_300);
     const w = whyOf(m, BIG_A);
-    expect(w.rows).toEqual([
-      { tileX: 3, tileY: 4, receivedAt: 1_000, writtenAtMs: 0 },
-      { tileX: 4, tileY: 4, receivedAt: 1_200, writtenAtMs: 0 },
-    ]);
+    expect(w.row.tileX).toBe(4);
     expect(w.row.receivedAt).toBe(1_300);
     expect(w.row.facing).toBe('North');
   });
 
-  it('[wr261204-v.4] the first frame of a remote reports place at a 280 ms delay (200 + the flat buffer), from null [wr261204-y14.1]', async () => {
+  it('[wr261204-v.4] the first frame of a remote with no clock reading reports place at no delay, from null', async () => {
     const m = await fresh();
     m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
     m.movement.stepWorldFrame(1_000);
     const w = whyOf(m, BIG_A);
     expect(frameOf(w)).toEqual(await frameAccount(m, BIG_A));
     expect(w.branch).toBe('place');
-    expect(w.delayMs).toBe(280);
+    expect(w.delayMs).toBe(0);
     expect(w.lastCause).toStrictEqual({ at: 1_000, from: null, to: 'place', cause: 'first-frame' });
   });
 
@@ -1649,20 +1609,6 @@ describe('shell/devHooks: snapshot().why', () => {
     expect(frameOf(w)).toEqual(await frameAccount(m, BIG_A));
     expect(w.branch).toBe('hold');
     expect(w.lastCause).toEqual({ at: 1_100, from: 'place', to: 'hold', cause: 'clock' });
-  });
-
-  it('[wr261204-v.4] a frame between two steps reports interpolate, changed by the row', async () => {
-    const m = await fresh();
-    m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
-    m.movement.stepWorldFrame(1_000);
-    m.session.store.upsertCharacter(whyRow(BIG_A, 4, 4), 1_200);
-    // The render clock 1_300 - 280 lies between the two arrivals.
-    m.movement.stepWorldFrame(1_300);
-    const w = whyOf(m, BIG_A);
-    expect(frameOf(w)).toEqual(await frameAccount(m, BIG_A));
-    expect(w.branch).toBe('interpolate');
-    expect(w.delayMs).toBe(280);
-    expect(w.lastCause).toEqual({ at: 1_300, from: 'place', to: 'interpolate', cause: 'row' });
   });
 
   it('[wr261204-v.4] a frame under the same branch keeps the change of the frame that took it', async () => {
@@ -1696,21 +1642,19 @@ describe('shell/devHooks: snapshot().why', () => {
     const m = await fresh();
     m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
     m.movement.stepWorldFrame(1_000);
+    m.movement.stepWorldFrame(1_100);
     m.session.store.upsertCharacter(whyRow(BIG_A, 4, 4, { facing: 'East' }), 1_200);
     const before = whyOf(m, BIG_A);
-    expect(before.rows).toEqual([{ tileX: 3, tileY: 4, receivedAt: 1_000, writtenAtMs: 0 }]);
     expect(before.row.tileX).toBe(3);
     expect(before.row.receivedAt).toBe(1_000);
-    expect(before.branch).toBe('place');
+    expect(before.branch).toBe('hold');
     m.movement.stepWorldFrame(1_300);
     const after = whyOf(m, BIG_A);
-    expect(after.rows).toEqual([
-      { tileX: 3, tileY: 4, receivedAt: 1_000, writtenAtMs: 0 },
-      { tileX: 4, tileY: 4, receivedAt: 1_200, writtenAtMs: 0 },
-    ]);
     expect(after.row.tileX).toBe(4);
+    expect(after.row.receivedAt).toBe(1_200);
     expect(after.row.facing).toBe('East');
-    expect(after.branch).toBe('interpolate');
+    expect(after.branch).toBe('place');
+    expect(after.lastCause).toEqual({ at: 1_300, from: 'hold', to: 'place', cause: 'row' });
   });
 
   it('[wr261204-v.4] why from an earlier snapshot answers for the newest frame', async () => {
@@ -1764,7 +1708,7 @@ describe('shell/devHooks: snapshot().why', () => {
     expect(bigintsIn(w)).toBe(0);
   });
 
-  it('[wr261204-v.4] two remotes drawn in one frame each answer with their own rows and account', async () => {
+  it('[wr261204-v.4] two remotes drawn in one frame each answer with their own row and account', async () => {
     const m = await fresh();
     m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4), 1_000);
     m.session.store.upsertCharacter(whyRow(BIG_B, 7, 7, { facing: 'West' }), 1_000);
@@ -1776,11 +1720,8 @@ describe('shell/devHooks: snapshot().why', () => {
     expect(frameOf(a)).toEqual(await frameAccount(m, BIG_A));
     expect(frameOf(b)).toEqual(await frameAccount(m, BIG_B));
     expect(a.branch, 'fixture: the two remotes took different branches').not.toBe(b.branch);
-    expect(a.rows).toEqual([
-      { tileX: 3, tileY: 4, receivedAt: 1_000, writtenAtMs: 0 },
-      { tileX: 4, tileY: 4, receivedAt: 1_200, writtenAtMs: 0 },
-    ]);
-    expect(b.rows).toEqual([{ tileX: 7, tileY: 7, receivedAt: 1_000, writtenAtMs: 0 }]);
+    expect([a.row.tileX, a.row.tileY, a.row.receivedAt]).toEqual([4, 4, 1_200]);
+    expect([b.row.tileX, b.row.tileY, b.row.receivedAt]).toEqual([7, 7, 1_000]);
     expect(b.row.facing).toBe('West');
   });
 
@@ -1826,7 +1767,7 @@ describe('shell/devHooks: snapshot().why', () => {
     const m = await fresh();
     m.session.adoptIdentity(ME);
     m.session.store.upsertPlayer(player(ME, OWN_EID, 'Me'));
-    m.session.store.upsertCharacter(whyRow(OWN_EID, 1, 1, { moveQueue: [], ackedSeq: 0n }), 1_000);
+    m.session.store.upsertCharacter(whyRow(OWN_EID, 1, 1, { ackedSeq: 0n }), 1_000);
     m.session.store.upsertCharacter(whyRow(BIG_A, 6, 6), 1_000);
     m.movement.reconcileFromStore();
     m.movement.stepWorldFrame(1_000);
@@ -1852,7 +1793,6 @@ describe('shell/devHooks: snapshot().why', () => {
     // account of the frame before held.
     expect(w.row.facing).toBe('North');
     expect(w.row.receivedAt).toBe(1_150);
-    expect(w.rows).toEqual([{ tileX: 3, tileY: 4, receivedAt: 1_000, writtenAtMs: 0 }]);
     expect(w.branch).toBe('hold');
     expect(w.lastCause).toEqual({ at: 1_100, from: 'place', to: 'hold', cause: 'clock' });
     expect(frameOf(w)).toEqual(await frameAccount(m, BIG_A));
@@ -1860,10 +1800,6 @@ describe('shell/devHooks: snapshot().why', () => {
 });
 
 describe('shell/devHooks: snapshot().why under the remote watcher', () => {
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-
   const WATCHER_BRANCHES: readonly string[] = [
     'known',
     'implied',
@@ -1948,7 +1884,6 @@ describe('shell/devHooks: snapshot().why under the remote watcher', () => {
   }
 
   it('a remote walked by rows and one event reports its watcher: moves, implied tile, held, stamps, Delta, target and render time [wr261204-y2.7]', async () => {
-    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'on');
     const m = await fresh();
     await sampleClock(m);
     walkAndStop(m, 1_500);
@@ -1984,7 +1919,6 @@ describe('shell/devHooks: snapshot().why under the remote watcher', () => {
   });
 
   it('each known move reports its kind, direction, tiles, slot, scheduled start and duration, compressed and implied [wr261204-y2.7]', async () => {
-    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'on');
     const m = await fresh();
     await sampleClock(m);
     // The (4,4) row lands at 1_320, on a world frame whose render clock reads 1_320 - Delta 20 -
@@ -2028,26 +1962,17 @@ describe('shell/devHooks: snapshot().why under the remote watcher', () => {
   });
 
   it('branch and lastCause stay top-level, the branch is the watcher`s, and they match the resolver`s account [wr261204-y2.7]', async () => {
-    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'on');
     const m = await fresh();
     await sampleClock(m);
     walkAndStop(m, 1_500);
     const w = whyOf(m, BIG_A);
-    expect(Object.keys(w).sort()).toEqual([
-      'branch',
-      'delayMs',
-      'lastCause',
-      'row',
-      'rows',
-      'watcher',
-    ]);
+    expect(Object.keys(w).sort()).toEqual(['branch', 'delayMs', 'lastCause', 'row', 'watcher']);
     expect(WATCHER_BRANCHES).toContain(w.branch);
     expect(Object.keys(w.lastCause).sort()).toEqual(['at', 'cause', 'from', 'to']);
     expect(frameOf(w)).toEqual(await frameAccount(m, BIG_A));
   });
 
   it('the watcher answer is plain data: it survives a JSON round trip and holds no bigint [wr261204-y2.7]', async () => {
-    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'on');
     const m = await fresh();
     await sampleClock(m);
     walkAndStop(m, 1_500);
@@ -2055,19 +1980,6 @@ describe('shell/devHooks: snapshot().why under the remote watcher', () => {
     expect(w.watcher).not.toBeNull();
     expect(JSON.parse(JSON.stringify(w))).toStrictEqual(w);
     expect(bigintsIn(w)).toBe(0);
-  });
-
-  it('with the watcher flag off, watcher is null for a remote drawn on the clock playback [wr261204-y2.7]', async () => {
-    vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'clock');
-    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
-    const m = await fresh();
-    await sampleClock(m);
-    walkAndStop(m, 1_500);
-    const w = whyOf(m, BIG_A);
-    expect(w.watcher).toBeNull();
-    expect(['interpolate', 'hold', 'continue', 'slew', 'place', 'reduced-motion']).toContain(
-      w.branch,
-    );
   });
 
   /** Deliver `arrivals` at their times while a world frame runs every 20 ms from `from` to
@@ -2151,7 +2063,7 @@ describe('shell/devHooks: snapshot().why under the remote watcher', () => {
     const m = await fresh();
     m.session.adoptIdentity(ME);
     m.session.store.upsertPlayer(player(ME, OWN_EID, 'Me'));
-    m.session.store.upsertCharacter(whyRow(OWN_EID, 1, 1, { moveQueue: [], ackedSeq: 0n }), 1_000);
+    m.session.store.upsertCharacter(whyRow(OWN_EID, 1, 1, { ackedSeq: 0n }), 1_000);
     m.session.store.upsertCharacter(whyRow(BIG_A, 6, 6), 1_000);
     m.movement.reconcileFromStore();
     m.movement.stepWorldFrame(1_000);
@@ -2166,8 +2078,7 @@ describe('shell/devHooks: snapshot().why under the remote watcher', () => {
   });
 
   // A watcher-drawn remote that turned in place is reported facing the way it turned.
-  it('with the watcher on, a remote whose newest input is a turn in place is reported with the facing it turned to [wr261204-y2.7]', async () => {
-    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'on');
+  it('a watcher-drawn remote whose newest input is a turn in place is reported with the facing it turned to [wr261204-y2.7]', async () => {
     const m = await fresh();
     await sampleClock(m);
     walkAndStop(m, 1_500);
@@ -2183,8 +2094,7 @@ describe('shell/devHooks: snapshot().why under the remote watcher', () => {
   });
 
   // The reported facing is the one the watcher drew, not the row's: a turn not yet due is not shown.
-  it('with the watcher on, a remote is reported with the facing the frame drew it with, not its newer row`s [wr261204-y2.7]', async () => {
-    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'on');
+  it('a watcher-drawn remote is reported with the facing the frame drew it with, not its newer row`s [wr261204-y2.7]', async () => {
     const m = await fresh();
     await sampleClock(m);
     walkAndStop(m, 1_500);
@@ -2202,25 +2112,17 @@ describe('shell/devHooks: snapshot().why under the remote watcher', () => {
     expect(renderedFacing(m, BIG_A)).toBe(drawn);
   });
 
-  // With the watcher off, a remote is reported with its row's facing; a bystander keeps its own.
-  it('with the watcher off, a remote is reported with its row`s facing [wr261204-y2.7]', async () => {
-    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
+  // On a frame with no clock reading, a remote is reported with its row's facing; a bystander
+  // keeps its own.
+  it('on a frame with no clock reading, a remote is reported with its row`s facing [wr261204-y2.7]', async () => {
     const m = await fresh();
-    expect(m.hooks.snapshot().clock().watcher, 'fixture: the watcher flag is off').toBe('off');
+    expect(m.hooks.snapshot().clock().samples, 'fixture: the clock has no sample').toBe(0);
     m.session.store.upsertCharacter(whyRow(BIG_A, 3, 4, { facing: 'West' }), 1_000);
     m.session.store.upsertCharacter(whyRow(BIG_B, 6, 6, { facing: 'North' }), 1_000);
     m.movement.stepWorldFrame(1_000);
     m.movement.stepWorldFrame(1_100);
     expect(renderedFacing(m, BIG_A)).toBe('West');
     expect(renderedFacing(m, BIG_B)).toBe('North');
-  });
-
-  it('clock() reports the watcher flag: on by default, off with VITE_MR_REMOTE_WATCHER=off [wr261204-y8.1]', async () => {
-    const on = await fresh();
-    expect(on.hooks.snapshot().clock().watcher).toBe('on');
-    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
-    const off = await fresh();
-    expect(off.hooks.snapshot().clock().watcher).toBe('off');
   });
 });
 

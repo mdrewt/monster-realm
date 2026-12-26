@@ -27,7 +27,7 @@ use game_core::load_test_zones::{LOAD_ZONE_IDS, LOAD_ZONE_SPAWN};
 use spacetimedb::ReducerContext;
 
 /// DEV/LOAD TEST: put the caller's own character on the spawn tile of load-test zone `zone_id`,
-/// as a warp does: Idle, its queued moves cleared and published with the accepted seq, and the
+/// as a warp does: Idle, its private walk state reset and published with the accepted seq, and the
 /// zone's tick armed as a join does. Any caller may call it, for itself only (`ctx.sender()`).
 ///
 /// It refuses an id outside the load band (so no shipped zone is reachable through it), a caller

@@ -2352,7 +2352,8 @@ audience check and not for admission.
 
 Measured on 2026-11-21 on a 2.11.0 standalone host (a scratch data directory) with the module of
 commit `d6d80547` published, which had a door reducer, `admit(who, password)`, and took a password
-in `set_world_access`; the current module has neither. The script is not in the repository.
+in `set_world_access`; the current module has neither, and has no `clear_queue` reducer (the
+table below names it as the module of that commit had it). The script is not in the repository.
 
 | What was tried                                                                                                                                                                            | Result                                                                                                                                                             |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

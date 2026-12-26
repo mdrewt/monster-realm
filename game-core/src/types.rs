@@ -79,8 +79,8 @@ pub enum ActionState {
 /// variant does.
 ///
 /// Variants are TAIL-APPENDED only: the `SpacetimeType` derive encodes them
-/// positionally in `move_intent.queue` and `character.move_queue` (the
-/// spacetime-type-snapshot eval pins the order).
+/// positionally as a reducer argument (`enqueue_move`; the spacetime-type-snapshot
+/// eval pins the order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "spacetimedb", derive(spacetimedb::SpacetimeType))]
 pub enum MoveInput {

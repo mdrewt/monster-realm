@@ -648,7 +648,6 @@ fn ec_character(entity_id: u64, zone_id: u32, x: i32, y: i32) -> Character {
         action: game_core::ActionState::Idle,
         move_started_at_ms: 0,
         sprite_id: 0,
-        move_queue: vec![],
         acked_seq: 0,
         written_at_ms: 0,
         held: false,
@@ -2204,7 +2203,6 @@ const EC_AWAY: (i32, i32) = (EC_COUNTER.0, EC_COUNTER.1 + 3);
 fn ec_walk(tile: (i32, i32), slot_start_ms: i64) -> crate::schema::MoveIntent {
     crate::schema::MoveIntent {
         entity_id: ec_entity(ec_me()),
-        queue: vec![],
         last_input_seq: 4,
         lock_allowance: 0,
         pending_relocation: None,
@@ -2303,7 +2301,6 @@ fn ec_walk_calls(
 #[test]
 fn buy_and_sell_by_a_caller_whose_slot_starts_past_the_effect_lead_are_refused_moving_wr261204_x16()
 {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     let late = EC_WALK_T0 + game_core::EFFECT_LEAD_MS + 1;
     let moving = Err(EC_MOVING.to_string());
     assert_eq!(
@@ -2315,7 +2312,6 @@ fn buy_and_sell_by_a_caller_whose_slot_starts_past_the_effect_lead_are_refused_m
 /// A slot starting exactly at the effect lead is not moving: `buy` and `sell` succeed.
 #[test]
 fn buy_and_sell_with_a_slot_exactly_at_the_effect_lead_succeed_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     let edge = EC_WALK_T0 + game_core::EFFECT_LEAD_MS;
     assert_eq!(
         ec_walk_calls(EC_BESIDE, || Some(ec_walk(EC_BESIDE, edge))),
@@ -2327,7 +2323,6 @@ fn buy_and_sell_with_a_slot_exactly_at_the_effect_lead_succeed_wr261204_x16() {
 /// `sell` "moving".
 #[test]
 fn buy_and_sell_with_a_pending_effect_are_refused_moving_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     let moving = Err(EC_MOVING.to_string());
     assert_eq!(
         ec_walk_calls(EC_BESIDE, || Some(ec_warping(EC_BESIDE))),
@@ -2339,7 +2334,6 @@ fn buy_and_sell_with_a_pending_effect_are_refused_moving_wr261204_x16() {
 /// `buy` and `sell` get the shop-reach refusal.
 #[test]
 fn buy_and_sell_are_refused_out_of_reach_on_a_far_private_tile_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     let started = EC_WALK_T0 - 100;
     let out = Err(SHOP_NOT_CLOSE.to_string());
     assert_eq!(
@@ -2352,7 +2346,6 @@ fn buy_and_sell_are_refused_out_of_reach_on_a_far_private_tile_wr261204_x16() {
 /// `buy` and `sell` succeed.
 #[test]
 fn buy_and_sell_succeed_on_a_near_private_tile_whatever_the_character_row_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     let started = EC_WALK_T0 - 100;
     assert_eq!(
         ec_walk_calls(EC_AWAY, || Some(ec_walk(EC_BESIDE, started))),
@@ -2360,29 +2353,9 @@ fn buy_and_sell_succeed_on_a_near_private_tile_whatever_the_character_row_wr2612
     );
 }
 
-/// With the tick mode pinned, a slot past the effect lead is not moving and reach is the
-/// `character` row's: a far private tile succeeds, a far `character` row is refused.
-#[test]
-fn under_the_tick_mode_buy_and_sell_are_judged_on_the_character_row_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
-    let late = EC_WALK_T0 + game_core::EFFECT_LEAD_MS + 1;
-    assert_eq!(
-        ec_walk_calls(EC_BESIDE, || Some(ec_walk(EC_AWAY, late))),
-        [Ok(()), Ok(())],
-        "the character row beside the counter"
-    );
-    let out = Err(SHOP_NOT_CLOSE.to_string());
-    assert_eq!(
-        ec_walk_calls(EC_AWAY, || Some(ec_walk(EC_BESIDE, late))),
-        [out.clone(), out],
-        "the character row out of reach"
-    );
-}
-
 /// A caller with no intent row is never moving and is judged on its `character` row.
 #[test]
 fn buy_and_sell_with_no_intent_row_are_judged_on_the_character_row_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     assert_eq!(
         ec_walk_calls(EC_BESIDE, || None),
         [Ok(()), Ok(())],

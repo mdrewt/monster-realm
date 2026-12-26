@@ -36,12 +36,10 @@ import {
   frame,
   ladderWasmFakes,
   mountIndexHtmlShell,
-  pinAckSenderUnlessChosen,
   raf,
   stubRaf,
   telemetryMock,
 } from '../test-util/mainBootHarness';
-import type { WasmMoveInput } from './convert/convert';
 import type { Connection, ConnectionOptions } from './net/connection';
 import type {
   StoreBattle,
@@ -129,7 +127,6 @@ vi.mock('../../client-wasm/pkg/client_wasm.js', () => {
     East: [1, 0],
     West: [-1, 0],
   };
-  pinAckSenderUnlessChosen();
   const apply_move = (
     state: { pos: { x: number; y: number }; facing: string },
     input: 'Jump' | { Step: string } | { Face: string },
@@ -157,7 +154,6 @@ vi.mock('../../client-wasm/pkg/client_wasm.js', () => {
     ...datedMoveWasmFakes(apply_move),
     ...ladderWasmFakes(),
     deletion_grace_ms_default: () => 1n,
-    move_queue_cap: () => 4,
     party_size: () => 3,
     party_slot_none: () => 255,
     protocol_version: () => 1,
@@ -233,7 +229,8 @@ vi.mock('../../client-wasm/pkg/client_wasm.js', () => {
 });
 
 // The connection: capture the options, expose reducers whose enqueueMove promise the test
-// settles by hand (never, here). Every other reducer resolves immediately.
+// settles by hand (`answerSends`; a call nobody answers stays unsettled and counts against the
+// sender's caps on unsettled calls). Every other reducer resolves immediately.
 vi.mock('./net/connection', () => {
   const reducers = new Proxy(
     {},
@@ -425,7 +422,6 @@ function server(t: number, s: { x: number; y: number; ack: number; facing?: Dir 
       facing: s.facing ?? 'East',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(s.ack),
       writtenAtMs: 0n,
       held: false,
@@ -465,6 +461,15 @@ const step = (s: Sent): string | undefined => {
   return s.input.tag;
 };
 const dirs = (): Array<string | undefined> => H.sends.map(step);
+
+/** Answer every enqueueMove call made so far as a server that accepted it: each promise resolves
+ *  and the sender's own handler runs, so no call sent before this counts against the caps on
+ *  unsettled calls (two Steps, three inputs). */
+async function answerSends(): Promise<void> {
+  for (const s of H.sends) s.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+}
 
 /** The DEV hook's read-only predicted own tile (shell/devHooks `snapshot().ownPredictedTile`). */
 const predictedTile = (): { x: number; y: number } | null =>
@@ -531,14 +536,16 @@ describe('main.ts keyboard routing (runtime)', { sequential: true }, () => {
     // that releases on any visibilitychange (tab-switch back would drop a real hold), a
     // release that clears the shell's held set but not the router/source (the next press
     // would be eaten as a duplicate), and a blur that releases nothing.
-    // Counts are snapshotted before each action instead of asserted absolutely: a server
-    // batch that lands while a key is committed-held can legitimately re-issue a step through
-    // the reconcile-divergence emitter, so only growth / no growth across an action is the
+    // Counts are snapshotted before each action: growth / no growth across an action is the
     // contract. The server is acked at the tile the predictor holds (start y = 7 leaves room
     // for the handful of North steps this walk can issue).
     // The row faces North (every batch here does), so each W press is a Face that steps exactly
     // as a Step does and the ackAllNorth arithmetic holds; the subject is the release, not the
     // turn.
+    // Timing: a press or a Step takes a 200 ms slot, and a held key's next Step goes on the first
+    // frame at or after the slot's end, once a frame has drawn the avatar. Each "no growth" check
+    // runs a frame on that slot end, with fewer than two Steps unanswered, so a key still held
+    // WOULD send there.
     const Y0 = 7;
     await bootReady();
     server(1000, { x: 2, y: Y0, ack: 0, facing: 'North' });
@@ -548,18 +555,20 @@ describe('main.ts keyboard routing (runtime)', { sequential: true }, () => {
     expect(dirs()).toEqual(['Face:North']);
     ackAllNorth(1050, Y0, 'North');
 
-    // Control: a VISIBLE visibilitychange keeps the hold alive, so the continuation fires.
+    // Control: a VISIBLE visibilitychange keeps the hold alive, so the continuation fires on the
+    // frame at the press's slot end (1200).
     setVisibility('visible');
     const beforeVisible = H.sends.length;
     document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
     frame(1160);
+    frame(1200);
     expect(H.sends.length, 'visible visibilitychange must not release').toBeGreaterThan(
       beforeVisible,
     );
-    ackAllNorth(1200, Y0, 'North');
+    ackAllNorth(1210, Y0, 'North');
 
-    // Hidden: everything is released, the walk stops. After the dispatch the server is
-    // acked, so a still-held key WOULD send on the next frame.
+    // Hidden: everything is released, the walk stops. The Step's slot ends at 1400, so a
+    // still-held key WOULD send on that frame.
     const beforeHidden = H.sends.length;
     setVisibility('hidden');
     document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
@@ -569,16 +578,19 @@ describe('main.ts keyboard routing (runtime)', { sequential: true }, () => {
     frame(1400);
     expect(H.sends.length, 'hidden visibilitychange must stop the continuation').toBe(beforeHidden);
 
-    // The release reset the router and the source: a fresh press steps again, then holds.
+    // The release reset the router and the source: a fresh press steps again (its slot runs
+    // 1500 to 1700), then holds.
     fire('keydown', 'KeyW', 1500);
     expect(H.sends.length, 'a fresh press after the release steps').toBe(beforeHidden + 1);
     ackAllNorth(1550, Y0, 'North');
+    await answerSends();
     const beforeContinuation = H.sends.length;
     frame(1660);
+    frame(1700);
     expect(H.sends.length, 'control: the fresh hold continues').toBeGreaterThan(beforeContinuation);
-    ackAllNorth(1700, Y0, 'North');
+    ackAllNorth(1710, Y0, 'North');
 
-    // Blur releases too.
+    // Blur releases too: the Step's slot ends at 1900.
     const beforeBlur = H.sends.length;
     window.dispatchEvent(new Event('blur'));
     ackAllNorth(1750, Y0, 'North');
@@ -604,18 +616,24 @@ describe('main.ts keyboard routing (runtime)', { sequential: true }, () => {
     fire('keyup', 'ArrowUp', 1020);
     ackAllNorth(1050, 6, 'North');
 
-    frame(1160); // W has been held 160 ms: committed, and the server owes nothing.
+    // W has been held past the commit threshold. A frame draws the avatar; the press's slot
+    // ends at 1200 and each Step's slot 200 ms after the one before, so the frames on those ends
+    // send the continuation Steps.
+    frame(1160);
+    frame(1200);
     // np-c2 (named intentional change): the press's Face, then the continuation's Step. Was:
     // ['North', 'North'].
     expect(dirs(), 'W is still held, so the walk continues').toEqual(['Face:North', 'North']);
-    ackAllNorth(1200, 6, 'North');
-    frame(1210);
-    expect(dirs(), 'and keeps continuing while W stays down').toHaveLength(3);
-    ackAllNorth(1250, 6, 'North');
-
-    fire('keyup', 'KeyW', 1260);
+    ackAllNorth(1210, 6, 'North');
     frame(1400);
+    expect(dirs(), 'and keeps continuing while W stays down').toHaveLength(3);
+    ackAllNorth(1410, 6, 'North');
+    // Every call answered: a W still held would send its next Step on the frame at 1600.
+    await answerSends();
+
+    fire('keyup', 'KeyW', 1420);
     frame(1600);
+    frame(1800);
     expect(dirs(), 'W released: no further North').toHaveLength(3);
   });
 
@@ -878,10 +896,11 @@ describe('main.ts keyboard routing (runtime)', { sequential: true }, () => {
     // np-c2 (named intentional change): the Face of North steps, the Face of East turns in place,
     // so the row stands on (2, 5) facing East. Was: { x: 3, y: 5, ack: 2 } (North then East).
     server(1020, { x: 2, y: 5, ack: 2, facing: 'East' });
-    frame(1200); // W has been held 200 ms: committed
-    // np-c2 (named intentional change): the presses' two Faces, then exactly one continuation
-    // Step of North from the one frame. Was: more than one 'North' in the list (the W press read
-    // 'North' too).
+    // The W press's slot runs 1000 to 1200 and the D press's turn 1200 to 1350: a frame draws the
+    // avatar, and the frame on the turn's end sends the held direction's Step.
+    frame(1200);
+    frame(1350);
+    // The presses' two Faces, then exactly one continuation Step of North.
     expect(dirs(), 'W is still held: North continues').toEqual([
       'Face:North',
       'Face:East',
@@ -1051,15 +1070,15 @@ describe('main.ts keyboard routing (runtime)', { sequential: true }, () => {
     ]);
   });
 
-  it('a direction held from a character facing another way sends its Face, then a Step once the Face is acknowledged and the hold is committed, with no second press [np-c2.2]', async () => {
-    // WRONG IMPL KILLED: a continuation that ignores the un-acked Face (a Step races the turn and
-    // the server walks the character before it shows the new facing), one that never follows a
+  it('a direction held from a character facing another way sends its Face, then a Step once the turn`s slot has ended and the hold is committed, with no second press [np-c2.2]', async () => {
+    // WRONG IMPL KILLED: a continuation sent while the turn's slot still runs (a Step races the
+    // turn and the character walks before it shows the new facing), one that never follows a
     // Face with a Step (a held key turns the character and stops), a continuation that sends Face
     // again instead of Step, and one that fires before HOLD_COMMIT_MS (a tap would walk).
-    // Timing (predictor.ts): the batch at 1000 rebases the baseline to 600, so the Face is due at
-    // 800 and every frame drains it on (2, 6); until a batch acks seq 1, `outstandingSteps` is 1
-    // and the continuation is shut; the ack batch stands on (2, 6) facing North, which is where
-    // the predictor holds the character, so it does not diverge and sends nothing itself.
+    // Timing: the Face is a turn on (2, 6) whose slot runs 150 ms from the press at 1010, which is
+    // HOLD_COMMIT_MS too, so the frame at 1160 is the first that sends the Step; the batch that
+    // acks the Face stands on (2, 6) facing North, and the Step replayed on it is where the
+    // predictor holds the character, so it does not diverge and sends nothing itself.
     await bootReady();
     server(1000, { x: 2, y: 6, ack: 0, facing: 'East' });
     fire('keydown', 'KeyW', 1010);
@@ -1068,22 +1087,22 @@ describe('main.ts keyboard routing (runtime)', { sequential: true }, () => {
     for (const t of [1050, 1100, 1010 + HOLD_COMMIT_MS - 1]) frame(t);
     expect(dirs(), 'before HOLD_COMMIT_MS nothing more is sent').toEqual(['Face:North']);
 
-    for (const t of [1010 + HOLD_COMMIT_MS, 1300, 1500]) frame(t);
-    expect(dirs(), 'committed, but the Face is not acknowledged: nothing more').toEqual([
-      'Face:North',
-    ]);
-
-    // The tick drains the Face: a turn on (2, 6), the row facing North, the queue empty.
-    server(1600, { x: 2, y: 6, ack: 1, facing: 'North' });
-    expect(dirs(), 'the acknowledging batch itself sends nothing').toEqual(['Face:North']);
-    frame(1610);
-    expect(H.sends, 'the next frame sends exactly one more input').toHaveLength(2);
+    frame(1010 + HOLD_COMMIT_MS);
+    expect(H.sends, 'the frame at the threshold sends exactly one more input').toHaveLength(2);
     expect(H.sends[1].input, 'and it is a Step of North').toEqual({
       tag: 'Step',
       value: { tag: 'North' },
     });
     expect(H.sends[1].seq).toBe(2n);
-    expect(dirs(), 'the full send list').toEqual(['Face:North', 'North']);
+
+    // The server's answer to the Face: a turn on (2, 6), the row facing North.
+    server(1170, { x: 2, y: 6, ack: 1, facing: 'North' });
+    expect(dirs(), 'the acknowledging batch itself sends nothing').toEqual(['Face:North', 'North']);
+    for (const t of [1180, 1250, 1350]) frame(t);
+    expect(dirs(), 'the full send list while the Step`s slot runs').toEqual([
+      'Face:North',
+      'North',
+    ]);
   });
 
   it('a direction pressed from a character facing another way and released before the Face is acknowledged sends no Step at all: a tap is a turn [np-c2.2]', async () => {
@@ -1117,34 +1136,35 @@ describe('main.ts keyboard routing (runtime)', { sequential: true }, () => {
     expect(H.calls, 'and call no other reducer').toEqual([]);
   });
 
-  it('a keyup cancels nothing: after a press and its release only the press`s Face and one releaseMove were sent, with no clearQueue or setMove [np-c2.7]', async () => {
-    // WRONG IMPL KILLED: a keyup that cancels the walk through clear_queue or replaces it through
-    // set_move (the server would drop a queued move the player already made). The release it
-    // sends (`releaseMove`) cancels nothing on the server.
+  it('a keyup cancels nothing: after a press and its release only the press`s Face and one releaseMove were sent, and no other reducer was called [np-c2.7]', async () => {
+    // WRONG IMPL KILLED: a keyup that calls any reducer beside the release (one that cancels or
+    // replaces a move the player already made). The release it sends (`releaseMove`) cancels
+    // nothing on the server.
     await bootReady();
     server(1000, { x: 2, y: 6, ack: 0, facing: 'North' });
     fire('keydown', 'KeyD', 1010);
     fire('keyup', 'KeyD', 1050);
     frame(1100);
     frame(1300);
-    expect(H.calls, 'one releaseMove and no other call (no clearQueue, no setMove)').toEqual([
-      'releaseMove',
-    ]);
+    expect(H.calls, 'one releaseMove and no other call').toEqual(['releaseMove']);
     expect(H.callArgs).toEqual([{ name: 'releaseMove', args: {} }]);
     expect(dirs(), 'only the press`s Face of East').toEqual(['Face:East']);
   });
 
   it('a frame push clears the held set: a committed hold sends nothing after the frame closes, until a fresh press sends Face again [np-c2.7]', async () => {
     // WRONG IMPL KILLED: a push that leaves the held set alone (the hold resumes walking the moment
-    // the Box closes, with the server owing nothing), and a re-press after the clear that is eaten
+    // the Box closes), and a re-press after the clear that is eaten
     // as a duplicate of the cleared hold.
-    // Timing (predictor.ts): the Face is acked at 1050 as a turn on (2, 6); the frame at 1170 is
-    // past HOLD_COMMIT_MS with nothing owed, so it sends the continuation Step; the frame at 1175
-    // drains that Step to (2, 5), and the batch at 1180 acks it there, so no batch diverges.
+    // Timing: the Face is a turn on (2, 6) whose slot runs 1010 to 1160, acked at 1050; the frame
+    // at 1100 draws the avatar; the frame at 1170 is past the slot and HOLD_COMMIT_MS, so it sends
+    // the continuation Step and draws it to (2, 5), and the batch at 1180 acks it there, so no
+    // batch diverges. The Step's slot ends at 1360, with one Step unanswered: a hold that outlived
+    // the Box WOULD send on the first frame after the Box closes.
     await bootReady();
     server(1000, { x: 2, y: 6, ack: 0, facing: 'East' });
     fire('keydown', 'KeyW', 1010);
     server(1050, { x: 2, y: 6, ack: 1, facing: 'North' });
+    frame(1100);
     frame(1170);
     expect(dirs(), 'precondition: the hold is committed and walks').toEqual([
       'Face:North',
@@ -1176,10 +1196,10 @@ describe('main.ts keyboard routing (runtime)', { sequential: true }, () => {
     // WRONG IMPL KILLED: a press that bypasses the freeze gate (an enqueueMove on a frozen link), a
     // gate on the send alone (the predictor would record the Face, step the character to (2, 5)
     // on the next frame, and consume seq 1), and a held continuation that sends on a frozen link.
-    // Timing (predictor.ts): the batch at 1000 rebases the baseline to 600, so any queued input is
-    // due at 800 and the first frame after it drains it. The row faces North, so a recorded Face
-    // of North would step to (2, 5); sendIntent returns before predictor.enqueue while the link is
-    // frozen, so the queue stays empty, the tile stays (2, 6) and no seq is consumed.
+    // Timing: a press's slot starts at the press, so the first frame after it draws it. The row
+    // faces North, so a recorded Face of North would step to (2, 5); the sender returns before
+    // predictor.enqueue while the link is frozen, so nothing is predicted, the tile stays (2, 6)
+    // and no seq is consumed.
     await bootReady();
     server(1000, { x: 2, y: 6, ack: 0, facing: 'North' });
     H.frozen = true;
@@ -1210,9 +1230,9 @@ describe('main.ts keyboard routing (runtime)', { sequential: true }, () => {
     // WRONG IMPL KILLED: a hook routed through the press path (a Face of North from a row facing
     // East is a turn in place, so the setup walks the e2e specs make with `__game().step` would
     // stall on their first tile).
-    // Timing (predictor.ts): the batch at 1000 rebases the baseline to 600, so the Step is due at
-    // 800 and the frame at 1020 drains it to (2, 5); the batch at 1050 acks it there, so the
-    // reconcile does not diverge and nothing is held, so nothing more is sent.
+    // Timing: the Step's slot starts at the send (1010), so the frame at 1020 draws it on (2, 5);
+    // the batch at 1050 acks it there, so the reconcile does not diverge and nothing is held, so
+    // nothing more is sent.
     await bootReady();
     server(1000, { x: 2, y: 6, ack: 0, facing: 'East' });
     clock.t = 1010;
@@ -1242,11 +1262,13 @@ describe('main.ts keyboard routing (runtime)', { sequential: true }, () => {
 // hook. `__game()` is never used to drive state, and the held-key cases do not read it between
 // an open and the next frame (it must stay a pure observer).
 //
-// The held-key fixture: the character stands at (2, 6) and every server batch echoes (2, 6) with
-// every send acked, so the predictor holds (2, 6) too. A batch therefore never diverges (no
-// reconcile re-issue), the server owes nothing (`outstandingSteps` is 0), and the only steps
-// sent are the ones the input path issues. A case that WANTS a server pullback delivers a tile
-// the predictor does not hold, (2, 7). One NPC stands one tile east of the spawn, so the world
+// The held-key fixture: the character stands at (2, 6) facing East and every server batch echoes
+// that with every send acked: a server that answers a turn or a step with the spawn tile. A
+// batch after a predicted step therefore corrects the character back onto (2, 6), and a batch
+// sends nothing, so the only inputs sent are the ones the input path issues: a press's Face at
+// once, and a held direction's Step from the first frame at or after the end of the slot the
+// character is in (a correction's slot lasts one step, 200 ms), once a frame has drawn the
+// avatar. A case that WANTS a pullback to another tile delivers (2, 7). One NPC stands one tile east of the spawn, so the world
 // shows an interact prompt from every tile used here, which makes "the prompt stays hidden"
 // a real observation rather than an empty one. (ctl-10a: what the world offers is now whatever
 // the stubbed wasm interact rule answers, `H.interact`; a case that reads the prompt installs a
@@ -1386,7 +1408,6 @@ function seedWorld(t: number): void {
       facing: 'South',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
       held: false,
@@ -1396,17 +1417,19 @@ function seedWorld(t: number): void {
   server(t, { x: 2, y: 6, ack: 0 });
 }
 
-/** A batch that acks every send so far with the character where the predictor already holds it
- *  (2, 6): no divergence, nothing owed, so the reconcile re-issue never fires. */
+/** A batch that acks every send so far with the character on (2, 6) facing East (the held-key
+ *  fixture above). */
 function settle(t: number): void {
   server(t, { x: 2, y: 6, ack: H.sends.length });
 }
 
 /** Start a FRESH committed hold of W at the world and return the time it is settled at. The keyup
- *  first clears any hold an earlier phase left behind; the fresh press sends at once; the hold
- *  then commits and takes exactly one continuation step; both are acked. Every precondition is
- *  asserted, so a later "no further step" cannot be vacuous. */
-function committedHold(t: number): number {
+ *  first clears any hold an earlier phase left behind; the fresh press sends at once; a frame
+ *  draws the avatar; the hold then commits and takes exactly one continuation step; both are
+ *  acked and answered. Every precondition is asserted, and the hold's next Step is due from the
+ *  first frame at or after the returned time + 200 ms (the end of the settling batch's slot) with
+ *  no call unanswered, so a later "no further step" cannot be vacuous. */
+async function committedHold(t: number): Promise<number> {
   fire('keyup', 'KeyW', t);
   const before = H.sends.length;
   fire('keydown', 'KeyW', t + 1);
@@ -1414,10 +1437,13 @@ function committedHold(t: number): number {
     before + 1,
   );
   settle(t + 20);
+  await answerSends();
+  frame(t + 30);
   frame(t + 1 + HOLD_COMMIT_MS + 10);
   expect(H.sends.length, 'precondition: a committed hold continues').toBe(before + 2);
   const settledAt = t + 1 + HOLD_COMMIT_MS + 20;
   settle(settledAt);
+  await answerSends();
   return settledAt;
 }
 
@@ -1519,8 +1545,8 @@ describe('main.ts context stack (runtime, ctl-2)', { sequential: true }, () => {
   it('CTL2-3-BOOT-B17: an Ongoing battle row makes movement dead from the very batch it arrives in, and Escape opens the main menu over the battle and never hides it; with the menu closed again the bare battle base still walks nowhere and A does not interact', async () => {
     // WRONG IMPL KILLED (B17): a gate that is only "no overlay visible" (Escape hides battleView
     // and the character predicts a step the server rejects, then rubber-bands back); a base
-    // derived one batch late, or by a listener that runs after the reconcile re-issue (the
-    // pullback batch that carries the battle row still sends a step); a prompt computed from
+    // derived one batch late (a frame after the batch that carries the battle row still sends a
+    // step); a prompt computed from
     // the overlay probe instead of the gate (it advertises a target A would refuse); and a
     // base that does not return to the world when the battle row goes.
     // ctl-6c: Escape never HIDES the battle: Start opens the main menu above an Ongoing battle
@@ -1554,8 +1580,9 @@ describe('main.ts context stack (runtime, ctl-2)', { sequential: true }, () => {
     const sent = H.sends.length;
 
     // ONE batch carries the battle row AND a server pullback to a tile the predictor does not
-    // hold, with every send acked and nothing owed. At the world that is exactly what makes a
-    // held, committed key re-issue a step from the corrected baseline.
+    // hold, with every send acked. At the world a held, committed key steps on from the corrected
+    // tile once the pullback's slot has ended (1380), so the frames at 1400 and 1600 below are
+    // ones an ungated hold WOULD send on.
     // bt-17 (named fixture change): re-seeded with its Deploying tactical row and own monster — this
     // case asserts the battle ON SCREEN, and a row-less anchor shows no battle view after the purge.
     seedRenderableBattle(battleRow(BATTLE_ID, 'Ongoing'));
@@ -1639,36 +1666,37 @@ describe('main.ts context stack (runtime, ctl-2)', { sequential: true }, () => {
     // base edge world to battle is the ONLY push-like event here: the battle overlay is the
     // base's own presentation, not a frame above it). The key stays physically down and is never
     // released, so a stale hold would walk the instant the battle row goes. The batch that brings
-    // the battle in deliberately does not diverge, so this isolates the clear from the reconcile
-    // re-issue that CTL2-3-BOOT-B17 covers.
+    // the battle in names the tile the fixture already holds, (2, 6).
+    // Timing: the battle's first show waits for the own slide to be drawn to its end, so it is on
+    // screen a few frames after its batch; the hold's next Step is due from t0 + 200, so each
+    // run of frames below holds one a still-held, ungated key WOULD send on.
     await bootReady();
     seedWorld(1000);
-    const t0 = committedHold(1010);
+    const t0 = await committedHold(1010);
     const sent = H.sends.length;
 
     // bt-17 (named fixture change): re-seeded with its Deploying tactical row and own monster — the
     // precondition below asserts the battle ON SCREEN, which a row-less anchor no longer is.
     seedRenderableBattle(battleRow(BATTLE_ID, 'Ongoing'));
     settle(t0 + 10);
-    frame(t0 + 100);
-    frame(t0 + 300);
+    for (const dt of [100, 300, 500, 700]) frame(t0 + dt);
     expect(battleShown(), 'precondition: the battle is on screen').toBe(true);
     expect(H.sends.length, 'no step walks into a battle').toBe(sent);
 
     removeRenderableBattle(BATTLE_ID);
-    settle(t0 + 500);
+    settle(t0 + 900);
     expect(battleShown(), 'precondition: the battle overlay is gone').toBe(false);
-    frame(t0 + 510);
-    frame(t0 + 700);
-    frame(t0 + 900);
+    frame(t0 + 910);
+    frame(t0 + 1100);
+    frame(t0 + 1300);
     expect(
       H.sends.length,
       'W was never released, yet the hold from before the battle must not resume',
     ).toBe(sent);
 
     // Anti-vacuity: the world walks again for a fresh press.
-    fire('keyup', 'KeyW', t0 + 1000);
-    fire('keydown', 'KeyW', t0 + 1010);
+    fire('keyup', 'KeyW', t0 + 1400);
+    fire('keydown', 'KeyW', t0 + 1410);
     expect(H.sends.length, 'a fresh press steps once').toBe(sent + 1);
   });
 
@@ -1703,37 +1731,42 @@ describe('main.ts context stack (runtime, ctl-2)', { sequential: true }, () => {
     expect(dirs(), 'a fresh W press at the world sends once').toEqual(['Face:North']);
   });
 
-  it('CTL2-3-BOOT-SESSION: a server pullback sends no re-issued step while a session terminal owns the screen', async () => {
-    // WRONG IMPL KILLED: a reconcile re-issue that does not consult the session gate (the
-    // session terminal is registry-external, so an overlay probe cannot see it: today only the
-    // keydown handler and the frame loop check it), one movement gate that forgets the session
-    // gate, and one that holds the session gate permanently (the control below must still send).
+  it('CTL2-3-BOOT-SESSION: a held direction walks on after a server pullback, and sends no step while a session terminal owns the screen', async () => {
+    // WRONG IMPL KILLED: a movement gate that forgets the session gate (the session terminal is
+    // registry-external, so an overlay probe cannot see it: the keydown handler and the frame
+    // loop check it), and one that holds the session gate permanently (the control below must
+    // still send).
+    // Timing: a pullback's slot lasts one step from its batch, so the held direction's next Step
+    // is due on the first frame at or after the batch's time + 200 ms.
     await bootReady();
     seedWorld(1000);
     // The row faces East, so the W press is a Face that turns the character on (2, 6), which is
-    // the settle fixture's (2, 6); the pullback below diverges exactly as before.
+    // the settle fixture's (2, 6).
     fire('keydown', 'KeyW', 1010);
     settle(1030);
+    frame(1100);
     frame(1010 + HOLD_COMMIT_MS + 10);
     // np-c2 (named intentional change): the press's Face, then the continuation's Step. Was:
     // ['North', 'North'].
     expect(dirs(), 'precondition: the committed hold is live').toEqual(['Face:North', 'North']);
 
-    // Control: with the session live, a pullback batch re-issues the held step.
+    // Control: with the session live, the hold walks on from the tile a pullback batch names.
     server(1200, { x: 2, y: 7, ack: 2 });
-    // np-c2 (named intentional change): the press's Face, then the frame-loop Step and the
-    // re-issued Step (both continuation emitters still send Step). Was: ['North', 'North', 'North'].
-    expect(dirs(), 'control: a pullback re-issues the held step').toEqual([
+    expect(dirs(), 'the pullback batch itself sends nothing').toEqual(['Face:North', 'North']);
+    frame(1400);
+    expect(dirs(), 'control: the held direction steps again after a pullback').toEqual([
       'Face:North',
       'North',
       'North',
     ]);
+    await answerSends();
 
     H.sessionState = 'expired';
-    server(1300, { x: 2, y: 5, ack: 3 });
+    server(1410, { x: 2, y: 5, ack: 3 });
     expect(H.sends.length, 'no step while the session is expired').toBe(3);
-    frame(1400);
-    frame(1600);
+    frame(1500);
+    frame(1610);
+    frame(1800);
     expect(H.sends.length, 'and none from the frame loop').toBe(3);
   });
 
@@ -1761,7 +1794,7 @@ describe('main.ts context stack (runtime, ctl-2)', { sequential: true }, () => {
     seedWorld(1000);
     let t = 1010;
     for (const opener of openers) {
-      const settledAt = committedHold(t);
+      const settledAt = await committedHold(t);
       const sent = H.sends.length;
 
       fire('keydown', opener.code, settledAt + 10);
@@ -1789,13 +1822,11 @@ describe('main.ts context stack (runtime, ctl-2)', { sequential: true }, () => {
   it('CTL2-4-BOOT-SERVER-OPEN: an overlay the server opens clears the held direction too, with no keydown involved', async () => {
     // WRONG IMPL KILLED: a push edge that only the keydown path emits (the box case above is
     // key-driven): a conversation row opens the dialogue with no key at all, so the held
-    // direction stays latched and walks when the conversation ends. The open batch does not
-    // diverge, so no reconcile re-issue can send in it, and the expectation is exactly zero
-    // steps; a batch that DID diverge could send at most one before the overlay is mirrored,
-    // because the reconcile listener runs ahead of the dialogue listener within one batch.
+    // direction stays latched and walks when the conversation ends. A batch sends nothing, so
+    // the expectation is exactly zero steps.
     await bootReady();
     seedWorld(1000);
-    const settledAt = committedHold(1010);
+    const settledAt = await committedHold(1010);
     const sent = H.sends.length;
 
     opts.store.upsertConversation({
@@ -1893,7 +1924,7 @@ describe('main.ts context stack (runtime, ctl-2)', { sequential: true }, () => {
     // but the menu's open cleared held and the menu swallows the D-pad, so nothing is held then.
     await bootReady();
     seedWorld(1000);
-    const settledAt = committedHold(1010);
+    const settledAt = await committedHold(1010);
     const sent = H.sends.length;
 
     opts.onSignInFailed?.('denied');
@@ -1919,9 +1950,9 @@ describe('main.ts context stack (runtime, ctl-2)', { sequential: true }, () => {
   });
 
   it('CTL2-5-BOOT-HOLD-THROUGH: a direction held while the box opens and closes does not walk until it is pressed again', async () => {
-    // WRONG IMPL KILLED: a hold that survives an overlay (the old "a held key resumes after an
-    // overlay closes" contract). The ack lands WHILE the box is open, so the server owes
-    // nothing when it closes and a surviving hold would walk on the first frame after.
+    // WRONG IMPL KILLED: a hold that survives an overlay (a held key that resumes after an
+    // overlay closes). The server's batch lands WHILE the box is open and its slot has ended
+    // when the box closes, so a surviving hold would walk on the first frame after.
     await bootReady();
     seedWorld(1000);
     // The row faces East, so each W press is a Face that turns the character on (2, 6), which is
@@ -1930,6 +1961,7 @@ describe('main.ts context stack (runtime, ctl-2)', { sequential: true }, () => {
     // np-c2 (named intentional change): the press sends a Face of North. Was: ['North'].
     expect(dirs()).toEqual(['Face:North']);
     settle(1020);
+    frame(1100);
     frame(1000 + HOLD_COMMIT_MS + 10);
     // np-c2 (named intentional change): the press's Face, then the continuation's Step. Was:
     // ['North', 'North'].
@@ -1957,6 +1989,7 @@ describe('main.ts context stack (runtime, ctl-2)', { sequential: true }, () => {
     // np-c2 (named intentional change): the fresh press sends a Face of North. Was: 'North'.
     expect(step(H.sends[sent])).toBe('Face:North');
     settle(2330);
+    await answerSends();
     frame(2310 + HOLD_COMMIT_MS + 10);
     expect(H.sends.length, 'and the fresh hold walks on once it commits').toBe(sent + 2);
   });
@@ -2490,7 +2523,6 @@ describe('main.ts reconcile gaps (runtime, ctl-3 round 2)', { sequential: true }
         facing: 'South',
         action: 'Idle',
         moveStartedAtMs: 0n,
-        moveQueue: [] as WasmMoveInput[],
         ackedSeq: 0n,
         writtenAtMs: 0n,
         held: false,
@@ -3250,7 +3282,6 @@ function placeNpc(
       facing: 'South',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
       held: false,
@@ -3298,7 +3329,6 @@ function placePlayer(
       facing: 'West',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
       held: false,
@@ -3397,7 +3427,6 @@ describe('main.ts world A / Y act on the wasm candidates; T retired (runtime, ct
         facing: 'West',
         action: 'Idle',
         moveStartedAtMs: 0n,
-        moveQueue: [] as WasmMoveInput[],
         ackedSeq: 0n,
         writtenAtMs: 0n,
         held: false,
@@ -3468,7 +3497,6 @@ describe('main.ts world A / Y act on the wasm candidates; T retired (runtime, ct
         facing: 'South',
         action: 'Idle',
         moveStartedAtMs: 0n,
-        moveQueue: [] as WasmMoveInput[],
         ackedSeq: 0n,
         writtenAtMs: 0n,
         held: false,
@@ -3879,12 +3907,14 @@ describe('main.ts world A / Y act on the wasm candidates; T retired (runtime, ct
     ).toEqual([2, 6, 1, 0]);
     tapKey('KeyS', 1025);
     expect(dirs(), 'precondition: a second Face of South').toEqual(['Face:South', 'Face:South']);
-    frame(1040); // the predictor draws (2, 7) facing South; still no batch has acked anything
+    // The turn's slot runs 150 ms from 1010 and the step's starts at its end: the frame at 1160
+    // draws (2, 7) facing South; still no batch has acked anything.
+    frame(1160);
     expect(
       H.interactCalls.at(-1)?.slice(0, 4),
       'asked about the predicted tile and facing (South is 1)',
     ).toEqual([2, 7, 1, 0]);
-    tapKey('Enter', 1050);
+    tapKey('Enter', 1170);
     expect(talkCalls(), 'facing away from the guide, as drawn: A talks to nobody').toBe(0);
   });
 
@@ -5087,8 +5117,10 @@ describe('main.ts feedback channels at the booted shell (runtime, uif-4)', {
 // 12 to 15; the left stick is axes 0 and 1, a negative y is Up, and it enters a direction at 0.5.
 //
 // Walk arithmetic: as in the keyboard cases above, a North walk from a row facing North moves a tile
-// per send, so `ackAllNorth` acks every send with the tile the predictor holds; a held direction
-// takes one continuation Step per frame once it is hold-committed and the server owes nothing.
+// per send, so `ackAllNorth` acks every send with the tile the predictor holds. A press or a Step
+// takes a 200 ms slot; a held direction's continuation Step goes on the first frame at or after
+// the slot's end, once it is hold-committed and a frame has drawn the avatar, while fewer than
+// two Steps and three inputs are unanswered (`answerSends` answers them).
 
 interface FakePadButton {
   pressed: boolean;
@@ -5197,7 +5229,7 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
         p.axes[1] = 0;
       },
     },
-  ])('the $holder at the bare world sends exactly what W sends: one Face, then one Step per acknowledged frame once hold-committed, and nothing after its release [gp-2.1]', async ({
+  ])('the $holder at the bare world sends exactly what W sends: one Face, then one Step at each slot end once hold-committed, and nothing after its release [gp-2.1]', async ({
     push,
     letGo,
   }) => {
@@ -5216,15 +5248,19 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     ).toEqual([{ tag: 'Face', value: { tag: 'North' } }]);
     ackAllNorth(1050, 6, 'North');
     frame(1160);
+    expect(dirs(), 'held and committed, but the press`s slot runs to 1200').toEqual(['Face:North']);
+    frame(1200);
     expect(dirs(), 'held and committed: the continuation Step').toEqual(['Face:North', 'North']);
-    ackAllNorth(1200, 6, 'North');
-    frame(1210);
-    expect(dirs(), 'and one more while it stays held').toEqual(['Face:North', 'North', 'North']);
-    ackAllNorth(1250, 6, 'North');
-    letGo(pad);
-    frame(1260);
+    ackAllNorth(1210, 6, 'North');
     frame(1400);
+    expect(dirs(), 'and one more while it stays held').toEqual(['Face:North', 'North', 'North']);
+    ackAllNorth(1410, 6, 'North');
+    // Every call answered: a direction still held would send its next Step on the frame at 1600.
+    await answerSends();
+    letGo(pad);
+    frame(1420);
     frame(1600);
+    frame(1800);
     expect(dirs(), 'released: no further Step').toEqual(['Face:North', 'North', 'North']);
   });
 
@@ -5244,19 +5280,21 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     frame(1020);
     expect(dirs(), 'releasing the D-pad sends nothing').toEqual(['Face:North']);
     ackAllNorth(1050, 6, 'North');
-    frame(1160);
+    frame(1200);
     expect(dirs(), 'the stick still holds North: the walk continues').toEqual([
       'Face:North',
       'North',
     ]);
-    ackAllNorth(1200, 6, 'North');
-    frame(1210);
-    expect(dirs()).toEqual(['Face:North', 'North', 'North']);
-    ackAllNorth(1250, 6, 'North');
-    pad.axes[1] = 0;
-    frame(1260);
+    ackAllNorth(1210, 6, 'North');
     frame(1400);
+    expect(dirs()).toEqual(['Face:North', 'North', 'North']);
+    ackAllNorth(1410, 6, 'North');
+    // Every call answered: a direction still held would send its next Step on the frame at 1600.
+    await answerSends();
+    pad.axes[1] = 0;
+    frame(1420);
     frame(1600);
+    frame(1800);
     expect(dirs(), 'the last holder let go: the walk ended').toEqual([
       'Face:North',
       'North',
@@ -5277,19 +5315,21 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     expect(dirs(), 'the pad press of the held direction sends nothing').toEqual(['Face:North']);
     fire('keyup', 'KeyW', 1020);
     ackAllNorth(1050, 6, 'North');
-    frame(1160);
+    frame(1200);
     expect(dirs(), 'the pad still holds North: the walk continues').toEqual([
       'Face:North',
       'North',
     ]);
-    ackAllNorth(1200, 6, 'North');
-    frame(1210);
-    expect(dirs()).toEqual(['Face:North', 'North', 'North']);
-    ackAllNorth(1250, 6, 'North');
-    lift(PADI.Up);
-    frame(1260);
+    ackAllNorth(1210, 6, 'North');
     frame(1400);
+    expect(dirs()).toEqual(['Face:North', 'North', 'North']);
+    ackAllNorth(1410, 6, 'North');
+    // Every call answered: a direction still held would send its next Step on the frame at 1600.
+    await answerSends();
+    lift(PADI.Up);
+    frame(1420);
     frame(1600);
+    frame(1800);
     expect(dirs(), 'the pad was the last holder: the walk ended').toEqual([
       'Face:North',
       'North',
@@ -5310,15 +5350,17 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     lift(PADI.Up);
     frame(1020);
     ackAllNorth(1050, 6, 'North');
-    frame(1160);
+    frame(1200);
     expect(dirs(), 'W still holds North: the walk continues').toEqual(['Face:North', 'North']);
-    ackAllNorth(1200, 6, 'North');
-    frame(1210);
-    expect(dirs()).toEqual(['Face:North', 'North', 'North']);
-    ackAllNorth(1250, 6, 'North');
-    fire('keyup', 'KeyW', 1260);
+    ackAllNorth(1210, 6, 'North');
     frame(1400);
+    expect(dirs()).toEqual(['Face:North', 'North', 'North']);
+    ackAllNorth(1410, 6, 'North');
+    // Every call answered: a direction still held would send its next Step on the frame at 1600.
+    await answerSends();
+    fire('keyup', 'KeyW', 1420);
     frame(1600);
+    frame(1800);
     expect(dirs(), 'W was the last holder: the walk ended').toEqual([
       'Face:North',
       'North',
@@ -5489,33 +5531,34 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     frame(1000);
     expect(dirs(), 'precondition: the press sent its Face').toEqual(['Face:North']);
     ackAllNorth(1050, Y0, 'North');
-    frame(1160);
+    frame(1200);
     expect(dirs(), 'precondition: the pad walks').toEqual(['Face:North', 'North']);
 
-    // Every ack below lands while no hold is committed (after the blur, the keyup, or within
-    // HOLD_COMMIT_MS of a press): an ack under a committed hold diverges from the predictor, and
-    // the batch's reconcile emitter re-issues the held Step, which is not this case's subject.
+    // Every ack below names the tile the predictor holds, so no batch corrects the walk. The
+    // Step's slot ends at 1400: an Up still counted as held WOULD send on that frame.
     window.dispatchEvent(new Event('blur'));
     expect(ns.held.active(), 'the blur emptied the held set').toBeUndefined();
     ackAllNorth(1205, Y0, 'North');
     for (const t of [1210, 1300, 1400, 1600]) frame(t);
     expect(dirs(), 'Up is still held: no Face, no Step').toEqual(['Face:North', 'North']);
 
-    // A fresh W walk; the pad's Up released under it must not end it.
+    // A fresh W walk (its press's slot runs 1650 to 1850); the pad's Up released under it must
+    // not end it.
     fire('keydown', 'KeyW', 1650);
     expect(dirs(), 'precondition: W sent its Face').toEqual(['Face:North', 'North', 'Face:North']);
     ackAllNorth(1660, Y0, 'North');
+    await answerSends();
     lift(PADI.Up);
     frame(1700);
-    frame(1650 + HOLD_COMMIT_MS + 10);
+    frame(1850);
     expect(dirs(), 'W walks on: the latched pad owed no release').toEqual([
       'Face:North',
       'North',
       'Face:North',
       'North',
     ]);
-    fire('keyup', 'KeyW', 1830);
-    ackAllNorth(1835, Y0, 'North');
+    fire('keyup', 'KeyW', 1860);
+    ackAllNorth(1865, Y0, 'North');
     frame(1900);
     frame(2100);
     expect(dirs(), 'precondition: the keyup ended the W walk').toHaveLength(4);
@@ -5530,7 +5573,7 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
       'Face:North',
     ]);
     ackAllNorth(2210, Y0, 'North');
-    frame(2200 + HOLD_COMMIT_MS + 10);
+    frame(2400);
     expect(dirs(), 'and the walk resumes').toHaveLength(6);
     expect(dirs().at(-1)).toBe('North');
     lift(PADI.Up);
@@ -5549,12 +5592,11 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     frame(1000);
     expect(dirs(), 'precondition: the stick sent its Face').toEqual(['Face:North']);
     ackAllNorth(1050, Y0, 'North');
-    frame(1160);
+    frame(1200);
     expect(dirs(), 'precondition: the stick walks').toEqual(['Face:North', 'North']);
 
-    // Every ack below lands while no hold is committed (after the hidden tab, the keyup, or within
-    // HOLD_COMMIT_MS of a press): an ack under a committed hold diverges from the predictor, and
-    // the batch's reconcile emitter re-issues the held Step, which is not this case's subject.
+    // Every ack below names the tile the predictor holds, so no batch corrects the walk. The
+    // Step's slot ends at 1400: a stick still counted as held WOULD send on that frame.
     setVisibility('hidden');
     document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
     setVisibility('visible');
@@ -5565,17 +5607,18 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
 
     fire('keydown', 'KeyW', 1650);
     ackAllNorth(1660, Y0, 'North');
+    await answerSends();
     pad.axes[1] = 0;
     frame(1700);
-    frame(1650 + HOLD_COMMIT_MS + 10);
+    frame(1850);
     expect(dirs(), 'W walks on: the latched stick owed no release').toEqual([
       'Face:North',
       'North',
       'Face:North',
       'North',
     ]);
-    fire('keyup', 'KeyW', 1830);
-    ackAllNorth(1835, Y0, 'North');
+    fire('keyup', 'KeyW', 1860);
+    ackAllNorth(1865, Y0, 'North');
     frame(1900);
     frame(2100);
     expect(dirs()).toHaveLength(4);
@@ -5717,14 +5760,13 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     hold(PADI.Up);
     frame(1000);
     ackAllNorth(1050, 7, 'North');
-    frame(1160);
+    frame(1200);
     expect(dirs(), 'precondition: the pad walks').toEqual(['Face:North', 'North']);
 
-    // The ack lands under the gate, where the batch's reconcile emitter sends nothing (an ack under
-    // a live committed hold would re-issue its Step). It leaves the server owing nothing, so a held
-    // set the gated frames failed to clear would walk on the first frame after the lift.
+    // The Step's slot ends at 1400, with one Step unanswered, so a held set the gated frames
+    // failed to clear would walk on the first frame after the lift.
     H.sessionState = 'expired';
-    ackAllNorth(1200, 7, 'North');
+    ackAllNorth(1205, 7, 'North');
     frame(1210);
     frame(1300);
     expect(dirs(), 'gated: nothing').toEqual(['Face:North', 'North']);
@@ -5760,12 +5802,13 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     ackAllNorth(1760, 7, 'North');
     lift(PADI.Up);
     frame(1800);
-    frame(1750 + HOLD_COMMIT_MS + 10);
+    // The W press's slot runs 1750 to 1950: the frame on its end sends the continuation Step.
+    frame(1950);
     expect(dirs(), 'W walks on: the pad released under it owed nothing').toEqual([
       'Face:North',
       'North',
     ]);
-    fire('keyup', 'KeyW', 1930);
+    fire('keyup', 'KeyW', 1960);
     hold(PADI.Up);
     frame(2000);
     expect(dirs(), 'a fresh pad press sends one Face').toEqual([
@@ -5783,12 +5826,12 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     fire('keydown', 'KeyW', 1000);
     ackAllNorth(1050, 7, 'North');
     frame(1160);
+    frame(1200);
     expect(dirs(), 'precondition: W walks').toEqual(['Face:North', 'North']);
-    // The ack lands under the gate, where the batch's reconcile emitter sends nothing (an ack under
-    // a live committed hold would re-issue its Step). It leaves the server owing nothing, so a held
-    // set the gated frames failed to clear would walk on the first frame after the lift.
+    // The Step's slot ends at 1400, with one Step unanswered, so a held set the gated frames
+    // failed to clear would walk on the first frame after the lift.
     H.sessionState = 'expired';
-    ackAllNorth(1200, 7, 'North');
+    ackAllNorth(1205, 7, 'North');
     frame(1210);
     frame(1300);
     H.sessionState = 'hidden';
@@ -6249,9 +6292,10 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     expect(dirs(), 'the press sent its Face').toEqual(['Face:North']);
     frame(down + 1);
     ackAllNorth(down + 10, 6, 'North');
-    frame(down + HOLD_COMMIT_MS + 10);
+    // The press's slot lasts 200 ms: the frame on its end sends the continuation Step.
+    frame(down + 200);
     expect(dirs(), 'the key is still held: the walk continues').toEqual(['Face:North', 'North']);
-    gateAt = down + HOLD_COMMIT_MS + 10;
+    gateAt = down + 200;
     fire('keyup', 'KeyW', gateAt + 5);
   });
 
@@ -6414,18 +6458,20 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     fire('keydown', 'KeyW', 1020);
     expect(dirs(), 'W sends its Face').toEqual(['Face:North']);
     ackAllNorth(1050, 7, 'North');
+    // The press's slot runs 1020 to 1220 and the Step's 1220 to 1420: the frame on the first end
+    // sends the Step, and a W still held would send another on the second.
     frame(1180);
+    frame(1220);
     expect(dirs(), 'and walks').toEqual(['Face:North', 'North']);
-    // Acked after the keyup: an ack under the live committed hold would make the batch's reconcile
-    // emitter re-issue the held Step.
-    fire('keyup', 'KeyW', 1195);
-    ackAllNorth(1196, 7, 'North');
+    fire('keyup', 'KeyW', 1230);
+    ackAllNorth(1231, 7, 'North');
     frame(1300);
+    frame(1420);
     expect(dirs(), 'and stops at its keyup').toEqual(['Face:North', 'North']);
 
     const startChip = document.querySelector('#hint-bar [data-button="Start"]');
     if (startChip === null) throw new Error('the Start chip is not in the shell');
-    clock.t = 1400;
+    clock.t = 1450;
     startChip.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     expect(stack(), 'a pointer press acts: the Start chip opened the menu').toEqual(PAD_MENU);
     tapKey('Escape', 1500);
@@ -6464,9 +6510,9 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     playsOnKeysAndPointer();
   });
 
-  it('with navigator.getGamepads throwing on every call the keyboard walks a Step per frame over five frames, and the error ring holds exactly one gamepad record [gp-2.6]', async () => {
+  it('with navigator.getGamepads throwing on every call the keyboard walks a Step at each of five slot ends, and the error ring holds exactly one gamepad record [gp-2.6]', async () => {
     // WRONG IMPL KILLED: a pad that never reads the API (no record), a fault reported once per frame
-    // (five records), one reported through the frame's own catch (a `frame: ` record) or never
+    // (six records), one reported through the frame's own catch (a `frame: ` record) or never
     // installed in the ring (console only), and a throw that stops the frame before the
     // continuation (the keyboard walk would stall).
     await bootReady();
@@ -6480,12 +6526,16 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     server(1000, { x: 2, y: 7, ack: 0, facing: 'North' });
     fire('keydown', 'KeyW', 1000);
     ackAllNorth(1050, 7, 'North');
+    // The press's slot ends at 1200 and each Step's 200 ms after the one before. The first frame
+    // draws the avatar; each of the five after it runs on a slot end, every earlier call acked
+    // and answered.
     frame(1160);
-    for (let i = 1; i <= 4; i += 1) {
-      ackAllNorth(1150 + i * 50, 7, 'North');
-      frame(1160 + i * 50);
+    for (let i = 1; i <= 5; i += 1) {
+      await answerSends();
+      frame(1000 + i * 200);
+      ackAllNorth(1010 + i * 200, 7, 'North');
     }
-    expect(dirs(), 'the keyboard took one Step on each of the five frames').toEqual([
+    expect(dirs(), 'the keyboard took one Step on each of the five slot-end frames').toEqual([
       'Face:North',
       'North',
       'North',
@@ -6500,7 +6550,7 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
       'exactly one record carries the fault',
     ).toEqual(['uncaught']);
     expect(faults[0]?.message.startsWith('gamepad: '), 'tagged as the gamepad`s').toBe(true);
-    fire('keyup', 'KeyW', 1500);
+    fire('keyup', 'KeyW', 2050);
   });
 
   it('a throwing navigator.getGamepads, then a working pad whose press acts, then a throwing one again leaves exactly one gamepad record [gp-2.6]', async () => {
@@ -6580,7 +6630,7 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     hold(PADI.Up);
     frame(1000);
     ackAllNorth(1050, 7, 'North');
-    frame(1160);
+    frame(1200);
     expect(dirs(), 'precondition: the pad walks').toEqual(['Face:North', 'North']);
     const outside = document.createElement('button');
     document.body.appendChild(outside);
@@ -6588,9 +6638,8 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     expect(document.activeElement, 'precondition: focus moved outside').toBe(outside);
     lift(PADI.Up);
     frame(1210);
-    // Acked after the release frame, so the server owes nothing from here: an Up still held (its
-    // release dropped) would be re-issued by this batch's reconcile emitter and continued by the
-    // frames below; a released one sends nothing.
+    // The Step's slot ends at 1400, with one Step unanswered: an Up still held (its release
+    // dropped) would send on the frames below; a released one sends nothing.
     ackAllNorth(1220, 7, 'North');
     frame(1400);
     frame(1600);
@@ -6641,16 +6690,15 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     );
     fire('keydown', 'KeyW', 1050);
     expect(dirs(), 'precondition: W sends its Face').toEqual(['Face:North']);
-    // Acked within HOLD_COMMIT_MS of the press: no committed hold is live, so the batch's reconcile
-    // emitter sends nothing.
     ackAllNorth(1060, 7, 'North');
     letGo(pad);
     frame(1100);
     expect(dirs(), 'the release of the ignored press sends nothing').toEqual(['Face:North']);
-    frame(1050 + HOLD_COMMIT_MS + 10);
+    // The W press's slot runs 1050 to 1250 and the Step's 1250 to 1450.
+    frame(1250);
     expect(dirs(), 'W is still held: its continuation Step comes').toEqual(['Face:North', 'North']);
-    fire('keyup', 'KeyW', 1220);
-    ackAllNorth(1225, 7, 'North');
+    fire('keyup', 'KeyW', 1260);
+    ackAllNorth(1265, 7, 'North');
     frame(1300);
     frame(1500);
     expect(dirs(), 'the keyup ends the walk').toEqual(['Face:North', 'North']);

@@ -2273,7 +2273,6 @@ fn bn_side_b_of_an_ongoing_pvp_battle_is_blocked_everywhere() {
                 action: game_core::ActionState::Idle,
                 move_started_at_ms: 0,
                 sprite_id: 0,
-                move_queue: vec![],
                 acked_seq: 0,
                 written_at_ms: 0,
                 held: false,

@@ -35,7 +35,6 @@ import {
   wasmPkgWalkingMock,
   worldRendererMock,
 } from '../test-util/mainBootHarness';
-import type { WasmMoveInput } from './convert/convert';
 import type { ConnectionOptions } from './net/connection';
 import type { StoreBattleChallenge, StoreTradeSession } from './net/store';
 import { tf } from './ui/i18n/resolver';
@@ -180,7 +179,6 @@ function batch(): void {
       facing: 'East',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(H.sends.length),
       writtenAtMs: 0n,
       held: false,
@@ -366,15 +364,19 @@ describe('RT extra (ctl-13)', { sequential: true }, () => {
         frame(300);
       }
     };
+    // The connection stub never answers an enqueueMove, and the sender holds a third Step while
+    // two are unanswered. The control takes the press's Face and ONE Step, so a walk that
+    // outlived the sheet has a Step it can still send on every pump below.
     down('KeyD');
-    pump();
     const n0 = H.sends.length;
-    pump();
-    expect(H.sends.length, 'CONTROL: a held key keeps walking').toBeGreaterThan(n0);
+    expect(n0, 'precondition: the press sent its Face').toBe(1);
+    batch();
+    frame(300);
+    expect(H.sends.length, 'CONTROL: a held key keeps walking').toBe(n0 + 1);
+    const n1 = H.sends.length;
     down(Y);
     pump();
     expect(sheetShown()).toBe(true);
-    const n1 = H.sends.length;
     pump();
     expect(H.sends.length, 'no walk under the sheet').toBe(n1);
     press(B);

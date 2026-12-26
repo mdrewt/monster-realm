@@ -22,7 +22,8 @@ export const METRIC_RECONCILE = 'mr_client_reconcile';
 export const METRIC_RECONCILE_CORRECTION = 'mr_client_reconcile_correction';
 /** Server-rejected movement intents that dropped a predicted op (visible rubber-band). */
 export const METRIC_INTENT_REJECT = 'mr_client_intent_reject';
-/** How far in the past the worst remote character is rendered (adaptive interp delay). */
+/** How far in the past the remote characters of the drawn zone are rendered (Delta + the flat
+ *  buffer). */
 export const METRIC_INTERP_GAP_MS = 'mr_client_interp_gap_ms';
 /** enqueueMove round trip: send → server Ok → promise settle. */
 export const METRIC_REDUCER_RTT_MS = 'mr_client_reducer_rtt_ms';

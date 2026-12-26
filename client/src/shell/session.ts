@@ -29,7 +29,7 @@ import { reduceErrorMessage } from '../ui/statusModel';
 import { STEP_MS } from './config';
 import { eventRing, reportError } from './feedback';
 
-// stepMs injected so the store can do burst detection + jitter EWMA.
+// The session's one store. It takes the tick interval and reads nothing from it.
 export const store = new AuthoritativeStore(STEP_MS);
 
 // The identity of the current connection, '' until the first join. A rebuild can mint a new one.

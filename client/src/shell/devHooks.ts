@@ -7,13 +7,12 @@
 import { Identity } from 'spacetimedb';
 import type { StoreTradeSessionOffer } from '../net/store';
 import { describeScope, INITIAL_SCOPE } from '../net/worldScope';
-import { REMOTE_WATCHER } from '../render/config';
 import type { PostStackToggles } from '../render/postStack';
 import { whyRemote } from '../render/renderResolver';
 import { activeUnitOf } from '../tactics/storeMap';
 import { ownSessions } from '../ui/tradeSessionModel';
 import { deployPanel, resultsPanel, serverClock, tacticsBattle } from './battleFrame';
-import { QUEUE_CAP, REMOTE_PLAYBACK, STEP_MS } from './config';
+import { STEP_MS } from './config';
 import { contextStack } from './frames';
 import { menuState } from './menu';
 import {
@@ -39,17 +38,15 @@ export function snapshot() {
     ready,
     identity,
     stepMs: STEP_MS,
-    queueCap: QUEUE_CAP,
     map: rawMap,
     presenceCount: store.playerCount,
     ownEntityId: store.ownEntityId(identity)?.toString() ?? null,
     ownPredictedTile: pred ? { x: pred.pos.x, y: pred.pos.y } : null,
     ownAuthTile: own ? { x: own.row.tileX, y: own.row.tileY } : null,
-    // The own row's sync columns as last applied: its zone, the published queue and the ack.
+    // The own row's sync columns as last applied: its zone and the ack.
     ownSync: own
       ? {
           zoneId: own.row.zoneId,
-          moveQueue: own.row.moveQueue,
           ackedSeq: own.row.ackedSeq.toString(),
         }
       : null,
@@ -63,8 +60,6 @@ export function snapshot() {
       tileY: c.row.tileY,
       facing: c.row.facing,
       action: c.row.action,
-      // The interpolation ring, oldest first: one entry per position the character has held.
-      history: c.snapshots.map((s) => ({ x: s.tileX, y: s.tileY })),
     })),
     // Where the last frame drew each character, in tiles, and the facing it drew it with.
     rendered: lastRendered.map((e) => ({
@@ -74,15 +69,15 @@ export function snapshot() {
       facing: e.facing,
     })),
     // Why the last frame drew a character where it did, from the resolver's own account of that
-    // frame: the rows it held with their arrival stamps (the interpolation ring, oldest first,
-    // and the newest row), the delay in use, the branch that set the position and the newest
-    // branch change. The rows are the store entry that frame read, so a row that arrives after
-    // the frame shows after the next one. `watcher` is null unless the remote was drawn by its
-    // watcher (`render/remoteTimeline.ts`): then its known moves (finished ones first, then the
-    // ones in progress or to come, the implied step among them), the implied tile, `held` and
-    // what set it, the stamps of the newest row and event, and the frame's Delta, render-time
-    // target and render time. Null for an id the last frame did not draw, and for a
-    // character drawn from the slide clock (the own character once it has a predicted state).
+    // frame: the newest row it held with its arrival stamp, the delay in use, the branch that set
+    // the position and the newest branch change. The row is the store entry that frame read, so
+    // a row that arrives after the frame shows after the next one. `watcher` is null unless the
+    // remote was drawn by its watcher (`render/remoteTimeline.ts`): then its known moves
+    // (finished ones first, then the ones in progress or to come, the implied step among them),
+    // the implied tile, `held` and what set it, the stamps of the newest row and event, and the
+    // frame's Delta, render-time target and render time. Null for an id the last frame did not
+    // draw, and for a character drawn from the slide clock (the own character once it has a
+    // predicted state).
     // The id is matched as the exact decimal string `characters[].entityId` hands out: any other
     // spelling or type is an id the frame did not draw.
     why: (entityId: string) => {
@@ -91,12 +86,6 @@ export function snapshot() {
       if (account === undefined) return null;
       const { character, delayMs, branch, lastCause, watcher } = account;
       return {
-        rows: character.snapshots.map((s) => ({
-          tileX: s.tileX,
-          tileY: s.tileY,
-          receivedAt: s.receivedAt,
-          writtenAtMs: s.writtenAtMs,
-        })),
         row: {
           tileX: character.row.tileX,
           tileY: character.row.tileY,
@@ -154,14 +143,14 @@ export function snapshot() {
       }));
     },
     // The server clock: the offset (server time minus `performance.now()`), Delta read at the
-    // world frame's length (null before the first write sample), the write samples taken, the
-    // playback in use and whether remotes are drawn by their watchers.
+    // world frame's length (null before the first write sample) and the write samples taken.
+    // `watcher` is always 'on': every build draws its remotes by their watchers, and the
+    // overnight runner (scripts/net-experiment/page.mjs) records the value with each cell.
     clock: () => ({
       offsetMs: serverClock.offsetMs(),
       deltaMs: serverClock.deltaMs(frameMs()) ?? null,
       samples: serverClock.sampleCount(),
-      playback: REMOTE_PLAYBACK,
-      watcher: REMOTE_WATCHER,
+      watcher: 'on' as const,
     }),
     monsterCount: store.monsterCount,
     battleCount: store.battleCount,

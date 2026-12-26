@@ -8,11 +8,10 @@
  *   - boot: connect() receives the real store and the status line surfaces onError;
  *   - keydown sends one enqueueMove (a Face; the rows face East, so an ArrowRight press steps),
  *     and a second key for a held direction does not;
- *   - both continuation emitters (frame loop and reconcile divergence) respect the
- *     hold-commit threshold (mvi) and the outstanding-steps gate (nh2);
+ *   - the frame loop's held Step respects the hold-commit threshold (mvi);
  *   - the post-warp seq floor, and same-epoch rejection repair (nh3);
  *   - a held key survives a warp rebuild but not a reconnect (nh5);
- *   - an input sent on a dropped socket is not owed after the reconnect.
+ *   - inputs sent on a dropped socket hold nothing after the reconnect.
  *
  * Harness: the main.reducedMotionWiring.test.ts pattern (vi.resetModules + a fresh
  * import per test, recorded window/document listeners detached in afterEach, a
@@ -29,7 +28,6 @@ import {
   telemetryMock,
   wasmPkgWalkingMock,
 } from '../test-util/mainBootHarness';
-import type { WasmMoveInput } from './convert/convert';
 import type { Connection, ConnectionOptions } from './net/connection';
 import type { ResolveInput } from './render/renderResolver';
 
@@ -226,7 +224,6 @@ function server(
     y: number;
     ack: number;
     zone?: number;
-    queue?: WasmMoveInput[];
     facing?: 'North' | 'South' | 'East' | 'West';
   },
 ): void {
@@ -248,7 +245,6 @@ function server(
       facing: s.facing ?? 'East',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: s.queue ?? [],
       ackedSeq: BigInt(s.ack),
       writtenAtMs: 0n,
       held: false,
@@ -351,8 +347,8 @@ describe('main.ts boot + movement wiring (runtime)', { sequential: true }, () =>
   it('a movement keydown from a character facing another way sends ONE Face and the predictor turns it on its tile', async () => {
     // WRONG IMPL KILLED: a press that sends Step (the predictor would walk to (3, 2)), a predictor
     // or rule that treats every Face as a step, and one that drops the Face without turning (the
-    // facing would stay North). BOOT-MOVE's twin from a row facing North: the batch at 1000
-    // rebases the baseline to 600, so the Face is due at 800 and the frame at 1010 drains it.
+    // facing would stay North). BOOT-MOVE's twin from a row facing North: the Face's slot starts
+    // at the press, so the frame at 1010 draws the turn.
     await bootReady();
     server(1000, { x: 2, y: 2, ack: 0, facing: 'North' });
     key('ArrowRight', 1000);
@@ -379,55 +375,20 @@ describe('main.ts boot + movement wiring (runtime)', { sequential: true }, () =>
     expect(H.sends.map((s) => s.seq)).toEqual([1n, 2n]);
   });
 
-  it('MVI-FRAME: the frame-loop continuation waits for the hold-commit threshold', async () => {
+  it('MVI-FRAME: the frame loop`s held Step waits for the hold-commit threshold', async () => {
     await bootReady();
     server(1000, { x: 2, y: 2, ack: 0 });
     key('ArrowRight', 1000);
-    server(1050, { x: 3, y: 2, ack: 1 }); // acked, nothing outstanding
+    // The server refused the press's step: the correction leaves the chain with no slot, so only
+    // the threshold holds the next Step back (an accepted step holds it until its slide ends).
+    server(1050, { x: 2, y: 2, ack: 1 });
     frame(1100);
     frame(1149);
-    expect(H.sends, 'held < 150 ms is still a tap: no continuation').toHaveLength(1);
+    expect(H.sends, 'held < 150 ms is still a tap: no held Step').toHaveLength(1);
     frame(1150);
-    // np-c2 (named intentional change): the press's Face of East (the row faces East, so it
-    // stepped), then the continuation's Step. Was: ['East', 'East'].
+    // The press's Face of East, then the held Step.
     expect(H.sends.map(step)).toEqual(['Face:East', 'East']);
     expect(H.sends[1].seq).toBe(2n);
-  });
-
-  it('NH2-FRAME: the frame-loop continuation is gated while the server still owes a step', async () => {
-    await bootReady();
-    server(1000, { x: 2, y: 2, ack: 0 });
-    key('ArrowRight', 1000);
-    frame(1200); // committed and drained, but seq 1 is unacked
-    frame(1400);
-    expect(H.sends).toHaveLength(1);
-    server(1450, { x: 3, y: 2, ack: 1 });
-    frame(1460);
-    // np-c2 (named intentional change): the press's Face of East (the row faces East, so it
-    // stepped), then the continuation's Step. Was: ['East', 'East'].
-    expect(H.sends.map(step)).toEqual(['Face:East', 'East']);
-  });
-
-  it('MVI-RECONCILE: a divergence re-issue waits for the hold-commit threshold too', async () => {
-    await bootReady();
-    server(1000, { x: 2, y: 2, ack: 0 });
-    key('ArrowRight', 1000);
-    frame(1010); // predicted (3,2)
-    server(1050, { x: 2, y: 2, ack: 1 }); // pullback: diverged, but held only 50 ms
-    expect(H.sends).toHaveLength(1);
-  });
-
-  it('NH2-RECONCILE: a committed divergence re-issues once; an owed server queue blocks it', async () => {
-    await bootReady();
-    server(1000, { x: 2, y: 2, ack: 0 });
-    key('ArrowRight', 1000);
-    frame(1010);
-    server(1200, { x: 2, y: 2, ack: 1, queue: [{ Step: 'North' }] }); // diverged, 1 step owed
-    expect(H.sends, 'outstanding authoritative step must block the re-issue').toHaveLength(1);
-    server(1210, { x: 2, y: 2, ack: 1 }); // queue drained server-side: now diverged + free
-    // np-c2 (named intentional change): the press's Face of East (the row faces East, so the
-    // predictor stepped it to (3, 2)), then the divergence re-issue's Step. Was: ['East', 'East'].
-    expect(H.sends.map(step)).toEqual(['Face:East', 'East']);
   });
 
   it('NH3-SAME-EPOCH: a rejected move is dropped and the prediction snaps back to the server, silently', async () => {
@@ -452,9 +413,11 @@ describe('main.ts boot + movement wiring (runtime)', { sequential: true }, () =>
     server(1000, { x: 2, y: 2, ack: 0 });
     key('ArrowRight', 1000);
     key('ArrowRight', 1001, 'keyup');
-    // np-c2 (named intentional change): the warp row faces North, so the post-warp ArrowUp press (a
-    // Face of North) steps to (5, 4) exactly as a Step did; the subject is the seq floor, not the
-    // turn. Was: the warp row faced East (the default).
+    // The press's move is drawn, on the tile a frame first sees: no slide is running, so the
+    // warp's zone switch is made at once.
+    frame(1010);
+    // The warp row faces North, so the post-warp ArrowUp press (a Face of North) steps to
+    // (5, 4); the subject is the seq floor, not the turn.
     server(1100, { zone: 1, x: 5, y: 5, ack: 0, facing: 'North' }); // warp while seq 1 in flight
     key('ArrowUp', 1110);
     expect(H.sends.map((s) => s.seq)).toEqual([1n, 2n]);
@@ -474,71 +437,14 @@ describe('main.ts boot + movement wiring (runtime)', { sequential: true }, () =>
     key('ArrowRight', 1000);
     server(1100, { x: 3, y: 2, ack: 1 });
     server(1300, { zone: 1, x: 5, y: 5, ack: 1 }); // warp; no frame ran since the press
+    // The first frame makes the zone switch and draws the avatar in the zone entered; a held
+    // Step goes once the avatar has been drawn there.
     frame(1310);
-    // np-c2 (named intentional change): the press's Face of East (the row faces East, so it
-    // stepped), then the continuation's Step across the warp. Was: ['East', 'East'].
+    expect(H.sends.map(step), 'the frame that switches sends nothing').toEqual(['Face:East']);
+    frame(1326);
+    // The press's Face of East (the row faces East, so it stepped), then the held Step across
+    // the warp.
     expect(H.sends.map(step)).toEqual(['Face:East', 'East']);
-  });
-
-  it('OWED-FRAME: an input in flight across a warp keeps the frame-loop continuation shut until the row acks it', async () => {
-    await bootReady();
-    server(1000, { x: 2, y: 2, ack: 0 });
-    key('ArrowRight', 1000);
-    // The NH5-WARP shape, except the warp row does NOT ack seq 1: it is still on the wire.
-    server(1300, { zone: 1, x: 5, y: 5, ack: 0 });
-    frame(1310);
-    frame(1500);
-    expect(
-      H.sends,
-      'the rebuilt predictor reads nothing outstanding, but seq 1 is still owed',
-    ).toHaveLength(1);
-    server(1510, { zone: 1, x: 5, y: 5, ack: 1, queue: [{ Step: 'East' }] });
-    frame(1520);
-    expect(H.sends, 'acked, and now the server queue holds the step').toHaveLength(1);
-    server(1700, { zone: 1, x: 6, y: 5, ack: 1 });
-    frame(1710);
-    // np-c2 (named intentional change): the press's Face of East, then the continuation's Step.
-    // Was: ['East', 'East'].
-    expect(H.sends.map(step)).toEqual(['Face:East', 'East']);
-    expect(H.sends[1].seq, 'the continuation is issued above the in-flight seq').toBe(2n);
-  });
-
-  it('OWED-REJECT: a rejection of the in-flight input settles it, even though its predictor is gone', async () => {
-    await bootReady();
-    server(1000, { x: 2, y: 2, ack: 0 });
-    key('ArrowRight', 1000);
-    server(1300, { zone: 1, x: 5, y: 5, ack: 0 });
-    frame(1310);
-    expect(H.sends).toHaveLength(1);
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    H.sends[0].reject(new Error('rejected')); // addressed to the pre-warp predictor
-    await flushMicrotasks();
-    frame(1320);
-    // np-c2 (named intentional change): the press's Face of East, then the continuation's Step.
-    // Was: ['East', 'East'].
-    expect(
-      H.sends.map(step),
-      'nothing is owed once the call has rejected, so the held key continues',
-    ).toEqual(['Face:East', 'East']);
-  });
-
-  it('OWED-RECONCILE: the divergence re-issue stays shut while an input is owed', async () => {
-    await bootReady();
-    server(1000, { x: 2, y: 2, ack: 0 });
-    key('ArrowRight', 1000);
-    server(1300, { zone: 1, x: 5, y: 5, ack: 0 }); // warp; seq 1 in flight
-    frame(1310);
-    // A server reposition the client did not predict: diverged, the hold is committed and
-    // the rebuilt predictor has nothing outstanding — only the owed input blocks.
-    server(1320, { zone: 1, x: 7, y: 5, ack: 0 });
-    expect(H.sends, 'diverged with an input still owed: no re-issue').toHaveLength(1);
-    server(1330, { zone: 1, x: 9, y: 5, ack: 1 });
-    // np-c2 (named intentional change): the press's Face of East, then the divergence re-issue's
-    // Step. Was: ['East', 'East'].
-    expect(
-      H.sends.map(step),
-      'the same divergence with the input acked re-issues from the reconcile, no frame needed',
-    ).toEqual(['Face:East', 'East']);
   });
 
   it('NH5-RECONNECT: a reconnect rebuild clears the hold (only the warp path preserves it)', async () => {
@@ -553,27 +459,27 @@ describe('main.ts boot + movement wiring (runtime)', { sequential: true }, () =>
     expect(H.sends).toHaveLength(1);
   });
 
-  it('OWED-RECONNECT: an input lost on the dropped socket is not owed on the new one', async () => {
+  it('UNSETTLED-RECONNECT: inputs lost on the dropped socket do not hold a press on the new one', async () => {
     await bootReady();
     server(1000, { x: 2, y: 2, ack: 0 });
-    key('ArrowRight', 1000); // seq 1: its call never settles, the socket drops under it
+    // Three presses whose calls never settle: the socket drops under them.
+    key('ArrowRight', 1000);
     key('ArrowRight', 1001, 'keyup');
+    key('ArrowUp', 1100);
+    key('ArrowUp', 1101, 'keyup');
+    key('ArrowRight', 1200);
+    key('ArrowRight', 1201, 'keyup');
+    expect(H.sends.map((s) => s.seq)).toEqual([1n, 2n, 3n]);
+    key('ArrowUp', 1300);
+    key('ArrowUp', 1301, 'keyup');
+    expect(H.sends, 'control: three unsettled inputs hold a fourth press').toHaveLength(3);
     opts.onReconnect(H.identity);
-    server(1300, { x: 2, y: 2, ack: 0 }); // the new connection's rows never ack seq 1
-    key('ArrowRight', 1310);
-    expect(H.sends.map((s) => s.seq)).toEqual([1n, 2n]);
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    H.sends[1].reject(new Error('rejected')); // so no ack at or above seq 1 arrives
-    await flushMicrotasks();
-    frame(1459);
-    expect(H.sends, 'held < 150 ms is still a tap: no continuation').toHaveLength(2);
-    frame(1460);
-    // np-c2 (named intentional change): the two presses' Faces of East (the rows face East), then
-    // the continuation's Step. Was: ['East', 'East', 'East'].
+    server(1400, { x: 2, y: 2, ack: 0 }); // the new connection's rows never ack them
+    key('ArrowRight', 1410);
     expect(
-      H.sends.map(step),
-      'seq 1 was sent on the dropped socket; it must not keep the held key from continuing',
-    ).toEqual(['Face:East', 'Face:East', 'East']);
-    expect(H.sends[2].seq).toBe(3n);
+      H.sends.map((s) => s.seq),
+      'the calls made on the dropped socket must not keep a press from going',
+    ).toEqual([1n, 2n, 3n, 4n]);
+    expect(step(H.sends[3])).toBe('Face:East');
   });
 });

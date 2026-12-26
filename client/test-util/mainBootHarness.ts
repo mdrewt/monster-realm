@@ -78,19 +78,7 @@ export function frame(t: number): void {
 
 // --- vi.mock factory bodies ------------------------------------------------------------------
 
-// --- the movement sender and the dated movement rule ---------------------------------------------
-
-/**
- * Select the ack-paced movement sender for this module graph unless the test chose one.
- * `shell/config.ts` reads `VITE_MR_MOVE_SENDER` once, when it evaluates, and it imports the wasm
- * pkg first: so a wasm `vi.mock` factory that calls this runs before that read, in every registry
- * (the factory re-runs after `vi.resetModules()`, and an `afterEach` `vi.unstubAllEnvs()` only
- * clears a value the next registry's factory sets again). A test that stubs the variable itself
- * before importing (for example to 'cadence') keeps its choice.
- */
-export function pinAckSenderUnlessChosen(): void {
-  if (process.env.VITE_MR_MOVE_SENDER === undefined) vi.stubEnv('VITE_MR_MOVE_SENDER', 'ack');
-}
+// --- the dated movement rule ---------------------------------------------------------------------
 
 type DatedSlot = { start_ms: number; dur_ms: number };
 type FakeMoveInput = 'Jump' | { Step: string } | { Face: string };
@@ -216,7 +204,6 @@ export function wasmPkgWalkingMock(
     East: [1, 0],
     West: [-1, 0],
   };
-  pinAckSenderUnlessChosen();
   const apply_move = (
     state: { pos: { x: number; y: number }; facing: string },
     input: 'Jump' | { Step: string } | { Face: string },
@@ -246,7 +233,6 @@ export function wasmPkgWalkingMock(
     // qf-3: named fixture change: the care-readiness export (`-> i64` crosses as a BigInt).
     care_remaining_ms: opts.careRemaining ?? ((): bigint => 0n),
     deletion_grace_ms_default: () => 1n,
-    move_queue_cap: () => 4,
     party_size: () => 3,
     party_slot_none: () => 255,
     // The protocol this client speaks.
@@ -279,7 +265,6 @@ export function wasmPkgWalkingMock(
 export function wasmPkgStubMock(opts: { interact?: InteractStub; grace?: () => bigint } = {}) {
   const SIDE = 3;
   const grid = (v: boolean): boolean[] => Array.from({ length: SIDE * SIDE }, () => v);
-  pinAckSenderUnlessChosen();
   return {
     apply_move: () => ({}),
     ...datedMoveWasmFakes(() => ({})),
@@ -288,7 +273,6 @@ export function wasmPkgStubMock(opts: { interact?: InteractStub; grace?: () => b
     care_remaining_ms: (): bigint => 0n,
     // `-> i64` crosses as a BigInt, so the stub is `1n`, not `1`.
     deletion_grace_ms_default: opts.grace ?? (() => 1n),
-    move_queue_cap: () => 4,
     party_size: () => 3,
     party_slot_none: () => 255,
     // The protocol this client speaks.
@@ -322,7 +306,6 @@ export function wasmPkgStubMock(opts: { interact?: InteractStub; grace?: () => b
 export function wasmPkgIdentityMoveMock(opts: { interact?: InteractStub } = {}) {
   const SIDE = 8;
   const grid = (v: boolean): boolean[] => Array.from({ length: SIDE * SIDE }, () => v);
-  pinAckSenderUnlessChosen();
   return {
     apply_move: (state: unknown) => state,
     ...datedMoveWasmFakes((state: unknown) => state),
@@ -330,7 +313,6 @@ export function wasmPkgIdentityMoveMock(opts: { interact?: InteractStub } = {}) 
     // qf-3: named fixture change: the care-readiness export, always ready (0n).
     care_remaining_ms: (): bigint => 0n,
     deletion_grace_ms_default: () => 1n,
-    move_queue_cap: () => 4,
     party_size: () => 3,
     party_slot_none: () => 255,
     // The protocol this client speaks.

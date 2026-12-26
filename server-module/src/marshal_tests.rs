@@ -16,7 +16,6 @@ fn row() -> Character {
         action: ActionState::Walking,
         move_started_at_ms: 123,
         sprite_id: 0,
-        move_queue: Vec::new(),
         acked_seq: 0,
         written_at_ms: 0,
         held: false,

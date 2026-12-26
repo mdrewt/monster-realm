@@ -19,7 +19,6 @@ import { safeTile, walkPath } from './controls';
 // `window.__game()`:
 //   worldScope              the character query sets the live connection holds, and `settled`
 //   characters[].zoneId     the store's rows, each with its zone
-//   characters[].history    a remote's interpolation ring, oldest first
 //   rendered[]              the entities the frame loop drew on its last frame
 //   presenceCount           the `player` rows held
 //
@@ -57,7 +56,7 @@ interface Snap {
   ownEntityId: string | null;
   ownAuthTile: Tile | null;
   presenceCount: number;
-  characters: { entityId: string; zoneId: number; tileX: number; tileY: number; history: Tile[] }[];
+  characters: { entityId: string; zoneId: number; tileX: number; tileY: number }[];
   rendered: { entityId: string }[];
   worldScope: ScopeSnap;
 }
@@ -68,10 +67,9 @@ interface WarpFrame {
   /** The zone of the watched character's row, or null when the store does not hold it. */
   otherZone: number | null;
 }
-/** One animation frame of the watcher: the walker's row and ring as the watcher holds them. */
+/** One animation frame of the watcher: the walker's row as the watcher holds it. */
 interface Frame {
   tile: Tile;
-  history: Tile[];
 }
 
 const WARP: Tile = { x: 1, y: 5 };
@@ -434,7 +432,7 @@ test.describe
       expect((await snap(a)).presenceCount).toBe(2);
     });
 
-    test('B walks in zone 1 while A comes into range of the warp and then warps in: A holds every tile of the rest of B`s walk in order, and its ring for B reaches four consecutive tiles', async () => {
+    test('B walks in zone 1 while A comes into range of the warp and then warps in: A holds every tile of the rest of B`s walk in order', async () => {
       // B to the west end of zone 1's y=1 row; A stands five tiles from the zone-0 warp.
       await walkColumnTo(b, 4, 'B off the warp tile');
       await walkColumnTo(b, 1, 'B to (1,1) of zone 1');
@@ -467,7 +465,7 @@ test.describe
           if (!w.__scopeRec) return;
           const c = w.__game().characters.find((x) => x.entityId === id);
           if (c !== undefined) {
-            w.__scopeFrames.push({ tile: { x: c.tileX, y: c.tileY }, history: c.history });
+            w.__scopeFrames.push({ tile: { x: c.tileX, y: c.tileY } });
           }
           requestAnimationFrame(sample);
         };
@@ -533,15 +531,6 @@ test.describe
           'tile exactly once and in order: the snapshot and the updates after it leave no gap ' +
           'and repeat no step',
       ).toEqual(Array.from({ length: end.x - first + 1 }, (_, i) => first + i));
-      const rings = frames.map((f) => f.history.map((h) => h.x));
-      const consecutive = rings.filter(
-        (r) => r.length === 4 && r.every((x, i) => i === 0 || x === (r[i - 1] as number) + 1),
-      );
-      expect(
-        consecutive.length,
-        'A`s interpolation ring for B (depth 4) must at some frame hold four consecutive tiles. ' +
-          `Rings seen: ${[...new Set(rings.map((r) => r.join(',')))].join(' | ')}`,
-      ).toBeGreaterThanOrEqual(1);
     });
 
     test('A walks to the warp with B standing in zone 1: B is held before the warp, undrawn, and is in A`s characters on the first frame A draws zone 1; the scope never leaves settled', async () => {

@@ -39,7 +39,6 @@ interface DoorHook {
   presenceCount: number;
   characters: { entityId: string; zoneId: number; tileX: number; tileY: number }[];
   rendered: { entityId: string; x: number; y: number }[];
-  clock: () => { watcher: 'on' | 'off' };
 }
 type DoorWindow = { __game: () => DoorHook };
 
@@ -149,16 +148,6 @@ async function twoPlayers(browser: Browser): Promise<{ walker: Page; watcher: Pa
     );
   }
   return { walker: pages[0] as Page, watcher: pages[1] as Page };
-}
-
-/** Skips the test unless the watcher's build draws remotes with the watcher. */
-async function skipUnlessWatcher(p: Page): Promise<void> {
-  const flag = await p.evaluate(() => (window as unknown as DoorWindow).__game().clock().watcher);
-  expect(['on', 'off'], 'the hook reports which renderer draws remotes').toContain(flag);
-  test.skip(
-    flag !== 'on',
-    'the test needs the watcher, which a build started with VITE_MR_REMOTE_WATCHER=off turns off',
-  );
 }
 
 /** Waits until the watcher holds the walker's row on `tile` and draws it at rest there. */
@@ -410,7 +399,6 @@ test.describe('remote door — the watcher draws a walk through a warp', () => {
     const browser = await chromium.launch();
     try {
       const { walker, watcher } = await twoPlayers(browser);
-      await skipUnlessWatcher(watcher);
       const w0 = await doorSnap(walker);
       const walkerId = w0.ownEntityId;
       if (walkerId === null) throw new Error('the walker has no character row');
@@ -440,7 +428,6 @@ test.describe('remote door — the watcher draws a walk through a warp', () => {
     const browser = await chromium.launch();
     try {
       const { walker, watcher } = await twoPlayers(browser);
-      await skipUnlessWatcher(watcher);
       const w0 = await doorSnap(walker);
       const walkerId = w0.ownEntityId;
       if (walkerId === null) throw new Error('the walker has no character row');
@@ -487,7 +474,6 @@ test.describe('remote door — the watcher draws a walk through a warp', () => {
     const browser = await chromium.launch();
     try {
       const { walker, watcher } = await twoPlayers(browser);
-      await skipUnlessWatcher(watcher);
       const w0 = await doorSnap(walker);
       const walkerId = w0.ownEntityId;
       if (walkerId === null) throw new Error('the walker has no character row');
@@ -645,7 +631,6 @@ test.describe('remote door — the watcher draws a walk through a warp', () => {
     const browser = await chromium.launch();
     try {
       const { walker, watcher } = await twoPlayers(browser);
-      await skipUnlessWatcher(watcher);
       const pageErrors: string[] = [];
       watcher.on('pageerror', (err) => pageErrors.push(err.message));
       const w0 = await doorSnap(walker);

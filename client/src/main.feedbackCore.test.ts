@@ -51,7 +51,6 @@ import {
   wasmPkgStubMock,
   worldRendererMock,
 } from '../test-util/mainBootHarness';
-import type { WasmMoveInput } from './convert/convert';
 import type { ConnectionOptions } from './net/connection';
 import type {
   StoreCharacter,
@@ -406,7 +405,6 @@ function placeCharacter(entityId: bigint, tileX: number, tileY: number): StoreCh
     facing: 'East',
     action: 'Idle',
     moveStartedAtMs: 0n,
-    moveQueue: [] as WasmMoveInput[],
     ackedSeq: 0n,
     writtenAtMs: 0n,
     held: false,

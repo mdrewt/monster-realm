@@ -30,7 +30,6 @@ import {
 } from '../test-util/mainBootHarness';
 import type { Connection, ConnectionOptions } from './net/connection';
 import type { AuthoritativeStore, StoreCharacter } from './net/store';
-import { adaptiveInterpDelayMs } from './render/interpolation';
 
 const H = vi.hoisted(() => ({
   identity: 'ab'.repeat(32),
@@ -172,7 +171,6 @@ function character(
     facing: 'East',
     action: 'Idle',
     moveStartedAtMs: 0n,
-    moveQueue: [],
     ackedSeq: 0n,
     writtenAtMs: 0n,
     held,
@@ -354,12 +352,22 @@ describe('main.ts draws the world once its scope has settled', { sequential: tru
     expect(storeIds()).toEqual(['40']);
     expect(renderedIds()).toEqual([]);
   });
-  it('the interp-gap sample is the worst remote of the zone being drawn; a held zone that is not drawn does not count [WS-GAP-ZONE]', async () => {
+  /** One write sample of `zoneId`, the zone being drawn, stamped at its arrival `t`: the server
+   *  clock reads local time, and every frame after it has a clock reading. */
+  async function sampleClock(zoneId: number, t: number): Promise<void> {
+    const { serverClock } = await import('./shell/battleFrame');
+    serverClock.offerRow(
+      { kind: 'update', fromZoneId: zoneId },
+      { zoneId, writtenAtMs: BigInt(t), moveStartedAtMs: BigInt(t) },
+      t,
+      zoneId,
+    );
+    expect(serverClock.sampleCount(), 'fixture: the clock took the sample').toBe(1);
+  }
+
+  it('the interp-gap sample counts the remotes of the zone being drawn; a held zone that is not drawn does not count [WS-GAP-ZONE]', async () => {
     // WRONG IMPL KILLED: the sample taken over every character in the store, or over a fixed
-    // zone: a jittery remote in the zone just left would be reported as stutter nobody sees.
-    // The adaptive playback, with the watcher off, samples the remotes' arrival gaps.
-    vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
-    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
+    // zone: a remote in the zone just left would be reported as a delay nobody sees.
     await boot();
     settled(false);
     opts.onReady(H.identity);
@@ -369,54 +377,35 @@ describe('main.ts draws the world once its scope has settled', { sequential: tru
     });
     settled(true);
     opts.onOwnWarp?.(1);
-    batch(1200, (s) => {
-      s.upsertCharacter(character(OWN, 1, 1, 5), 1200);
-      s.upsertCharacter(character(41n, 1, 3, 5), 1200);
-    });
-    // Zone 1's remote steps on the step; the zone-0 one, still held, steps off it. Only position
-    // changes feed the jitter estimate (a same-tile row does not), so both step between
-    // adjacent tiles: 41n every 200 ms (estimate 0), NPC at 1600 and 2000 (intervals 500 and
-    // 400: estimate 37.5, then 57.8125, delay 395.625 with the 80 ms flat buffer).
-    for (const [t, x] of [
-      [1400, 4],
-      [1600, 3],
-      [1800, 4],
-      [2000, 3],
-    ] as const) {
-      batch(t, (s) => s.upsertCharacter(character(41n, 1, x, 5), t));
-    }
-    batch(1600, (s) => s.upsertCharacter(character(NPC, 0, 5, 6), 1600));
-    batch(2000, (s) => s.upsertCharacter(character(NPC, 0, 4, 6), 2000));
+    batch(1200, (s) => s.upsertCharacter(character(OWN, 1, 1, 5), 1200));
+    await sampleClock(1, 1200);
 
-    const delayOf = (entityId: bigint): number => {
-      const held = Array.from(opts.store.characters()).find((c) => c.row.entityId === entityId);
-      if (held === undefined) throw new Error(`no character ${entityId}`);
-      return adaptiveInterpDelayMs(held.jitterEwma, 200);
-    };
-    expect(delayOf(NPC), 'the held zone-0 remote is the jittery one').toBeGreaterThan(delayOf(41n));
-
-    // One frame past the one-second sample window that opened at boot.
+    // A frame every 50 ms (Delta is the frame length), past the one-second sample window that
+    // opened at boot: zone 1 has no remote, and the zone-0 one, still held, is not drawn.
     expect(H.gaps).toEqual([]);
-    frame(2050);
-    expect(H.gaps).toEqual([delayOf(41n)]);
+    for (let t = 1250; t <= 2050; t += 50) frame(t);
+    expect(storeIds(), 'fixture: the zone-0 remote is still held').toEqual(['40', '7']);
+    expect(H.gaps).toEqual([undefined]);
+
+    // A remote of zone 1: the next window's sample is Delta and the flat buffer of 80 ms.
+    batch(2100, (s) => s.upsertCharacter(character(41n, 1, 3, 5), 2100));
+    for (let t = 2100; t <= 3100; t += 50) frame(t);
+    expect(H.gaps).toEqual([undefined, 50 + 80]);
   });
 
   it('a remote on a straight walk is drawn past its newest tile toward a walkable tile, and never into a wall of the drawn zone [np-a.2]', async () => {
     // WRONG IMPL KILLED: main.ts not handing the resolver a walkability predicate (never
     // continued: OPEN_WALKER never passes x = 5); a predicate that is not the drawn zone's map,
     // e.g. always true (WALL_WALKER is drawn into the wall at (6,2)).
-    // Both remotes step east in zone 0 at 1100, 1300, 1500 (x = 3, 4, 5): steps exactly 200 ms
-    // apart keep the jitter estimate at 0, the delay at 280 (200 + the flat buffer). The render
-    // clock passes 1500 at 1780; OPEN_WALKER, heading for (6,4), is then continued at one tile
-    // per 200 ms to x = 5.5 (1880) until the window ends at 2100. WALL_WALKER is heading for (6,2), a wall.
-    // The adaptive playback, with the watcher off, places these rows at their arrival times.
-    vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
-    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
+    // Both remotes step east in zone 0, their rows arriving at 1100, 1300, 1500 (x = 3, 4, 5) with
+    // the key held. Each watcher draws its known steps, then OPEN_WALKER, heading for (6,4), one
+    // implied step past (5,4). WALL_WALKER is heading for (6,2), a wall.
     await boot();
     settled(false);
     opts.onReady(H.identity);
     batch(1100, (s) => ownRows(s, 1100));
     settled(true);
+    await sampleClock(0, 1100);
     walkPair({ zoneId: 0, firstAt: 1100, openRow: 4, wallRow: 2 });
   });
 
@@ -424,11 +413,7 @@ describe('main.ts draws the world once its scope has settled', { sequential: tru
     // WRONG IMPL KILLED: a predicate built once from the map drawn at boot (zone 0). Zone 1 is
     // open at (6,2), where zone 0 has its wall, and walled at (6,4), where zone 0 is open: the
     // boot predicate holds OPEN_WALKER short of (6,2) and draws WALL_WALKER into (6,4).
-    // Same timing as the zone-0 test, shifted: steps at 1300, 1500, 1700; continued from 1980 to
-    // x = 5.5 by 2080; the window ends at 2300.
-    // The adaptive playback, with the watcher off, places these rows at their arrival times.
-    vi.stubEnv('VITE_MR_REMOTE_PLAYBACK', 'adaptive');
-    vi.stubEnv('VITE_MR_REMOTE_WATCHER', 'off');
+    // Same timing as the zone-0 test, shifted: rows at 1300, 1500, 1700.
     await boot();
     settled(false);
     opts.onReady(H.identity);
@@ -441,14 +426,16 @@ describe('main.ts draws the world once its scope has settled', { sequential: tru
     settled(false);
     frame(1250);
     settled(true);
+    await sampleClock(1, 1300);
     walkPair({ zoneId: 1, firstAt: 1300, openRow: 2, wallRow: 4 });
   });
 
   /**
-   * Two remotes in `zoneId` step east from x = 3 to 5, 200 ms apart from `firstAt` (jitter 0,
-   * delay 280): OPEN_WALKER on `openRow` toward the zone's open (6, openRow), WALL_WALKER on
-   * `wallRow` toward its wall (6, wallRow). Frames every 16 ms until 700 ms after the last step.
-   * OPEN_WALKER is continued past x = 5 (to 5.5); WALL_WALKER is never drawn past 5.
+   * Two remotes in `zoneId` step east from x = 3 to 5 with the key held, their rows arriving
+   * 200 ms apart from `firstAt`, each stamped at its arrival with its slot 50 ms before:
+   * OPEN_WALKER on `openRow` toward the zone's open (6, openRow), WALL_WALKER on `wallRow` toward
+   * its wall (6, wallRow). Frames every 16 ms until 700 ms after the last row. OPEN_WALKER is
+   * drawn past x = 5 on its one implied step (to 6 at most); WALL_WALKER is never drawn past 5.
    */
   function walkPair(o: {
     zoneId: number;
@@ -479,10 +466,16 @@ describe('main.ts draws the world once its scope has settled', { sequential: tru
     for (let t = o.firstAt + 16; t <= o.firstAt + 1100; t += 16) {
       while (next < steps.length && steps[next]![0] <= t) {
         const [at, x] = steps[next]!;
+        // Both walkers' players hold the direction: only a held walk is continued.
+        const row = (entityId: bigint, tileY: number): StoreCharacter => ({
+          ...character(entityId, o.zoneId, x, tileY, true),
+          action: 'Walking',
+          moveStartedAtMs: BigInt(at - 50),
+          writtenAtMs: BigInt(at),
+        });
         batch(at, (s) => {
-          // Both walkers' players hold the direction: only a held walk is continued.
-          s.upsertCharacter(character(OPEN_WALKER, o.zoneId, x, o.openRow, true), at);
-          s.upsertCharacter(character(WALL_WALKER, o.zoneId, x, o.wallRow, true), at);
+          s.upsertCharacter(row(OPEN_WALKER, o.openRow), at);
+          s.upsertCharacter(row(WALL_WALKER, o.wallRow), at);
         });
         next++;
       }
@@ -501,7 +494,7 @@ describe('main.ts draws the world once its scope has settled', { sequential: tru
       Math.max(...open),
       `drawn past (5,${o.openRow}) toward the open (6,${o.openRow}) of zone ${o.zoneId}`,
     ).toBeGreaterThan(5.25);
-    expect(Math.max(...open)).toBeLessThanOrEqual(5.5 + 1e-9);
+    expect(Math.max(...open), 'one implied step at most').toBeLessThanOrEqual(6 + 1e-9);
     expect(
       Math.max(...wall),
       `never drawn past (5,${o.wallRow}) toward the wall (6,${o.wallRow}) of zone ${o.zoneId}`,

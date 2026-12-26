@@ -22,32 +22,32 @@ import {
 // Remote-walk e2e: one browser context WATCHES another walk a straight line: two walks by a held
 // key, then a short leg by acknowledged steps.
 //
-// The server writes a walking character's public `character` row once per step, and again on
-// the same tile (action Idle) whenever a tick finds its move queue empty. The row is the tick's
-// sample, so two steps inside one tick show as one row change. The watcher's store keeps one
-// snapshot per position (a same-tile row replaces the row and adds no snapshot, and a row more
-// than one tile on restarts the ring at that row), so its interpolation ring (depth 4) holds
-// neighbouring tiles one tile apart, newest last. The build draws remotes with
-// one of two renderers (`__game().clock().watcher`): both continue a held straight walk past the
-// newest tile they hold, at most one tile, and bring the remote to rest on the walker's last
-// tile once the key's release (`release_move`) reaches them. These tests assert that flow only;
-// a bound in milliseconds on drawn motion is proved on an injected clock in the unit suites.
+// The server applies a step in the `enqueue_move` call that accepts it and dates it into a slot
+// one step long. The zone tick writes the public `character` row when what it publishes
+// changed: the tile of the latest accepted step with action Walking while that step's slot
+// runs, and the same tile with action Idle from the slot's end. The row is the tick's sample,
+// so two steps accepted between two ticks show as one row change. The watcher's store keeps the
+// newest row (a same-tile row replaces it too). The build draws each remote with its watcher,
+// which continues a held straight walk past the newest tile it holds, at most one tile, and
+// brings the remote to rest on the walker's last tile once the key's release (`release_move`)
+// reaches it. These tests assert that flow only; a bound in milliseconds on drawn motion is
+// proved on an injected clock in the unit suites.
 //
 // 1. HELD walk (east). The walker's steps (its `enqueue_move` calls) are held, and each of the
-//    walker's own Idle rows releases one. The tick that drains a step writes the row with
-//    action Walking, and the NEXT tick, finding the queue empty (the step after it is held),
-//    writes the same-tile Idle row. Released on that Idle row, the held step reaches the server
-//    just after that tick and well before the next (the release costs one walker frame and a
-//    call into the test process), so every step misses exactly one tick, and the watcher
-//    receives the stream players reported: position change, a same-tile Idle row one step
-//    later, the next position change two steps after the previous one. One step per Idle row,
-//    because the client sends a step behind an unanswered one once the held replies make its
-//    link measure slow (`frameLoopMaySend` in shell/movement.ts): two steps released together
-//    are drained on consecutive ticks. Asserted as a precondition, so a run where the hold did
-//    not shape the stream, where a step missed two ticks, or where two steps came on
-//    consecutive ticks, cannot pass. Each row is one tile on, so the ring reaches four tiles
-//    advancing along the walk. The release crosses the test process, which a loaded machine
-//    can hold up past the next tick: a held walk whose stream fails a precondition, when the
+//    walker's own Idle rows releases one. The tick after the server accepts a step writes the
+//    row with the step's tile and action Walking, and the NEXT tick, the step's slot over (the
+//    step after it is held), writes the same-tile Idle row. Released on that Idle row, the held
+//    step reaches the server just after that tick and well before the next (the release costs
+//    one walker frame and a call into the test process), so every step misses exactly one
+//    tick, and the watcher receives the stream players reported: position change, a same-tile
+//    Idle row one step later, the next position change two steps after the previous one. One
+//    step per Idle row, because the client sends a held walk's next step at the end of its own
+//    predicted slide, behind an unanswered one too (`heldStepMayGo` in shell/movement.ts): two
+//    steps released together are accepted before one tick, which publishes one row two tiles
+//    on. Asserted as a precondition, so a run where the hold did not shape the stream, where a
+//    step missed two ticks, or where two steps came on consecutive ticks, cannot pass. The
+//    release crosses the test process, which a loaded machine can hold up past the next tick:
+//    a held walk whose stream fails a precondition, when the
 //    server's dating shows a step that reached it late on the tiles the failed check names (or
 //    anywhere in the walk, for a check that names none: `explainingStep` in heldStream.ts), is
 //    recorded (a `setup-repeated` annotation with the walk's held steps), walked back unheld to
@@ -58,10 +58,9 @@ import {
 //    stream that meets them, once.
 // 2. UNHELD walk (back west). Localhost: a step on every tick, no Idle row between steps. A
 //    held key's steps can reach the server two inside one tick, published as one row two tiles
-//    on, where the store restarts the ring. So this walk asserts the order, the rest and the
-//    ring's per-frame rules, and the four-deep ring whenever its rows include four in a line, each
-//    one tile on. The leg walked back east by acknowledged steps (`walkPath`: one row per tile)
-//    asserts the four-deep ring on every run.
+//    on (annotated on the run). So this walk asserts the order and the rest. On the leg walked
+//    back east by acknowledged steps (`walkPath`: one row per tile) the watcher's row reaches the
+//    leg's last tile.
 // Both walks share the two contexts and the corridor, and each starts from rest; the hold is a
 // switch the route reads.
 //
@@ -70,7 +69,6 @@ import {
 // Everything is read from the watcher's `window.__game()` once per animation frame:
 //   characters[].tileX/Y    the remote's authoritative tile in the watcher's store
 //   characters[].action     the remote's row action (Idle rows are visible here)
-//   characters[].history    the remote's interpolation ring, oldest first
 //   rendered[]              the position the frame loop last handed the renderer
 // Frame times are the watcher's rAF timestamps; the key release is recorded on the same clock
 // (the watcher page's performance.now()).
@@ -96,7 +94,6 @@ interface Snap {
     tileX: number;
     tileY: number;
     action: string;
-    history: Tile[];
   }[];
   rendered: { entityId: string; x: number; y: number }[];
 }
@@ -106,7 +103,6 @@ interface Frame {
   t: number;
   tile: Tile;
   action: string;
-  history: Tile[];
   drawn: Tile;
   /** Null when the frame has no account of the walker. */
   row: StampedRow | null;
@@ -115,8 +111,9 @@ interface Frame {
 const CORRIDOR_Y = 1;
 const CORRIDOR_MIN_X = 1;
 const CORRIDOR_MAX_X = 8;
-/** The continuation window, in steps: JITTER_IDLE_GAP_STEPS (client/src/shared/interpConfig.ts). */
-const WINDOW_STEPS = 3;
+/** How long the walker stands on its start tile before a walk, in steps, less the one step of
+ *  slack the wait adds: each walk starts from rest on the watcher's screen. */
+const REST_STEPS = 3;
 /** "Drawn on the tile", in tiles. */
 const ON_TILE_EPS = 1e-6;
 /** Consecutive watcher frames that must draw the remote on its last tile to count as at rest. */
@@ -128,8 +125,7 @@ const REST_FRAMES = 10;
  * a walker-page observer releases one held step `RELEASE_DELAY_MS` after each of the walker's
  * own same-tile Idle rows, so the step lands on the server between 50 ms and one step after the
  * tick that wrote that row. The observer waits for the Idle row rather than a timer alone: a
- * timer alone adds the walker's frame time, so on a slow machine a step misses two ticks and
- * arrives a whole continuation window after the one before.
+ * timer alone adds the walker's frame time, so on a slow machine a step misses two ticks.
  */
 let holdWalkerSends = false;
 
@@ -253,50 +249,9 @@ interface Walk {
   stepMs: number;
 }
 
-/**
- * The frames whose interpolation ring breaks a rule that holds on every frame: it holds 1 to 4
- * tiles (the ring's depth is 4), its newest entry is the row's tile, and neighbouring entries
- * are one tile apart. One line per ring and rule, at the first frame that shows it.
- */
-function ringFaults(frames: readonly Frame[]): string[] {
-  const faults = new Map<string, string>();
-  for (const f of frames) {
-    const r = f.history.map((h) => h.x);
-    const broken: string[] = [];
-    if (r.length < 1 || r.length > 4) broken.push(`holds ${r.length} tiles, not 1 to 4`);
-    if (r.length > 0 && r[r.length - 1] !== f.tile.x) {
-      broken.push(`its newest tile is not the row's tile ${f.tile.x}`);
-    }
-    if (r.some((x, i) => i > 0 && Math.abs(x - (r[i - 1] as number)) !== 1)) {
-      broken.push('neighbouring tiles are not one tile apart');
-    }
-    for (const rule of broken) {
-      const key = `ring ${r.join(',')}: ${rule}`;
-      if (!faults.has(key)) faults.set(key, `${key} (at ${Math.round(f.t)})`);
-    }
-  }
-  return [...faults.values()];
-}
-
-/** Whether some frame's ring holds one tile right after a frame whose ring held more. */
-function ringRestarted(frames: readonly Frame[]): boolean {
-  return frames.some(
-    (f, i) => i > 0 && f.history.length === 1 && (frames[i - 1] as Frame).history.length > 1,
-  );
-}
-
-/** At some frame the ring holds four tiles strictly advancing along the walk (`dir`). */
-function expectFourDeepRing(frames: readonly Frame[], dir: 1 | -1): void {
-  const rings = frames.map((f) => f.history.map((h) => h.x));
-  const ordered = rings.filter(
-    (r) => r.length === 4 && r.every((x, i) => i === 0 || (x - (r[i - 1] as number)) * dir > 0),
-  );
-  expect(
-    ordered.length,
-    'during a straight walk the interpolation ring (depth 4) must at some frame hold four ' +
-      'tiles strictly advancing along the walk. A snapshot per row update leaves it holding ' +
-      `a tile twice. Rings seen: ${[...new Set(rings.map((r) => r.join(',')))].join(' | ')}`,
-  ).toBeGreaterThanOrEqual(1);
+/** Whether some frame holds the walker's row more than one tile on from the frame before. */
+function twoTileRow(frames: readonly Frame[]): boolean {
+  return frames.some((f, i) => i > 0 && Math.abs(f.tile.x - (frames[i - 1] as Frame).tile.x) > 1);
 }
 
 test.describe
@@ -377,7 +332,6 @@ test.describe
               t,
               tile: { x: c.tileX, y: c.tileY },
               action: c.action,
-              history: c.history,
               drawn: { x: r.x, y: r.y },
               row:
                 why === null
@@ -409,9 +363,9 @@ test.describe
     /**
      * From rest, hold `key` until the walker's predicted tile is `steps` tiles from where it
      * stands, release, let everything settle, and return the watcher's frames. The key goes down
-     * only after the walker has stood on its start tile, held by the watcher, for longer than the
-     * continuation window. The release is read on the watcher's clock just BEFORE the key goes
-     * up, so the checked span can only be shorter.
+     * only after the walker has stood on its start tile, held by the watcher, for `REST_STEPS`
+     * steps and one more of slack. The release is read on the watcher's clock just BEFORE the
+     * key goes up, so the checked span can only be shorter.
      */
     async function walk(key: 'ArrowRight' | 'ArrowLeft', steps: number): Promise<Walk> {
       const dir = key === 'ArrowRight' ? 1 : -1;
@@ -446,15 +400,10 @@ test.describe
         { id: walkerId, x: start.x },
         { timeout: 15_000 },
       );
-      // The walk starts from rest as the watcher's store measures it: the walker has stood on
-      // its start tile for longer than the continuation window, so the walk's first position
-      // change is no jitter sample (the store takes one only from position changes at most that
-      // window apart, and a same-tile row moves no base) and the render delay starts from the
-      // value it holds at rest. A walk that starts sooner after the walker's row first arrives
-      // raises the delay early and shortens how long a renderer that never continues stands
-      // still. The wait is the window plus one step: the step of slack puts the first change
-      // strictly past the store's `<=` gate at the window.
-      await watcher.waitForTimeout((WINDOW_STEPS + 1) * stepMs);
+      // The walk starts from rest: the walker has stood on its start tile for REST_STEPS steps
+      // and one more of slack since the watcher drew it there, so every move of the walk that
+      // the watcher draws is a move of this walk.
+      await watcher.waitForTimeout((REST_STEPS + 1) * stepMs);
 
       await startFrames(walkerId);
 
@@ -584,15 +533,6 @@ test.describe
         Math.abs(last.drawn.x - end.x),
         `the sprite comes to rest exactly on the walker's last tile ${end.x} (drawn ${last.drawn.x})`,
       ).toBeLessThanOrEqual(ON_TILE_EPS);
-
-      // 4. One snapshot per position, on every frame: the ring holds 1 to 4 tiles, its newest
-      //    is the row the watcher holds, and neighbouring entries are one tile apart (a snapshot
-      //    per row update holds a tile twice; a row two tiles on restarts the ring).
-      expect(
-        ringFaults(frames),
-        "on every frame the interpolation ring holds 1 to 4 tiles, the newest the row's tile, " +
-          `neighbours one tile apart (arrivals ${log})`,
-      ).toEqual([]);
     }
 
     /**
@@ -606,17 +546,17 @@ test.describe
       // RELEASE_DELAY_MS later. The server dates a held step that reaches it soon after the
       // tick that wrote that Idle row up to 50 ms before its arrival, so the step must arrive
       // more than 50 ms after that tick for the tick that publishes it to still find it
-      // walking; it arrives within one step of that tick, so the next tick publishes it. With
-      // one step in flight the client sends its next step only after the row acknowledging the
-      // previous one arrives, and the tick that drained that step wrote it with action Walking;
-      // a held step cannot reach the server, so only the next tick, finding the queue empty,
-      // writes Idle. A row that is Idle and unused when the step goes out releases it after the
-      // same delay: the press at the standing start (the row is Idle at rest) and the step
-      // after a turn in place (the turn's row is Idle). Once two held replies have made the
-      // link measure slow (`frameLoopMaySend` in shell/movement.ts) the client sends a step
-      // behind the unanswered one, while the row is still the Idle row that released that one.
-      // That step waits for the next Idle row, so from there the walker has two steps in flight
-      // and each still misses exactly one tick.
+      // walking; it arrives within one step of that tick, so the next tick publishes it. That
+      // tick writes the step's tile with action Walking, the step's slot still running; the
+      // step behind it is held and cannot reach the server, so the tick after it, the slot
+      // over, writes Idle. A row that is Idle and unused when the step goes out releases it
+      // after the same delay: the press at the standing start (the row is Idle at rest) and the
+      // step after a turn in place (the turn's row is Idle). The client sends the walk's next
+      // step at the end of its own predicted slide, up to two steps unanswered
+      // (`heldStepMayGo`, `UNSETTLED_STEP_CAP` in shell/movement.ts), so a step goes out while
+      // the row is Walking or is the Idle row a release has used. That step waits for the next
+      // Idle row, so the walker comes to have two steps in flight and each still misses exactly
+      // one tick.
       // The key's release (`release_move`) is not a step: it goes with the step it was sent
       // behind.
       heldWalkerSends.length = 0;
@@ -656,8 +596,8 @@ test.describe
             if (!win.__holdObserving) return;
             const g = win.__game();
             const me = g.characters.find((c) => c.entityId === g.ownEntityId);
-            // The row a release used stays the walker's row until the server drains an input
-            // or a tick finds the queue empty, and either changes one of these.
+            // The row a release used stays the walker's row until a tick publishes an input
+            // the server accepted or the end of the latest slot, and either changes one of these.
             const row =
               me === undefined
                 ? ''
@@ -865,9 +805,6 @@ test.describe
         const fault = streamFault(w);
         if (fault === null) {
           checkWalk(w, 6);
-          // The route lets one step through per unused Idle row, so at most one step reaches the
-          // server every two ticks: each row is one tile on, and the ring reaches four tiles.
-          expectFourDeepRing(w.frames, w.dir);
           return;
         }
         if (explainingStep(fault, steps) === undefined) {
@@ -884,30 +821,17 @@ test.describe
       );
     });
 
-    test('with a step every tick, the remote is drawn on the walk`s tiles in order and comes to rest on the last tile, and on a leg of acknowledged steps the ring holds four tiles in walk order [np-a.9]', async () => {
+    test('with a step every tick, the remote is drawn on the walk`s tiles in order and comes to rest on the last tile, and on a leg of acknowledged steps the watcher`s row reaches the leg`s last tile [np-a.9]', async () => {
       holdWalkerSends = false;
       const w = await walk('ArrowLeft', 5); // (7,1) -> (2,1); (1,1) ahead is walkable
-      // A ring of one tile after a deeper one: the store restarted it at a row two tiles on.
-      if (ringRestarted(w.frames)) {
+      // Two steps inside one tick reach the watcher as one row two tiles on.
+      if (twoTileRow(w.frames)) {
         test.info().annotations.push({ type: 'two-tile row', description: arrivalsOf(w).log });
       }
       checkWalk(w, 5);
-      // If the held tiles include four in a line, each one tile on, the ring must hold four tiles.
-      // Exact: the store restarts the ring only at a row more than one tile on and a frame exists
-      // for every tile, so the frame that first holds the line's fourth tile holds those four;
-      // with no such line, no ring holds four tiles advancing along the walk.
-      const { tiles } = arrivalsOf(w);
-      const fourInLine = tiles.some(
-        (_, i) =>
-          i >= 3 &&
-          [i - 2, i - 1, i].every(
-            (k) => ((tiles[k] as number) - (tiles[k - 1] as number)) * w.dir === 1,
-          ),
-      );
-      if (fourInLine) expectFourDeepRing(w.frames, w.dir);
 
       // The stepped leg: each step is sent once the walker's own row shows the one before, so
-      // every row is one tile on, and the ring must reach four tiles advancing east.
+      // every row is one tile on, and the watcher's row for the walker reaches the leg's end.
       const LEG_STEPS = 4;
       const legEnd = w.end.x + LEG_STEPS;
       expect(legEnd, 'precondition: the stepped leg ends inside the corridor').toBeLessThan(
@@ -931,18 +855,11 @@ test.describe
         legEnd,
         { timeout: 10_000, polling: 'raf' },
       );
-      const leg = await stopFrames();
-      expect(
-        ringFaults(leg),
-        'on every frame of the stepped leg the interpolation ring holds 1 to 4 tiles, the newest ' +
-          "the row's tile, neighbours one tile apart",
-      ).toEqual([]);
-      expectFourDeepRing(leg, 1);
+      await stopFrames();
     });
   });
 
-// A walk that ends at a wall or on a warp, watched by a second player, with the watcher drawing
-// remotes. Each test launches its own browser with two fresh players (both spawn on (1,1) in
+// A walk that ends at a wall or on a warp, watched by a second player. Each test launches its own browser with two fresh players (both spawn on (1,1) in
 // zone 0) and closes it in a `finally`. The watcher records, on every animation frame from before
 // the walker's first key, where it draws the walker (`rendered`) and its row for the walker.
 //
@@ -959,7 +876,6 @@ interface EndHook {
   presenceCount: number;
   characters: { entityId: string; zoneId: number; tileX: number; tileY: number }[];
   rendered: { entityId: string; x: number; y: number }[];
-  clock: () => { watcher: 'on' | 'off' };
 }
 type EndWindow = { __game: () => EndHook };
 
@@ -976,7 +892,7 @@ const HOLD_INTO_WALL_MS = 600;
 const WARP_FROM: Tile = { x: 1, y: 5 };
 const SPAWN: Tile = { x: CORRIDOR_MIN_X, y: CORRIDOR_Y };
 
-const endSnap = (p: Page): Promise<Omit<EndHook, 'clock'>> =>
+const endSnap = (p: Page): Promise<EndHook> =>
   p.evaluate(() => {
     const g = (window as unknown as EndWindow).__game();
     return {
@@ -1008,16 +924,6 @@ async function twoPlayers(browser: Browser): Promise<{ walker: Page; watcher: Pa
     );
   }
   return { walker: pages[0] as Page, watcher: pages[1] as Page };
-}
-
-/** Skips the test unless the watcher's build draws remotes with the watcher. */
-async function skipUnlessWatcher(p: Page): Promise<void> {
-  const flag = await p.evaluate(() => (window as unknown as EndWindow).__game().clock().watcher);
-  expect(['on', 'off'], 'the hook reports which renderer draws remotes').toContain(flag);
-  test.skip(
-    flag !== 'on',
-    'the test needs the watcher, which a build started with VITE_MR_REMOTE_WATCHER=off turns off',
-  );
 }
 
 /** Waits until the watcher holds the walker's row on `tile` and draws it at rest there. */
@@ -1143,7 +1049,6 @@ test.describe('remote walk end — the watcher draws a walk that stops at a wall
     const browser = await chromium.launch();
     try {
       const { walker, watcher } = await twoPlayers(browser);
-      await skipUnlessWatcher(watcher);
       const w0 = await endSnap(walker);
       const walkerId = w0.ownEntityId;
       if (walkerId === null) throw new Error('the walker has no character row');
@@ -1237,7 +1142,6 @@ test.describe('remote walk end — the watcher draws a walk that stops at a wall
     const browser = await chromium.launch();
     try {
       const { walker, watcher } = await twoPlayers(browser);
-      await skipUnlessWatcher(watcher);
       const w0 = await endSnap(walker);
       const walkerId = w0.ownEntityId;
       if (walkerId === null) throw new Error('the walker has no character row');

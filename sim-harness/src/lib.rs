@@ -7,13 +7,14 @@
 //! RNG (the determinism contract; enforced by clippy).
 //!
 //! The convergence driver ([`deliver`] + [`apply_stream`]) feeds that lossy,
-//! reordering `Link` into the authoritative [`world::ServerWorld`] to prove the
-//! headline netcode property **given the monotonic-`seq` ordering
-//! contract**: when each client's intents are applied in `seq` order
-//! ([`ApplyOrder::SeqCanonical`] — provably the same authoritative result the
-//! online reducer produces once intents reach it ordered, since strictly
-//! increasing seqs are all accepted), the final state is delivery-order-INVARIANT
-//! across every underlying network reorder — clients converge, no desync.
+//! reordering `Link` into the harness model [`world::ServerWorld`] to prove an
+//! ordering property **given the monotonic-`seq` ordering contract**: when each
+//! client's intents are applied in `seq` order ([`ApplyOrder::SeqCanonical`];
+//! strictly increasing seqs are all accepted), the model's final state is
+//! delivery-order-INVARIANT across every underlying network reorder. Of the
+//! server's own intake only the seq guard is modelled: the server dates each
+//! accepted input into a slot (`game_core::apply_move_dated`), which this model
+//! does not do.
 //!
 //! The proof-of-teeth is the counterfactual [`ApplyOrder::Arrival`]: applying the
 //! raw network-arrival order (ignoring the seq contract) makes the server reject
@@ -31,7 +32,7 @@
 
 #![forbid(unsafe_code)]
 
-/// Headless model of the M2 server movement loop (queue + per-zone tick).
+/// The harness's own headless model of ordered intake (queue + per-zone tick).
 pub mod world;
 
 use game_core::tick_seed;
@@ -127,10 +128,10 @@ impl Link {
 }
 
 // ===========================================================================
-// Convergence driver — feeds the lossy/reordering `Link` into the
-// authoritative `ServerWorld`, proving the headline netcode property:
-// under latency/jitter/loss/reorder the authoritative final state is
-// *delivery-order-invariant* (convergence — no desync). The naive arrival-order
+// Convergence driver — feeds the lossy/reordering `Link` into the harness
+// model `ServerWorld`, proving its ordering property: under
+// latency/jitter/loss/reorder the model's final state is
+// *delivery-order-invariant* (convergence). The naive arrival-order
 // apply is order-DEPENDENT under reorder; that is the known-bad fixture the
 // convergence assertion must reject (proof-of-teeth).
 //
@@ -169,8 +170,7 @@ pub struct ClientIntent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApplyOrder {
     /// Apply each client's intents in `seq` order (the monotonic-`seq` ordering
-    /// contract). This is the *production* authoritative result: feeding
-    /// the online seq-reject reducer a seq-ordered stream accepts every intent
+    /// contract). A seq guard fed a seq-ordered stream accepts every intent
     /// (each seq strictly exceeds the last), so a pre-sort is equivalent. Its final
     /// state is delivery-order-invariant (convergence).
     SeqCanonical,
@@ -218,10 +218,10 @@ pub fn deliver(intents: &[ClientIntent], link: &Link, seed: u64) -> Vec<ClientIn
 /// reordered higher `seq` makes the server reject the later-arriving lower `seq`
 /// as stale (order-dependent — the known-bad fixture).
 ///
-/// Each intent is enqueued (a stale/full `Err` is dropped, mirroring the
-/// authoritative reducer's reject-not-clamp policy) then the zone is ticked once to
-/// drain it — a 1:1 server model of the **flow-controlled steady state** (the
-/// predictor is bounded to `MOVE_QUEUE_CAP`, so legitimate play never
+/// Each intent is enqueued (a stale/full `Err` of the model is dropped: reject,
+/// never clamp) then the zone is ticked once to
+/// drain it — the model's **flow-controlled steady state** (a sender bounded to
+/// [`world::QUEUE_CAP`] never
 /// floods the queue). The cap's "queue full" *anti-flood* path is deliberately out
 /// of scope here (it guards against a misbehaving client, not a convergence
 /// property; the existing `world::tests::server_paced_*` test covers it). The final
@@ -273,7 +273,7 @@ pub fn apply_stream(ordered: &[ClientIntent], policy: ApplyOrder) -> BTreeMap<u6
     let mut now: i64 = 0;
     for it in &sequence {
         now += TICK_MS;
-        // Drop a stale/full Err (the server rejects, never clamps).
+        // Drop a stale/full Err (reject, never clamp).
         let _ = world.enqueue(char_of[&it.client], it.input, it.seq);
         world.tick_zone(CONVERGE_ZONE, Millis(now), &map);
     }
@@ -347,7 +347,7 @@ pub fn scenario() -> Vec<ClientIntent> {
 /// walkable (the sim rolls no encounters).
 ///
 /// 8 intents total, all from a single client with send_ms spaced 16 ms apart
-/// (paced within MOVE_QUEUE_CAP = 2; each step enqueues exactly once and drains
+/// (paced within `world::QUEUE_CAP` = 2; each step enqueues exactly once and drains
 /// once per call to apply_stream's inner tick loop).
 ///
 /// The convergence property for a warp scenario: SeqCanonical is delivery-order-
@@ -384,12 +384,12 @@ pub fn warp_scenario() -> Vec<ClientIntent> {
 ///
 /// Each intent's `input` is drawn from `tick_seed`-derived values: `r % 5` maps to
 /// Step(North)/Step(South)/Step(East)/Step(West)/Jump. Clients alternate via a draw bit.
-/// Occasionally (when `r.is_multiple_of(11)`), emits `MOVE_QUEUE_CAP+1` intents for the same
+/// Occasionally (when `r.is_multiple_of(11)`), emits `QUEUE_CAP+1` intents for the same
 /// client at closely-spaced `send_ms` to exercise the anti-flood burst path.
 /// Per-client `seq` is 1-based and strictly monotonically increasing.
 #[must_use]
 pub fn random_scenario(seed: u64, n_intents: usize) -> Vec<ClientIntent> {
-    use game_core::MOVE_QUEUE_CAP;
+    use crate::world::QUEUE_CAP;
     let mut intents = Vec::with_capacity(n_intents);
     let mut rng_state = seed;
     let mut seqs = [0u64; 2]; // per-client monotonic seq counters
@@ -413,10 +413,10 @@ pub fn random_scenario(seed: u64, n_intents: usize) -> Vec<ClientIntent> {
             _ => MoveInput::Jump,
         };
 
-        // Burst: when draw hits the burst bucket and there is room, emit MOVE_QUEUE_CAP+1
+        // Burst: when draw hits the burst bucket and there is room, emit QUEUE_CAP+1
         // intents for the same client at closely-spaced send_ms (anti-flood path).
-        let is_burst = r.is_multiple_of(11) && idx + MOVE_QUEUE_CAP < n_intents;
-        let count = if is_burst { MOVE_QUEUE_CAP + 1 } else { 1 };
+        let is_burst = r.is_multiple_of(11) && idx + QUEUE_CAP < n_intents;
+        let count = if is_burst { QUEUE_CAP + 1 } else { 1 };
 
         for b in 0..count {
             if idx >= n_intents {

@@ -1079,7 +1079,6 @@ impl S2World<'_> {
             action: ActionState::Idle,
             move_started_at_ms: 0,
             sprite_id: 0,
-            move_queue: vec![],
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
@@ -5030,7 +5029,6 @@ fn s2_walk(who: Identity, tile: (u32, i32, i32), slot_start_ms: i64) -> crate::s
     let (zone_id, x, y) = tile;
     crate::schema::MoveIntent {
         entity_id: entity_of(who),
-        queue: Vec::new(),
         last_input_seq: 4,
         lock_allowance: 0,
         pending_relocation: None,
@@ -5118,7 +5116,6 @@ fn s2_walk_open(alice_at: S2Party, bob_at: S2Party) -> Result<(), String> {
 /// Alice's latest slot starting 1 ms past the effect lead refuses the open "moving".
 #[test]
 fn an_open_by_a_caller_whose_slot_starts_past_the_effect_lead_is_refused_moving_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     let late = T0 + game_core::EFFECT_LEAD_MS + 1;
     assert_eq!(
         s2_walk_open(
@@ -5132,7 +5129,6 @@ fn an_open_by_a_caller_whose_slot_starts_past_the_effect_lead_is_refused_moving_
 /// Bob's latest slot starting 1 ms past the effect lead refuses alice's open "moving".
 #[test]
 fn an_open_with_a_partner_whose_slot_starts_past_the_effect_lead_is_refused_moving_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     let late = T0 + game_core::EFFECT_LEAD_MS + 1;
     assert_eq!(
         s2_walk_open(
@@ -5146,7 +5142,6 @@ fn an_open_with_a_partner_whose_slot_starts_past_the_effect_lead_is_refused_movi
 /// Both latest slots starting exactly at the effect lead are not moving: the open succeeds.
 #[test]
 fn an_open_with_slots_starting_exactly_at_the_effect_lead_succeeds_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     let edge = T0 + game_core::EFFECT_LEAD_MS;
     assert_eq!(
         s2_walk_open(
@@ -5161,7 +5156,6 @@ fn an_open_with_slots_starting_exactly_at_the_effect_lead_succeeds_wr261204_x16(
 /// "moving".
 #[test]
 fn a_pending_effect_on_either_party_refuses_the_open_moving_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     assert_eq!(
         s2_walk_open(
             (S2_HERE, Some(s2_warping(alice(), S2_HERE))),
@@ -5184,7 +5178,6 @@ fn a_pending_effect_on_either_party_refuses_the_open_moving_wr261204_x16() {
 /// tile 3 tiles away: the open gets the out-of-range refusal.
 #[test]
 fn an_open_is_refused_out_of_range_on_a_far_private_tile_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     let started = T0 - 100;
     assert_eq!(
         s2_walk_open(
@@ -5208,7 +5201,6 @@ fn an_open_is_refused_out_of_range_on_a_far_private_tile_wr261204_x16() {
 /// the shared tile: the open succeeds.
 #[test]
 fn an_open_succeeds_on_near_private_tiles_whatever_the_character_rows_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     let started = T0 - 100;
     assert_eq!(
         s2_walk_open(
@@ -5228,34 +5220,9 @@ fn an_open_succeeds_on_near_private_tiles_whatever_the_character_rows_wr261204_x
     );
 }
 
-/// With the tick mode pinned, a slot past the effect lead is not moving and range is the
-/// `character` rows': far private tiles succeed, a far `character` row is refused.
-#[test]
-fn under_the_tick_mode_an_open_is_judged_on_the_character_rows_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Tick);
-    let late = T0 + game_core::EFFECT_LEAD_MS + 1;
-    assert_eq!(
-        s2_walk_open(
-            (S2_HERE, Some(s2_walk(alice(), S2_FAR, late))),
-            (S2_HERE, Some(s2_walk(bob(), S2_FAR, late))),
-        ),
-        Ok(()),
-        "late slots, private tiles far, character rows near"
-    );
-    assert_eq!(
-        s2_walk_open(
-            (S2_HERE, Some(s2_walk(alice(), S2_HERE, late))),
-            (S2_FAR, Some(s2_walk(bob(), S2_HERE, late))),
-        ),
-        Err(super::ERR_OUT_OF_RANGE.to_string()),
-        "late slots, private tiles near, the partner's character row far"
-    );
-}
-
 /// An opener with no intent row is never moving and is judged on its `character` row.
 #[test]
 fn an_opener_with_no_intent_row_is_judged_on_its_character_row_wr261204_x16() {
-    let _mode = crate::movement::pin_move_apply(game_core::MoveApply::Accept);
     assert_eq!(
         s2_walk_open((S2_HERE, None), (S2_HERE, Some(s2_rest(bob(), S2_HERE)))),
         Ok(()),

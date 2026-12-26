@@ -1,4 +1,5 @@
 {
+  "consolidation": "wr261204-z",
   "guest_claim_reaper_schedule": {
     "pk": "scheduled_id",
     "visibility": "private",
@@ -131,7 +132,6 @@
       "action": "ActionState",
       "move_started_at_ms": "i64",
       "sprite_id": "u32",
-      "move_queue": "Vec<MoveInput>",
       "acked_seq": "u64",
       "written_at_ms": "i64",
       "held": "bool",
@@ -146,7 +146,6 @@
       "action",
       "move_started_at_ms",
       "sprite_id",
-      "move_queue",
       "acked_seq",
       "written_at_ms",
       "held",
@@ -1693,7 +1692,6 @@
     "visibility": "private",
     "columns": {
       "entity_id": "u64",
-      "queue": "Vec<MoveInput>",
       "last_input_seq": "u64",
       "lock_allowance": "u8",
       "pending_relocation": "Option<Relocation>",
@@ -1715,7 +1713,6 @@
     },
     "order": [
       "entity_id",
-      "queue",
       "last_input_seq",
       "lock_allowance",
       "pending_relocation",

@@ -29,7 +29,6 @@ import {
   wasmPkgWalkingMock,
   worldRendererMock,
 } from '../test-util/mainBootHarness';
-import type { WasmMoveInput } from './convert/convert';
 import type { Connection, ConnectionOptions } from './net/connection';
 import { CATALOG_FR } from './ui/i18n/catalog.fr';
 
@@ -174,7 +173,6 @@ function server(t: number, s: { x: number; y: number; ack: number }): void {
       facing: 'East',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(s.ack),
       writtenAtMs: 0n,
       held: false,
@@ -237,10 +235,13 @@ async function holdThenClickChipThenFrames(
   ackAllNorth(1050, Y0);
 
   // Control: the hold is live and continues. Without this the post-click silence below could be
-  // a hold that never committed in the first place.
+  // a hold that never committed in the first place. The batch at 1050 stands the character one
+  // tile north, a slot that ends at 1250: a frame draws the avatar, and the frame on that end
+  // sends the hold's Step.
   frame(1160);
+  frame(1250);
   expect(H.sends.length, 'control: a committed hold keeps walking').toBeGreaterThan(1);
-  ackAllNorth(1200, Y0);
+  ackAllNorth(1260, Y0);
 
   const chip = document.getElementById(chipId);
   expect(chip, `#${chipId} must exist (client/index.html)`).not.toBeNull();
@@ -248,13 +249,13 @@ async function holdThenClickChipThenFrames(
   expect(shown(overlayId), `the #${chipId} click must open #${overlayId}`).toBe(true);
 
   // Close it again (Escape is Start: it pops back to the world base).
-  fire('keydown', 'Escape', 1210);
-  fire('keyup', 'Escape', 1215);
+  fire('keydown', 'Escape', 1270);
+  fire('keyup', 'Escape', 1275);
   expect(shown(overlayId), 'Escape closes the overlay the chip opened').toBe(false);
 
-  // The server owes nothing and W was never released by a keyup: a held set that survived the
-  // click would walk again on these frames.
-  ackAllNorth(1250, Y0);
+  // The Step's slot ends at 1450, one Step is unanswered and W was never released by a keyup: a
+  // held set that survived the click would walk again on the frame at 1500.
+  ackAllNorth(1300, Y0);
   const before = H.sends.length;
   frame(1360);
   frame(1500);

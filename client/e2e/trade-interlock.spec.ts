@@ -303,7 +303,7 @@ interface Tile {
  *  P(no encounter) = 0.8^40 ≈ 1.3e-4. */
 const MAX_WALK_STEPS = 80;
 
-/** Per-step wait timeout (200ms drain + network + margin). */
+/** Per-step wait timeout (a 200ms step + network + margin). */
 const STEP_WAIT_MS = 8_000;
 
 /** shuttleDir: tile-aware direction for the (1,2)↔(2,2) shuttle.
@@ -582,7 +582,7 @@ test.describe
           try {
             if ((await stepOne(pageA, shuttleDir(tile), tile)) === 'battle') encounterFound = true;
           } catch {
-            // stepOne timed out (wall-bump or slow drain); try next direction.
+            // stepOne timed out (wall-bump or a slow step); try next direction.
           }
         }
         expect(

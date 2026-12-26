@@ -29,7 +29,6 @@ import {
   wasmPkgWalkingMock,
   worldRendererMock,
 } from '../test-util/mainBootHarness';
-import type { WasmMoveInput } from './convert/convert';
 import type { Connection, ConnectionOptions } from './net/connection';
 import { SHELL_CONFIG_GLOBAL, type ShellDocument, type TargetKind } from './net/shellDocument';
 import { CATALOG_EN } from './ui/i18n/catalog.en';
@@ -278,7 +277,6 @@ function joinWorld(opts: ConnectionOptions): void {
       facing: 'East',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: 0n,
       writtenAtMs: 0n,
       held: false,

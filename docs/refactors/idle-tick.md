@@ -6,6 +6,13 @@ slices that build it. Every number measured here is from SpacetimeDB 2.16.1, the
 2026-11-27 (UTC), on the machine and by the method of `docs/local-play.md` §7. Section 8 says how
 to repeat the measurements and what was not measured.
 
+This record describes the movement as it stood on 2026-11-27: the zone tick drained each
+character's input queue, and `set_move`, `clear_queue` and `drop_queued_moves` wrote it. The
+module now applies an input in the call that accepts it and keeps no queue; it has none of those
+three reducers and the tick drains nothing (`docs/DECISIONS.md`, "Movement is public; only the
+input guard and the walk state are private"). What follows records that earlier design and its
+measurements.
+
 **The findings the choice rests on.**
 
 - A transaction that writes no row appends nothing to the commit log and sends nothing to a client.

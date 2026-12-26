@@ -44,9 +44,6 @@
       "target: identity()",
       "party_ids: array(u64())"
     ],
-    "clear_queue": [
-      "seq: u64()"
-    ],
     "complete_guest_claim": [
       "code: string()"
     ],
@@ -122,10 +119,6 @@
     ],
     "set_host_identity": [
       "who: identity()"
-    ],
-    "set_move": [
-      "input: MoveInput",
-      "seq: u64()"
     ],
     "set_nickname": [
       "monster_id: u64()",

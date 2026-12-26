@@ -123,9 +123,9 @@ pub use world::{
     countdown_hint, countdown_step, effect_due_ms, effect_is_early, encounter_reveal,
     encounter_step_kind, future_slots, lock_allowance, map_for, move_kind, next_held_slot,
     next_slot, spawn, validate_zone_maps, warp_step, zone_0, Countdown, CountdownStep, DatedMove,
-    MoveApply, MoveKind, Slot, SlotError, TileMap, TooEarly, ZoneTileMaps, ALLOW_MS,
-    EFFECT_LEAD_MS, ENCOUNTER_HORIZON, HELD_TTL_MS, MAX_INPUTS_IN_FLIGHT, MAX_SLOT_LEAD_MS,
-    MOVE_APPLY, MOVE_QUEUE_CAP, PARTY_SIZE, PARTY_SLOT_NONE, STEP_MS, TOO_EARLY_MS, TURN_MS,
+    MoveKind, Slot, SlotError, TileMap, TooEarly, ZoneTileMaps, ALLOW_MS, EFFECT_LEAD_MS,
+    ENCOUNTER_HORIZON, HELD_TTL_MS, MAX_INPUTS_IN_FLIGHT, MAX_SLOT_LEAD_MS, PARTY_SIZE,
+    PARTY_SLOT_NONE, STEP_MS, TOO_EARLY_MS, TURN_MS,
 };
 
 /// The protocol number of this build. It rises by one with every change to the entry
@@ -133,12 +133,12 @@ pub use world::{
 /// records the new number's entry (`client/src/net/wireContract.test.ts` fails the client test run
 /// until both are done). The module records it in `module_info.protocol`, and `client-wasm`
 /// exports it as `protocol_version()`.
-pub const PROTOCOL_VERSION: u32 = 15;
+pub const PROTOCOL_VERSION: u32 = 16;
 /// The oldest client protocol a server of this build still speaks to, recorded in
 /// `module_info.min_client_protocol`; `client-wasm` exports it as `min_client_protocol()`. It
 /// rises above every entry of `client/src/net/wireContract.json` that the current bindings break
 /// (the wire-contract test names them), and only then, and it never exceeds [`PROTOCOL_VERSION`].
-pub const MIN_CLIENT_PROTOCOL: u32 = 15;
+pub const MIN_CLIENT_PROTOCOL: u32 = 16;
 /// The version of the content compiled into this build: the RON under `game-core/content/`. It
 /// rises with every edit there (`evals/content-version.eval.mjs` fails until it does). The server
 /// module reseeds its content tables when the stored `config.content_version` differs from it and

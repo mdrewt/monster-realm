@@ -251,7 +251,7 @@ export function appendOnlyViolations(prev, next) {
 // The slices whose spec declares a consolidation, each by its exact id. The eval reads this line
 // from its own merge-base copy (declaredConsolidationsIn), so it stays one line-start declaration
 // of single-quoted ids.
-export const DECLARED_CONSOLIDATIONS = ['lpw-32', 'wr261204-r'];
+export const DECLARED_CONSOLIDATIONS = ['lpw-32', 'wr261204-r', 'wr261204-z'];
 
 // A baseline file's marker and its entries. A string under the key is the marker and leaves the
 // entries; any other value stays an entry, which the drift layer reports.

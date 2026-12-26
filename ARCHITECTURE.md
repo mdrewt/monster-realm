@@ -53,7 +53,7 @@ only `server-module` turns on its `spacetimedb` feature.
 
 | Module | Rules |
 |---|---|
-| `world` | Tile maps, `apply_move`, spawn, the encounter kind of a tile and of a step; `STEP_MS` (200), `MOVE_QUEUE_CAP` (2), `PARTY_SIZE` (6), `PARTY_SLOT_NONE` (255). |
+| `world` | Tile maps, `apply_move`, spawn, the encounter kind of a tile and of a step; `STEP_MS` (200), `MAX_INPUTS_IN_FLIGHT` (2), `TOO_EARLY_MS`, `PARTY_SIZE` (6), `PARTY_SLOT_NONE` (255). |
 | `types` | Shared data types (`CharacterState`, `Direction`, `MoveInput`, `Millis`, `TilePos`, `NpcInteraction`). |
 | `monster` | Individuality rolls (IVs, nature), stat derivation, levels and XP curve. |
 | `combat` | The types stored in `Battle.state` and the content rows, and the rules a production path calls: the damage formula and accuracy check, the type chart, lead selection, the status countdown, the XP rules, and the PvP forfeit and challenge rules. The rest (the turn driver in `combat/resolve.rs`, the enemy skill picker, the entry-ability hooks, the weather chip and countdown) has no production caller; `docs/refactors/combat-carried-rules.md` lists what is left to remove and in what order. Where a carried rule's signature takes the 1v1 `BattleState`, `tactics/` states it once. |
@@ -204,7 +204,7 @@ Rule lookups the screens read: `evolution_eligibility`, `interact_candidates_cod
 `tactics_recruit_odds`, `tactics_recruit_targets`, `tactics_ai_plan`, `tactics_plan`,
 `tactics_overlays`, `tactics_tuning`, `tactics_deploy_slots`, `tactics_next_initiative`,
 `tactics_fresh_budget`, `tactics_is_exhausted`. The golden harness entry the parity
-tests call directly: `tactics_golden`. Constant accessors: `step_ms`, `move_queue_cap`,
+tests call directly: `tactics_golden`. Constant accessors: `step_ms`,
 `party_size`, `party_slot_none`, `talk_range`, `max_trade_monsters_per_side`,
 `protocol_version`, `min_client_protocol`, `content_version`, `leaderboard_top_k`, `deletion_grace_ms_default` (returned as a JS `BigInt`). The ladder order: `ladder_sorted` (the indices of the client's profile rows in `game_core::ladder_order`). The dated move rule: `apply_move_dated` (a move applied and dated after the
 character's previous slot, `game_core::apply_move_dated`; it throws `"too early"`), with
@@ -226,7 +226,7 @@ writes:
 
 | Module | Reducers |
 |---|---|
-| `movement` | `join_game`, `enqueue_move`, `set_move`, `clear_queue`, `release_move`, scheduled `movement_tick` (the encounter countdown, `movement::count_down`, opens a tactical wild battle through `tactics::wild_preflight` and `tactics::start_wild_prepared`) |
+| `movement` | `join_game`, `enqueue_move`, `release_move`, scheduled `movement_tick` (the encounter countdown, `movement::count_down`, opens a tactical wild battle through `tactics::wild_preflight` and `tactics::start_wild_prepared`) |
 | `battle` | no reducers since bt-17 (BT17.1): the 1v1 start and per-turn action reducers are deleted; the module keeps the write-back, terminal-sweep, faint-penalty and disconnect helpers the tactical settle funnel and the account lifecycle call |
 | `taming` | dev-only `grant_bait`; the tactical recruit's insert (`insert_recruited`, called from `tactics.rs`'s recruit hook) — the 1v1 `attempt_recruit` is deleted since bt-17 |
 | `tactics` | `deploy_units`, `submit_queue`, `cancel_queue`, `forfeit`, scheduled `tactical_deadline_fire`, `tactical_advance` and `battle_gc`; its two `pub(crate)` writers `start_wild_prepared` (called by the encounter countdown in `movement`) and `start_pvp_tactical` (called by `accept_challenge`) are the only places a battle is created |
@@ -262,8 +262,9 @@ for example, calls each owner's `rekey_*` helper.
 
 A reducer checks `ctx.sender()` and the request, calls `game-core`, and writes. It
 returns `Err` to refuse, which rolls back the whole transaction, and logs the refusal
-as a JSON line through `guards::log_reject`. Some of the refusals: an enqueue onto a full
-move queue returns `Err("queue full")`; `guards::authorize_move` refuses an input seq at or
+as a JSON line through `guards::log_reject`. Some of the refusals: `enqueue_move` returns
+`Err("too early")` for a move whose slot would start more than `TOO_EARLY_MS` ahead;
+`guards::authorize_move` refuses an input seq at or
 below `move_intent.last_input_seq`; `check_party_size` refuses an oversized party instead of
 truncating it; `tactics::submit_queue` refuses an act for a unit that cannot act, a fainted
 one included; and a purchase, a sale, a dialogue grant or a trade that would take the receiver
@@ -326,19 +327,16 @@ past `MAX_ITEM_STACK` or `MAX_BALANCE` is refused before anything moves (`check_
 
 ### Movement
 
-Movement is paced by the server, per zone. A client sends intent (`enqueue_move`,
-`set_move`, `clear_queue`) tagged with a strictly increasing `seq`. The intent lives
-in the private `move_intent` table, one row per player character keyed by
-`character.entity_id`: the undrained queue
-(capped at `MOVE_QUEUE_CAP`), `last_input_seq`, `lock_allowance` and `pending_relocation`
-(both below), and the walk-state and event-ledger columns of the `Accept` mode (below), the
-mode in use; under `Tick` nothing sets them. `guards::authorize_move` rejects a
-seq at or below that value, and the reducer then writes the queue and the new seq in
-one `move_intent` update. An accepted input reads the caller's `player` row for its
-entity id. Under `Tick` it reads no `character` row and writes neither, so no client sees it
-until the tick publishes it. Under `Accept` it may also publish a `move_event` (below); a warp,
-or walk state seeded from the row, reads the `character` row, and a warp taken at once also
-writes it.
+Movement is dated by the server, per zone. A client sends an input (`enqueue_move`) tagged with
+a strictly increasing `seq`. The server's state for it lives in the private `move_intent` table,
+one row per player character keyed by `character.entity_id`: `last_input_seq`, `lock_allowance`
+and `pending_relocation` (both below), the walk state and the event ledger (below).
+`guards::authorize_move` rejects a seq at or below `last_input_seq`, and the reducer then applies
+the input and writes the walk state and the new seq in one `move_intent` update. An accepted
+input reads the caller's `player` row for its entity id. It may also publish a `move_event`
+(below); a warp, or walk state seeded from the row, reads the `character` row, and a warp taken
+at once also writes it. What bounds a sender is that seq guard, the `"too early"` refusal
+(below), the event ledger's tokens (below) and, during a battle, the lock allowance.
 
 The same write records the held direction: a `Face(d)` or `Step(d)` accepted outside a battle
 sets `move_intent.held` to `d` and `held_until_ms` to its time plus `game_core::HELD_TTL_MS`
@@ -346,9 +344,10 @@ sets `move_intent.held` to `d` and `held_until_ms` to its time plus `game_core::
 holds no direction any more, clears `held` in one `move_intent` write and cancels nothing; with
 nothing held it writes nothing. A battle start (`grant_lock_allowance`) and an `arrive` clear it
 too. Every tick publishes `character.held` (`held` is set and the tick's time is at most
-`held_until_ms`) in the character's one write, changed rows only; on a step, after the encounter
-countdown, so a wild battle the step starts is published not held with its position. A watcher reads
-it to end a remote's continued walk (Rendering).
+`held_until_ms`) in the character's one write, changed rows only, after the encounter countdown of
+the step (run when the input was accepted, or by the tick for one that waited), so a wild battle the
+step starts is published not held with its position. A watcher reads
+it to end a remote's implied step (Rendering).
 
 A zone has an interval schedule row that runs `movement_tick` every `STEP_MS` only
 while a player's character is in it. `movement::arm_zone_tick` inserts the row when a
@@ -364,8 +363,10 @@ empties and is entered again continues from the clock. After a republish, zones 
 still hold a row from before keep ticking if occupied and disarm on their next tick if
 not.
 
-A tick drains at most one move per character through `game_core::apply_move`, moves NPCs
-with `npc_decide` (an NPC steps only once its latest move's `STEP_MS` slot has ended, `npc_slot_free`, so two ticks that share a tick counter value never move it twice), and runs the encounter countdown of a step it applies or of a deferred one that came due. `npc_decide` (`game-core/src/npc/rules.rs:105`)
+A tick applies and drains no input. For each player's character it takes a relocation asked for,
+else a warp or an encounter countdown that waited for its slot once it is due, and publishes the
+private walk state. It then moves NPCs
+with `npc_decide` (an NPC steps only once its latest move's `STEP_MS` slot has ended, `npc_slot_free`, so two ticks that share a tick counter value never move it twice) through `game_core::apply_move`: an NPC's step is written by the tick with `move_started_at_ms` at its slot start, `written_at_ms` at the write and `held` false. `npc_decide` (`game-core/src/npc/rules.rs:105`)
 never answers a step onto shallow water: its wander set leaves such a tile out, and an NPC
 outside its radius whose way home leads into shallow water stays where it stands for as long
 as that tile is in the way. `apply_move` gives `MoveInput::Face` two arms: a
@@ -373,41 +374,32 @@ character that does not face the direction turns to it on the same tile, `Idle`,
 `move_started_at` stamped, and one that already faces it gets exactly the `Step` result, from the
 match arm the two share. `Face` is the last `MoveInput` variant, after `Jump`; game-core's flat-code
 helper `apply_move_coded` carries only `Step` and `Jump`, so `Face` crosses the wasm boundary on the
-serde path. A move that lands on a warp tile moves the character to the warp's destination in the
-same tick, `Idle` and with its queue cleared. `game_core::warp_step` is the one rule for what is a
-warp (a move onto a warp tile; a bump or a turn while standing on one is not), and both the tick
-and `game_core::predicted_stop` call it. A battler's step warps like any other; the warp is skipped
+serde path. A move that lands on a warp tile moves the character to the warp's destination,
+`Idle` (in the accepting call, or in the tick for a warp that waited for its slot, below).
+`game_core::warp_step` is the one rule for what is a
+warp (a move onto a warp tile; a bump or a turn while standing on one is not), and the movement
+module and `game_core::predicted_stop` both call it. A battler's step warps like any other; the warp is skipped
 only for a mover with no player row, and the NPC wander step resolves no warp, so an NPC stays in
-its home zone. The tick is the only writer of `character.move_queue` and `character.acked_seq` in
-every build but the load-test one, where
-`dev_place_in_load_zone` also writes them as the warp arm does. The tick copies the private
-queue and seq onto the character row (`movement::publish_intent`) in the same update that
-carries the position, and writes the row only when something changed. The owner therefore
-receives the acknowledgement and what is left of the queue together with the position,
+its home zone. The writers of `character.acked_seq` are the tick, an arrival (`movement::arrive`: a
+warp, a relocation) and, in the load-test build, `dev_place_in_load_zone`. The tick copies the private seq onto the character row (`movement::publish_ack`) in
+the same update that carries the position, and writes the row only when something changed. The
+owner therefore receives the acknowledgement together with the position,
 up to one tick after the input was accepted, and every other client receives one
-`character` update per step. A battle start keeps each battler's private queue and its seq
-and sets `move_intent.lock_allowance` to `MAX_INPUTS_IN_FLIGHT` minus the queue's length, never
-below 0 (`movement::grant_lock_allowance`, rule `game_core::lock_allowance`, from
-`tactics::start_wild_prepared` and `tactics::start_pvp_tactical`), writing no public row under
-`Tick`;
-the allowance is never published. The tick writes a drained step's
-`move_intent` row, then runs its encounter countdown, then writes that step's `character` row, so
-a wild battle it starts sets the allowance on the stored row from the queue that remains (the
-start reads that row) and is published with that queue in the same update. During a battle `enqueue_move` and
-`set_move` admit an input only while the caller's allowance is above 0; an admitted input takes one
-in the same `move_intent` write and, under `Tick`, writes nothing else (under `Accept` its move
-is published as a `move_event` like any other, and no stop follows it). With none left they refuse, before the seq
-guard and before any write; `clear_queue` stays allowed and does not change the allowance. The
-tick drains a battler's queue like anyone else's, one input a tick, but a battler's step starts no
+`character` update per step. A battle start keeps what each battler has accepted, with its seq,
+and sets `move_intent.lock_allowance` to `MAX_INPUTS_IN_FLIGHT` minus the moves that start after
+it, never below 0 (`movement::grant_lock_allowance`, rule `game_core::lock_allowance`, from
+`tactics::start_wild_prepared` and `tactics::start_pvp_tactical`); the allowance writes no public
+row and is never published. A wild battle a step starts sets the allowance on the stored row (the
+start reads that row). During a battle `enqueue_move` admits an input only while the caller's
+allowance is above 0; an admitted input takes one in the same `move_intent` write (its move is
+published as a `move_event` like any other, and no stop follows it). With none left it refuses,
+before the seq guard and before any write. A battler's step starts no
 wild battle: the countdown's preflight (`tactics::wild_preflight`) refuses it. So after a start a battler moves at most
 `MAX_INPUTS_IN_FLIGHT` tiles in all, and its avatar comes to rest on the tile its inputs aimed at,
-unless its battle ends in a whiteout (below);
-the server queue cap equals that bound (a compile-time assert in game-core). Quality-Time accrues in
+unless its battle ends in a whiteout (below). Quality-Time accrues in
 `enqueue_move` outside a battle only.
 
-`game_core::MOVE_APPLY` chooses between that path (`Tick`) and a second one (`Accept`, the mode
-in use); the module's tests pin the mode they
-exercise (`movement::pin_move_apply`). Under `Accept` the reducer call that accepts an input
+The reducer call that accepts an input
 applies it at once (`movement::apply_at_accept`) to private walk state on the `move_intent` row
 (`pos`, `zone_id`, `facing`, `action`) through `game_core::apply_move_dated`, the function the
 client's dated prediction also calls: `apply_move` decides the move, `move_kind` names the
@@ -429,18 +421,16 @@ within `EFFECT_LEAD_MS` (150 ms); one that starts later is recorded as
 `game_core::effect_due_ms`, an input before then being refused `"effect pending"`. The tick
 publishes the walk state (`movement::publish_walk`): the tile, the latest move's action while
 its slot runs and `Idle` from its end, and the slot's start as `move_started_at_ms`. A battle
-start counts the moves that start after it (`game_core::future_slots`) where the queue path
-counts the queue. The range and reach checks and the position a disconnect saves read the
-private tile (`guards::standing`); a range-gated action is refused `"moving"` while a party's
+start counts the moves that start after it (`game_core::future_slots`). The range and reach
+checks and the position a disconnect saves read the
+private tile (`guards::standing`; a row that holds no walk state yet, as one seeded by
+`seed_intent`, reads as the `character` row); a range-gated action is refused `"moving"` while a party's
 latest slot starts more than `EFFECT_LEAD_MS` ahead or it owes a warp or an encounter countdown; and
 `last_position.ready_at_ms` carries the latest slot's end into the next join, whose first move
-is dated no earlier. A row that holds queued inputs stays on the queue path until they drain.
-Under `Tick` none of this runs: no row holds walk state, `guards::standing` is the `character`
-row, nothing is refused `"moving"`, and `ready_at_ms` is 0. Why `Accept` is in use:
-`docs/remote-timeline.md`, "Applied at accept: measured, in use" and "The cadence sender:
-measured, in use".
+is dated no earlier. The measurements: `docs/remote-timeline.md`, "Applied at accept: measured,
+in use" and "The cadence sender: measured, in use".
 
-Under `Accept` a change in a character's input is also published when it is accepted, as one
+A change in a character's input is also published when it is accepted, as one
 row of the public event table `move_event` (`entity_id`, `zone_id`, `seq`, `kind`, `dir`,
 `from_x`, `from_y`, `from_slot_ms`, `prev_dir`, `accepted_at_ms`). The table stores nothing: a
 row is delivered to the subscribers of its zone with the transaction that inserts it.
@@ -471,8 +461,7 @@ like any other and no stop follows it. The `move_intent` row is deleted when its
 and made again at `join_game`, so a player that rejoins starts with no debt. `publish_event` is
 the one insert, called by `write_intent`, for the step of a warp taken at once beside
 `arrive`, and for a leave (next paragraph), so an event and the write it belongs to are one
-transaction. Under `Tick` no
-input reaches `input_event`, `stepped_since_press` is never set, and no change of input is published. What the events
+transaction. What the events
 cost a subscriber: `docs/remote-timeline.md`, "Move events: measured, in use".
 
 A `Leave` row is the one kind that is no change of input: a character left its zone other than
@@ -483,11 +472,11 @@ can be below an earlier event's) and the transaction's time (`from_slot_ms` and
 (a whiteout's return; one inside the zone publishes none), `movement::publish_leave` before each
 delete of a player's `character` row (`on_disconnect`, `erase_character_rows`,
 `movement::move_position`; a character with no row publishes none, so one departure is one
-row), and the load build's `dev_place_character` when the placement changes the zone. It is
-published under either `MOVE_APPLY`, spends no event token and leaves the ledger as it is. A
+row), and the load build's `dev_place_character` when the placement changes the zone. It spends
+no event token and leaves the ledger as it is. A
 warp publishes none (its step and `StopWarp` date it), `join_game` none, and an NPC's character
 removed by a content sync none. The watcher's use of it: `docs/DECISIONS.md`, "The watcher:
-remotes drawn from dated moves, on by default".
+remotes drawn from dated moves".
 
 A battle's finish (`tactics::finish`, whatever the kind or outcome of the battle and the way it
 closed) calls `raising::white_out_if_fainted` for each of the anchor's two identities. One whose
@@ -499,10 +488,10 @@ the lowest `location_id` in the character's zone, else the lowest of any zone, e
 (`game_core::spawn`, zone 0). The finish writes no `character` row. In `movement_tick`, as soon as
 a character's intent row is in hand and before anything else the tick does for it, a pending
 relocation is taken, `lock_allowance` is set to 0 and `movement::arrive` writes the zone and tile,
-`Idle`, the cleared queue and the ack (`publish_intent`) in one `character` update, updates the
-intent row and arms the destination zone's tick. It takes the place of that tick's drain, so a
-kept queue's step cannot land after it; the warp arm is the same `arrive` call. The tick does not
-validate the tile.
+`Idle` and the ack (`publish_ack`) in one `character` update, updates the
+intent row and arms the destination zone's tick. It takes the place of that tick's other work for
+the character, so a step accepted before the battle cannot land after it; the warp arm is the same
+`arrive` call. The tick does not validate the tile.
 
 `join_game` puts the character where the account's last one stood: it consumes the
 identity's `last_position` row (`movement::take_start`) and uses it when the saved zone
@@ -528,8 +517,8 @@ from inside the game carries in its `character` row.
 `join_game` creates the `move_intent` row with the character; the last disconnect and
 the account-deletion cascade delete it with the character. A character with no intent
 row is an NPC. Should a player character ever lack one, the row is created from its
-published queue and `character.acked_seq` (`movement::seed_intent`) by its first move
-call, by the tick or by `request_relocation`.
+`character.acked_seq` (`movement::seed_intent`) by its first move call, by the tick or by
+`request_relocation`.
 
 ### Battles, trades and the rest
 
@@ -720,8 +709,8 @@ call, by the tick or by `request_relocation`.
   16×16 floor with ids 10000–10099 (`game-core/src/load_test_zones.rs`), to the zone,
   zone-map and tactics-zone registries. Any caller may call the reducer, but only for
   itself: it moves the caller's character to a load zone's spawn tile as the tick's warp arm
-  moves a character. The character arrives Idle, its queued moves are cleared and published
-  with the seq kept, and the zone's tick is armed. It refuses an id outside the band, a
+  moves a character. The character arrives Idle, its private walk state reset and published
+  with the accepted seq, and the zone's tick is armed. It refuses an id outside the band, a
   caller with no character or move intent row, and a caller in an ongoing battle. The load
   driver (`mr_load_driver --zones`) calls it once per bot after the join, to spread its bots
   over the zones. The browser client is not supported in a load zone: its wasm has no
@@ -1243,7 +1232,7 @@ body is the whole security boundary.
   draining from it reveal a lower bound on the offering player's balance; no reducer
   adds rows. The display cards in an offer carry public-projection fields only.
   `move_event` is public, as movement is meant to be (`docs/DECISIONS.md` "Movement is public;
-  only the raw input queue is private"), and any client may subscribe every zone's rows. The tile, the
+  only the input guard and the walk state are private"), and any client may subscribe every zone's rows. The tile, the
   facing and the seq are what the character's row publishes a tick later. Two things are in no
   other public row: `accepted_at_ms`, the millisecond the server accepted each change of
   input, and the kind of a stop, where `StopEncounter` says a wild battle began on that tile
@@ -1252,8 +1241,7 @@ body is the whole security boundary.
   taken out of the zone other than by a door. No other public row holds that millisecond when
   the character's row was removed; a relocated character's row in the other zone carries it as
   its write stamp. The row does not say which of a sign-out, an erased or moved account or a
-  relocation that was. The build
-  runs `MOVE_APPLY = Accept`, so these rows are published; under `Tick` only a `Leave` is.
+  relocation that was.
 - **Data lifecycle.** `schema::DATA_LIFECYCLE_MANIFEST` gives every table a deletion
   policy (Erase, Anonymize, ViaJoin, NotOwned), a written basis, and an `exportable`
   flag. A test in `accounts_tests.rs` compares it with the generated module
@@ -1466,8 +1454,8 @@ The module registers nothing.
 `shell/battleFrame.ts` owns the battle frame: the three views that can own it (the deploy panel
 of a Deploying battle, the tactical shell of an Active one and the results panel of a Finished
 one, each built lazily on the element `main()` mounts), which one shows, the outcome latch, the
-tactics memos and the one server-time estimate (`serverClock`) that the battle countdowns read,
-and remote playback when its flag selects the clock. `refreshBattle` decides the frame on each
+tactics memos and the one server-time estimate (`serverClock`) that the battle countdowns and the
+remotes' watchers read. `refreshBattle` decides the frame on each
 batch, and the frame loop pumps the countdown and the PvP clock on the estimate
 (`pumpStillThere`, `pumpClock`). The views' handlers run commands through the command port. Only
 that module assigns its state; `main.ts` reads the three views, the results wait, the latch and
@@ -1503,20 +1491,20 @@ Its module scope builds the three tables, the open registry and the screen host;
 nothing and writes nothing to the document.
 
 `shell/movement.ts` owns the own character in its zone: the drawn map (`rawMap`), the predictor
-and the intents it sends (`sendIntent`, `step`, `jump`), the inputs still owed (`owed`), the
-reconcile against each batch (`reconcileFromStore`), the zone switch (`switchZone`) and the
+and the inputs it sends (`sendIntent`, `step`, `jump`; the held walk's steps leave from
+`cadenceFrame`), the counts of calls not yet settled, the reconcile against each batch (`reconcileFromStore`), the zone switch (`switchZone`) and the
 prediction reset (`resetPredictionState`), the warps the world scope prefetches through
 (`zoneWarps`), and the renderer and telemetry handles. Only that module assigns its state.
 `main.ts` reads the map and the two handles through their imports, and `shell/devHooks.ts` the
 map, the predictor, the renderer handle, the DEV latch and counters and the last drawn positions
 (`lastRendered`). `shell/input.ts` calls `sendIntent` and `jump` from the router. `main.ts` calls
-`switchZone` and `resetPredictionState` from the `connect` callbacks (and clears `owed` on a
-reconnect through its own method), `reconcileFromStore` from the batch listener it registers, and
+`switchZone` and `resetPredictionState` from the `connect` callbacks (and, on a reconnect,
+`resetSenderForReconnect`, which drops the counts), `reconcileFromStore` from the batch listener it registers, and
 hands `zoneWarps` to `connect`. `main.ts` calls the module's owner functions:
 - `main()` mounts the world renderer it builds (`adoptRenderer`) and what the telemetry bootstrap
   resolves to (`adoptTelemetry`);
-- the frame loop runs the world step (`stepWorldFrame`): it drains the predictor, re-issues a held
-  direction, resolves the characters to draw, latches fractional own motion, holds the camera,
+- the frame loop runs the world step (`stepWorldFrame`): it drains the predictor, runs the sender's
+  part of the frame (`cadenceFrame`: the held direction's next step), resolves the characters to draw, latches fractional own motion, holds the camera,
   draws and samples the frame window;
 - the connection's scope callback decides whether the world step draws characters
   (`revealWorldAfterScopeEdge`).
@@ -1526,7 +1514,7 @@ setter (`setRawMapZoneForTest`), which replaces the module's map with another zo
 zone switch: nothing is validated or drawn, and the active zone and the prediction stay.
 
 `resetPredictionState` also re-baselines the session-event latches (`resetEmitLatches`) and resets
-the battle frame. Its module scope builds the boot map, the predictor, the owed-input set, the
+the battle frame. Its module scope builds the boot map, the predictor, the
 render resolver and the frame window; it registers nothing and writes nothing to the document.
 
 `shell/account.ts` owns the account screens: the session terminal's model (`applySession`), the
@@ -1684,12 +1672,13 @@ battle hook (`mrTacticsHook`), whose row probe is the module's one `let` binding
 session, movement, frames, menu, views and battle-frame bindings through their imports when it is
 called, and the reducer methods send through the live connection, with ids crossing as decimal
 strings. The snapshot's `why(id)` also reads the resolver's account of a remote character the
-last frame drew (`whyRemote`, `render/renderResolver.ts`): the rows the frame held with their
-arrival stamps, the delay in use, the branch that set the position and the newest branch change
+last frame drew (`whyRemote`, `render/renderResolver.ts`): the newest row the frame held with
+its arrival stamp, the delay in use, the branch that set the position and the newest branch change
 with its cause, and under `watcher` the account of a remote drawn by its watcher (its known
 moves, the implied tile, `held`, the newest stamps, `Delta`, the target and the render time;
 null otherwise). `rendered` lists where the last frame drew each character and the facing it
-drew, and `clock()` reports the watcher flag beside the playback. `main.ts` assigns the four to `window` (`__game`, `__mrTrade`, `__mrPvp`,
+drew, and `clock()` reports the offset, `Delta`, the sample count and `watcher`, whose value is
+the fixed `'on'` (the overnight runner reads it). `main.ts` assigns the four to `window` (`__game`, `__mrTrade`, `__mrPvp`,
 `__mrTactics`) inside its `import.meta.env.DEV` branch, so a production build carries none of
 them. Its module scope registers nothing, writes nothing to the document and resolves no string;
 the row probe registers its table callbacks, and the subscription probe its subscription, only
@@ -1827,11 +1816,11 @@ flush and rethrows. A new owner view gets a `RECONCILE` entry and a `TRY_GROUPS`
 
 `net/store.ts` is a read-only mirror of the subscription. Only the connection adapter
 writes to it; the predictor and renderer only read (`server → store → render`). It
-keeps up to four timestamped snapshots per character for interpolation, one per
-position (a row update on the same tile replaces the row and adds no snapshot), the
-character's last two position changes and whether it has turned since (a same-tile row
-facing another way, or a row that steps and does not face along its step), and a
-per-character jitter estimate taken from the intervals between position changes.
+keeps each character's newest row (`StoredCharacter.row`, with `rowReceivedAt`; every row
+replaces the entry, a same-tile one too), the newest `MOVE_EVENTS_KEPT` (8) move events, and a
+feed of its newest `FEED_KEPT` (32) rows and move events in arrival order (`feed`), which the
+remotes' watchers read. It keeps the feed of a character it no longer holds, for the newest
+`DEPARTED_FEEDS_KEPT` (64) departures. It keeps no snapshot ring and no jitter estimate.
 
 The store applies the rebuild of an owner view that holds many rows through one private keyed
 reconcile (`#reconcileKeyed`), which the reconcile of each such view calls with its key and its
@@ -1946,23 +1935,24 @@ same menu frame's gate mode; with no ticket source the facts are one status line
 
 ### Prediction and reconciliation
 
-`prediction/predictor.ts` runs the wasm `apply_move` locally so a keypress moves the
-player immediately:
+`prediction/predictor.ts` holds `DatedPredictor`, which runs the wasm `apply_move` and
+`apply_move_dated` locally so a keypress moves the player immediately:
 
-1. **Intent.** `enqueue`, `setMove` and `clearQueue` record a queue operation with the
-   next `seq` and return it for sending. `enqueue` refuses past `MOVE_QUEUE_CAP` and
-   at 16 unacknowledged operations.
-2. **Drain.** Each frame, `drain(now)` applies due moves at `STEP_MS` cadence, at most
-   the queue cap per drain. After a long gap (a backgrounded tab) it reports `snapped`
-   so the renderer jumps instead of replaying.
-3. **Reconcile.** On each flushed batch, `reconcile` drops acknowledged operations
-   (`seq <=` the own character row's `acked_seq`), rebuilds the queue from the server's
-   `move_queue`, replays the pending operations, resets to the authoritative position,
-   and drains. It reports whether the corrected tile differs from the prediction. The
-   server publishes the ack and the queue only with `movement_tick`, so an accepted
-   input stays a pending operation until the tick that drains or publishes it; a page
-   that loads while its rows survive can seed from an ack one tick old, and its first
-   send is then rejected as stale and re-issued.
+1. **Intent.** `enqueue(input, now)` applies the input to the head (the state after every
+   input sent), dates it into a slot with the rule the server dates it with, schedules it to
+   be drawn from its slot's start, and returns it with the next `seq` and the predictor's
+   epoch for sending. It declines (returns `undefined`, uses no seq) before the first
+   reconcile, at 16 unacknowledged inputs and when the rule answers `'too early'`.
+2. **Drain.** Each frame, `drain(now)` makes `predicted`, what is drawn, take every
+   scheduled move whose slot has started. After a long gap (a backgrounded tab, more than
+   `SNAP_GAP_STEPS` steps) it reports `snapped` so the renderer jumps instead of replaying.
+3. **Reconcile.** On each flushed batch, `reconcile(authBaseline, ackedSeq, now)` drops
+   acknowledged inputs (`seq <=` the own character row's `acked_seq`) and replays the rest
+   onto the row's state. A replay on the head's tile and facing changes nothing: the chain and
+   its dates stay, so a row never moves or re-times the own character. Any other replay is a
+   correction: the head and `predicted` become the replay and the moves not yet drawn are
+   dropped. It reports whether it corrected. The server publishes the ack with
+   `movement_tick`, so an accepted input stays pending until the tick that publishes it.
 4. **Rejections.** A rejected intent is removed with `dropRejected(seq, epoch)`,
    followed by a forced reconcile. The epoch makes a rejection addressed to a
    discarded predictor (after a warp or reconnect) a no-op, and rebuilt predictors
@@ -1970,22 +1960,11 @@ player immediately:
 
 Held keys (`prediction/heldKeys.ts`) keep a most-recent-first stack of held
 directions. A press sends `Face` at once: a turn in place for a character that faces
-another way, a step for one that already faces the direction. Under the ack-paced sender
-(`VITE_MR_MOVE_SENDER=ack`; the default is the cadence sender below) the frame loop continues
+another way, a step for one that already faces the direction. The frame loop continues
 a hold with `Step` in the active direction only after it has been held 150 ms
-(`HOLD_COMMIT_MS`), only when `frameLoopMaySend` in `shell/movement.ts` allows it, and only while
-`movementGate()` in `shell/frames.ts` passes: `movementEnabled`
+(`HOLD_COMMIT_MS`), and only while `movementGate()` in `shell/frames.ts` passes: `movementEnabled`
 (`ui/contextStack.ts`: the world base with no frame above it and the session gate open) and no
-world sheet open. `frameLoopMaySend` allows a step when the predictor has no outstanding steps
-and no sent input is still owed. On a slow link (the smaller of the last two `enqueueMove` round
-trips is `STEP_MS` less 50 ms, or more) it also allows one while a single input is unanswered,
-once the step would reach the server 15 ms after the next movement tick, which it times from the
-arrival of the last own row and the round trip, and unless the character is predicted on a warp
-tile (`docs/send-pipeline-depth.md`). A hold from another facing therefore turns, waits for the
-row that drains the `Face`, then walks; on a slow link its first `Step` leaves at the commit
-threshold, behind the `Face`. The
-reconcile listener re-sends the held direction after a server correction, behind the commit
-threshold and `movementGate()`, and only with no outstanding steps and nothing owed.
+world sheet open (the cadence sender, below). A reconcile sends nothing.
 Every push of a frame, and every change of base kind, clears the held set. Once a `Face` or
 `Step` has been sent and no direction is held for the world any more (the held set is empty or
 `movementGate()` fails), `releaseIfLetGo` in `shell/movement.ts` sends `releaseMove` once: the
@@ -1996,16 +1975,12 @@ holders across physical keys and synthesizes menu auto-repeat on an injected clo
 (`REPEAT_DELAY_MS` 350, then every `REPEAT_PERIOD_MS` 100); a repeated step clamps at an end
 where a fresh one wraps (`stepAxis` in `ui/nav.ts`). A zone
 warp (`switchZone` in `shell/movement.ts`) rebuilds prediction state but keeps the held stack;
-a reconnect (`resetPredictionState`) clears it. The rebuilt predictor has forgotten an
-input that was on the wire at the warp, so `prediction/owedInputs.ts` counts sent
-inputs outside the predictor: each stays owed until the own row's `acked_seq` covers
-it or its reducer call rejects, and a reconnect clears the set.
+a reconnect (`resetPredictionState`) clears it.
 
-The client flag `VITE_MR_MOVE_SENDER` chooses the sender: `ack` is the sender above, and the
-default (unset or `cadence`) is the cadence sender, made for a server built with
-`game_core::MOVE_APPLY = Accept`, which the module is (`docs/remote-timeline.md`, "The cadence
-sender: measured, in use"). With it the own avatar is predicted by `DatedPredictor`
-(`prediction/predictor.ts`): each input sent is applied and dated by the wasm export
+The one sender is the cadence sender (`cadenceFrame`, `heldStepMayGo` and `sendDated` in
+`shell/movement.ts`), made for a server that applies a move when it accepts it
+(`docs/remote-timeline.md`, "The cadence sender: measured, in use"). The own avatar is predicted
+by `DatedPredictor`: each input sent is applied and dated by the wasm export
 `apply_move_dated`, and the frame loop draws a move from its slot's start. A press sends its
 `Face` at once. While a direction has been held for the commit threshold the frame loop sends
 one `Step` on the frame the own predicted slide ends, with at most two `Step` calls and three
@@ -2021,7 +1996,7 @@ since that step's slot ended. A press that has to wait (the lead, or the encount
 countdown), or that meets the caps on unsettled calls, is kept, the latest one, and sent once
 on a frame after the avatar is drawn again; it
 is dropped after 2 s, when a frame or a battle takes the world, and by a later press that does
-not wait. A `Jump` waits for the caps and, like every moving input of either sender, for the
+not wait. A `Jump` waits for the caps and, like every moving input, for the
 encounter countdown: no moving input goes out while three are unacknowledged past the newest own
 row or one of them is predicted to start a wild battle (`countdownVerdict`; `docs/DECISIONS.md`,
 "Held keys: commit threshold and warp continuity"). `switchZone` waits for the own slide to be drawn
@@ -2039,17 +2014,9 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
 - `slideClock.ts` animates the own character on a local clock keyed to target-tile
   changes. It ignores the server's `move_started_at`, which is re-stamped every tick
   and would restart the slide.
-- `interpolation.ts` renders remote characters in the past between buffered
-  snapshots, holding at the newest snapshot. A remote on a straight walk whose newest row is
-  `held` is the exception: it is continued at most half a tile past its newest tile, at the
-  walk's own cadence. A gap of up to
-  three steps between two steps of a walking remote is crossed at the walk's pace, not held and
-  then slid. The file also has the slew that walks a drawn position to its target one axis at a
-  time, a reduced-motion path, and the per-character adaptive delay: from the store's jitter
-  estimate, which ignores intervals longer than `JITTER_IDLE_GAP_STEPS` (3,
-  `shared/interpConfig.ts`) steps: one step plus `INTERP_FLAT_BUFFER_MS` (80 ms) plus twice the
-  estimate, clamped between `INTERP_MIN_DELAY_STEPS` (0.5) and `INTERP_MAX_DELAY_STEPS` (2.5)
-  steps (`render/config.ts`).
+- `interpolation.ts` holds one function, `interpolateReducedMotion`: a remote's position is its
+  newest row's tile. `RenderResolver` draws a remote so under the OS reduced-motion preference
+  and on a frame with no server-clock reading.
 - `net/serverClock.ts` is the one server clock of a connection. `connection.ts` offers it every
   `character` row with how it came (an insert, or an update with the zone the row was in before)
   and the arrival time the store got, and `main.ts` adds the zone the frame loop draws
@@ -2072,25 +2039,17 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
   sample or observation it is the battle clock windows' estimate, then the device clock, and a
   reconnect (`forgetWrites`) keeps the offset it had until the new connection's first write sample
   or observation.
-- `renderResolver.ts` sends each character to the slide clock or the interpolation and snaps
-  the own character when the authoritative target is more than one tile away. The client flag
-  `VITE_MR_REMOTE_PLAYBACK` (`shell/config.ts`) picks how remotes play back, and
-  `remoteTimeline` turns it into the frame's `timeline`; with the watcher on (the default build),
-  `shell/movement.ts` reads it as `clock` whatever it says. With the watcher off, its default,
-  `adaptive`, passes none:
-  each remote is read at `now − delay` against its rows' arrival times. `clock` passes the frame's
-  clock reading, the server time now and `Delta` read at one frame (`shell/movement.ts`
-  `frameMs()`, the median of the last eight frame intervals): a remote's snapshots are placed at
-  their write stamps and read at `serverNow − Delta − STEP_MS` (a row's step starts at its stamp
-  and reaches its tile a step later), at one render time for every remote that never moves back by
-  up to a step, and with no sample yet a remote is drawn on its newest tile. On either path the
-  resolver keeps each remote's last drawn position and
-  moves it toward the frame's target at no more than one tile per step on the local frame clock,
-  or draws it at the target once that is two tiles or more away. It continues a walk only while
-  the remote's newest row is `held`, only for three steps after its newest step and only toward a
-  tile the zone map allows; the world step passes that map's walkability in every frame. A walk
-  whose newest row is not held is drawn no farther than that row's tile along it: a remote a
-  continued walk drew past the tile is drawn back onto it in that frame, not walked back.
+- `renderResolver.ts` sends each character to the slide clock (the own character, which it snaps
+  when the authoritative target is more than one tile away) or to its watcher (every remote, an
+  NPC included). `remoteTimeline` (in the same file) turns the server clock into the frame's
+  `timeline`: the server time now and `Delta` read at one frame (`shell/movement.ts`
+  `frameMs()`, the median of the last eight frame intervals), or `null` before the clock's first
+  write sample. A frame with a `timeline` draws every remote from its watcher. A frame with none,
+  and a reduced-motion frame, drop the watchers and the render clock and draw each remote standing
+  on its newest row's tile, facing as the row faces (`interpolateReducedMotion`); the position
+  reads no clock. The world step passes the zone map's walkability and warp tiles in every frame.
+  The resolver keeps each remote's last drawn position and the account of its last frame
+  (`whyRemote`).
 - `remoteTimeline.ts` is the watcher, a pure module: `RemoteWatcher` turns one remote's rows
   and move events, in arrival order, into dated moves and draws them at a render time it is
   given; `RenderClock` is that render time (the server time less `Delta` less
@@ -2108,14 +2067,13 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
   `just net-replay` draws a recorded night at candidate values (`docs/net-experiment.md`,
   "Replaying a night"). One implied step (`CONTINUE_TILES`) is drawn past the last known step
   while the row is `held`, and withdrawn at walking speed when a stop, any other change event that is not
-  that step, or a contradicting row arrives. It draws remotes by default (ruling M11 in the
-  movement design, made on the A/B night's figures: `docs/DECISIONS.md`, "The watcher"): the build
-  flag `VITE_MR_REMOTE_WATCHER` (`render/config.ts`, on unless set to `off`) builds the resolver
-  with the store's feed and `TURN_MS` (`shell/movement.ts`): a frame with a clock reading then
-  feeds each remote's watcher the items that arrived since the frame before, advances the one
-  `RenderClock` and draws every remote from its watcher, passing the zone's walkability and its
-  warp tiles (`warpIn`). A frame with no clock sample, a reduced-motion frame and `reset()` drop
-  the watchers, and a remote whose feed does not hold the last item its watcher read (32 or
+  that step, or a contradicting row arrives. It is the one renderer of remotes (ruling M11 in the
+  movement design, made on the A/B night's figures: `docs/DECISIONS.md`, "The watcher"): the
+  resolver is built with the store's feed and `TURN_MS` (`shell/movement.ts`), and a frame with
+  a clock reading feeds each remote's watcher the items that arrived since the frame before,
+  advances the one `RenderClock` and draws every remote from its watcher, passing the zone's
+  walkability and its warp tiles (`warpIn`). A frame with no clock sample, a reduced-motion frame
+  and `reset()` drop the watchers, and a remote whose feed does not hold the last item its watcher read (32 or
   more arrived since, or its departed feed was dropped) starts a new one on its newest row.
   A zone change is drawn on the watcher's timeline, not on receipt. Entering: a remote that
   appears in the zone the watchers were already drawing (the frame before was a watcher frame
@@ -2137,9 +2095,12 @@ snapshot holds the own player row it sends one `release_move`, unless a press ha
   and at the latest `LEAVE_WAIT_MAX_STEPS` (4) steps of render time after the first frame that
   saw the departure. Rows after a leave are ignored by that watcher; a row back in the drawn
   zone starts a new entering watcher while the departing one is drawn until gone, one entity
-  per remote per frame. A change of the drawn zone drops every watcher. The adaptive-delay,
-  tiles and reduced-motion arms still draw by the row's zone on receipt.
-  A build with the flag `off` draws remotes with the arm `VITE_MR_REMOTE_PLAYBACK` picks above. The rules:
+  per remote per frame. A change of the drawn zone drops every watcher. A frame with no clock
+  sample and a reduced-motion frame draw by the row's zone on receipt. The module's draws are
+  pinned by `render/remoteTimeline.fixture.json`, a walk of the confirmation night
+  (`20261221T172813-adf269f2`) with the draws of the watcher of build `b887b9ef` (harness slice
+  `wr261204-y12`), which `remoteTimeline.test.ts` and `renderResolver.test.ts` replay, comparing
+  every draw. The rules:
   `docs/remote-timeline.md`, "The watcher". Its rows on the rig's links, and the ones over their
   bounds: "The overnight run", "The A/B night: three renderers on the rig's rows" and "The
   confirmation night".

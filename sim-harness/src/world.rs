@@ -1,16 +1,19 @@
-//! Headless model of the M2 authoritative movement loop, for in-CI netcode tests
+//! The harness's own headless model of ordered intake, for in-CI netcode tests
 //! without a live module: a per-character intent queue + a per-zone tick that
-//! drains ONE move/character/tick via the SAME `game_core::apply_move` the server
-//! reducer calls. It verifies the loop CONTRACT: drain-one (server pace),
-//! bounded queue (anti-flood), monotonic `seq`, zoned isolation, replay-determinism.
-//! The actual reducer is the thin shell over the same rule; this proves the logic.
+//! drains ONE move/character/tick via `game_core::apply_move`. It verifies the
+//! model's CONTRACT: drain-one (tick pace), bounded queue (anti-flood), monotonic
+//! `seq`, zoned isolation, replay-determinism. The server module keeps no queue:
+//! its `enqueue_move` applies an input in the call that accepts it, under the same
+//! monotonic `seq` guard, and its zone tick publishes.
 
 use std::collections::BTreeMap;
 
 use game_core::{
     apply_move, spawn, ActionState, CharacterState, Direction, Millis, MoveInput, TileMap, TilePos,
-    MOVE_QUEUE_CAP,
 };
+
+/// The most intents a character's queue holds; [`ServerWorld::enqueue`] refuses one more.
+pub const QUEUE_CAP: usize = 2;
 
 #[derive(Debug, Clone)]
 struct SimChar {
@@ -21,7 +24,7 @@ struct SimChar {
     battle_locked: bool,
 }
 
-/// The authoritative world model (server side).
+/// The harness's authoritative world model.
 #[derive(Debug, Default)]
 pub struct ServerWorld {
     chars: BTreeMap<u64, SimChar>,
@@ -56,7 +59,7 @@ impl ServerWorld {
         id
     }
 
-    /// Mirror of `enqueue_move`: monotonic `seq` + bounded queue + intent-only
+    /// Intake: monotonic `seq` + bounded queue ([`QUEUE_CAP`]) + intent-only
     /// (never computes movement).
     ///
     /// # Errors
@@ -69,7 +72,7 @@ impl ServerWorld {
         if seq <= ch.last_seq {
             return Err("stale seq".to_string());
         }
-        if ch.queue.len() >= MOVE_QUEUE_CAP {
+        if ch.queue.len() >= QUEUE_CAP {
             return Err("queue full".to_string());
         }
         ch.queue.push(input);
@@ -77,17 +80,17 @@ impl ServerWorld {
         Ok(())
     }
 
-    /// Mirror of the per-zone `movement_tick`: drain ≤1 move per character whose
+    /// The per-zone tick of the model: drain ≤1 move per character whose
     /// `zone_id == zone`, via `apply_move`. Snapshots ids before mutating.
     ///
-    /// Warp resolution mirrors `movement_tick`: if a moved
+    /// Warp resolution: if a moved
     /// character lands on a warp tile (`map.warp_at`), their `zone_id` and `pos`
-    /// are updated to the destination and the queue is cleared. Delta
-    /// from `movement_tick`: the harness has NO player/battle tables, so warps are
+    /// are updated to the destination and the queue is cleared. The harness has
+    /// NO player/battle tables, so warps are
     /// resolved unconditionally. The harness's own `battle_locked` flag is a
     /// stand-in: characters with `battle_locked = true` have their move drain skipped
-    /// each tick (queue remains intact). The server has no such skip; it drains a
-    /// battler's queue under the lock allowance.
+    /// each tick (queue remains intact). The server has no such skip; it admits a
+    /// battler's inputs under the lock allowance.
     /// The harness has no schedule and no NPCs: the caller decides which zone
     /// ticks. The server ticks a zone only while a player's character is in it;
     /// a call here for a zone with no character changes nothing, as there.
@@ -111,7 +114,7 @@ impl ServerWorld {
                 continue;
             }
             let input = ch.queue.remove(0);
-            let prev = ch.state.pos; // capture BEFORE apply_move (mirrors movement.rs:194)
+            let prev = ch.state.pos; // capture BEFORE apply_move
             ch.state = apply_move(&ch.state, input, map, now);
             // Warp resolution: only when the character actually moved (guard 1: no bump warp).
             // (The harness's battle_locked stand-in is handled above via the early-continue.)
@@ -271,7 +274,7 @@ mod tests {
     // floor for y=1..5 in both zone maps (no wall, no tall grass; wap-7 kept it so), so the route
     // to (1,5) is a straight line:
     //   South×4 → (1,2), (1,3), (1,4), (1,5).
-    //   4 steps total; each step is one tick (MOVE_QUEUE_CAP = 2, paced 1/tick).
+    //   4 steps total; each step is one tick (QUEUE_CAP = 2, paced 1/tick).
     // ===========================================================================
 
     /// Walk a character from spawn (1,1) South×4 down column x=1 onto the warp tile (1,5).
@@ -295,7 +298,7 @@ mod tests {
 
         let mut w = ServerWorld::new();
         let id = w.join(0);
-        // Paced walk: enqueue and tick one step at a time (MOVE_QUEUE_CAP=2).
+        // Paced walk: enqueue and tick one step at a time (QUEUE_CAP=2).
         // Straight down column x=1: S×4 → (1,2),(1,3),(1,4),(1,5) = warp.
         let moves = [Direction::South; 4];
         for (seq, &dir) in moves.iter().enumerate() {
@@ -318,12 +321,8 @@ mod tests {
             Some(game_core::TilePos { x: 1, y: 5 }),
             "landing pos in zone 1 must be (1,5) — warp to_tile (1,5) → (1,5)"
         );
-        // Queue must be cleared on warp (mirrors `movement_tick`'s warp arm).
-        assert_eq!(
-            w.queue_len(id),
-            0,
-            "queue must be cleared on warp (mirrors movement_tick's warp arm, intent.queue.clear())"
-        );
+        // Queue must be cleared on warp.
+        assert_eq!(w.queue_len(id), 0, "queue must be cleared on warp");
     }
 
     /// A non-warp step at (1,5) on the warp-less zone_0() map must NOT change the zone.
@@ -509,7 +508,7 @@ mod tests {
         // Lock the character before enqueuing any moves.
         w.lock_battle(id);
 
-        // Enqueue two moves — both must be accepted (within MOVE_QUEUE_CAP = 2).
+        // Enqueue two moves — both must be accepted (within QUEUE_CAP = 2).
         let r1 = w.enqueue(id, step(Direction::East), 1);
         let r2 = w.enqueue(id, step(Direction::East), 2);
 

@@ -39,7 +39,6 @@ import {
   wasmPkgWalkingMock,
   worldRendererMock,
 } from '../test-util/mainBootHarness';
-import type { WasmMoveInput } from './convert/convert';
 import type { Connection, ConnectionOptions } from './net/connection';
 import type { AuthoritativeStore, StoreCharacter } from './net/store';
 import { TOAST_MS } from './ui/toast';
@@ -229,7 +228,6 @@ function character(zoneId: number, tileX: number, tileY: number): StoreCharacter
     facing: 'East',
     action: 'Idle',
     moveStartedAtMs: 0n,
-    moveQueue: [] as WasmMoveInput[],
     ackedSeq: 0n,
     writtenAtMs: 0n,
     held: false,

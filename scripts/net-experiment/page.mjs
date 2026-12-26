@@ -255,7 +255,7 @@ export function ownTileConfirmed() {
   return a !== null && q !== null && a.x === q.x && a.y === q.y;
 }
 
-/** At rest: predicted and authoritative tiles equal, drawn on the tile, Idle, nothing queued. */
+/** At rest: predicted and authoritative tiles equal, drawn on the tile, Idle. */
 export function ownAtRest() {
   const g = window.__game();
   const me = g.characters.find((c) => c.entityId === g.ownEntityId);
@@ -273,8 +273,7 @@ export function ownAtRest() {
     a.y === q.y &&
     Math.abs(drawn.x - a.x) < 1e-9 &&
     Math.abs(drawn.y - a.y) < 1e-9 &&
-    action === 'Idle' &&
-    g.ownSync.moveQueue.length === 0
+    action === 'Idle'
   );
 }
 

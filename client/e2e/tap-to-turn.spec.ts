@@ -1,10 +1,4 @@
 import { type Browser, chromium, expect, type Page, test } from '@playwright/test';
-// Both modules load under Playwright as controls.ts's ../src imports do: shared/interpConfig.ts
-// is pure constants and imports nothing; render/config.ts re-exports from it, defines constants,
-// and resolves its one build flag from `import.meta.env`, reading it as 'off' where no Vite
-// build defines it, as in this process.
-import { INTERP_MAX_DELAY_STEPS } from '../src/render/config';
-import { JITTER_IDLE_GAP_STEPS } from '../src/shared/interpConfig';
 import {
   type Dir,
   DPAD_BUTTON,
@@ -87,8 +81,6 @@ interface Hook {
   moveEvents: (entityId: string) => MoveEventObs[];
   /** The last frame's account of a drawn remote: `branch` is what set its position. */
   why: (entityId: string) => { branch: string } | null;
-  /** `watcher`: the renderer that draws remotes ('on': the watcher). */
-  clock: () => { watcher: 'on' | 'off' };
   /** The query sets the connection holds (net/worldScope.ts `describeScope`): `settled` while the
    *  own-row set and the own zone's set are applied; a zone's set carries its `character` and
    *  `move_event` queries. */
@@ -145,10 +137,11 @@ const CORRIDOR_Y = 1;
 const CORRIDOR_MIN_X = 1;
 const CORRIDOR_MAX_X = 8;
 const SPAWN: Tile = { x: 1, y: 1 };
-/** The continuation window, in steps: the client's own JITTER_IDLE_GAP_STEPS. */
-const WINDOW_STEPS = JITTER_IDLE_GAP_STEPS;
-/** The adaptive interpolation delay's cap, in steps: the client's own INTERP_MAX_DELAY_STEPS. */
-const MAX_DELAY_STEPS = INTERP_MAX_DELAY_STEPS;
+/** np-c2.6's turn window, in steps: how long the watcher page keeps sampling the remote after
+ *  it saw the turn, before the remote's second tap. Every frame of it must draw the remote on
+ *  its tile. 6.5 steps in all, several times the one step a slide lasts, so a slide the turn
+ *  started is drawn inside it; the terms bound nothing one by one. */
+const TURN_WINDOW_STEPS = 3 + 2.5 + 1;
 /** "Drawn on the tile": remote-walk.spec.ts's `toBeCloseTo(tile, 6)`, i.e. |drawn - tile| < 5e-7. */
 const ON_TILE_EPS = 5e-7;
 /** The fewest watcher frames the turn window must hold for np-c2.6 to have measured anything. */
@@ -664,20 +657,17 @@ test.describe('np-c2 — a press of a direction the character does not face turn
         .toBe('East');
       const aAfterTurn = (await readWorld(a)).ownAuthTile;
 
-      // Keep sampling through the continuation window plus the interpolation delay, and a step.
-      await b.waitForTimeout((WINDOW_STEPS + MAX_DELAY_STEPS + 1) * stepMs);
+      // Keep sampling through the turn window.
+      await b.waitForTimeout(TURN_WINDOW_STEPS * stepMs);
 
       // The facing B holds for A at the end of the turn window: its row's, and the facing B's last
-      // frame drew A with (under either renderer).
+      // frame drew A with.
       const aFacing = (await readWorld(a)).ownFacing;
       const rowFacing = await b.evaluate(
         (id: string) =>
           (window as unknown as HookWindow).__game().characters.find((d) => d.entityId === id)
             ?.facing ?? null,
         aId,
-      );
-      const renderer = await b.evaluate(
-        () => (window as unknown as HookWindow).__game().clock().watcher,
       );
       const drawn = await drawnFacing(b, aId);
 
@@ -732,11 +722,7 @@ test.describe('np-c2 — a press of a direction the character does not face turn
       expect(rowFacing, "np-c2.6: B's row for A ends the turn window facing as A faces").toBe(
         aFacing,
       );
-      expect(
-        drawn,
-        `np-c2.6: B ends the turn window drawing A facing as A faces (remotes drawn by the ` +
-          `${renderer === 'on' ? 'watcher' : 'resolver'})`,
-      ).toBe(aFacing);
+      expect(drawn, 'np-c2.6: B ends the turn window drawing A facing as A faces').toBe(aFacing);
 
       // Anti-vacuity: B sampled the turn window, and saw the turn on the origin.
       const turnWindow = before.filter((s) => s.t >= sawTurnAt && s.t < secondTapAt);
@@ -763,14 +749,6 @@ test.describe('np-c2 — a press of a direction the character does not face turn
     try {
       const a = await join(browser);
       const b = await join(browser);
-      const renderer = await b.evaluate(
-        () => (window as unknown as HookWindow).__game().clock().watcher,
-      );
-      expect(['on', 'off'], 'the hook reports which renderer draws remotes').toContain(renderer);
-      test.skip(
-        renderer !== 'on',
-        'the test needs the watcher, which a build started with VITE_MR_REMOTE_WATCHER=off turns off',
-      );
       await expectFreshSpawn(a, 'turn in place, A');
       const aId = (await readWorld(a)).ownEntityId;
       if (aId === null) throw new Error('turn in place: A has no character row');

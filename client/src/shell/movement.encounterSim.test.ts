@@ -41,7 +41,6 @@ let loaded: Loaded | undefined;
 
 async function fresh(): Promise<Loaded> {
   vi.resetModules();
-  vi.stubEnv('VITE_MR_MOVE_SENDER', 'cadence');
   const wasm = await import('../../../client-wasm/pkg/client_wasm.js');
   const session = await import('./session');
   const feedback = await import('./feedback');
@@ -461,7 +460,6 @@ function toStore(r: PublishedRow): StoreCharacter {
     facing: r.facing,
     action: r.action,
     moveStartedAtMs: BigInt(r.startedAt),
-    moveQueue: [],
     ackedSeq: BigInt(r.acked),
     writtenAtMs: BigInt(r.writtenAt),
     held: r.held,
@@ -1010,7 +1008,6 @@ describe('shell/movement walking into wild encounters over a delayed link', () =
     loaded?.wasm.set_active_zone(0);
     loaded = undefined;
     vi.restoreAllMocks();
-    vi.unstubAllEnvs();
     document.body.replaceChildren();
     vi.resetModules();
   });

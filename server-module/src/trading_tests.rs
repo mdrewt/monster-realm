@@ -1637,7 +1637,6 @@ fn nh_colocate(fx: &Fixture, w: &NhWorld<'_>) {
             action: game_core::ActionState::Idle,
             move_started_at_ms: 0,
             sprite_id: 0,
-            move_queue: Vec::new(),
             acked_seq: 0,
             written_at_ms: 0,
             held: false,

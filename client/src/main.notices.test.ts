@@ -29,7 +29,6 @@ import {
   wasmPkgWalkingMock,
   worldRendererMock,
 } from '../test-util/mainBootHarness';
-import type { WasmMoveInput } from './convert/convert';
 import type { ConnectionOptions } from './net/connection';
 import type { StoreBattleChallenge, StoreTradeSession } from './net/store';
 import { HOLD_COMMIT_MS } from './prediction/heldKeys';
@@ -176,7 +175,6 @@ function batch(): void {
       facing: 'East',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      moveQueue: [] as WasmMoveInput[],
       ackedSeq: BigInt(H.sends.length),
       writtenAtMs: 0n,
       held: false,
@@ -1120,7 +1118,6 @@ describe('main.ts world sheets on the kit (runtime, uif-12)', { sequential: true
           facing: 'North',
           action: 'Idle',
           moveStartedAtMs: 0n,
-          moveQueue: [] as WasmMoveInput[],
           ackedSeq: BigInt(H.sends.length),
           writtenAtMs: 0n,
           held: false,
@@ -1258,7 +1255,6 @@ describe('main.ts world sheets on the kit (runtime, uif-12)', { sequential: true
         facing: 'West',
         action: 'Idle',
         moveStartedAtMs: 0n,
-        moveQueue: [] as WasmMoveInput[],
         ackedSeq: 0n,
         writtenAtMs: 0n,
         held: false,

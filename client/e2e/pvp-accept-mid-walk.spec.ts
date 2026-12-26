@@ -26,8 +26,8 @@ import {
 // A's screen draws B through the remote renderer, which continues a walk past B's newest tile
 // only while B's row is `held`; the battle start clears B's held direction, so every row
 // published after it is not held. A row published before the start is held and may let A's
-// screen draw B up to half a tile past it, which stays short of B's final tile only while B has
-// another input admitted after the accept: on these links B always does (its walk ends past the
+// screen draw B on one implied step past it, which goes no further than B's final tile only
+// while B has another input admitted after the accept: on these links B always does (its walk ends past the
 // tile of the accept). So on A's screen B walks onto its final tile and stops there: no backward
 // move at any point, never past the final tile and never behind it. Each run records the
 // measured overshoot and settle-back (both zero).
@@ -77,8 +77,8 @@ interface GameSnap {
   step: (d: string) => void;
   moveEvents: (entityId: string) => MoveEventObs[];
   /** The server clock: `offsetMs` is server time minus `performance.now()`, `samples` the write
-   *  samples it is measured from, `watcher` the renderer that draws remotes ('on': the watcher). */
-  clock: () => { offsetMs: number; samples: number; watcher: 'on' | 'off' };
+   *  samples it is measured from. */
+  clock: () => { offsetMs: number; samples: number };
 }
 
 /** One kept move event of a character, oldest first (`snapshot().moveEvents`). */
@@ -412,28 +412,16 @@ function fallsIn(values: readonly { t: number; v: number }[]): string[] {
   return out;
 }
 
-/** Skips the test unless A's build draws remotes with the watcher. */
-async function skipUnlessWatcher(p: Page): Promise<void> {
-  const flag = await p.evaluate(() => (window as unknown as Win).__game().clock().watcher);
-  expect(['on', 'off'], 'the hook reports which renderer draws remotes').toContain(flag);
-  test.skip(
-    flag !== 'on',
-    'the test needs the watcher, which a build started with VITE_MR_REMOTE_WATCHER=off turns off',
-  );
-}
-
 /** What A's screen drew of B's walk, B's own frames and the tile B rests on. */
 type EndCheck = (watch: readonly WatchFrame[], own: readonly OwnFrame[], rest: Tile) => void;
 
 /**
  * The held walk and the accept, on two fresh players. Without `endCheck` the run is judged by the
- * link tests' assertions; with it, the test is skipped unless A's screen draws remotes with the
- * watcher, and `endCheck` alone judges the run once its preconditions hold.
+ * link tests' assertions; with it, `endCheck` alone judges the run once its preconditions hold.
  */
 async function heldWalkAccepted(delayMs: number, endCheck?: EndCheck): Promise<void> {
   await withTwoPlayers(delayMs, async (pageA, pageB) => {
     const label = `link +${delayMs} ms`;
-    if (endCheck !== undefined) await skipUnlessWatcher(pageA);
 
     // World preconditions, read from the zone map B holds.
     const a0 = await snap(pageA);

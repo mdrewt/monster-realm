@@ -65,7 +65,7 @@ export const INSTRUMENTS: readonly InstrumentSpec[] = [
     name: METRIC_INTERP_GAP_MS,
     kind: 'histogram',
     boundaries: [16, 33, 66, 100, 200, 500],
-    description: 'Adaptive interpolation delay (ms) of the worst remote character',
+    description: 'How far behind the server (ms) the remote characters of the drawn zone are drawn',
   },
   {
     name: METRIC_REDUCER_RTT_MS,

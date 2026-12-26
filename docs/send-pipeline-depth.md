@@ -1,13 +1,15 @@
 # Send-pipeline depth: one step in flight, and a second on a slow link
 
 **What ships.** A held key's steps are sent on the frame the own predicted slide ends, to a server
-that applies each step when it accepts it ("The cadence sender: measured, in use"). The rest of
-this document measures the ack-paced sender, which `VITE_MR_MOVE_SENDER=ack` selects; "as it
-ships" in its measurements names that sender at the commit measured. Under it a held key keeps
-one `Step` in flight. On a link whose round trip is within
-50 ms of the step interval, or longer, the frame loop sends the next `Step` while one input is
-still unanswered, timed to reach the server just after the tick that drains the input before
-it. The divergence emitter sends only with nothing unanswered, on every link.
+that applies each step when it accepts it ("The cadence sender: measured, in use"); it is the
+only sender. The rest of this document is the record of the ack-paced sender, the sender made for
+a server that drained one input per character per tick, and of its measurements; "as it ships" in
+them names that sender at the commit measured. The code it names (`frameLoopMaySend`, `owed`, the
+divergence emitter, `MOVE_QUEUE_CAP`, the flag `VITE_MR_MOVE_SENDER=ack`) is deleted. Under that
+sender a held key kept one `Step` in flight. On a link whose round trip was within
+50 ms of the step interval, or longer, the frame loop sent the next `Step` while one input was
+still unanswered, timed to reach the server just after the tick that drained the input before
+it. The divergence emitter sent only with nothing unanswered, on every link.
 
 - On a local link one step in flight already lands a step on every server tick, and no run of
   the build as it ships sent a second step there: a hold travels what one step gives it.
@@ -57,12 +59,12 @@ builds that raise it.
 
 ## The question
 
-A held direction key walks a character by sending one `Step` at a time. Both continuation
-emitters are in `client/src/shell/movement.ts`: the frame loop (`stepWorldFrame`) and the
-divergence branch of `reconcileFromStore`. With one step in flight both send only when
-`predictor.outstandingSteps === 0` and `owed.count === 0`: nothing sent is still unanswered, and
-the queue the server last published is empty. The server drains one input per character per
-tick, and its queue holds two.
+A held direction key walks a character by sending one `Step` at a time. The study's two
+continuation emitters were in `client/src/shell/movement.ts`: the frame loop (`stepWorldFrame`)
+and the divergence branch of `reconcileFromStore`. With one step in flight both sent only when
+`predictor.outstandingSteps === 0` and `owed.count === 0`: nothing sent was still unanswered, and
+the queue the server last published was empty. The server drained one input per character per
+tick, and its queue held two.
 
 Would letting one more step be in flight (`<= 1` in place of `=== 0`, on both counts) give
 every player who watches a walker a steadier stream of position changes? The hard constraint
@@ -840,14 +842,15 @@ Three inputs in flight is not built.
 
 ## The cadence sender: measured, in use
 
-The client's default sender (`VITE_MR_MOVE_SENDER` unset or `cadence`; `docs/DECISIONS.md`,
-"Held keys"): a press sends its `Face`, and a held key sends one `Step` on the frame the own
+The client's one sender (`docs/DECISIONS.md`, "Held keys: commit threshold and warp
+continuity"): a press sends its `Face`, and a held key sends one `Step` on the frame the own
 predicted slide ends, with at most two `Step` calls and three inputs whose reducer promise has
-not settled. It needs a server that applies a step when it accepts it
-(`game_core::MOVE_APPLY = Accept`), and the build runs both; why, and the watcher's cost on a
-jittery link, is in `docs/remote-timeline.md` ("The cadence sender: measured, in use"). This is
-the probe of
-"How to repeat" on that pair of switches, the walker alone, seven processes side by side,
+not settled. It needs a server that applies a step when it accepts it, which the module does; why,
+and the watcher's cost on a
+jittery link, is in `docs/remote-timeline.md` ("The cadence sender: measured, in use"). The run
+below is dated 2026-12-11: the probe of
+"How to repeat" on the sender and the apply mode switched together (the switches are since
+deleted), the walker alone, seven processes side by side,
 2026-12-11, SpacetimeDB 2.16.1, with the presses and the held walk of `docs/remote-timeline.md`
 ("The own avatar's send pipeline").
 
@@ -1179,8 +1182,8 @@ keydown stamps give what the page saw: 153 to 245 ms in run S.
 
 ## What a change to the send gate must hold
 
-A change to either emitter's condition, to the two constants or to the timing of the second
-step has to keep, with the probe above, on a direct socket and at 100 ms, 150 ms and 40 to
+For the ack-paced sender, whose emitters are deleted, a change to either emitter's condition,
+to the two constants or to the timing of the second step had to keep, with the probe above, on a direct socket and at 100 ms, 150 ms and 40 to
 120 ms each way:
 
 - **The teleport bound.** No more presses with a teleport than one step in flight, from `facing`
@@ -1204,8 +1207,9 @@ that moved prediction forward.
 
 ## Verdict
 
-**One step in flight, and a second from the frame loop on a slow link.** `docs/DECISIONS.md`
-("Held keys") records it.
+**One step in flight, and a second from the frame loop on a slow link.** This was the verdict
+for the ack-paced sender, which `docs/DECISIONS.md` ("Held keys") recorded then; that entry now
+records the cadence sender.
 
 - Plain depth 2 is a no-go. No watcher gains on a local server: no late step and no stand-still
   interval in the 10 walks at each depth.

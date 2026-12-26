@@ -424,13 +424,6 @@ pub fn encounter_horizon() -> u32 {
     u32::from(game_core::ENCOUNTER_HORIZON)
 }
 
-/// The bounded move-queue cap, single-sourced from `game-core`.
-#[wasm_bindgen]
-#[must_use]
-pub fn move_queue_cap() -> u32 {
-    game_core::MOVE_QUEUE_CAP as u32
-}
-
 /// The party size (slot count), single-sourced from `game-core` so TS never
 /// hard-codes it.
 #[wasm_bindgen]

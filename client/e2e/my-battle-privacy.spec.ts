@@ -156,7 +156,7 @@ interface BattleView {
  *  every 2nd step (only the East step onto (2,2) rolls), so 80 steps is about 40
  *  grass entries: P(no encounter) = 0.8^40, about 1.3e-4. */
 const MAX_WALK_STEPS = 80;
-/** Step-wait timeout per move (200 ms server drain + network + margin). */
+/** Step-wait timeout per move (a 200 ms step + network + margin). */
 const STEP_WAIT_MS = 8_000;
 /** How long B is given to receive A's battle row before the absence is asserted.
  *
@@ -308,7 +308,7 @@ test.describe
     test('EARS 15r-sec-a-2 + -4: B never receives A`s battle, while A holds it and keeps it across the anchor update a wild hit on A`s monster writes (sideA.hp strictly drops; bt-16: was a 1v1 turn advance)', async () => {
       // Budget: the walk is bounded by MAX_WALK_STEPS x STEP_WAIT_MS = 640 s in the
       // pathological case where every step times out; the realistic path is a few
-      // seconds (the server drains a step per 200 ms and the shuttle rolls every
+      // seconds (a step takes 200 ms and the shuttle rolls every
       // other step). Everything after the walk is bounded by its own explicit
       // timeouts. 300 s covers the realistic path with a wide margin without
       // pretending to cover the pathological one — a hung walk should fail, not sit.

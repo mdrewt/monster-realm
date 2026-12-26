@@ -1,23 +1,18 @@
 //! `movement` — server-module domain submodule.
 //!
-//! Server-authoritative, per-zone movement. `game_core::MOVE_APPLY` chooses how an
-//! accepted input is applied, and the build runs `Accept` (below). Under `Tick` the input
-//! waits in the character's PRIVATE `move_intent` row, no public row is written, and the scheduled
-//! `movement_tick` drains at most one per character through `game_core::apply_move`,
-//! runs the encounter countdown for it (`count_down`), takes a warp, and publishes the
-//! result on the `character` row.
-//! Under `Accept` the reducer call that accepts an input applies it to private walk
-//! state on the same row (`apply_at_accept`): `game_core::apply_move_dated` dates it, the
-//! encounter countdown runs there, and a warp is taken at once, when the step's slot starts
-//! within `game_core::EFFECT_LEAD_MS`; a warp, or the countdown of a step that costs
-//! encounter budget, waits on the row when the slot starts later (`pending_effect`),
-//! and the tick publishes each character's private state. A change in the
-//! character's input, and a stop, are published in that call as a `move_event` row
-//! (`game_core::input_event` and `stop_event` decide; `publish_event` inserts).
-//! In either mode a character that leaves its zone other than through a door (a relocation
-//! into another zone, its rows deleted) has a `Leave` row published to that zone in the
-//! transaction that takes it out (`leave_event`, `publish_leave`); a warp publishes none.
-//! The module's tests pin the mode they exercise (`pin_move_apply`).
+//! Server-authoritative, per-zone movement. The reducer call that accepts an input applies
+//! it to private walk state on the character's PRIVATE `move_intent` row
+//! (`apply_at_accept`): `game_core::apply_move_dated` dates it, the encounter countdown runs
+//! there (`count_down`), and a warp is taken at once, when the step's slot starts within
+//! `game_core::EFFECT_LEAD_MS`; a warp, or the countdown of a step that costs encounter
+//! budget, waits on the row when the slot starts later (`pending_effect`). The scheduled
+//! `movement_tick` publishes each character's private state on its `character` row and runs
+//! an effect that waited once it is due. A change in the character's input, and a stop, are
+//! published in the accepting call as a `move_event` row (`game_core::input_event` and
+//! `stop_event` decide; `publish_event` inserts).
+//! A character that leaves its zone other than through a door (a relocation into another
+//! zone, its rows deleted) has a `Leave` row published to that zone in the transaction that
+//! takes it out (`leave_event`, `publish_leave`); a warp publishes none.
 //! Wild encounters are a countdown per player, the private `encounter_budget` row
 //! (`game_core::countdown_step`): each step onto a tile of an encounter kind takes its cost
 //! off a drawn budget, and the step that finds the budget at 0, with no grace left and the
@@ -25,8 +20,8 @@
 //! `tactics::start_wild_prepared` (the one live wild path). The tick publishes what a client
 //! may know of it as `character.encounter_hint` (`published_hint`).
 //! A battle start keeps what each battler has accepted and sets its lock
-//! allowance (`grant_lock_allowance`): the intake reducers admit that many more
-//! inputs during the battle and refuse the rest, so its avatar comes to rest on
+//! allowance (`grant_lock_allowance`): `enqueue_move` admits that many more
+//! inputs during the battle and refuses the rest, so its avatar comes to rest on
 //! the tile its inputs aimed at.
 //! A player whose party a battle leaves with no conscious monster is the
 //! exception: the tick puts its character on a heal location's tile
@@ -62,8 +57,8 @@ use game_core::{
     effect_due_ms, effect_is_early, encounter_reveal, encounter_step_cost, future_slots,
     input_event, lock_allowance, npc_decide, roll_starter, spawn, stop_event, warp_step,
     ActionState, CharacterState, CostState, Countdown, DatedMove, Direction, EncounterHint,
-    EncounterTable, EventLedger, Millis, MoveApply, MoveEventKind, MoveInput, MoveKind, Mover,
-    Slot, StatBlock, TileMap, TilePos, HELD_TTL_MS, MAX_SLOT_LEAD_MS, MOVE_QUEUE_CAP, STEP_MS,
+    EncounterTable, EventLedger, Millis, MoveEventKind, MoveInput, MoveKind, Mover, Slot,
+    StatBlock, TileMap, TilePos, HELD_TTL_MS, MAX_SLOT_LEAD_MS, STEP_MS,
 };
 use spacetimedb::{Identity, ReducerContext, ScheduleAt, Table};
 use std::sync::Mutex;
@@ -179,9 +174,9 @@ pub(crate) fn save_last_position(ctx: &ReducerContext, owner: Identity, entity_i
 
 /// Ask the zone tick to put character `ch` on `to`. The request goes on the
 /// character's private `move_intent` row, which is created from what the
-/// character publishes when it has none (`seed_intent`); the row's queue, seq
-/// and lock allowance stay as they are. Nothing else is written: position, the
-/// published queue and the ack are the tick's to write. The next tick of the
+/// character publishes when it has none (`seed_intent`); the row's seq and lock
+/// allowance stay as they are. Nothing else is written: position and the ack
+/// are the tick's to write. The next tick of the
 /// character's zone applies the request ahead of everything else it does for
 /// the character, and a character deleted before that tick has the tile saved
 /// as its position (`save_last_position`).
@@ -209,12 +204,12 @@ pub(crate) fn stamped(ctx: &ReducerContext, row: Character) -> Character {
     }
 }
 
-/// Put a character on `tile` of `zone_id`, Idle, with nothing queued: how a
+/// Put a character on `tile` of `zone_id`, Idle: how a
 /// character moves other than by a step (a warp, taken by the tick or by the
 /// reducer that accepted the step onto it; a requested relocation). One
-/// `character` write carries the zone, the tile, the emptied queue, the ack and
+/// `character` write carries the zone, the tile, the ack and
 /// `held = false` and the encounter hint as the countdown stands in the zone arrived in
-/// (`published_hint`); one `move_intent` write carries the emptied queue, no held
+/// (`published_hint`); one `move_intent` write carries no held
 /// direction, no pending effect, no open run and the walk state standing on the
 /// tile (`stand_walk`), its latest slot continued by no step; the zone arrived in is
 /// armed. `event` is what the zone left is sent: the stop a warp publishes (`end_hold`), or the
@@ -232,7 +227,6 @@ fn arrive(
     row.tile_y = tile.y;
     row.action = ActionState::Idle;
     row.held = false;
-    intent.queue.clear();
     intent.held = None;
     close_ledger(&mut intent);
     intent.pending_effect = None;
@@ -244,7 +238,7 @@ fn arrive(
         intent.prev_kind = Some(MoveKind::Jump);
     }
     stand_walk(&mut row, &mut intent);
-    publish_intent(&mut row, &intent.queue, intent.last_input_seq);
+    publish_ack(&mut row, intent.last_input_seq);
     let table = zone_encounter_table(ctx, zone_id, now_ms(ctx));
     row.encounter_hint = published_hint(ctx, &intent, zone_id, || table.as_ref());
     ctx.db.character().entity_id().update(stamped(ctx, row));
@@ -253,15 +247,10 @@ fn arrive(
 }
 
 /// Bring `intent`'s private walk state and the character row `row` together for a character
-/// that was just put on `row`'s tile, standing. With inputs applied at accept the private state
-/// stands on that tile, Idle, and the row carries the private facing and the latest slot's
-/// start, which the tick would publish next; a row with no walk state yet takes the row's own.
-/// On the queue path the private state is left unset: the `character` row is the position.
+/// that was just put on `row`'s tile, standing. The private state stands on that tile, Idle,
+/// and the row carries the private facing and the latest slot's start, which the tick would
+/// publish next; a row with no walk state yet takes the row's own.
 fn stand_walk(row: &mut Character, intent: &mut MoveIntent) {
-    if move_apply() == MoveApply::Tick {
-        intent.pos = None;
-        return;
-    }
     if intent.pos.is_none() {
         seed_walk(intent, row);
     }
@@ -338,7 +327,7 @@ fn relocation_leave(ch: &Character, to_zone: u32, now: i64) -> Option<MoveEvent>
 /// this transaction's time. Called before each delete of a player's `character` row
 /// (`on_disconnect`, `erase_character_rows`, `move_position`); a character with no row
 /// publishes nothing, so a second call for one departure adds none. A leave is no change of
-/// input: it spends no event token and is published under either `game_core::MOVE_APPLY`.
+/// input: it spends no event token.
 pub(crate) fn publish_leave(ctx: &ReducerContext, entity_id: u64) {
     if let Some(ch) = ctx.db.character().entity_id().find(entity_id) {
         publish_event(ctx, Some(leave_event(&ch, now_ms(ctx))));
@@ -547,12 +536,9 @@ pub(crate) fn join_with_kit(
     let now = now_ms(ctx);
     // The walk the last character left unfinished still occupies this one: its first move is
     // dated no earlier than that walk's end, so leaving and joining again gains no time.
-    let free_at_ms = match move_apply() {
-        MoveApply::Accept => ready_at_ms
-            .min(now.saturating_add(MAX_SLOT_LEAD_MS))
-            .max(now),
-        MoveApply::Tick => now,
-    };
+    let free_at_ms = ready_at_ms
+        .min(now.saturating_add(MAX_SLOT_LEAD_MS))
+        .max(now);
     let ch = ctx.db.character().insert(stamped(
         ctx,
         Character {
@@ -564,7 +550,6 @@ pub(crate) fn join_with_kit(
             action: ActionState::Idle,
             move_started_at_ms: free_at_ms,
             sprite_id: SPRITE_PLAYER,
-            move_queue: Vec::new(),
             acked_seq: 0,
             written_at_ms: 0,
             held: false,
@@ -573,9 +558,7 @@ pub(crate) fn join_with_kit(
     ));
     // Created here so a move reducer finds the row and never takes its seeding branch.
     let mut intent = seed_intent(&ch);
-    if move_apply() == MoveApply::Accept {
-        seed_walk(&mut intent, &ch);
-    }
+    seed_walk(&mut intent, &ch);
     ctx.db.move_intent().insert(intent);
     let name = crate::npc::kept_name(ctx, me)
         .or(offered)
@@ -636,14 +619,13 @@ pub(crate) fn join_with_kit(
     Ok(())
 }
 
-/// The `move_intent` row for a character that has none. It starts from what the
-/// character row publishes: its queue, so queued steps survive, and its
-/// `acked_seq`, so the guard never moves backwards. It holds no private walk
-/// state: the `character` row is the position until an input is applied at accept.
+/// The `move_intent` row for a character that has none. It starts from the
+/// `acked_seq` the character row publishes, so the guard never moves backwards.
+/// It holds no private walk state: the `character` row is the position until an
+/// input is applied (`apply_at_accept`) or the caller seeds one (`seed_walk`).
 pub(crate) fn seed_intent(ch: &Character) -> MoveIntent {
     MoveIntent {
         entity_id: ch.entity_id,
-        queue: ch.move_queue.clone(),
         last_input_seq: ch.acked_seq,
         lock_allowance: 0,
         pending_relocation: None,
@@ -665,57 +647,12 @@ pub(crate) fn seed_intent(ch: &Character) -> MoveIntent {
     }
 }
 
-/// When an accepted input is applied (`game_core::MOVE_APPLY`): by the reducer that accepts it,
-/// or by the zone tick from the character's queue.
-pub(crate) fn move_apply() -> MoveApply {
-    #[cfg(test)]
-    if let Some(mode) = move_apply_pin().get() {
-        return mode;
-    }
-    game_core::MOVE_APPLY
-}
-
-/// Whether `intent`'s inputs go through its queue for the tick to drain: always when the tick
-/// applies inputs, and otherwise while the row still holds queued inputs (a world published
-/// over while characters had some), so those are drained before anything is applied at accept.
-fn queues(intent: &MoveIntent) -> bool {
-    move_apply() == MoveApply::Tick || !intent.queue.is_empty()
-}
-
-/// The mode a test pinned on this thread (`pin_move_apply`), if any.
-#[cfg(test)]
-fn move_apply_pin() -> &'static std::thread::LocalKey<std::cell::Cell<Option<MoveApply>>> {
-    thread_local! {
-        static PIN: std::cell::Cell<Option<MoveApply>> = const { std::cell::Cell::new(None) };
-    }
-    &PIN
-}
-
-/// A test's pin of the apply mode: `move_apply()` answers `mode` on this thread until the
-/// returned guard is dropped, which restores what it answered before.
-#[cfg(test)]
-pub(crate) fn pin_move_apply(mode: MoveApply) -> MoveApplyPin {
-    MoveApplyPin(move_apply_pin().replace(Some(mode)))
-}
-
-/// The guard of [`pin_move_apply`].
-#[cfg(test)]
-pub(crate) struct MoveApplyPin(Option<MoveApply>);
-
-#[cfg(test)]
-impl Drop for MoveApplyPin {
-    fn drop(&mut self) {
-        move_apply_pin().set(self.0);
-    }
-}
-
-/// Copy the private queue and seq onto the character row. Returns whether the
+/// Copy the accepted seq onto the character row as its ack. Returns whether the
 /// row changed, so a tick that has nothing new to tell the owner writes nothing.
-/// Every `movement_tick` branch that holds an intent row publishes through here.
-pub(crate) fn publish_intent(row: &mut Character, queue: &[MoveInput], seq: u64) -> bool {
-    let changed = row.move_queue != queue || row.acked_seq != seq;
+/// Every writer of `character.acked_seq` after the join publishes through here.
+pub(crate) fn publish_ack(row: &mut Character, seq: u64) -> bool {
+    let changed = row.acked_seq != seq;
     if changed {
-        row.move_queue = queue.to_vec();
         row.acked_seq = seq;
     }
     changed
@@ -740,9 +677,9 @@ fn hold_input(intent: &mut MoveIntent, input: MoveInput, now: i64) {
     }
 }
 
-/// A character with nothing queued this tick: publish its intent and whether it
-/// holds a direction at `now`, and normalise `action` to Idle, writing the row
-/// only if any of them changed it.
+/// A character whose `move_intent` row holds no private walk state: publish its
+/// ack, whether it holds a direction at `now` and the encounter hint `hint`, and
+/// normalise `action` to Idle, writing the row only if any of them changed it.
 fn publish_standing(
     ctx: &ReducerContext,
     mut row: Character,
@@ -750,7 +687,7 @@ fn publish_standing(
     hint: Option<EncounterHint>,
     now: i64,
 ) {
-    let mut dirty = publish_intent(&mut row, &intent.queue, intent.last_input_seq);
+    let mut dirty = publish_ack(&mut row, intent.last_input_seq);
     let held = holds_at(intent, now);
     if row.held != held {
         row.held = held;
@@ -769,7 +706,7 @@ fn publish_standing(
     }
 }
 
-/// Publish the private walk state of a character whose inputs are applied at accept: the tile
+/// Publish the private walk state of a character: the tile
 /// and facing it holds, its action while the latest slot runs and Idle from the slot's end on,
 /// the slot's start as `move_started_at_ms`, the accepted seq and whether it holds a direction
 /// at `now`, and the encounter hint `hint`. The row is written only if one of them changed it.
@@ -809,7 +746,7 @@ fn publish_walk(
         row.held,
         row.encounter_hint,
     );
-    let mut dirty = publish_intent(&mut row, &intent.queue, intent.last_input_seq);
+    let mut dirty = publish_ack(&mut row, intent.last_input_seq);
     if published != walk {
         (
             row.tile_x,
@@ -827,39 +764,22 @@ fn publish_walk(
     }
 }
 
-/// Accept one movement input. A row on the queue path (`queues`) has the input appended to
-/// its bounded queue (anti-flood: reject when full) for the tick to apply. Otherwise the input
+/// Accept one movement input: the one reducer a client moves its character with. The input
 /// is applied to the character's private walk state in this call (`apply_at_accept`): dated
 /// into a slot, never written to the `character` row, which the zone tick publishes, except by
-/// a warp step that arrives at once. Either way one private `move_intent` write carries the
-/// seq and, for an input made outside a battle, the held direction (`hold_input`).
+/// a warp step that arrives at once. One private `move_intent` write carries the seq and, for
+/// an input made outside a battle, the held direction (`hold_input`).
 ///
 /// Outside a battle the call then accrues Quality Time, and last runs the encounter countdown
-/// of an input applied here (`count_down`), so a battle it starts finds the party as the
-/// accrual left it.
+/// of the input (`count_down`), so a battle it starts finds the party as the accrual left it.
 #[spacetimedb::reducer]
 pub fn enqueue_move(ctx: &ReducerContext, input: MoveInput, seq: u64) -> Result<(), String> {
     crate::access::require_admitted(ctx, "enqueue_move")?;
     // Deletion gate: straight after the admission check, before every other read and every write.
     crate::guards::require_not_deleting(ctx, "enqueue_move")?;
     let allowance_left = battle_allowance_after_input(ctx, "enqueue_move")?;
-    let mut intent = authorize_move(ctx, "enqueue_move", seq)?;
-    let accepted = if queues(&intent) {
-        if intent.queue.len() >= MOVE_QUEUE_CAP {
-            let e = "queue full".to_string();
-            log_reject("enqueue_move", ctx.sender(), &e);
-            return Err(e);
-        }
-        intent.queue.push(input);
-        spend_or_hold(&mut intent, allowance_left, input, now_ms(ctx));
-        ctx.db.move_intent().entity_id().update(intent);
-        Accepted {
-            step: None,
-            battling: allowance_left.is_some(),
-        }
-    } else {
-        apply_at_accept(ctx, "enqueue_move", intent, input, allowance_left)?
-    };
+    let intent = authorize_move(ctx, "enqueue_move", seq)?;
+    let accepted = apply_at_accept(ctx, "enqueue_move", intent, input, allowance_left)?;
     if !accepted.battling {
         accrue_walk_quality_time(ctx);
     }
@@ -1326,56 +1246,9 @@ fn apply_at_accept(
     })
 }
 
-/// Accept one input as a responsive turn or direction change. It is applied as `enqueue_move`
-/// applies it, without the Quality Time accrual; a row on the queue path has its ENTIRE
-/// undrained queue replaced by the input. Cap-safe (length 1).
-#[spacetimedb::reducer]
-pub fn set_move(ctx: &ReducerContext, input: MoveInput, seq: u64) -> Result<(), String> {
-    crate::access::require_admitted(ctx, "set_move")?;
-    // Deletion gate: straight after the admission check, before every other read and every write.
-    crate::guards::require_not_deleting(ctx, "set_move")?;
-    // The same battle lock as `enqueue_move`: `set_move` also adds movement intent.
-    let allowance_left = battle_allowance_after_input(ctx, "set_move")?;
-    let mut intent = authorize_move(ctx, "set_move", seq)?;
-    if queues(&intent) {
-        intent.queue.clear();
-        intent.queue.push(input);
-        spend_or_hold(&mut intent, allowance_left, input, now_ms(ctx));
-        ctx.db.move_intent().entity_id().update(intent);
-        return Ok(());
-    }
-    if let Some(step) = apply_at_accept(ctx, "set_move", intent, input, allowance_left)?.step {
-        count_down(
-            ctx,
-            step.reads,
-            step.entity_id,
-            step.zone,
-            step.cost,
-            now_ms(ctx),
-        );
-    }
-    Ok(())
-}
-
-/// Empty the queue (key release).
-#[spacetimedb::reducer]
-pub fn clear_queue(ctx: &ReducerContext, seq: u64) -> Result<(), String> {
-    crate::access::require_admitted(ctx, "clear_queue")?;
-    // Deletion gate: straight after the admission check, before every other read and every write.
-    crate::guards::require_not_deleting(ctx, "clear_queue")?;
-    // Deliberately NOT battle-guarded: pure cancellation — it cannot cause
-    // movement, and guarding it would refuse an honest key-release cancel sent
-    // while the battle overlay is opening. During a battle it empties the queue
-    // the start kept; the lock allowance is neither spent nor given back.
-    let mut intent = authorize_move(ctx, "clear_queue", seq)?;
-    intent.queue.clear();
-    ctx.db.move_intent().entity_id().update(intent);
-    Ok(())
-}
-
 /// Let go of the held direction: the client sends it once it holds no movement
 /// direction for the world any more (its last key up, or the movement gate closed
-/// under a held key). It cancels nothing: the queue, the seq and the lock allowance
+/// under a held key). It cancels nothing: the accepted moves, the seq and the lock allowance
 /// stay as they are, and the next tick publishes `held = false`. With a direction
 /// held, one `move_intent` write clears it; with none held (or no `player` or
 /// intent row) it writes nothing.
@@ -1397,7 +1270,7 @@ pub fn release_move(ctx: &ReducerContext) -> Result<(), String> {
     Ok(())
 }
 
-/// The battle half of the intake check for `enqueue_move` and `set_move`
+/// The battle half of the intake check for `enqueue_move`
 /// (`reducer` names the caller in the reject log). Reject, never clamp:
 ///
 /// - `Ok(None)`: the caller is in no ongoing battle, and its lock allowance is
@@ -1405,12 +1278,12 @@ pub fn release_move(ctx: &ReducerContext) -> Result<(), String> {
 /// - `Ok(Some(left))`: the caller is in an ongoing battle (either role) with
 ///   allowance to spend. `left` is what this input leaves of it, for the caller
 ///   to store in the one `move_intent` write that accepts the input; a later
-///   refusal of the same call (a stale seq, a full queue) writes nothing and so
+///   refusal of the same call (a stale seq, `"too early"`) is rolled back and so
 ///   spends nothing.
 /// - `Err`: in an ongoing battle with no allowance left, or with no intent row
 ///   to hold one. Decided before the seq guard and before any write.
 ///
-/// `ctx.sender()` is the player here: both callers are player-called reducers.
+/// `ctx.sender()` is the player here: the caller is a player-called reducer.
 fn battle_allowance_after_input(ctx: &ReducerContext, reducer: &str) -> Result<Option<u8>, String> {
     let me = ctx.sender();
     if !is_in_ongoing_battle(ctx, me) {
@@ -1437,17 +1310,16 @@ fn battle_allowance_after_input(ctx: &ReducerContext, reducer: &str) -> Result<O
 /// direction is cleared (an input the allowance admits holds nothing), and
 /// `lock_allowance` becomes `game_core::lock_allowance` of the moves the battler
 /// has accepted and not begun, replacing whatever an earlier battle left there.
-/// With inputs applied at accept those are the slots that start after the
+/// Those are the slots that start after the
 /// battle does (`game_core::future_slots`; the slot of a step that itself
-/// starts the battle counts when it starts later); on the queue path they are
-/// the queued inputs. The intake reducers admit that many more inputs during
+/// starts the battle counts when it starts later). `enqueue_move` admits that
+/// many more inputs during
 /// the battle, so the battler's avatar ends on the tile its inputs aimed at. A
 /// client that keeps at most `MAX_INPUTS_IN_FLIGHT` inputs unanswered moves at
 /// most that many tiles after the start; `TOO_EARLY_MS` lets any client have
 /// three moves still to begin, and those are admitted nothing more
 /// (docs/DECISIONS.md "Battle lifecycle and PvP"). A relocation the tick applies
-/// (`request_relocation`) ends both: it clears the queue and sets the allowance
-/// to 0.
+/// (`request_relocation`) leaves no slot ahead and sets the allowance to 0.
 ///
 /// Writes the private `move_intent` row and, when `end_hold` finds a walk to
 /// stop, publishes a `move_event` of kind `stop` with it (`StopEncounter` from
@@ -1462,11 +1334,7 @@ pub(crate) fn grant_lock_allowance(ctx: &ReducerContext, player: Identity, stop:
         return;
     };
     let now = now_ms(ctx);
-    intent.lock_allowance = lock_allowance(if queues(&intent) {
-        intent.queue.len()
-    } else {
-        moves_ahead(&intent, now)
-    });
+    intent.lock_allowance = lock_allowance(moves_ahead(&intent, now));
     let stop = end_hold(&mut intent, stop, now);
     write_intent(ctx, intent, stop);
 }
@@ -1544,16 +1412,16 @@ static WILD_START_ERR_LIMITER: RateLimiter = RateLimiter::new();
 /// THIS zone, in order: a relocation asked for through `request_relocation` is
 /// applied, and nothing else that tick; a warp the latest step owes is taken
 /// once it is due, and an encounter countdown it owes is run then
-/// (`count_pending`); otherwise the private walk state is published
-/// (`publish_walk`). A character on the queue path (`queues`) has at most one
-/// queued input drained instead, its outcome computed by `game_core::apply_move`
-/// and its countdown run here. NPCs then wander.
+/// (`count_pending`); then the private walk state is published
+/// (`publish_walk`). The tick applies no input: `enqueue_move` has applied each
+/// one it accepted. NPCs then wander, each step computed by
+/// `game_core::apply_move`.
 ///
 /// The `character` row is written only when what it publishes changed, and the
-/// position, `move_queue`, `acked_seq` and `encounter_hint` it carries are always
+/// position, `acked_seq` and `encounter_hint` it carries are always
 /// from one `move_intent` row and the `encounter_budget` row as that row's inputs
 /// left it, in one write. The tick writes `encounter_budget` only through a
-/// countdown it runs: one that waited, a waited warp's, or a drained input's.
+/// countdown it runs: one that waited, or a waited warp's.
 #[spacetimedb::reducer]
 pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Result<(), String> {
     if ctx.sender() != ctx.database_identity() {
@@ -1564,8 +1432,8 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
     // character of the zone with its private intent row, if it has one. A copy
     // taken here is written back below, so nothing the loop calls may write the
     // intent row of a character the loop has not reached yet: a battle the tick
-    // starts touches only the stepping character's own row, after the tick's
-    // write of it.
+    // starts touches only the row of the character whose countdown it ran, after
+    // the tick's write of it.
     let chars: Vec<(u64, Option<MoveIntent>)> = ctx
         .db
         .character()
@@ -1619,26 +1487,18 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
         let Some(mut row) = ctx.db.character().entity_id().find(id) else {
             continue;
         };
-        let mut intent = match intent {
-            Some(intent) => intent,
-            // No intent row and nothing published to drain: an NPC, or an idle
-            // player's character that lacks one. Normalise to Idle write-on-change.
-            None if row.move_queue.is_empty() => {
-                if row.action != ActionState::Idle {
-                    row.action = ActionState::Idle;
-                    ctx.db.character().entity_id().update(stamped(ctx, row));
-                }
-                continue;
+        // No intent row: an NPC, or a player's character that lacks one. Normalise to
+        // Idle write-on-change.
+        let Some(mut intent) = intent else {
+            if row.action != ActionState::Idle {
+                row.action = ActionState::Idle;
+                ctx.db.character().entity_id().update(stamped(ctx, row));
             }
-            // A published queue with no intent row (`join_game` creates the two
-            // together): the row is created from what the character published.
-            None => ctx.db.move_intent().insert(seed_intent(&row)),
+            continue;
         };
         // A requested relocation comes before everything else the tick does for
-        // the character: the standing branch below would never reach it, and a
-        // step of a kept queue must not be taken ahead of it. The queue and the
-        // lock allowance go with it, so no input aimed from the tile left behind
-        // is drained or admitted from the tile arrived on.
+        // the character. The lock allowance goes with it, so no input aimed from
+        // the tile left behind is admitted from the tile arrived on.
         if let Some(to) = intent.pending_relocation.take() {
             intent.lock_allowance = 0;
             // No slot is left ahead: one that was starts now and ends when it did, so the
@@ -1657,80 +1517,31 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
             arrive(ctx, row, intent, to.zone_id, tile, leave);
             continue;
         }
-        if !queues(&intent) {
-            // Inputs were applied when they were accepted: an effect the latest step owes is
-            // taken once it is due, and otherwise the private walk state is published.
-            if let Some(effect) = intent.pending_effect.filter(|e| now.0 >= e.due_ms) {
-                match effect.kind {
-                    EffectKind::Warp => {
-                        if let Some((zone_id, tile)) = owed_warp(&intent) {
-                            let stop = end_hold(&mut intent, MoveEventKind::StopWarp, now.0);
-                            arrive_by_warp(ctx, row, intent, zone_id, tile, stop, now.0);
-                            continue;
-                        }
-                        intent.pending_effect = None;
-                        intent = write_intent(ctx, intent, None);
+        // Inputs were applied when they were accepted: an effect the latest step owes is
+        // taken once it is due, and then the private walk state is published.
+        if let Some(effect) = intent.pending_effect.filter(|e| now.0 >= e.due_ms) {
+            match effect.kind {
+                EffectKind::Warp => {
+                    if let Some((zone_id, tile)) = owed_warp(&intent) {
+                        let stop = end_hold(&mut intent, MoveEventKind::StopWarp, now.0);
+                        arrive_by_warp(ctx, row, intent, zone_id, tile, stop, now.0);
+                        continue;
                     }
-                    // The row is stored before the countdown runs and read back after it: a
-                    // battle it starts writes the stored row.
-                    EffectKind::Encounter => {
-                        intent.pending_effect = None;
-                        intent = write_intent(ctx, intent, None);
-                        count_pending(ctx, &intent, now.0);
-                        intent = ctx.db.move_intent().entity_id().find(id).unwrap_or(intent);
-                    }
+                    intent.pending_effect = None;
+                    intent = write_intent(ctx, intent, None);
+                }
+                // The row is stored before the countdown runs and read back after it: a
+                // battle it starts writes the stored row.
+                EffectKind::Encounter => {
+                    intent.pending_effect = None;
+                    intent = write_intent(ctx, intent, None);
+                    count_pending(ctx, &intent, now.0);
+                    intent = ctx.db.move_intent().entity_id().find(id).unwrap_or(intent);
                 }
             }
-            let hint = published_hint(ctx, &intent, zone, zone_table);
-            publish_walk(ctx, row, &intent, hint, now.0);
-            continue;
         }
-        if intent.queue.is_empty() {
-            let hint = published_hint(ctx, &intent, zone, zone_table);
-            publish_standing(ctx, row, &intent, hint, now.0);
-            continue;
-        }
-        let input = intent.queue.remove(0);
-        // The drain moves the character on its `character` row: the row is the position.
-        intent.pos = None;
-        let prev = char_state(&row).pos; // capture BEFORE apply_move
-        let next = apply_move(&char_state(&row), input, map, now);
-        apply_state(&mut row, &next);
-        let entity_id = row.entity_id; // capture before any move/borrow
-
-        // Server-authoritative warp resolution, by the rule `taming::predicted_stop`
-        // shares (`warp_step`). A player's character goes through the warp, in a
-        // battle or out of one; a character with no `player` row is an NPC, which
-        // stays in its home zone.
-        if let Some(warp) = warp_step(prev, next.pos, map) {
-            if is_player_character(ctx, entity_id) {
-                arrive_by_warp(ctx, row, intent, warp.to_zone, warp.to_tile, None, now.0);
-                continue;
-            }
-        }
-
-        // Normal (non-warp) path. The intent row is written BEFORE the countdown
-        // runs and nothing below writes it again: a battle the step starts
-        // works on the stored row (its lock allowance and held direction, a
-        // relocation asked for by a battle that also ends inside the start), and
-        // what it leaves there stands. The ONE character write carries position,
-        // the queue, the accepted seq, the held flag of the step, read from the
-        // row as the countdown left it, and the hint of the countdown after it.
-        let intent = ctx.db.move_intent().entity_id().update(intent);
-        if let Some(reads) = step_reads(ctx, entity_id, zone, now.0) {
-            let cost = step_cost(&reads, map, prev, next.pos);
-            count_down(ctx, reads, entity_id, zone, cost, now.0);
-        }
-        let intent = ctx
-            .db
-            .move_intent()
-            .entity_id()
-            .find(entity_id)
-            .unwrap_or(intent);
-        publish_intent(&mut row, &intent.queue, intent.last_input_seq);
-        row.held = holds_at(&intent, now.0);
-        row.encounter_hint = published_hint(ctx, &intent, zone, zone_table);
-        ctx.db.character().entity_id().update(stamped(ctx, row));
+        let hint = published_hint(ctx, &intent, zone, zone_table);
+        publish_walk(ctx, row, &intent, hint, now.0);
     }
 
     // NPC wander: deterministic, cadence-gated wander via game_core::npc_decide.
@@ -1939,7 +1750,7 @@ fn conversation_is_live(
 
 /// LOAD TEST (`load_dev::dev_place_in_load_zone`): put character `entity_id` on `pos` of
 /// `zone_id` as the tick's warp arm does. It arrives Idle, keeps its facing, and is stamped with
-/// the call's time. Its queued moves are cleared, with the seq kept, and published on the same row
+/// the call's time. The seq is kept and published as the ack on the same row
 /// write, and a placement into another zone sends the zone left the character's leave
 /// (`relocation_leave`). The zone's tick is armed as a join arms it. The zone it left disarms on
 /// its own next tick once empty. Refuses with the reason, writing nothing, when the character or
@@ -1966,14 +1777,13 @@ pub(crate) fn dev_place_character(
     row.action = ActionState::Idle;
     row.move_started_at_ms = now_ms(ctx);
     row.held = false;
-    intent.queue.clear();
     intent.held = None;
     close_ledger(&mut intent);
     intent.pending_effect = None;
     // The placement is where the character stands and when it is free to move.
     intent.pos = None;
     stand_walk(&mut row, &mut intent);
-    publish_intent(&mut row, &intent.queue, intent.last_input_seq);
+    publish_ack(&mut row, intent.last_input_seq);
     ctx.db.character().entity_id().update(stamped(ctx, row));
     ctx.db.move_intent().entity_id().update(intent);
     arm_zone_tick(ctx, zone_id);

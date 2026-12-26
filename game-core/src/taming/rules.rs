@@ -226,7 +226,7 @@ pub fn draw_budget(u: u32) -> u32 {
     neg_ln_q16(u64::from(u) + 1, 1 << 32)
 }
 
-/// The encounter budget one drained step costs: `encounter_cost` of the rate
+/// The encounter budget one applied step costs: `encounter_cost` of the rate
 /// `table` gives the encounter kind the step enters, when every condition below
 /// holds, else 0.
 ///

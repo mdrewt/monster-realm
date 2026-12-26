@@ -2,12 +2,12 @@
 //
 // Binds the tested pure cores into the live one-way flow:
 //   server --(SDK rows)--> connection adapter --> AuthoritativeStore  (truth in)
-//   input  --> Predictor (predict via the SAME wasm rule) + send intent reducers
-//   batch-applied --> Predictor.reconcile (4-step against a coherent snapshot)
-//   rAF    --> Predictor.drain --> WorldRenderer.render (own=predicted, remote=auth)
+//   input  --> DatedPredictor (predict via the SAME wasm rule) + send intent reducers
+//   batch-applied --> DatedPredictor.reconcile (against a coherent snapshot)
+//   rAF    --> DatedPredictor.drain --> WorldRenderer.render (own=predicted, remote=auth)
 //
 // The own character renders from its self-owned slide clock (fractional sub-tile)
-// and remotes from the interpolation buffer (now − interpDelay), via RenderResolver.
+// and each remote from its watcher on the server clock, via RenderResolver.
 // A DEV `window.__game()` snapshot lets the M5 two-window e2e
 // assert on STATE (predicted vs authoritative tiles, presence, the zone map), never
 // pixels.
@@ -156,7 +156,6 @@ import {
   adoptTelemetry,
   introHeld,
   noteRejoinHydrated,
-  owed,
   rawMap,
   reconcileFromStore,
   releaseOnFocusLoss,
@@ -917,9 +916,6 @@ async function main(): Promise<void> {
       resetPredictionState();
       // The server clock is per connection: this one's write stamps start the estimate over.
       serverClock.forgetWrites();
-      // A reducer call issued on the dropped socket may never settle, so nothing sent on it
-      // can still be owed on this one.
-      owed.clear();
       resetSenderForReconnect(sameIdentity);
       // The stack closes what the reset drops (so-1): synced first, so an overlay shown since the
       // last sync is a frame too, then every frame `reconnectSweep` names is popped and closed
@@ -1185,7 +1181,7 @@ async function main(): Promise<void> {
       // A toast expires on the frame clock even while the session terminal owns the screen.
       tickToast(performance.now());
       // the session terminal also outranks the render/dispatch loop —
-      // skip this frame's held-key re-issue so the predictor never ghost-walks into a dead link.
+      // skip this frame's held step so the predictor never ghost-walks into a dead link.
       // The rAF re-arm lives in this loop's finally, so an early return skips work, not the loop.
       if (sessionGateBlocks()) {
         // The session terminal means the store is no longer a live view of this account, and the
@@ -1230,8 +1226,8 @@ async function main(): Promise<void> {
       // on purpose — a recurring throw below is swallowed by this frame's catch, and a frozen legal
       // deadline is worse than a blank one.
       pumpPrivacyCountdown({ renderPrivacyCountdown });
-      // The world step (shell/movement.ts): drain, re-issue, resolve, latch, camera, draw and
-      // the frame sample.
+      // The world step (shell/movement.ts): drain, the cadence sender's sends, resolve, latch,
+      // camera, draw and the frame sample.
       stepWorldFrame(now);
       // Positioned via renderer.screenFor — the exact camera offset + stageScale the stage
       // applied THIS frame.

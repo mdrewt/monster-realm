@@ -420,9 +420,6 @@ export const Character = __t.object("Character", {
   },
   moveStartedAtMs: __t.i64(),
   spriteId: __t.u32(),
-  get moveQueue() {
-    return __t.array(MoveInput);
-  },
   ackedSeq: __t.u64(),
   writtenAtMs: __t.i64(),
   held: __t.bool(),
@@ -926,9 +923,6 @@ export type MoveInput = __Infer<typeof MoveInput>;
 
 export const MoveIntent = __t.object("MoveIntent", {
   entityId: __t.u64(),
-  get queue() {
-    return __t.array(MoveInput);
-  },
   lastInputSeq: __t.u64(),
   lockAllowance: __t.u8(),
   get pendingRelocation() {

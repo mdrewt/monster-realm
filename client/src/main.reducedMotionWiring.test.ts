@@ -353,7 +353,7 @@ describe('main.ts render-loop reduced-motion wiring (17r-a, gate B1)', { sequent
   //      same failure mode as (1).
   //  (3) hardcoded `reduceMotion: false` regardless of the OS signal — fails every frame here.
   //  (4) over-conjoined, e.g. `reduceMotion: motionPreference.reduceMotion && snapped` — with
-  //      a fresh Predictor and no in-flight moves, `snapped` reads false on these idle frames,
+  //      a fresh predictor and no in-flight moves, `snapped` reads false on these idle frames,
   //      so an `&&`-mutant reports `false` here even though the OS preference is `true`.
   it('RM17A-ON: OS reports reduced motion — every resolver.resolve call carries reduceMotion: true, on every frame', async () => {
     await setupMain(true);

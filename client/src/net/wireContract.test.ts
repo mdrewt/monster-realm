@@ -1423,6 +1423,8 @@ describe('the committed wire contract', () => {
     findings: [] as readonly WireFinding[],
     recorded: false,
     protocolVersion: 0,
+    minClientProtocol: 0,
+    current: null as WireEntry | null,
     text: null as string | null,
   };
 
@@ -1447,6 +1449,8 @@ describe('the committed wire contract', () => {
       file = next.file;
     }
     live.protocolVersion = protocolVersion;
+    live.minClientProtocol = minClientProtocol;
+    live.current = current;
     live.findings = checkWireContract({ file, current, protocolVersion, minClientProtocol });
   });
 
@@ -1492,5 +1496,83 @@ describe('the committed wire contract', () => {
       serializeWireContract(parseWireContract(text)),
       'wireContract.json differs from the text update mode writes (a duplicate key or a hand edit)',
     ).toBe(text);
+  });
+
+  const committedEntry = (protocol: number): WireEntry | undefined => {
+    const file: WireContractFile = live.text === null ? {} : parseWireContract(live.text);
+    return Object.hasOwn(file, String(protocol)) ? file[String(protocol)] : undefined;
+  };
+
+  // The committed entry for PROTOCOL_VERSION declares neither queue reducer.
+  it('the committed entry for PROTOCOL_VERSION holds no set_move or clear_queue reducer [wr261204-z.1]', () => {
+    expect(live.protocolVersion, ranMessage).toBeGreaterThan(0);
+    const entry = committedEntry(live.protocolVersion);
+    expect(entry, `wireContract.json holds no entry ${live.protocolVersion}`).toBeDefined();
+    const names = Object.keys(entry?.clientToServer.reducers ?? {});
+    expect(names).toContain('enqueue_move');
+    expect(names).not.toContain('set_move');
+    expect(names).not.toContain('clear_queue');
+  });
+
+  // The generated bindings declare neither queue reducer.
+  it('the entry read from the generated bindings holds no set_move or clear_queue reducer [wr261204-z.1]', () => {
+    expect(live.current, ranMessage).not.toBeNull();
+    const names = Object.keys(live.current?.clientToServer.reducers ?? {});
+    expect(names).toContain('enqueue_move');
+    expect(names).not.toContain('set_move');
+    expect(names).not.toContain('clear_queue');
+  });
+
+  // The break is this slice's: both numbers above 15, whose entry still holds both reducers.
+  it('PROTOCOL_VERSION and MIN_CLIENT_PROTOCOL rise above entry 15, which holds both queue reducers [wr261204-z.1]', () => {
+    expect(live.protocolVersion, ranMessage).toBeGreaterThanOrEqual(16);
+    expect(live.minClientProtocol).toBeGreaterThanOrEqual(16);
+    const names = Object.keys(committedEntry(15)?.clientToServer.reducers ?? {});
+    expect(names).toContain('set_move');
+    expect(names).toContain('clear_queue');
+  });
+
+  const characterColumns = (entry: WireEntry | null | undefined): readonly string[] =>
+    entry?.serverToClient.tables.character?.columns ?? [];
+
+  /** Every table column whose type names `MoveInput`, as `table.column: type`. */
+  const moveInputColumns = (entry: WireEntry | null | undefined): readonly string[] =>
+    Object.entries(entry?.serverToClient.tables ?? {}).flatMap(([name, { columns }]) =>
+      columns.filter((c) => /: .*\bMoveInput\b/.test(c)).map((c) => `${name}.${c}`),
+    );
+
+  // The committed `character` table goes from the sprite straight to the ack.
+  it('the committed entry for PROTOCOL_VERSION holds no move_queue column on character [wr261204-z.1]', () => {
+    expect(live.protocolVersion, ranMessage).toBeGreaterThan(0);
+    const columns = characterColumns(committedEntry(live.protocolVersion));
+    expect(columns.filter((c) => c.startsWith('move_queue'))).toEqual([]);
+    const at = columns.indexOf('sprite_id: u32');
+    expect(columns.slice(at, at + 2)).toEqual(['sprite_id: u32', 'acked_seq: u64']);
+  });
+
+  // The generated `character` table goes from the sprite straight to the ack.
+  it('the entry read from the generated bindings holds no move_queue column on character [wr261204-z.1]', () => {
+    expect(live.current, ranMessage).not.toBeNull();
+    const columns = characterColumns(live.current);
+    expect(columns.filter((c) => c.startsWith('move_queue'))).toEqual([]);
+    const at = columns.indexOf('sprite_id: u32');
+    expect(columns.slice(at, at + 2)).toEqual(['sprite_id: u32', 'acked_seq: u64']);
+  });
+
+  // No committed table publishes move inputs; entry 15, which does, shows the search finds one.
+  it('no table of the committed entry for PROTOCOL_VERSION holds a MoveInput column [wr261204-z.1]', () => {
+    expect(live.protocolVersion, ranMessage).toBeGreaterThan(0);
+    expect(moveInputColumns(committedEntry(15))).toEqual([
+      'character.move_queue: Array<MoveInput>',
+    ]);
+    const entry = committedEntry(live.protocolVersion);
+    expect(entry, `wireContract.json holds no entry ${live.protocolVersion}`).toBeDefined();
+    expect(moveInputColumns(entry)).toEqual([]);
+  });
+
+  // No generated table publishes move inputs.
+  it('no table of the generated bindings holds a MoveInput column [wr261204-z.1]', () => {
+    expect(live.current, ranMessage).not.toBeNull();
+    expect(moveInputColumns(live.current)).toEqual([]);
   });
 });

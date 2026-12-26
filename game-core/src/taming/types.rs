@@ -73,7 +73,7 @@ pub enum Mover {
 pub struct CostState {}
 
 /// What a character's row says of its encounter countdown: the budget `left`, in
-/// cost units, and the `grace`. Each drained input takes 1 from `grace`, and a
+/// cost units, and the `grace`. Each applied input takes 1 from `grace`, and a
 /// wild battle may start on the input that leaves it at 0: the `grace`-th one,
 /// or the first when `grace` is 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
