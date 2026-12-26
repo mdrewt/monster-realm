@@ -50,16 +50,11 @@ import {
   WORLDS_LIST_CHANNEL,
   WORLDS_OPEN_CHANNEL,
   WORLDS_REMOVE_CHANNEL,
+  WORLDS_TELEMETRY_CHANNEL,
 } from './channels';
+import { game_scheme, launcher_policy, launcher_scheme, passwordHasher } from './core';
 import {
-  content_security_policy,
-  game_scheme,
-  launcher_policy,
-  launcher_scheme,
-  passwordHasher,
-} from './core';
-import {
-  localDocument,
+  hostedAddress,
   messageOf,
   nodeHostDeps,
   type OpeningWorld,
@@ -68,7 +63,6 @@ import {
   parseWorld,
   takeWorld,
   textOf,
-  worldUri,
 } from './host';
 import { type Endpoint, gameOrigin, type HostGate, startGate } from './hostGate';
 import {
@@ -106,6 +100,7 @@ import {
   nodeTokenDeps,
   nodeWorldFiles,
   type PrepareDeps,
+  recordTelemetry,
   removeWorld,
   stateOf,
   touchPlayed,
@@ -170,6 +165,11 @@ const GAME_STORAGE_LIMIT_MS = 30_000;
 /** How long a quit waits for the hosted world's host to stop. A host that outlives it keeps its
  *  record, and the next start stops it. */
 const QUIT_STOP_MS = 12_000;
+
+/** The telemetry endpoint this build names, the one its client bundle posts to
+ *  (`VITE_MR_OTLP_ENDPOINT`, which ../build.mjs checks and writes in); `''`: it names none. */
+declare const __MR_OTLP_ENDPOINT__: string;
+const OTLP_ENDPOINT = __MR_OTLP_ENDPOINT__;
 
 /** The open world: its document, its policy and its pin, fixed for its window's life. */
 let world: OpenedAddress | undefined;
@@ -373,6 +373,9 @@ function tellPlayer(what: string, why: string): void {
 
 interface HostedOptions {
   readonly limitMs: number;
+  /** Whether the world's player turned telemetry on, asked once when its page is opened. Without
+   *  it the world sends none. */
+  readonly telemetry?: () => boolean;
   readonly steps?: OpenSteps;
   /** Called with the world's window once it exists. */
   readonly opened?: (win: BrowserWindow) => void;
@@ -416,15 +419,11 @@ function openHosted(dir: string, options: HostedOptions): Promise<void> {
   return opening.opened
     .then((opened) => {
       clearTimeout(limit);
-      const documentJson = localDocument(opened);
+      const address = hostedAddress(opened, options.telemetry?.() ?? false, OTLP_ENDPOINT);
       // The page refuses a document its own rules do not take; refused here, the player is told
       // why instead of meeting a page that cannot connect.
-      resolveConnectionConfig(JSON.parse(documentJson), false);
-      const uri = worldUri(opened);
-      const page = openGame(
-        { documentJson, policy: content_security_policy(uri), uri },
-        options.keepLauncher,
-      );
+      resolveConnectionConfig(JSON.parse(address.documentJson), false);
+      const page = openGame(address, options.keepLauncher);
       win = page;
       page.on('closed', () => void opening.close());
       options.opened?.(page);
@@ -714,6 +713,7 @@ function openListed(id: string, forFriends = false): Promise<void> {
   const stayed = forFriends ? launcherWindow : undefined;
   return openHosted(dir, {
     limitMs: LISTED_OPEN_LIMIT_MS,
+    telemetry: () => stateOf(dir).telemetry === 'on',
     keepLauncher: forFriends,
     gate: (made) => {
       gate = made;
@@ -772,6 +772,15 @@ function main(): void {
       return createWorldDirectory(worldPaths(), name, nodeCreateDeps());
     },
     open: (id) => openListed(id),
+    // A build that names no endpoint has nothing to turn on.
+    ...(OTLP_ENDPOINT === ''
+      ? {}
+      : {
+          telemetry: {
+            read: (id) => stateOf(join(worldPaths().worlds, id)).telemetry === 'on',
+            record: (id, on) => recordTelemetry(worldPaths(), id, on, nodeWorldFiles()),
+          },
+        }),
     friends: {
       hosted: () => (playing === undefined ? undefined : { id: playing.id, name: playing.name }),
       status: (id) =>
@@ -896,6 +905,9 @@ function main(): void {
   ipcMain.handle(WORLDS_OPEN_CHANNEL, (event, id: unknown) => worlds.open(fromLauncher(event), id));
   ipcMain.handle(WORLDS_REMOVE_CHANNEL, (event, id: unknown) =>
     worlds.remove(fromLauncher(event), id),
+  );
+  ipcMain.handle(WORLDS_TELEMETRY_CHANNEL, (event, id: unknown, on: unknown) =>
+    worlds.telemetry(fromLauncher(event), id, on),
   );
   ipcMain.handle(FRIENDS_HOSTED_CHANNEL, (event) => worlds.friends.hosted(fromLauncher(event)));
   ipcMain.handle(FRIENDS_STATUS_CHANNEL, (event, id: unknown) =>

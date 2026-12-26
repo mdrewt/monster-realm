@@ -81,9 +81,14 @@ const PRIVATE_OTHER_URI: ShellDocument = {
 const PRIVATE_OTHER_DB: ShellDocument = {
   connection: { uri: FRIEND_URI, db: 'realm-second', kind: 'private' },
 };
-/** PRIVATE_A's pair under another kind, so only the kind can decide. */
+/** PRIVATE_A's pair under another kind, so only the kind can decide; a `local` world keeps the db
+ *  and is on this machine, the only place its document may name. */
 const sameTargetAs = (kind: TargetKind): ShellDocument => ({
-  connection: { uri: FRIEND_URI, db: FRIEND_DB, kind },
+  connection: {
+    uri: kind === 'local' ? 'wss://127.0.0.1:4443/' : FRIEND_URI,
+    db: FRIEND_DB,
+    kind,
+  },
 });
 
 /** The mark key for PRIVATE_A, typed: the versioned prefix and the two percent-encoded segments. */

@@ -23,6 +23,9 @@ export interface ShellDocument {
     readonly kind?: TargetKind;
     /** The fingerprint of the world's certificate key, as the invite prints it. */
     readonly fingerprint?: string;
+    /** `'on'`: the player of this single-player world turned telemetry on. Only a `local`
+     *  document carries it, and it has no other value. */
+    readonly telemetry?: 'on';
   };
   /** `'desktop'`: the page runs in the desktop shell. Absent: a browser. */
   readonly host?: 'desktop';

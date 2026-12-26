@@ -1,12 +1,12 @@
 # Test pins: one owner per shared fact
 
-A fact that one product registry holds (the overlay ids, the menu's root rows, the subscription
-batch) is written out as a literal by many client tests, so a slice that adds one screen, menu row
-or subscription edits test files outside the module it changes. This file is the plan for giving
-each such fact one owner. It names each fact, the product value it comes from, the test that owns
-its literal, what every other assertion of it becomes, and the slices still to make. The decision
-and what it rules out are in `docs/DECISIONS.md` ("Each client registry has one test that states
-its members").
+A fact that one product registry holds (the menu's root rows, the help entries, the subscription
+batch) is written out as a literal by many client tests, so a slice that adds one menu row, help
+entry or subscription edits test files outside the module it changes. This file is the plan for
+giving each such fact one owner. It names each fact, the product value it comes from, the test
+that owns its literal, what every other assertion of it becomes, and the slices still to make. The
+decision and what it rules out are in `docs/DECISIONS.md` ("Each client registry has one test that
+states its members").
 
 Paths are under `client/src/`. A test is named by its file and the opening words of its title,
 enough to match one test in that file. Counts are those of commit `485e8bca`.
@@ -18,7 +18,7 @@ enough to match one test in that file. Counts are those of commit `485e8bca`.
    registry. A roster fixes the count, so no test asserts a bare count of a registry and no test
    title carries one.
 2. **Every other assertion of the fact takes one of three forms.**
-   - **Derive.** The expected value is computed from the registry (`OVERLAY_IDS.length`). This is
+   - **Derive.** The expected value is computed from the registry (`ENTRY_KEYS.length`). This is
      only for a quantity the product's output can lower or raise: a distinctness check
      (`new Set(names).size`), a count of what the code under test returned, the size of another
      product table's key set, a generator bound.
@@ -44,7 +44,6 @@ enough to match one test in that file. Counts are those of commit `485e8bca`.
 
 | Fact | Literal sites |
 |---|---|
-| Overlay ids (16) | the number once in `ui/contextStack.test.ts`, and numbers worked out from it by hand there (14, 15, 17, 23, 48, 51, 272) |
 | Subscription batch (29) | 3 sites in `net/connection.runtime.test.ts`, beside the exact roster in `net/connection.test.ts` |
 | Help entries (16) | 5 sites in `main.help.test.ts`, 4 in `ui/helpView.test.ts`, 4 in `ui/helpModel.test.ts` |
 | Menu root rows (8) | the same eight-key array written out in five test files, and the numbers 8 and 7 at 15 sites in five |
@@ -52,9 +51,9 @@ enough to match one test in that file. Counts are those of commit `485e8bca`.
 A build run may add a pin file to its own file list when a measurement proves the need and no
 unmerged slice holds the file. That spares the spec author the list and leaves the rest:
 
-- **The edits.** One overlay moves the count and the hand arithmetic of
-  `ui/contextStack.test.ts`, and the frame counts under "Frame ids". One whose shell is in
-  `client/index.html` also moves the count of static shells in `ui/overlayA11yWiring.test.ts`.
+- **The edits.** A menu row, a help entry or a subscription moves every site of its row above. An
+  overlay whose shell is in `client/index.html` moves the count of static shells in
+  `ui/overlayA11yWiring.test.ts`.
 - **The serialization.** Two slices that name the same test file never run together, and a run
   that needs a file an unmerged slice holds stops. Every slice that adds a command names
   `ui/contextStack.test.ts`.
@@ -65,67 +64,6 @@ type by hand (`PointerDeps`, a `Command`, a view's callbacks) stops compiling wh
 changes. A fixture row is not a restated registry, and rule 3 keeps it.
 
 ## Shared facts
-
-### Overlay ids
-
-**Product value.** `OVERLAY_IDS` in `ui/overlayRegistry.ts`: the keys of `OVERLAY_TIERS`, a
-`Record<OverlayId, OverlayTier>`, in declaration order.
-
-**Owner.** `ui/overlayRegistry.test.ts` › "UIF16B.7 OVERLAY_IDS is the exact roster": ordered
-equality with a hand-written list. Order is behaviour: `canOpen` names the first blocker in
-declaration order.
-
-**Protected:** accessibility. **Defect to re-create.** Swap two rows of `OVERLAY_TIERS`, then
-delete one id's row and its other compile-forced rows; the owner goes red both times.
-
-The tests of `ui/overlayRegistry.test.ts`, `ui/overlayA11y.test.ts`,
-`ui/overlayA11yWiring.test.ts`, `ui/a11yCopy.test.ts` and `ui/announcements.test.ts` assert no
-count of this fact: each derives its expected value from `OVERLAY_IDS` or the hand-written tier
-lists, or asserts its own entity.
-
-`ui/contextStack.test.ts` › "SO2-7-ROSTER" also asserts the 16; its row is under "Frame ids". The
-other 22 test files that name `OVERLAY_IDS` only loop over it in a setup or teardown hook and pin
-nothing. `indexShell.smoke.test.ts` and `main.dispatch.test.ts` loop over it;
-`ui/menuModel.test.ts` checks one id's membership.
-
-### Frame ids
-
-**Product value.** `FrameId` in `ui/contextStack.ts` (`OverlayId` or `SOCIAL_FRAME`), the key type
-of `SCREEN_POLICY`, `RECONNECT_CLOSES` and, in `ui/screens/index.ts`, `SCREEN_ADAPTERS`. The frame
-ids have no list of their own: they are the overlay roster plus the Social frame. The overlay ids
-that are not `MIRRORED_IDS` are the player frames.
-
-**Owner.** `ui/contextStack.test.ts` › "CTL2-1-POLICY: SCREEN_POLICY is total over the frame ids":
-the keys of `SCREEN_POLICY` equal the overlay ids plus the Social frame, and `MIRRORED_IDS` equals
-the hand-written server pair. The membership itself is the overlay owner's.
-
-**Protected:** gameplay (what a battle and a reconnect close) and accessibility (one modal at a
-time). **Defect to re-create.** Give `SCREEN_POLICY` a row for an id that is not a frame id, by a
-cast; this owner goes red. Drop an overlay id; the overlay owner goes red.
-
-| Test | Asserts of this fact | Disposition |
-|---|---|---|
-| `ui/contextStack.test.ts` › "CTL2-1-POLICY: SCREEN_POLICY is total over the frame ids" | `MIRRORED_IDS` has 2 members | delete; survivor: the same test's equality with the pair |
-| `ui/contextStack.test.ts`, module scope | `PLAYER_IDS`, the 14 player ids written out; `PLAYER_FRAMES`, one frame per id with its kind (the challenge a prompt, Profile a text entry); `SAFE_OVER_BATTLE` (4) and `UNSAFE_OVER_BATTLE` (10) | `PLAYER_IDS` derives: `OVERLAY_IDS` without the hand-written server pair. The kind of each player frame stays hand-written, as a `Record` over the player ids (rule 3), and `PLAYER_FRAMES` is `PLAYER_IDS` mapped through it, so the frames keep the ids' order. The safe and unsafe lists stay (rule 3) |
-| `ui/contextStack.test.ts` › "CTL3-2-DROP-EXACT" | `PLAYER_IDS` has 14; it equals `OVERLAY_IDS` without the pair; a battle drop returns 15 commands, then 14 | delete the length and the equality (the list is derived); survivors: the overlay owner and this section's owner. The command counts: derive (`PLAYER_IDS.length + 1`, `PLAYER_IDS.length`). The title loses its count |
-| `ui/contextStack.test.ts` › "CTL3-2-POLICY-EXACT" | a 17-row hand table of owner and battle rule; it has 17 rows; its ids equal the frame ids | the table stays, typed `Record<FrameId, _>` (rule 3). The row count: delete; survivor: the same test's id equality |
-| `ui/contextStack.test.ts` › "CTL3-4-CONV-APPEARS" | its title names 14 player frames; its body reads `PLAYER_IDS` | already derived. The title loses its count |
-| `ui/contextStack.test.ts` › "CTL3-5-OPEN-GATE" | its own row table has 23 rows | delete (rule 5); survivor: this section's owner |
-| `ui/contextStack.test.ts` › "CTL6C-1-RECONCILE-KEEPS-SAFE-OVER-BATTLE" | the safe list has 4 and the unsafe list 10; together they equal `PLAYER_IDS`; a drop returns 10 closes | delete the two lengths; survivor: the same test's equality with `PLAYER_IDS`. The close count: derive (`UNSAFE_OVER_BATTLE.length`) |
-| `ui/contextStack.test.ts` › "the SCREEN_POLICY battleSafe column is exactly the literal table" | a hand `Record<FrameId, boolean>`; 5 product rows are true | the table stays (rule 3). The count: delete; survivor: the same test's row-by-row equality |
-| `ui/contextStack.test.ts` › "SO1-1-SWEEP-STAMPED" | a tally of 48, three per pass; a tally of 5, one per pass through the branch its own table picks | delete both; survivor: this section's owner |
-| `ui/contextStack.test.ts` › "SO1-1-ROSTER-LITERAL" | `SO1_ROSTER`, a hand `Record<FrameId, boolean>`; it has 17 keys, 11 true; `RECONNECT_CLOSES` equals it | the table and the equality stay (rule 3). The two counts of its own rows: delete; survivor: the same test's equality. The title loses its counts |
-| `ui/contextStack.test.ts` › "SO1-1-ROSTER-SWEEP" | a tally of 51, three per pass | delete; survivor: this section's owner |
-| `ui/contextStack.test.ts` › "SO2-1-OPEN-EDGE" | the openable ids (frame ids without the mirrored pair) are 15 | delete; survivor: this section's owner |
-| `ui/contextStack.test.ts` › "SO2-3-MIRROR-TRIO" | `PLAYER_IDS` has 14 | delete; survivors: the overlay owner and this section's owner |
-| `ui/contextStack.test.ts` › "SO2-5-GATE-STACK" | a tally of 272 cells, one per pass | delete; survivor: this section's owner |
-| `ui/contextStack.test.ts` › "SO2-7-ROSTER" | `MIRRORED_IDS` is the pair and has 2; `PLAYER_IDS` has 14; `OVERLAY_IDS` has 16; the mirrored and player ids together equal `OVERLAY_IDS` | the pair equality and the disjointness stay. The three counts and the union equality: delete (the list is derived); survivors: the overlay owner and this section's owner. The title loses its count |
-| `ui/contextStack.test.ts` › "CTL11A-2-DENY-PREDICATE" | its hand list of the server-owned frames has 2 members | delete (rule 5); survivor: this section's owner (the server-owned rows equal the pair) |
-| `ui/screens/index.test.ts` › "CTL6B-1-ADAPTERS-TOTAL" | the keys of `SCREEN_ADAPTERS` equal the frame ids; there are 17; the `CONVERTED` map of 11 adapters, by identity; 6 legacy ids, named | the key equality, the `CONVERTED` map and the legacy list stay (rule 3). The 17 and the 6: delete; survivors: the same test's key equality and its legacy-list equality. The title loses its count |
-| `input/router.test.ts`, module scope, and › "CTL11A-2-DECIDE-DENIED" | `PLAYER_FRAMES`, the player ids and the Social frame written out; its length plus 2 is `OVERLAY_IDS.length + 1` | the list derives (the frame ids without the server pair). The arithmetic check: delete; survivor: this section's owner |
-
-`FRAME_IDS` is built in both `ui/contextStack.test.ts` and `ui/screens/index.test.ts` as the
-overlay ids plus the literal `'social'`; both read `SOCIAL_FRAME` instead.
 
 ### Catalog keys
 
@@ -289,13 +227,12 @@ registry's count from any other title in the files it edits, and rewrites the co
 make false (a note that a list is hand-written, a count in a comment). The slice for a line
 deletes that line, and the slice that deletes the last line deletes this file.
 
-5. Frame ids: `client/src/ui/contextStack.test.ts`, `client/src/ui/screens/index.test.ts`, `client/src/input/router.test.ts`.
 6. Subscription batch: `client/src/net/connection.runtime.test.ts`, `client/src/net/connection.test.ts`.
 7. Menu root rows and accelerators: `client/src/ui/menuModel.test.ts`, `client/src/ui/screens/mainMenuScreen.test.ts`, `client/src/ui/menuView.test.ts`, `client/src/main.menu.test.ts`, `client/src/ui/reachability.test.ts`, `client/src/input/router.test.ts`.
 8. Help entries: `client/src/ui/helpModel.test.ts`, `client/src/ui/helpView.test.ts`, `client/src/main.help.test.ts`, `client/src/ui/screens/helpScreen.test.ts`.
 
-Lines 5 and 7 both edit `client/src/input/router.test.ts` and run in that order. Lines 7 and 8 each
-edit a `client/src/main.*.test.ts` file; neither runs beside a slice that claims those files.
+Lines 7 and 8 each edit a `client/src/main.*.test.ts` file; neither runs beside a slice that claims
+those files.
 
 A title that loses a count is checked against the open acceptance ledgers before it changes: a
 ledger that selects a test by its title would select nothing afterwards.

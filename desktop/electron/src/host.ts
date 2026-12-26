@@ -24,6 +24,8 @@ import * as http from 'node:http';
 import * as net from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import type { OpenedAddress } from './bridgeHandlers';
+import { content_security_policy } from './core';
 import {
   DB_NAME,
   type Endpoint,
@@ -127,12 +129,34 @@ export function worldUri(world: World): string {
   return `ws://127.0.0.1:${world.port}`;
 }
 
-/** The shell document of a world this shell hosts, as JSON text. */
-export function localDocument(world: World): string {
+/** The shell document of a world this shell hosts, as JSON text. `telemetry`: its player turned
+ *  telemetry on, which the document then says. */
+export function localDocument(world: World, telemetry = false): string {
   return JSON.stringify({
-    connection: { uri: worldUri(world), db: world.db, kind: 'local' },
+    connection: {
+      uri: worldUri(world),
+      db: world.db,
+      kind: 'local',
+      ...(telemetry ? { telemetry: 'on' } : {}),
+    },
     host: 'desktop',
   });
+}
+
+/** What the game window of a world this shell hosts is opened on: its document and its page's
+ *  policy. The policy names the build's telemetry `endpoint` only for a world whose player turned
+ *  telemetry on, and only in a build that names one (`''`: none); it throws for an endpoint the
+ *  shell's rules refuse. */
+export function hostedAddress(world: World, telemetry: boolean, endpoint: string): OpenedAddress {
+  const uri = worldUri(world);
+  return {
+    documentJson: localDocument(world, telemetry),
+    policy:
+      telemetry && endpoint !== ''
+        ? content_security_policy(uri, endpoint)
+        : content_security_policy(uri),
+    uri,
+  };
 }
 
 export interface ProcessIdentity {

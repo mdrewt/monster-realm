@@ -155,8 +155,8 @@ CLI uses your own config and your own `XDG_CONFIG_HOME`, set or not.
 
 The client takes its SpacetimeDB target from the page, not from the build. `index.html` loads
 a classic script, `/shell-config.js`, before the client module. It sets
-`globalThis.__MR_SHELL_CONFIG__` to the shell document, `{ connection: { uri, db, kind } }`
-(`kind` is optional). A `shell-config.js` for a friends server is one line:
+`globalThis.__MR_SHELL_CONFIG__` to the shell document, `{ connection: { uri, db, kind, telemetry } }`
+(`kind` and `telemetry` are optional). A `shell-config.js` for a friends server is one line:
 
 ```js
 globalThis.__MR_SHELL_CONFIG__ = {
@@ -168,10 +168,16 @@ globalThis.__MR_SHELL_CONFIG__ = {
 development, CI or playtests), `local` (a single-player world the game started) or `private`
 (a friends server). A document without a `kind` is `test` in a development build and `private`
 in a production build. The build's OIDC variables (`VITE_MR_OIDC_ISSUER`, `VITE_MR_OIDC_CLIENT_ID`,
-`VITE_MR_OIDC_REDIRECT_URI`, `VITE_MR_OIDC_PROVIDER_NAME`) and `VITE_MR_OTLP_ENDPOINT` take effect
-only for a target of kind `official` or `test`. Toward a `local` or `private` target the client
-loads no telemetry and runs with sign-in off: it offers no Sign In and makes no OIDC request,
-whatever those variables hold.
+`VITE_MR_OIDC_REDIRECT_URI`, `VITE_MR_OIDC_PROVIDER_NAME`) take effect only for a target of kind
+`official` or `test`. Toward a `local` or `private` target the client runs with sign-in off: it
+offers no Sign In and makes no OIDC request, whatever those variables hold.
+
+`VITE_MR_OTLP_ENDPOINT` takes effect for a target of kind `official` or `test`, and for a `local`
+target whose document carries `telemetry: 'on'`. The desktop app writes that field for a
+single-player world whose player turned telemetry on in the world's settings, where it is off until
+they do. The field has no other value and is refused with any other kind, and kind `local` is
+refused for a `uri` whose host is not loopback. A `private` target, and a `local` one without the
+field, loads no telemetry whatever the variable holds.
 
 A production build made with `VITE_STDB_DB` set writes `shell-config.js` into `dist/`. One made
 without it ships none: its host must serve the file beside `index.html` (or set the global

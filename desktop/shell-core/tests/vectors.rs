@@ -12,6 +12,7 @@ use shell_core::{
     content_security_policy, content_type, external_allowed, launcher_policy, permissions_policy,
     pinned_document, private_document, saved_file_refusal, served_file, world_origin,
 };
+use shell_core::{content_security_policy_with_telemetry, telemetry_origin};
 use shell_core::{overlay_open_allowed, steam_app_id, OPEN_OVERLAY_GAP_MS};
 
 /// Runs every case of a vector file and fails once, listing every failing case by name.
@@ -107,20 +108,72 @@ fn lpw_11_3_world_origin_vectors() {
     });
 }
 
-/// The game page's policy names only its world in connect-src; the launcher's connects nowhere.
+/// The policy file: worlds without telemetry, worlds with an endpoint, and refused endpoints.
+const POLICY_VECTORS: &str = include_str!("../vectors/policy.json");
+
+/// The game page's policy names its world, and the telemetry endpoint a case gives, in
+/// connect-src; a refused endpoint has no policy; the launcher's connects nowhere.
 #[test]
 fn lpw_11_3_policy_vectors() {
-    check_all(include_str!("../vectors/policy.json"), |case| {
+    check_all(POLICY_VECTORS, |case| {
+        if case["refused"] == Value::Bool(true) {
+            return match telemetry_origin(text(case, "telemetry")?) {
+                Ok(accepted) => Err(format!("accepted as {:?}", accepted.as_str())),
+                Err(refusal) if refusal.reason().is_empty() => Err("refused with no reason".into()),
+                Err(_) => Ok(()),
+            };
+        }
         let expected = text(case, "expect")?;
         let got = if case["launcher"] == Value::Bool(true) {
             launcher_policy().to_owned()
         } else {
             let origin = world_origin(text(case, "uri")?)
                 .map_err(|r| format!("the uri was refused: {}", r.reason()))?;
-            content_security_policy(&origin)
+            if case["telemetry"].is_null() {
+                content_security_policy(&origin)
+            } else {
+                let telemetry = telemetry_origin(text(case, "telemetry")?)
+                    .map_err(|r| format!("the endpoint was refused: {}", r.reason()))?;
+                content_security_policy_with_telemetry(&origin, &telemetry)
+            }
         };
         compare(expected, got.as_str())
     });
+}
+
+/// The policy file really holds telemetry cases and refused ones beside the four without telemetry.
+#[test]
+fn lpw_16_4_policy_vectors_hold_telemetry_and_refused_cases() {
+    let parsed: Value = serde_json::from_str(POLICY_VECTORS).expect("the vector file is JSON");
+    let cases = parsed.as_array().expect("the vector file is an array");
+    let (with, without): (Vec<&Value>, Vec<&Value>) =
+        cases.iter().partition(|case| case["telemetry"].is_string());
+    let (refused, accepted): (Vec<&Value>, Vec<&Value>) = with
+        .into_iter()
+        .partition(|case| case["refused"] == Value::Bool(true));
+    assert_eq!(without.len(), 4, "cases without telemetry");
+    assert!(accepted.len() >= 7, "{} telemetry case(s)", accepted.len());
+    assert!(refused.len() >= 25, "{} refused case(s)", refused.len());
+}
+
+/// The original worlds' policies come from content_security_policy alone and name no endpoint.
+#[test]
+fn lpw_16_4_policy_without_telemetry_is_unchanged() {
+    let parsed: Value = serde_json::from_str(POLICY_VECTORS).expect("the vector file is JSON");
+    let cases = parsed.as_array().expect("the vector file is an array");
+    let mut worlds = 0;
+    for case in &cases[..4] {
+        let expected = text(case, "expect").expect("an original case has its text");
+        if case["launcher"] == Value::Bool(true) {
+            assert_eq!(launcher_policy(), expected);
+            continue;
+        }
+        let uri = text(case, "uri").expect("an original world has its address");
+        let origin = world_origin(uri).expect("an original world's address is accepted");
+        assert_eq!(content_security_policy(&origin), expected, "{uri}");
+        worlds += 1;
+    }
+    assert_eq!(worlds, 3, "original worlds");
 }
 
 /// The document handed to the page is always private and always the desktop's.
