@@ -2190,7 +2190,7 @@ roster at all: nothing would notice a thirtieth subscription query. Rebuilding a
 or the subscription expectation, from the product value it checks. A tally that adds one per pass of
 a loop over the registry, or that counts whether another test ran.
 
-Each fact and its owning test: `docs/refactors/test-pins.md`.
+`docs/refactors/test-pins.md` lists the facts whose duplicates are still to go.
 
 ## Interaction target: the tile in front, then your own tile
 
