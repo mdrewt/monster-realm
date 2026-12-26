@@ -1013,10 +1013,15 @@ up to 550 ms ahead of the server's present: placed by distance, a remote jumps a
 timeline and stands until the timeline reaches it. Replayed offline over the 80 ms night's walks
 (`docs/remote-timeline.md`, "An event's steps placed by their slots: the 80 ms night replayed"),
 no walk with a turn or switch on the uneven links has a stand over 450 ms where 36 of 880 have
-one placed by distance, and 45 fewer have a placed step; 3 of the 880 gain a recoil at the stop
-of 10.6 to 22.4 px, and the release to rest is 2.0 to 15.0 ms later on the walk with a turn. That
-is a replay fitted to the earlier rule, not a night: no rig night has run on this rule. A remote
-that has left keeps the distance rule, because its departure leaves it no time to walk to a door.
+one placed by distance, and 45 fewer have a placed step. It costs a walk-back: 3 of the 880 gain
+a recoil at the stop of 10.6 to 22.4 px, which takes the replay's `recoils_3px` on the uneven
+links from 0.28 to 0.37 a 100 events at 60 Hz and from 0.00 to 0.19 at 30 Hz, and the replay's
+ranking of candidate values under ruling M11 refuses a value that raises that figure. The
+release to rest is 2.0 to 15.0 ms later on the walk with a turn and 40.8 ms later on the switch
+at 60 Hz on 20 to 140 ms (20 walks). The rule is taken on that trade, 36 stands over 450 ms
+against 3 recoils, as harness slice `rb-173` records it: M11 ranks pauses beside walk-backs.
+That is a replay fitted to the rule it replaces, not a night: no rig night has run on this rule.
+A remote that has left keeps the distance rule, so that it does not linger to walk to a door.
 
 The zone change is on the timeline because the server moves a walker's row into the door's zone
 when it accepts the door step, up to 150 ms before the step's slot starts and a step more before

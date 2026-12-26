@@ -1919,13 +1919,15 @@ What it draws, at one render time for every remote:
   was drawn.
 - **Placing.** The remote is drawn on a tile at once on its first row, a row no straight walk of
   three tiles reaches, an event whose `from` is behind the known tile or off the line of
-  `prev_dir`, and when its slots say it has reached a tile two or more from where it is drawn.
+  `prev_dir`, and when its slots say it has reached a tile two or more from where it is: where
+  the last frame drew it while a move is under way, and otherwise where the moves whose time is
+  over end, drawn or not (after a gap in the frames they were not).
   The steps up to an event's `from` are placed by their slots as a row's are, never by the
   event's distance, and only once a withdrawal under way has ended. A remote that has left is
   also placed on an event's `from` when that is two tiles or more from where it is drawn. The
-  moves a placing skips are not drawn and not reported, and the moves known after them are
-  scheduled from the placing frame; a held walk placed on its newest tile goes on with its
-  implied step from that frame.
+  moves a placing skips are not drawn to their end and not reported, and the moves known after
+  them are scheduled from the placing frame; a held walk placed on its newest tile goes on with
+  its implied step from that frame.
 - **Reduced motion**, and a frame with no reading of the server clock (the clock has no write
   sample yet), draw the newest row's tile, facing as the row faces, and nothing else.
 
@@ -2006,19 +2008,20 @@ never drawn backward in these streams and passes every tile in order.
 
 - A row cannot tell a first bump from a later one when the `Bump` event was not published (the
   event budget): a same-tile row with a newer slot is drawn as a bump.
-- A row and an event are placed by their slots: only on a tile that is due, and only when the
-  remote is two tiles or more from it. The distance is from where the remote is drawn to the last
-  due tile, so a walk out and back whose events arrive in one burst (a stall of about a second)
-  is drawn out along its first steps and then placed back.
-- A remote that has left is placed by distance alone: an event whose `from` is two tiles or more
+- The steps a row or an event makes known are placed by their slots: only on a tile that is due,
+  and only when the remote is two tiles or more from it. The distance is from where the remote
+  is to the last due tile, so a walk out and back whose events arrive in one burst (a stall of
+  about a second) is drawn out along its first steps and then placed back. While a move is under
+  way the remote's place is the last frame's, which a gap in the frames makes stale.
+- A remote that has left is also placed by distance: an event whose `from` is two tiles or more
   from where it is drawn puts it there, forward too, and whether or not the steps up to `from`
   are due. A slot can lie up to 550 ms ahead of the server's present and the render time trails
   it by `Delta` and the buffer, so such a remote can be put on a tile the server's timeline
   reaches up to that much later. The order of a burst decides which rule reads a door's
   `StopWarp`: fed after the other zone's row it places a remote two tiles or more from the door
-  at once; fed before it, the remote is walked to the door by its steps' dates and is gone the
-  frame after it rests there, at the latest 4 steps of render time after the first frame that saw
-  the departure.
+  at once; fed before it, the remote is walked or placed by its steps' slots, and is gone on the
+  first frame after it has rested on the door and the departure's date has come, at the latest
+  4 steps of render time after the first frame that saw the departure.
 - A row four tiles ahead is placed. A tick and the server's slot lead together hold four slot
   starts, so a burst after a stall can produce one.
 - A row or an event that makes a walk in another direction known adds a turn before its first
@@ -5534,7 +5537,7 @@ more from where the remote is drawn places it on `from` at once, whether or not 
 `from` are due ("as built" below); and the build with the rule of "The watcher", in which those
 steps are drawn at their dates and placed by their slots ("with the change"). The replay rebuilds
 3,443 of the night's walks, of the rows `press`, `turn`, `switch` and `x2.3`; the other
-7,523 rows, warm-ups included, are not replayed. Each event's arrival is rebuilt by fitting the watcher as built to
+7,523 walks, warm-ups included, are not replayed. Each event's arrival is rebuilt by fitting the watcher as built to
 B's recorded frames, and the changed watcher is drawn from those same arrivals; the last column
 lets the changed watcher fit the arrivals itself, which is what `just net-replay` does on a
 checkout with the change. The 450 ms line and the three measures are those of "Outside the
@@ -5578,7 +5581,7 @@ By cell, recorded / as built / with the change:
   record, every one a walk with a turn or a switch on an uneven link: on the press, `x2.3`, the
   even links and 250 ms each way every walk scores as built. `excess_50` changes in no walk, the first pixel in none and `off_tile` in none. Over
   all 3,443, 64 walks have a stand over 450 ms where 100 have one as built: the 64 are of
-  250 ms each way, which no event's placing draws.
+  250 ms each way, where the change alters no walk's score.
 
 `just net-replay` on each checkout, the uneven links' pool, recorded / as built / with the change
 (each build fitting the arrivals itself):
@@ -5603,10 +5606,10 @@ five measures is inside its tolerance in 28 of 38 cells as built and 28 of 38 wi
   frames were drawn by the rule as built, which the changed watcher does not reproduce.
 - **What is not replayed.** The tap, the stall rows, the door walk, the door and encounter rows and
   the crowd, and any walk whose events hold a leave: nothing here draws a remote that has left,
-  for which the rule is as built. The scheduling of the moves left after a placing changes no
-  walk of the replay: every walk scores the same with and without it. Unit tests alone cover a
-  remote that has left, a withdrawal before a placing and the moves left after one
-  (`client/src/render/remoteTimeline.test.ts`).
+  for which the rule is as built. Every walk scores the same with and without the scheduling of
+  the moves left after a placing, and no figure here isolates a withdrawal before a placing, the
+  moves left after one or the frame after a gap in the frames: unit tests cover those and a
+  remote that has left (`client/src/render/remoteTimeline.test.ts`).
 - **One night's walks, one machine.** The walks are the 80 ms night's; the limits of "The 80 ms
   buffer" on that night hold here.
 - The walk-by-walk figures are computed by scripts kept with the harness slice's gate files
