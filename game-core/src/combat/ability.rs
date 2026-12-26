@@ -12,9 +12,9 @@
 //!   blocking checks (enforces ongoing passives like status immunity).
 //!
 //! Both hooks are called from `resolve.rs`: `apply_ability_modifiers` in Phase 0
-//! of `resolve_full_turn`, and `apply_entry_ability` in `resolve_player_swap`
-//! (entry). Server reducers construct `AbilityStore` via `build_ability_store`
-//! in `marshal.rs`.
+//! of `resolve_full_turn`, and `apply_entry_ability` after an attack knocks a
+//! monster out and the next one switches in. No production path builds an
+//! `AbilityStore`.
 
 use serde::{Deserialize, Serialize};
 

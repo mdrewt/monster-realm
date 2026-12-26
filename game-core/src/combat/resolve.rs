@@ -128,7 +128,7 @@ fn resolve_one_attack(
             });
             // Adjacency invariant: the last two events are always Faint{defender_side}
             // then Switch{defender_side} with nothing in between. apply_ko_switch_entry_abilities
-            // in the outer resolvers depends on this to detect KO auto-switches via
+            // in the outer resolver depends on this to detect KO auto-switches via
             // windows(2) scanning. If this assert fires, a new event was inserted
             // between Faint and Switch — update apply_ko_switch_entry_abilities accordingly.
             debug_assert!(
@@ -136,9 +136,8 @@ fn resolve_one_attack(
                 "Faint→Switch adjacency invariant: expected Faint{{side:{defender_side:?}}} at events[n-2] before Switch"
             );
             // D6 wiring: apply_entry_ability is called by apply_ko_switch_entry_abilities
-            // in the outer resolver (resolve_full_turn / resolve_player_swap /
-            // resolve_recruit_failure) after this function returns, by scanning the
-            // returned event stream for Faint→Switch pairs.
+            // in the outer resolver (resolve_full_turn) after this function returns, by
+            // scanning the returned event stream for Faint→Switch pairs.
         } else {
             let winner = acting_side;
             state.outcome = match winner {
@@ -198,12 +197,8 @@ fn resolve_one_attack(
 /// Advance the battle's turn counter by one, honoring the turn-limit terminal.
 ///
 /// This is the SINGLE owner of the `turn_number` advance and its
-/// `u16::MAX -> Fled` terminal. Every turn-advancing path routes its increment
-/// through here — `resolve_turn` (the normal full turn) and the server's
-/// `attempt_recruit` reducer (via `resolve_recruit_failure`) — so the terminal
-/// can never drift between call sites. The player-swap path (`swap_active` ->
-/// `resolve_player_swap`) deliberately does NOT advance the counter: a swap is
-/// not a numbered turn, so it is correctly excluded from this owner.
+/// `u16::MAX -> Fled` terminal. `resolve_turn`, the one path that advances a
+/// turn, routes its increment through here.
 ///
 /// Returns `true` when the turn advanced — the caller should resolve the turn.
 /// Returns `false` *without advancing* in two cases, so the caller must NOT
@@ -215,8 +210,7 @@ fn resolve_one_attack(
 ///   `turn_number` is left unchanged (no wrap, no panic).
 ///
 /// A `u16` turn counter cannot reach `u16::MAX` in valid play; the terminal is a
-/// fail-safe so an unbounded battle (e.g. a skill-less wild that never faints,
-/// driven via the recruit path) terminates deterministically instead of
+/// fail-safe so an unbounded battle terminates deterministically instead of
 /// overflowing.
 #[must_use]
 pub fn advance_turn(state: &mut BattleState) -> bool {
@@ -259,8 +253,7 @@ pub fn resolve_turn(
     // Advance the turn through the single SSOT owner of the turn-limit terminal.
     // `advance_turn` increments `turn_number` and terminates at
     // `u16::MAX -> Fled` BEFORE any swap/attack resolution, so no partial turn is
-    // applied when the terminal fires. The recruit path (`attempt_recruit`) routes
-    // its increment through the same helper, so the terminal cannot drift here.
+    // applied when the terminal fires.
     if !advance_turn(state) {
         return events;
     }
@@ -447,187 +440,8 @@ pub fn resolve_full_turn(
     apply_ko_switch_entry_abilities(state, &turn_events, abilities, status);
     sync_status_to_monsters(state, status);
 
-    // Phases 3–5: post-turn pipeline, shared with swap/recruit paths.
+    // Phases 3–5: post-turn pipeline.
     run_post_turn_phases(state, status, sv, &turn_events, &mut events);
-
-    events
-}
-
-/// Resolve a turn where only the enemy side acts (e.g. the player chose to Swap).
-///
-/// The enemy uses its best skill (via `pick_best_skill`) against the active
-/// player monster.
-///
-/// Returns an empty `Vec` without mutating `state` when the battle is already
-/// decided (`outcome != Ongoing`) — total-safety, mirrors `resolve_turn`'s
-/// guard so a stray call on a finished battle can never resolve an action.
-#[must_use = "the returned events are the authoritative turn record; dropping them loses it"]
-pub fn resolve_enemy_turn(
-    state: &mut BattleState,
-    enemy_side: SideId,
-    skills: &[SkillDef],
-    type_chart: &TypeChart,
-    variance: &TurnVariance,
-) -> Vec<BattleEvent> {
-    // Total-safety: never act on a decided battle (see doc above).
-    if state.outcome != BattleOutcome::Ongoing {
-        return Vec::new();
-    }
-    let mut events = Vec::new();
-
-    let (attacker, defender) = match enemy_side {
-        SideId::SideA => (
-            state.side_a.active_monster().clone(),
-            state.side_b.active_monster().clone(),
-        ),
-        SideId::SideB => (
-            state.side_b.active_monster().clone(),
-            state.side_a.active_monster().clone(),
-        ),
-    };
-
-    let skill_id = super::ai::pick_best_skill(&attacker, &defender, skills, type_chart);
-    resolve_one_attack(
-        state,
-        enemy_side,
-        skill_id,
-        skills,
-        type_chart,
-        variance,
-        &mut events,
-    );
-
-    events
-}
-
-/// Apply a FAILED recruit attempt to the battle state (the recruit roll already
-/// missed; the caller owns the roll and the no-XP rebuild on success).
-///
-/// SSOT for the failed-recruit battle transition so the server's
-/// `attempt_recruit` reducer cannot drift from this rule:
-/// 1. Advance the turn through `advance_turn` (the single owner of the
-///    `u16::MAX -> Fled` terminal). If it returns `false` — the terminal fired or
-///    the battle was already decided — return with NO strike-back.
-/// 2. Otherwise the wild (side B) strikes back, BUT only if it has at least one
-///    skill: a skill-less wild cannot retaliate, yet the turn it consumed (step 1)
-///    still counts toward the terminal.
-/// 3. After the wild's strike-back, run the same post-turn phases as
-///    `resolve_full_turn` (DoT, weather chip, status tick, StatusApplied write-back,
-///    weather tick) so status/weather clocks tick every turn, not only on
-///    `submit_attack` turns (closes R1/R3).
-///
-/// Returns all events produced (strike-back + post-turn). Empty when the terminal
-/// fired or the wild is skill-less (post-turn phases still run when the wild is
-/// skill-less, since the turn advanced). Only side B (the wild) ever strikes here.
-#[must_use = "the returned events are the authoritative turn record; dropping them loses it"]
-pub fn resolve_recruit_failure(
-    state: &mut BattleState,
-    skills: &[SkillDef],
-    type_chart: &TypeChart,
-    variance: &TurnVariance,
-    status: &mut super::status::BattleStatusStore,
-    sv: &super::status::StatusVariance,
-    abilities: &super::ability::AbilityStore,
-) -> Vec<BattleEvent> {
-    if !advance_turn(state) {
-        // Turn-limit terminal fired (outcome now Fled) or battle already decided:
-        // no strike-back, no post-turn phases.
-        return Vec::new();
-    }
-
-    // Phase 0: apply per-turn passive modifiers before any action resolves.
-    super::ability::apply_ability_modifiers(state, status, abilities);
-
-    // Phase 1.5: sync BattleMonster.status FROM BattleStatusStore.
-    sync_status_to_monsters(state, status);
-
-    let mut events = Vec::new();
-
-    // A skill-less wild cannot retaliate; the turn still advanced above.
-    // Keep strike_events separate so run_post_turn_phases receives only the
-    // action slice (not the accumulator), matching the resolve_player_swap pattern.
-    let mut strike_events = Vec::new();
-    if !state.side_b.active_monster().known_skill_ids.is_empty() {
-        strike_events = resolve_enemy_turn(state, SideId::SideB, skills, type_chart, variance);
-        events.extend(strike_events.iter().cloned());
-    }
-
-    // Phase 2.5: apply entry abilities for KO auto-switches from wild's strike-back.
-    apply_ko_switch_entry_abilities(state, &strike_events, abilities, status);
-    sync_status_to_monsters(state, status);
-
-    // Phases 3–5: post-turn pipeline (same as resolve_full_turn).
-    // Runs even when the wild is skill-less — the turn advanced, so clocks tick.
-    run_post_turn_phases(state, status, sv, &strike_events, &mut events);
-
-    events
-}
-
-/// Resolve a player swap: swap first, then the enemy side attacks the new active,
-/// then run the post-turn status/weather phases.
-///
-/// Emits a `Switch` event for the player side, followed by enemy-turn and
-/// post-turn events.
-///
-/// Swapping is always permitted regardless of the player's active monster status
-/// condition: this path does not call
-/// `apply_pre_turn_effects`.
-///
-/// This function does NOT call `advance_turn`; player swaps are not counted as
-/// numbered turns toward the `u16::MAX` terminal.
-/// Returns an empty `Vec` without mutating `state` when the battle is already
-/// decided (`outcome != Ongoing`) — total-safety, mirrors `resolve_turn`'s
-/// guard so a stray call on a finished battle can never switch monsters or
-/// grant the enemy a free turn.
-#[must_use = "the returned events are the authoritative turn record; dropping them loses it"]
-#[allow(clippy::too_many_arguments)]
-pub fn resolve_player_swap(
-    state: &mut BattleState,
-    swap_side: SideId,
-    new_active: u32,
-    skills: &[SkillDef],
-    type_chart: &TypeChart,
-    variance: &TurnVariance,
-    status: &mut super::status::BattleStatusStore,
-    sv: &super::status::StatusVariance,
-    abilities: &super::ability::AbilityStore,
-) -> Vec<BattleEvent> {
-    // Total-safety: never act on a decided battle (see doc above).
-    if state.outcome != BattleOutcome::Ongoing {
-        return Vec::new();
-    }
-    let mut events = Vec::new();
-
-    let set = match swap_side {
-        SideId::SideA => state.side_a.set_active(new_active),
-        SideId::SideB => state.side_b.set_active(new_active),
-    };
-    if set.is_err() {
-        return events; // illegal swap rejected: no mutation, no Switch, no enemy turn
-    }
-    events.push(BattleEvent::Switch {
-        side: swap_side,
-        new_active,
-    });
-
-    // Entry ability: fires when a monster enters the active slot.
-    // Called before Phase 1.5 so EntryHeal HP and StatusImmunity clears are
-    // captured in BattleMonster.status by the sync below.
-    super::ability::apply_entry_ability(state, swap_side, abilities, status);
-
-    // Phase 1.5: sync BattleMonster.status FROM BattleStatusStore.
-    sync_status_to_monsters(state, status);
-
-    let enemy_side = opposite(swap_side);
-    let enemy_events = resolve_enemy_turn(state, enemy_side, skills, type_chart, variance);
-    events.extend(enemy_events.iter().cloned());
-
-    // Phase 2.5: apply entry abilities for KO auto-switches from enemy's counter-attack.
-    apply_ko_switch_entry_abilities(state, &enemy_events, abilities, status);
-    sync_status_to_monsters(state, status);
-
-    // Phases 3–5: post-turn pipeline (same as resolve_full_turn).
-    run_post_turn_phases(state, status, sv, &enemy_events, &mut events);
 
     events
 }
@@ -641,8 +455,8 @@ pub fn resolve_player_swap(
 /// without threading `AbilityStore`/`BattleStatusStore` through the
 /// inner `resolve_one_attack` / `resolve_turn` stack.
 ///
-/// Called by `resolve_full_turn`, `resolve_player_swap`, and `resolve_recruit_failure`
-/// after the combat action returns and before `sync_status_to_monsters`.
+/// Called by `resolve_full_turn` after the combat action returns and before
+/// `sync_status_to_monsters`.
 fn apply_ko_switch_entry_abilities(
     state: &mut BattleState,
     events: &[BattleEvent],
@@ -683,8 +497,6 @@ fn sync_status_to_monsters(state: &mut BattleState, status: &super::status::Batt
 }
 
 /// Run post-turn phases 3–5 after the combat action for a turn.
-///
-/// Shared by `resolve_full_turn`, `resolve_player_swap`, and `resolve_recruit_failure`.
 ///
 /// `action_events`: the events from the combat action; `StatusApplied` events are
 ///   extracted for phase 4.5 write-back.

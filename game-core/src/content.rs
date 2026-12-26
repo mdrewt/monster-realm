@@ -867,8 +867,7 @@ pub fn validate_content(
     }
 
     // Cross-check: every learnable_skill_id in species must exist in skills,
-    // and every species must declare at least one learnable skill (an empty moveset
-    // would cause pick_best_skill to panic at battle time).
+    // and every species must declare at least one learnable skill.
     for sp in species {
         if sp.learnable_skill_ids.is_empty() {
             return Err(format!(
