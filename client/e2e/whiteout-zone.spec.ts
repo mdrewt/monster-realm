@@ -50,10 +50,11 @@ import { ownerSql, sqlRows } from './stdb';
 //
 // BUDGETS. An encounter starts when a drawn budget is spent and a short grace, counted down by
 // every accepted step, has run out. Only the East step onto (2,2) spends the budget, at a 150 per
-// mille rate: the chance that n East steps leave some of it is 0.85^n. MAX_WALK_STEPS = 160 steps
-// are 80 East steps, and the grace takes at most the last 2 of them: P(no encounter) = 0.85^78 ~
-// 3e-6. A battle the party survives for MAX_OWN_TURNS own turns is fled and the grass hunted
-// again, at most MAX_BATTLES battles.
+// mille rate: the chance that n East steps leave some of it is 0.85^n. MAX_WALK_STEPS = 160 counts
+// every step tried, landed or not: 80 pairs of an East and a West step. The grace takes at most the
+// last 2 pairs, and the step that opens the battle, tried again after a miss (HUNT_STEP_WAIT_MS),
+// one more: P(no encounter) = 0.85^77 ~ 4e-6. A battle the party survives for MAX_OWN_TURNS own
+// turns is fled and the grass hunted again, at most MAX_BATTLES battles.
 //
 // CLEANUP. One browser, one new identity; afterAll closes the browser, on a failed run too. When a
 // player's last connection closes, the server ends their running wild battle as fled
@@ -67,6 +68,10 @@ const HEALER: Tile = { x: 8, y: 3 };
 /** The floor end of zone 1's grass shuttle; one step East of it is tall grass. */
 const SHUTTLE: Tile = { x: 1, y: 2 };
 const MAX_WALK_STEPS = 160;
+/** How long one hunt step may take to land (200-400 ms when it is sent). A miss is not a failure:
+ *  the client does not send a step it predicts to start a battle while the server would date it
+ *  too far ahead, and a DEV-hook step held back so is dropped, so the hunt steps again. */
+const HUNT_STEP_WAIT_MS = 2_000;
 const MAX_BATTLES = 3;
 /** Own turns before a battle the party survives is fled: a few to close in, the rest for misses. */
 const MAX_OWN_TURNS = 12;
@@ -97,7 +102,9 @@ interface GameRead {
   ownAuthTile: Tile | null;
   ownMonsters: unknown[];
   map: { zone_id: number };
+  ongoingBattle: unknown;
   stack: Stack;
+  step: (dir: Dir) => void;
 }
 type Win = Window & {
   __game: () => GameRead;
@@ -198,13 +205,35 @@ async function seedHp(p: Page, starterId: string, label: string): Promise<void> 
     .toBe(SEED_HP);
 }
 
+/** One hunt step from `from`: East from the shuttle's floor end, else back West. Returns once the
+ *  authoritative tile changed or a battle is ongoing, or after HUNT_STEP_WAIT_MS with neither. */
+async function huntStep(p: Page, from: Tile): Promise<void> {
+  const dir: Dir = from.x <= SHUTTLE.x ? 'East' : 'West';
+  await p.evaluate((d) => (window as unknown as Win).__game().step(d), dir);
+  await p
+    .waitForFunction(
+      (f: { x: number; y: number }) => {
+        const g = (window as unknown as Win).__game();
+        if (g.ongoingBattle !== null) return true;
+        const at = g.ownAuthTile;
+        return at !== null && (at.x !== f.x || at.y !== f.y);
+      },
+      { x: from.x, y: from.y },
+      { timeout: HUNT_STEP_WAIT_MS },
+    )
+    .catch(() => undefined); // not sent: the next iteration steps again from the tile it reads
+}
+
 /** Walks zone 1's grass shuttle until a wild battle is Active; fails naming MAX_WALK_STEPS. */
 async function huntWild(p: Page, label: string): Promise<TacticsSnap> {
-  let met = (await walkTo(p, SHUTTLE, label)) === 'battle';
-  for (let i = 0; i < MAX_WALK_STEPS && !met; i += 1) {
-    met = (await walkPath(p, [i % 2 === 0 ? 'East' : 'West'], label)) === 'battle';
+  await walkTo(p, SHUTTLE, label);
+  for (let i = 0; i < MAX_WALK_STEPS; i += 1) {
+    const w = await readWorld(p);
+    if (w.battle) break;
+    if (w.ownAuthTile === null) throw new Error(`${label}: no authoritative own tile`);
+    await huntStep(p, w.ownAuthTile);
   }
-  if (!met && !(await readWorld(p)).battle) {
+  if (!(await readWorld(p)).battle) {
     throw new Error(`${label}: no wild encounter within MAX_WALK_STEPS=${MAX_WALK_STEPS} steps`);
   }
   return awaitTacticalActive(p, label);
@@ -315,8 +344,8 @@ test.describe
     });
 
     test('a battle lost in zone 1 keeps its results on screen over zone 0, where the whiteout puts the player, until they advance [wr261225-c.1]', async () => {
-      // MAX_BATTLES x (160 steps at ~0.4 s, 12 own turns at ~4 s, ~25 s of results) = 411 s, plus
-      // the walk to zone 1 and the final waits.
+      // MAX_BATTLES x (160 steps at ~0.4 s, one missed step's 2 s, 12 own turns at ~4 s, ~25 s of
+      // results) = 417 s, plus the walk to zone 1 and the final waits.
       test.setTimeout(480_000);
       expect(await walkTo(page, { x: 1, y: 4 }, 'to the warp')).toBe('arrived');
       expect(await walkPath(page, ['South'], 'onto the warp')).toBe('arrived');
