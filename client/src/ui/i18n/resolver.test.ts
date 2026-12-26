@@ -23,12 +23,9 @@ afterEach(() => {
 });
 
 describe('resolver — the module-level locale cell and the t()/tf() resolvers (m24-s1, ADR-0256)', () => {
-  it('m24s1 RESOLVER-T: t(key) returns the exact CATALOG_EN value for every m24-s1 plain (string-valued) chrome.* key, and the literal English hint-bar chip labels are pinned', () => {
-    // SCOPED to `chrome.*`: S3+ grows CATALOG_EN past the m24-s1 seed with
-    // its own `battle.*`/`pvp.*` plain keys — CAT-01 in catalog.test.ts owns the full-roster
-    // byte-identity pin for THOSE. This test's job is narrower and stays narrow: it pins that
-    // t() returns CATALOG_EN's value verbatim for the ORIGINAL 9-key chrome.* seed, so it must
-    // not red merely because a LATER slice added unrelated keys elsewhere in the catalog.
+  it('m24s1 RESOLVER-T: t(key) returns the exact CATALOG_EN value for every plain (string-valued) chrome.* key, and the literal English hint-bar chip labels are pinned', () => {
+    // t() returns CATALOG_EN's value verbatim for every plain `chrome.*` key; CAT-01 in
+    // catalog.test.ts owns the English text of those keys and of every other plain row.
     const entries = Object.entries(CATALOG_EN as Record<string, unknown>).filter(([key]) =>
       key.startsWith('chrome.'),
     );
@@ -49,84 +46,6 @@ describe('resolver — the module-level locale cell and the t()/tf() resolvers (
     // the two hint-bar chip labels are the literal English values pinned here now.
     expect(t('chrome.chip.menu' as never)).toBe('Menu');
     expect(t('chrome.chip.help' as never)).toBe('Help');
-
-    // FULL VALUE SNAPSHOT: a punctuation-only change to any one plain
-    // value — e.g. dropping the em dash in `contentStale` — passes every check above (it only
-    // asserts t(key) === CATALOG_EN[key], never the LITERAL English text) but fails here. Kills
-    // that survivor by pinning the exact plain-value table (bt-12 increment B, named intentional
-    // change, BT12.2: +5 chrome.chip.* deploy verbs; 38 entries now, grown from the plan's 9-entry
-    // m24-s1 seed by the later slices annotated below). Scoped to
-    // `chrome.*` for the same reason as the loop above — this snapshot is S1's roster, not the
-    // full (S3+-grown) one.
-    const plainKeys = Object.keys(CATALOG_EN as Record<string, unknown>).filter(
-      (key) =>
-        key.startsWith('chrome.') &&
-        typeof (CATALOG_EN as Record<string, unknown>)[key] === 'string',
-    );
-    const snapshot = Object.fromEntries(plainKeys.map((key) => [key, t(key as never)]));
-    expect(snapshot).toEqual({
-      'chrome.chip.menu': 'Menu',
-      'chrome.chip.help': 'Help',
-      // ctl-13: the live hint bar's verbs and the request badge.
-      'chrome.chip.ok': 'OK',
-      'chrome.chip.back': 'Back',
-      'chrome.chip.close': 'Close',
-      'chrome.chip.view': 'View',
-      'chrome.chip.dismiss': 'Dismiss',
-      'chrome.chip.done': 'Done',
-      // bt-11 (named intentional change, BT11.6): the tactical battle's hint-bar verbs — B undo,
-      // X danger, LB / RB cycling, Start's three live labels (ui/hintBarModel.ts, given the shell's hint).
-      'chrome.chip.danger': 'Danger',
-      'chrome.chip.prevUnit': 'Previous unit',
-      'chrome.chip.nextUnit': 'Next unit',
-      'chrome.chip.undo': 'Undo',
-      'chrome.chip.endTurn': 'End turn',
-      'chrome.chip.guard': 'Guard',
-      'chrome.chip.submit': 'Submit',
-      // NAMED INTENTIONAL CHANGE (bt-12 B, plan §2.5): +5 chrome.chip.* deploy verbs.
-      'chrome.chip.deploy': 'Deploy',
-      'chrome.chip.editFormation': 'Edit formation',
-      'chrome.chip.assign': 'Assign',
-      'chrome.chip.prevMonster': 'Prev monster',
-      'chrome.chip.nextMonster': 'Next monster',
-      'chrome.badge.request': 'New',
-      'chrome.help.title': 'How to Play',
-      'chrome.rename.submit': 'Rename',
-      // ts-3 (named intentional change, the Strangler): 'chrome.tradePropose.submit' ('Offer')
-      // retired with the trade-propose wizard.
-      'chrome.status.exportBlocked': 'data export: download blocked by the browser',
-      // uif-16b (named intentional change, WF1-A10): 'chrome.status.privacyOverlayBusy' retired
-      // with the `privacy-busy` kind (Profile is one dialog).
-      'chrome.status.contentStale': 'content out of date — reload',
-      // The two protocol mismatch lines, newer server then older server.
-      'chrome.status.serverNewer':
-        'This server runs a newer Monster Realm. Update the game to join.',
-      'chrome.status.serverOlder':
-        'This server runs an older Monster Realm. Its host must update it.',
-      // lpw-9 (named intentional change, lpw-9.6): the once-per-server friends-server host notice.
-      'chrome.status.privateHostNotice':
-        "This server's host can read and change your data in this world.",
-      'chrome.status.bugBundleBlocked': 'bug bundle: download blocked — copy from console',
-      // ts-6b-13 (named intentional change): 'chrome.status.healUnavailable' leaves with the
-      // heal-unavailable kind (healParty always carries its location).
-      'chrome.status.partyFull': 'party is full — move a monster to the box first',
-      // 21r-b: 8 new plain chrome.* keys — the repo-wide disconnected line, the rename
-      // confirmation, and the six session-overlay strings (sessionModel.ts:124-134).
-      'chrome.feedback.disconnected': 'disconnected — try again',
-      'chrome.rename.updated': 'Name updated!',
-      'chrome.session.expired.title': 'Session expired',
-      'chrome.session.expired.body':
-        'Your sign-in has expired. Sign in again to keep saving progress across your devices, ' +
-        'or continue as a guest on this one.',
-      'chrome.session.unreachable.title': 'Sign-in service unavailable',
-      'chrome.session.unreachable.body':
-        'We could not reach the sign-in service. Your account is safe — the game keeps ' +
-        'retrying in the background, or you can continue as a guest for now.',
-      'chrome.session.continue': 'Continue as guest',
-      'chrome.session.confirmPrompt':
-        'Continuing as a guest gives up this account session on this tab and cannot be undone. ' +
-        'Continue as a guest?',
-    });
   });
 
   it('m24s1 RESOLVER-TF: tf(key, params) interpolates the params into the catalog closure — the em-dash literal is exact', () => {
@@ -135,7 +54,7 @@ describe('resolver — the module-level locale cell and the t()/tf() resolvers (
     );
   });
 
-  it('m24s1 RESOLVER-LOCALE: currentLocale()/DEFAULT_LOCALE start at en; setLocale THROWS on an unregistered locale and leaves the cell UNCHANGED; CATALOGS is the frozen two-entry registry', () => {
+  it('m24s1 RESOLVER-LOCALE: currentLocale()/DEFAULT_LOCALE start at en; setLocale THROWS on an unregistered locale and leaves the cell UNCHANGED; CATALOGS is the frozen registry', () => {
     expect(currentLocale()).toBe('en');
     expect(DEFAULT_LOCALE).toBe('en');
 
