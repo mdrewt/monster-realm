@@ -73,7 +73,7 @@ test:
         fi
     }
     shopt -s nullglob
-    door "ops node suites" 170 ops/observability/relay/*.test.mjs ops/observability/checks/stack-config-checks.test.mjs ops/observability/validate.test.mjs
+    door "ops node suites" 227 ops/observability/relay/*.test.mjs ops/observability/checks/stack-config-checks.test.mjs ops/observability/validate.test.mjs
     door "scripts node suites" 531 scripts/*.test.mjs
     door "net-experiment node suites" 217 scripts/net-experiment/*.test.mjs
     door "justfile node suite" 90 justfile.test.mjs
