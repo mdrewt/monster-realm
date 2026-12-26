@@ -3027,15 +3027,15 @@ The flag is the stored choice of that world's player. The Electron app keeps it 
 `state.json` as `telemetry: 'on'`; a world is created without it, and a state with no such key reads
 as off. One launcher call, from the launcher window alone and for a listed world alone, reads and
 writes it, from the toggle in that world's settings, and it writes that world's state and no
-other. The call is refused while another action on the shell's worlds is in flight. The shell reads
-the stored choice when it opens the world and writes the flag into the document it gives the page,
-so a change takes effect the next time the world is opened. A build that names no endpoint has no
-such call: its panel says the build sends no telemetry.
+other. A change is refused while another action on the shell's worlds is in flight; a read is
+always answered. The shell reads the stored choice when it opens the world and writes the flag into
+the document it gives the page, so a change takes effect the next time the world is opened. A build
+that names no endpoint refuses the call, and its panel says the build sends no telemetry.
 
 Two more gates stand behind the document. The game page's policy names the endpoint's origin in
 `connect-src` only for a world whose choice is on; the shell core builds that policy from a checked
-value (`https`, a host, an optional port, nothing else), and every other page's policy is the text
-it was. The ingest allows two page origins, each by exact equality: the one it is configured with
+value (`https`, a host, an optional port, nothing else), and every other page's policy names no
+telemetry origin. The ingest allows two page origins, each by exact equality: the one it is configured with
 and the desktop page's `mr://app`; it answers `Vary: Origin` and allows no credentials.
 
 The OTLP endpoint stays a build value, `VITE_MR_OTLP_ENDPOINT`; the run-time decision is only
@@ -3059,15 +3059,16 @@ because registration happens at the provider (operator ruling,
 **Why.** The same build joins worlds we do not operate (see "One game, three ways to play: no code
 may assume we run the server"). Metrics from a friend's or a single-player world would reach our
 ingest carrying the client's address, timing, build and device class though the player never used
-our service. A single-player world runs on its player's device and has one player, so that player
-can give the measurements away, and nobody else's are in them; the choice is off until they make it
-(`decision-defaulted:world-telemetry=off-until-opted-in`). A friends world has players who did not
-choose and a host who is not us, so a `private` target stays off, the host's own page included: a
-friend who joins an opted-in world is served a `private` document and sends nothing. The loopback
-rule keeps a served document from claiming the one kind that can carry the flag for a server
-elsewhere. The policy gate means a page that started its exporter without the stored choice still
-reaches no endpoint, and the ingest's exact origins mean no other website can use a visitor's
-browser to post there.
+our service. A world the desktop app hosts runs on its player's device, and the measurements are
+of that player's own page, so that player can give them away; the choice is off until they make it
+(`decision-defaulted:world-telemetry=off-until-opted-in`). A friend's page is served a `private`
+document, so a friend who joins an opted-in world sends nothing: they did not choose, and the host
+is not us. The host's own page stays `local` while the world is open to friends and follows the
+host's choice; what it sends then includes how late it draws the other players' characters, a
+timing with no name in it. The loopback rule keeps a served document from claiming the one kind
+that can carry the flag for a server elsewhere. The policy gate means a page that started its
+exporter without the stored choice still reaches no endpoint, and the ingest's exact origins mean
+no other website can use a visitor's browser to post there.
 
 The account token is our issuer's id_token addressed to the build-wide client id, so a host that
 received it could replay it against the official server. The Sign In control follows the value
@@ -3101,10 +3102,8 @@ use). A per-world sign-in changes the sign-in gate and its tests, not a side pat
 **Accepted.** The choice lives in the world's directory, so a directory copied by hand to another
 device carries it. A build from before the key lists a world whose choice is on as unreadable, as it
 does for any key it does not know (see "A world's upgrade is undone from a copy, by one file's
-say"), and reads it
-again once the choice is off. The deployed ingest answers the desktop page only once its operator
-deploys the changed configuration; until then an opted-in world's exports are refused there and
-nothing else changes.
+say"), and reads it again once the choice is off. The Electron build refuses an endpoint written
+with its scheme's default port (`:443`), which the client's build accepts.
 
 The resolver, the issuer read, the sign-in modes, the e2e build's placeholder issuer and the two
 tests that hold both gates: `ARCHITECTURE.md` "Client", Connection and store, and Diagnostics.

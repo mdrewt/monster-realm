@@ -10,7 +10,8 @@
 # THE CORS AND THE RATE LIMIT DEFEND DIFFERENT THREATS — they are not one layered defence.
 # CORS origin scoping is BROWSER-enforced: it stops another website using a victim's browser to
 # cross-origin-post telemetry here. Two pages are answered, each with its own origin and no
-# other: the web client's (MR_OTLP_ALLOWED_ORIGIN) and the desktop app's game page (mr://app). A direct scripted client (curl, a bot, a load tool) simply
+# other: the web client's (MR_OTLP_ALLOWED_ORIGIN) and the desktop app's game page (mr://app).
+# A direct scripted client (curl, a bot, a load tool) simply
 # omits or forges the Origin header and is completely unaffected, because no browser is present
 # to honour the restriction. Against THAT threat the rate limit and the body-size cap are the
 # actual control, and CORS is not a redundant third leg. Both numbers below are therefore

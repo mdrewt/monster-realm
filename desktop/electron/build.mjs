@@ -175,7 +175,9 @@ function telemetryEndpoint() {
   }
   if (posted !== origin) {
     refuse(
-      `VITE_MR_OTLP_ENDPOINT names ${origin} to the shell and another origin to the client's exporter`,
+      posted === undefined
+        ? 'VITE_MR_OTLP_ENDPOINT is no address the client can post to'
+        : `VITE_MR_OTLP_ENDPOINT must be written as the origin the client posts to, ${posted}`,
     );
   }
   return endpoint;

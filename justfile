@@ -195,7 +195,8 @@ _desktop-unembed:
 # (`_desktop-unembed`), so a build that fails at any step leaves an app that embeds none.
 #
 # `VITE_MR_OTLP_ENDPOINT`, from the environment or client/.env*, is the telemetry endpoint of the
-# client bundle and of the Electron app alike (docs/local-play.md); with none, the app sends none.
+# client bundle and of the Electron app alike (README.md, "Where the client connects"); with none,
+# the app sends none.
 desktop-build module="": _desktop-unembed wasm desktop-install desktop-wasm
     #!/usr/bin/env bash
     set -euo pipefail

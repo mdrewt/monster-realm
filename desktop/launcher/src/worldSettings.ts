@@ -32,7 +32,8 @@ const TELEMETRY_LABEL = 'Send performance measurements from this world to the ma
 const TELEMETRY_NOTE =
   'Off until you turn it on. What is sent: frame rates and timings, counts of movement ' +
   'corrections, the number of the zone you are in, the game version and the kind of device, ' +
-  'with no account and no character. A change takes effect the next time this world is opened.';
+  'with no account and no character. As with any request, the receiving server sees this ' +
+  "device's network address. A change takes effect the next time this world is opened.";
 
 /**
  * Build the panel inside `root` and ask the shell for the world's status.
@@ -44,11 +45,11 @@ const TELEMETRY_NOTE =
  * else. One call to the shell at a time: `busy()` of what it returns says whether one is pending,
  * and every press meanwhile is ignored.
  *
- * With `deps.telemetry` a section below the friends settings holds one checkbox. It shows the
- * setting the shell last gave and nothing else: it is disabled until the shell has said what is
- * stored and while any call of the panel is pending, a change is sent once, and after the answer,
- * a refusal or no answer it shows the stored setting again, with a refusal said in the status
- * line.
+ * With `deps.telemetry` a section below the friends settings holds one checkbox. It is disabled
+ * until the shell has said what is stored and while any call of the panel is pending. A change is
+ * sent once, and the box shows what was asked for until the shell answers; after the answer, a
+ * refusal or no answer it shows the setting the shell last gave, with a refusal said in the
+ * status line.
  */
 export function mountWorldSettings(
   root: HTMLElement,
