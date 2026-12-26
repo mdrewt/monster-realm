@@ -1,17 +1,18 @@
 # `game-core/src/combat/`: what stays of the 1v1 battle rules
 
 The tactical engine (`game-core/src/tactics/`) is the only battle engine a player can reach.
-`game-core/src/combat/` still holds the whole 1v1 engine that the tactical engine took over
-from: 20,207 lines, of which a production path reaches a small part. This file is the plan for the rest. It classes
-every `pub` item of `combat/`, gives every test of the 1v1 rules a place, lists the gates that
-name a function the plan removes, records the values the removed weather and ability rules
-produce, and lists the extractions still to make. The decision and what it rules out are in
-`docs/DECISIONS.md` ("Battles run on one engine at a time; the tactical cutover was a flip, not
-a toggle"). `server-module/src/marshal.rs` and `content_cache.rs` hold no 1v1 helper, under
-`cfg(test)` or otherwise, so the plan has no server line.
+`game-core/src/combat/` still holds most of the 1v1 engine that the tactical engine took over
+from: 20,207 lines at `485e8bca`, of which a production path reaches a small part. This file is
+the plan for the rest. It classes every `pub` item of `combat/`, gives every test of the 1v1
+rules a place, lists the gates that name a function the plan removes, records the values the
+removed weather and ability rules produce, and lists the extractions still to make. The
+decision and what it rules out are in `docs/DECISIONS.md` ("Battles run on one engine at a
+time; the tactical cutover was a flip, not a toggle"). `server-module/src/marshal.rs` and
+`content_cache.rs` hold no 1v1 helper, under `cfg(test)` or otherwise, so the plan has no
+server line.
 
 Every count and caller in this file is measured at commit `485e8bca`, except the test counts in
-the headings of "The tests", which each slice that removes tests brings in line. "Production" is
+"The tests", which each slice that removes tests brings in line. "Production" is
 Rust outside test files and outside `#[cfg(test)]` items, in `game-core/src`,
 `server-module/src`, `client-wasm/src` and `sim-harness`. Callers are the union of both code
 graphs and a whole-word search of every tracked file.
@@ -63,7 +64,7 @@ tactics test executes it as its expected value, or builds it to call the functio
 | `BattleSide::with_lead` | carried | `server-module` `start_wild_tactical`, `start_pvp_tactical` |
 | `BattleSide::active_monster` | carried | `server-module` `write_back_battle_results` |
 | `BattleSide::has_conscious_member` | unreached | line 4 |
-| `BattleSide::active_monster_mut`, `next_conscious_index`, `set_active` | unreached | line 6 (only functions lines 3 to 6 remove call them) |
+| `BattleSide::active_monster_mut`, `next_conscious_index`, `set_active` | unreached | line 6 (only functions lines 4 to 6 remove call them) |
 | `SwapError` | unreached | line 6 |
 | `BattleOutcome` | stored | `Battle.state`; `tactics/`, `server-module`, `client-wasm` |
 | `BattleState` | stored | `Battle.state` (`server-module/src/schema.rs`) |
@@ -101,14 +102,12 @@ tactics test executes it as its expected value, or builds it to call the functio
 | `apply_pre_turn_effects`, `apply_post_turn_effects` | oracle | line 5 (`tactics/queue_tests.rs`, `tactics/upkeep_tests.rs`) |
 | `pub use super::types::StatusEffect` | unreached | line 7. Only `combat/status_tests.rs` imports `combat::status::StatusEffect`, in four `use` items that line 7 points at `combat::types` |
 
-### `combat/resolve.rs`, `combat/ai.rs`
+### `combat/resolve.rs`
 
 | Item | Class | Production use, or the line that removes it |
 |---|---|---|
 | `resolve_turn` | oracle | line 4 (`tactics/resolve_tests.rs` `carried_status`) |
 | `resolve_full_turn`, `advance_turn` | unreached | line 4 |
-| `resolve_enemy_turn`, `resolve_recruit_failure`, `resolve_player_swap` | unreached | line 3 |
-| `pick_best_skill` | unreached | line 3 |
 
 ### `combat/ability.rs`, `combat/weather.rs`
 
@@ -126,10 +125,9 @@ tactics test executes it as its expected value, or builds it to call the functio
 
 ### `combat/mod.rs`
 
-The ten `pub mod` declarations stay except `resolve` (line 4) and `ai` (line 3). Each `pub use`
-in `combat/mod.rs`, and the `pub use combat::{…}` in `game-core/src/lib.rs`, loses a name in
-the line that removes the item. The five `#[cfg(test)] pub mod` declarations follow their test
-files.
+The `pub mod` declarations stay except `resolve` (line 4). Each `pub use` in `combat/mod.rs`,
+and the `pub use combat::{…}` in `game-core/src/lib.rs`, loses a name in the line that removes
+the item. The five `#[cfg(test)] pub mod` declarations follow their test files.
 
 ## The tests
 
@@ -138,9 +136,9 @@ other row is a family: the line that removes it, its tests, and the removed func
 surviving test (rule 4). The compiler confirms every row: a test that names a removed item
 does not build.
 
-### `combat/battle_core_tests.rs` (39 tests)
+### `combat/battle_core_tests.rs` (37 tests)
 
-Stays (21): `battle_side_active_field_is_u32`,
+Stays (20): `battle_side_active_field_is_u32`,
 `battle_side_active_monster_works_with_u32_active`, `battle_outcome_fled_variant_exists`,
 `battle_outcome_fled_is_not_ongoing`, `battle_state_serde_round_trip_with_u32_active`,
 `m7b_1_double_battle_double_xp_arithmetic`, `m7b_2_owner_change_mid_battle_spec_gap`,
@@ -153,7 +151,6 @@ Stays (21): `battle_side_active_field_is_u32`,
 `m7b_11_derived_stats_vs_base_stats_xp_inflation`,
 `r03_xp_reward_sensitive_to_winner_level_stale_read`,
 `r04_write_back_partial_success_xp_granted_but_species_missing`,
-`r08_heal_party_blocked_during_ongoing_battle_but_not_after_flee`,
 `r09_u32_to_usize_cast_in_active_monster_is_safe_on_64bit`,
 `r11_derived_stats_in_public_battle_table_leak_iv_information`,
 `r13_duplicate_party_monster_id_causes_double_xp_grant`,
@@ -161,7 +158,6 @@ Stays (21): `battle_side_active_field_is_u32`,
 
 | Line | Tests | Removed function, or carried rule and surviving test |
 |---|---|---|
-| 3 | `r05_enemy_retaliation_after_swap_can_ko_new_active` | `resolve_player_swap` |
 | 4 | `m7b_3_resolve_turn_on_terminal_state_increments_turn_number`, `m7b_13_unknown_skill_id_panics_in_resolver`, `r01_resolve_turn_guard_on_finished_battle_does_not_mutate`, `r02_active_monster_uses_skill_it_does_not_know` | `resolve_turn` |
 | 4 | `turn_choice_swap_team_index_is_u32`, `turn_choice_swap_team_index_u32_max_round_trips` | `TurnChoice` |
 | 4 | `turn_variance_from_ctx_random_known_seed_is_in_range`, `turn_variance_from_ctx_random_seed_max_is_in_range`, `turn_variance_from_ctx_random_damage_roll_range_boundaries`, `prop_turn_variance_from_ctx_random_always_valid`, `r10_from_ctx_random_all_256_stride_seeds_in_range` | `TurnVariance::from_ctx_random`. The tactical rolls are drawn in range by `draw_rolls`: `tactics/resolve_tests.rs` `draw_rolls_reads_accuracy_then_variance_and_advances_by_two_bt2_5` |
@@ -179,7 +175,7 @@ Nothing stays; line 6 deletes the file.
 | 4 | `drew_r2_zero_hp_lead_is_never_sent_out_and_produces_no_phantom_swap`, `drew_r2_control_the_old_hardcoded_lead_did_produce_the_phantom_swap`, `a_zero_hp_active_state_self_repairs_and_never_becomes_a_fixpoint`, `fainted_defender_still_faints_and_auto_switches` | `resolve_full_turn`. The carried part, a fainted monster is never the lead: `combat/types.rs` `with_lead_skips_leading_fainted_and_picks_the_first_conscious_not_the_last`, `with_lead_is_none_when_every_member_is_fainted`; on the grid, `tactics/resolve_tests.rs` `deploy_refuses_a_zero_hp_unit_and_never_clamps_it_bt2_10`, `a_zero_hp_or_fainted_unit_cannot_start_end_or_attack_bt2_10` |
 | 6 | `entry_ability_fires_on_the_real_lead_not_on_the_corpse` | `apply_entry_ability` |
 
-### `combat/weather_tests.rs` (28 tests)
+### `combat/weather_tests.rs` (27 tests)
 
 Stays (8): `weather_modifier_rain_boosts_water`, `weather_modifier_rain_nerfs_fire`,
 `weather_modifier_sun_boosts_fire`, `weather_modifier_sun_nerfs_water`,
@@ -189,7 +185,6 @@ Stays (8): `weather_modifier_rain_boosts_water`, `weather_modifier_rain_nerfs_fi
 
 | Line | Tests | Removed function, or carried rule and surviving test |
 |---|---|---|
-| 3 | `rt_w14_desync_01_recruit_failure_weather_set_by_load_skills_path` | `resolve_recruit_failure` |
 | 4 | `skill_sets_weather`, `weather_does_not_boost_own_hit`, `m7_regression_weather_none_byte_identical`, `rt_w14_ordering_01_weather_set_fires_after_battle_end_on_ko_turn` | `resolve_full_turn`, `resolve_turn` |
 | 6 | `sandstorm_chips_non_earth`, `hail_chips_non_water`, `chip_amount_floor_1`, `weather_chip_faint_cascade`, `weather_chip_floor_at_tiny_hp`, `sandstorm_immune_earth`, `hail_immune_water`, `rain_has_no_chip`, `sun_has_no_chip` | `apply_weather_damage` |
 | 6 | `weather_ticks_down`, `weather_expires`, `weather_tick_preserves_weather_until_zero` | `tick_weather` |
@@ -215,7 +210,7 @@ Stays (13): `ears_13_validate_abilities_rejects_duplicate_id`,
 | 6 | `ears_11_modifiers_clears_immunity_matching_status`, `ears_12_modifiers_keeps_non_matching_status`, `rt_a14_05_ability_modifiers_does_not_heal_entry_heal_ability`, `flameling_flame_body_clears_burn_via_modifiers`, `rt_d6a_ko_auto_switch_does_not_call_entry_ability_status_immunity` | `apply_ability_modifiers` |
 | 6 | `ears_1_status_kind_matches_true`, `ears_2_status_kind_matches_false_wrong_variant`, `ears_3_status_kind_sleep_matches_any_turns_remaining`, `ears_21_status_kind_matches_full_truth_table` | `StatusKind::matches` |
 
-### `combat/status_tests.rs` (65 tests)
+### `combat/status_tests.rs` (62 tests)
 
 Stays (9): `m14a_status_effect_match_is_exhaustive`,
 `m14b_battle_monster_with_status_serde_round_trip`,
@@ -228,7 +223,6 @@ Stays (9): `m14a_status_effect_match_is_exhaustive`,
 
 | Line | Tests | Removed function, or carried rule and surviving test |
 |---|---|---|
-| 3 | `rt_s14_05_resolve_player_swap_does_not_apply_enemy_status_block`, `rt_m14_5a_01_status_applied_written_to_correct_slot_after_weather_chip_ko`, `rt_m14_5a_02_recruit_failure_status_applied_to_correct_slot_after_auto_switch` | `resolve_player_swap`, `resolve_recruit_failure` |
 | 4 | `status_applied_emitted_when_skill_hits_unstatused_target`, `status_applied_not_emitted_on_miss`, `status_applied_not_emitted_when_target_already_statused`, `rt_m14e_status_not_applied_to_immune_target`, `rt_m14e_status_not_applied_after_faint`, `rt_m14e_no_double_status_same_target`, `m14_5b_5_no_status_applied_when_ko_and_status_in_same_hit` | `resolve_full_turn`. The carried part, when a hit applies a status: `tactics/resolve_tests.rs` `a_status_lands_only_on_a_clean_surviving_hit_bt2_5`, `the_status_gate_agrees_with_the_carried_resolver_bt2_5`, `an_applied_status_is_the_carried_m14_status_bt2_5` |
 | 4 | `m14a_paralysis_block_prevents_attack_in_resolve_full_turn` | `resolve_full_turn`. The carried part, the turn-skip rule: `tactics/queue_tests.rs` `status_blocks_turn_matches_the_carried_pre_turn_rule_bt3_5`, `paralysis_blocks_on_a_roll_below_twenty_five_and_draws_once_bt3_5` |
 | 4 | `m14a_plain_attack_unchanged_with_empty_status`, `m14a_resolve_full_turn_is_deterministic`, `m14b_resolve_full_turn_reads_battle_monster_status_for_dot`, `m14b_resolve_full_turn_battle_monster_status_unchanged_for_poison`, `m14b_resolve_full_turn_battle_monster_status_cleared_after_sleep_cure`, `m14b_resolve_full_turn_empty_status_identical_to_resolve_turn`, `m14_5b_1a_status_applied_event_carries_target_slot`, `m14_5b_2_proof_of_teeth_near_lethal_status_hit_sandstorm_chip_faint`, `m14_5b_3_both_sides_apply_status_in_same_turn_both_committed`, `m14_5b_4_status_applied_slot_is_defender_slot_not_attacker_slot`, `status_applied_independently_both_sides_same_turn`, `status_applied_next_turn_dot_not_same_turn`, `m14e_m7_regression_plain_attack_identical_events` | `resolve_full_turn`, `resolve_turn` (the 1v1 phase order and active-slot bookkeeping) |
@@ -239,10 +233,10 @@ Stays (9): `m14a_status_effect_match_is_exhaustive`,
 | 7 | `m14b_sleep_cure_on_bench_slot_carries_correct_slot_index`, `m14b_sleep_cure_on_active_slot_carries_slot_zero`, `m14b_freeze_thaw_on_bench_slot_carries_correct_slot_index`, `rt_s14_01_bench_slot_status_cure_carries_correct_slot_index` | `BattleStatusStore` (no production path reads a slot index). The carried part, Sleep counts down and Freeze thaws at 80: the five tests of the row above and `tactics/upkeep_tests.rs` `sleep_counts_down_and_cures_at_one_or_zero_turns_left_bt2_7`, `freeze_thaws_on_a_roll_of_eighty_but_not_seventy_nine_bt2_7` |
 | 7 | `m14b_status_cured_carries_slot_field`, `m14b_status_cured_variant_structure_is_exhaustive`, `status_applied_event_exists` | `BattleEvent` |
 
-### `monster/battle_redteam_tests.rs` (8 tests)
+### `monster/battle_redteam_tests.rs` (7 tests)
 
 One row per test. **Carried** means the test executes a function that stays, and the test
-stays. **No production path** names the function whose removal ends the behaviour.
+stays.
 
 | Test | Disposition |
 |---|---|
@@ -253,14 +247,12 @@ stays. **No production path** names the function whose removal ends the behaviou
 | `f9_validate_content_accepts_zero_power_skill` | Carried: `validate_content`. Stays |
 | `f12_extreme_defense_debuff_approaches_zero` | Carried: `derive_stats`. Stays |
 | `f13_multilevel_jump_xp_math` | Carried: `xp_for_level`, `level_for_xp`. Stays |
-| `f15_pvp_requires_symmetric_swap_api` | No production path: `resolve_player_swap` (line 3) |
 
 ### Test modules inside `combat/` product files
 
 | File | Tests | What happens |
 |---|---|---|
-| `resolve.rs` | 32 | 15 go with line 3, 17 with line 4; the file is deleted |
-| `ai.rs` | 9 | line 3; the file is deleted |
+| `resolve.rs` | 17 | line 4; the file is deleted |
 | `status.rs` | 7 | line 4 (`StatusVariance::from_ctx_random`) |
 | `types.rs` | 26 | line 4: `has_conscious_member_*` (2), `turn_variance_serde_round_trip`, `from_ctx_random_known_answer_vectors`. Line 6: `next_conscious_index_*` (3), `set_active_*` (6). Line 7: `battle_event_*_serde_round_trip` (2). The other 11 stay |
 | `pvp.rs` | 17 | line 4: `attack_maps_to_turn_choice_attack`, `swap_maps_to_turn_choice_swap`. The other 15 stay |
@@ -290,14 +282,16 @@ The Poison and Burn numbers are `apply_post_turn_effects`' own output at `485e8b
 | `.cargo/mutants.toml` | Entry 2 and its `exclude_re` row, pinned to `ability.rs:170:60` in `apply_entry_ability`. A line that changes the line count of `ability.rs` above line 170 re-pins it in the same slice | 6 removes it |
 | `game-core/src/content.rs` (test module) | `include_str!("combat/ability.rs")` and `include_str!("combat/types.rs")`: a ban on `serde(skip)` in the files that define `StatusKind` and `StatusEffect` | Stays valid: both files stay and keep those types (rule 5) |
 | `ARCHITECTURE.md`, `docs/DECISIONS.md` ("Determinism: integer math, injected time and randomness", "Integer damage formula with a seeded variance roll"), `.claude/skills/game-core-testing/SKILL.md`, `.claude/skills/spacetimedb-reducer/SKILL.md`, `.claude/agents/desync-guard.md` | Prose that names `TurnVariance` or `TurnVariance::from_ctx_random` | 4 |
-| `ARCHITECTURE.md` | The `combat` row of the module table (turn resolution, abilities, weather, AI) and the sentence that names `StatusVariance` among the pre-rolled values | each line corrects the row; 7 corrects the sentence |
+| `ARCHITECTURE.md` | The `combat` row of the module table (turn resolution, abilities, weather) and the sentence that names `StatusVariance` among the pre-rolled values | each line corrects the row; 7 corrects the sentence |
 | `docs/DECISIONS.md` ("Reject, don't clamp") | `BattleSide::set_active` and `SwapError` as an example in code | 6 |
-| Module and item docs in `combat/mod.rs`, `pvp.rs`, `ability.rs`, `status.rs`, `damage.rs`, `tactics/upkeep.rs`, `tactics/queue.rs`, `tactics/resolve.rs`, and comments at `game-core/src/content.rs` (the empty-moveset check names `pick_best_skill`; the doc of `status_token_key` names `StatusKind::matches`), `game-core/src/world.rs` (`SwapError`), `taming/rules_tests.rs`, `client-wasm/src/tactics_tests.rs` | Text that names a removed item | The line that removes the item |
+| Module and item docs in `combat/mod.rs`, `pvp.rs`, `ability.rs`, `status.rs`, `damage.rs`, `tactics/upkeep.rs`, `tactics/queue.rs`, `tactics/resolve.rs`, and comments at `game-core/src/content.rs` (the doc of `status_token_key` names `StatusKind::matches`), `game-core/src/world.rs` (`SwapError`), `client-wasm/src/tactics_tests.rs` | Text that names a removed item | The line that removes the item |
 
-The mutation gate does not block any line. With every test that reaches an item of lines 3 to
-5 filtered out (125 tests), `cargo mutants` over the eight `combat/` files that stay tests 216
-mutants: 141 caught, 27 unviable, 48 missed, and all 48 are in `TurnVariance::from_ctx_random`,
-`StatusVariance::from_ctx_random` and `BattleSide::has_conscious_member`, which line 4 removes.
+The mutation gate does not block any line. With every test that reaches an item of lines 4 and
+5, or the swap, failed-recruit and enemy-turn resolvers and the enemy skill picker that
+`485e8bca` holds, filtered out (125 tests), `cargo mutants` over the eight `combat/` files that
+stay tests 216 mutants: 141 caught, 27 unviable, 48 missed, and all 48 are in
+`TurnVariance::from_ctx_random`, `StatusVariance::from_ctx_random` and
+`BattleSide::has_conscious_member`, which line 4 removes.
 With the tests of line 6 filtered out as well, all but the nine that name only
 `StatusKind::matches` or `WeatherEffect::turns_remaining` (171 tests), the 75 missed are all in
 functions lines 4 and 6 remove. No mutant of `calc_damage`, `accuracy_check`,
@@ -395,8 +389,8 @@ tables above. The slice that lands last deletes every section but "Values the re
 and ability rules produce", rewrites this file's opening to say what is left, and takes the
 list of what is being removed out of the decision entry.
 
-- **Order.** Line 3 depends on nothing. Line 4 needs line 3; line 5 needs line 4; line 6
-  needs lines 4 and 5; line 7 needs line 6.
+- **Order.** Line 4 depends on nothing. Line 5 needs line 4; line 6 needs lines 4 and 5; line 7
+  needs line 6.
 - **Kinds.** A **deletion** removes whole `pub` items with the whole tests that name them; the
   product code that stays does not change. A tester makes the edit where line 4 or 5
   removes a 1v1 comparison from a tactics test. The **interface change** is line 7.
@@ -407,7 +401,6 @@ list of what is being removed out of the decision entry.
 - **Who confirms.** Someone other than the slice's author checks each removed family against
   "The tests" before the merge.
 
-3. Deletion. `resolve_player_swap`, `resolve_recruit_failure`, `resolve_enemy_turn` and `pick_best_skill` go: the three functions from `combat/resolve.rs` with their 15 inline tests, and all of `combat/ai.rs`. Test files: one test each in `combat/battle_core_tests.rs`, `combat/weather_tests.rs` and `monster/battle_redteam_tests.rs`, three in `combat/status_tests.rs`.
 4. Deletion. `resolve_full_turn`, `resolve_turn` and `advance_turn` (the rest of `combat/resolve.rs`, which is deleted), `TurnChoice`, `TurnVariance`, `PvpAction::into_turn_choice`, `StatusVariance::from_ctx_random` and `BattleSide::has_conscious_member` go. Test files: 14 tests in `combat/battle_core_tests.rs`, 4 in `combat/battle_0hp_tests.rs`, 4 in `combat/weather_tests.rs`, 2 in `combat/ability_tests.rs`, 27 in `combat/status_tests.rs`, the inline tests named above in `status.rs`, `types.rs` and `pvp.rs`, and the `resolve_turn` comparison (`carried_status`) in `tactics/resolve_tests.rs`.
 5. Deletion. `apply_pre_turn_effects` and `apply_post_turn_effects` go, with their private helpers. Test files: 14 tests in `combat/status_tests.rs`, and the 1v1 comparisons in `tactics/queue_tests.rs` (`carried_can_act`) and `tactics/upkeep_tests.rs`.
 6. Deletion. `apply_entry_ability`, `apply_ability_modifiers`, `AbilityStore`, `StatusKind::matches`, `apply_weather_damage`, `tick_weather`, `sandstorm_immune`, `hail_immune`, `WEATHER_DEFAULT_TURNS`, `WeatherEffect::from_kind`, `WeatherEffect::kind`, `WeatherEffect::turns_remaining`, `BattleSide::active_monster_mut`, `BattleSide::next_conscious_index`, `BattleSide::set_active` and `SwapError` go, with entry 2 of `.cargo/mutants.toml`. Test files: `combat/battle_0hp_tests.rs` (deleted), 23 tests in `combat/ability_tests.rs`, 15 in `combat/weather_tests.rs`, 2 in `combat/battle_core_tests.rs`, and the inline tests named above in `types.rs` and `weather.rs`.

@@ -867,8 +867,7 @@ pub fn validate_content(
     }
 
     // Cross-check: every learnable_skill_id in species must exist in skills,
-    // and every species must declare at least one learnable skill (an empty moveset
-    // would cause pick_best_skill to panic at battle time).
+    // and every species must declare at least one learnable skill.
     for sp in species {
         if sp.learnable_skill_ids.is_empty() {
             return Err(format!(
@@ -6795,10 +6794,7 @@ mod tests {
 
     // =======================================================================
     //
-    // Upstream panic site: game-core/src/combat/ai.rs `pick_best_skill` calls
-    //   .expect("attacker must have at least one known skill in the skill registry")
-    // The guard in the cross-check loop (section 3 of validate_content) prevents
-    // empty-moveset species from reaching that panic site at runtime.
+    // validate_content refuses a species with no learnable skill.
     //
     // =======================================================================
 

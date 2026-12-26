@@ -1,6 +1,6 @@
 //! Weather / field state: damage modifiers, chip damage and immunities,
-//! tick-down and expiry, skill-set weather (incl. the recruit-failure path)
-//! and event ordering. One nested module per facet; each keeps its own fixtures.
+//! tick-down and expiry, skill-set weather and event ordering.
+//! One nested module per facet; each keeps its own fixtures.
 
 pub mod field_state {
     //! Weather / field state: modifiers, chip, tick-down, skill-set weather, immunities.
@@ -1762,183 +1762,19 @@ pub mod chip_and_damage {
 }
 
 pub mod recruit_and_ordering {
-    //! Weather on the recruit-failure path, validate_content coverage, and event ordering.
-    //!
-    //! RT-W14-DESYNC-01: attempt_recruit now uses
-    //!     load_skills() (sets_weather/applies_status populated) instead of
-    //!     skill_defs_from_rows() (sets_weather: None for all skills).
-    //!     a wild's weather-setting strike-back
-    //!     during resolve_recruit_failure must set state.weather when skills carry
-    //!     sets_weather=Some(Rain) (as load_skills() returns).
+    //! Weather in validate_content, and event ordering.
     //!
     //! RT-W14-VALID-01: validate_content's weather cross-check is an exhaustive `match`
     //!     on WeatherKind with no wildcard arm (the compile-time OCP gate). This test pins
     //!     that a skill setting any WeatherKind is accepted at runtime.
 
-    use crate::combat::ability::AbilityStore;
-    use crate::combat::resolve::resolve_recruit_failure;
-    use crate::combat::status::{BattleStatusStore, StatusVariance};
     use crate::combat::type_chart::tests::make_type_chart;
     use crate::combat::types::{
         BattleMonster, BattleOutcome, BattleSide, BattleState, TurnVariance,
     };
-    use crate::combat::weather::{WeatherEffect, WeatherKind, WEATHER_DEFAULT_TURNS};
+    use crate::combat::weather::WeatherKind;
     use crate::content::SkillDef;
     use crate::monster::types::{Affinity, StatBlock};
-
-    // ---------------------------------------------------------------------------
-    // Fixture helpers
-    // ---------------------------------------------------------------------------
-
-    fn make_stat_block_weather(attack: u16, defense: u16, speed: u16) -> StatBlock {
-        StatBlock {
-            hp: 100,
-            attack,
-            defense,
-            speed,
-            sp_attack: 50,
-            sp_defense: 50,
-        }
-    }
-
-    fn make_monster_weather(affinity: Affinity, hp: u16, speed: u16) -> BattleMonster {
-        BattleMonster {
-            species_id: 1,
-            affinity,
-            level: 5,
-            current_hp: hp,
-            max_hp: hp,
-            stats: make_stat_block_weather(40, 40, speed),
-            known_skill_ids: vec![7], // skill id 7 is the weather-setting skill
-            status: None,
-        }
-    }
-
-    fn always_hit_variance_weather() -> TurnVariance {
-        TurnVariance {
-            damage_roll_a: 100,
-            damage_roll_b: 100,
-            accuracy_roll_a: 0,
-            accuracy_roll_b: 0,
-            speed_tie_breaker: false, // B (wild) faster
-        }
-    }
-
-    // ===========================================================================
-    // RT-W14-DESYNC-01 (HIGH): skill_defs_from_rows strips sets_weather, silently
-    // FIXED: attempt_recruit now uses load_skills()
-    // (sets_weather/applies_status populated). The desync is closed.
-    //
-    // Gating test: pin that a wild's weather-setting strike-back during
-    // resolve_recruit_failure correctly sets state.weather when skills carry
-    // sets_weather=Some(Rain) — as load_skills() returns.
-    //
-    // Kills: a regression that reverts attempt_recruit back to skill_defs_from_rows
-    // (sets_weather=None), which would leave state.weather==None after the call and
-    // fail the assertion below.
-    // ===========================================================================
-
-    /// RT-W14-DESYNC-01 (FIXED): pin that the recruit-failure path correctly sets
-    /// weather when the wild uses a weather-setting skill.
-    ///
-    /// Before the fix: attempt_recruit used skill_defs_from_rows (sets_weather=None),
-    /// so the wild's Rain Dance strike-back silently dropped the weather effect.
-    /// After the fix: attempt_recruit uses load_skills() which returns
-    /// sets_weather=Some(Rain), so state.weather is correctly set.
-    ///
-    /// This test pins the FIX: state.weather must be Some(Rain{turns:5}) after a
-    /// wild with a Rain Dance skill strikes back during a failed recruit attempt.
-    ///
-    /// Kills: any regression that drops sets_weather (e.g. reverting to
-    /// skill_defs_from_rows); state.weather would remain None and the assertion fails.
-    #[test]
-    fn rt_w14_desync_01_recruit_failure_weather_set_by_load_skills_path() {
-        let chart = make_type_chart();
-        let variance = always_hit_variance_weather();
-
-        // Side A: player with high HP (survive the wild's strike-back).
-        let player = BattleMonster {
-            species_id: 1,
-            affinity: Affinity::Fire,
-            level: 10,
-            current_hp: 500,
-            max_hp: 500,
-            stats: make_stat_block_weather(40, 40, 20), // slower than wild
-            known_skill_ids: vec![1],
-            status: None,
-        };
-
-        // Side B: wild that knows skill id 7 (the weather-setting skill).
-        let wild = make_monster_weather(Affinity::Water, 200, 80); // faster than player
-
-        // Skill with sets_weather=Some(Rain) — what load_skills() returns after the fix.
-        let rain_dance = SkillDef {
-            id: 7,
-            name: "Rain Dance".to_string(),
-            affinity: Affinity::Water,
-            power: 40,
-            accuracy: 100,
-            pp: 10,
-            sets_weather: Some(WeatherKind::Rain),
-            applies_status: None,
-        };
-
-        let mut state = BattleState {
-            side_a: BattleSide {
-                active: 0,
-                team: vec![player],
-            },
-            side_b: BattleSide {
-                active: 0,
-                team: vec![wild],
-            },
-            outcome: BattleOutcome::Ongoing,
-            turn_number: 0,
-            weather: None,
-        };
-
-        let mut status = BattleStatusStore::new(1, 1);
-        let sv = StatusVariance {
-            action_skip_roll_a: 99,
-            action_skip_roll_b: 99,
-            freeze_thaw_roll_a: 0,
-            freeze_thaw_roll_b: 0,
-            sleep_wake_roll_a: 0,
-            sleep_wake_roll_b: 0,
-        };
-
-        let abilities = AbilityStore::new(1, 1);
-        let _ = resolve_recruit_failure(
-            &mut state,
-            &[rain_dance],
-            &chart,
-            &variance,
-            &mut status,
-            &sv,
-            &abilities,
-        );
-
-        // the wild (faster, B) attacks with Rain Dance (sets_weather=Some(Rain)).
-        // Phase 5 weather tick then decrements turns_remaining from WEATHER_DEFAULT_TURNS to
-        // WEATHER_DEFAULT_TURNS-1. Both D2 (load_skills set the weather) and D1 (post-turn
-        // phases ran the tick) are proven by this assertion. A regression to skill_defs_from_rows
-        // leaves state.weather=None here (sets_weather hardcoded to None in that path).
-        const EXPECTED_TURNS: u8 = WEATHER_DEFAULT_TURNS - 1;
-        assert!(
-            matches!(
-                state.weather,
-                Some(WeatherEffect::Rain {
-                    turns_remaining: EXPECTED_TURNS
-                })
-            ),
-            "RT-W14-DESYNC-01 FIX PINNED: state.weather must be Rain{{turns:{EXPECTED_TURNS}}} \
-         after wild's Rain Dance strike-back + weather tick (load_skills() path, \
-         sets_weather=Some(Rain), then phase-5 tick). \
-         A regression reverting to skill_defs_from_rows leaves state.weather=None here. \
-         Got: {:?}",
-            state.weather
-        );
-    }
 
     // ===========================================================================
     // RT-W14-VALID-01: validate_content accepts EVERY WeatherKind (runtime pin).
