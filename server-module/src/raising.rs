@@ -477,9 +477,7 @@ pub(crate) fn white_out_if_fainted_onto(
     player: Identity,
     heal_locations: &[HealLocationDef],
 ) -> Option<Relocation> {
-    let Some(party) = lead_party_ids(ctx, player) else {
-        return None;
-    };
+    let party = lead_party_ids(ctx, player)?;
     let conscious = party.iter().any(|&monster_id| {
         let m = ctx.db.monster().monster_id().find(monster_id);
         m.is_some_and(|m| m.current_hp > 0)
@@ -487,9 +485,7 @@ pub(crate) fn white_out_if_fainted_onto(
     if conscious {
         return None;
     }
-    let Some(ch) = character_of(ctx, player) else {
-        return None;
-    };
+    let ch = character_of(ctx, player)?;
     if let Err(e) = restore_party(ctx, player) {
         log::error!(
             "{{\"evt\":\"whiteout_heal_error\",\"player\":\"{player}\",\"reason\":\"{}\"}}",
