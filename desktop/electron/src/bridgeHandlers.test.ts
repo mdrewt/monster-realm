@@ -6,6 +6,7 @@ import type {
   FriendsStatus,
   OpenWorldResult,
   WorldSummary,
+  WorldTicketResult,
 } from '../../launcher/src/bridge';
 import { worldEntryFromValue } from '../../launcher/src/worldEntry';
 import {
@@ -18,8 +19,11 @@ import {
   saveFileHandler,
   senderIs,
   worldsHandlers,
+  worldTicketHandler,
+  worldTicketName,
 } from './bridgeHandlers';
 import * as core from './core';
+import type { WorldTicketOutcome } from './steamTicket';
 
 const STORE_URL = 'https://store.steampowered.com/';
 const WORLD_URI = 'ws://127.0.0.1:3000';
@@ -1816,5 +1820,605 @@ describe('worldsHandlers', () => {
     ])('[lpw-14.5] hosted answers $label', ({ hosted, answer }) => {
       expect(friendsRig({ hosted }).handlers.friends.hosted(true)).toEqual(answer);
     });
+  });
+});
+
+// --- world tickets (rb-176) -------------------------------------------------------------------
+
+const TICKET_DB = 'mr-Fern_1';
+const TICKET_PIN = 'a1'.repeat(32);
+const TICKET_CERTIFICATE = 'c3'.repeat(32);
+
+type Marks = Partial<Pick<OpenedAddress, 'pin' | 'official' | 'certificate'>>;
+
+function openedOn(documentJson: string, uri: string, marks: Marks = {}): OpenedAddress {
+  return { documentJson, policy: "default-src 'none'", uri, ...marks };
+}
+
+/** A window on `uri`, its document as the shell writes one with no fingerprint. */
+const plainWorld = (kind: string, uri: string, marks: Marks = {}): OpenedAddress =>
+  openedOn(
+    `{"connection":{"uri":"${uri}","db":"${TICKET_DB}","kind":"${kind}"},"host":"desktop"}`,
+    uri,
+    marks,
+  );
+
+/** The same, its document carrying `fingerprint`. */
+const markedWorld = (
+  kind: string,
+  uri: string,
+  fingerprint: string,
+  marks: Marks = {},
+): OpenedAddress =>
+  openedOn(
+    `{"connection":{"uri":"${uri}","db":"${TICKET_DB}","kind":"${kind}","fingerprint":"${fingerprint}"},"host":"desktop"}`,
+    uri,
+    marks,
+  );
+
+const LOOPBACK_URI = 'ws://127.0.0.1:20001';
+const TLS_URI = 'wss://play.example.test';
+const PINNED_WORLD = markedWorld('private', 'wss://203.0.113.7:24000', TICKET_PIN, {
+  pin: TICKET_PIN,
+});
+const PINNED_NAME = `spki:${TICKET_PIN}/${TICKET_DB}`;
+const OWN_WORLD = plainWorld('local', LOOPBACK_URI, { certificate: TICKET_CERTIFICATE });
+const OWN_NAME = `spki:${TICKET_CERTIFICATE}/${TICKET_DB}`;
+const UNPINNED_WORLD = plainWorld('private', TLS_URI);
+const UNPINNED_NAME = `dns:play.example.test:443/${TICKET_DB}`;
+
+describe('worldTicketName (rb-176)', () => {
+  it.each([
+    { label: 'a world opened under a pin', opened: PINNED_WORLD, name: PINNED_NAME },
+    {
+      label: 'a pinned world at another address, by its pin alone',
+      opened: markedWorld('private', 'wss://friend.example.test:24999', TICKET_PIN, {
+        pin: TICKET_PIN,
+      }),
+      name: PINNED_NAME,
+    },
+    { label: "the shell's own world", opened: OWN_WORLD, name: OWN_NAME },
+    {
+      label: "the shell's own world with telemetry on",
+      opened: openedOn(
+        `{"connection":{"uri":"${LOOPBACK_URI}","db":"${TICKET_DB}","kind":"local","telemetry":"on"},"host":"desktop"}`,
+        LOOPBACK_URI,
+        { certificate: TICKET_CERTIFICATE },
+      ),
+      name: OWN_NAME,
+    },
+    { label: 'an unpinned wss: host name', opened: UNPINNED_WORLD, name: UNPINNED_NAME },
+    {
+      label: 'an unpinned wss: address with a port',
+      opened: plainWorld('private', 'wss://203.0.113.7:8443'),
+      name: `ip:203.0.113.7:8443/${TICKET_DB}`,
+    },
+    {
+      label: 'an unpinned wss: host with a certificate set, by its address',
+      opened: plainWorld('private', TLS_URI, { certificate: TICKET_CERTIFICATE }),
+      name: UNPINNED_NAME,
+    },
+    {
+      label: 'an unpinned wss: address with a certificate set, by its address',
+      opened: plainWorld('private', 'wss://203.0.113.7:8443', { certificate: TICKET_CERTIFICATE }),
+      name: `ip:203.0.113.7:8443/${TICKET_DB}`,
+    },
+    {
+      label: 'a wss: world whose document alone names a fingerprint, by its address',
+      opened: markedWorld('private', TLS_URI, TICKET_PIN),
+      name: UNPINNED_NAME,
+    },
+  ])('[rb-176.1] names $label', ({ opened, name }) => {
+    expect(worldTicketName(opened)).toBe(name);
+  });
+
+  it.each([
+    { label: 'the official server', opened: plainWorld('official', TLS_URI, { official: true }) },
+    {
+      label: 'an official window whose document is private',
+      opened: plainWorld('private', TLS_URI, { official: true }),
+    },
+    {
+      label: 'an official window with a pin',
+      opened: { ...PINNED_WORLD, official: true } satisfies OpenedAddress,
+    },
+    {
+      label: 'an official window with a certificate',
+      opened: { ...OWN_WORLD, official: true } satisfies OpenedAddress,
+    },
+    {
+      label: 'a pinned window whose document is local',
+      opened: plainWorld('local', 'wss://127.0.0.1:24000', { pin: TICKET_PIN }),
+    },
+    {
+      label: 'a pinned window whose document is local, with a certificate',
+      opened: plainWorld('local', LOOPBACK_URI, {
+        pin: TICKET_PIN,
+        certificate: TICKET_CERTIFICATE,
+      }),
+    },
+    {
+      label: 'a pinned window whose document is official',
+      opened: markedWorld('official', TLS_URI, TICKET_PIN, { pin: TICKET_PIN }),
+    },
+    {
+      label: 'a pinned window whose document is a test one',
+      opened: markedWorld('test', TLS_URI, TICKET_PIN, { pin: TICKET_PIN }),
+    },
+    { label: 'a local world with no certificate', opened: plainWorld('local', LOOPBACK_URI) },
+    {
+      label: 'a local world whose document alone names a fingerprint',
+      opened: markedWorld('local', LOOPBACK_URI, TICKET_CERTIFICATE),
+    },
+    { label: 'an unpinned ws: world', opened: plainWorld('private', LOOPBACK_URI) },
+    {
+      label: 'an unpinned ws: world with a certificate set',
+      opened: plainWorld('private', LOOPBACK_URI, { certificate: TICKET_CERTIFICATE }),
+    },
+  ])('[rb-176.1] names nothing for $label', ({ opened }) => {
+    expect(worldTicketName(opened)).toBeUndefined();
+  });
+
+  // Each document is tried in a pinned window, so only the document can be what is refused.
+  it.each([
+    { label: 'no JSON', documentJson: 'not a document' },
+    { label: 'empty text', documentJson: '' },
+    { label: 'null', documentJson: 'null' },
+    { label: 'a list', documentJson: '[]' },
+    { label: 'no connection', documentJson: '{"host":"desktop"}' },
+    {
+      label: 'no db',
+      documentJson: `{"connection":{"uri":"${TLS_URI}","kind":"private"},"host":"desktop"}`,
+    },
+    {
+      label: 'a db with a slash',
+      documentJson: `{"connection":{"uri":"${TLS_URI}","db":"a/b","kind":"private"},"host":"desktop"}`,
+    },
+    {
+      label: 'the development database',
+      documentJson: `{"connection":{"uri":"${TLS_URI}","db":"monster-realm","kind":"private"},"host":"desktop"}`,
+    },
+    {
+      label: 'an unknown kind',
+      documentJson: `{"connection":{"uri":"${TLS_URI}","db":"${TICKET_DB}","kind":"friend"},"host":"desktop"}`,
+    },
+    {
+      label: 'an unknown key',
+      documentJson: `{"connection":{"uri":"${TLS_URI}","db":"${TICKET_DB}","kind":"private","world":"x"},"host":"desktop"}`,
+    },
+    {
+      label: 'a ws: address of another machine',
+      documentJson: `{"connection":{"uri":"ws://play.example.test","db":"${TICKET_DB}","kind":"private"},"host":"desktop"}`,
+    },
+  ])('[rb-176.1] names nothing for a document that is $label', ({ documentJson }) => {
+    expect(worldTicketName(openedOn(documentJson, TLS_URI, { pin: TICKET_PIN }))).toBeUndefined();
+  });
+});
+
+describe('worldTicketHandler (rb-176)', () => {
+  const ID_TOKEN = 'aaa.bbb.ccc';
+  const TOKEN: AccountTokenResult = { kind: 'token', token: ID_TOKEN };
+  /** A ticket of the service's shape that ends in the digit `n`. */
+  const ticketNamed = (n: number): string => `${'t'.repeat(42)}${n}`;
+  const ticketAnswer = (n: number) => ({ kind: 'ticket', ticket: ticketNamed(n) });
+  const NONE = { kind: 'none' };
+  const UNAVAILABLE = { kind: 'unavailable' };
+  const START = 10_000;
+  const DEFAULT_HOLD_MS = 2_000;
+
+  /** A window on the pinned world, a session with a token, and a service giving tickets 1, 2, … */
+  function ticketRig(world: OpenedAddress | undefined = PINNED_WORLD) {
+    const window: { world: OpenedAddress | undefined } = { world };
+    const clock = { ms: START };
+    let given = 0;
+    const deps = {
+      ready: vi.fn(async (_world: OpenedAddress): Promise<void> => undefined),
+      token: vi.fn(async (): Promise<AccountTokenResult> => TOKEN),
+      forget: vi.fn((_token: string): void => undefined),
+      ticket: vi.fn(async (_idToken: string, _name: string): Promise<WorldTicketOutcome> => {
+        given += 1;
+        return { kind: 'ticket', ticket: ticketNamed(given) };
+      }),
+    };
+    const handler = worldTicketHandler({
+      world: () => window.world,
+      now: () => clock.ms,
+      ...deps,
+    });
+    return { handler, window, clock, ...deps };
+  }
+
+  type TicketRig = ReturnType<typeof ticketRig>;
+
+  /** How often `ready`, `token` and `ticket` were called. */
+  const asked = (r: TicketRig): number[] =>
+    [r.ready, r.token, r.ticket].map((dep) => dep.mock.calls.length);
+
+  async function flush(): Promise<void> {
+    for (let i = 0; i < 30; i += 1) await Promise.resolve();
+  }
+
+  const STEPS = ['ready', 'token', 'ticket'] as const;
+  type Step = (typeof STEPS)[number];
+
+  /** A first call that has reached `step` and waits there until `go()`; later calls do not wait. */
+  async function waitingIn(step: Step) {
+    const r = ticketRig();
+    const gate = deferred<void>();
+    if (step === 'ready') {
+      r.ready.mockImplementationOnce(() => gate.promise);
+    } else if (step === 'token') {
+      r.token.mockImplementationOnce(async () => {
+        await gate.promise;
+        return TOKEN;
+      });
+    } else {
+      r.ticket.mockImplementationOnce(async () => {
+        await gate.promise;
+        return { kind: 'ticket', ticket: ticketNamed(9) };
+      });
+    }
+    const call = r.handler(true);
+    await flush();
+    expect(r[step], `waiting in ${step}`).toHaveBeenCalledTimes(1);
+    return { r, call, go: () => gate.resolve(undefined) };
+  }
+
+  // --- which world is asked for ---
+
+  it.each([
+    { label: 'a pinned world', world: PINNED_WORLD, name: PINNED_NAME },
+    { label: "the shell's own world", world: OWN_WORLD, name: OWN_NAME },
+    { label: 'an unpinned wss: world', world: UNPINNED_WORLD, name: UNPINNED_NAME },
+  ])("[rb-176.1] asks with the session's token under the name of $label", async ({
+    world,
+    name,
+  }) => {
+    const r = ticketRig(world);
+    expect(await r.handler(true)).toStrictEqual(ticketAnswer(1));
+    expect(r.ticket.mock.calls).toEqual([[ID_TOKEN, name]]);
+    expect(r.token).toHaveBeenCalledTimes(1);
+    expect(r.forget).not.toHaveBeenCalled();
+  });
+
+  it('[rb-176.1] waits until the world can be asked for before it asks for a token', async () => {
+    const { r, call, go } = await waitingIn('ready');
+    expect(r.ready.mock.calls[0]?.[0]).toBe(PINNED_WORLD);
+    expect(asked(r)).toEqual([1, 0, 0]);
+    go();
+    expect(await call).toStrictEqual(ticketAnswer(1));
+  });
+
+  it.each([
+    { label: 'a local world with no certificate', world: plainWorld('local', LOOPBACK_URI) },
+    { label: 'an unpinned ws: world', world: plainWorld('private', LOOPBACK_URI) },
+    { label: 'a document that is no JSON', world: openedOn('x', TLS_URI, { pin: TICKET_PIN }) },
+  ])('[rb-176.1] answers none and asks nobody for $label', async ({ world }) => {
+    const r = ticketRig(world);
+    expect(await r.handler(true)).toStrictEqual(NONE);
+    expect(asked(r)).toEqual([0, 0, 0]);
+    expect(r.forget).not.toHaveBeenCalled();
+  });
+
+  it('[rb-176.1] answers none and asks nobody when no window is open', async () => {
+    const r = ticketRig();
+    r.window.world = undefined;
+    expect(await r.handler(true)).toStrictEqual(NONE);
+    expect(asked(r)).toEqual([0, 0, 0]);
+  });
+
+  it('[rb-176.1] asks for a new ticket at each call once the last was answered', async () => {
+    const r = ticketRig();
+    expect(await r.handler(true)).toStrictEqual(ticketAnswer(1));
+    expect(await r.handler(true)).toStrictEqual(ticketAnswer(2));
+    expect(asked(r)).toEqual([2, 2, 2]);
+  });
+
+  // --- who is answered ---
+
+  it('[rb-176.2] answers an untrusted caller none and asks nobody', async () => {
+    const r = ticketRig();
+    expect(await r.handler(false)).toStrictEqual(NONE);
+    expect(asked(r)).toEqual([0, 0, 0]);
+    expect(r.forget).not.toHaveBeenCalled();
+  });
+
+  it('[rb-176.2] answers an untrusted caller none while a ticket is being asked for', async () => {
+    const { r, call, go } = await waitingIn('ticket');
+    expect(await r.handler(false)).toStrictEqual(NONE);
+    go();
+    expect(await call).toStrictEqual(ticketAnswer(9));
+  });
+
+  it.each([
+    { label: 'the official server', world: plainWorld('official', TLS_URI, { official: true }) },
+    {
+      label: 'the official server under a pin',
+      world: { ...PINNED_WORLD, official: true } satisfies OpenedAddress,
+    },
+  ])('[rb-176.2] answers the window on $label none and asks nobody', async ({ world }) => {
+    const r = ticketRig(world);
+    expect(await r.handler(true)).toStrictEqual(NONE);
+    expect(asked(r)).toEqual([0, 0, 0]);
+  });
+
+  const CHANGES = [
+    { change: 'the window closed', next: undefined },
+    { change: 'another world was opened', next: UNPINNED_WORLD },
+    { change: 'the same address was opened anew', next: { ...PINNED_WORLD } },
+  ];
+
+  it.each(
+    STEPS.flatMap((step, i) =>
+      CHANGES.map((change) => ({
+        ...change,
+        step,
+        reached: STEPS.map((_, j) => (j <= i ? 1 : 0)),
+      })),
+    ),
+  )('[rb-176.2] answers none and goes no further when $change during $step', async ({
+    step,
+    next,
+    reached,
+  }) => {
+    const { r, call, go } = await waitingIn(step);
+    r.window.world = next;
+    go();
+    expect(await call).toStrictEqual(NONE);
+    expect(asked(r)).toEqual(reached);
+  });
+
+  it('[rb-176.2] lets nothing but the ticket across the bridge', async () => {
+    const r = ticketRig();
+    const extra = { ...ticketAnswer(1), kind: 'ticket' as const, idToken: ID_TOKEN, status: 200 };
+    r.ticket.mockResolvedValue(extra);
+    const answer = await r.handler(true);
+    expect(answer).toStrictEqual(ticketAnswer(1));
+    expect(answer).not.toBe(extra);
+  });
+
+  it.each([
+    'steam-not-running',
+    'refused',
+    'unavailable',
+  ] as const)('[rb-176.2] passes on nothing beside the kind %s of the sign-in', async (kind) => {
+    const r = ticketRig();
+    const extra = { kind, token: ID_TOKEN, ticket: ticketNamed(1) };
+    r.token.mockResolvedValue(extra);
+    const answer = await r.handler(true);
+    expect(answer).toStrictEqual({ kind });
+    expect(answer).not.toBe(extra);
+  });
+
+  it.each([
+    'token-refused',
+    'unavailable',
+  ] as const)('[rb-176.2] passes on nothing beside the kind when the service says %s', async (kind) => {
+    const r = ticketRig();
+    const extra = { kind, retryAfterMs: 1_000, idToken: ID_TOKEN, ticket: ticketNamed(1) };
+    r.ticket.mockResolvedValue(extra);
+    expect(await r.handler(true)).toStrictEqual(UNAVAILABLE);
+  });
+
+  it('[rb-176.2] takes nothing else the page sent into the request', async () => {
+    const r = ticketRig();
+    const sent = [true, UNPINNED_NAME, { world: UNPINNED_WORLD, token: 'ddd.eee.fff' }];
+    const answer: WorldTicketResult = await Reflect.apply(r.handler, undefined, sent);
+    expect(answer).toStrictEqual(ticketAnswer(1));
+    expect(r.ready.mock.calls).toEqual([[PINNED_WORLD]]);
+    expect(r.token.mock.calls).toEqual([[]]);
+    expect(r.ticket.mock.calls).toEqual([[ID_TOKEN, PINNED_NAME]]);
+  });
+
+  // --- a sign-in that gives no token ---
+
+  it.each([
+    'steam-not-running',
+    'refused',
+    'unavailable',
+  ] as const)('[rb-176.3] answers %s with no request for a ticket', async (kind) => {
+    const r = ticketRig();
+    r.token.mockResolvedValue({ kind });
+    expect(await r.handler(true)).toStrictEqual({ kind });
+    expect(r.ticket).not.toHaveBeenCalled();
+    expect(r.forget).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: 'none', result: { kind: 'none' } as const },
+    { label: 'an unknown kind', result: { kind: 'later' } as unknown as AccountTokenResult },
+  ])('[rb-176.3] answers unavailable when the session says $label', async ({ result }) => {
+    const r = ticketRig();
+    r.token.mockResolvedValue(result);
+    expect(await r.handler(true)).toStrictEqual(UNAVAILABLE);
+    expect(r.ticket).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'steam-not-running',
+    'refused',
+    'unavailable',
+    'none',
+  ] as const)('[rb-176.3] holds nothing after the sign-in kind %s: the next call asks again', async (kind) => {
+    const r = ticketRig();
+    r.token.mockResolvedValueOnce({ kind });
+    await r.handler(true);
+    expect(await r.handler(true)).toStrictEqual(ticketAnswer(1));
+    expect(r.token).toHaveBeenCalledTimes(2);
+  });
+
+  // --- one request at a time ---
+
+  it('[rb-176.3] makes one request for many calls in one turn and answers them alike', async () => {
+    const r = ticketRig();
+    const calls = Array.from({ length: 5 }, () => r.handler(true));
+    expect(await Promise.all(calls)).toStrictEqual(calls.map(() => ticketAnswer(1)));
+    expect(asked(r)).toEqual([1, 1, 1]);
+  });
+
+  it.each(STEPS)('[rb-176.3] a call made during %s shares the answer in flight', async (step) => {
+    const { r, call, go } = await waitingIn(step);
+    const second = r.handler(true);
+    await flush();
+    const third = r.handler(true);
+    go();
+    const answers = await Promise.all([call, second, third]);
+    expect(answers).toStrictEqual([answers[0], answers[0], answers[0]]);
+    expect(answers[0]).toMatchObject({ kind: 'ticket' });
+    expect(asked(r)).toEqual([1, 1, 1]);
+  });
+
+  it('[rb-176.3] calls made together share a failure', async () => {
+    const r = ticketRig();
+    r.token.mockResolvedValueOnce({ kind: 'refused' });
+    const answers = await Promise.all([r.handler(true), r.handler(true)]);
+    expect(answers).toStrictEqual([{ kind: 'refused' }, { kind: 'refused' }]);
+    expect(asked(r)).toEqual([1, 1, 0]);
+  });
+
+  it.each(
+    STEPS,
+  )('[rb-176.3] a call for another world does not wait for one in %s', async (step) => {
+    const { r, call, go } = await waitingIn(step);
+    r.window.world = UNPINNED_WORLD;
+    expect(await r.handler(true)).toStrictEqual(ticketAnswer(1));
+    expect(r.ticket.mock.calls.at(-1)).toEqual([ID_TOKEN, UNPINNED_NAME]);
+    const before = asked(r);
+    go();
+    expect(await call).toStrictEqual(NONE);
+    expect(asked(r), 'the older call went no further').toEqual(before);
+  });
+
+  it('[rb-176.3] the end of an older call does not free the slot of the newer world', async () => {
+    const { r, call, go } = await waitingIn('token');
+    const answer = deferred<WorldTicketOutcome>();
+    r.ticket.mockImplementationOnce(() => answer.promise);
+    r.window.world = UNPINNED_WORLD;
+    const newer = r.handler(true);
+    await flush();
+    go();
+    expect(await call).toStrictEqual(NONE);
+    await flush();
+    const joined = r.handler(true);
+    await flush();
+    answer.resolve({ kind: 'ticket', ticket: ticketNamed(7) });
+    expect(await Promise.all([newer, joined])).toStrictEqual([ticketAnswer(7), ticketAnswer(7)]);
+    expect(r.ticket.mock.calls).toEqual([[ID_TOKEN, UNPINNED_NAME]]);
+  });
+
+  // --- a request that gives no ticket ---
+
+  it('[rb-176.3] forgets the refused token once and does not ask again by itself', async () => {
+    const r = ticketRig();
+    r.ticket.mockResolvedValue({ kind: 'token-refused' });
+    expect(await r.handler(true)).toStrictEqual(UNAVAILABLE);
+    await flush();
+    expect(r.forget.mock.calls).toEqual([[ID_TOKEN]]);
+    expect(asked(r)).toEqual([1, 1, 1]);
+  });
+
+  it('[rb-176.3] forgets no token when the service is unavailable', async () => {
+    const r = ticketRig();
+    r.ticket.mockResolvedValue({ kind: 'unavailable' });
+    expect(await r.handler(true)).toStrictEqual(UNAVAILABLE);
+    expect(r.forget).not.toHaveBeenCalled();
+  });
+
+  const FAILURES: readonly { label: string; outcome: WorldTicketOutcome; ms: number }[] = [
+    { label: 'an unavailable service', outcome: { kind: 'unavailable' }, ms: DEFAULT_HOLD_MS },
+    { label: 'a refused token', outcome: { kind: 'token-refused' }, ms: DEFAULT_HOLD_MS },
+    {
+      label: 'a service that named a wait of 7 s',
+      outcome: { kind: 'unavailable', retryAfterMs: 7_000 },
+      ms: 7_000,
+    },
+    {
+      label: 'a service that named a wait of 1 s',
+      outcome: { kind: 'unavailable', retryAfterMs: 1_000 },
+      ms: 1_000,
+    },
+  ];
+
+  /** A rig whose first request was answered `outcome` at `START`. */
+  async function failed(outcome: WorldTicketOutcome): Promise<TicketRig> {
+    const r = ticketRig();
+    r.ticket.mockResolvedValueOnce(outcome);
+    expect(await r.handler(true)).toStrictEqual(UNAVAILABLE);
+    expect(asked(r)).toEqual([1, 1, 1]);
+    return r;
+  }
+
+  it.each(FAILURES)('[rb-176.3] after $label asks nobody for $ms ms, then asks again', async ({
+    outcome,
+    ms,
+  }) => {
+    const r = await failed(outcome);
+    for (const at of [START, START + ms - 1]) {
+      r.clock.ms = at;
+      expect(await r.handler(true)).toStrictEqual(UNAVAILABLE);
+      expect(asked(r), `at ${at}`).toEqual([1, 1, 1]);
+    }
+    r.clock.ms = START + ms;
+    expect(await r.handler(true)).toStrictEqual(ticketAnswer(1));
+    expect(asked(r)).toEqual([2, 2, 2]);
+  });
+
+  it('[rb-176.3] counts the hold from when the service answered', async () => {
+    const r = ticketRig();
+    const answer = deferred<WorldTicketOutcome>();
+    r.ticket.mockImplementationOnce(() => answer.promise);
+    const call = r.handler(true);
+    await flush();
+    r.clock.ms = START + 5_000;
+    answer.resolve({ kind: 'unavailable' });
+    expect(await call).toStrictEqual(UNAVAILABLE);
+    r.clock.ms = START + 5_000 + DEFAULT_HOLD_MS - 1;
+    expect(await r.handler(true)).toStrictEqual(UNAVAILABLE);
+    expect(r.ticket).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(FAILURES)('[rb-176.3] a clock set back ends the hold after $label', async ({
+    outcome,
+  }) => {
+    const r = await failed(outcome);
+    r.clock.ms = START - 1;
+    expect(await r.handler(true)).toStrictEqual(ticketAnswer(1));
+  });
+
+  it('[rb-176.3] holds a call for another world too', async () => {
+    const r = await failed({ kind: 'unavailable' });
+    r.window.world = UNPINNED_WORLD;
+    expect(await r.handler(true)).toStrictEqual(UNAVAILABLE);
+    expect(asked(r)).toEqual([1, 1, 1]);
+  });
+
+  it('[rb-176.2] answers an untrusted caller none during a hold', async () => {
+    const r = await failed({ kind: 'unavailable' });
+    expect(await r.handler(false)).toStrictEqual(NONE);
+  });
+
+  it.each(
+    STEPS.flatMap((step) => [
+      { step, how: 'rejects', broken: () => Promise.reject(new Error(`lost ${ID_TOKEN} (test)`)) },
+      {
+        step,
+        how: 'throws',
+        broken: (): never => {
+          throw new Error(`lost ${ID_TOKEN} (test)`);
+        },
+      },
+    ]),
+  )('[rb-176.3] answers a plain unavailable when $step $how', async ({ step, broken }) => {
+    const r = ticketRig();
+    r[step].mockImplementation(broken);
+    expect(await r.handler(true)).toStrictEqual(UNAVAILABLE);
+  });
+
+  it.each(STEPS)('[rb-176.3] a failure of %s does not block later calls', async (step) => {
+    const r = ticketRig();
+    r[step].mockImplementationOnce(() => Promise.reject(new Error('lost (test)')));
+    await r.handler(true);
+    r.clock.ms = START + 60_000;
+    expect(await r.handler(true)).toStrictEqual(ticketAnswer(1));
   });
 });

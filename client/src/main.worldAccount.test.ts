@@ -30,6 +30,7 @@ import type { Connection, ConnectionOptions } from './net/connection';
 import { oidcFlowStorageKey } from './net/oidc';
 import { SHELL_CONFIG_GLOBAL, type ShellDocument } from './net/shellDocument';
 import type { WorldGateEvent } from './net/worldTicket';
+import { SHELL_HOST_GLOBAL } from './platform/shellHost';
 
 const H = vi.hoisted(() => ({
   identity: 'cd'.repeat(32),
@@ -494,4 +495,149 @@ describe('the world account gate with no ticket source', () => {
     expect(menuShown(), 'no frame').toBe(false);
     expect(statusText()).toBe(t('world.gate.unreachable.body'));
   });
+});
+
+// --- the desktop shell's source ------------------------------------------------------------------
+
+describe('the booted client and the shell bridge`s worldTicket', () => {
+  const TICKET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123-_Z';
+  const FLOW = oidcFlowStorageKey(LOOPBACK_URI, DB);
+
+  /** The page of the shell's own world, as the shell writes it: no fingerprint. */
+  const SHELL_LOCAL_DOC: ShellDocument = {
+    connection: { uri: LOOPBACK_URI, db: DB, kind: 'local' },
+    host: 'desktop',
+  };
+  const SHELL_PRIVATE_DOC: ShellDocument = { ...PRIVATE_WSS_DOC, host: 'desktop' };
+
+  const ticketVerb = () =>
+    vi.fn((..._args: unknown[]): unknown => Promise.resolve({ kind: 'ticket', ticket: TICKET }));
+
+  function setBridge(bridge: Record<string, unknown>): void {
+    (globalThis as Record<string, unknown>)[SHELL_HOST_GLOBAL] = bridge;
+  }
+
+  /** A sign-in's return leg: the page URL to boot at, its stored half put in the tab. */
+  function storeReturnLeg(): string {
+    sessionStorage.setItem(`${FLOW}|state`, 'y');
+    sessionStorage.setItem(`${FLOW}|verifier`, 'rb176-pkce-verifier');
+    return '/?code=x&state=y';
+  }
+
+  function stubFetch() {
+    const fetchSpy = vi.fn((_url: unknown, _init?: unknown) =>
+      Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({}) }),
+    );
+    vi.stubGlobal('fetch', fetchSpy);
+    return fetchSpy;
+  }
+
+  afterEach(() => {
+    delete (globalThis as Record<string, unknown>)[SHELL_HOST_GLOBAL];
+  });
+
+  it.each([
+    ['the shell`s own local world', SHELL_LOCAL_DOC],
+    ['a private world over wss', SHELL_PRIVATE_DOC],
+    [
+      'a private world opened under a pin',
+      {
+        connection: { ...PRIVATE_WSS_DOC.connection, fingerprint: FINGERPRINT },
+        host: 'desktop',
+      } satisfies ShellDocument,
+    ],
+  ])('[rb-176.1] in the shell, %s hands connect() a source that answers the bridge`s ticket, and no world name', async (_label, doc) => {
+    const worldTicket = ticketVerb();
+    setBridge({ worldTicket });
+    const opts = await boot(doc, NO_ISSUER);
+    expect(opts.desktop, 'precondition: the page is the shell`s').toBe(true);
+    expect(opts.world?.name).toBe('');
+    expect(await opts.world?.tickets.ticket('anything')).toStrictEqual({
+      kind: 'ticket',
+      ticket: TICKET,
+    });
+    expect(worldTicket).toHaveBeenCalledTimes(1);
+  });
+
+  it('[rb-176.2] the bridge`s verb is not called at boot, and an ask for any world calls it with no argument', async () => {
+    const worldTicket = ticketVerb();
+    setBridge({ worldTicket });
+    const opts = await boot(SHELL_LOCAL_DOC, NO_ISSUER);
+    expect(worldTicket, 'no ask at boot').not.toHaveBeenCalled();
+    await opts.world?.tickets.ticket('anything');
+    expect(worldTicket.mock.calls).toEqual([[]]);
+  });
+
+  it('[rb-176.1] in the shell with the ticket issuer set too, the source is the shell`s and no OIDC client runs: a return leg in the URL stays unread', async () => {
+    const fetchSpy = stubFetch();
+    const url = storeReturnLeg();
+    const worldTicket = ticketVerb();
+    setBridge({ worldTicket });
+    const opts = await boot(SHELL_LOCAL_DOC, WITH_ISSUER, url);
+    expect(await opts.world?.tickets.ticket('anything')).toStrictEqual({
+      kind: 'ticket',
+      ticket: TICKET,
+    });
+    expect(worldTicket).toHaveBeenCalledTimes(1);
+    expect(fetchSpy.mock.calls).toEqual([]);
+    expect(window.location.search).toBe('?code=x&state=y');
+    expect(sessionStorage.getItem(`${FLOW}|state`)).toBe('y');
+  });
+
+  it('[rb-176.1] in the shell, a bridge with no worldTicket hands connect() no world, though it holds the other verbs', async () => {
+    setBridge({ openExternal: () => undefined, accountToken: () => ({ kind: 'none' }) });
+    const opts = await boot(SHELL_LOCAL_DOC, WITH_ISSUER);
+    expect(opts.desktop, 'precondition: the page is the shell`s').toBe(true);
+    expect(opts.world).toBeUndefined();
+  });
+
+  it('[rb-176.2] an official page in the shell hands connect() no world, though the bridge holds worldTicket beside the accountToken it uses', async () => {
+    const worldTicket = ticketVerb();
+    const accountToken = (): unknown => ({ kind: 'none' });
+    setBridge({ worldTicket, accountToken });
+    const opts = await boot({ ...operatedDoc('official'), host: 'desktop' }, WITH_ISSUER);
+    expect(opts.shellAccount, 'precondition: the bridge was read').toBe(accountToken);
+    expect(opts.world).toBeUndefined();
+    expect(worldTicket).not.toHaveBeenCalled();
+  });
+
+  it('[rb-176.2] a browser page ignores a worldTicket on the global: with no issuer it hands connect() no world', async () => {
+    const worldTicket = ticketVerb();
+    setBridge({ worldTicket });
+    const opts = await boot(LOCAL_DOC, NO_ISSUER);
+    expect(opts.world).toBeUndefined();
+    expect(worldTicket).not.toHaveBeenCalled();
+  });
+
+  it('[rb-176.2] a browser page ignores a worldTicket on the global: with the issuer set its source is the page`s own, which reads the return leg', async () => {
+    stubFetch();
+    const url = storeReturnLeg();
+    const worldTicket = ticketVerb();
+    setBridge({ worldTicket });
+    const opts = await boot(LOCAL_DOC, WITH_ISSUER, url);
+    expect(opts.world?.name).toBe(`spki:${FINGERPRINT}/${DB}`);
+    expect(window.location.search, 'the page`s OIDC client took the return leg').toBe('');
+    expect(sessionStorage.getItem(`${FLOW}|state`)).toBeNull();
+    expect(await opts.world?.tickets.ticket('anything')).toStrictEqual({ kind: 'unreachable' });
+    expect(worldTicket).not.toHaveBeenCalled();
+  });
+
+  for (const event of [
+    { kind: 'refused', reason: '' },
+    { kind: 'unreachable' },
+  ] as const satisfies readonly WorldGateEvent[]) {
+    it(`[rb-176.3] in the shell with the bridge's worldTicket, a report of ${event.kind} shows the gate with one Try again row, and Enter on it checks the account in once`, async () => {
+      setBridge({ worldTicket: ticketVerb() });
+      const opts = await boot(SHELL_LOCAL_DOC, NO_ISSUER);
+      const { t } = await resolver();
+      opts.onReady(H.identity);
+      worldGate(opts, event);
+      expect(menuShown(), 'the menu frame is shown').toBe(true);
+      expect(frameTitle()).toBe(t('world.gate.check.title'));
+      expect(rowTexts()).toEqual([t('world.gate.retry.row')]);
+      tap('Enter');
+      expect(H.checkIns).toBe(1);
+      expect(H.signIns).toBe(0);
+    });
+  }
 });

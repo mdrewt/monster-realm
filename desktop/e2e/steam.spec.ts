@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -440,4 +441,209 @@ test('[acs-12.2] the shell answers no token to the launcher or to a game window 
       timeout: SESSION_END_MS,
     })
     .toEqual([]);
+});
+
+// --- A world's one-use ticket ---------------------------------------------------------------
+//
+// Only an app built with world tickets has the verb. The world is a pinned invite to a port where
+// nothing listens: its page never connects, so every ticket asked for is one a test asked for.
+// A ticket goes from the page to `rig.redeem` and nowhere else.
+
+const NO_WORLD_TICKETS =
+  'needs the app built with world tickets: just world_tickets=on desktop-e2e electron';
+
+interface PinnedInvite {
+  readonly uri: string;
+  readonly db: string;
+  readonly fingerprint: string;
+}
+
+/** The bridge's answer to an ask for a ticket. `ticket` must reach no message and no log. */
+interface TicketAnswer {
+  readonly kind: string;
+  readonly members: readonly string[];
+  readonly ticket: string | null;
+}
+
+const ASK_WORLD_TICKET = `(async () => {
+  try {
+    const answer = await globalThis.__MR_SHELL_HOST__.worldTicket();
+    if (answer === null || typeof answer !== 'object') {
+      return { kind: 'not an object: ' + typeof answer, members: [], ticket: null };
+    }
+    const held = answer.kind === 'ticket' && typeof answer.ticket === 'string';
+    return {
+      kind: String(answer.kind),
+      members: Object.keys(answer).sort(),
+      ticket: held ? answer.ticket : null,
+    };
+  } catch (error) {
+    return { kind: 'rejected: ' + String(error), members: [], ticket: null };
+  }
+})()`;
+
+function askWorldTicket(win: ShellWindow, label: string): Promise<TicketAnswer> {
+  return ask(win, `${label}: asking the shell for a world ticket`, ASK_WORLD_TICKET, TOKEN_MS);
+}
+
+/** What a check may show of an answer: everything but the ticket. */
+function shown({ kind, members }: TicketAnswer): { kind: string; members: readonly string[] } {
+  return { kind, members };
+}
+
+function ticketOf(answer: TicketAnswer, label: string): string {
+  if (answer.ticket === null) throw new Error(`${label}: the answer holds no ticket`);
+  return answer.ticket;
+}
+
+/** A loopback port nothing listens on now. */
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const at = probe.address();
+      probe.close(() =>
+        typeof at === 'object' && at !== null
+          ? resolve(at.port)
+          : reject(new Error('no port was assigned')),
+      );
+    });
+  });
+}
+
+/** Open `invite` from the launcher page and return the game's own page: the shell first knocks at
+ *  the world's door from a hidden window at another path of the same origin. */
+async function openPinned(
+  app: ShellApp,
+  invite: PinnedInvite,
+  label: string,
+): Promise<ShellWindow> {
+  const launcher = await app.window('launcher');
+  expect(
+    await ask<unknown>(
+      launcher,
+      `${label}: opening the invite`,
+      `globalThis.__MR_LAUNCHER__.openWorld(${JSON.stringify(invite)})`,
+      SCREEN_MS,
+    ),
+    `${label}: the shell opens the invite`,
+  ).toEqual({ ok: true });
+
+  const wanted = `${shellDriver().origins.game}/`;
+  let game: ShellWindow | undefined;
+  const address = async (): Promise<string> => {
+    try {
+      game = await app.window('game', ANSWER_MS);
+      return await ask<string>(game, `${label}: reading the address`, 'location.href', ANSWER_MS);
+    } catch (error) {
+      // The page of the knock may go away under the read.
+      return messageOf(error);
+    }
+  };
+  await expect
+    .poll(address, { message: `${label}: the game window opens`, timeout: SCREEN_MS })
+    .toBe(wanted);
+  if (game === undefined) throw new Error(`${label}: no game window was kept`);
+  return game;
+}
+
+test("[rb-176.1] the page of a pinned world is answered a ticket issued for the pin's name and no address", async () => {
+  test.skip(process.env.MR_E2E_WORLD_TICKETS !== '1', NO_WORLD_TICKETS);
+  test.setTimeout(180_000);
+  const label = 'world ticket';
+  const port = await freePort();
+  const db = 'pinned-ticket';
+  const fingerprint = 'a1'.repeat(32);
+  await withSteam('owner', label, async ({ app, rig }) => {
+    const before = await rig.ticketRequests();
+    const game = await openPinned(app, { uri: `wss://127.0.0.1:${port}`, db, fingerprint }, label);
+    expect(
+      await ask<string[]>(
+        game,
+        `${label}: reading the bridge`,
+        'Object.keys(globalThis.__MR_SHELL_HOST__).sort()',
+        ANSWER_MS,
+      ),
+      `${label}: the verbs of the bridge`,
+    ).toEqual(['accountToken', 'openExternal', 'saveFile', 'worldTicket']);
+
+    const first = await askWorldTicket(game, label);
+    expect(shown(first), `${label}: a ticket and nothing beside it`).toEqual({
+      kind: 'ticket',
+      members: ['kind', 'ticket'],
+    });
+    expect((await rig.ticketRequests()) - before, `${label}: one ask is one request`).toBe(1);
+    const name = `spki:${fingerprint}/${db}`;
+    expect(
+      await rig.redeem(ticketOf(first, label), [name]),
+      `${label}: the ticket is for the pinned certificate`,
+    ).toBe(name);
+
+    const second = await askWorldTicket(game, `${label}: again`);
+    expect(shown(second), `${label}: the second ask is answered a ticket`).toEqual({
+      kind: 'ticket',
+      members: ['kind', 'ticket'],
+    });
+    expect(
+      await rig.redeem(ticketOf(second, label), [
+        `ip:127.0.0.1:${port}/${db}`,
+        `dns:localhost:${port}/${db}`,
+      ]),
+      `${label}: no ticket is for the address`,
+    ).toBeUndefined();
+  });
+});
+
+test('[rb-176.2] the page of the official server is answered no ticket and nothing is requested for it', async () => {
+  test.skip(process.env.MR_E2E_WORLD_TICKETS !== '1', NO_WORLD_TICKETS);
+  test.setTimeout(180_000);
+  const label = 'official ticket';
+  await withSteam('owner', label, async ({ app, rig }) => {
+    const before = await rig.ticketRequests();
+    const game = await openOfficial(app, label);
+    // The control: this window is signed in, so the missing sign-in is not what gives no ticket.
+    expect((await askToken(game, label)).kind, `${label}: the window has its token`).toBe('token');
+
+    expect(shown(await askWorldTicket(game, label)), `${label}: no ticket, no reason`).toEqual({
+      kind: 'none',
+      members: ['kind'],
+    });
+    await holdFor(async (read) => {
+      expect(
+        (await rig.ticketRequests()) - before,
+        `${label}: read ${read + 1}, no ticket was requested`,
+      ).toBe(0);
+    });
+  });
+});
+
+test('[rb-176.3] with Steam not running a world page is told so with no request and gets a ticket once Steam runs', async () => {
+  test.skip(process.env.MR_E2E_WORLD_TICKETS !== '1', NO_WORLD_TICKETS);
+  test.setTimeout(240_000);
+  const label = 'ticket without Steam';
+  const port = await freePort();
+  const invite: PinnedInvite = {
+    uri: `wss://127.0.0.1:${port}`,
+    db: 'pinned-no-steam',
+    fingerprint: 'c3'.repeat(32),
+  };
+  await withSteam('not-running', label, async ({ app, rig, steamFile }) => {
+    const before = await rig.ticketRequests();
+    const game = await openPinned(app, invite, label);
+    expect(shown(await askWorldTicket(game, label)), `${label}: the reason alone`).toEqual({
+      kind: 'steam-not-running',
+      members: ['kind'],
+    });
+    expect((await rig.ticketRequests()) - before, `${label}: nothing was requested`).toBe(0);
+
+    rig.setSteam(steamFile, 'owner');
+    await expect
+      .poll(async () => (await askWorldTicket(game, `${label}: Steam started`)).kind, {
+        message: `${label}: asking again is answered a ticket`,
+        timeout: SCREEN_MS,
+      })
+      .toBe('ticket');
+    expect((await rig.ticketRequests()) - before, `${label}: one request for the ticket`).toBe(1);
+  });
 });

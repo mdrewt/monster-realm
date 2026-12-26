@@ -41,7 +41,12 @@ import {
   syncScope,
   wantedZones,
 } from './worldScope';
-import type { TicketOutcome, TicketSource, WorldGateEvent } from './worldTicket';
+import {
+  createShellTicketSource,
+  type TicketOutcome,
+  type TicketSource,
+  type WorldGateEvent,
+} from './worldTicket';
 
 type Cb = (...args: unknown[]) => void;
 /** One `subscriptionBuilder().subscribe(...)` call on the connection handed to onConnect. */
@@ -8023,6 +8028,82 @@ describe('connect(): the world account gate', { sequential: true }, () => {
       expect(b.checkAccount).not.toHaveBeenCalled();
       expect(b1.checkAccount).not.toHaveBeenCalled();
       expect(opts.onWorldGate).not.toHaveBeenCalled();
+    });
+  }
+
+  // --- a source whose own sign-in failed, and one that gets no ticket for this world -----------
+
+  it('[rb-176.3] a source answering failed reports refused with an empty reason, calls no procedure, starts no sign-in and does not join', async () => {
+    const { opts, tickets, events } = wgOpts('local', { desktop: true });
+    tickets.ticket.mockResolvedValue({ kind: 'failed' });
+    const { b } = await wgBoot(opts);
+    expect(events).toEqual([{ kind: 'refused', reason: '' }]);
+    expect(b.checkAccount).not.toHaveBeenCalled();
+    expect(tickets.signIn).not.toHaveBeenCalled();
+    expect(b.joinGame).not.toHaveBeenCalled();
+  });
+
+  for (const kind of ['local', 'private'] as const) {
+    it(`[rb-176.3] toward a ${kind} target, a source answering none joins once with no gate raised and calls no procedure`, async () => {
+      const { opts, tickets } = wgOpts(kind, { desktop: true });
+      tickets.ticket.mockResolvedValue({ kind: 'none' });
+      const { b } = await wgBoot(opts);
+      expect(b.joinGame.mock.calls).toEqual([[{ name: '' }]]);
+      expect(opts.onWorldGate).not.toHaveBeenCalled();
+      expect(b.checkAccount).not.toHaveBeenCalled();
+    });
+
+    it(`[rb-176.3] toward a ${kind} target, after a source answered none, the snapshot of the rebuilt connection joins again with no gate raised`, async () => {
+      const { opts, tickets, events } = wgOpts(kind, { desktop: true });
+      tickets.ticket.mockResolvedValue({ kind: 'none' });
+      await wgBoot(opts);
+      const b1 = await wgReconnect(0);
+      expect(b1.joinGame.mock.calls, 'the rebuilt snapshot joins').toEqual([[{ name: '' }]]);
+      expect(events).toEqual([]);
+      expect(b1.checkAccount).not.toHaveBeenCalled();
+    });
+  }
+
+  it('[rb-176.3] after a world answered that it checks no account, the snapshot of the rebuilt connection joins again with no gate raised', async () => {
+    const answersNoCheck = (b: BuildRec): void => {
+      b.checkAccount.mockResolvedValue({ err: 'this server checks no account' });
+    };
+    const { opts, events } = wgOpts('local');
+    const { b } = await wgBoot(opts, {}, answersNoCheck);
+    expect(b.joinGame, 'precondition: the first snapshot joined').toHaveBeenCalledTimes(1);
+    const b1 = await wgReconnect(0, {}, answersNoCheck);
+    expect(events).toEqual([]);
+    expect(b1.joinGame.mock.calls).toEqual([[{ name: '' }]]);
+  });
+
+  // --- the desktop shell's source through connect() --------------------------------------------
+
+  const SHELL_FAILURES: ReadonlyArray<readonly [answer: string, gate: WorldGateEvent]> = [
+    ['steam-not-running', { kind: 'refused', reason: '' }],
+    ['refused', { kind: 'refused', reason: '' }],
+    ['unavailable', { kind: 'unreachable' }],
+  ];
+  for (const [answer, gate] of SHELL_FAILURES) {
+    it(`[rb-176.3] a shell answering ${answer} raises the ${gate.kind} gate and sends no join; checkIn() asks the shell again, and its ticket is checked and joins`, async () => {
+      const verb = vi
+        .fn<(...args: unknown[]) => unknown>()
+        .mockResolvedValueOnce({ kind: answer })
+        .mockResolvedValue({ kind: 'ticket', ticket: WG_TICKET });
+      const { opts, events } = wgOpts('private', {
+        desktop: true,
+        world: { name: '', tickets: createShellTicketSource(verb) },
+      });
+      const { handle, b } = await wgBoot(opts);
+      expect(events).toEqual([gate]);
+      expect(b.joinGame, 'no join behind the gate').not.toHaveBeenCalled();
+      expect(b.checkAccount).not.toHaveBeenCalled();
+
+      handle.checkIn();
+      await wgFlush();
+      expect(verb.mock.calls, 'two asks, neither with an argument').toEqual([[], []]);
+      expect(b.checkAccount.mock.calls).toEqual([[{ ticket: WG_TICKET }]]);
+      expect(events).toEqual([gate, { kind: 'entitled' }]);
+      expect(b.joinGame.mock.calls).toEqual([[{ name: '' }]]);
     });
   }
 });
