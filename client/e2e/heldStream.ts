@@ -110,28 +110,88 @@ export type StreamCheck =
   | 'inconclusive'
   | 'consecutive-ticks';
 
-/** A failed stream check: which, the ending tiles of the gaps it names, and its message's first
- *  line. */
+/** A gap between two consecutive position changes of a walk, as its watcher saw them. */
+export interface StreamGap {
+  /** The tile the change that starts the gap moved onto. */
+  readonly startTile: number;
+  /** The tile the change that ends the gap moved onto. */
+  readonly endTile: number;
+  /** The time between the two changes, in ms. */
+  readonly ms: number;
+  /** When the change that ends the gap reached the watcher, on the watcher's clock, in ms. */
+  readonly endAtMs: number;
+}
+
+/**
+ * The gap that ends at change `k` (1 <= k < tiles.length) of a walk: `tiles`, the tiles the
+ * watcher held in order, and `arrivals`, when it first held each.
+ */
+export function gapEndingAt(
+  tiles: readonly number[],
+  arrivals: readonly number[],
+  k: number,
+): StreamGap {
+  const endAtMs = arrivals[k] as number;
+  return {
+    startTile: tiles[k - 1] as number,
+    endTile: tiles[k] as number,
+    ms: endAtMs - (arrivals[k - 1] as number),
+    endAtMs,
+  };
+}
+
+/** A gap as a check's message names it: its length, ending tile and end, in whole ms. */
+export function formatGap(gap: StreamGap): string {
+  return `${Math.round(gap.ms)} ms ending at ${gap.endTile}@${Math.round(gap.endAtMs)}`;
+}
+
+/** A failed stream check: which, the gaps it fails on (none for a check that names none), and its
+ *  message's first line. */
 export interface StreamFault {
   readonly check: StreamCheck;
-  readonly tiles: readonly number[];
+  readonly gaps: readonly StreamGap[];
   readonly message: string;
 }
 
-/** The checks that name the ending tile of each gap they fail on. */
+/** The checks that name the gaps they fail on. */
 export const TILE_CHECKS: readonly StreamCheck[] = ['missed-two-ticks', 'consecutive-ticks'];
 
 /**
- * The first held step that explains `fault`, or undefined: for a check that names tiles, a late
- * step on one of them; for any other check, a late step anywhere in the walk (the log covers the
- * gaps the Idle-row and median checks read, and more than the inconclusive check reads).
+ * The tiles of `gap` on which a late step explains `check` failing on it. A gap too long
+ * (missed-two-ticks) comes from the step onto its ending tile reaching the server late; a late
+ * start cannot lengthen the gap after it. A gap too short (consecutive-ticks) comes from the step
+ * onto its starting tile: a step that reaches the server just after a tick is published a tick
+ * late, and when its slot is over by then, as an Idle row at once; the walker releases the next
+ * step on that row, and the next tick publishes it. A late step of any kind on its ending tile
+ * counts as well: among them a step dated onto the previous step's end (`onEnd`), or after no
+ * drawn Idle row (`unknown`), which here follows the previous change by one tick.
+ */
+function explainingTiles(check: StreamCheck, gap: StreamGap): readonly number[] {
+  return check === 'consecutive-ticks' ? [gap.startTile, gap.endTile] : [gap.endTile];
+}
+
+/**
+ * The first held step in walk order that explains `fault`, or undefined. For a check that names
+ * gaps, a late step on a tile of a named gap that explains it (`explainingTiles`): a step missing
+ * two ticks needs one such gap; two changes on consecutive ticks need every named gap to have a
+ * late step on its starting or its ending tile, and one step on a tile two gaps share serves
+ * both. For any other check, a late step anywhere in the walk (the log covers the gaps the
+ * Idle-row and median checks read, and more than the inconclusive check reads).
  */
 export function explainingStep(
   fault: StreamFault,
   steps: readonly HeldStep[],
 ): HeldStep | undefined {
-  const named = TILE_CHECKS.includes(fault.check);
-  return steps.find((s) => isLateStep(s) && (!named || fault.tiles.includes(s.tile)));
+  if (!TILE_CHECKS.includes(fault.check)) return steps.find(isLateStep);
+  const explains = (step: HeldStep, gap: StreamGap): boolean =>
+    isLateStep(step) && explainingTiles(fault.check, gap).includes(step.tile);
+  if (
+    fault.check === 'consecutive-ticks' &&
+    !fault.gaps.every((g) => steps.some((s) => explains(s, g)))
+  ) {
+    return undefined;
+  }
+  return steps.find((s) => fault.gaps.some((g) => explains(s, g)));
 }
 
 /** The record of a setup repeated after `fault`, with its held steps. */
