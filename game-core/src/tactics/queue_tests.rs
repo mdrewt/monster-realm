@@ -3262,19 +3262,20 @@ fn carried_can_act(status: Option<StatusEffect>, roll: u8) -> bool {
 
 /// BT3.5: `status_blocks_turn` equals the carried `apply_pre_turn_effects` for every status and
 /// every roll: Sleep and Freeze always block, Paralysis below 25, Poison / Burn / none never.
+/// The number of blocking rolls out of 256 also equals a literal count for each status.
 /// Kills: a re-stated rule that drifts from the carried one.
 #[test]
 fn status_blocks_turn_matches_the_carried_pre_turn_rule_bt3_5() {
     let statuses = [
-        None,
-        Some(StatusEffect::Poison),
-        Some(StatusEffect::Burn),
-        Some(StatusEffect::Paralysis),
-        Some(StatusEffect::Sleep { turns_remaining: 1 }),
-        Some(StatusEffect::Sleep { turns_remaining: 3 }),
-        Some(StatusEffect::Freeze),
+        (None, 0),
+        (Some(StatusEffect::Poison), 0),
+        (Some(StatusEffect::Burn), 0),
+        (Some(StatusEffect::Paralysis), 25),
+        (Some(StatusEffect::Sleep { turns_remaining: 1 }), 256),
+        (Some(StatusEffect::Sleep { turns_remaining: 3 }), 256),
+        (Some(StatusEffect::Freeze), 256),
     ];
-    for status in statuses {
+    for (status, want) in statuses {
         for roll in 0..=u8::MAX {
             assert_eq!(
                 status_blocks_turn(status, roll),
@@ -3282,6 +3283,10 @@ fn status_blocks_turn_matches_the_carried_pre_turn_rule_bt3_5() {
                 "{status:?} on {roll}"
             );
         }
+        let blocking = (0..=u8::MAX)
+            .filter(|&roll| status_blocks_turn(status, roll))
+            .count();
+        assert_eq!(blocking, want, "{status:?} blocking rolls");
     }
     assert!(status_blocks_turn(Some(StatusEffect::Paralysis), 24));
     assert!(!status_blocks_turn(Some(StatusEffect::Paralysis), 25));

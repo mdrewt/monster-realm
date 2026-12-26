@@ -1545,7 +1545,8 @@ fn carried_status_for(kind: StatusKind) -> StatusEffect {
 /// BT2.5 (desync guard): the tactics status gate and the carried 1v1 resolver AGREE on whether
 /// a status lands, driven with the same numbers — both apply Burn on a clean surviving hit, and
 /// NEITHER applies one on an immune hit (hand-built immune chart), on a KO (3 HP, lethal
-/// defence), or onto a defender that already has a status.
+/// defence), or onto a defender that already has a status. The tactics result also equals the
+/// literal expected status of each case.
 /// Kills: a tactics gate that drifts from M14 on any of the three negatives (e.g. a status
 /// applied on an immune hit, onto a fainting target, or stacked over Poison).
 #[test]
@@ -1592,23 +1593,27 @@ fn the_status_gate_agrees_with_the_carried_resolver_bt2_5() {
         });
         assert_eq!(carried, want, "carried, {name}");
         assert_eq!(tactics, carried, "tactics vs carried, {name}");
+        assert_eq!(tactics, want, "tactics, {name}");
     }
 }
 
 /// BT2.5 (plan A10): the status a tactics hit applies is the carried M14 one for every
 /// `StatusKind` — pinned by executing the carried public `resolve_turn` — and Sleep arrives
-/// with 3 turns remaining.
+/// with 3 turns remaining. The unit's status and the event also equal a literal table.
 /// Kills: a re-stated mapping that drifts from the carried one; Sleep with 1 or 2 turns.
 #[test]
 fn an_applied_status_is_the_carried_m14_status_bt2_5() {
     let kinds = [
-        StatusKind::Poison,
-        StatusKind::Burn,
-        StatusKind::Paralysis,
-        StatusKind::Sleep,
-        StatusKind::Freeze,
+        (StatusKind::Poison, StatusEffect::Poison),
+        (StatusKind::Burn, StatusEffect::Burn),
+        (StatusKind::Paralysis, StatusEffect::Paralysis),
+        (
+            StatusKind::Sleep,
+            StatusEffect::Sleep { turns_remaining: 3 },
+        ),
+        (StatusKind::Freeze, StatusEffect::Freeze),
     ];
-    for kind in kinds {
+    for (kind, want) in kinds {
         let carried = carried_status_for(kind);
         let skill = SkillTactics {
             applies_status: Some(kind),
@@ -1623,6 +1628,15 @@ fn an_applied_status_is_the_carried_m14_status_bt2_5() {
                 status: carried,
             }),
             "{kind:?}: {:?}",
+            out.events
+        );
+        assert_eq!(unit_of(&st, 2).status, Some(want), "{kind:?} vs the table");
+        assert!(
+            out.events.contains(&TacticalEvent::StatusApplied {
+                unit: 2,
+                status: want,
+            }),
+            "{kind:?} vs the table: {:?}",
             out.events
         );
     }

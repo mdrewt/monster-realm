@@ -473,7 +473,8 @@ fn each_frozen_unit_draws_one_thaw_roll_in_initiative_order_bt2_7() {
 /// `apply_post_turn_effects` deals for every max_hp in 1..=65 535 — Poison and Burn — and both
 /// tick nothing for Paralysis, Sleep and Freeze. At 1 HP left the carried DoT still reports its
 /// FULL amount (not the 1 HP it can remove), and so do `status_tick_damage` and the upkeep's
-/// `StatusTick` event, for a sample of max_hp values.
+/// `StatusTick` event, for a sample of max_hp values. `status_tick_damage` also equals literal
+/// amounts at that sample, literal sums over every max_hp, and `None` for the other statuses.
 /// Kills: a re-stated DoT that drifts from M14 (wrong divisor, no min 1, a ceiling); a tick
 /// amount clamped to the HP left.
 #[test]
@@ -533,6 +534,55 @@ fn status_tick_damage_is_the_carried_dot_for_every_max_hp_bt2_7() {
                 status_tick_damage(&status, max_hp),
                 carried,
                 "{status:?} at max_hp {max_hp}"
+            );
+        }
+    }
+    for (max_hp, poison, burn) in [
+        (1, 1, 1),
+        (2, 1, 1),
+        (7, 1, 1),
+        (8, 1, 1),
+        (9, 1, 1),
+        (15, 1, 1),
+        (16, 2, 1),
+        (17, 2, 1),
+        (100, 12, 6),
+        (255, 31, 15),
+        (256, 32, 16),
+        (1_000, 125, 62),
+        (65_535, 8_191, 4_095),
+    ] {
+        assert_eq!(
+            status_tick_damage(&StatusEffect::Poison, max_hp),
+            Some(poison),
+            "Poison at max_hp {max_hp}"
+        );
+        assert_eq!(
+            status_tick_damage(&StatusEffect::Burn, max_hp),
+            Some(burn),
+            "Burn at max_hp {max_hp}"
+        );
+    }
+    for (status, want) in [
+        (StatusEffect::Poison, 268_402_695),
+        (StatusEffect::Burn, 134_184_975),
+    ] {
+        let sum: u64 = (1..=u16::MAX)
+            .filter_map(|max_hp| status_tick_damage(&status, max_hp))
+            .map(u64::from)
+            .sum();
+        assert_eq!(sum, want, "{status:?} summed over every max_hp");
+    }
+    for status in [
+        StatusEffect::Paralysis,
+        StatusEffect::Sleep { turns_remaining: 2 },
+        StatusEffect::Freeze,
+    ] {
+        for max_hp in 1..=u16::MAX {
+            assert_eq!(
+                status_tick_damage(&status, max_hp),
+                None,
+                "{status:?} ticks nothing at max_hp {max_hp}"
             );
         }
     }
