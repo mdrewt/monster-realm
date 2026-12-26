@@ -302,7 +302,8 @@ is reveal-by-copy: no unit row exists until both sides have locked, and until th
 PvP battle is Deploying, and after it finished without leaving Deploying) each participant gets the
 anchor with the other side's team and monster-id list empty. `my_battle` tells a battle that
 finished without leaving Deploying from one that was Active by the battle's summary row (`rounds`
-is 0 for the first) and returns nothing of that row. Of the tactical tables
+is 0 for the first) and returns nothing of that row. `my_tactical_battle` hands each participant
+the tactical row with the other side's whiteout column empty. Of the tactical tables
 only `battle_summary` and `player_formation` are exported, with the other side's identity and
 per-side columns null, as the `battle` export treats the other participant.
 
@@ -325,7 +326,8 @@ reached through their battle. Still revealed, and accepted: `player.lead_level` 
 **Rules out.** A ready, queued or lock flag on `battle_unit` or `battle_tactical`; writing one
 side's units at its own lock; emptying the stored anchor's teams while Deploying (the reveal would
 have to rebuild them from the monster rows); a view that returns the seed, the wild units or the
-summary, or one taking an identity argument; changing what `battle_summary.rounds` means for a
+summary, or one taking an identity argument; a view that returns a participant the other side's
+whiteout column; changing what `battle_summary.rounds` means for a
 finished battle, or deleting or reaping a summary row whose anchor still exists (`my_battle` hides a
 finished PvP roster by it); an exporter for any other tactical table; exporting the other
 side's identity or per-side columns; a summary column that moves while a plan waits, unless the
@@ -399,10 +401,11 @@ beside its rows and keeps the newest eight a character; the watcher draws from t
 watcher: remotes drawn from dated moves"). The table also carries a `Leave` row
 for a character that leaves its zone other than by a door (the same "The watcher" entry). The
 table is in the wire contract from protocol 13 and `Leave` from protocol 15; the protocol and the
-oldest protocol served are 16 (`game_core::PROTOCOL_VERSION`, `MIN_CLIENT_PROTOCOL`): a client
-built before 15 cannot decode the variant, and one built before 16 reads a `character` row by a
+oldest protocol served are 17 (`game_core::PROTOCOL_VERSION`, `MIN_CLIENT_PROTOCOL`): a client
+built before 15 cannot decode the variant; one built before 16 reads a `character` row by a
 column order the module does not write (it expects `move_queue`) and may call `set_move` or
-`clear_queue`, which the module does not have.
+`clear_queue`, which the module does not have; and one built before 17 reads `my_tactical_battle`
+without its two whiteout columns, which the wire contract counts as a break.
 
 **Why.** A public row written per input is delivered to every subscriber of the table, so the
 deliveries grow with the square of the players walking. With the input private, a walking character
@@ -1064,10 +1067,11 @@ the clock is back within a frame at 17.1 s at the latest, where the A/B night's 
 
 **Consequences.** The leave event appended a variant to a type a public table carries, which breaks
 the wire-contract entries that hold the type, 13 and 14, so the oldest served protocol has to be
-above both: it is 16, as is the protocol ("Movement is public; only the input guard and the walk
-state are private"). A leave event that does not reach the watcher leaves the delete-only date: one
-whose `zone_id` is not the drawn zone is not read, and a watcher restarted because its feed lost the
-items it had read does not read the event either. An NPC's character removed by a content sync
+above both, as it is at 17, the protocol's number too ("Movement is public; only the input guard
+and the walk state are private"). A leave event that does not reach the watcher leaves the
+delete-only date: one whose `zone_id` is not the drawn zone is not read, and a watcher restarted
+because its feed lost the items it had read does not read the event either. An NPC's character
+removed by a content sync
 publishes no leave event. More than 32 later events, or more than 64 later departures, before the
 next frame lose a departed remote's walk to the door: it is then dropped at the server time. The
 three constants (2 steps, 4 steps, 64 feeds) are bounds against a wrong stamp or an unbounded store,
@@ -1370,7 +1374,10 @@ slot is left ahead), and a character
 deleted before that tick while its account lives on has the destination saved as its
 `last_position`. The whiteout charges nothing, neither reads nor starts the heal cooldown, and
 carries no penalty; no penalty is a default (`decision-defaulted:whiteout-penalty=none`) the
-operator may overrule.
+operator may overrule. The finish records, on the battle's private tactical row, the zone of the
+destination for each side it whited out; each participant reads only the column of the side they
+hold, and from that column alone the client's results panel says the player whited out and names
+the zone.
 
 **Why.** The operator asked for a whiteout, a return to the healer, after a lost battle. The party
 is the trigger because it is the state that needs one: a party with nothing standing is refused
@@ -1382,9 +1389,22 @@ exported or erased per player. Healing is free at every shipped heal location, s
 saves a walk and the heal's cooldown and nothing else; a player can lose on purpose to travel to
 the healer, which the no-penalty default accepts.
 
+The signal is a fact about one battle's finish, so it sits on that battle's row and a later battle
+cannot show an earlier one's. The finish already writes that row, so the signal costs no new table:
+no lifecycle entry, deletion step, claim re-key, export decision, view or subscription. The outcome
+cannot stand in for it, because the trigger is the stored party: a winner can be whited out after a
+double KO, and a loser with a conscious benched monster is not. Whether the other player's stored
+party has nothing standing is not match state (the party holds monsters that did not fight), so the
+view clears the other side's column. The price is that columns appended to a view an older
+wire-contract entry holds raise the oldest served protocol, which a new table would not have;
+nothing is deployed.
+
 **Rules out.** Moving a character from the finish; a relocation applied anywhere but in the tick;
 a trigger keyed on the battle's kind or outcome; a stored home healer per player; a penalty
-without an operator ruling.
+without an operator ruling; inferring a whiteout on the client from the outcome or from party HP;
+an event table for the signal (a subscribable one is public, it stores nothing for a view to
+serve to one participant, and a reconnecting client misses it); a whiteout column the other
+participant can read; a column for it on the public `character` row.
 
 The request, the tick's arm and the saved position: `ARCHITECTURE.md` "Movement".
 
