@@ -1917,10 +1917,17 @@ What it draws, at one render time for every remote:
   not the implied step (a stop, a turn, a bump, a jump, a move in another direction), withdraw
   the implied step: the remote is walked back to the known tile at walking speed from where it
   was drawn.
-- **Placing.** The remote is drawn on a tile at once on its first row, a row no straight walk of three tiles reaches, an event whose `from` is two tiles or more from
-  the drawn position or not ahead of the known tile along `prev_dir`, and when its slots say it has reached a tile two
-  or more from where it is drawn. The moves a placing skips are not drawn and not reported; a
-  held walk placed on its newest tile goes on with its implied step from that frame.
+- **Placing.** The remote is drawn on a tile at once on its first row, a row no straight walk of
+  three tiles reaches, an event whose `from` is behind the known tile or off the line of
+  `prev_dir`, and when its slots say it has reached a tile two or more from where it is: where
+  the last frame drew it while a move is under way, and otherwise where the moves whose time is
+  over end, drawn or not (after a gap in the frames they were not).
+  The steps up to an event's `from` are placed by their slots as a row's are, never by the
+  event's distance, and only once a withdrawal under way has ended. A remote that has left is
+  also placed on an event's `from` when that is two tiles or more from where it is drawn. The
+  moves a placing skips are not drawn to their end and not reported, and the moves known after
+  them are scheduled from the placing frame; a held walk placed on its newest tile goes on with
+  its implied step from that frame.
 - **Reduced motion**, and a frame with no reading of the server clock (the clock has no write
   sample yet), draw the newest row's tile, facing as the row faces, and nothing else.
 
@@ -2001,11 +2008,20 @@ never drawn backward in these streams and passes every tile in order.
 
 - A row cannot tell a first bump from a later one when the `Bump` event was not published (the
   event budget): a same-tile row with a newer slot is drawn as a bump.
-- A remote whose `from` is two tiles or more from where it is drawn is placed, forward too, and
-  whether or not the steps up to `from` are due: a slot can lie up to 550 ms ahead of the
-  server's present and the render time trails it by `Delta` and the buffer, so the remote can be
-  put on a tile the server's timeline reaches up to that much later. A row is placed by its
-  slots (only on tiles that are due); an event is placed by distance alone.
+- The steps a row or an event makes known are placed by their slots: only on a tile that is due,
+  and only when the remote is two tiles or more from it. The distance is from where the remote
+  is to the last due tile, so a walk out and back whose events arrive in one burst (a stall of
+  about a second) is drawn out along its first steps and then placed back. While a move is under
+  way the remote's place is the last frame's, which a gap in the frames makes stale.
+- A remote that has left is also placed by distance: an event whose `from` is two tiles or more
+  from where it is drawn puts it there, forward too, and whether or not the steps up to `from`
+  are due. A slot can lie up to 550 ms ahead of the server's present and the render time trails
+  it by `Delta` and the buffer, so such a remote can be put on a tile the server's timeline
+  reaches up to that much later. The order of a burst decides which rule reads a door's
+  `StopWarp`: fed after the other zone's row it places a remote two tiles or more from the door
+  at once; fed before it, the remote is walked or placed by its steps' slots, and is gone on the
+  first frame after it has rested on the door and the departure's date has come, at the latest
+  4 steps of render time after the first frame that saw the departure.
 - A row four tiles ahead is placed. A tick and the server's slot lead together hold four slot
   starts, so a burst after a stall can produce one.
 - A row or an event that makes a walk in another direction known adds a turn before its first
@@ -4627,11 +4643,14 @@ its frames; an interval is a percentile bootstrap of a cell's walks (10,000 resa
 The 450 ms line and the choice of these three measures were made after the figures were seen,
 and no interval here is adjusted for the number of cells and measures read.
 
-The watcher places a remote, drawing it on a tile at once with no move to it, in four cases: on
-its first row, on a row no straight walk reaches, on a change event whose `from` is off the
-walk's line or two tiles or more from where the remote is drawn, and when the remote is two
-tiles or more behind the tile its slots say it has reached (`client/src/render/remoteTimeline.ts`).
-A row counts the changes to the branch and does not say which case placed the walker.
+On the builds of these two nights the watcher places a remote, drawing it on a tile at once with
+no move to it, in four cases: on its first row, on a row no straight walk reaches, on a change
+event whose `from` is off the walk's line or two tiles or more from where the remote is drawn,
+and when the remote is two tiles or more behind the tile its slots say it has reached. A row
+counts the changes to the branch and does not say which case placed the walker. The rule the
+client draws a change event by is in "The watcher" (`client/src/render/remoteTimeline.ts`), and
+this night's walks replayed through it are in "An event's steps placed by their slots: the 80 ms
+night replayed".
 
 The walk with a turn and the switch. The last four columns replay each night's own walks
 through the watcher at 20 and at 80 ms (as `just net-replay` draws them) and count the walks
@@ -5508,6 +5527,96 @@ this slice deletes neither rule.
   repository's `countedRows`, `toWalkRecords` and `clusterBootstrap`; the family and B1 to B8 are
   the record's own, figure for figure.
 
+## An event's steps placed by their slots: the 80 ms night replayed
+
+**What this records.** No night. The walks of run `20261222T203802-f58cec62` ("The 80 ms buffer") are
+drawn again offline by the replay (`scripts/net-experiment/replay.mjs`, "The replay and the
+candidate values") through two builds of the watcher, at the night's 80 ms buffer and `compress`
+0.9: the build of commit `26712751`, in which a change event whose `from` is two tiles or
+more from where the remote is drawn places it on `from` at once, whether or not the steps up to
+`from` are due ("as built" below); and the build with the rule of "The watcher", in which those
+steps are drawn at their dates and placed by their slots ("with the change"). The replay rebuilds
+3,443 of the night's walks, of the rows `press`, `turn`, `switch` and `x2.3`; the other
+7,523 walks, warm-ups included, are not replayed. Each event's arrival is rebuilt by fitting the watcher as built to
+B's recorded frames, and the changed watcher is drawn from those same arrivals; the last column
+lets the changed watcher fit the arrivals itself, which is what `just net-replay` does on a
+checkout with the change. The 450 ms line and the three measures are those of "Outside the
+family", chosen there after that night's figures were seen.
+
+### The walk with a turn and the switch on the uneven links
+
+The 880 walks of the walk with a turn and the switch on 40 to 120 ms and 20 to 140 ms, both rates:
+
+| | Recorded | Replayed as built | Replayed with the change | With the change, its own arrivals |
+|---|---|---|---|---|
+| Walks with a stand over 450 ms | 36 | 36 | 0 | 0 |
+| Walks with a placed step | 53 | 119 | 74 | 73 |
+| Mean longest stand, walk with a turn, 20 to 140 ms, 30 Hz | 200.0 ms | 206.7 ms | 171.3 ms | 170.7 ms |
+| The same at 60 Hz | 185.5 ms | 189.9 ms | 168.1 ms | 167.6 ms |
+
+By cell, recorded / as built / with the change:
+
+| Row | Added delay each way | Rate | Walks | Walks the change redraws | Walks with a stand over 450 ms | Walks with a placed step | Longest stand, mean | Release to rest, mean | Compressed moves a walk |
+|---|---|---|---|---|---|---|---|---|---|
+| walk with a turn | 40 to 120 ms | 60 Hz | 200 | 2 | 1 / 1 / 0 | 2 / 17 / 15 | 166.6 / 172.1 / 170.2 ms | 393.3 / 393.4 / 395.4 ms | 0.43 / 0.46 / 0.45 |
+| walk with a turn | 40 to 120 ms | 30 Hz | 200 | 4 | 2 / 2 / 0 | 3 / 21 / 18 | 173.0 / 181.5 / 177.8 ms | 402.2 / 402.3 / 405.0 ms | 1.57 / 1.68 / 1.68 |
+| walk with a turn | 20 to 140 ms | 60 Hz | 200 | 16 | 11 / 11 / 0 | 16 / 30 / 17 | 185.5 / 189.9 / 168.1 ms | 419.9 / 423.6 / 432.7 ms | 0.45 / 0.45 / 0.36 |
+| walk with a turn | 20 to 140 ms | 30 Hz | 200 | 26 | 18 / 18 / 0 | 27 / 41 / 18 | 200.0 / 206.7 / 171.3 ms | 420.7 / 424.0 / 439.0 ms | 1.59 / 1.74 / 1.64 |
+| switch | 40 to 120 ms | 60 Hz | 20 | 0 | 0 / 0 / 0 | 0 / 1 / 1 | 169.3 / 170.1 / 170.1 ms | 421.4 / 421.4 / 421.4 ms | 0.65 / 0.50 / 0.50 |
+| switch | 40 to 120 ms | 30 Hz | 20 | 0 | 0 / 0 / 0 | 0 / 1 / 1 | 180.0 / 186.6 / 186.6 ms | 397.2 / 397.2 / 397.2 ms | 1.75 / 1.90 / 1.90 |
+| switch | 20 to 140 ms | 60 Hz | 20 | 4 | 3 / 3 / 0 | 4 / 5 / 2 | 221.6 / 222.4 / 162.4 ms | 388.3 / 391.6 / 432.4 ms | 0.65 / 0.60 / 0.35 |
+| switch | 20 to 140 ms | 30 Hz | 20 | 1 | 1 / 1 / 0 | 1 / 3 / 2 | 183.3 / 186.7 / 166.7 ms | 428.4 / 428.4 / 428.4 ms | 1.80 / 1.80 / 1.75 |
+
+- **What it costs.** 3 of the 880 walks gain a recoil at the stop, of 10.6 px (walk with a turn, 40 to 120 ms, 30 Hz, walk 90), 17.5 px (walk with a turn, 20 to 140 ms, 60 Hz, walk 95), 22.4 px (walk with a turn, 20 to 140 ms, 30 Hz, walk 8); none loses one, and no walk changes in its recoils at the turn or its overshoot. The
+  replay's own score of recoils on the uneven links (`recoils_3px`, a 100 counted events) goes
+  from 0.28 to 0.37 at 60 Hz and from 0.00 to 0.19 at 30 Hz, where the night recorded 0.00 and 0.00:
+  ruling M11 ranks a walk-back first, and the replay's ranking of candidate values refuses one that
+  raises it.
+  The time from the last release to B at rest rises on the walk with a turn by 2.0 to 15.0 ms a
+  cell, and on the switch on 20 to 140 ms at 60 Hz by 40.8 ms (20 walks).
+- **What it gains.** No walk of the 880 has a stand over 450 ms, where 36 have one as built
+  and 36 as recorded. 45 fewer walks have a placed step (74 against 119; the night recorded 53), no walk
+  gains one, and the longest stand is longer in no walk.
+- **What it leaves.** 53 of the 3,443 replayed walks differ from as built in a measure of the
+  record, every one a walk with a turn or a switch on an uneven link: on the press, `x2.3`, the
+  even links and 250 ms each way every walk scores as built. `excess_50` changes in no walk, the first pixel in none and `off_tile` in none. Over
+  all 3,443, 64 walks have a stand over 450 ms where 100 have one as built: the 64 are of
+  250 ms each way, where the change alters no walk's score.
+
+`just net-replay` on each checkout, the uneven links' pool, recorded / as built / with the change
+(each build fitting the arrivals itself):
+
+| pool, rate | walks | recoils_3px | overshoot share | excess_stand | compressed share | first px ms |
+|---|---|---|---|---|---|---|
+| uneven links, 60 Hz | 540 | 0.00 / 0.28 / 0.37 | 0.000 / 0.006 / 0.006 | 0.048 / 0.050 / 0.050 | 0.027 / 0.028 / 0.025 | 306.1 / 305.8 / 305.8 |
+| uneven links, 30 Hz | 540 | 0.00 / 0.00 / 0.19 | 0.000 / 0.002 / 0.002 | 0.074 / 0.076 / 0.076 | 0.092 / 0.098 / 0.095 | 314.5 / 314.2 / 314.2 |
+
+The even links' and 250 ms each way's scores are the same on both checkouts. Every one of the
+five measures is inside its tolerance in 28 of 38 cells as built and 28 of 38 with the change.
+
+### Limits on record
+
+- **A replay is a model, not a measurement.** No rig night has run on a build with the change
+  ("Not measured"). The replay supports the direction of each figure, not its size.
+- **The arrivals are fitted to the rule as built.** The run directory does not record when an
+  event reached B; each arrival is placed where the watcher as built draws nearest to B's frames.
+  As built, the replay places the walker in 119 of the 880 walks where the night recorded 53, and
+  draws 54 of the 3,443 walks a quarter tile or more from B's frames. Fitting with the
+  changed watcher moves an event in 54 walks and draws 98 that far from B's frames: B's
+  frames were drawn by the rule as built, which the changed watcher does not reproduce.
+- **What is not replayed.** The tap, the stall rows, the door walk, the door and encounter rows and
+  the crowd, and any walk whose events hold a leave: nothing here draws a remote that has left,
+  for which the rule is as built. Every walk scores the same with and without the scheduling of
+  the moves left after a placing, and no figure here isolates a withdrawal before a placing, the
+  moves left after one or the frame after a gap in the frames: unit tests cover those and a
+  remote that has left (`client/src/render/remoteTimeline.test.ts`).
+- **One night's walks, one machine.** The walks are the 80 ms night's; the limits of "The 80 ms
+  buffer" on that night hold here.
+- The walk-by-walk figures are computed by scripts kept with the harness slice's gate files
+  (`replay-walks.mjs`, `agg.mjs`, `gen-section.mjs`), which call this repository's
+  `rebuildWalk`, `replayWalk` and `rescoreRow` as `replay-cli.mjs` does and load both builds'
+  watchers into one process.
+
 ## How to repeat
 
 "The overnight run" is repeated with the runner of its commit, `ca510a9d` (its `stage1`
@@ -5708,6 +5817,11 @@ bundled against the slice's `client/src/module_bindings`.
   stage did not run: there is no table pooled over two passes and both frame
   rates, no exact interval on a variant's overshoots, recoils and stand-stills, nothing on the
   held-out traces, and no rig row on P75 or P90.
+- **An event's steps placed by their slots, on the rig.** The rule of "The watcher" for a change
+  event has been drawn only by the replay of the 80 ms night's walks ("An event's steps placed
+  by their slots: the 80 ms night replayed"). No night has run on a build with it: its stands,
+  its placed steps, its recoils at the stop and its release to rest on a link are not measured,
+  and the replay rebuilds neither a stall, a door nor a remote that has left.
 - **The watcher's rows the rig has not run.** `Delta` with the jittery walker's delay on its
   uplink only, on its downlink only, and with that walker in another zone. The lateness of event
   stamps beside the tick rows'. The staircase stand. The overnight runner runs none of them
