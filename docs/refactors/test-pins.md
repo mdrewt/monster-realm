@@ -44,19 +44,16 @@ enough to match one test in that file. Counts are those of commit `485e8bca`.
 
 | Fact | Literal sites |
 |---|---|
-| Overlay ids (16) | the number at 36 assertion sites in five files: `ui/overlayRegistry.test.ts` 19, `ui/overlayA11y.test.ts` 6, `ui/overlayA11yWiring.test.ts` 5, `ui/a11yCopy.test.ts` 4, `ui/announcements.test.ts` 2, and once more in `ui/contextStack.test.ts`; numbers worked out from it by hand (15, 48, 64, 180) in the first, and (14, 15, 17, 23, 48, 51, 272) in `ui/contextStack.test.ts` |
+| Overlay ids (16) | the number once in `ui/contextStack.test.ts`, and numbers worked out from it by hand there (14, 15, 17, 23, 48, 51, 272) |
 | Subscription batch (29) | 3 sites in `net/connection.runtime.test.ts`, beside the exact roster in `net/connection.test.ts` |
 | Help entries (16) | 5 sites in `main.help.test.ts`, 4 in `ui/helpView.test.ts`, 4 in `ui/helpModel.test.ts` |
 | Menu root rows (8) | the same eight-key array written out in five test files, and the numbers 8 and 7 at 15 sites in five |
 
-Three titles state a count their bodies do not assert: 18 overlays above 16 in
-`ui/overlayA11y.test.ts` (twice) and `ui/overlayA11yWiring.test.ts`. Nothing checks a title.
-
 A build run may add a pin file to its own file list when a measurement proves the need and no
 unmerged slice holds the file. That spares the spec author the list and leaves the rest:
 
-- **The edits.** One overlay is still about 36 count sites in five files, plus the hand
-  arithmetic.
+- **The edits.** One overlay moves the count and the hand arithmetic of
+  `ui/contextStack.test.ts`, and the frame counts under "Frame ids".
 - **The serialization.** Two slices that name the same test file never run together, and a run
   that needs a file an unmerged slice holds stops. Every slice that adds a command names
   `ui/contextStack.test.ts`.
@@ -73,62 +70,22 @@ changes. A fixture row is not a restated registry, and rule 3 keeps it.
 **Product value.** `OVERLAY_IDS` in `ui/overlayRegistry.ts`: the keys of `OVERLAY_TIERS`, a
 `Record<OverlayId, OverlayTier>`, in declaration order.
 
-**Owner.** `ui/overlayRegistry.test.ts` › "UIF16B.7 OVERLAY_IDS is the exact 16-id roster":
-ordered equality with a hand-written list. Order is behaviour: `canOpen` names the first blocker
-in declaration order. Its title loses the count.
+**Owner.** `ui/overlayRegistry.test.ts` › "UIF16B.7 OVERLAY_IDS is the exact roster": ordered
+equality with a hand-written list. Order is behaviour: `canOpen` names the first blocker in
+declaration order.
 
 **Protected:** accessibility. **Defect to re-create.** Swap two rows of `OVERLAY_TIERS`, then
 delete one id's row and its other compile-forced rows; the owner goes red both times.
 
-| Test | Asserts of this fact | Disposition |
-|---|---|---|
-| `ui/overlayRegistry.test.ts` › "OR-MANIFEST-COMPLETE BITES" | the `ui/*View.ts` file count is `OVERLAY_IDS.length + 4` | already derived; see "Pins that read source text" |
-| `ui/overlayRegistry.test.ts` › "OR-TIERS-PARTITION BITES" | the three tier lists; `OVERLAY_IDS.length` is 16; the lists together hold 16 ids and equal `OVERLAY_IDS`; a `Set` of the ids has 16 | the tier lists and their equality with `OVERLAY_IDS` stay (rule 3). The two length-16 assertions: delete; survivors: this test's own equality, and the owner. The duplicate check: derive (`OVERLAY_IDS.length`). The title loses its count |
-| `ui/overlayRegistry.test.ts` › "OR-CANOPEN-EMPTY-ALLOWS-ALL BITES" | a tally of 16, one per pass | delete; survivor: the owner. The title loses its count |
-| `ui/overlayRegistry.test.ts` › "OR-CANOPEN-GUARDONLY-ALL BITES" | a tally of 180, one per pass but the target itself | delete; survivor: the owner |
-| `ui/overlayRegistry.test.ts` › "OR-CANOPEN-BATTLE-DENIES-ALL BITES" | a tally of 15, one per pass but the battle | delete; survivor: the owner |
-| `ui/overlayRegistry.test.ts` › "OR-CANOPEN-BATTLE-TARGET-DENIES BITES" | a tally of 15, one per pass but the battle | delete; survivor: the owner |
-| `ui/overlayRegistry.test.ts` › "OR-CANOPEN-MULTI-BLOCKER BITES" | the generator bound `maxLength: 16` | derive: `OVERLAY_IDS.length` |
-| `ui/overlayRegistry.test.ts` › "OR-CANOPEN-TOTAL BITES" | the generator bound `maxLength: 16` | derive: `OVERLAY_IDS.length` |
-| `ui/overlayRegistry.test.ts` › "OR-ANYVISIBLE-PROBES-EVERY-ID BITES" | `OVERLAY_IDS.length` is 16; a tally of 16, one per pass | delete both; survivor: the owner. The title loses the count |
-| `ui/overlayRegistry.test.ts` › "OR-ANYVISIBLE-EXEMPT BITES" | `OVERLAY_IDS.length` is 16; a tally of 48, three per pass | delete both; survivor: the owner |
-| `ui/overlayRegistry.test.ts` › "OR-VISIBLEIDS-EXACT BITES" | `OVERLAY_IDS.length` is 16; a tally of 16, one per pass | delete both; survivors: the owner, and this test's own all-true case equal to `OVERLAY_IDS` |
-| `ui/overlayRegistry.test.ts` › "OR-HANDLES-DIALOGUE-HAS-NO-HIDE BITES" | a tally of 15 over a table the test built, one per pass but the dialogue | delete (rule 5); survivor: the owner |
-| `ui/overlayRegistry.test.ts` › "OR-A11Y-TOTALITY-COMPILE BITES" | `OVERLAY_IDS.length` is 16; `OVERLAY_A11Y` has 16 keys | delete both; survivors: this test's own missing-key and extra-key sets against `OVERLAY_IDS`, and the owner |
-| `ui/overlayRegistry.test.ts` › "OR-A11Y-LABELKEY-SHAPE BITES" | `OVERLAY_IDS.length` is 16; a tally of 16, one per pass; 16 distinct label keys | delete the first two; survivor: the owner. The distinctness check: derive (`OVERLAY_IDS.length`) |
-| `ui/overlayRegistry.test.ts` › "OR-A11Y-DISMISSIBLE-VS-TIER BITES" | `OVERLAY_IDS.length` is 16; the two branches together ran 16 times; 13 ids took the constrained branch, 3 the other, by their row in `OVERLAY_TIERS` | delete the first two; survivor: the owner. The 13 and the 3: derive from the tier lists (`EXPECTED_EXCLUSIVE_TOP.length + EXPECTED_GUARD_ONLY.length`, `EXPECTED_HIDE_SWITCH.length`) |
-| `ui/overlayRegistry.test.ts` › "OR-A11Y-PURE-DATA-TABLE BITES" | `OVERLAY_IDS.length` is 16; 64 fields checked, counted over each product row's own fields; 16 selectors checked, one per pass; 16 distinct selectors | delete the length and the selector tally; survivor: the owner. The field count: derive (`4 * OVERLAY_IDS.length`): a product row missing a field lowers it. The distinctness check: derive |
-| `ui/overlayA11y.test.ts` › "S1-ARIA-ALL-17 BITES" | `OVERLAY_IDS.length` is 16; a tally of 16, one per pass | delete both; survivor: the owner. The title loses its count |
-| `ui/overlayA11y.test.ts` › "LRC-ADOPT BITES" | `OVERLAY_IDS.length` is 16; a tally of 16, one per pass | delete both; survivor: the owner. The title loses its count |
-| `ui/overlayA11y.test.ts` › "under the fr locale an opened overlay is named and announced in French" | `OVERLAY_IDS.length` is 16; a tally of 16, one per pass | delete both; survivor: the owner |
-| `ui/overlayA11yWiring.test.ts` › "S10-WIRE-TOTALITY BITES" | `OVERLAY_IDS.length` is 16; the opener table's keys and `OVERLAY_A11Y`'s keys equal `OVERLAY_IDS`; 16 distinct accessible names | delete the length; survivor: the owner. The opener table's key equality stays (the table is this test's fixture). The `OVERLAY_A11Y` key equality: delete; survivor: `ui/overlayRegistry.test.ts` › "OR-A11Y-TOTALITY-COMPILE BITES". The distinctness check: derive. The title loses its count |
-| `ui/overlayA11yWiring.test.ts`, the `afterAll` of the describe "m23-s10 / A11Y-13,14,16" | three tallies of 16, one per generated per-id test | delete: their subject is whether another test ran, which `standards/testing-tdd.md` does not count as a check. Survivors: `ui/overlayA11yWiring.test.ts` › "S10-WIRE-TOTALITY BITES" (the opener table covers every id) and the per-id tests themselves |
-| `ui/overlayA11yWiring.test.ts` › "QF1-1-PARTITION-TOTAL BITES" | the three anchor classes sum to `OVERLAY_IDS.length` | already derived |
-| `ui/a11yCopy.test.ts` › "A11YCOPY-OVERLAY-NAMESPACE-EXACT BITES" | `OVERLAY_IDS.length` is 16; 16 distinct derived keys; the Controls key is among them; a tally of 16, one per pass | delete the length, the membership check and the tally; survivor: the owner. The distinctness check: derive |
-| `ui/a11yCopy.test.ts` › "UIF16B.3 the overlay-title namespace is exactly 16 keys" | the `a11y.overlay.*` namespace has 16 keys | delete; survivor: `ui/a11yCopy.test.ts` › "A11YCOPY-OVERLAY-NAMESPACE-EXACT BITES" (the namespace equals the keys built from `OVERLAY_IDS`). The title loses its count |
-| `ui/announcements.test.ts` › "S1-ANN-OVERLAY-OPENED-DERIVED BITES" | `OVERLAY_IDS.length` is 16; a tally of 16, one per pass | delete both; survivor: the owner. The title loses its count |
+The tests of `ui/overlayRegistry.test.ts`, `ui/overlayA11y.test.ts`,
+`ui/overlayA11yWiring.test.ts`, `ui/a11yCopy.test.ts` and `ui/announcements.test.ts` state no
+count of this fact: each derives its expected value from `OVERLAY_IDS` or the hand-written tier
+lists, or asserts its own entity.
 
 `ui/contextStack.test.ts` › "SO2-7-ROSTER" also asserts the 16; its row is under "Frame ids". The
 other 22 test files that name `OVERLAY_IDS` only loop over it in a setup or teardown hook and pin
 nothing. `indexShell.smoke.test.ts` and `main.dispatch.test.ts` loop over it;
 `ui/menuModel.test.ts` checks one id's membership.
-
-### The accessible-name keys
-
-**Product value.** The `a11y.*` keys of `CATALOG_EN` (`ui/i18n/catalog.en.ts`), typed by the
-`A11yKey` union in `ui/i18n/messageIds.ts`: one `a11y.overlay.<id>.title` per overlay id and
-`a11y.world.region`.
-
-**Owner.** `ui/i18n/catalog.test.ts` › "ts-6b-9 the en a11y.* values are byte-identical": the
-`a11y.*` key set of both catalogs equals its hand table, which also states each English name
-(rule 3).
-
-**Protected:** accessibility. **Defect to re-create.** Add an `a11y.*` key to the union and both
-catalogs; the owner goes red.
-
-| Test | Asserts of this fact | Disposition |
-|---|---|---|
-| `ui/a11yCopy.test.ts` › "a11yCopy is exactly the a11y.* entries of CATALOG_EN" | `a11yCopy` has 17 keys, and equals the `a11y.*` entries read from `CATALOG_EN` | delete the count; survivor: the same test's equality |
 
 ### Frame ids
 
@@ -331,7 +288,6 @@ registry's count from any other title in the files it edits, and rewrites the co
 make false (a note that a list is hand-written, a count in a comment). The slice for a line
 deletes that line, and the slice that deletes the last line deletes this file.
 
-4. Overlay ids: `client/src/ui/overlayRegistry.test.ts`, `client/src/ui/overlayA11y.test.ts`, `client/src/ui/overlayA11yWiring.test.ts`, `client/src/ui/a11yCopy.test.ts`, `client/src/ui/announcements.test.ts`. It also takes the `ui/a11yCopy.test.ts` row of "The accessible-name keys".
 5. Frame ids: `client/src/ui/contextStack.test.ts`, `client/src/ui/screens/index.test.ts`, `client/src/input/router.test.ts`.
 6. Subscription batch: `client/src/net/connection.runtime.test.ts`, `client/src/net/connection.test.ts`.
 7. Menu root rows and accelerators: `client/src/ui/menuModel.test.ts`, `client/src/ui/screens/mainMenuScreen.test.ts`, `client/src/ui/menuView.test.ts`, `client/src/main.menu.test.ts`, `client/src/ui/reachability.test.ts`, `client/src/input/router.test.ts`.
