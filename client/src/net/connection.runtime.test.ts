@@ -8076,6 +8076,66 @@ describe('connect(): the world account gate', { sequential: true }, () => {
     expect(b1.joinGame.mock.calls).toEqual([[{ name: '' }]]);
   });
 
+  // The world answers `ok: false` to any ticket, so only the row with a ticket is not entitled.
+  const wgNotEntitled = (b: BuildRec): void => {
+    b.checkAccount.mockResolvedValue({ ok: false });
+  };
+  const LATER_GATES: ReadonlyArray<readonly [answer: TicketOutcome, gate: WorldGateEvent]> = [
+    [{ kind: 'unreachable' }, { kind: 'unreachable' }],
+    [{ kind: 'sign-in-needed' }, { kind: 'sign-in-needed' }],
+    [{ kind: 'failed' }, { kind: 'refused', reason: '' }],
+    [{ kind: 'ticket', ticket: WG_TICKET }, { kind: 'not-entitled' }],
+  ];
+  for (const [answer, gate] of LATER_GATES) {
+    it(`[rb-176.3] after a source answered none and a checkIn() then raised ${gate.kind}, the snapshot of the rebuilt connection raises it again and sends no join`, async () => {
+      const { opts, tickets, events } = wgOpts('local', { desktop: true });
+      tickets.ticket.mockResolvedValueOnce({ kind: 'none' }).mockResolvedValue(answer);
+      const { handle, b } = await wgBoot(opts, {}, wgNotEntitled);
+      expect(b.joinGame, 'precondition: none joined').toHaveBeenCalledTimes(1);
+      handle.checkIn();
+      await wgFlush();
+      expect(events, 'precondition: the checkIn() contact raised its gate').toEqual([gate]);
+      const b1 = await wgReconnect(0, {}, wgNotEntitled);
+      expect(b1.joinGame, 'no join after a failed check').not.toHaveBeenCalled();
+      expect(events).toEqual([gate, gate]);
+      expect(b.joinGame, 'one join in all').toHaveBeenCalledTimes(1);
+    });
+  }
+
+  it('[rb-176.3] after a gate was raised and a checkIn() was then answered none, the snapshot of the rebuilt connection joins', async () => {
+    const { opts, tickets, events } = wgOpts('local', { desktop: true });
+    tickets.ticket
+      .mockResolvedValueOnce({ kind: 'unreachable' })
+      .mockResolvedValue({ kind: 'none' });
+    const { handle, b } = await wgBoot(opts);
+    expect(events, 'precondition: the gate').toEqual([{ kind: 'unreachable' }]);
+    handle.checkIn();
+    await wgFlush();
+    expect(b.joinGame, 'precondition: none joined').toHaveBeenCalledTimes(1);
+    const b1 = await wgReconnect(0);
+    expect(b1.joinGame.mock.calls).toEqual([[{ name: '' }]]);
+    expect(events).toEqual([{ kind: 'unreachable' }]);
+  });
+
+  it('[rb-176.3] a checkIn() contact that settles after its link dropped does not end the joins a none began', async () => {
+    const { opts, tickets, events } = wgOpts('local', { desktop: true });
+    const pending = wgDeferred<TicketOutcome>();
+    tickets.ticket
+      .mockResolvedValueOnce({ kind: 'none' })
+      .mockImplementationOnce(() => pending.promise);
+    const { handle } = await wgBoot(opts);
+    handle.checkIn();
+    await wgFlush();
+    expect(tickets.ticket, 'precondition: the second ask is out').toHaveBeenCalledTimes(2);
+    const b1 = await wgReconnect(0);
+    expect(b1.joinGame, 'an unsettled contact changes nothing').toHaveBeenCalledTimes(1);
+    pending.resolve({ kind: 'unreachable' });
+    await wgFlush();
+    const b2 = await wgReconnect(1);
+    expect(b2.joinGame, 'nor does one that settled late').toHaveBeenCalledTimes(1);
+    expect(events).toEqual([]);
+  });
+
   // --- the desktop shell's source through connect() --------------------------------------------
 
   const SHELL_FAILURES: ReadonlyArray<readonly [answer: string, gate: WorldGateEvent]> = [

@@ -35,6 +35,7 @@ import { answerRequest, type SchemeSite } from './appProtocol';
 import {
   accountTokenHandler,
   type DoorOutcome,
+  namingReady,
   type OpenedAddress,
   officialHandlers,
   openExternalHandler,
@@ -1001,40 +1002,26 @@ function main(): void {
     official: () => world?.official === true,
     token: async () => (await account?.token()) ?? { kind: 'none' },
   });
-  const worldsService = account === undefined ? null : WORLDS;
-  const worldTicket = worldTicketHandler({
-    world: () => (worldsService === null ? undefined : world),
-    ready: (asked) => {
-      const told = naming?.world === asked ? naming.settled : undefined;
-      if (told === undefined) return Promise.resolve();
-      return new Promise((resolve) => {
-        const limit = setTimeout(resolve, NAMING_LIMIT_MS);
-        void told.then(() => {
-          clearTimeout(limit);
-          resolve();
+  const worldTicket =
+    WORLDS === null
+      ? undefined
+      : worldTicketHandler({
+          world: () => world,
+          ready: namingReady({ naming: () => naming, limitMs: NAMING_LIMIT_MS }),
+          token: async () => (await account?.token()) ?? { kind: 'none' },
+          release: () => account?.release(),
+          forget: (token) => account?.forget(token),
+          ticket: (idToken, name) =>
+            requestWorldTicket(
+              {
+                issuer: WORLDS.issuer,
+                fetch: boundedFetch((url, init) => fetch(url, init)),
+              },
+              idToken,
+              name,
+            ),
+          now: () => Date.now(),
         });
-      });
-    },
-    token: async () => {
-      const answer = (await account?.token()) ?? { kind: 'none' };
-      // A world needs the token once, for this ticket: nothing keeps it fresh for its window.
-      if (world?.official !== true) account?.release();
-      return answer;
-    },
-    forget: (token) => account?.forget(token),
-    ticket: async (idToken, name) =>
-      worldsService === null
-        ? { kind: 'unavailable' }
-        : requestWorldTicket(
-            {
-              issuer: worldsService.issuer,
-              fetch: boundedFetch((url, init) => fetch(url, init)),
-            },
-            idToken,
-            name,
-          ),
-    now: () => Date.now(),
-  });
   const openPrivateWorld = openWorldHandler({
     busy: worldBusy,
     open: (opened) => {
@@ -1054,8 +1041,10 @@ function main(): void {
   );
   ipcMain.handle(SAVE_FILE_CHANNEL, (event, file: unknown) => saveFile(fromGame(event), file));
   ipcMain.handle(ACCOUNT_TOKEN_CHANNEL, (event) => accountToken(fromGame(event)));
-  // Whatever the page sent with the call is not read.
-  ipcMain.handle(WORLD_TICKET_CHANNEL, (event) => worldTicket(fromGame(event)));
+  if (worldTicket !== undefined) {
+    // Whatever the page sent with the call is not read.
+    ipcMain.handle(WORLD_TICKET_CHANNEL, (event) => worldTicket(fromGame(event)));
+  }
   const fromLauncher = (event: IpcMainInvokeEvent): boolean =>
     senderIs(event, launcherWindow, LAUNCHER);
   ipcMain.handle(OPEN_WORLD_CHANNEL, (event, value: unknown, password: unknown) =>

@@ -312,18 +312,24 @@ const TICKET_RETRY_MS = 2_000;
  * another object the answer is `none` and nothing further is asked. One answer is in flight per
  * window: every call made meanwhile for the same window gets that answer.
  *
+ * A world needs the token for this one request, so once `token` has answered the session is told
+ * to `release` it, unless the window open by then is the official server's, which keeps it fresh.
+ *
  * A sign-in that gave no token is answered with its kind. A request that gave no ticket is
  * answered `unavailable` and held: until the wait the service named, or `TICKET_RETRY_MS`, has
  * passed (or the clock is set back to before it began), every call is answered `unavailable`
- * with nothing asked. A token the service did not take is given to `forget` first.
+ * with nothing asked. A hold that ends later than a new one stays. A token the service did not
+ * take is given to `forget` first.
  *
  * It never rejects, and only the answer's kind and, with it, the ticket cross to the page.
  */
 export function worldTicketHandler(deps: {
   world(): OpenedAddress | undefined;
-  /** Resolves once `world` knows the name its ticket is asked under. */
+  /** Resolves once a ticket for `world` may be asked for (`namingReady`). */
   ready(world: OpenedAddress): Promise<void>;
   token(): Promise<AccountTokenResult>;
+  /** Stop renewing the session's token: no window needs it kept fresh. */
+  release(): void;
   forget(token: string): void;
   ticket(idToken: string, name: string): Promise<WorldTicketOutcome>;
   now(): number;
@@ -342,6 +348,7 @@ export function worldTicketHandler(deps: {
     await deps.ready(world);
     if (changed()) return { kind: 'none' };
     const signedIn = await deps.token();
+    if (deps.world()?.official !== true) deps.release();
     if (changed()) return { kind: 'none' };
     if (signedIn.kind !== 'token') {
       const { kind } = signedIn;
@@ -359,21 +366,18 @@ export function worldTicketHandler(deps: {
       // Whatever window is open now: the wait and the token are the account's.
       if (outcome.kind === 'token-refused') deps.forget(signedIn.token);
       const named = outcome.kind === 'unavailable' ? outcome.retryAfterMs : undefined;
-      hold = { from: deps.now(), ms: named ?? TICKET_RETRY_MS };
+      const next = { from: deps.now(), ms: named ?? TICKET_RETRY_MS };
+      if (hold === undefined || !holding() || next.from + next.ms > hold.from + hold.ms) {
+        hold = next;
+      }
       return changed() ? { kind: 'none' } : { kind: 'unavailable' };
     }
     return changed() ? { kind: 'none' } : { kind: 'ticket', ticket: outcome.ticket };
   }
 
   return (trusted) => {
-    let world: OpenedAddress | undefined;
-    let name: string | undefined;
-    try {
-      world = trusted ? deps.world() : undefined;
-      name = world === undefined ? undefined : worldTicketName(world);
-    } catch {
-      name = undefined;
-    }
+    const world = trusted ? deps.world() : undefined;
+    const name = world === undefined ? undefined : worldTicketName(world);
     if (world === undefined || name === undefined) return Promise.resolve({ kind: 'none' });
     if (flight?.world === world) return flight.answer;
     if (holding()) return Promise.resolve({ kind: 'unavailable' });
@@ -387,6 +391,31 @@ export function worldTicketHandler(deps: {
     };
     flight = mine;
     return mine.answer;
+  };
+}
+
+/**
+ * The `ready` of `worldTicketHandler` in a shell that tells a world it hosts its name once the
+ * window is open: a world asked before it knows the name refuses the ticket, and the ticket is
+ * spent. `naming()` is the telling under way and the window it is for. For that window the wait
+ * ends when the telling settles, however it went, or after `limitMs`; any other window does not
+ * wait. It never rejects.
+ */
+export function namingReady(deps: {
+  naming(): { readonly world: OpenedAddress; readonly settled: Promise<unknown> } | undefined;
+  readonly limitMs: number;
+}): (world: OpenedAddress) => Promise<void> {
+  return (world) => {
+    const naming = deps.naming();
+    if (naming?.world !== world) return Promise.resolve();
+    return new Promise((resolve) => {
+      const limit = setTimeout(resolve, deps.limitMs);
+      const done = (): void => {
+        clearTimeout(limit);
+        resolve();
+      };
+      naming.settled.then(done, done);
+    });
   };
 }
 

@@ -15,7 +15,8 @@ export type TicketOutcome =
   | { readonly kind: 'sign-in-needed' }
   /** The account service could not be reached, or gave no ticket. */
   | { readonly kind: 'unreachable' }
-  /** The source gets no ticket for this world: the client joins as one with no source does. */
+  /** The source gets no ticket for this world: the client sends the join one with no source
+   *  sends. */
   | { readonly kind: 'none' }
   /** The source signs the player in by itself, and that sign-in did not complete. */
   | { readonly kind: 'failed' };

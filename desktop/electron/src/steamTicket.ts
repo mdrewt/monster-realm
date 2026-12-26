@@ -36,7 +36,6 @@ const TOKEN_SHAPE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const RETRY_AFTER_MAX_S = 3600;
 /** A world's ticket: 32 random bytes as unpadded base64url. */
 const WORLD_TICKET_SHAPE = /^[A-Za-z0-9_-]{43}$/;
-const STATUS_UNAUTHORIZED = 401;
 
 export type ExchangeOutcome =
   | { readonly kind: 'token'; readonly token: string; readonly expiresInMs: number }
@@ -194,7 +193,7 @@ async function askForWorldTicket(
     const status = response.status;
     if (status !== 200) {
       response.discard?.();
-      if (status === STATUS_UNAUTHORIZED) return { kind: 'token-refused' };
+      if (status === 401) return { kind: 'token-refused' };
       const wait = status === 429 ? retryAfterMs(response.headers.get('retry-after')) : undefined;
       return wait === undefined
         ? { kind: 'unavailable' }

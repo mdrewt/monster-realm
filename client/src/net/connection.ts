@@ -340,9 +340,10 @@ export function connect(opts: ConnectionOptions): Connection {
   // What the world's gate was last told to raise by a first contact: said again on each later
   // snapshot of an identity the world still does not know.
   let lastRaised: WorldGateEvent = { kind: 'sign-in-needed' };
-  // Whether a first contact found no account check to pass (the world checks none, or the source
-  // gets no ticket for it). Every later snapshot then joins as one with no ticket source does:
-  // the world drops the player row with the link, so a reconnect has to join again.
+  // Whether the last first contact to settle found no account check to pass (the world checks
+  // none, or the source gets no ticket for it). Every later snapshot then joins as one with no
+  // ticket source does: the world drops the player row with the link, so a reconnect has to join
+  // again.
   let joinsUnchecked = false;
   // The build generation a first contact is in flight on, 0 for none: a rebuild frees it.
   let contactGen = 0;
@@ -977,13 +978,12 @@ export function connect(opts: ConnectionOptions): Connection {
     })
       .then(async (outcome) => {
         if (outcome.kind === 'superseded' || !live()) return;
+        joinsUnchecked = outcome.kind === 'no-check';
         if (outcome.kind === 'entitled' || outcome.kind === 'no-check') {
           // A build that checks no account answers the join itself.
           if (outcome.kind === 'entitled') {
             lastRaised = { kind: 'sign-in-needed' };
             opts.onWorldGate?.(outcome);
-          } else {
-            joinsUnchecked = true;
           }
           if (current !== undefined) attemptJoin(current, opts.onError);
           return;

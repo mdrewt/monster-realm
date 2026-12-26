@@ -19,17 +19,6 @@ import { startSteamStub } from '../../account-service/test-util/steamStub.ts';
 const PLAYERS = { owner: '76561198000000101', stranger: '76561198000000202' };
 const AUTHENTICATE_PATH = '/ISteamUserAuth/AuthenticateUserTicket/v1/';
 
-// Counted as Node hands each request to its server, before the service reads any of it: a request
-// the service refuses is counted too. The service's own server is not reachable from here.
-let ticketRequests = 0;
-let control;
-subscribe('http.server.request.start', ({ request, server }) => {
-  if (server === control || request.method !== 'POST') return;
-  if (new URL(request.url ?? '/', 'http://service.invalid').pathname === '/ticket') {
-    ticketRequests += 1;
-  }
-});
-
 const steam = await startSteamStub();
 const service = await startServer(
   {
@@ -42,7 +31,8 @@ const service = await startServer(
   { steamBaseUrl: steam.url },
 );
 
-control = createServer((request, response) => {
+let ticketRequests = 0;
+const control = createServer((request, response) => {
   const url = new URL(request.url ?? '/', 'http://control.invalid');
   const player = /^\/ticket\/(owner|stranger)$/.exec(url.pathname)?.[1];
   const identity = url.searchParams.get('identity');
@@ -56,6 +46,14 @@ control = createServer((request, response) => {
   }
   response.writeHead(body === undefined ? 404 : 200, { 'content-type': 'text/plain' });
   response.end(body ?? 'not found');
+});
+// Counted as Node hands each request to its server, before the service reads any of it: a request
+// the service refuses is counted too. The service's own server is not reachable from here.
+subscribe('http.server.request.start', ({ request, server }) => {
+  if (server === control || request.method !== 'POST') return;
+  if (new URL(request.url ?? '/', 'http://service.invalid').pathname === '/ticket') {
+    ticketRequests += 1;
+  }
 });
 await new Promise((resolve, reject) => {
   control.once('error', reject);

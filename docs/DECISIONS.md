@@ -4484,8 +4484,8 @@ in through the one session it holds, sends the ID token to `<issuer>/ticket` alo
 page the ticket or the kind of the failure. Only the game window's main frame is answered, and
 only while the window it asked from is still the open one. One answer is in flight per window; a
 request that gave no ticket is held before the next is sent. With no name the page is answered
-`none` and joins as a client with no ticket source does. Details: `docs/account-service.md`, "The
-desktop shell's world tickets".
+`none` and sends the join a client with no ticket source sends. Details:
+`docs/account-service.md`, "The desktop shell's world tickets".
 
 **Why.** A world redeems a ticket only under one of its own names, so the name is what stops a
 host passing a player's ticket on to another world. In the shell a pinned server is vouched for by

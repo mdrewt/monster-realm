@@ -292,7 +292,8 @@ world_tickets := "off"
 # under Electron the recipe runs them first; `world_tickets=on` runs `args` (which it then needs)
 # against that app instead. Either way the bundles are built once more without the two values
 # before the recipe goes on or ends, and the app it leaves keeps the `MR_OFFICIAL_*` values until
-# `desktop-build` runs again.
+# `desktop-build` runs again. World-ticket tests that failed do not stop the other specs: the
+# recipe fails once those have run.
 # `args` go to Playwright. On Linux with no display it runs under `xvfb-run`. Electron's window is sandboxed: where the kernel refuses
 # unprivileged user namespaces (Ubuntu 24.04's AppArmor default) Electron exits at start, and
 # `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` allows them. The Tauri driver
@@ -340,32 +341,45 @@ desktop-e2e shell *args:
     specs=(MR_SHELL="$shell" MR_E2E_OTLP_ENDPOINT="$otlp" MR_E2E_OFFICIAL_URI="$official_uri"
         MR_E2E_OFFICIAL_DB="$official_db" MR_E2E_OFFICIAL_ISSUER="$official_issuer")
     # The Electron bundles again, over the module the build above embedded, with `$1` as the
-    # account service for worlds (nothing: none). The module is read from a copy: the build
-    # empties the place it is embedded at first.
+    # account service for worlds (nothing: none). The module is read from the copy at `$kept`:
+    # the build empties the place it is embedded at first, so a build that stopped half-way has
+    # left none there.
     bundles() {
-        local module
-        module="$(mktemp -d)/module.wasm"
-        cp electron/dist/module/module.wasm "$module"
         env "${built[@]}" MR_WORLD_ISSUER="$1" MR_WORLD_CLIENT_ID="${1:+monster-realm}" \
-            node electron/build.mjs --module="$module" \
-            --module-sha256="$(sha256sum "$module" | cut -d' ' -f1)" --module-profile=test
+            node electron/build.mjs --module="$kept" \
+            --module-sha256="$(sha256sum "$kept" | cut -d' ' -f1)" --module-profile=test
     }
-    # Run Playwright with the given arguments against the app that asks for world tickets.
-    with_world_tickets() {
-        trap 'bundles ""' EXIT
-        bundles "$official_issuer"
-        env "${specs[@]}" MR_E2E_WORLD_TICKETS=1 "${run[@]}" "$@"
-        trap - EXIT
+    plain_again() {
         bundles ""
+        rm -f "$kept"
+        rmdir "$(dirname "$kept")"
+    }
+    # Run Playwright with the given arguments against the app that asks for world tickets, and
+    # keep its status in `tickets`: the bundles are put back whatever it was.
+    tickets=0
+    with_world_tickets() {
+        kept="$(mktemp -d)/module.wasm"
+        cp electron/dist/module/module.wasm "$kept"
+        trap plain_again EXIT
+        bundles "$official_issuer"
+        env "${specs[@]}" MR_E2E_WORLD_TICKETS=1 "${run[@]}" "$@" || tickets=$?
+        trap - EXIT
+        plain_again
     }
     if [ "$world_tickets" = on ]; then
         with_world_tickets {{args}}
-        exit 0
+        exit "$tickets"
     fi
     if [ "$shell" = electron ] && [ -z "$args" ]; then
         with_world_tickets e2e/steam.spec.ts -g 'rb-176'
     fi
-    env "${specs[@]}" "${run[@]}" {{args}}
+    plain=0
+    env "${specs[@]}" MR_E2E_WORLD_TICKETS= "${run[@]}" {{args}} || plain=$?
+    if [ "$tickets" != 0 ]; then
+        echo "desktop-e2e: the world ticket specs failed (status $tickets)" >&2
+        [ "$plain" != 0 ] || exit "$tickets"
+    fi
+    exit "$plain"
 
 # Upstream config validators in the digest-pinned images; --require-docker makes a missing
 # docker a failure instead of a skip.

@@ -648,19 +648,22 @@ build that names no such service: their pages join as a client with no ticket so
   usable answer. The token is sent to that address and to no other.
 - **The sign-in.** The session above: its one sign-in at a time, its holds and its token. For a
   window that is not the official one nothing keeps the token fresh: it is asked for when a ticket
-  is. A ticket for a world this shell hosts first waits, up to 10 s, until that world has been told
-  its name.
+  is, and the session stops renewing it once it has answered. A ticket for a world this shell
+  hosts first waits until the telling of that world's name has settled, however it went, and for
+  10 s at most (`namingReady`); a world that was not told refuses the ticket, which is spent.
 - **One at a time, and held.** One answer is in flight per window; every call made meanwhile gets
   it. A request that gave no ticket is not repeated for the `Retry-After` of a `429`, else for
-  2 s: until then every call is answered `unavailable` with nothing asked. A token the service
-  did not take is dropped, so the next ask signs in again, at most once in 150 s.
+  2 s: until then every call is answered `unavailable` with nothing asked, and of two such waits
+  the one that ends later stands. A token the service did not take is dropped, so the next ask
+  signs in again, at most once in 150 s.
 - **What is logged.** Nothing more than the sign-in logs. Never a ticket, a token or a world's name.
 - **What the player sees.** The page asks at its first contact with a world that does not know it,
   with no prompt (`client/src/net/worldTicket.ts` `createShellTicketSource`). A ticket goes to the
   world's `check_account`. `unavailable` raises the world's gate saying the account service cannot
   be reached, and `steam-not-running` or `refused` the gate saying the account check failed; each
-  has a row that asks again, and no `join_game` is sent meanwhile. `none` joins as a client with no
-  ticket source does, at every later connection too.
+  has a row that asks again, and no `join_game` is sent meanwhile. `none` sends the join a client
+  with no ticket source sends, at every later connection too until an ask raises a gate; a join
+  the world refuses is shown on the world's gate, whose row asks again.
 
 Known limits:
 
@@ -676,8 +679,11 @@ Known limits:
 `local-dev` service) runs as far as the ticket: a pinned window's page is answered a ticket from
 one `POST /ticket`, and the service redeems it under `spki:<fingerprint>/<db>` and not under the
 address. No run has a world redeem a ticket the shell got (`check_account`): a module refuses a
-check address on loopback, so no local service can be the one a world asks. The ticket for a world
-the shell hosts, and for a `wss:` address with no fingerprint, is covered by unit tests only. No
+check address on loopback, so no local service can be the one a world asks. For a world the shell
+hosts, and for a `wss:` address with no fingerprint, only unit tests of the name, the handler and
+the wait (`bridgeHandlers.test.ts`) run. No test runs the main process's own part for a hosted
+world (`main.ts`: reading its certificate's fingerprint for the window, and noting the telling
+that is under way), and none calls the verb's channel from a frame other than the game page's. No
 run against Steam itself has been made.
 
 ### The desktop build's settings

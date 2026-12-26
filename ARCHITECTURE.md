@@ -874,8 +874,8 @@ same at every check, and not a credential.
   ID token in memory; `main.ts` builds it only for a `local` or `private` target outside the
   desktop shell when `VITE_MR_WORLD_TICKET_ISSUER` is set. `createShellTicketSource` is a page in
   a desktop shell whose bridge has the `worldTicket` verb: the shell signs in and names the world,
-  the verb takes no argument, and a shell with no ticket for the world has the page join as one
-  with no source does, at each later connection too. The gate is the menu frame's gate mode,
+  the verb takes no argument, and a shell with no ticket for the world has the page send the join
+  one with no source sends, at each later connection too. The gate is the menu frame's gate mode,
   the frame the sign-in gate of a server we operate uses (`worldGateStep`, `buildWorldGateView`).
 - **Which service.** `BuildProfile::world_check_url` (Build profiles, below).
 - **What keeps the surface closed.** `findDefinitionViolations`

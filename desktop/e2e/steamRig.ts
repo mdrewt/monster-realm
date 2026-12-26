@@ -38,8 +38,6 @@ export interface SteamRig {
   players(label: string): string[];
   /** How many AuthenticateUserTicket requests the Steam fake has received. */
   authentications(): Promise<number>;
-  /** The account service's address, as the build names it. */
-  readonly issuer: string;
   /** How many `POST /ticket` requests the account service has received. */
   ticketRequests(): Promise<number>;
   /** Present `ticket` at the service's `POST /world/check` as a world answering to `names`
@@ -388,7 +386,6 @@ export async function startSteamRig(): Promise<SteamRig> {
     return {
       uri,
       db,
-      issuer,
       ticketRequests: () => counted('/ticket-requests', 'how many tickets were asked for'),
       redeem: async (ticket, names) => {
         const answer = await fetch(`${issuer}/world/check`, {

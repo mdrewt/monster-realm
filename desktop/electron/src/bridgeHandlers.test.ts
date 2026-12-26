@@ -1,5 +1,5 @@
 // The main-process side of the bridges: who may call, and what each verb refuses.
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   AccountTokenResult,
   FriendsRequest,
@@ -12,6 +12,7 @@ import { worldEntryFromValue } from '../../launcher/src/worldEntry';
 import {
   accountTokenHandler,
   type DoorOutcome,
+  namingReady,
   type OpenedAddress,
   officialHandlers,
   openExternalHandler,
@@ -2014,6 +2015,7 @@ describe('worldTicketHandler (rb-176)', () => {
     const deps = {
       ready: vi.fn(async (_world: OpenedAddress): Promise<void> => undefined),
       token: vi.fn(async (): Promise<AccountTokenResult> => TOKEN),
+      release: vi.fn((): void => undefined),
       forget: vi.fn((_token: string): void => undefined),
       ticket: vi.fn(async (_idToken: string, _name: string): Promise<WorldTicketOutcome> => {
         given += 1;
@@ -2420,5 +2422,258 @@ describe('worldTicketHandler (rb-176)', () => {
     await r.handler(true);
     r.clock.ms = START + 60_000;
     expect(await r.handler(true)).toStrictEqual(ticketAnswer(1));
+  });
+
+  // --- two failures, and which hold stands ---
+
+  /** A first window's request is out while a second window's fails with `newer` at `START`;
+   *  `endOlder` answers the first with a failure. */
+  async function twoWindows(newer: WorldTicketOutcome) {
+    const r = ticketRig();
+    const older = deferred<WorldTicketOutcome>();
+    r.ticket.mockImplementationOnce(() => older.promise);
+    const call = r.handler(true);
+    await flush();
+    r.window.world = { ...PINNED_WORLD };
+    r.ticket.mockResolvedValueOnce(newer);
+    expect(await r.handler(true)).toStrictEqual(UNAVAILABLE);
+    expect(r.ticket).toHaveBeenCalledTimes(2);
+    const endOlder = async (outcome: WorldTicketOutcome): Promise<void> => {
+      older.resolve(outcome);
+      expect(await call).toStrictEqual(NONE);
+    };
+    return { r, endOlder };
+  }
+
+  /** A call at `lastMs` after `START` is held, and one a millisecond later asks a third time. */
+  async function expectHeldThrough(r: TicketRig, lastMs: number): Promise<void> {
+    r.clock.ms = START + lastMs;
+    expect(await r.handler(true)).toStrictEqual(UNAVAILABLE);
+    expect(r.ticket).toHaveBeenCalledTimes(2);
+    r.clock.ms = START + lastMs + 1;
+    expect(await r.handler(true)).toStrictEqual(ticketAnswer(1));
+    expect(r.ticket).toHaveBeenCalledTimes(3);
+  }
+
+  it.each([
+    { label: 'an unavailable service', outcome: { kind: 'unavailable' } as const },
+    { label: 'a refused token', outcome: { kind: 'token-refused' } as const },
+  ])("[rb-176.3] an older window's request ending in $label does not shorten a named wait", async ({
+    outcome,
+  }) => {
+    const { r, endOlder } = await twoWindows({ kind: 'unavailable', retryAfterMs: 3_600_000 });
+    await endOlder(outcome);
+    r.clock.ms = START + DEFAULT_HOLD_MS + 1;
+    expect(await r.handler(true)).toStrictEqual(UNAVAILABLE);
+    expect(r.ticket).toHaveBeenCalledTimes(2);
+    await expectHeldThrough(r, 3_600_000 - 1);
+  });
+
+  it('[rb-176.3] a later failure that names a longer wait lengthens a running hold', async () => {
+    const { r, endOlder } = await twoWindows({ kind: 'unavailable' });
+    await endOlder({ kind: 'unavailable', retryAfterMs: 7_000 });
+    await expectHeldThrough(r, 7_000 - 1);
+  });
+
+  it('[rb-176.3] a shorter wait that ends later than the running hold replaces it', async () => {
+    const { r, endOlder } = await twoWindows({ kind: 'unavailable', retryAfterMs: 3_000 });
+    r.clock.ms = START + 1_500;
+    await endOlder({ kind: 'unavailable' });
+    await expectHeldThrough(r, 1_500 + DEFAULT_HOLD_MS - 1);
+  });
+
+  it.each([
+    { label: 'ended', at: START + 7_000 },
+    { label: 'began after the time the clock was set back to', at: START - 5_000 },
+  ])('[rb-176.3] a failure sets its own hold when the last one $label', async ({ at }) => {
+    const r = await failed({ kind: 'unavailable', retryAfterMs: 7_000 });
+    r.clock.ms = at;
+    r.ticket.mockResolvedValueOnce({ kind: 'unavailable' });
+    expect(await r.handler(true)).toStrictEqual(UNAVAILABLE);
+    expect(r.ticket).toHaveBeenCalledTimes(2);
+    await expectHeldThrough(r, at - START + DEFAULT_HOLD_MS - 1);
+  });
+
+  // --- the sign-in is released once a world has had its token ---
+
+  it('[rb-176.3] releases the sign-in once, when its token has come and not before', async () => {
+    const { r, call, go } = await waitingIn('token');
+    expect(r.release).not.toHaveBeenCalled();
+    go();
+    expect(await call).toStrictEqual(ticketAnswer(1));
+    expect(r.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('[rb-176.3] releases the sign-in before it asks for the ticket', async () => {
+    const r = ticketRig();
+    const order: string[] = [];
+    r.release.mockImplementation(() => {
+      order.push('release');
+    });
+    r.ticket.mockImplementationOnce(async () => {
+      order.push('ticket');
+      return { kind: 'ticket', ticket: ticketNamed(1) };
+    });
+    expect(await r.handler(true)).toStrictEqual(ticketAnswer(1));
+    expect(order).toEqual(['release', 'ticket']);
+  });
+
+  it.each(CHANGES)('[rb-176.3] releases the sign-in once when $change during token', async ({
+    next,
+  }) => {
+    const { r, call, go } = await waitingIn('token');
+    r.window.world = next;
+    go();
+    expect(await call).toStrictEqual(NONE);
+    expect(r.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('[rb-176.3] leaves the sign-in to an official window opened during token', async () => {
+    const { r, call, go } = await waitingIn('token');
+    r.window.world = plainWorld('official', TLS_URI, { official: true });
+    go();
+    expect(await call).toStrictEqual(NONE);
+    expect(r.release).not.toHaveBeenCalled();
+    expect(r.ticket).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'steam-not-running',
+    'refused',
+    'unavailable',
+    'none',
+  ] as const)('[rb-176.3] releases the sign-in once when it answered %s', async (kind) => {
+    const r = ticketRig();
+    r.token.mockResolvedValue({ kind });
+    await r.handler(true);
+    expect(r.release).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { label: 'an untrusted caller', trusted: false, world: PINNED_WORLD },
+    { label: 'a window with no name', trusted: true, world: plainWorld('local', LOOPBACK_URI) },
+    {
+      label: 'an official window',
+      trusted: true,
+      world: plainWorld('official', TLS_URI, { official: true }),
+    },
+  ])('[rb-176.3] releases no sign-in for $label', async ({ trusted, world }) => {
+    const r = ticketRig(world);
+    expect(await r.handler(trusted)).toStrictEqual(NONE);
+    expect(r.release).not.toHaveBeenCalled();
+  });
+
+  it('[rb-176.3] releases no sign-in for a call answered from the hold', async () => {
+    const r = await failed({ kind: 'unavailable' });
+    r.release.mockClear();
+    expect(await r.handler(true)).toStrictEqual(UNAVAILABLE);
+    expect(r.release).not.toHaveBeenCalled();
+  });
+
+  it.each(CHANGES)('[rb-176.3] releases no sign-in when $change during ready', async ({ next }) => {
+    const { r, call, go } = await waitingIn('ready');
+    r.window.world = next;
+    go();
+    expect(await call).toStrictEqual(NONE);
+    expect(r.release).not.toHaveBeenCalled();
+  });
+
+  it('[rb-176.3] releases the sign-in once for many calls that share one answer', async () => {
+    const r = ticketRig();
+    await Promise.all(Array.from({ length: 5 }, () => r.handler(true)));
+    expect(r.token).toHaveBeenCalledTimes(1);
+    expect(r.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('[rb-176.3] releases the sign-in again after each later token', async () => {
+    const r = ticketRig();
+    await r.handler(true);
+    await r.handler(true);
+    expect(r.token).toHaveBeenCalledTimes(2);
+    expect(r.release).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('namingReady (rb-176)', () => {
+  const LIMIT_MS = 10_000;
+  type Naming = { readonly world: OpenedAddress; readonly settled: Promise<unknown> };
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A `ready` over a telling the test can change. */
+  function readyRig(first?: Naming) {
+    const telling: { now: Naming | undefined } = { now: first };
+    return { telling, ready: namingReady({ naming: () => telling.now, limitMs: LIMIT_MS }) };
+  }
+
+  /** What became of `promise`, readable at any time. */
+  function watch(promise: Promise<void>): { state: string } {
+    const seen = { state: 'pending' };
+    promise.then(
+      () => {
+        seen.state = 'resolved';
+      },
+      () => {
+        seen.state = 'rejected';
+      },
+    );
+    return seen;
+  }
+
+  const never = (): Promise<unknown> => new Promise(() => undefined);
+  /** Let `ms` pass, and every microtask run. */
+  const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+  it.each([
+    { label: 'no window is being told its name', naming: undefined },
+    {
+      label: 'another window at the same address is being told its name',
+      naming: { world: { ...OWN_WORLD }, settled: never() },
+    },
+  ])('[rb-176.1] does not wait when $label', async ({ naming }) => {
+    const seen = watch(readyRig(naming).ready(OWN_WORLD));
+    await pass(0);
+    expect(seen.state).toBe('resolved');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    { how: 'succeeded', fails: false },
+    { how: 'failed', fails: true },
+  ])("[rb-176.1] waits until the window's own naming has $how", async ({ fails }) => {
+    const told = deferred<void>();
+    const settled = told.promise.then(() => {
+      if (fails) throw new Error('not told (test)');
+    });
+    const seen = watch(readyRig({ world: OWN_WORLD, settled }).ready(OWN_WORLD));
+    await pass(LIMIT_MS - 1);
+    expect(seen.state).toBe('pending');
+    told.resolve(undefined);
+    await pass(0);
+    expect(seen.state).toBe('resolved');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('[rb-176.1] waits no longer than the limit for a naming that never settles', async () => {
+    const seen = watch(readyRig({ world: OWN_WORLD, settled: never() }).ready(OWN_WORLD));
+    await pass(LIMIT_MS - 1);
+    expect(seen.state).toBe('pending');
+    await pass(1);
+    expect(seen.state).toBe('resolved');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('[rb-176.1] reads the naming under way at each call', async () => {
+    const { telling, ready } = readyRig();
+    await ready(OWN_WORLD);
+    telling.now = { world: OWN_WORLD, settled: never() };
+    const seen = watch(ready(OWN_WORLD));
+    await pass(0);
+    expect(seen.state).toBe('pending');
   });
 });
