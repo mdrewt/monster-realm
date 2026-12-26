@@ -1537,9 +1537,14 @@ export function connect(opts: ConnectionOptions): Connection {
   async function resolveCredential(): Promise<ConnectCredential> {
     if (forcedAnon) return { kind: 'anon', token: auth.tokenForNextAttempt() };
     if (opts.signIn === 'shell') {
+      const gen = buildGen;
       const outcome = await shellAccountAnswer();
-      consecutiveTransientErrors =
-        outcome.kind === 'unavailable' ? consecutiveTransientErrors + 1 : 0;
+      // An attempt superseded while the shell answered is dropped by its caller, so its answer
+      // counts toward nothing.
+      if (gen === buildGen) {
+        consecutiveTransientErrors =
+          outcome.kind === 'unavailable' ? consecutiveTransientErrors + 1 : 0;
+      }
       return decideShellCredential(outcome, consecutiveTransientErrors);
     }
     const attemptGateOpen = mayReachOidc({

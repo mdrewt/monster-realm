@@ -222,9 +222,9 @@ function officialServer() {
   }
   const local = parsed?.hostname === 'localhost' || parsed?.hostname === '127.0.0.1';
   const reached = parsed?.protocol === 'https:' || (parsed?.protocol === 'http:' && local);
-  if (parsed === undefined || parsed.origin !== issuer || !reached) {
+  if (parsed === undefined || parsed.origin !== issuer || !reached || parsed.port === '0') {
     refuse(
-      'MR_OFFICIAL_ISSUER must be an origin as a URL parser writes it, https:// or http:// on localhost or 127.0.0.1',
+      'MR_OFFICIAL_ISSUER must be an origin as a URL parser writes it, https:// or http:// on localhost or 127.0.0.1, and not on port 0',
     );
   }
   if (!/^[A-Za-z0-9._-]{1,64}$/.test(clientId)) {

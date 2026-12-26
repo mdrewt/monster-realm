@@ -44,6 +44,8 @@ export interface ExchangeResponse {
   readonly status: number;
   readonly headers: { get(name: string): string | null };
   text(): Promise<string>;
+  /** Give up a body the exchange does not read. */
+  discard?(): void;
 }
 
 export interface ExchangeDeps {
@@ -117,13 +119,13 @@ async function askForToken(
     return { kind: 'unavailable' };
   }
   const status = response.status;
-  if (status === 429) {
-    const wait = retryAfterMs(response.headers.get('retry-after'));
+  if (status !== 200 && status !== 400) {
+    response.discard?.();
+    const wait = status === 429 ? retryAfterMs(response.headers.get('retry-after')) : undefined;
     return wait === undefined
       ? { kind: 'unavailable', status }
       : { kind: 'unavailable', status, retryAfterMs: wait };
   }
-  if (status !== 200 && status !== 400) return { kind: 'unavailable', status };
   let body: string;
   try {
     body = await response.text();
@@ -162,6 +164,52 @@ export async function exchangeTicket(
   }
 }
 
+/** The part of a `fetch` response `boundedFetch` reads. */
+interface FetchedResponse {
+  readonly status: number;
+  readonly headers: { get(name: string): string | null };
+  readonly body: ReadableStream<Uint8Array> | null;
+}
+
+/** The text of `body`, read no further than `BODY_MAX_CHARS` bytes: a longer body is cancelled
+ *  and the read rejects. */
+async function boundedText(body: ReadableStream<Uint8Array> | null): Promise<string> {
+  if (body === null) return '';
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    bytes += value.byteLength;
+    if (bytes > BODY_MAX_CHARS) {
+      void reader.cancel().catch(() => undefined);
+      throw new Error('the answer is too long');
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
+/**
+ * `fetch` as the exchange asks through it: a body is read as it arrives and given up once it is
+ * longer than the exchange reads, so no answer of any size is held in memory whole, and a body the
+ * exchange does not read is cancelled, which frees its connection.
+ */
+export function boundedFetch(
+  fetch: (url: string, init: Parameters<ExchangeDeps['fetch']>[1]) => Promise<FetchedResponse>,
+): ExchangeDeps['fetch'] {
+  return async (url, init) => {
+    const response = await fetch(url, init);
+    return {
+      status: response.status,
+      headers: response.headers,
+      text: () => boundedText(response.body),
+      discard: () => void response.body?.cancel().catch(() => undefined),
+    };
+  };
+}
+
 /** The player's account token, signed in for and kept fresh. One session serves the app: the
  *  token is kept, in this process's memory alone, until it expires or the app ends. */
 export interface AccountSession {
@@ -196,7 +244,7 @@ function cancel(ticket: SteamTicket): void {
  *
  * A sign-in asks Steam for a ticket, exchanges it, and cancels the ticket once the exchange has
  * settled; one runs at a time and is given up after `SIGN_IN_LIMIT_MS` (an answer that comes
- * later is dropped). A token is answered while more than `LIVE_MARGIN_MS` of its life is left,
+ * later is dropped, except a refusal, which is held as any refusal is). A token is answered while more than `LIVE_MARGIN_MS` of its life is left,
  * and a live token is answered whatever a later sign-in said. A failed exchange is held: until
  * the hold ends the same failure is answered with no request (`REFUSED_HOLD_MS` for a refusal;
  * for no usable answer the wait the service named, else `UNAVAILABLE_HOLD_MS` doubled per
@@ -205,7 +253,8 @@ function cancel(ticket: SteamTicket): void {
  *
  * While a token is held and the session is not released, one timer asks for its replacement
  * `RENEW_LEAD_MS` before it expires, and again when a failure's hold ends, for as long as the
- * held token is live.
+ * held token is live. Each `token()` call sets that timer again from the clock, so a clock that
+ * ran ahead of it (the machine slept) is caught up with at the page's next ask.
  */
 export function createAccountSession(deps: {
   steamTicket(): Promise<SteamTicket | undefined>;
@@ -250,6 +299,12 @@ export function createAccountSession(deps: {
     }
   }
 
+  function holdRefusal(now: number): void {
+    hold = { kind: 'refused', from: now, ms: REFUSED_HOLD_MS };
+    unavailableRun = 0;
+    deps.log('account sign-in: refused');
+  }
+
   function settle(outcome: SignIn, timedOut: boolean): void {
     const now = deps.now();
     steamRetryAt = undefined;
@@ -261,9 +316,7 @@ export function createAccountSession(deps: {
       clearTimeout(timer);
       timer = undefined;
     } else if (outcome.kind === 'refused') {
-      hold = { kind: 'refused', from: now, ms: REFUSED_HOLD_MS };
-      unavailableRun = 0;
-      deps.log('account sign-in: refused');
+      holdRefusal(now);
     } else if (outcome.kind === 'unavailable') {
       const doubled = UNAVAILABLE_HOLD_MS * 2 ** Math.min(unavailableRun, 30);
       const longest =
@@ -288,7 +341,8 @@ export function createAccountSession(deps: {
         resolve({ kind: 'unavailable' });
       }, SIGN_IN_LIMIT_MS);
     });
-    const run = Promise.race([ticketForToken(() => over), limit]).then((outcome) => {
+    const work = ticketForToken(() => over);
+    const run = Promise.race([work, limit]).then((outcome) => {
       clearTimeout(limitTimer);
       flight = undefined;
       settle(outcome, over);
@@ -296,13 +350,22 @@ export function createAccountSession(deps: {
       return outcome;
     });
     flight = run;
+    // The account service counted a refusal whenever it is heard of, so one that comes after the
+    // limit is held too.
+    void work.then((late) => {
+      if (!over || late.kind !== 'refused') return;
+      holdRefusal(deps.now());
+      arm();
+    });
     return run;
   }
 
-  /** Arm the one renewal timer for the held token, when none is armed and none is due to be. */
+  /** Set the one renewal timer for the held token from the clock as it reads now. */
   function arm(): void {
     const now = deps.now();
-    if (released || timer !== undefined || flight !== undefined || !live(now)) return;
+    clearTimeout(timer);
+    timer = undefined;
+    if (released || flight !== undefined || !live(now)) return;
     let at = (held?.expiresAt ?? now) - RENEW_LEAD_MS;
     if (hold !== undefined && holding(now)) at = Math.max(at, hold.from + hold.ms);
     if (steamRetryAt !== undefined) at = Math.max(at, steamRetryAt);
@@ -345,4 +408,16 @@ export function createAccountSession(deps: {
       timer = undefined;
     },
   };
+}
+
+/**
+ * Sign the player in for a window opened on the official server: the token is asked for at once,
+ * so it is there when the page asks, and it is renewed until the window closes.
+ */
+export function keepSignedIn(
+  session: AccountSession,
+  window: { once(event: 'closed', listener: () => void): unknown },
+): void {
+  void session.token();
+  window.once('closed', () => session.release());
 }

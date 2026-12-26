@@ -89,7 +89,13 @@ import {
 import { APP_HOST } from './origin';
 import { isTokenShaped, nodeConnect, openOwnerSession } from './publish';
 import { initSteam, type SteamBinding, type SteamClient, steamTickets } from './steam';
-import { type AccountSession, createAccountSession, exchangeTicket } from './steamTicket';
+import {
+  type AccountSession,
+  boundedFetch,
+  createAccountSession,
+  exchangeTicket,
+  keepSignedIn,
+} from './steamTicket';
 import { chromiumSwitches } from './switches';
 import {
   PIN_REFUSED,
@@ -418,7 +424,10 @@ function officialAccount(
       connect: () => initSteam({ appIdText: readAppId(), load: loadSteam, overlay: false }),
     }),
     exchange: (ticketHex) =>
-      exchangeTicket({ issuer, clientId, fetch: (url, init) => fetch(url, init) }, ticketHex),
+      exchangeTicket(
+        { issuer, clientId, fetch: boundedFetch((url, init) => fetch(url, init)) },
+        ticketHex,
+      ),
     now: () => Date.now(),
     log: (line) => console.error(line),
   });
@@ -950,9 +959,7 @@ function main(): void {
     busy: worldBusy,
     open: (opened) => {
       const win = openGame(opened);
-      // Asked for now, so the token is there when the page asks; renewed while the window lives.
-      void account?.token();
-      win.on('closed', () => account?.release());
+      if (account !== undefined) keepSignedIn(account, win);
     },
   });
   const accountToken = accountTokenHandler({
