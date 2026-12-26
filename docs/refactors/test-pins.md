@@ -47,30 +47,27 @@ enough to match one test in that file. Counts are those of commit `485e8bca`.
 | Fact | Literal sites |
 |---|---|
 | Overlay ids (16) | the number at 36 assertion sites in five files: `ui/overlayRegistry.test.ts` 19, `ui/overlayA11y.test.ts` 6, `ui/overlayA11yWiring.test.ts` 5, `ui/a11yCopy.test.ts` 4, `ui/announcements.test.ts` 2, and once more in `ui/contextStack.test.ts`; numbers worked out from it by hand (15, 48, 64, 180) in the first, and (14, 15, 17, 23, 48, 51, 272) in `ui/contextStack.test.ts` |
-| Catalog keys (543) | 12 sites in six tests of `ui/i18n/catalog.test.ts`, beside the roster that already fixes it |
 | Subscription batch (29) | 3 sites in `net/connection.runtime.test.ts`, beside the exact roster in `net/connection.test.ts` |
 | Help entries (16) | 5 sites in `main.help.test.ts`, 4 in `ui/helpView.test.ts`, 4 in `ui/helpModel.test.ts` |
 | Command kinds (36: 10 safe, 26 refused) | 4 sites in `ui/battlePolicy.test.ts`, 6 in `ui/contextStack.test.ts` |
 | Menu root rows (8) | the same eight-key array written out in five test files, and the numbers 8 and 7 at 15 sites in five |
 
-Of the last 300 commits on `master` (`git log -300 --name-only`), 63 changed
-`ui/i18n/catalog.test.ts`; nine of the ten most recent changed the key count, in nine to twelve
-places each, and three of the ten added no test. 27 changed `ui/i18n/catalogParity.test.ts`; of
-the twelve most recent, seven edited the hand list of the keys `main.ts` resolves and four the
-hand list of the files that import the resolver. Ten changed `ui/contextStack.test.ts` and left
-`ui/contextStack.ts` alone; six of them moved the command counts. Eight titles state a count
-their bodies do not assert: 18 overlays above 16 in `ui/overlayA11y.test.ts` (twice) and
-`ui/overlayA11yWiring.test.ts`, 15 safe commands above 10 in `ui/contextStack.test.ts`, and 511
-keys (twice) and 527 keys (twice) above 543 in `ui/i18n/catalog.test.ts`. Nothing checks a title.
+Of the last 300 commits on `master` (`git log -300 --name-only`), 27 changed
+`ui/i18n/catalogParity.test.ts`; of the twelve most recent, seven edited the hand list of the keys
+`main.ts` resolves and four the hand list of the files that import the resolver. Ten changed
+`ui/contextStack.test.ts` and left `ui/contextStack.ts` alone; six of them moved the command
+counts. Four titles state a count their bodies do not assert: 18 overlays above 16 in
+`ui/overlayA11y.test.ts` (twice) and `ui/overlayA11yWiring.test.ts`, and 15 safe commands above 10
+in `ui/contextStack.test.ts`. Nothing checks a title.
 
 A build run may add a pin file to its own file list when a measurement proves the need and no
 unmerged slice holds the file. That spares the spec author the list and leaves the rest:
 
 - **The edits.** One overlay is still about 36 count sites in five files, plus the hand
-  arithmetic; one string is 12.
+  arithmetic.
 - **The serialization.** Two slices that name the same test file never run together, and a run
   that needs a file an unmerged slice holds stops. Every slice that adds a command names
-  `ui/contextStack.test.ts`; every slice that adds a string names `ui/i18n/catalog.test.ts`.
+  `ui/contextStack.test.ts`.
 - **The drift.** A count in a title or a comment is bumped by hand or goes stale.
 
 This plan does not remove a second cost of the same kind: a test that builds another module's
@@ -132,14 +129,13 @@ nothing. `indexShell.smoke.test.ts` and `main.dispatch.test.ts` loop over it;
 
 **Owner.** `ui/i18n/catalog.test.ts` › "ts-6b-9 the en a11y.* values are byte-identical": the
 `a11y.*` key set of both catalogs equals its hand table, which also states each English name
-(rule 3). Its describe title loses the count.
+(rule 3).
 
 **Protected:** accessibility. **Defect to re-create.** Add an `a11y.*` key to the union and both
 catalogs; the owner goes red.
 
 | Test | Asserts of this fact | Disposition |
 |---|---|---|
-| `ui/i18n/catalog.test.ts` › "ts-6b-9 the en a11y.* values are byte-identical" | its own table has 17 rows; at least 15 French names differ from the English | delete the 17; survivor: the same test's key-set equality. The floor: derive (the table's size less its two named cognates) |
 | `ui/a11yCopy.test.ts` › "a11yCopy is exactly the a11y.* entries of CATALOG_EN" | `a11yCopy` has 17 keys, and equals the `a11y.*` entries read from `CATALOG_EN` | delete the count; survivor: the same test's equality |
 | `ui/i18n/catalogParity.test.ts` › "m24s7 PARITY-01: I18N-26" | the parsed `A11yKey` union has 17 members | delete; survivor: the same test's comparison of the parsed total with `Object.keys(CATALOG_EN).length` |
 
@@ -190,7 +186,7 @@ missing from either is a compile error.
 
 **Owner.** `ui/i18n/catalog.test.ts` › "m24s3/21r-b/21r-b2 CAT-01": the keys equal the sorted hand
 roster `EXPECTED_KEYS`, every English value equals its row, and the parameterised keys are exactly
-those with sample parameters. Its title loses the count and the history of counts.
+those with sample parameters.
 
 The roster keeps its English values. A slice that adds a string already edits
 `ui/i18n/catalog.en.ts`, `ui/i18n/catalog.fr.ts` and `ui/i18n/messageIds.ts`, so the roster row
@@ -203,16 +199,7 @@ one key from the French catalog only; `ui/i18n/catalogParity.test.ts` ›
 
 | Test | Asserts of this fact | Disposition |
 |---|---|---|
-| `ui/i18n/catalog.test.ts` › "m24s3/21r-b/21r-b2 CAT-01" | `EXPECTED_KEYS` has 543 members | delete; survivor: the same test's equality with the catalog's keys |
-| `ui/i18n/catalog.test.ts` › "m24s1 CATALOG-SHAPE" | the keys equal `EXPECTED_KEYS` | delete; survivor: the owner. Its other assertions stay. The title loses the count history |
-| `ui/i18n/catalog.test.ts` › "the legacy ids keep their names in both catalogs" | 543 keys in en, in fr and in the roster; the keys equal `EXPECTED_KEYS` | own entity: it keeps its four ids. The three counts and the equality: delete; survivors: the owner, and `ui/i18n/catalogParity.test.ts` › "m24s7 PARITY-01: I18N-26" for the French key set. The title loses its count |
-| `ui/i18n/catalog.test.ts` › "the six raising ids that carried the retired Monsters section" | 543 keys in en and in fr | own entity: the ids it names as gone and as kept. The counts: delete; survivors: the owner, and `ui/i18n/catalogParity.test.ts` › "m24s7 PARITY-01: I18N-26" |
-| `ui/i18n/catalog.test.ts` › "the eleven ids that labelled the four views" | 543 keys in en and in fr | own entity. The counts: delete; survivors: the owner, and `ui/i18n/catalogParity.test.ts` › "m24s7 PARITY-01: I18N-26". The title loses its count |
-| `ui/i18n/catalog.test.ts` › "UIF15B.1 the six menu.social" | 543 keys in en and in fr | own entity. The counts: delete; survivors: the owner, and `ui/i18n/catalogParity.test.ts` › "m24s7 PARITY-01: I18N-26" |
-| `ui/i18n/catalog.test.ts` › "UIF15C.5 the six menu.options" | 543 keys in en and in fr | own entity. The counts: delete; survivors: the owner, and `ui/i18n/catalogParity.test.ts` › "m24s7 PARITY-01: I18N-26" |
-| `ui/i18n/catalog.test.ts` › "no English or French catalog value still names a retired mouse-only control" | the number of values its loop read equals a sum over the hand tables | delete: one per pass; survivor: the owner, which holds every key and value |
 | `ui/i18n/catalogParity.test.ts` › "m24s7 PARITY-01: I18N-26" | the parsed unions total `Object.keys(CATALOG_EN).length` | already derived |
-| `ui/i18n/resolver.test.ts` › "m24s1 RESOLVER-T:" | a snapshot of every plain `chrome.*` key and value | delete the snapshot; survivor: the owner, whose roster holds the same keys and values. Its loop (`t(key)` equals `CATALOG_EN[key]`) stays |
 | `tactics/strings.test.ts` › "BT11-1-STRINGS-ROSTER" and › "BT10-6-STRINGS-ROSTER" | its hand lists of `tactics.*` keys are in both catalogs, and the first holds that they are the whole namespace | own entity: the tactics module's own keys, edited by the slice that changes that module. Stays |
 
 ### The locale registry
@@ -220,7 +207,7 @@ one key from the French catalog only; `ui/i18n/catalogParity.test.ts` ›
 **Product value.** The keys of `CATALOGS` in `ui/i18n/resolver.ts`.
 
 **Owner.** `ui/i18n/resolver.test.ts` › "m24s1 RESOLVER-LOCALE": the registry's keys are exactly
-`en` and `fr`. Its title loses the count.
+`en` and `fr`.
 
 **Protected:** treated as protected (i18n parity). **Defect to re-create.** Register a third
 locale; the owner goes red.
@@ -253,7 +240,6 @@ order": ordered equality with a hand-written list. Its title loses the count.
 | `main.help.test.ts` › "UIF14.4 on the Encyclopedia ArrowDown walks the sixteen terms" | 16 terms, 16 of them distinct | derive both: `ENTRY_KEYS.length`. The title loses its count |
 | `main.help.test.ts` › "UIF14.5 A opens the entry under the cursor" | 16 rows behind the sheet | derive: `ENTRY_KEYS.length` |
 | `main.help.test.ts` › "clicking the Select chip opens the same two-tab Help" | 16 rows | derive: `ENTRY_KEYS.length` |
-| `ui/i18n/catalog.test.ts`, module scope, and › "UIF14.4 the other 34 plain Help ids" | `UIF14_ENTRY_KEYS`, the 16 keys written out to build 32 rows of the catalog roster; 34 ids; 16 distinct texts per kind | the list stays hand-written: it is part of the catalog owner's roster. The 34: delete; it counts the test's own list (rule 5). The distinctness check: derive (`UIF14_ENTRY_KEYS.length`). The title loses its counts |
 | `ui/screens/helpScreen.test.ts` › "UIF14.1 HELP_LAYOUT is a tabs layout" | the Encyclopedia's items equal `ENTRY_KEYS` | already derived. The title loses its count |
 
 ### Subscription batch
@@ -357,9 +343,6 @@ the unions, the purity read of `ui/overlayRegistry.test.ts`, and the scan of `cl
 |---|---|---|
 | `ui/i18n/catalogParity.test.ts` › "m24s7/21r-b PARITY-02: I18N-27": the two lists of the literal keys `main.ts` resolves, one per binding | `main.ts`, through the scan | delete (rule 6): the lists restate what the scan measured. Survivor: `ui/i18n/catalogParity.test.ts` › "m24s7 PARITY-02: fixtures", which proves alias and two-binding resolution on fixtures |
 | `ui/i18n/catalogParity.test.ts` › "m24s7/21r-b PARITY-02: I18N-27": the list of the files that import the resolver | every non-test file under `client/src`, through the scan | replace first: the list is the only check that the walk reaches every directory. `ui/i18n/catalogParity.test.ts` › "m24s7 PARITY-02: fixtures" gains a fixture tree with a file two directories down, run through the same walk, and is watched red on a walk that does not descend; then the list goes. The title loses its file count |
-| `ui/i18n/catalog.test.ts` › "m24s1 SHAPE-01" and the same scan inside › "m24s3 CAT-02" | `ui/i18n/catalog.en.ts`, for a `// @desc:` comment beside every entry | delete both: the fact is asserted three times. Survivor: `ui/i18n/catalogShape.test.ts` › "m24s6 SHAPE-01: I18N-24", which reads every registered catalog |
-| `ui/i18n/catalog.test.ts` › "m24s1 CATALOG-SHAPE" | `ui/i18n/catalog.en.ts`, for its entry-line count and for one `satisfies Catalog` and one `Object.freeze(` | delete the three reads; survivors: the same test's `Object.isFrozen(CATALOG_EN)`, and the owner of the catalog keys for an entry the type does not know |
-| `ui/i18n/catalog.test.ts` › "m24s1 SHAPE-06" | every `catalog.<tag>.ts`, for `oneOther(` | delete the read of the real catalogs: the fact is asserted twice. Survivor: `ui/i18n/catalogShape.test.ts` › "m24s6 SHAPE-06: I18N-33". Its two fixture assertions stay |
 | `ui/overlayRegistry.test.ts` › "OR-MANIFEST-COMPLETE BITES" | the names of the `ui/*View.ts` files | stays, re-pointed if the views move. It is the only protection of an accessibility behaviour: a view file outside the registry opens with no accessible name, focus anchor or exclusion, and only a directory listing finds a file that nothing imports |
 | `ui/overlayA11yWiring.test.ts`, every test | `client/index.html` and `client/src/styles.css`, loaded as the document the real views run on | not a pin: the files are the fixture, and the assertions are on the DOM and on computed style |
 
@@ -397,8 +380,7 @@ registry's count from any other title in the files it edits, and rewrites the co
 make false (a note that a list is hand-written, a count in a comment). The slice for a line
 deletes that line, and the slice that deletes the last line deletes this file.
 
-1. Catalog keys: `client/src/ui/i18n/catalog.test.ts`, `client/src/ui/i18n/resolver.test.ts`. It also takes that first file's rows of "The accessible-name keys" (and that section's owner title), "Help entries" and "Pins that read source text", and the title of the locale registry's owner.
-2. The catalog scan's hand lists and the locale registry: `client/src/ui/i18n/catalogParity.test.ts`, `client/src/ui/i18n/catalogShape.test.ts`, `docs/refactors/client-shell.md`. It takes those files' rows of "Pins that read source text", "The accessible-name keys" and "The locale registry".
+2. The catalog scan's hand lists and the locale registry: `client/src/ui/i18n/catalogParity.test.ts`, `client/src/ui/i18n/catalogShape.test.ts`, `docs/refactors/client-shell.md`. It takes those files' rows of "Pins that read source text", "The accessible-name keys" and "The locale registry", and drops the pointer to `ui/i18n/catalog.test.ts` from the comment on the `stripComments` import of `client/src/ui/i18n/catalogShape.test.ts`: that file imports no stripper.
 3. Command kinds and their battle policy: `client/src/ui/battlePolicy.test.ts`, `client/src/ui/contextStack.test.ts`.
 4. Overlay ids: `client/src/ui/overlayRegistry.test.ts`, `client/src/ui/overlayA11y.test.ts`, `client/src/ui/overlayA11yWiring.test.ts`, `client/src/ui/a11yCopy.test.ts`, `client/src/ui/announcements.test.ts`. It also takes the `ui/a11yCopy.test.ts` row of "The accessible-name keys".
 5. Frame ids: `client/src/ui/contextStack.test.ts`, `client/src/ui/screens/index.test.ts`, `client/src/input/router.test.ts`.
