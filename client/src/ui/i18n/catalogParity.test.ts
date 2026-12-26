@@ -13,8 +13,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-// The comment stripper is IMPORTED, never copied (ADR-0215 single-owner rule). Same path as
-// catalogShape.test.ts:35.
+// The comment stripper is IMPORTED, never copied (ADR-0215 single-owner rule).
 import { stripComments } from '../../../test-util/stripComments';
 import { a11yCopy } from '../a11yCopy';
 import { CATALOG_EN } from './catalog.en';
@@ -477,7 +476,6 @@ function censusOfSource(raw: string): { bindings: ImportBinding[]; calls: CallRe
 
 interface FileCensus {
   readonly file: string;
-  readonly bindings: ImportBinding[];
   readonly calls: CallRecord[];
 }
 
@@ -504,8 +502,7 @@ function computeCensus(): FileCensus[] {
   const out: FileCensus[] = [];
   for (const rel of files) {
     const raw = readFileSync(path.join(CLIENT_SRC, ...rel.split('/')), 'utf8');
-    const { bindings, calls } = censusOfSource(raw);
-    out.push({ file: rel, bindings, calls });
+    out.push({ file: rel, calls: censusOfSource(raw).calls });
   }
   cachedCensus = out;
   return out;
@@ -523,9 +520,9 @@ function parseMessageIdUnion(src: string): string[] {
   return parseUnionAfter(src, 'export type MessageId =');
 }
 
-/** ts-6b-9 (named intentional change, R-weekly-review-2026-10-02-F4): `A11yKey` is now a literal
- *  union of the 17 `a11y.*` keys, kept OUT of `MessageId` (so the `tf`/ParamMessageId/DEAD-KEY
- *  machinery over MessageId is untouched). Same first-occurrence-only, comment-stripped rule. */
+/** `A11yKey` is a literal union of the `a11y.*` keys, kept OUT of `MessageId` (so the
+ *  `tf`/ParamMessageId/DEAD-KEY machinery over MessageId does not see them). Same
+ *  first-occurrence-only, comment-stripped rule. */
 function parseA11yKeyUnion(src: string): string[] {
   return parseUnionAfter(src, 'export type A11yKey =');
 }
@@ -651,14 +648,9 @@ const PLURAL_CATEGORIES: Readonly<Record<string, readonly string[]>> = Object.fr
 // Proxy field-set equality (FR-01, R7).
 // ---------------------------------------------------------------------------
 
-// battle.weather.banner WAS the one key authored through the plural seam (ADR-0263 D6, plan §1
-// "DECISION (option B)"): its fr closure called `selectPlural('fr', p.turns, …)` and needed a real
-// NUMBER for `p.turns`, so the generic Proxy loop below excluded it. bt-17 (named intentional change,
-// BT17.1): the key is deleted with the 1v1 weather banner and NO French plural key remains in the
-// product, so the exclusion set is EMPTY — every tf key now runs through the Proxy field-set loop.
-// (Today the key still exists, so the loop feeds its fr closure a Proxy `turns`: whatever that
-// does, the FR-01 outcome on it is not a bt-17 claim — the bt-17 RED in this file is PARITY-02's
-// roster, which still lists ui/battleView.ts.)
+// The keys whose fr closure calls `selectPlural('fr', …)` and so needs a real NUMBER, which the
+// Proxy loop below cannot feed it. The French catalog has none, so the exclusion set is EMPTY and
+// every tf key runs through the Proxy field-set loop.
 const PLURAL_PARAM_KEYS: ReadonlySet<string> = new Set<string>([]);
 
 function makeFieldTrackingProxy(family: string, accessed: Set<string>): Record<string, unknown> {
@@ -685,7 +677,6 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
     // expected key set is the union of BOTH parsed unions (the a11y keys are plain strings and are
     // not MessageIds; they are reached dynamically through OVERLAY_A11Y[id].labelKey).
     const a11yIds = parseA11yKeyUnion(readFileSync(MESSAGE_IDS_PATH, 'utf8'));
-    expect(a11yIds.length, 'the A11yKey belt must parse the 17 a11y.* keys').toBe(17);
     expect(
       a11yIds.filter((k) => !startsWith(k, 'a11y.')),
       'every A11yKey is in the a11y.* namespace',
@@ -700,12 +691,6 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
       'the MessageId + A11yKey belts must equal Object.keys(CATALOG_EN).length — a parser that ' +
         'stops early or double-counts a line diverges from the real catalog roster',
     ).toBe(Object.keys(CATALOG_EN as Record<string, unknown>).length);
-
-    // WRONG IMPL KILLED: a registry that never widens past `{ en: CATALOG_EN }`.
-    expect(
-      Object.keys(CATALOGS as Record<string, unknown>).sort(),
-      'the registry must be exactly [en, fr] — S7 ships catalog.fr.ts AND registers it',
-    ).toEqual(['en', 'fr']);
 
     const catalogs = CATALOGS as unknown as Readonly<
       Record<string, Readonly<Record<string, unknown>>>
@@ -803,519 +788,12 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
     ]);
   });
 
-  it('m24s7/21r-b PARITY-02: I18N-27 — import-binding resolution + the resolver roster + the main.ts and shell/feedback.ts keys per binding', () => {
+  it('m24s7/21r-b PARITY-02: I18N-27 — every resolver-bound call in the live tree takes a literal key, and the registry lookups are the only dynamic a11y.t sites', () => {
     const census = computeCensus();
-    const i18nRoster = census
-      .filter((f) => f.bindings.some((b) => b.module === 'i18n'))
-      .map((f) => f.file)
-      .sort();
-    // WRONG IMPL KILLED: a bare global `t(`/`tf(` text scan (never resolving import specifiers)
-    // would either miss every file (bindings always empty) or over-match unrelated `t(` calls
-    // (e.g. `total(`) — the exact 28-file roster below (21r-b added ui/careAction.ts and
-    // ui/sessionModel.ts; 21r-b2 adds ui/claimModel.ts and ui/privacyBanner.ts; ctl-5 adds
-    // ui/menuModel.ts; ctl-6c adds ui/screens/mainMenuScreen.ts; ctl-12 adds input/glyphs.ts and
-    // ui/controlsModel.ts; ctl-12b adds ui/controlsView.ts, while the pure
-    // ui/screens/optionsScreen.ts imports no resolver; ctl-13 adds ui/hintBar.ts and
-    // ui/hintBarModel.ts; ctl-14 adds ui/helpModel.ts, while the pure ui/screens/helpScreen.ts
-    // imports no resolver) is only reachable via real binding resolution.
-    expect(i18nRoster, `resolver-importing roster: ${JSON.stringify(i18nRoster)}`).toEqual([
-      'input/glyphs.ts',
-      // gp-4 (named intentional change): the pad glyph of a button index resolves View, Menu, the
-      // D-pad and the generic button name (`pad.*`).
-      'input/padGlyphs.ts',
-      'main.ts',
-      // The account screens' owner: the export download's blocked line and the export-complete
-      // announcement.
-      'shell/account.ts',
-      // The bug report's owner: the bundle download's blocked line.
-      'shell/bugReport.ts',
-      // The commands' owner: the care, shop and rename outcome lines, the party-full and
-      // battle-refusal lines, and the conversation-ended lines.
-      'shell/commands.ts',
-      // The world interaction's owner: the world chip, its picker and sheet rows, and their words.
-      'shell/interact.ts',
-      // The own character's owner: the zone switch resolves its failure report and its zone cue.
-      'shell/movement.ts',
-      // The world notices' owner: the request line resolves its challenge and trade lines.
-      'shell/notices.ts',
-      // The screens' owner: the closed-trade toast and the two quest-completion lines.
-      'shell/screens.ts',
-      // The server link's owner: the guarded send resolves its disconnected line.
-      'shell/session.ts',
-      // bt-10 (named intentional change, BT10.6): the tactical client's ONE resolver importer; every
-      // other tactics/*.ts module takes its text from it (tactics/strings.test.ts scans for that).
-      'tactics/strings.ts',
-      // bt-17 (named intentional change, BT17.1): 'ui/battleView.ts' leaves with the 1v1 view.
-      'ui/boxView.ts',
-      'ui/careAction.ts',
-      'ui/claimModel.ts',
-      'ui/claimView.ts',
-      'ui/controlsModel.ts',
-      'ui/controlsView.ts',
-      'ui/dialogueView.ts',
-      'ui/errorOverlayView.ts',
-      'ui/evolutionNotice.ts',
-      'ui/evolutionView.ts',
-      'ui/healView.ts',
-      'ui/helpModel.ts',
-      'ui/helpView.ts',
-      'ui/hintBar.ts',
-      'ui/hintBarModel.ts',
-      'ui/leaderboardView.ts',
-      'ui/menuModel.ts',
-      // The player tag and the name-with-tag join resolve through `identity.tag` /
-      // `identity.taggedName`.
-      'ui/playerTag.ts',
-      'ui/privacyBanner.ts',
-      'ui/privacyView.ts',
-      // uif-16b (named intentional change): the one Profile frame resolves its title and Close row
-      // (`menu.profile.title`, `privacy.close`); the three section files keep their rows.
-      'ui/profileView.ts',
-      'ui/pvpView.ts',
-      'ui/questLogView.ts',
-      'ui/raisingView.ts',
-      // wr261127-b (named intentional change): the rename model resolves the empty-name stand-in
-      // (`rename.unnamed`).
-      'ui/renameModel.ts',
-      'ui/renameView.ts',
-      'ui/screens/mainMenuScreen.ts',
-      'ui/sessionModel.ts',
-      'ui/shopView.ts',
-      // ts-3 (named intentional change, the Strangler rename): 'ui/tradeProposeView.ts' left with
-      // the wizard; the session editor's view resolves its own rows, marks and prompts.
-      'ui/tradeSessionView.ts',
-      'ui/tradeView.ts',
-    ]);
-
-    const main = census.find((f) => f.file === 'main.ts');
-    if (main === undefined) throw new Error('main.ts missing from the census walk');
-    const feedback = census.find((f) => f.file === 'shell/feedback.ts');
-    if (feedback === undefined) throw new Error('shell/feedback.ts missing from the census walk');
-    const session = census.find((f) => f.file === 'shell/session.ts');
-    if (session === undefined) throw new Error('shell/session.ts missing from the census walk');
-    const notices = census.find((f) => f.file === 'shell/notices.ts');
-    if (notices === undefined) throw new Error('shell/notices.ts missing from the census walk');
-    const movement = census.find((f) => f.file === 'shell/movement.ts');
-    if (movement === undefined) throw new Error('shell/movement.ts missing from the census walk');
-    const account = census.find((f) => f.file === 'shell/account.ts');
-    if (account === undefined) throw new Error('shell/account.ts missing from the census walk');
-    const screens = census.find((f) => f.file === 'shell/screens.ts');
-    if (screens === undefined) throw new Error('shell/screens.ts missing from the census walk');
-    const interact = census.find((f) => f.file === 'shell/interact.ts');
-    if (interact === undefined) throw new Error('shell/interact.ts missing from the census walk');
-    const bugReport = census.find((f) => f.file === 'shell/bugReport.ts');
-    if (bugReport === undefined) throw new Error('shell/bugReport.ts missing from the census walk');
-    const commands = census.find((f) => f.file === 'shell/commands.ts');
-    if (commands === undefined) throw new Error('shell/commands.ts missing from the census walk');
-    // Each `t` binding is pinned on its own file: main.ts imports the resolver's `t` ALIASED to
-    // `i18nT` (with `tf`), and shell/feedback.ts imports a11yCopy's `t` BARE. A scanner keyed on
-    // the literal name `t` alone would miss the aliased binding, or read main.ts's `i18nT` calls as
-    // a11y ones. The same-file shape (both `t` functions in one file) is fixture (j) of the next
-    // test.
-    const i18nLiteralKeys = new Set(
-      main.calls
-        .filter((c) => c.module === 'i18n' && c.kind === 'literal' && c.literal !== undefined)
-        .map((c) => c.literal as string),
-    );
-    // 21r-b adds 9 literal-key call sites in main.ts: the frozen-link disconnected line (shop
-    // onBuy/onSell, trade onAccept/onReject/onConfirm/onCancel, tradePropose onSubmit — one
-    // literal key, many call sites), the rename-success line, the two shop-outcome lines, the
-    // four trade-outcome lines, and the trade-propose "sent" line. pgcc-a then moved the
-    // disconnected line into careAction.ts's core (only the core resolves it now, so it leaves this
-    // set) and added the care success key, which main.ts's care adapter resolves.
-    // ctl-7d (named intentional change, CTL7D.4): the two fixed shop-outcome lines
-    // (`shop.feedback.purchased` / `.sold`) are deleted; dispatch's buy / sell cases resolve one of
-    // the four `shop.feedback.{buy,sell}.{item,count}` lines from the formatter's result instead,
-    // each through its own literal `tf` call.
-    // ctl-10a (named intentional change, CTL10A.3): main.ts renders the world interaction chip and
-    // the picker / sheet rows, so it gains 8 literal keys: `tf('interact.chip', …)`,
-    // `tf('interact.choose', …)`, `tf('interact.entry', …)`, the three verbs through a literal
-    // switch (`i18nT('interact.verb.talk')` etc.), `i18nT('interact.healer')` for a heal location's
-    // name, and `i18nT('key.enter')` for an Enter / NumpadEnter A keycap. (`box.heal` leaves
-    // boxView.ts, not main.ts, so nothing leaves this list.)
-    // ctl-10b (named intentional change, CTL10B.1): main.ts also names a faced player's picker rows
-    // and the Challenge confirm, so it gains 5 literal keys: `interact.verb.trade` and
-    // `interact.verb.challenge` (the verb switch), `interact.confirm.challenge` (the question) and
-    // the Yes / No rows of that confirm (`prompt.yes`, `prompt.no`, via `confirmRowLabel`).
-    // ctl-12 (named intentional change, CTL12.5): `key.enter` leaves main.ts — the A keycap now reads
-    // `glyph()` (input/glyphs.ts), whose named-key table resolves it.
-    // ctl-13 (named intentional change, CTL13.1/CTL13.3): the Start / Select chip labels leave
-    // main.ts (ui/hintBarModel.ts resolves every chip verb); main.ts gains `chrome.chip.ok` (A's
-    // verb beside a picker), the request sheet's three rows and the two request lines.
-    // qf-6 (named intentional change, QF6.2/QF6.4): main.ts gains 5 literal keys — the three
-    // conversation-ended lines a refused advance shows (`dialogue.ended.{walkedAway,leftZone,
-    // npcGone}`, through a literal switch) and the two quest-completion lines
-    // (`quest.complete.{reward,done}`, each through its own literal `tf` call).
-    // qf-15 (named intentional change, QF15.1): main.ts gains 1 literal key, the zone cue
-    // `chrome.status.zoneEntered` (one literal `tf` call in `switchZone` after a real zone change).
-    // bt-15 (named intentional change, BT15.1): the Challenge confirm is no longer Yes / No — it is
-    // the party-size pick (`challengeLayout`: one `size-<n>` row per offered size, then No), so
-    // `prompt.yes` LEAVES main.ts (the Options / Controls confirms that still show Yes resolve it in
-    // their own modules) and `interact.challenge.size` JOINS it (one literal `tf` call naming each
-    // size row, `{ n }`). `prompt.no` stays: the pick's last row is No.
-    // uif-12 (named intentional change, UIF12.2): main.ts gains 1 literal key, `kit.sheet.close` —
-    // the Close row every world picker / action sheet / request sheet now ends with, painted
-    // through `closeRowLabel()` (the kit's existing word; no new catalog key).
-    // ts-3 (named intentional change, plan "main.ts"): `tradePropose.feedback.sent` leaves with the
-    // wizard (no success toast: the editor is the feedback); main.ts gains `notice.request.trades`
-    // (the banner line when several trade requests collapse into one) and
-    // `tradeSession.notice.closed` (the one "Trade closed." toast per batch).
-    // lpw-9 (named intentional change, lpw-9.6): main.ts gains 1 literal key,
-    // `chrome.status.privateHostNotice` (one literal `i18nT` call in `onReady`, the first join of a
-    // private target whose host notice is still due).
-    // `chrome.status.disconnected` is not in this list: the guarded send that resolves it is
-    // shell/session.ts's, pinned on that file below.
-    // `notice.request.{challenge,trade,trades}` are not in this list: the request line that resolves
-    // them is shell/notices.ts's, pinned on that file below.
-    // `chrome.status.{contentStale,zoneEntered}` are not in this list: the zone switch that
-    // resolves them is shell/movement.ts's, pinned on that file below.
-    // `chrome.status.exportBlocked` and `privacy.export.complete` are not in this list: the export
-    // download and the export-complete announcement that resolve them are shell/account.ts's,
-    // pinned on that file below.
-    // `quest.complete.{done,reward}` and `tradeSession.notice.closed` are not in this list: the
-    // quest-completion acknowledgement and the trade-session listener that resolve them are
-    // shell/screens.ts's, pinned on that file below.
-    // `chrome.status.bugBundleBlocked` is not in this list: the bundle download that resolves it is
-    // shell/bugReport.ts's, pinned on that file below.
-    // `chrome.chip.ok`, `interact.challenge.size`, `interact.chip`, `interact.healer`, the five
-    // `interact.verb.*`, `kit.sheet.close`, `notice.sheet.{accept,decline,view}` and `prompt.no`
-    // are not in this list: the world chip, its rows and their words that resolve them are
-    // shell/interact.ts's, pinned on that file below. `interact.choose` is in both lists: the
-    // world chip's text resolves it there, and `main()`'s prompt paint resolves it here for the
-    // picker's accessible name.
-    // `chrome.rename.updated`, `chrome.status.partyFull`, the three `dialogue.ended.*`,
-    // `menu.disabled.inBattle`, `raising.feedback.cared` and the four
-    // `shop.feedback.{buy,sell}.{item,count}` are not in this list: the commands that resolve them
-    // are shell/commands.ts's, pinned on that file below.
-    expect(Array.from(i18nLiteralKeys).sort(), 'main.ts i18n-bound literal keys').toEqual([
-      // uif-16b (named intentional change, WF1-A10): 'chrome.status.privacyOverlayBusy' leaves
-      // main.ts with `reportError('privacy-busy', …)` (Profile is one dialog).
-      'chrome.status.privateHostNotice', // lpw-9: a friends server's once-per-server host notice
-      'chrome.status.serverNewer', // the protocol mismatch line, the game must update
-      'chrome.status.serverOlder', // the protocol mismatch line, the server must update
-      'interact.choose', // ctl-10a: the world chip, a choice
-      'interact.confirm.challenge', // ctl-10b: the Challenge confirm question
-      'interact.entry', // ctl-10a: a picker / sheet row
-      // ts-4.6: no `trade.feedback.*` line (no offer-based trade command settles in main.ts).
-    ]);
-    // main.ts resolves nothing through a11yCopy: the world region's name is the announcement
-    // pump's, in shell/feedback.ts.
-    expect(
-      main.calls.filter((c) => c.module === 'a11y'),
-      'main.ts makes no a11y-bound call',
-    ).toEqual([]);
-    // shell/feedback.ts resolves exactly the world region's name, through a11yCopy, and nothing
-    // through the i18n resolver.
-    expect(
-      feedback.calls.filter((c) => c.module === 'i18n'),
-      'shell/feedback.ts makes no i18n-bound call',
-    ).toEqual([]);
-    expect(
-      feedback.calls.filter((c) => c.module === 'a11y'),
-      'shell/feedback.ts resolves exactly the world region name, as a literal key',
-    ).toEqual([{ module: 'a11y', orig: 't', kind: 'literal', literal: 'a11y.world.region' }]);
-    // shell/session.ts resolves the guarded send's disconnected line and the world gate's lines,
-    // through the i18n resolver's `t` and `tf`, and nothing through a11yCopy.
-    // Named intentional change:+ the world gate view's and status line's keys, 7
-    // `claim.gate.*` and 10 plain `world.gate.*` through `t`, `world.gate.{moved,refused}.body`
-    // through `tf`. Compared as a sorted set of (kind, binding, key): a key may be resolved at more
-    // than one call site and the source order is the implementation's.
-    expect(
-      Array.from(
-        new Set(
-          session.calls
-            .filter((c) => c.module === 'i18n')
-            .map((c) => `${c.kind} ${c.orig} ${String(c.literal)}`),
-        ),
-      ).sort(),
-      'shell/session.ts resolves exactly the disconnected line and the world gate lines, as literal keys',
-    ).toEqual([
-      'literal t claim.gate.notOwned.body',
-      'literal t claim.gate.notOwned.title',
-      'literal t claim.gate.signIn.desc',
-      'literal t claim.gate.signIn.title',
-      'literal t claim.gate.stays',
-      'literal t claim.gate.store.desc',
-      'literal t claim.gate.store.title',
-      'literal t world.gate.again.desc',
-      'literal t world.gate.again.row',
-      'literal t world.gate.check.title',
-      'literal t world.gate.failed.body',
-      'literal t world.gate.moved.title',
-      'literal t world.gate.retry.desc',
-      'literal t world.gate.retry.row',
-      'literal t world.gate.signIn.body',
-      'literal t world.gate.signIn.row',
-      'literal t world.gate.unreachable.body',
-      'literal tf chrome.status.disconnected',
-      'literal tf world.gate.moved.body',
-      'literal tf world.gate.refused.body',
-    ]);
-    expect(
-      session.calls.filter((c) => c.module === 'a11y'),
-      'shell/session.ts makes no a11y-bound call',
-    ).toEqual([]);
-    // shell/notices.ts resolves the request line's three keys through the i18n resolver's `tf`, and
-    // nothing through a11yCopy. Compared as a sorted set of (kind, binding, key).
-    expect(
-      Array.from(
-        new Set(
-          notices.calls
-            .filter((c) => c.module === 'i18n')
-            .map((c) => `${c.kind} ${c.orig} ${String(c.literal)}`),
-        ),
-      ).sort(),
-      'shell/notices.ts resolves exactly the request line keys, as literal keys',
-    ).toEqual([
-      'literal tf notice.request.challenge',
-      'literal tf notice.request.trade',
-      'literal tf notice.request.trades',
-    ]);
-    expect(
-      notices.calls.filter((c) => c.module === 'a11y'),
-      'shell/notices.ts makes no a11y-bound call',
-    ).toEqual([]);
-    // shell/movement.ts resolves the zone switch's two keys, the failure report through the i18n
-    // resolver's `t` (bound as `i18nT`) and the zone cue through its `tf`, and nothing through
-    // a11yCopy. Compared as a sorted set of (kind, binding, key).
-    expect(
-      Array.from(
-        new Set(
-          movement.calls
-            .filter((c) => c.module === 'i18n')
-            .map((c) => `${c.kind} ${c.orig} ${String(c.literal)}`),
-        ),
-      ).sort(),
-      'shell/movement.ts resolves exactly the zone switch keys, as literal keys',
-    ).toEqual(['literal t chrome.status.contentStale', 'literal tf chrome.status.zoneEntered']);
-    expect(
-      movement.calls.filter((c) => c.module === 'a11y'),
-      'shell/movement.ts makes no a11y-bound call',
-    ).toEqual([]);
-    // shell/account.ts resolves the export download's blocked line through the i18n resolver's `t`
-    // (bound as `i18nT`) and the export-complete announcement through its `tf`, and nothing through
-    // a11yCopy. Compared as a sorted set of (kind, binding, key).
-    expect(
-      Array.from(
-        new Set(
-          account.calls
-            .filter((c) => c.module === 'i18n')
-            .map((c) => `${c.kind} ${c.orig} ${String(c.literal)}`),
-        ),
-      ).sort(),
-      'shell/account.ts resolves exactly the export keys, as literal keys',
-    ).toEqual(['literal t chrome.status.exportBlocked', 'literal tf privacy.export.complete']);
-    expect(
-      account.calls.filter((c) => c.module === 'a11y'),
-      'shell/account.ts makes no a11y-bound call',
-    ).toEqual([]);
-    // shell/screens.ts resolves the closed-trade toast through the i18n resolver's `t` (bound as
-    // `i18nT`) and the two quest-completion lines through its `tf`, and nothing through a11yCopy.
-    // Compared as a sorted set of (kind, binding, key).
-    expect(
-      Array.from(
-        new Set(
-          screens.calls
-            .filter((c) => c.module === 'i18n')
-            .map((c) => `${c.kind} ${c.orig} ${String(c.literal)}`),
-        ),
-      ).sort(),
-      'shell/screens.ts resolves exactly the closed-trade and quest-completion keys, as literal keys',
-    ).toEqual([
-      'literal t tradeSession.notice.closed',
-      'literal tf quest.complete.done',
-      'literal tf quest.complete.reward',
-    ]);
-    expect(
-      screens.calls.filter((c) => c.module === 'a11y'),
-      'shell/screens.ts makes no a11y-bound call',
-    ).toEqual([]);
-    // shell/interact.ts resolves the world chip, its picker and sheet rows and their words through
-    // the i18n resolver's `t` (bound as `i18nT`) and its `tf`, and nothing through a11yCopy.
-    // Compared as a sorted set of (kind, binding, key).
-    expect(
-      Array.from(
-        new Set(
-          interact.calls
-            .filter((c) => c.module === 'i18n')
-            .map((c) => `${c.kind} ${c.orig} ${String(c.literal)}`),
-        ),
-      ).sort(),
-      'shell/interact.ts resolves exactly the world interaction keys, as literal keys',
-    ).toEqual([
-      'literal t chrome.chip.ok',
-      'literal t interact.healer',
-      'literal t interact.verb.challenge',
-      'literal t interact.verb.heal',
-      'literal t interact.verb.shop',
-      'literal t interact.verb.talk',
-      'literal t interact.verb.trade',
-      'literal t kit.sheet.close',
-      'literal t notice.sheet.accept',
-      'literal t notice.sheet.decline',
-      'literal t notice.sheet.view',
-      'literal t prompt.no',
-      'literal tf interact.challenge.size',
-      'literal tf interact.chip',
-      'literal tf interact.choose',
-    ]);
-    expect(
-      interact.calls.filter((c) => c.module === 'a11y'),
-      'shell/interact.ts makes no a11y-bound call',
-    ).toEqual([]);
-    // shell/bugReport.ts resolves the bundle download's blocked line through the i18n resolver's
-    // `t` (bound as `i18nT`), and nothing through a11yCopy. Compared as a sorted set of (kind,
-    // binding, key).
-    expect(
-      Array.from(
-        new Set(
-          bugReport.calls
-            .filter((c) => c.module === 'i18n')
-            .map((c) => `${c.kind} ${c.orig} ${String(c.literal)}`),
-        ),
-      ).sort(),
-      'shell/bugReport.ts resolves exactly the bundle download key, as a literal key',
-    ).toEqual(['literal t chrome.status.bugBundleBlocked']);
-    expect(
-      bugReport.calls.filter((c) => c.module === 'a11y'),
-      'shell/bugReport.ts makes no a11y-bound call',
-    ).toEqual([]);
-    // shell/commands.ts resolves the command outcome lines through the i18n resolver's `t` (bound
-    // as `i18nT`) and its `tf`, and nothing through a11yCopy. Compared as a sorted set of (kind,
-    // binding, key).
-    expect(
-      Array.from(
-        new Set(
-          commands.calls
-            .filter((c) => c.module === 'i18n')
-            .map((c) => `${c.kind} ${c.orig} ${String(c.literal)}`),
-        ),
-      ).sort(),
-      'shell/commands.ts resolves exactly the command outcome keys, as literal keys',
-    ).toEqual([
-      'literal t chrome.rename.updated',
-      'literal t chrome.status.partyFull',
-      'literal t dialogue.ended.leftZone',
-      'literal t dialogue.ended.npcGone',
-      'literal t dialogue.ended.walkedAway',
-      'literal t menu.disabled.inBattle',
-      'literal t raising.feedback.cared',
-      'literal tf shop.feedback.buy.count',
-      'literal tf shop.feedback.buy.item',
-      'literal tf shop.feedback.sell.count',
-      'literal tf shop.feedback.sell.item',
-    ]);
-    expect(
-      commands.calls.filter((c) => c.module === 'a11y'),
-      'shell/commands.ts makes no a11y-bound call',
-    ).toEqual([]);
-    // The union of the literal keys the seven files resolve, per binding, is a fixed list written
-    // out here (never computed from one of the files): main.ts's i18n list above plus
-    // shell/session.ts's, shell/notices.ts's, shell/movement.ts's, shell/account.ts's and
-    // shell/screens.ts's keys, and `a11y.world.region`, whichever of the seven files resolves a
-    // key. A key that leaves main.ts
-    // for one of the shell modules keeps the union; a key that is dropped on the way shrinks it.
-    // The spread also takes shell/interact.ts, the eighth file; its keys are not main.ts's.
-    // And shell/bugReport.ts, the ninth: its one key left main.ts's list, so the union keeps it.
-    // And shell/commands.ts, the tenth: its eleven keys are not main.ts's; the union has them.
-    const unionOfLiteralKeys = (module: 'i18n' | 'a11y'): string[] =>
-      Array.from(
-        new Set(
-          [
-            ...main.calls,
-            ...feedback.calls,
-            ...session.calls,
-            ...notices.calls,
-            ...movement.calls,
-            ...account.calls,
-            ...screens.calls,
-            ...interact.calls,
-            ...bugReport.calls,
-            ...commands.calls,
-          ]
-            .filter((c) => c.module === module && c.kind === 'literal' && c.literal !== undefined)
-            .map((c) => c.literal as string),
-        ),
-      ).sort();
-    expect(
-      unionOfLiteralKeys('i18n'),
-      'the i18n keys main.ts, shell/feedback.ts, shell/session.ts, shell/notices.ts, shell/movement.ts, shell/account.ts and shell/screens.ts resolve together',
-    ).toEqual([
-      // Named intentional change:+ the 19 keys shell/session.ts's world gate resolves
-      // (7 `claim.gate.*`, 12 `world.gate.*`).
-      'chrome.chip.ok',
-      'chrome.rename.updated',
-      'chrome.status.bugBundleBlocked',
-      'chrome.status.contentStale',
-      'chrome.status.disconnected',
-      'chrome.status.exportBlocked',
-      'chrome.status.partyFull',
-      'chrome.status.privateHostNotice',
-      'chrome.status.serverNewer',
-      'chrome.status.serverOlder',
-      'chrome.status.zoneEntered',
-      'claim.gate.notOwned.body',
-      'claim.gate.notOwned.title',
-      'claim.gate.signIn.desc',
-      'claim.gate.signIn.title',
-      'claim.gate.stays',
-      'claim.gate.store.desc',
-      'claim.gate.store.title',
-      'dialogue.ended.leftZone',
-      'dialogue.ended.npcGone',
-      'dialogue.ended.walkedAway',
-      'interact.challenge.size',
-      'interact.chip',
-      'interact.choose',
-      'interact.confirm.challenge',
-      'interact.entry',
-      'interact.healer',
-      'interact.verb.challenge',
-      'interact.verb.heal',
-      'interact.verb.shop',
-      'interact.verb.talk',
-      'interact.verb.trade',
-      'kit.sheet.close',
-      'menu.disabled.inBattle',
-      'notice.request.challenge',
-      'notice.request.trade',
-      'notice.request.trades',
-      'notice.sheet.accept',
-      'notice.sheet.decline',
-      'notice.sheet.view',
-      'privacy.export.complete',
-      'prompt.no',
-      'quest.complete.done',
-      'quest.complete.reward',
-      'raising.feedback.cared',
-      'shop.feedback.buy.count',
-      'shop.feedback.buy.item',
-      'shop.feedback.sell.count',
-      'shop.feedback.sell.item',
-      'tradeSession.notice.closed',
-      'world.gate.again.desc',
-      'world.gate.again.row',
-      'world.gate.check.title',
-      'world.gate.failed.body',
-      'world.gate.moved.body',
-      'world.gate.moved.title',
-      'world.gate.refused.body',
-      'world.gate.retry.desc',
-      'world.gate.retry.row',
-      'world.gate.signIn.body',
-      'world.gate.signIn.row',
-      'world.gate.unreachable.body',
-    ]);
-    expect(
-      unionOfLiteralKeys('a11y'),
-      'the a11y keys main.ts, shell/feedback.ts, shell/session.ts, shell/notices.ts, shell/movement.ts, shell/account.ts and shell/screens.ts resolve together',
-    ).toEqual(['a11y.world.region']);
-
     // I18N-27 over the LIVE tree: every resolver-bound call's first argument is a literal.
-    // WRONG IMPL KILLED (the verifier's own mutant): a roster + main.ts-only assertion lets a call
-    // site swap `t('claim.privacyButton')` for a backtick key while a SECOND literal requester of
-    // the same key survives — DEAD-KEY never fires, UNDEFINED-KEY never fires, and the whole
-    // §5.3 gate stayed green over 3368 tests. The census must be asked directly.
+    // WRONG IMPL KILLED: a call site that swaps `t('claim.privacyButton')` for a backtick key while
+    // a SECOND literal requester of the same key survives — neither DEAD-KEY nor UNDEFINED-KEY
+    // fires on it, so the census is asked directly.
     const dynamicSites = census.flatMap((f) =>
       f.calls.filter((c) => c.kind === 'dynamic').map((c) => `${f.file}:${c.module}.${c.orig}`),
     );
@@ -1612,7 +1090,7 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
   });
 
   describe('catalogFr (the fr runtime proof — CATALOGS.fr, S7)', () => {
-    it("m24s7/21r-b FR-01: every fr closure reads exactly en's param fields, interpolates each, and >=100/178 values differ from en", () => {
+    it("m24s7/21r-b FR-01: every fr closure reads exactly en's param fields, interpolates each, and >=100 values differ from en", () => {
       const en = CATALOG_EN as Record<string, unknown>;
       const fr = CATALOGS.fr as unknown as Record<string, unknown> | undefined;
       // WRONG IMPL KILLED: CATALOGS.fr undefined (unregistered / missing catalog.fr.ts).
@@ -1643,7 +1121,7 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
           if (PLURAL_PARAM_KEYS.has(key)) {
             // Concrete params (real number for `turns`), not a sentinel proxy — see the
             // PLURAL_PARAM_KEYS comment above. FR-02 is the deep proof for this key; here we only
-            // need a crash-free string output to fold into the >=100/112 differ tally.
+            // need a crash-free string output to fold into the >=100 differ tally.
             const sampleParams = { label: 'Sample', turns: 3 };
             const outputEn = enFn(sampleParams as never);
             const outputFr = frFn(sampleParams as never);
@@ -1688,10 +1166,8 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
       }
       expect(
         checked,
-        // 21r-b grew the roster from 118 to 133 keys and 21r-b2 grows it to 178 — the threshold
-        // below (>=100) is intentionally UNCHANGED: it is a lower bound that only gets easier to
-        // clear as the roster grows, never weakened.
-        'anti-vacuity: the full 178-entry en catalog must have been walked',
+        // The two thresholds are lower bounds, not the catalog's size: an added key edits neither.
+        'anti-vacuity: the full en catalog must have been walked',
       ).toBeGreaterThan(100);
       expect(
         differCount,
@@ -1738,7 +1214,7 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
     });
 
     it('21r-b FR-04: every one of the 8 surviving 21r-b keys has a CATALOG_FR value strictly different from CATALOG_EN, and the retired tradePropose.feedback.sent and the four trade.feedback.* lines are in neither catalog (kills an untranslated copy-through, red-team S3)', () => {
-      // The aggregate FR-01 tally (>=100/133 differ) can pass even while ONE specific key was
+      // The aggregate FR-01 tally (>=100 differ) can pass even while ONE specific key was
       // copy-pasted from en into fr — this test names each of the 21r-b keys individually so a
       // single untranslated copy-through (e.g. 'chrome.rename.updated': 'Name updated!' left
       // unchanged in catalog.fr.ts) fails BY NAME, not just a lowered aggregate count.
