@@ -72,6 +72,12 @@ function freshUserDataDir(): string {
   return mkdtempSync(join(tmpdir(), 'mr-desktop-e2e-'));
 }
 
+/** Remove a test's directory. Retried: under Tauri, WebKit's helpers can outlive `withApp` a
+ *  moment. */
+function removeDir(dir: string): void {
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+}
+
 /** Let pending I/O run between two reads of a hold. */
 function yieldTurn(): Promise<void> {
   return new Promise<void>((resolve) => {
@@ -249,7 +255,7 @@ test('[lpw-11.1] the game page holds the world document as a fixed global and jo
       await joinedIdentity(before, 'config');
     });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeDir(dir);
   }
   await expectNoPlayerLeft(before, 'config');
 });
@@ -358,7 +364,7 @@ test('[lpw-11.2] the game page cannot open windows, leave its origin, get permis
       await expectStaysHome(game, marker, 'refusals: after the own-origin download click');
     });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeDir(dir);
   }
   await expectNoPlayerLeft(before, 'refusals');
 });
@@ -468,7 +474,7 @@ test("[lpw-11.3] the game page is served under the world's policy and sees only 
       });
     });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeDir(dir);
   }
   await expectNoPlayerLeft(before, 'policy');
 });
@@ -507,7 +513,7 @@ test("[lpw-11.3] the game page's bridge hands the allow-listed store address to 
       });
     });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeDir(dir);
   }
   await expectNoPlayerLeft(before, 'open external');
 });
@@ -542,7 +548,7 @@ test('[lpw-11.3] two openExternal calls of the store address in one turn hand on
       });
     });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeDir(dir);
   }
   await expectNoPlayerLeft(before, 'open external gap');
 });
@@ -571,7 +577,7 @@ test('[lpw-11.3] the launcher page sees only openWorld, which refuses an address
       await expectNoGameWindow(app, 'launcher bridge');
     });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeDir(dir);
   }
 });
 
@@ -602,7 +608,7 @@ test('[lpw-11.4] the app scheme answers 404 off the bundle and for the shell doc
       expect(statuses).toEqual(paths);
     });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeDir(dir);
   }
   await expectNoPlayerLeft(before, 'paths');
 });
@@ -626,7 +632,7 @@ async function expectFormRefusal(
       await expectNoGameWindow(app, label);
     });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeDir(dir);
   }
 }
 
@@ -721,7 +727,7 @@ test('[lpw-18.3] the Tauri app refuses an invite that carries a fingerprint', as
       await expectNoGameWindow(app, 'pinned invite');
     });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeDir(dir);
   }
 });
 
@@ -749,7 +755,7 @@ test.describe('pasted addresses', () => {
           await expectNoGameWindow(app, `pasted ${extra}`);
         });
       } finally {
-        rmSync(dir, { recursive: true, force: true });
+        removeDir(dir);
       }
     });
   }
@@ -779,7 +785,7 @@ test('[lpw-11.5] two openWorld calls in one turn open one world and refuse the s
       });
     });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeDir(dir);
   }
   await expectNoPlayerLeft(before, 'double open');
 });
@@ -800,7 +806,7 @@ test('[lpw-11.6] the arrow keys move the focus through the form, wrapping back w
       await expectFocus(launcher, 'db', 'keys: ArrowUp back to db');
     });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeDir(dir);
   }
 });
 
@@ -820,7 +826,7 @@ test('[lpw-11.6] Enter in the filled form opens the game window and closes the l
         .toBe(0);
     });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeDir(dir);
   }
   await expectNoPlayerLeft(before, 'enter');
 });
@@ -869,7 +875,7 @@ test('[lpw-11.6] closing the game window brings the launcher back, the app keeps
       await expectNoPlayerLeft(before, 'hand-over: game window closed');
     });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeDir(dir);
   }
   await expectNoPlayerLeft(before, 'hand-over');
 });
@@ -884,7 +890,7 @@ test('[lpw-11.6] Escape closes the launcher and the app exits', async () => {
       await app.exited(10_000);
     });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeDir(dir);
   }
 });
 
@@ -931,7 +937,7 @@ test('[lpw-11.7] a relaunch over the same user-data dir resumes the same player 
         .toEqual([first]);
     });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeDir(dir);
   }
   await expectNoPlayerLeft(before, 'restart');
 });
@@ -959,8 +965,8 @@ test('[lpw-11.7] a launch over a different fresh user-data dir joins as a differ
       expect(second, 'fresh dir: B is a different identity').not.toBe(first);
     });
   } finally {
-    rmSync(dirA, { recursive: true, force: true });
-    rmSync(dirB, { recursive: true, force: true });
+    removeDir(dirA);
+    removeDir(dirB);
   }
   await expectNoPlayerLeft(before, 'fresh dir');
 });
@@ -1001,7 +1007,7 @@ test('[lpw-45.1] an address the resolver refuses, sent past the form, opens no w
       }
     });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeDir(dir);
   }
   await expectNoPlayerLeft(before, 'past the form');
 });
@@ -1116,7 +1122,7 @@ test('[lpw-45.2] the game page reaches no Tauri command, event or plugin but the
       ).toBe(false);
     });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeDir(dir);
   }
   await expectNoPlayerLeft(before, 'game invoke');
 });
@@ -1156,7 +1162,7 @@ test('[lpw-45.2] the launcher page reaches no Tauri command, event or plugin but
       expect(typeof answer.reason).toBe('string');
     });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeDir(dir);
   }
 });
 
@@ -1204,7 +1210,7 @@ test('[lpw-45.1] with Steam absent, Shift+Tab in the game page keeps its default
       ).toEqual({ received: 1, notPrevented: false });
     });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeDir(dir);
   }
   await expectNoPlayerLeft(before, 'shift tab');
 });
