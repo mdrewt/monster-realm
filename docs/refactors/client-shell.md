@@ -355,14 +355,14 @@ is the tester's.
 |---|---|---|
 | `client/src/net/connection.test.ts`: `applyClaim` joins through `conn?.join()`, and the source never calls or names `joinGame` and never indexes `reducers` by bracket | `account.ts` | none: the `applyClaim` check reads `shell/account.ts`, and the three absence checks read `main.ts` and `shell/account.ts` together |
 | `client/src/ui/screens/mainMenuScreen.test.ts`: the source holds `menuState` and reads no level off it | `menu.ts` | the scan reads `main.ts` and `shell/menu.ts` together, so the state cannot leave it and the length floor holds; `shell/input.ts`'s two reads of `menuState` (the router's menu step and an accelerator's pick) and `shell/devHooks.ts`'s one (the snapshot's `navActive`) are outside it, and the type checker refuses a level read there, because the state's type has no such field |
-| `client/src/ui/i18n/catalogParity.test.ts`: the roster of files that import the resolver, and the literal keys `main.ts` resolves | every module that imports the resolver | the roster gains the module; the key set splits between `main.ts` and the module, with the union unchanged |
 | `client/vite.config.ts`: `src/main.ts` is excluded from coverage by path | nothing | shell modules are measured; coverage is a report with no threshold |
 | the `client/e2e` specs that re-declare the shape of a hook they read | `devHooks.ts` | none while the shapes hold |
 | the `client/e2e` specs that abort the request for `src/main.ts` to hold the shell unbooted | nothing | none: a shell module loads only through `main.ts` |
 
 The whole-tree scans (`client/src/ui/i18n/hardcodedStrings.test.ts`,
-`client/src/ui/i18n-no-html-sink.test.ts`, the dynamic-key scan in `catalogParity.test.ts`) walk
-every non-test file under `client/src`, exempt nothing, and cover a shell module without an edit.
+`client/src/ui/i18n-no-html-sink.test.ts`, the dynamic-, undefined- and dead-key scans in
+`client/src/ui/i18n/catalogParity.test.ts`) walk every non-test file under `client/src`, exempt
+nothing, and cover a shell module without an edit.
 `scripts/verify-build-hooks.mjs` reads the built bundle, so it gates `devHooks.ts` whatever file
 holds the hooks.
 
