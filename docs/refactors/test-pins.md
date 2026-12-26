@@ -334,9 +334,9 @@ the owner goes red.
 Each row is a shared fact that is itself read from source, or a hand list that restates a source
 scan. The dispositions are those of `standards/testing-tdd.md`, "Deleting a check is legitimate"
 and "Behavior-preserving changes". A source read in these files that no row names restates no
-shared fact and is outside this plan: the scans of `ui/i18n/catalogParity.test.ts` for dynamic, undefined and dead keys, its parse of
-the unions, the purity read of `ui/overlayRegistry.test.ts`, and the scan of `client/e2e` in
-`ui/reachability.test.ts`.
+shared fact and is outside this plan: the scans of `ui/i18n/catalogParity.test.ts` for dynamic,
+undefined and dead keys, its parse of the unions, the purity read of
+`ui/overlayRegistry.test.ts`, and the scan of `client/e2e` in `ui/reachability.test.ts`.
 
 | Test | Reads | Disposition |
 |---|---|---|
