@@ -15,6 +15,7 @@ import {
   WORLDS_LIST_CHANNEL,
   WORLDS_OPEN_CHANNEL,
   WORLDS_REMOVE_CHANNEL,
+  WORLDS_TELEMETRY_CHANNEL,
 } from './channels';
 
 const bridge: LauncherBridge = {
@@ -24,6 +25,7 @@ const bridge: LauncherBridge = {
     create: (name) => ipcRenderer.invoke(WORLDS_CREATE_CHANNEL, name),
     open: (id) => ipcRenderer.invoke(WORLDS_OPEN_CHANNEL, id),
     remove: (id) => ipcRenderer.invoke(WORLDS_REMOVE_CHANNEL, id),
+    telemetry: (id, on) => ipcRenderer.invoke(WORLDS_TELEMETRY_CHANNEL, id, on),
     friends: {
       hosted: () => ipcRenderer.invoke(FRIENDS_HOSTED_CHANNEL),
       status: (id) => ipcRenderer.invoke(FRIENDS_STATUS_CHANNEL, id),

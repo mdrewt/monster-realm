@@ -303,9 +303,9 @@ function expectWorldViewsOnce(queries: readonly string[]): void {
   }
 }
 
-/** A friends-server target: sign-in off, so no OIDC client and no request. */
+/** A single-player world: sign-in off, so no OIDC client and no request, and no host notice. */
 const DOC: ShellDocument = {
-  connection: { uri: 'wss://gate.example:4443/', db: 'realm-gate', kind: 'local' },
+  connection: { uri: 'wss://127.0.0.1:4443/', db: 'realm-gate', kind: 'local' },
 };
 
 // --- harness ---------------------------------------------------------------------------------

@@ -2930,7 +2930,10 @@ the Tauri app, whose webview cannot enforce one (it refuses the address instead)
 **Decision.** A desktop shell serves the game page with `script-src 'self' 'unsafe-eval'`. Its
 `connect-src` holds the page's own origin and the world's server under both schemes the client
 reaches it by: the WebSocket origin, and the same host and port over `http:` (`https:` for `wss:`).
-Nothing else is in that directive, and the launcher page's policy allows neither.
+A world whose player turned telemetry on has one more source there, the build's telemetry origin
+(see "A target's kind gates telemetry and account sign-in: servers we operate get both, and a
+single-player world's telemetry is its player's choice"). Nothing else is in that directive, and the
+launcher page's policy allows neither.
 
 **Why.** The pinned SpacetimeDB SDK writes its row serializers as text and compiles them with
 `Function(...)`: without `'unsafe-eval'` the connection fails, whatever the renderer does (measured,
@@ -3011,34 +3014,70 @@ friends-server memory and disk numbers as a ceiling for play with battles and tr
 The medians, each measure and the condition it is taken in, and the method: `docs/local-play.md` §6
 and §7.
 
-## A target's kind gates telemetry and account sign-in: only servers we operate get either
+## A target's kind gates telemetry and account sign-in: servers we operate get both, and a single-player world's telemetry is its player's choice
 
 **Decision.** The shell document names the target's kind (`official`, `test`, `local` or `private`),
 and the kind decides at run time whether the client sends telemetry and whether it offers an account
-sign-in: only `official` and `test` get either. The telemetry resolver takes the kind as a required
-input and decides on it before it reads any env value, so a `local` or `private` target resolves
-disabled and the OpenTelemetry SDK never loads. The client reads the build's login issuer in one
-module-scope assignment that keeps it only for `official` or `test`, and hands the connection the
-client id under the same kind test; that one issuer value decides both whether the connection signs
-in and whether the Profile screen offers Sign In. With no issuer the connection runs with sign-in
-off: it builds no OIDC client, so every connection is anonymous and no OIDC request leaves it
-whatever its URL or storage holds. Toward `local` and `private` the one sign-in a browser page can
-make is for a world's ticket, only when the build names a ticket issuer, through an OIDC client
-built apart from the connection; its token goes to the account service's ticket route alone. A
-production document that omits `kind` resolves to `private`, so it gets neither account sign-in nor
-telemetry. The OTLP endpoint stays a build value; the run-time decision is only whether to use it.
-The control reads "Sign in / create account with <provider>", under the build's provider name or the
-issuer when the build names none, because registration happens at the provider (operator ruling,
+sign-in. `official` and `test` get both. A `local` target gets telemetry only when its document
+carries `connection.telemetry: 'on'`, and never an account sign-in; a `private` target gets neither.
+The telemetry resolver takes the kind and the document's flag as required inputs and decides on them
+before it reads any env value, so a `private` target, and a `local` one without the flag, resolves
+disabled and the OpenTelemetry SDK never loads. The resolver of the document refuses `telemetry`
+with any value but `'on'` and with any kind but `local`, and it refuses kind `local` for a `uri`
+whose host is not loopback, so the flag can only describe a world on the player's own device.
+
+The flag is the stored choice of that world's player. The Electron app keeps it in the world's
+`state.json` as `telemetry: 'on'`; a world is created without it, and a state with no such key reads
+as off. One launcher call, from the launcher window alone and for a listed world alone, reads and
+writes it, from the toggle in that world's settings, and it writes that world's state and no
+other. A change is refused while another action on the shell's worlds is in flight; a read is
+always answered. The shell reads the stored choice when it opens the world and writes the flag into
+the document it gives the page, so a change takes effect the next time the world is opened. A build
+that names no endpoint refuses the call, and its panel says the build sends no telemetry.
+
+Two more gates stand behind the document. The game page's policy names the endpoint's origin in
+`connect-src` only for a world whose choice is on; the shell core builds that policy from a checked
+value (`https`, a host, an optional port, nothing else), and every other page's policy names no
+telemetry origin. The ingest allows two page origins, each by exact equality: the one it is configured with
+and the desktop page's `mr://app`; it answers `Vary: Origin` and allows no credentials.
+
+The OTLP endpoint stays a build value, `VITE_MR_OTLP_ENDPOINT`; the run-time decision is only
+whether to use it. The Electron build reads the same value the client's build reads and refuses to
+build with one that the shell core refuses (anything but an `https` origin) or that a URL parser
+reads as another origin than the shell core does, so the page and its policy name one endpoint.
+
+The client reads the build's login issuer in one module-scope assignment that keeps it only for
+`official` or `test`, and hands the connection the client id under the same kind test; that one
+issuer value decides both whether the connection signs in and whether the Profile screen offers
+Sign In. With no issuer the connection runs with sign-in off: it builds no OIDC client, so every
+connection is anonymous and no OIDC request leaves it whatever its URL or storage holds. Toward
+`local` and `private` the one sign-in a browser page can make is for a world's ticket, only when the
+build names a ticket issuer, through an OIDC client built apart from the connection; its token goes
+to the account service's ticket route alone. A production document that omits `kind` resolves to
+`private`, so it gets neither account sign-in nor telemetry. The control reads "Sign in / create
+account with <provider>", under the build's provider name or the issuer when the build names none,
+because registration happens at the provider (operator ruling,
 <https://github.com/mdrewt/monster-realm/issues/588>).
 
 **Why.** The same build joins worlds we do not operate (see "One game, three ways to play: no code
 may assume we run the server"). Metrics from a friend's or a single-player world would reach our
 ingest carrying the client's address, timing, build and device class though the player never used
-our service. The account token is our issuer's id_token addressed to the build-wide client id, so a
-host that received it could replay it against the official server. The Sign In control follows the
-value `connect` received, so it shows exactly where a sign-in can start and the two cannot disagree;
-with no issuer the prompt says accounts are not available on that server. The issuer and the
-provider name are build values that reach the client at this one seam, and no client logic assumes a
+our service. A world the desktop app hosts runs on its player's device, and the measurements are
+of that player's own page, so that player can give them away; the choice is off until they make it
+(`decision-defaulted:world-telemetry=off-until-opted-in`). A friend's page is served a `private`
+document, so a friend who joins an opted-in world sends nothing: they did not choose, and the host
+is not us. The host's own page stays `local` while the world is open to friends and follows the
+host's choice; what it sends then includes how late it draws the other players' characters, a
+timing with no name in it. The loopback rule keeps a served document from claiming the one kind
+that can carry the flag for a server elsewhere. The policy gate means a page that started its
+exporter without the stored choice still reaches no endpoint, and the ingest's exact origins mean
+no other website can use a visitor's browser to post there.
+
+The account token is our issuer's id_token addressed to the build-wide client id, so a host that
+received it could replay it against the official server. The Sign In control follows the value
+`connect` received, so it shows exactly where a sign-in can start and the two cannot disagree; with
+no issuer the prompt says accounts are not available on that server. The issuer and the provider
+name are build values that reach the client at this one seam, and no client logic assumes a
 provider, so each build can point at its own OIDC provider. Both gates are allow-lists, so a kind
 added later is off until someone classifies it. The kind is the host's claim and is trusted exactly
 as far as the client code the host serves; a host that claims `official` or `test` can send its
@@ -3047,16 +3086,27 @@ players' metrics to our ingest, which is accepted (the metrics carry no account 
 **Rules out.** Gating either on a build-time flag or on the page's `location` (the build must not
 know its server; a desktop shell's page origin is not the server); a deny-list of `local` and
 `private`; moving the telemetry endpoint into the shell document (a friends host copying our
-document would carry it); reading `import.meta.env.VITE_MR_OIDC_ISSUER` anywhere but that one
-assignment, or deciding the Sign In control from anything but the value `connect` received (a second
-read or a second kind test lets the control and the connection disagree); treating the hidden
-control or the empty issuer as a complete off switch (hiding is presentation: a hidden button still
-dispatches, so the `claimSignIn` command checks the offer itself; and an OIDC client built with an
-empty issuer still runs the token exchange for a tab that holds a stored refresh token or a sign-in
-redirect's code, fetching discovery from the page's own origin, which is why `'off'` builds no
-client at all). Client logic that assumes a provider, or a provider label derived by parsing the
-issuer URL (the OIDC flow already refuses an issuer it cannot use). A per-world telemetry opt-in or
-per-world sign-in changes these two gates and their tests, not a side path.
+document would carry it). One choice for every world, or a choice kept in the page's storage (every
+world's page has the origin `mr://app`, so one world's choice would be another's); reading
+`telemetry: 'off'`, `true` or any other value as a choice (the resolver and the state parser refuse
+it); repairing a document that carries the flag with the wrong kind; naming the endpoint in the
+policy of a world left off; an ingest that reflects the request's origin, matches it by pattern or
+answers `*`; an opt-in for a `private` target. Reading `import.meta.env.VITE_MR_OIDC_ISSUER`
+anywhere but that one assignment, or deciding the Sign In control from anything but the value
+`connect` received (a second read or a second kind test lets the control and the connection
+disagree); treating the hidden control or the empty issuer as a complete off switch (hiding is
+presentation: a hidden button still dispatches, so the `claimSignIn` command checks the offer
+itself; and an OIDC client built with an empty issuer still runs the token exchange for a tab that
+holds a stored refresh token or a sign-in redirect's code, fetching discovery from the page's own
+origin, which is why `'off'` builds no client at all). Client logic that assumes a provider, or a
+provider label derived by parsing the issuer URL (the OIDC flow already refuses an issuer it cannot
+use). A per-world sign-in changes the sign-in gate and its tests, not a side path.
+
+**Accepted.** The choice lives in the world's directory, so a directory copied by hand to another
+device carries it. A build from before the key lists a world whose choice is on as unreadable, as it
+does for any key it does not know (see "A world's upgrade is undone from a copy, by one file's
+say"), and reads it again once the choice is off. The Electron build refuses an endpoint written
+with its scheme's default port (`:443`), which the client's build accepts.
 
 The resolver, the issuer read, the sign-in modes, the e2e build's placeholder issuer and the two
 tests that hold both gates: `ARCHITECTURE.md` "Client", Connection and store, and Diagnostics.
@@ -3328,7 +3378,8 @@ On, it adds nothing a host's owner could not already do: the host refuses loopba
 addresses, and the module reaches only the account service the build names.
 
 **Rules out.** Sending an account token to a world we do not operate (see "A target's kind gates
-telemetry and account sign-in"); a third-party provider as the party a world asks; storing an
+telemetry and account sign-in: servers we operate get both, and a single-player world's telemetry is
+its player's choice"); a third-party provider as the party a world asks; storing an
 account's subject in a world; a ticket or a handle in a log line; refusing a known identity while
 the service cannot be reached; running a failed re-check again within the connection that armed
 it, or arming one for an identity at every connection;
@@ -4040,7 +4091,8 @@ made before the server enforced, so the gate's sign-in never destroys it: the ac
 returns as meets the claim flow's own join veto.
 
 **Rules out.** A build variable that says the server enforces (see "A target's kind gates telemetry
-and account sign-in": the build must not know its server). Treating a `test` target with an issuer
+and account sign-in: servers we operate get both, and a single-player world's telemetry is its
+player's choice": the build must not know its server). Treating a `test` target with an issuer
 as enforcing, as an `official` one is (a `test` target that names an issuer may be open, as the
 browser suite's is). Clearing the stored claim code when the gate's sign-in starts. Lowering the
 gate when a connection is merely allowed to try: the refusal arrives after `onReady`, so that hides

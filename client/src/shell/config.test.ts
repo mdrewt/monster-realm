@@ -58,13 +58,13 @@ describe('shell config constants', () => {
     stubBuildEnv();
     setShellDocument({
       connection: {
-        uri: '  WSS://Doc-Host.Example:4443/Stdb/ ',
+        uri: '  WSS://LocalHost:4443/Stdb/ ',
         db: '\tDoc_Realm-7  ',
         kind: 'local',
       },
     });
     const c = await loadConfig();
-    expect(c.URI).toBe('WSS://Doc-Host.Example:4443/Stdb/');
+    expect(c.URI).toBe('WSS://LocalHost:4443/Stdb/');
     expect(c.DB).toBe('Doc_Realm-7');
     expect(c.TARGET_KIND).toBe('local');
   });
@@ -72,7 +72,7 @@ describe('shell config constants', () => {
   it('takes WORLD_FINGERPRINT and DESKTOP_SHELL from the same shell document as URI, DB and TARGET_KIND [lpw-24.7]', async () => {
     setShellDocument({
       connection: {
-        uri: 'wss://doc-host.example/',
+        uri: 'wss://127.0.0.1:4443/',
         db: 'doc-realm',
         kind: 'local',
         fingerprint: 'Fp_9-xyz',
@@ -81,7 +81,7 @@ describe('shell config constants', () => {
     });
     const c = await loadConfig();
     expect([c.URI, c.DB, c.TARGET_KIND, c.WORLD_FINGERPRINT, c.DESKTOP_SHELL]).toEqual([
-      'wss://doc-host.example/',
+      'wss://127.0.0.1:4443/',
       'doc-realm',
       'local',
       'Fp_9-xyz',
@@ -299,7 +299,8 @@ describe('shell config sign-in constants', () => {
     CASES,
   )('a %s target with the build issuer %s resolves the sign-in constants', async (kind, issuer, resolvedKind, want) => {
     if (kind !== 'no document') {
-      setShellDocument({ connection: { uri: 'wss://doc-host.example/', db: 'doc-realm', kind } });
+      const uri = kind === 'local' ? 'wss://127.0.0.1:4443/' : 'wss://doc-host.example/';
+      setShellDocument({ connection: { uri, db: 'doc-realm', kind } });
     }
     if (issuer === 'issuer') {
       vi.stubEnv('VITE_MR_OIDC_ISSUER', ISSUER);
@@ -317,6 +318,42 @@ describe('shell config sign-in constants', () => {
       signInMode: c.SIGN_IN_MODE,
       accountRequired: c.ACCOUNT_REQUIRED,
     }).toEqual(want);
+  });
+});
+
+describe('shell config: the player`s telemetry setting', () => {
+  const LOCAL = { uri: 'wss://127.0.0.1:4443/', db: 'doc-realm', kind: 'local' };
+  const REMOTE = { uri: 'wss://doc-host.example/', db: 'doc-realm' };
+
+  it.each([
+    ['a local document with telemetry on', { ...LOCAL, telemetry: 'on' }, true],
+    ['a local document without telemetry', LOCAL, false],
+    ['an official document', { ...REMOTE, kind: 'official' }, false],
+    ['a private document', { ...REMOTE, kind: 'private' }, false],
+  ])('[lpw-16.1] %s sets TELEMETRY_OPTED_IN to its setting', async (_label, connection, want) => {
+    setShellDocument({ connection });
+    const c = await loadConfig();
+    expect(c.TELEMETRY_OPTED_IN).toBe(want);
+  });
+
+  it('[lpw-16.1] a page with no shell document is not opted in', async () => {
+    const c = await loadConfig();
+    expect(c.TELEMETRY_OPTED_IN).toBe(false);
+  });
+
+  it.each([
+    ['a private document with telemetry on', { ...REMOTE, kind: 'private', telemetry: 'on' }],
+    ['an official document with telemetry on', { ...REMOTE, kind: 'official', telemetry: 'on' }],
+  ])('[lpw-16.2] a production import rejects for %s, naming connection.telemetry', async (_label, connection) => {
+    vi.stubEnv('DEV', false);
+    setShellDocument({ connection });
+    await expect(loadConfig()).rejects.toThrow(/^shell document: connection\.telemetry /);
+  });
+
+  it('[lpw-16.2] a production import rejects for a local document on a remote host, naming connection.kind', async () => {
+    vi.stubEnv('DEV', false);
+    setShellDocument({ connection: { ...REMOTE, kind: 'local' } });
+    await expect(loadConfig()).rejects.toThrow(/^shell document: connection\.kind .*loopback/);
   });
 });
 

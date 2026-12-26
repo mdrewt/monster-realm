@@ -4,11 +4,12 @@
 // out — an illegal combination is unrepresentable, and the shell branches on the result's `kind`
 // alone.
 //
-//   target    — ALLOW-LIST, decided before any env value is read. Only a server we operate
-//               (target kind `official` or `test`) reaches the endpoint and interval rules. A
-//               single-player world (`local`) or a friends server (`private`) is disabled
-//               whatever the build's endpoint holds: a client joined to a world we do not run
-//               sends nothing to our ingest.
+//   target    — ALLOW-LIST, decided before any env value is read. A server we operate (target
+//               kind `official` or `test`) reaches the endpoint and interval rules, and so does a
+//               single-player world (`local`) whose player turned telemetry on for it. A `local`
+//               world without that choice and a friends server (`private`) are disabled whatever
+//               the build's endpoint holds: a client joined to a world we do not run sends
+//               nothing to our ingest unless that world's own player said so.
 //   endpoint  — REJECT-don't-clamp. PROD accepts absolute `https:` origins only (no path, no
 //               query, no fragment, no URL userinfo — the ingest takes no secret of any
 //               kind, and a rejected shape must never be "helpfully" repaired). DEV additionally
@@ -101,12 +102,18 @@ export function resolveTelemetryConfig(
   isDev: boolean,
   jitter: number,
   kind: TargetKind,
+  optedIn: boolean,
 ): TelemetryConfig {
   switch (kind) {
     case 'official':
     case 'test':
       break;
     case 'local':
+      // Only the value `true` opts in: a run-time value outside the type stays off.
+      if (optedIn !== true) {
+        return disabled('target kind local — telemetry off until its player turns it on');
+      }
+      break;
     case 'private':
       return disabled(`target kind ${kind} — telemetry off`);
     default:

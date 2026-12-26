@@ -95,8 +95,10 @@ const STORE_URL = 'https://store.steampowered.com/';
 /** The raw error join_game answers a caller that does not own the game with. */
 const RAW_REFUSAL = 'ownership required';
 
+/** The shell document for `kind`: a `local` world is on this machine, any other server is remote. */
 function documentFor(kind: TargetKind): ShellDocument {
-  return { connection: { uri: 'wss://gate.example:4443/', db: 'realm-gate', kind } };
+  const uri = kind === 'local' ? 'wss://127.0.0.1:4443/' : 'wss://gate.example:4443/';
+  return { connection: { uri, db: 'realm-gate', kind } };
 }
 
 const EN = CATALOG_EN as unknown as Record<string, unknown>;

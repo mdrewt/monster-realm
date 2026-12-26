@@ -19,6 +19,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { request as httpRequest } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -96,6 +97,8 @@ interface WorldState {
   readonly player?: string;
   /** The release ordinal of the build that recorded `module`. */
   readonly ordinal?: number;
+  /** Present once the world's player turned telemetry on. */
+  readonly telemetry?: 'on';
 }
 
 interface CreatedWorld {
@@ -430,8 +433,13 @@ async function joinedPlayers(world: WorldPlace): Promise<string[]> {
 
 // --- The app --------------------------------------------------------------------------------
 
-async function startApp(userDataDir: string): Promise<RunningApp> {
-  const app = await _electron.launch({ args: [MAIN, `--user-data-dir=${userDataDir}`] });
+async function startApp(
+  userDataDir: string,
+  extraArgs: readonly string[] = [],
+): Promise<RunningApp> {
+  const app = await _electron.launch({
+    args: [MAIN, `--user-data-dir=${userDataDir}`, ...extraArgs],
+  });
   const main = app.process();
   let text = '';
   const keep = (chunk: unknown): void => {
@@ -1055,8 +1063,13 @@ test('[lpw-18.1] a created world has its own key and certificate, kept for the u
     .toBe(createHash('sha256').update(spki).digest('hex'));
 });
 
-/** Close the world's page and open the world again in the same run of the app. */
-async function reopen(running: RunningApp, game: Page, world: CreatedWorld): Promise<void> {
+/** Close the world's page and open the world again, or `next`, in the same run of the app. */
+async function reopen(
+  running: RunningApp,
+  game: Page,
+  world: CreatedWorld,
+  next: CreatedWorld = world,
+): Promise<void> {
   await game.evaluate('window.close()').catch(() => undefined);
   await expect
     .poll(() => processesHolding(world.data), {
@@ -1068,7 +1081,7 @@ async function reopen(running: RunningApp, game: Page, world: CreatedWorld): Pro
   // The app may still count the world as open for a moment after its host is gone.
   const opened = async (): Promise<number> => {
     if (pagesAt(running, APP_ORIGIN).length === 0) {
-      await worldButton(launcher, world)
+      await worldButton(launcher, next)
         .click({ timeout: KEY_MS })
         .catch(() => undefined);
     }
@@ -1297,4 +1310,128 @@ test("[wr261225-a.5] a newer world's leftover host keeps running, with its recor
     .toEqual([]);
   expect(isAlive(orphan), 'the leftover host is stopped').toBe(false);
   expect(namesIn(worldsRoot(userDataDir)), 'the worlds left').toEqual([]);
+});
+
+const METRICS_PATH = '/v1/metrics';
+/** Longer than one export interval of the build under test (15 s, 16.5 s with its jitter). */
+const NO_EXPORT_MS = 20_000;
+/** How long an opted-in page may take to send its first export. */
+const EXPORT_MS = 45_000;
+
+interface Received {
+  readonly method: string;
+  readonly path: string;
+  readonly origin: string | undefined;
+}
+
+/** An HTTPS server at `endpoint` with the world's certificate that answers as the ingest does and
+ *  keeps what it was asked. */
+async function startIngest(
+  endpoint: string,
+  { dir }: CreatedWorld,
+): Promise<{ readonly received: readonly Received[]; readonly close: () => Promise<void> }> {
+  const received: Received[] = [];
+  const tls = {
+    cert: readFileSync(tlsPath(dir, 'cert.pem')),
+    key: readFileSync(tlsPath(dir, 'key.pem')),
+  };
+  const server = createHttpsServer(tls, (request, response) => {
+    const { method = '', url = '', headers } = request;
+    received.push({ method, path: url, origin: headers.origin });
+    request.resume();
+    response.setHeader('Vary', 'Origin');
+    if (headers.origin === APP_ORIGIN) {
+      response.setHeader('Access-Control-Allow-Origin', APP_ORIGIN);
+      response.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+      response.setHeader('Access-Control-Allow-Headers', 'content-type');
+      response.setHeader('Access-Control-Max-Age', '3600');
+      // Asked of a server on loopback only; the real ingest is public.
+      if (headers['access-control-request-private-network'] !== undefined) {
+        response.setHeader('Access-Control-Allow-Private-Network', 'true');
+      }
+    }
+    if (method === 'OPTIONS') response.writeHead(204).end();
+    else response.writeHead(200, { 'Content-Type': 'application/json' }).end('{}');
+  });
+  const { hostname, port } = new URL(endpoint);
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(Number(port), hostname, resolve);
+  });
+  const close = (): Promise<void> =>
+    new Promise((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+  return { received, close };
+}
+
+/** The switch that makes Chromium take the world's certificate from any server. */
+function trustSwitch({ dir }: CreatedWorld): string {
+  const { publicKey } = new X509Certificate(readFileSync(tlsPath(dir, 'cert.pem')));
+  const spki = publicKey.export({ type: 'spki', format: 'der' });
+  const hash = createHash('sha256').update(spki).digest('base64');
+  return `--ignore-certificate-errors-spki-list=${hash}`;
+}
+
+/** Turn the listed world's telemetry on in its settings and go back to the list. */
+async function turnTelemetryOn(launcher: Page, { id }: CreatedWorld): Promise<void> {
+  await launcher.locator(`button[data-friends="${id}"]`).click();
+  const toggle = launcher.locator('[data-telemetry-toggle]');
+  await expect(toggle, 'the shell answers the setting').toBeEnabled({ timeout: REQUEST_MS });
+  await expect(toggle, 'telemetry is off until the player turns it on').not.toBeChecked();
+  await toggle.click();
+  await expect(toggle, 'the shell records the setting').toBeEnabled({ timeout: REQUEST_MS });
+  await expect(toggle, 'telemetry is on').toBeChecked();
+}
+
+test("[lpw-16.1] an opted-in world's page sends its export to the build's endpoint, and a world left off sends none", async () => {
+  test.setTimeout(480_000);
+  const endpoint = process.env.MR_E2E_OTLP_ENDPOINT ?? '';
+  if (endpoint === '') {
+    throw new Error('MR_E2E_OTLP_ENDPOINT is not set: `just desktop-e2e electron` sets it');
+  }
+  const userDataDir = freshUserDataDir();
+  const optedIn = await createdEarlier(userDataDir, 'Fern Hollow');
+  const leftOff = await createdEarlier(userDataDir, 'Tidewater');
+
+  const { received, close } = await startIngest(endpoint, optedIn);
+  try {
+    const running = await startApp(userDataDir, [trustSwitch(optedIn)]);
+    const launcher = await launcherReady(running);
+    await turnTelemetryOn(launcher, optedIn);
+    expect(readState(optedIn.dir).telemetry, 'the setting is on file').toBe('on');
+    expect(readState(leftOff.dir), "the other world's is not").not.toHaveProperty('telemetry');
+    await launcher.locator('[data-action=back]').click();
+
+    const quiet = await openListed(running, leftOff);
+    const sent = await quiet.evaluate<string>(
+      `fetch(${JSON.stringify(`${endpoint}${METRICS_PATH}`)}, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      }).then(() => 'answered', () => 'rejected')`,
+    );
+    expect(sent, "the page's policy refuses the endpoint").toBe('rejected');
+    // Thrown, not expected: the hold reads far too often for a report line each.
+    await holdFor(NO_EXPORT_MS, () => {
+      if (quiet.isClosed()) throw new Error('the page of the world left off has closed');
+      if (received.length > 0) throw new Error(`the ingest got ${JSON.stringify(received)}`);
+    });
+    expect(received, 'the world left off sent nothing').toEqual([]);
+
+    await reopen(running, quiet, leftOff, optedIn);
+    await expect
+      .poll(() => received.filter(({ method }) => method === 'POST')[0], {
+        message: "the opted-in world's page sends its export",
+        timeout: EXPORT_MS,
+      })
+      .toEqual({ method: 'POST', path: METRICS_PATH, origin: APP_ORIGIN });
+    expect(
+      received.filter(({ path }) => path !== METRICS_PATH),
+      'requests for anything else',
+    ).toEqual([]);
+  } finally {
+    await close();
+  }
 });

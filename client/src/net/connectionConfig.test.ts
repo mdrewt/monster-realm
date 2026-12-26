@@ -11,7 +11,7 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { resolveConnectionConfig } from './connectionConfig';
-import { TARGET_KINDS } from './shellDocument';
+import { TARGET_KINDS, type TargetKind } from './shellDocument';
 import { worldNameFor } from './worldTicket';
 
 const DEV_URI = 'ws://127.0.0.1:3000';
@@ -23,12 +23,19 @@ const BACKSLASH = String.fromCharCode(92);
 /** A valid connection: every rejection row below changes exactly one thing about it. */
 const GOOD = { uri: 'wss://play.example/', db: 'realm-one' } as const;
 
+/** A valid single-player world: a `local` document names this machine and nothing else. */
+const LOCAL = { uri: 'wss://127.0.0.1:4443/', db: 'realm-one', kind: 'local' } as const;
+
+/** A valid connection naming `kind`. */
+const goodFor = (kind: TargetKind) => (kind === 'local' ? LOCAL : { ...GOOD, kind });
+
 type Subject =
   | '__MR_SHELL_CONFIG__'
   | 'connection'
   | 'connection.uri'
   | 'connection.db'
-  | 'connection.kind';
+  | 'connection.kind'
+  | 'connection.telemetry';
 
 /** The thrown value of `fn`, or a marker object when it returns. */
 function thrown(fn: () => unknown): unknown {
@@ -221,6 +228,7 @@ describe('resolveConnectionConfig refuses a malformed document in every build', 
         db: GOOD.db,
         kind: isDev ? 'test' : 'private',
         fingerprint: undefined,
+        telemetry: false,
         desktop: false,
       });
     }
@@ -254,6 +262,7 @@ describe('resolveConnectionConfig accepts a valid document exactly', () => {
         db: 'realm-one',
         kind: 'official',
         fingerprint: undefined,
+        telemetry: false,
         desktop: false,
       });
     }
@@ -267,13 +276,14 @@ describe('resolveConnectionConfig accepts a valid document exactly', () => {
       db: GOOD.db,
       kind: 'private',
       fingerprint: undefined,
+      telemetry: false,
       desktop: false,
     });
   });
 
   it.each([...TARGET_KINDS])('returns kind %s as given, in both builds', (kind) => {
     for (const isDev of [true, false]) {
-      expect(resolveConnectionConfig(withField('kind', kind), isDev).kind).toBe(kind);
+      expect(resolveConnectionConfig(withConnection(goodFor(kind)), isDev).kind).toBe(kind);
     }
   });
 
@@ -285,6 +295,7 @@ describe('resolveConnectionConfig accepts a valid document exactly', () => {
         db: GOOD.db,
         kind: isDev ? 'test' : 'private',
         fingerprint: undefined,
+        telemetry: false,
         desktop: false,
       });
     }
@@ -294,7 +305,12 @@ describe('resolveConnectionConfig accepts a valid document exactly', () => {
     const connection = { ...GOOD, kind: 'test' };
     const result = resolveConnectionConfig(withConnection(connection), true);
     expect(result).not.toBe(connection);
-    expect(result).toStrictEqual({ ...connection, fingerprint: undefined, desktop: false });
+    expect(result).toStrictEqual({
+      ...connection,
+      fingerprint: undefined,
+      telemetry: false,
+      desktop: false,
+    });
   });
 
   it('a production build accepts names that merely start with the development database, case kept', () => {
@@ -315,6 +331,7 @@ describe('resolveConnectionConfig accepts a valid document exactly', () => {
         db: 'prod-realm',
         kind: isDev ? 'test' : 'private',
         fingerprint: undefined,
+        telemetry: false,
         desktop: false,
       });
     }
@@ -328,6 +345,7 @@ describe('resolveConnectionConfig with no document, and the kind default', () =>
       db: DEV_DB,
       kind: 'test',
       fingerprint: undefined,
+      telemetry: false,
       desktop: false,
     });
   });
@@ -357,6 +375,7 @@ describe('a production build refuses the development database in any letter case
       db: db.trim(),
       kind: 'test',
       fingerprint: undefined,
+      telemetry: false,
       desktop: false,
     });
   });
@@ -426,7 +445,7 @@ describe('resolveConnectionConfig reads each field once and returns what it vali
 
   it('reads connection, db and kind exactly once each', () => {
     const counts = { connection: 0, db: 0, kind: 0 };
-    const connection = { uri: GOOD.uri };
+    const connection = { uri: LOCAL.uri };
     Object.defineProperty(connection, 'db', {
       enumerable: true,
       get: () => {
@@ -450,10 +469,11 @@ describe('resolveConnectionConfig reads each field once and returns what it vali
       },
     });
     expect(resolveConnectionConfig(doc, false)).toStrictEqual({
-      uri: GOOD.uri,
+      uri: LOCAL.uri,
       db: 'realm-first',
       kind: 'local',
       fingerprint: undefined,
+      telemetry: false,
       desktop: false,
     });
     expect(counts).toEqual({ connection: 1, db: 1, kind: 1 });
@@ -530,13 +550,15 @@ describe('resolveConnectionConfig properties', () => {
           'ws://127.0.0.1:3000',
           'WS://LocalHost:8443',
         ),
+        // The origin a `local` document names instead: this machine.
+        fc.constantFrom('ws://127.0.0.1:3000', 'WS://LocalHost:8443', 'wss://[::1]:4443'),
         fc.constantFrom('', '/', '/stdb/', '/a/b/'),
         fc.stringMatching(/^[A-Za-z0-9_-]{1,16}$/).filter((d) => d.toLowerCase() !== DEV_DB),
         fc.option(fc.constantFrom(...TARGET_KINDS), { nil: undefined }),
         fc.constantFrom('', ' ', '\t\n'),
         fc.boolean(),
-        (origin, path, db, kind, pad, isDev) => {
-          const uri = `${origin}${path}`;
+        (origin, loopbackOrigin, path, db, kind, pad, isDev) => {
+          const uri = `${kind === 'local' ? loopbackOrigin : origin}${path}`;
           const connection: Record<string, unknown> = {
             uri: `${pad}${uri}${pad}`,
             db: `${pad}${db}`,
@@ -547,6 +569,7 @@ describe('resolveConnectionConfig properties', () => {
             db,
             kind: kind ?? (isDev ? 'test' : 'private'),
             fingerprint: undefined,
+            telemetry: false,
             desktop: false,
           });
         },
@@ -576,13 +599,11 @@ describe('resolveConnectionConfig: host', () => {
   it('host "desktop" resolves desktop true with every kind, in both builds [lpw-24.7]', () => {
     for (const isDev of [true, false]) {
       for (const kind of TARGET_KINDS) {
-        expect(
-          resolveConnectionConfig({ connection: { ...GOOD, kind }, host: 'desktop' }, isDev),
-        ).toStrictEqual({
-          uri: GOOD.uri,
-          db: GOOD.db,
-          kind,
+        const connection = goodFor(kind);
+        expect(resolveConnectionConfig({ connection, host: 'desktop' }, isDev)).toStrictEqual({
+          ...connection,
           fingerprint: undefined,
+          telemetry: false,
           desktop: true,
         });
       }
@@ -591,9 +612,7 @@ describe('resolveConnectionConfig: host', () => {
 
   it('a document with no host resolves desktop false [lpw-24.7]', () => {
     for (const isDev of [true, false]) {
-      expect(
-        resolveConnectionConfig({ connection: { ...GOOD, kind: 'local' } }, isDev).desktop,
-      ).toBe(false);
+      expect(resolveConnectionConfig(withConnection(LOCAL), isDev).desktop).toBe(false);
     }
   });
 
@@ -660,9 +679,12 @@ describe('resolveConnectionConfig: connection.fingerprint', () => {
     expect(CHARSET_128).toHaveLength(128);
     for (const isDev of [true, false]) {
       for (const kind of TARGET_KINDS) {
-        expect(
-          resolveConnectionConfig(withConnection({ ...GOOD, kind, fingerprint }), isDev),
-        ).toStrictEqual({ uri: GOOD.uri, db: GOOD.db, kind, fingerprint, desktop: false });
+        const connection = { ...goodFor(kind), fingerprint };
+        expect(resolveConnectionConfig(withConnection(connection), isDev)).toStrictEqual({
+          ...connection,
+          telemetry: false,
+          desktop: false,
+        });
       }
     }
   });
@@ -670,14 +692,13 @@ describe('resolveConnectionConfig: connection.fingerprint', () => {
   it('accepts a fingerprint beside host "desktop" [lpw-24.1]', () => {
     expect(
       resolveConnectionConfig(
-        { connection: { ...GOOD, kind: 'local', fingerprint: 'Fp_9-xyz' }, host: 'desktop' },
+        { connection: { ...LOCAL, fingerprint: 'Fp_9-xyz' }, host: 'desktop' },
         false,
       ),
     ).toStrictEqual({
-      uri: GOOD.uri,
-      db: GOOD.db,
-      kind: 'local',
+      ...LOCAL,
       fingerprint: 'Fp_9-xyz',
+      telemetry: false,
       desktop: true,
     });
   });
@@ -873,6 +894,170 @@ describe('resolveConnectionConfig and worldNameFor share one loopback rule', () 
   });
 });
 
+// ---------------------------------------------------------------------------
+// The player's telemetry setting (`connection.telemetry`), and where a `local` world may be.
+// ---------------------------------------------------------------------------
+
+const OTHER_KINDS = TARGET_KINDS.filter((kind) => kind !== 'local');
+
+describe('resolveConnectionConfig: connection.telemetry', () => {
+  it.each([
+    'ws://127.0.0.1:3000',
+    'wss://127.0.0.1:4443/',
+    'ws://127.9.8.7:3000',
+    'ws://localhost:3000',
+    'wss://LocalHost/',
+    'wss://[::1]:4443/',
+  ])('[lpw-16.1] a local document on %s resolves telemetry true with "on" and false without, in both builds', (uri) => {
+    const connection = { ...LOCAL, uri };
+    const resolved = { ...connection, fingerprint: undefined, desktop: false };
+    for (const isDev of [true, false]) {
+      expect(
+        resolveConnectionConfig(withConnection({ ...connection, telemetry: 'on' }), isDev),
+      ).toStrictEqual({ ...resolved, telemetry: true });
+      expect(resolveConnectionConfig(withConnection(connection), isDev)).toStrictEqual({
+        ...resolved,
+        telemetry: false,
+      });
+    }
+  });
+
+  it('[lpw-16.1] an inherited telemetry is not read: false', () => {
+    const connection = Object.assign(Object.create({ telemetry: 'on' }) as object, LOCAL);
+    expect(resolveConnectionConfig(withConnection(connection), false).telemetry).toBe(false);
+  });
+
+  it('[lpw-16.1] reads connection.telemetry exactly once and resolves its first value', () => {
+    let reads = 0;
+    const connection = { ...LOCAL };
+    Object.defineProperty(connection, 'telemetry', {
+      enumerable: true,
+      get: () => {
+        reads += 1;
+        return reads === 1 ? 'on' : 'off';
+      },
+    });
+    expect(resolveConnectionConfig(withConnection(connection), false).telemetry).toBe(true);
+    expect(reads).toBe(1);
+  });
+
+  it.each([
+    ['true', true],
+    ['"off"', 'off'],
+    ['"ON"', 'ON'],
+    ['"on " (no trim)', 'on '],
+    ['the empty string', ''],
+    ['the number 1', 1],
+    ['null', null],
+    ['undefined as an own property', undefined],
+    ['an array holding "on"', ['on']],
+    ['an object', {}],
+  ])('[lpw-16.2] telemetry %s is refused with every kind, in both builds', (_label, telemetry) => {
+    for (const isDev of [true, false]) {
+      for (const kind of TARGET_KINDS) {
+        const doc = withConnection({ ...goodFor(kind), telemetry });
+        expect(expectRefused(doc, isDev, 'connection.telemetry').message, kind).toContain(
+          'must be "on"',
+        );
+      }
+    }
+  });
+
+  it.each([
+    ...OTHER_KINDS.map((kind) => [`with kind ${kind}`, { kind }] as const),
+    ['with no kind', {}] as const,
+  ])('[lpw-16.2] telemetry "on" %s is refused, on loopback and on a remote host, in both builds', (_label, named) => {
+    for (const isDev of [true, false]) {
+      for (const uri of [LOCAL.uri, GOOD.uri]) {
+        const doc = withConnection({ uri, db: GOOD.db, ...named, telemetry: 'on' });
+        expect(expectRefused(doc, isDev, 'connection.telemetry').message, uri).toContain(
+          'only with kind local',
+        );
+      }
+    }
+  });
+
+  it('[lpw-16.2] any telemetry value but "on" is refused, whatever the kind and the build', () => {
+    fc.assert(
+      fc.property(
+        fc.oneof(fc.string(), fc.anything()).filter((value) => value !== 'on'),
+        fc.constantFrom(...TARGET_KINDS),
+        fc.boolean(),
+        (telemetry, kind, isDev) => {
+          const doc = withConnection({ ...goodFor(kind), telemetry });
+          expectRefused(doc, isDev, 'connection.telemetry');
+        },
+      ),
+    );
+  });
+
+  it('[lpw-16.2] a refused telemetry value never appears in the message', () => {
+    const doc = withConnection({ ...LOCAL, telemetry: 'on-SENTINELT4' });
+    expect(expectRefused(doc, false, 'connection.telemetry').message).not.toContain('SENTINELT4');
+  });
+});
+
+describe('resolveConnectionConfig: a local document names a loopback host', () => {
+  const REMOTE_URIS = [
+    'wss://play.example/',
+    'wss://10.0.0.5/',
+    'wss://localhost.example/',
+    'wss://127.0.0.1.example/',
+    'wss://0.0.0.0:4443/',
+    'wss://[::2]/',
+  ];
+
+  it.each(REMOTE_URIS)('[lpw-16.2] kind local on %s is refused, in both builds', (uri) => {
+    for (const isDev of [true, false]) {
+      const doc = withConnection({ ...LOCAL, uri });
+      expect(expectRefused(doc, isDev, 'connection.kind').message).toContain('loopback');
+    }
+  });
+
+  it.each(
+    REMOTE_URIS,
+  )('[lpw-16.2] kind local on %s is refused for its host with telemetry "on" too', (uri) => {
+    for (const isDev of [true, false]) {
+      const doc = withConnection({ ...LOCAL, uri, telemetry: 'on' });
+      expect(expectRefused(doc, isDev, 'connection.kind').message).toContain('loopback');
+    }
+  });
+
+  it.each(REMOTE_URIS)('[lpw-16.2] %s stays accepted with every other kind', (uri) => {
+    for (const isDev of [true, false]) {
+      for (const kind of OTHER_KINDS) {
+        const resolved = resolveConnectionConfig(withConnection({ ...GOOD, uri, kind }), isDev);
+        expect([resolved.uri, resolved.kind]).toEqual([uri, kind]);
+      }
+    }
+  });
+
+  it('[lpw-16.2] a refused host never appears in the message', () => {
+    const doc = withConnection({ ...LOCAL, uri: 'wss://sentinelh8.example/' });
+    const { message } = expectRefused(doc, false, 'connection.kind');
+    expect(message.toLowerCase()).not.toContain('sentinelh8');
+  });
+
+  it('[lpw-16.2] for any IPv4 address, kind local is accepted exactly when it starts with 127', () => {
+    const octet = fc.integer({ min: 0, max: 255 });
+    fc.assert(
+      fc.property(
+        fc.oneof(fc.constantFrom(126, 127, 128), octet),
+        octet,
+        octet,
+        octet,
+        fc.boolean(),
+        (a, b, c, d, isDev) => {
+          const uri = `wss://${a}.${b}.${c}.${d}:4443/`;
+          const doc = withConnection({ ...LOCAL, uri });
+          if (a === 127) expect(resolveConnectionConfig(doc, isDev).uri).toBe(uri);
+          else expectRefused(doc, isDev, 'connection.kind');
+        },
+      ),
+    );
+  });
+});
+
 describe('resolveConnectionConfig: a wss: uri needs no fingerprint', () => {
   it('[lpw-18.5] wss://play.example/ with no fingerprint resolves with none, in both builds', () => {
     for (const isDev of [true, false]) {
@@ -886,6 +1071,7 @@ describe('resolveConnectionConfig: a wss: uri needs no fingerprint', () => {
         db: 'realm-one',
         kind: isDev ? 'test' : 'private',
         fingerprint: undefined,
+        telemetry: false,
         desktop: true,
       });
     }

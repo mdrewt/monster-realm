@@ -67,12 +67,28 @@ pub fn world_origin(uri: &str) -> Result<String, JsError> {
         .map_err(refused)
 }
 
-/// The game page's policy for the world at `uri`; throws as `world_origin` does. It takes the
-/// address because a `WorldOrigin` cannot cross to JavaScript.
+/// The game page's policy for the world at `uri`, naming the telemetry endpoint `telemetry` when
+/// one is given (`undefined` from JavaScript is none); throws as `world_origin` does, and as
+/// `telemetry_origin` does for an endpoint it refuses. It takes text because a `WorldOrigin` and
+/// a `TelemetryOrigin` cannot cross to JavaScript.
 #[wasm_bindgen]
-pub fn content_security_policy(uri: &str) -> Result<String, JsError> {
-    shell_core::world_origin(uri)
-        .map(|origin| shell_core::content_security_policy(&origin))
+pub fn content_security_policy(uri: &str, telemetry: Option<String>) -> Result<String, JsError> {
+    let origin = shell_core::world_origin(uri).map_err(refused)?;
+    match telemetry {
+        None => Ok(shell_core::content_security_policy(&origin)),
+        Some(endpoint) => shell_core::telemetry_origin(&endpoint)
+            .map(|telemetry| {
+                shell_core::content_security_policy_with_telemetry(&origin, &telemetry)
+            })
+            .map_err(refused),
+    }
+}
+
+/// The telemetry endpoint's origin; throws an `Error` whose message is the refusal's reason.
+#[wasm_bindgen]
+pub fn telemetry_origin(endpoint: &str) -> Result<String, JsError> {
+    shell_core::telemetry_origin(endpoint)
+        .map(|origin| origin.as_str().to_owned())
         .map_err(refused)
 }
 
