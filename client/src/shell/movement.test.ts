@@ -20,6 +20,7 @@ import {
 import { formatFateLine } from '../net/devLog';
 import type {
   StoreBattle,
+  StoreBattleClock,
   StoreBattleMonster,
   StoreCharacter,
   StoreMonsterPub,
@@ -434,6 +435,117 @@ function contrastStep(a: RawTileMap, b: RawTileMap): Contrast {
 /** Where the contrast's Step lands on `map`. */
 function landing(map: RawTileMap, c: Contrast): Tile {
   return openTile(map, c.to.x, c.to.y) ? c.to : c.from;
+}
+
+type BattleFrameModule = typeof import('./battleFrame');
+
+/** The PvP battle of ME the battle-frame tests show: the deploy panel, then the results. */
+const BATTLE = 31n;
+
+const BATTLE_MONSTER: StoreBattleMonster = {
+  speciesId: 1,
+  affinity: 'Plant',
+  level: 5,
+  currentHp: 20,
+  maxHp: 20,
+  statHp: 20,
+  statAttack: 5,
+  statDefense: 5,
+  statSpeed: 5,
+  statSpAttack: 5,
+  statSpDefense: 5,
+  knownSkillIds: [1],
+  status: null,
+};
+
+/** The rows of BATTLE in `phase`: Ongoing while Deploying, lost by ME once Finished. */
+function putBattle(m: Loaded, phase: 'Deploying' | 'Finished'): void {
+  const battle: StoreBattle = {
+    battleId: BATTLE,
+    playerIdentity: ME,
+    opponentIdentity: 'b2'.repeat(32),
+    outcome: phase === 'Finished' ? 'SideBWins' : 'Ongoing',
+    turnNumber: 1,
+    sideA: { active: 0, team: [BATTLE_MONSTER] },
+    sideB: { active: 0, team: [BATTLE_MONSTER] },
+    partyMonsterIds: [],
+    opponentMonsterIds: [],
+    createdAtMs: 0n,
+    weather: null,
+  };
+  const tactical: StoreTacticalBattle = {
+    battleId: BATTLE,
+    kind: 'Pvp',
+    format: 1,
+    mapId: 1,
+    contentVersion: 1,
+    phase,
+    round: 0,
+    initiative: [],
+    turnIdx: 0,
+    turnState: { kind: 'NotActive' },
+    tiePrioritySide: 'A',
+    pendingPadMs: 0,
+    attackDamageDealtA: 0,
+    attackDamageDealtB: 0,
+  };
+  m.session.store.upsertBattle(battle);
+  m.session.store.reconcileTacticalBattlesFromView([tactical]);
+}
+
+/** The battle frame mounted over the registry's own stack, showing BATTLE (Deploying). ME must be
+ *  adopted. */
+async function showBattle(m: Loaded): Promise<BattleFrameModule> {
+  const bf = await import('./battleFrame');
+  const cp = await import('./commandPort');
+  cp.installCommandPort({ dispatch: () => Promise.resolve(), applyStack: () => undefined });
+  bf.installBattlePort({
+    stack: () => m.frames.contextStack,
+    clearOutcomeEdge: m.frames.clearOutcomeEdge,
+  });
+  const mount = document.createElement('div');
+  document.body.append(mount);
+  bf.mountBattleFrame(mount);
+  putBattle(m, 'Deploying');
+  bf.refreshBattle();
+  expect(bf.deployPanel?.visible, 'fixture: the battle is shown').toBe(true);
+  return bf;
+}
+
+/** `showBattle`, then the battle lost: its results panel shows, undismissed. */
+async function showResults(m: Loaded): Promise<BattleFrameModule> {
+  const bf = await showBattle(m);
+  putBattle(m, 'Finished');
+  bf.refreshBattle();
+  expectResultsKept(bf, 'fixture');
+  return bf;
+}
+
+/** The results show, with the battle seen and not dismissed. */
+function expectResultsKept(bf: BattleFrameModule, label: string): void {
+  expect(bf.battleSynced, `${label}: a battle has been seen`).toBe(true);
+  expect(bf.dismissedBattleId, `${label}: none is dismissed`).toBeNull();
+  expect(bf.battleFrameShown(), `${label}: the battle frame is shown`).toBe(true);
+  expect(bf.resultsPanel?.visible, `${label}: by the results panel`).toBe(true);
+}
+
+/** ME's clock window of BATTLE opened at `windowOpenMs`, fed to the server clock at `t`. */
+function feedWindow(m: Loaded, bf: BattleFrameModule, windowOpenMs: bigint, t: number): void {
+  const row: StoreBattleClock = {
+    clockId: 32n,
+    battleId: BATTLE,
+    side: 'A',
+    player: ME,
+    windowSeq: 1,
+    windowOpenMs,
+    deadlineMs: null,
+    windowsThisUnitTurn: 1,
+    idleMsTotal: 0n,
+    autopassCount: 0,
+  };
+  m.session.store.reconcileBattleClocksFromView([row]);
+  clock.t = t;
+  bf.feedServerClock();
 }
 
 describe('shell/movement', () => {
@@ -1720,6 +1832,70 @@ describe('shell/movement', () => {
       m.mv.step(c.dir);
       m.mv.stepWorldFrame(T0 + 16);
       expect(m.mv.predictor.predicted?.pos).toEqual(landing(zone0, c));
+    });
+
+    // kills: a committed switch that resets the battle frame (a cleared sighting latch: the next
+    // refresh pre-dismisses the finished battle and hides its results)
+    it('a switch committed at once keeps the results shown, the sighting and the undismissed battle, through the next refresh [wr261225-c.1]', async () => {
+      const m = await fresh();
+      join(m);
+      const bf = await showResults(m);
+      m.mv.switchZone(1);
+      expect(m.mv.rawMap.zone_id, 'fixture: the switch commits at once').toBe(1);
+      expectResultsKept(bf, 'after the switch');
+      bf.refreshBattle();
+      expectResultsKept(bf, 'after the next refresh');
+    });
+
+    // kills: a switch that nulls the dismissed battle and keeps the sighting latch
+    it('after a continued result a committed switch and a refresh show nothing: the battle stays dismissed [wr261225-c.3]', async () => {
+      const m = await fresh();
+      join(m);
+      const bf = await showResults(m);
+      bf.continueOutcome();
+      expect(bf.battleFrameShown(), 'fixture: continued').toBe(false);
+      m.mv.switchZone(1);
+      expect(m.mv.rawMap.zone_id, 'fixture: the switch commits').toBe(1);
+      bf.refreshBattle();
+      expect(bf.battleFrameShown()).toBe(false);
+      expect(bf.dismissedBattleId).toBe(BATTLE);
+      expect(bf.battleSynced).toBe(true);
+    });
+
+    // kills: a switch that no longer forgets the clock windows once it keeps the battle frame
+    it('a committed switch forgets the clock windows: a window that changed across it is a first sighting, no sample', async () => {
+      const m = await fresh();
+      join(m);
+      const bf = await showBattle(m);
+      feedWindow(m, bf, 10_000n, T0 + 100);
+      m.mv.switchZone(1);
+      expect(m.mv.rawMap.zone_id, 'fixture: the switch commits').toBe(1);
+      feedWindow(m, bf, 50_000n, T0 + 200);
+      expect(bf.serverClock.offsetMs()).toBe(performance.timeOrigin);
+    });
+
+    // kills: a switch that forgets the shown battle (the feed after it reads no clock row)
+    it('a committed switch keeps the shown battle: its next window change after the switch is a sample', async () => {
+      const m = await fresh();
+      join(m);
+      const bf = await showBattle(m);
+      m.mv.switchZone(1);
+      expect(m.mv.rawMap.zone_id, 'fixture: the switch commits').toBe(1);
+      feedWindow(m, bf, 50_000n, T0 + 200);
+      feedWindow(m, bf, 60_000n, T0 + 300);
+      expect(bf.serverClock.offsetMs()).toBe(60_000 - (T0 + 300));
+    });
+
+    // kills: a switch that no longer resets the emit latches once it keeps the battle frame
+    it('a committed switch re-baselines the battle emit latch: no battle is active after it', async () => {
+      const m = await fresh();
+      join(m);
+      putBattle(m, 'Deploying');
+      m.session.stepBattleEmit();
+      expect(m.session.battleEmit.activeBattleId, 'fixture: the battle is active').toBe(BATTLE);
+      m.mv.switchZone(1);
+      expect(m.mv.rawMap.zone_id, 'fixture: the switch commits').toBe(1);
+      expect(m.session.battleEmit.activeBattleId).toBeNull();
     });
   });
 
@@ -3525,6 +3701,21 @@ describe('shell/movement', () => {
         expect(m.mv.zoneSwapHeld()).toBe(false);
         const walk = await walkFrames(m, link, s, 4, 30, true);
         expect(firstFrameIn(walk, 1)).toBeUndefined();
+      });
+
+      // kills: the battle-frame reset removed from the immediate switch alone
+      it('a held switch the frame loop commits keeps the results shown, the sighting and the undismissed battle, through the next refresh [wr261225-c.1]', async () => {
+        const m = await fresh();
+        const { link, s, landed } = await slideStarted(m);
+        const bf = await showResults(m);
+        rowInZone1(m, landed, T0 + 52);
+        expect(m.mv.zoneSwapHeld(), 'fixture: the switch is held').toBe(true);
+        const walk = await walkFrames(m, link, s, 4, 20, true);
+        expect(walk.zones.get(4), 'fixture: a frame still draws zone 0').toBe(0);
+        expect(m.mv.rawMap.zone_id, 'fixture: a later frame commits the switch').toBe(1);
+        expectResultsKept(bf, 'after the committing frame');
+        bf.refreshBattle();
+        expectResultsKept(bf, 'after the next refresh');
       });
 
       it('with no slide running a zone switch is immediate [wr261204-x2.12]', async () => {
