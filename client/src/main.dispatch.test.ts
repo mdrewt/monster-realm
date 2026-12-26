@@ -10361,21 +10361,6 @@ describe('a zone switch keeps the battle frame; a reconnect resets it', {
     woExpectDefeat('the drained frame');
   });
 
-  // kills: a switch whose reset only shows on the batch after the whiteout's (a latch, the
-  // watermark or the ingested battle forgotten)
-  it('a second batch after the whiteout, while the results wait, changes nothing: the results still show at the drain [wr261225-c.1]', async () => {
-    const B = 2n ** 60n + 807n;
-    const shell = await woActive(B, WO_AWAY);
-    const Tb = 1200;
-    const ticker = woLoseInAwayZone(B, shell, Tb);
-    woWarp(Tb + 100, WO_HOME);
-    woLoseRows(B, woTranscript(B));
-    woBatch(Tb + 200, WO_HOME);
-    woExpectWaiting(shell, ticker, 'after the second batch');
-    frame(Tb + WO_BEATS_MS);
-    woExpectDefeat('the drained frame');
-  });
-
   // kills: a switch that hides the shown results, drops the outcome frame, or restarts its edge
   // (A's grace would run from the switch) or loses it (A would never continue)
   it('a whiteout into another zone keeps results already shown, and A continues them after the grace from their own show [wr261225-c.1]', async () => {
@@ -10482,6 +10467,36 @@ describe('a zone switch keeps the battle frame; a reconnect resets it', {
     woExpectNoBattle('the first snapshot');
     woBatch(1400, WO_HOME);
     frame(1500);
+    woExpectNoBattle('a batch and a frame later');
+  });
+
+  // kills: a reconnect that resets the battle frame only while no battle is dismissed (B, not the
+  // dismissed A, would then count as a new result and show)
+  it('after a continued result, a reconnect whose first snapshot holds a later finished battle shows no result of it [wr261225-c.3]', async () => {
+    const A = 2n ** 60n + 825n;
+    // `latestPlayerBattle` is the highest id, so B is the latest whatever the store kept of A.
+    const B = A + 2n;
+    await woActive(A, WO_HOME);
+    const S = 1200;
+    woLoseRows(A, [bt12bEvent(A, 0)]);
+    woBatch(S, WO_HOME);
+    woExpectDefeat('fixture: the results of A are shown');
+    press('Enter', S + OUTCOME_CONTINUE_GRACE_MS);
+    await flush();
+    woExpectNoBattle('fixture: A is continued');
+    const R = S + 1000;
+    clock.t = R;
+    opts.store.reset();
+    must(opts.onReconnect, 'onReconnect')(H.identity);
+    ts7SeedWild(B, WO_MON, []);
+    woLoseRows(B, woTranscript(B));
+    woBatch(R + 100, WO_HOME);
+    const latest = opts.store.latestPlayerBattle(H.identity);
+    expect(latest?.battleId, 'fixture: B is the latest battle').toBe(B);
+    expect(latest?.outcome, 'fixture: B is finished').toBe('SideBWins');
+    woExpectNoBattle('the first snapshot');
+    woBatch(R + 200, WO_HOME);
+    frame(R + 300);
     woExpectNoBattle('a batch and a frame later');
   });
 

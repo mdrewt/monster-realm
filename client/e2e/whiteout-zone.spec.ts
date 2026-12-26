@@ -20,6 +20,7 @@ import {
   RESULTS_ADVANCE_MS,
   RESULTS_SHOW_MS,
   readOwnMonsters,
+  readTactics,
   readWorld,
   sides,
   TACTICS,
@@ -47,14 +48,17 @@ import { ownerSql, sqlRows } from './stdb';
 // never attacks: each own turn steps next to the wild and ends. A hit that would faint a unit that
 // has not acted yet leaves it on 1 HP (First-Stand), so one early hit may not be the last.
 //
-// BUDGETS. Only the East step onto (2,2) rolls, at 150 per mille: MAX_WALK_STEPS = 160 steps are 80
-// entries, P(no encounter) = 0.85^80 ~ 2e-6. A battle the party survives for MAX_OWN_TURNS own
-// turns is fled and the grass hunted again, at most MAX_BATTLES battles.
+// BUDGETS. An encounter starts when a drawn budget is spent and a short grace, counted down by
+// every accepted step, has run out. Only the East step onto (2,2) spends the budget, at a 150 per
+// mille rate: the chance that n East steps leave some of it is 0.85^n. MAX_WALK_STEPS = 160 steps
+// are 80 East steps, and the grace takes at most the last 2 of them: P(no encounter) = 0.85^78 ~
+// 3e-6. A battle the party survives for MAX_OWN_TURNS own turns is fled and the grass hunted
+// again, at most MAX_BATTLES battles.
 //
-// CLEANUP. One browser, one new identity; afterAll closes the browser, so no player stays in the
-// game. A pass leaves no battle Ongoing. A run that fails mid-battle can leave its player's rows
-// and one Ongoing wild battle of that identity; a wild battle involves no other player, and every
-// other spec file joins as identities of its own, so neither reaches them.
+// CLEANUP. One browser, one new identity; afterAll closes the browser, on a failed run too. When a
+// player's last connection closes, the server ends their running wild battle as fled
+// (`resolve_tactical_on_disconnect`) and removes them from the world, so no Ongoing battle and no
+// player in the game is left for another spec file to meet.
 
 const SEED_HP = 1;
 const WARP: Tile = { x: 1, y: 5 };
@@ -288,7 +292,7 @@ async function resultsOverTheNewZone(p: Page): Promise<string> {
 
 test.describe
   .serial('wr261225-c: a whiteout into another zone keeps the lost battle`s results', () => {
-    let browser: Browser;
+    let browser: Browser | undefined;
     let ctx: BrowserContext;
     let page: Page;
     let starterId = '';
@@ -307,7 +311,7 @@ test.describe
     });
 
     test.afterAll(async () => {
-      await browser.close();
+      await browser?.close();
     });
 
     test('a battle lost in zone 1 keeps its results on screen over zone 0, where the whiteout puts the player, until they advance [wr261225-c.1]', async () => {
@@ -380,6 +384,9 @@ test.describe
       expect(before.map.zone_id, 'precondition: zone 0 is drawn').toBe(0);
       expect(before.ownAuthTile, 'precondition: on the healer`s tile').toEqual(HEALER);
       expect(before.stackLength, 'precondition: the results were dismissed').toBe(1);
+      const battle = await readTactics(page);
+      expect(battle, 'precondition: the page still holds the battle').not.toBeNull();
+      expect(battle?.phase, 'precondition: and it is the finished one').toBe('Finished');
 
       await startRecorder(page);
       expect(await walkPath(page, HEALER_TO_WARP, 'healer to the warp')).toBe('arrived');

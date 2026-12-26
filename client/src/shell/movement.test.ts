@@ -1886,6 +1886,57 @@ describe('shell/movement', () => {
       expect(bf.serverClock.offsetMs()).toBe(60_000 - (T0 + 300));
     });
 
+    // kills: a switch that forgets the clock windows before it checks for the zone already drawn
+    it('a switch to the zone already drawn keeps the clock windows: a window that changed across it is a sample', async () => {
+      const m = await fresh();
+      join(m);
+      const bf = await showBattle(m);
+      feedWindow(m, bf, 10_000n, T0 + 100);
+      expect(bf.serverClock.offsetMs(), 'fixture: no sample yet').toBe(performance.timeOrigin);
+      m.mv.switchZone(0);
+      feedWindow(m, bf, 50_000n, T0 + 200);
+      expect(bf.serverClock.offsetMs()).toBe(50_000 - (T0 + 200));
+    });
+
+    // The draw is the last step that can fail, so the map has been read and validated by then.
+    // kills: a switch that forgets the clock windows before it commits
+    it('a switch that fails keeps the clock windows: a window that changed across it is a sample', async () => {
+      const m = await fresh();
+      const r = fakeRenderer(true);
+      m.mv.adoptRenderer(r.renderer);
+      join(m);
+      const bf = await showBattle(m);
+      feedWindow(m, bf, 10_000n, T0 + 100);
+      expect(bf.serverClock.offsetMs(), 'fixture: no sample yet').toBe(performance.timeOrigin);
+      m.mv.switchZone(1);
+      expect(
+        r.setMaps.map((raw) => raw.zone_id),
+        'fixture: the draw is tried',
+      ).toEqual([1]);
+      expect(m.mv.rawMap.zone_id, 'fixture: the switch fails').toBe(0);
+      feedWindow(m, bf, 50_000n, T0 + 200);
+      expect(bf.serverClock.offsetMs()).toBe(50_000 - (T0 + 200));
+    });
+
+    // kills: a switch that also forgets the write samples, which only a new connection does
+    it('a committed switch keeps the write samples of the server clock', async () => {
+      const m = await fresh();
+      join(m);
+      const bf = await import('./battleFrame');
+      const stamp = BigInt(T0 + 5_000);
+      bf.serverClock.offerRow(
+        { kind: 'update', fromZoneId: 0 },
+        { zoneId: 0, writtenAtMs: stamp, moveStartedAtMs: stamp },
+        T0,
+        0,
+      );
+      const samples = bf.serverClock.sampleCount();
+      expect(samples, 'fixture: a write sample was taken').toBeGreaterThan(0);
+      m.mv.switchZone(1);
+      expect(m.mv.rawMap.zone_id, 'fixture: the switch commits').toBe(1);
+      expect(bf.serverClock.sampleCount()).toBe(samples);
+    });
+
     // kills: a switch that no longer resets the emit latches once it keeps the battle frame
     it('a committed switch re-baselines the battle emit latch: no battle is active after it', async () => {
       const m = await fresh();
