@@ -3,13 +3,13 @@
 The tactical engine (`game-core/src/tactics/`) is the only battle engine a player can reach.
 `game-core/src/combat/` still holds most of the 1v1 engine that the tactical engine took over
 from: 20,207 lines at `485e8bca`, of which a production path reaches a small part. This file is
-the plan for the rest. It classes
-every `pub` item of `combat/`, gives every test of the 1v1 rules a place, lists the gates that
-name a function the plan removes, records the values the removed weather and ability rules
-produce, and lists the extractions still to make. The decision and what it rules out are in
-`docs/DECISIONS.md` ("Battles run on one engine at a time; the tactical cutover was a flip, not
-a toggle"). `server-module/src/marshal.rs` and `content_cache.rs` hold no 1v1 helper, under
-`cfg(test)` or otherwise, so the plan has no server line.
+the plan for the rest. It classes every `pub` item of `combat/`, gives every test of the 1v1
+rules a place, lists the gates that name a function the plan removes, records the values the
+removed weather and ability rules produce, and lists the extractions still to make. The
+decision and what it rules out are in `docs/DECISIONS.md` ("Battles run on one engine at a
+time; the tactical cutover was a flip, not a toggle"). `server-module/src/marshal.rs` and
+`content_cache.rs` hold no 1v1 helper, under `cfg(test)` or otherwise, so the plan has no
+server line.
 
 Every count and caller in this file is measured at commit `485e8bca`, except the test counts in
 "The tests", which each slice that removes tests brings in line. "Production" is
