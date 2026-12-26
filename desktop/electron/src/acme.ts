@@ -215,12 +215,27 @@ function isFor(leaf: X509Certificate, { type, value }: Identifier): boolean {
   return ipv4Bytes(value) !== undefined && leaf.checkIP(value) !== undefined;
 }
 
+/** Why the dates of `leaf` are not those of a certificate for an address at `nowMs`: dates that
+ *  cannot be read, or that end before they begin; a life over `ADDRESS_LIFE_MAX_MS`; a beginning
+ *  more than that ahead of now. So the name of an address is never listed for longer than one
+ *  short certificate allows, whatever an authority issues. */
+function addressDatesRefusal(leaf: X509Certificate, nowMs: number): string | undefined {
+  const from = leaf.validFromDate.getTime();
+  const life = leaf.validToDate.getTime() - from;
+  if (!(life >= 0)) return 'its dates cannot be read';
+  if (life > ADDRESS_LIFE_MAX_MS) return 'it lives longer than a certificate for an address may';
+  if (from - nowMs > ADDRESS_LIFE_MAX_MS) {
+    return 'it begins too far ahead for a certificate for an address';
+  }
+  return undefined;
+}
+
 /** Why the certificate file text `certPem` (its first certificate is the leaf) is not one to
  *  serve for `identifier` with the key `keyPem` at the wall-clock time `nowMs`; `undefined` when
  *  it is. Refused: text of more bytes than a record kept in the world's directory is read back
  *  with (./worlds `recordOf`); text with no PEM certificate; a leaf over another key; a leaf
- *  that is not for the identifier (`isFor`); a leaf for an address whose life is over
- *  `ADDRESS_LIFE_MAX_MS`; a leaf that has expired; a pair the listener's TLS 1.3 server cannot be made
+ *  that is not for the identifier (`isFor`); a leaf for an address with dates such a certificate
+ *  may not have (`addressDatesRefusal`); a leaf that has expired; a pair the listener's TLS 1.3 server cannot be made
  *  from (./hostGate `listenBeyond`). A leaf that is not valid yet is served: the authority's
  *  clock may run ahead. Never throws, and quotes neither the key nor the certificate. */
 export function certificateRefusal(
@@ -243,10 +258,8 @@ export function certificateRefusal(
   }
   if (!pair) return "it is not for the world's key";
   if (!isFor(leaf, identifier)) return `it is not for ${identifier.value}`;
-  const life = leaf.validToDate.getTime() - leaf.validFromDate.getTime();
-  if (identifier.type === 'ip' && life > ADDRESS_LIFE_MAX_MS) {
-    return 'it lives longer than a certificate for an address may';
-  }
+  const dates = identifier.type === 'ip' ? addressDatesRefusal(leaf, nowMs) : undefined;
+  if (dates !== undefined) return dates;
   if (leaf.validToDate.getTime() <= nowMs) return 'it has expired';
   try {
     createSecureContext({ cert: certPem, key: keyPem, minVersion: 'TLSv1.3' });
@@ -891,9 +904,8 @@ const minutes = (ms: number): number => Math.max(1, Math.ceil(ms / 60_000));
  *  The spacing of its asks, by the wall clock: an order is recorded before its first request, as
  *  a failure until it gives a certificate; when that cannot be written it is not placed and
  *  nothing is counted. After n failed asks in a row the next is no sooner than
- *  `min(RETRY_MAX_MS, RETRY_FIRST_MS * 2^(n-1))` after the last, and for a certificate held that
- *  lives under 20 days no later than one part in `RETRY_LIFE_SHARE` of its life (`RETRY_FIRST_MS`
- *  at the least); after a certificate, no sooner
+ *  `min(RETRY_MAX_MS, max(RETRY_FIRST_MS, life / RETRY_LIFE_SHARE), RETRY_FIRST_MS * 2^(n-1))`
+ *  after the last, `life` being the held certificate's; after a certificate, no sooner
  *  than `min(ISSUED_WAIT_MAX_MS, a third of its life)`; for a certificate that was due already
  *  when it was asked for (which is warned), half of what was left of its life then, no less
  *  than that and no more than `RETRY_MAX_MS`. A start with no certificate to serve waits
