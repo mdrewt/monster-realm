@@ -1019,7 +1019,8 @@ links from 0.28 to 0.37 a 100 events at 60 Hz and from 0.00 to 0.19 at 30 Hz, an
 ranking of candidate values under ruling M11 refuses a value that raises that figure. The
 release to rest is 2.0 to 15.0 ms later on the walk with a turn and 40.8 ms later on the switch
 at 60 Hz on 20 to 140 ms (20 walks). The rule is taken on that trade, 36 stands over 450 ms
-against 3 recoils, as harness slice `rb-173` records it: M11 ranks pauses beside walk-backs.
+against 3 recoils, which the harness residual that asked for the rule records: M11 ranks pauses
+beside walk-backs.
 That is a replay fitted to the rule it replaces, not a night: no rig night has run on this rule.
 A remote that has left keeps the distance rule, so that it does not linger to walk to a door.
 
