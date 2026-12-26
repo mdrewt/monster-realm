@@ -1922,4 +1922,86 @@ describe('connect() signs in through the desktop shell', () => {
     const b1 = await applyBuild(1, 'anon-tok');
     expect(b1.joinGame).not.toHaveBeenCalled();
   });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['none', {}],
+    ['steam-not-running', {}],
+    ['steam-not-running', { accountRequired: false }],
+    ['refused', {}],
+  ])('[acs-12.2] a shell answer of %s joins nobody on any attempt, with the options %j', async (kind, extra) => {
+    const { opts } = gateOpts({ signIn: 'shell', shellAccount: shellAnswers({ kind }), ...extra });
+    const { handle, b } = await bootGate(opts);
+    handle.reconnectNow();
+    await settle();
+    const b1 = await applyBuild(1, 'anon-tok');
+    expect(b.joinGame, 'the first attempt').not.toHaveBeenCalled();
+    expect(b1.joinGame, 'after reconnectNow').not.toHaveBeenCalled();
+  });
+
+  it('[acs-12.2] a shell that stays unavailable joins nobody on any attempt, though no account was said to be required', async () => {
+    const shellAccount = shellAnswers({ kind: 'unavailable' });
+    const { opts } = gateOpts({ signIn: 'shell', shellAccount });
+    const handle = connect(opts);
+    await settle();
+    await nextAttempt();
+    const b = await applyBuild(0, 'anon-tok');
+    handle.reconnectNow();
+    await settle();
+    const b1 = await applyBuild(1, 'anon-tok');
+    expect(b.joinGame, 'the first connection').not.toHaveBeenCalled();
+    expect(b1.joinGame, 'after reconnectNow').not.toHaveBeenCalled();
+  });
+
+  it('[acs-12.2] a shell token joins as an account, though no account was said to be required', async () => {
+    const shellAccount = shellAnswers({ kind: 'token', token: SHELL_TOKEN });
+    const { opts } = gateOpts({ signIn: 'shell', shellAccount });
+    const { b } = await bootGate(opts, undefined, SHELL_TOKEN);
+    expect(b.token).toBe(SHELL_TOKEN);
+    expect(b.joinGame).toHaveBeenCalledTimes(1);
+    expect(opts.onAccountRequired).not.toHaveBeenCalled();
+  });
+
+  it('[acs-12.2] startSignIn after continueAnonymously asks the shell again and connects with its token', async () => {
+    const shellAccount = shellAnswers(
+      { kind: 'steam-not-running' },
+      { kind: 'token', token: SHELL_TOKEN },
+    );
+    const { opts } = shellOpts(shellAccount);
+    const { handle } = await bootGate(opts);
+    handle.continueAnonymously();
+    await settle();
+    await applyBuild(1, 'anon-tok');
+    expect(shellAccount, 'precondition: continuing did not ask').toHaveBeenCalledTimes(1);
+    handle.startSignIn();
+    await settle();
+    expect(shellAccount).toHaveBeenCalledTimes(2);
+    const b2 = await applyBuild(2, SHELL_TOKEN);
+    expect(b2.token).toBe(SHELL_TOKEN);
+    expect(b2.joinGame).toHaveBeenCalledTimes(1);
+  });
+
+  it('[acs-12.2] the unavailable answer of a superseded attempt does not count: the newest one is retried', async () => {
+    const replies: ((answer: unknown) => void)[] = [];
+    let asked = 0;
+    const shellAccount = vi.fn((): Promise<unknown> => {
+      asked += 1;
+      if (asked === 1) return Promise.resolve({ kind: 'steam-not-running' });
+      return new Promise<unknown>((resolve) => {
+        replies.push(resolve);
+      });
+    });
+    const { opts } = shellOpts(shellAccount);
+    const { handle } = await bootGate(opts);
+    handle.startSignIn();
+    handle.startSignIn();
+    await settle();
+    expect(replies, 'precondition: both asks are pending').toHaveLength(2);
+    for (const reply of replies) reply({ kind: 'unavailable' });
+    await settle();
+    expect(signInFailures(opts)).toEqual([['steam-not-running']]);
+    expect(shellAccount).toHaveBeenCalledTimes(3);
+    await nextAttempt();
+    expect(shellAccount, 'asked again on the ladder').toHaveBeenCalledTimes(4);
+    expect(signInFailures(opts)).toEqual([['steam-not-running']]);
+  });
 });

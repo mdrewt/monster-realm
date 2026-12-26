@@ -1,13 +1,16 @@
 // The exchange of a Steam ticket for an account token, and the session that holds the token: who
 // is asked and when, what is answered while a failure is held, and the renewal before expiry.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AccountTokenResult } from '../../launcher/src/bridge';
 import type { SteamTicket } from './steam';
 import {
+  boundedFetch,
   createAccountSession,
   type ExchangeDeps,
   type ExchangeOutcome,
   type ExchangeResponse,
   exchangeTicket,
+  keepSignedIn,
 } from './steamTicket';
 
 const HOUR_MS = 3_600_000;
@@ -51,6 +54,29 @@ function deferred<T>(): Deferred<T> {
 }
 
 const never = <T>(): Promise<T> => new Promise<T>(() => undefined);
+
+const utf8 = (text: string) => new TextEncoder().encode(text);
+
+/** A response body whose pull `n` gives `chunk(n)` and whose end is `undefined`; a throw is a read
+ *  error. It buffers nothing ahead, so each pull is one read. */
+function source(chunk: (n: number) => Uint8Array | undefined) {
+  const pulled = vi.fn();
+  const cancel = vi.fn(async (): Promise<void> => undefined);
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull: (controller: ReadableStreamDefaultController<Uint8Array>) => {
+        const next = chunk(pulled.mock.calls.length);
+        pulled();
+        if (next === undefined) controller.close();
+        else controller.enqueue(next);
+      },
+      cancel,
+    },
+    { highWaterMark: 0 },
+  );
+  return { body, pulled, cancel };
+}
+const chunks = (...list: readonly Uint8Array[]) => source((n) => list[n]);
 
 // --- exchangeTicket ---------------------------------------------------------------------------
 
@@ -242,6 +268,141 @@ describe('exchangeTicket', () => {
     await pass(60_000);
     expect(fetch.mock.calls[0]![1].signal.aborted).toBe(false);
   });
+
+  it('[acs-12.1] takes a token through boundedFetch', async () => {
+    const { body } = chunks(utf8(JSON.stringify(GOOD)));
+    expect(await ask(boundedFetch(async () => new Response(body, { status: 200 })))).toEqual({
+      kind: 'token',
+      token: TOKEN,
+      expiresInMs: HOUR_MS,
+    });
+  });
+
+  it('[acs-12.2] takes a body of 16 385 bytes through boundedFetch for no usable answer', async () => {
+    const { body, cancel } = chunks(utf8(JSON.stringify(GOOD).padEnd(16_385)));
+    expect(await ask(boundedFetch(async () => new Response(body, { status: 200 })))).toEqual({
+      kind: 'unavailable',
+      status: 200,
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<{ status: number; headers: Record<string, string>; outcome: ExchangeOutcome }>([
+    { status: 302, headers: {}, outcome: { kind: 'unavailable', status: 302 } },
+    { status: 500, headers: {}, outcome: { kind: 'unavailable', status: 500 } },
+    { status: 503, headers: {}, outcome: { kind: 'unavailable', status: 503 } },
+    { status: 429, headers: {}, outcome: { kind: 'unavailable', status: 429 } },
+    {
+      status: 429,
+      headers: { 'Retry-After': '7' },
+      outcome: { kind: 'unavailable', status: 429, retryAfterMs: 7_000 },
+    },
+  ])('[acs-12.2] cancels the body of a $status with the headers $headers unread', async ({
+    status,
+    headers,
+    outcome,
+  }) => {
+    const { body, pulled, cancel } = chunks(utf8(JSON.stringify(GOOD)));
+    const fetch = boundedFetch(async () => new Response(body, { status, headers }));
+    expect(await ask(fetch)).toEqual(outcome);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(pulled).not.toHaveBeenCalled();
+  });
+});
+
+// --- boundedFetch -----------------------------------------------------------------------------
+
+describe('boundedFetch', () => {
+  const URL_ASKED = 'http://localhost:4455/token';
+  const INIT: Parameters<ExchangeDeps['fetch']>[1] = {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain' },
+    body: 'x=1',
+    redirect: 'error',
+    signal: new AbortController().signal,
+  };
+  const EURO = String.fromCodePoint(0x20ac);
+
+  const answerWith = (body: ReadableStream<Uint8Array> | null): Promise<ExchangeResponse> =>
+    boundedFetch(async () => new Response(body, { status: 200 }))(URL_ASKED, INIT);
+
+  it('[acs-12.1] passes the request on as it is and answers the status and headers', async () => {
+    const fetch = vi.fn<Parameters<typeof boundedFetch>[0]>(
+      async () => new Response(null, { status: 429, headers: { 'Retry-After': '7' } }),
+    );
+    const answer = await boundedFetch(fetch)(URL_ASKED, INIT);
+    expect(fetch.mock.calls).toEqual([[URL_ASKED, INIT]]);
+    expect(fetch.mock.calls[0]![1].signal).toBe(INIT.signal);
+    expect(answer.status).toBe(429);
+    expect(answer.headers.get('retry-after')).toBe('7');
+  });
+
+  it.each([
+    { label: 'no body', list: undefined, text: '' },
+    { label: 'a body in two chunks', list: [utf8('ab'), utf8('cd')], text: 'abcd' },
+    {
+      label: 'a character split across two chunks',
+      list: [utf8(`a${EURO}b`).slice(0, 2), utf8(`a${EURO}b`).slice(2)],
+      text: `a${EURO}b`,
+    },
+    {
+      label: 'exactly 16 384 bytes',
+      list: [utf8('a'.repeat(16_000)), utf8('b'.repeat(384))],
+      text: 'a'.repeat(16_000) + 'b'.repeat(384),
+    },
+  ])('[acs-12.1] reads the whole text of $label', async ({ list, text }) => {
+    const answer = await answerWith(list === undefined ? null : chunks(...list).body);
+    expect(await answer.text()).toBe(text);
+  });
+
+  it('[acs-12.2] counts the limit in bytes, not characters', async () => {
+    const { body, cancel } = chunks(utf8(EURO.repeat(5_462)));
+    const answer = await answerWith(body);
+    await expect(answer.text()).rejects.toThrow();
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('[acs-12.2] stops reading a body that goes on for ever, and cancels it', async () => {
+    const { body, pulled, cancel } = source(() => new Uint8Array(4_096).fill(97));
+    const answer = await answerWith(body);
+    await expect(answer.text()).rejects.toThrow();
+    await pass(1_000);
+    expect(pulled.mock.calls.length).toBeLessThanOrEqual(6);
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('[acs-12.2] rejects when the body breaks off', async () => {
+    const { body } = source((n) => {
+      if (n === 1) throw new Error('cut off (test)');
+      return utf8('{');
+    });
+    const answer = await answerWith(body);
+    await expect(answer.text()).rejects.toThrow('cut off (test)');
+  });
+
+  it('[acs-12.2] reads nothing before the text is asked for', async () => {
+    const { body, pulled } = chunks(utf8('ab'));
+    const answer = await answerWith(body);
+    await pass(1_000);
+    expect(pulled).not.toHaveBeenCalled();
+    expect(await answer.text()).toBe('ab');
+  });
+
+  it('[acs-12.2] discard cancels the body unread, and a cancel that fails harms nothing', async () => {
+    const { body, pulled, cancel } = chunks(utf8('ab'));
+    cancel.mockRejectedValue(new Error('no cancel (test)'));
+    const answer = await answerWith(body);
+    expect(() => answer.discard?.()).not.toThrow();
+    await pass(0);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(pulled).not.toHaveBeenCalled();
+  });
+
+  it('[acs-12.2] discard does nothing for an answer with no body', async () => {
+    const answer = await answerWith(null);
+    expect(answer.discard).toBeTypeOf('function');
+    expect(() => answer.discard?.()).not.toThrow();
+  });
 });
 
 // --- createAccountSession ---------------------------------------------------------------------
@@ -255,6 +416,8 @@ const issued = (n: number, expiresInMs = HOUR_MS): ExchangeOutcome => ({
 const held = (n: number) => ({ kind: 'token', token: tokenNamed(n) });
 const REFUSED: ExchangeOutcome = { kind: 'refused' };
 const UNAVAILABLE: ExchangeOutcome = { kind: 'unavailable', status: 503 };
+/** Nothing answered at all. */
+const UNREACHED: ExchangeOutcome = { kind: 'unavailable' };
 
 /** A Steam ticket whose hex is `hexOf(n)`. */
 function ticketNumber(n: number) {
@@ -510,6 +673,20 @@ describe('account session: holds', () => {
     r.clock.skew = -1;
     expect(await r.session.token()).toEqual(held(1));
   });
+
+  it('[acs-12.2] doubles the wait while nothing answers, up to 30 s', async () => {
+    const r = rig(UNREACHED);
+    await r.session.token();
+    for (const ms of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]) {
+      await expectHeldFor(r, ms);
+    }
+  });
+
+  it('[acs-12.2] waits as long as it was asked to, though no status came', async () => {
+    const r = rig({ kind: 'unavailable', retryAfterMs: 90_000 });
+    await r.session.token();
+    await expectHeldFor(r, 90_000);
+  });
 });
 
 describe('account session: the 25 s limit', () => {
@@ -571,6 +748,85 @@ describe('account session: the 25 s limit', () => {
     expect(r.exchanges()).toBe(0);
     expect(await r.session.token()).toEqual(held(1));
     expect(r.exchange.mock.calls).toEqual([[hexOf(1)]]);
+  });
+
+  it('[acs-12.2] holds a run of sign-ins that ran out of time for at most 30 s', async () => {
+    const r = rig();
+    r.exchange.mockImplementation(() => never());
+    let signIns = 0;
+    for (const ms of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]) {
+      const seen = watch(r.session.token());
+      await pass(25_000);
+      signIns += 1;
+      expect(seen.value).toEqual({ kind: 'unavailable' });
+      await pass(ms - 1);
+      expect(await r.session.token()).toEqual({ kind: 'unavailable' });
+      expect(r.exchanges(), `held for ${ms} ms`).toBe(signIns);
+      await pass(1);
+    }
+  });
+
+  /** A sign-in given up at 25 s whose ticket came at 19 s and whose exchange answers `outcome` at
+   *  33 s. Every later exchange issues token 1. */
+  async function lateAnswer(outcome: ExchangeOutcome) {
+    const ticketCame = deferred<SteamTicket | undefined>();
+    const answer = deferred<ExchangeOutcome>();
+    const { ticket, cancel } = ticketNumber(9);
+    const r = rig(issued(1));
+    r.steam.mockReturnValueOnce(ticketCame.promise);
+    r.exchange.mockReturnValueOnce(answer.promise);
+    const seen = watch(r.session.token());
+    await pass(19_000);
+    ticketCame.resolve(ticket);
+    await pass(5_999);
+    expect(seen.value, 'before 25 s').toBeUndefined();
+    await pass(1);
+    expect(seen.value, 'at 25 s').toEqual({ kind: 'unavailable' });
+    await pass(8_000);
+    answer.resolve(outcome);
+    await pass(0);
+    expect(r.exchange.mock.calls).toEqual([[hexOf(9)]]);
+    return { r, cancel };
+  }
+
+  it('[acs-12.2] holds a refusal that comes after the limit for 150 s from then', async () => {
+    const { r } = await lateAnswer(REFUSED);
+    expect(await r.session.token()).toEqual({ kind: 'refused' });
+    await pass(149_999);
+    expect(await r.session.token()).toEqual({ kind: 'refused' });
+    expect([r.steamCalls(), r.exchanges()]).toEqual([1, 1]);
+    await pass(1);
+    expect(await r.session.token()).toEqual(held(1));
+    expect([r.steamCalls(), r.exchanges()]).toEqual([2, 2]);
+  });
+
+  it('[acs-12.2] logs a refusal that comes after the limit once', async () => {
+    const { r } = await lateAnswer(REFUSED);
+    await r.session.token();
+    expect(r.lines.filter((line) => line === 'account sign-in: refused')).toHaveLength(1);
+  });
+
+  it.each<{ label: string; outcome: ExchangeOutcome }>([
+    { label: 'token', outcome: issued(9) },
+    {
+      label: 'unavailable',
+      outcome: { kind: 'unavailable', status: 503, retryAfterMs: 60_000 },
+    },
+  ])('[acs-12.2] drops the outcome $label that comes after the limit', async ({ outcome }) => {
+    const { r } = await lateAnswer(outcome);
+    expect(await r.session.token()).toEqual(held(1));
+    expect(r.exchanges()).toBe(2);
+  });
+
+  it.each<{ label: string; outcome: ExchangeOutcome }>([
+    { label: 'refused', outcome: REFUSED },
+    { label: 'token', outcome: issued(9) },
+    { label: 'unavailable', outcome: UNAVAILABLE },
+  ])('[acs-12.2] cancels the ticket once when $label comes after the limit', async ({
+    outcome,
+  }) => {
+    const { cancel } = await lateAnswer(outcome);
+    expect(cancel).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -763,6 +1019,153 @@ describe('account session: renewal', () => {
     expect(await Promise.all([first, second])).toEqual([held(1), held(1)]);
     await pass(HOUR_MS - LEAD_MS);
     expect(r.steamCalls()).toBe(2);
+  });
+
+  /** Move the session's clock by `ms`; the time left on each timer stays as it is. */
+  const shiftClock = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+  // Token 1's timer has 100 s to go when token 2, of 600 s, replaces it.
+  it('[acs-12.3] renews a new token on its own time, not on that of the one it replaced', async () => {
+    const r = rig(issued(1), issued(2, 600_000), issued(3));
+    await r.session.token();
+    await pass(HOUR_MS - LEAD_MS - 100_000);
+    shiftClock(150_000);
+    expect(await r.session.token()).toEqual(held(2));
+    expect(vi.getTimerCount()).toBe(1);
+    await pass(299_999);
+    expect(r.exchanges()).toBe(2);
+    await pass(1);
+    expect(r.exchanges()).toBe(3);
+  });
+
+  it.each([
+    { label: 'keeps a token when the clock is set back to its issue', back: 10_000, n: 1 },
+    { label: 'signs in again when the clock is set back past its issue', back: 10_001, n: 2 },
+  ])('[acs-12.3] $label', async ({ back, n }) => {
+    const r = rig(issued(1), issued(2));
+    await r.session.token();
+    await pass(10_000);
+    shiftClock(-back);
+    expect(await r.session.token()).toEqual(held(n));
+    expect(r.exchanges()).toBe(n);
+  });
+
+  it('[acs-12.3] does not fall back on a token issued after the time the clock now shows', async () => {
+    const r = rig(issued(1), REFUSED);
+    await r.session.token();
+    shiftClock(-1);
+    expect(await r.session.token()).toEqual({ kind: 'refused' });
+  });
+
+  it('[acs-12.3] a call after the clock ran ahead sets the renewal from the clock', async () => {
+    const r = rig(issued(1), issued(2));
+    await r.session.token();
+    await pass(600_000);
+    shiftClock(1_800_000);
+    expect(await r.session.token()).toEqual(held(1));
+    expect(r.exchanges()).toBe(1);
+    await pass(899_999);
+    expect(r.exchanges()).toBe(1);
+    await pass(1);
+    expect(r.exchanges()).toBe(2);
+    expect(await r.session.token()).toEqual(held(2));
+  });
+
+  it('[acs-12.3] a call inside a hold sets the next try from the clock too', async () => {
+    const r = await atLead(REFUSED, issued(2));
+    await pass(50_000);
+    shiftClock(60_000);
+    expect(await r.session.token()).toEqual(held(1));
+    expect(r.exchanges()).toBe(2);
+    await pass(39_999);
+    expect(r.exchanges()).toBe(2);
+    await pass(1);
+    expect(r.exchanges()).toBe(3);
+  });
+
+  it('[acs-12.3] calls after the clock ran ahead leave one timer', async () => {
+    const r = rig(issued(1));
+    await r.session.token();
+    shiftClock(1_800_000);
+    for (let i = 0; i < 3; i += 1) await r.session.token();
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it('[acs-12.3] release during a sign-in leaves no timer until the next call', async () => {
+    const answer = deferred<ExchangeOutcome>();
+    const r = rig(answer.promise);
+    const call = r.session.token();
+    await pass(0);
+    r.session.release();
+    answer.resolve(issued(1));
+    await call;
+    expect(vi.getTimerCount()).toBe(0);
+    await pass(HOUR_MS / 2);
+    expect(await r.session.token()).toEqual(held(1));
+    expect(r.exchanges()).toBe(1);
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it('[acs-12.3] asks nothing at any second of the hold after a refused renewal', async () => {
+    const r = await atLead(REFUSED, issued(2));
+    for (let second = 1; second < 150; second += 1) {
+      await pass(1_000);
+      expect(r.exchanges(), `after ${second} s`).toBe(2);
+    }
+    await pass(1_000);
+    expect(r.exchanges()).toBe(3);
+  });
+
+  // The clock goes back 50 s inside the hold, so the timer set for its end fires 50 s early.
+  it('[acs-12.3] a renewal timer that fires inside a hold waits for the end of the hold', async () => {
+    const r = await atLead(REFUSED, issued(2));
+    await pass(100_000);
+    shiftClock(-50_000);
+    await pass(99_999);
+    expect(r.exchanges()).toBe(2);
+    await pass(1);
+    expect(r.exchanges()).toBe(3);
+  });
+});
+
+describe('keepSignedIn', () => {
+  /** A window that hands its `closed` listeners to the test. */
+  function fakeWindow() {
+    const listeners: (() => void)[] = [];
+    const once = vi.fn((_event: 'closed', listener: () => void): void => {
+      listeners.push(listener);
+    });
+    const close = (): void => {
+      for (const listener of listeners) listener();
+    };
+    return { win: { once }, once, close };
+  }
+
+  it('[acs-12.3] asks for the token at once and releases when the window closes, not before', async () => {
+    const session = {
+      token: vi.fn(async (): Promise<AccountTokenResult> => ({ kind: 'none' })),
+      release: vi.fn((): void => undefined),
+    };
+    const { win, once, close } = fakeWindow();
+    keepSignedIn(session, win);
+    expect(session.token).toHaveBeenCalledTimes(1);
+    expect(once.mock.calls).toEqual([['closed', expect.any(Function)]]);
+    await pass(1_000);
+    expect(session.release).not.toHaveBeenCalled();
+    close();
+    expect(session.release).toHaveBeenCalledTimes(1);
+    expect(session.token).toHaveBeenCalledTimes(1);
+  });
+
+  it('[acs-12.3] renews while the window is open and never after it closed', async () => {
+    const r = rig(issued(1), issued(2));
+    const { win, close } = fakeWindow();
+    keepSignedIn(r.session, win);
+    await pass(HOUR_MS - 300_000);
+    expect(r.exchanges(), 'renewed while open').toBe(2);
+    close();
+    await pass(2 * HOUR_MS);
+    expect(r.exchanges()).toBe(2);
   });
 });
 

@@ -715,9 +715,23 @@ describe('officialHandlers', () => {
     expect(await rig.handlers.open(false)).toEqual({ ok: false, reason: 'refused' });
     expect(rig.open).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { label: 'named', address: () => OFFICIAL },
+    { label: 'refused', address: refusedAddress },
+    { label: 'absent', address: () => undefined },
+  ])('[acs-12.2] a busy shell does not read the address, here $label', async ({ address }) => {
+    const rig = officialRig(address, true);
+    expect(await rig.handlers.open(true)).toEqual({
+      ok: false,
+      reason: 'a world is already open',
+    });
+    expect(rig.address).not.toHaveBeenCalled();
+    expect(rig.open).not.toHaveBeenCalled();
+  });
 });
 
-// --- accountTokenHandler ----------------------------------------------------------------------
+// --- accountTokenHandler----------------------------------------------------------------------
 
 describe('accountTokenHandler', () => {
   const TOKEN: AccountTokenResult = { kind: 'token', token: 'aaa.bbb.ccc' };
