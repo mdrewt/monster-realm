@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-// The comment stripper is IMPORTED, never copied (ADR-0215 single-owner rule).
+// The comment stripper is IMPORTED, never copied.
 import { stripComments } from '../../../test-util/stripComments';
 import { a11yCopy } from '../a11yCopy';
 import { CATALOG_EN } from './catalog.en';
@@ -1105,9 +1105,8 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
 
       let differCount = 0;
       let checked = 0;
-      // ASSUMPTION (R7, stated per plan §8): every en closure today is BRANCH-FREE — one
-      // unconditional template literal per key. FR-02 below is the real backstop for the one
-      // plural key this slice adds (battle.weather.banner), where that assumption does not hold.
+      // ASSUMPTION: every closure is BRANCH-FREE. The loop feeds string sentinels only, so a field
+      // read or an output on a branch the sentinels do not take goes unseen.
       for (const key of Object.keys(en)) {
         checked += 1;
         const enValue = en[key];
@@ -1120,8 +1119,8 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
           const frFn = frValue as (p: unknown) => string;
           if (PLURAL_PARAM_KEYS.has(key)) {
             // Concrete params (real number for `turns`), not a sentinel proxy — see the
-            // PLURAL_PARAM_KEYS comment above. FR-02 is the deep proof for this key; here we only
-            // need a crash-free string output to fold into the >=100 differ tally.
+            // PLURAL_PARAM_KEYS comment above. Only a crash-free string output is needed here, to
+            // fold into the >=100 differ tally.
             const sampleParams = { label: 'Sample', turns: 3 };
             const outputEn = enFn(sampleParams as never);
             const outputFr = frFn(sampleParams as never);

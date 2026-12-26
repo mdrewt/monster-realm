@@ -39,8 +39,6 @@ enough to match one test in that file. Counts are those of commit `485e8bca`.
    test that imported it would compare the batch with itself.
 5. **A test's own fixture is not a registry.** A count of rows the test built is read from the
    fixture (`SAMPLE_VM.entries.length`) or dropped.
-6. **A hand list that restates what a source scan measured goes,** once an executing check holds
-   whatever the list alone held.
 
 ## What the pins cost
 
@@ -364,7 +362,7 @@ registry's count from any other title in the files it edits, and rewrites the co
 make false (a note that a list is hand-written, a count in a comment). The slice for a line
 deletes that line, and the slice that deletes the last line deletes this file.
 
-3. Command kinds and their battle policy: `client/src/ui/battlePolicy.test.ts`, `client/src/ui/contextStack.test.ts`.
+3. Command kinds and their battle policy: `client/src/ui/battlePolicy.test.ts`, `client/src/ui/contextStack.test.ts`. It also corrects two comments that name a list of resolver importers no test holds: the first line of `client/src/tactics/strings.ts` ("PARITY-02 roster") and the first comment of "BT10-6-SCAN-LIVE" in `client/src/tactics/strings.test.ts` ("PARITY-02's roster is exact"). That test is what holds the one importer.
 4. Overlay ids: `client/src/ui/overlayRegistry.test.ts`, `client/src/ui/overlayA11y.test.ts`, `client/src/ui/overlayA11yWiring.test.ts`, `client/src/ui/a11yCopy.test.ts`, `client/src/ui/announcements.test.ts`. It also takes the `ui/a11yCopy.test.ts` row of "The accessible-name keys".
 5. Frame ids: `client/src/ui/contextStack.test.ts`, `client/src/ui/screens/index.test.ts`, `client/src/input/router.test.ts`.
 6. Subscription batch: `client/src/net/connection.runtime.test.ts`, `client/src/net/connection.test.ts`.
