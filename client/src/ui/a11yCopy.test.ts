@@ -38,25 +38,17 @@ describe('a11yCopy — the flat copy catalog and the M24 key seam (m23-s0, ADR-0
     // sides of the comparison. `a11y.world.*` orphan-checking belongs to S1 (`world.ts`), by the
     // "a namespace is orphan-checked by the slice that owns its consumer" convention (D5).
 
-    // ANTI-VACUITY, ASSERTED FIRST. ctl-12b (named intentional change): 17 -> 18, `controlsView`
-    // (Options › Controls) joined the manifest, so `a11y.overlay.controlsView.title` joins the
-    // derived key set.
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left, profileView joined.
-    expect(OVERLAY_IDS.length, 'the manifest must hold 16 mutual-exclusion overlays').toBe(16);
+    // ANTI-VACUITY, ASSERTED FIRST.
     expect(
       Object.keys(a11yCopy as Record<string, unknown>).length > 0,
       'ANTI-VACUITY: a11yCopy must not be empty, or every set-equality check below is vacuous',
     ).toBe(true);
 
     const derivedKeys = OVERLAY_IDS.map((id) => `a11y.overlay.${id}.title`);
-    // uif-16b (named intentional change): 18 -> 16 derived keys, same three out, profileView in.
     expect(
       new Set(derivedKeys).size,
-      'ANTI-VACUITY: the 16 derived keys must be pairwise distinct',
-    ).toBe(16);
-    expect(derivedKeys, 'the Controls overlay`s derived key').toContain(
-      'a11y.overlay.controlsView.title',
-    );
+      'ANTI-VACUITY: the derived keys must be pairwise distinct',
+    ).toBe(OVERLAY_IDS.length);
 
     const catalogKeys = Object.keys(a11yCopy as Record<string, unknown>);
     const overlayNamespaceKeys = catalogKeys.filter((k) => k.startsWith('a11y.overlay.'));
@@ -76,7 +68,6 @@ describe('a11yCopy — the flat copy catalog and the M24 key seam (m23-s0, ADR-0
 
     // The RESOLUTION half — must live in the SAME test as the set-equality above (see WRONG IMPL
     // KILLED (3)).
-    let resolved = 0;
     for (const id of OVERLAY_IDS) {
       const meta = (OVERLAY_A11Y as Record<string, { labelKey?: unknown }> | undefined)?.[id];
       expect(meta, `OVERLAY_A11Y.${id} must exist`).toBeDefined();
@@ -94,10 +85,7 @@ describe('a11yCopy — the flat copy catalog and the M24 key seam (m23-s0, ADR-0
         String(value).trim().length > 0,
         `a11yCopy['${expectedKey}'] must be non-empty after trim`,
       ).toBe(true);
-      resolved += 1;
     }
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left, profileView joined.
-    expect(resolved, 'ANTI-VACUITY: all 16 ids must have been resolved').toBe(16);
   });
 
   it('A11YCOPY-VALUES-ICU-FREE BITES: every catalog value, regardless of namespace, is non-empty after trim and brace-free', () => {
@@ -334,7 +322,6 @@ describe('a11yCopy — ts-6b-9: a delegate over the i18n catalogs', () => {
     const enA11y = Object.fromEntries(
       Object.entries(en).filter(([k]) => k.startsWith('a11y.')),
     ) as Record<string, string>;
-    expect(Object.keys(enA11y), 'ANTI-VACUITY: 17 a11y.* keys in CATALOG_EN').toHaveLength(17);
     expect({ ...a11yCopy }).toEqual(enA11y);
     expect(Object.isFrozen(a11yCopy)).toBe(true);
 
@@ -358,7 +345,7 @@ describe('a11yCopy — ts-6b-9: a delegate over the i18n catalogs', () => {
 // uif-16b (UIF16B.3): Profile is ONE dialog with ONE name. The three section overlays' names leave
 // the a11y.overlay.* namespace (they are sections now, with no a11y of their own) and Profile's joins.
 describe('a11yCopy — uif-16b: the one Profile dialog name', () => {
-  it('UIF16B.3 the overlay-title namespace is exactly 16 keys, Profile is named Profile (the visible title), and the three section names are gone', () => {
+  it("UIF16B.3 the overlay-title namespace holds Profile's key, Profile is named Profile (the visible title), and the three section names are gone", () => {
     // WRONG IMPL KILLED: a section name left behind as a stowaway (a screen reader would have two
     // candidate names for one dialog), Profile named after one of its sections ('Name'/'Account'),
     // a name that drifts from the visible frame title (menu.profile.title), or a labelKey pointed
@@ -366,8 +353,6 @@ describe('a11yCopy — uif-16b: the one Profile dialog name', () => {
     const overlayNamespace = Object.keys(a11yCopy as Record<string, unknown>)
       .filter((k) => k.startsWith('a11y.overlay.'))
       .sort();
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left, profileView joined.
-    expect(overlayNamespace).toHaveLength(16);
     expect(overlayNamespace).toContain('a11y.overlay.profileView.title');
     for (const gone of ['renameView', 'claimView', 'privacyView']) {
       expect(

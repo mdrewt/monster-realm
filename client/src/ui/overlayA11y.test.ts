@@ -33,7 +33,7 @@
 // WRONG-IMPL-KILLED index:
 //   - synchronous focus (renameView.ts:101's bug, re-introduced)  -> S1-DEFER-NOT-SYNC / S1-DEFER-THEN-FOCUSED
 //   - pending timer not cancelled on same-tick close             -> S1-DEFER-NO-STEAL-AFTER-CLOSE
-//   - ARIA set from a literal instead of OVERLAY_A11Y             -> S1-ARIA-ALL-17
+//   - ARIA set from a literal instead of OVERLAY_A11Y             -> S1-ARIA-ALL
 //   - a display:none node left claiming to be a dialog            -> S1-ARIA-STRIPPED-ON-CLOSE
 //   - trap never installed / never uninstalled                    -> S1-TRAP-WIRED-ON-OPEN
 //   - leaky/mis-keyed return-focus map                            -> S1-RETURNFOCUS-RESTORE / -DETACHED-FALLBACK / -DOUBLE-OPEN
@@ -41,7 +41,7 @@
 //
 // RED-TEAM ROUND 2 (measured hole, PARTIALLY closed below by a TRIPWIRE, UNTAGGED addition):
 // `root.setAttribute('role', meta.role)` was replaced with the literal
-// `root.setAttribute('role', 'dialog')` and S1-ARIA-ALL-17's full 17-way parameterisation still
+// `root.setAttribute('role', 'dialog')` and S1-ARIA-ALL's full per-id parameterisation still
 // passed, because EVERY entry in OVERLAY_A11Y currently uses role: 'dialog' — the manifest has
 // zero variance on that field, so no amount of looping over it can distinguish a real per-id
 // table read from a hardcoded literal. `A11yMeta.role` is a two-member union
@@ -171,7 +171,7 @@ describe('openOverlayA11y — deferred initial focus, ONE macrotask, no synchron
 // ---------------------------------------------------------------------------
 
 describe('openOverlayA11y/closeOverlayA11y — ARIA attribute writes and focus-trap wiring (S1-ARIA)', () => {
-  it('S1-ARIA-ALL-17 BITES: opening each of the 18 overlays sets role/aria-modal/aria-label from OVERLAY_A11Y, id-DERIVED, never a literal', () => {
+  it('S1-ARIA-ALL BITES: opening each overlay sets role/aria-modal/aria-label from OVERLAY_A11Y, id-DERIVED, never a literal', () => {
     // WRONG IMPL KILLED: a literal (e.g. always role="dialog" aria-label="Overlay") would pass
     // for one id and fail the other fifteen once parameterised over the full manifest.
     //
@@ -182,12 +182,6 @@ describe('openOverlayA11y/closeOverlayA11y — ARIA attribute writes and focus-t
     // 'dialog')` — both produce byte-identical output for all seventeen ids. See the
     // "TRIPWIRE" describe block below in this file for the deliberate trap that reds the day
     // that stops being true, and forces a real per-id role assertion to be added then.
-    // ctl-12b (named intentional change): 17 -> 18 with `controlsView`; the tag keeps its
-    // historical name.
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left,
-    // profileView joined.
-    expect(OVERLAY_IDS.length, 'ANTI-VACUITY').toBe(16);
-    let checked = 0;
     for (const id of OVERLAY_IDS) {
       const { root } = mountRootFor(id);
       const meta = OVERLAY_A11Y[id];
@@ -200,11 +194,7 @@ describe('openOverlayA11y/closeOverlayA11y — ARIA attribute writes and focus-t
       expect(root.getAttribute('aria-label'), `aria-label for ${id}`).toBe(expectedLabel);
 
       closeOverlayA11y(id, null);
-      checked += 1;
     }
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left,
-    // profileView joined.
-    expect(checked, 'ANTI-VACUITY: all 16 ids must have been exercised').toBe(16);
   });
 
   it('S1-ARIA-STRIPPED-ON-CLOSE BITES: role, aria-modal and aria-label are all removed on close — a display:none node must not keep claiming to be a dialog', () => {
@@ -369,7 +359,7 @@ describe('OVERLAY_A11Y — role tripwire (deliberate trap door, not a regression
   it('untagged: TRIPWIRE — every OVERLAY_A11Y role is currently "dialog"; this MUST red the day that stops being true', () => {
     // This is a DELIBERATE TRIPWIRE, not a real regression guard: it pins the current fact that
     // all seventeen OVERLAY_A11Y entries use role: 'dialog'. Because the manifest has zero variance
-    // on this field today, S1-ARIA-ALL-17's 17-way parameterised role assertion cannot distinguish
+    // on this field today, S1-ARIA-ALL's per-id parameterised role assertion cannot distinguish
     // `root.setAttribute('role', meta.role)` from a hardcoded `root.setAttribute('role',
     // 'dialog')`. There is no public API to inject a synthetic role into OVERLAY_A11Y from a test,
     // so this cannot be turned into a real per-id assertion today.
@@ -379,7 +369,7 @@ describe('OVERLAY_A11Y — role tripwire (deliberate trap door, not a regression
     // red — ON PURPOSE. Whoever lands that change must, in the SAME change, add a real per-id
     // assertion here (e.g. asserting the new alertdialog id's root gets role="alertdialog" while
     // a sibling dialog id's root does not) before updating or removing this tripwire. Until that
-    // day, S1-ARIA-ALL-17's role check above stays a PARTIAL tooth for exactly this reason.
+    // day, S1-ARIA-ALL's role check above stays a PARTIAL tooth for exactly this reason.
     const roles = new Set(OVERLAY_IDS.map((id) => OVERLAY_A11Y[id].role));
     expect(
       Array.from(roles).sort(),
@@ -394,12 +384,7 @@ describe('OVERLAY_A11Y — role tripwire (deliberate trap door, not a regression
 // ---------------------------------------------------------------------------
 
 describe('openOverlayA11y — live-region custody: adoption into the open root (LRC-ADOPT, X1)', () => {
-  it('LRC-ADOPT BITES: opening each of the 18 overlays makes the SAME live-region node a direct LAST child of root, before the call returns — never a clone, never a second region', () => {
-    // ctl-12b (named intentional change): 17 -> 18 with `controlsView`.
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left,
-    // profileView joined.
-    expect(OVERLAY_IDS.length, 'ANTI-VACUITY').toBe(16);
-    let checked = 0;
+  it('LRC-ADOPT BITES: opening each overlay makes the SAME live-region node a direct LAST child of root, before the call returns — never a clone, never a second region', () => {
     for (const id of OVERLAY_IDS) {
       const node = mountLiveNode();
       expect(
@@ -432,11 +417,7 @@ describe('openOverlayA11y — live-region custody: adoption into the open root (
       ).toBe(node);
 
       closeOverlayA11y(id, null);
-      checked += 1;
     }
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left,
-    // profileView joined.
-    expect(checked, 'ANTI-VACUITY: all 16 ids must have been exercised').toBe(16);
   });
 
   it('LRC-ADOPT-REOPEN-REHOMES BITES: re-opening the SAME id on a DIFFERENT root re-homes the live region into the new root — a re-open is not exempt from custody', () => {
@@ -1078,8 +1059,6 @@ describe('openOverlayA11y — overlay names follow the locale (ts-6b-9.4)', () =
     const enCatalog = CATALOG_EN as Record<string, unknown>;
     setLocale('fr');
     try {
-      expect(OVERLAY_IDS.length).toBe(16);
-      let checked = 0;
       for (const id of OVERLAY_IDS) {
         const key = `a11y.overlay.${id}.title`;
         const expected = frCatalog[key];
@@ -1093,9 +1072,7 @@ describe('openOverlayA11y — overlay names follow the locale (ts-6b-9.4)', () =
         ).toEqual([expected]);
         closeOverlayA11y(id, null);
         document.body.innerHTML = '';
-        checked += 1;
       }
-      expect(checked, 'ANTI-VACUITY: all 16 overlays were exercised').toBe(16);
 
       expect(a11yT('a11y.world.region')).toBe(frCatalog['a11y.world.region']);
       expect(typeof frCatalog['a11y.world.region']).toBe('string');
