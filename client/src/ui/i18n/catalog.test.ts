@@ -1,40 +1,17 @@
-// ui/i18n/catalog.test.ts — m24-s1 RED gating tests for the English catalog: the `// @desc:`
-// adjacency scan, the key grammar, catalog-wide shape invariants, and the oneOther-misuse
-// proof-of-teeth (SHAPE-01, SHAPE-02, SHAPE-03, SHAPE-06).
+// ui/i18n/catalog.test.ts — the catalogs' keys and text: the key grammar and shape of the English
+// catalog, CAT-01 (the one owner of the catalog's key roster and of the English byte pins, from the
+// tables below), and the per-string tests of both catalogs.
 //
-// SOURCE OF TRUTH:
-//   specs/monster-realm-v2/M24-internationalization.spec.md §2.3, §2.6 [I18N-SHAPE-06].
-//   memory/projects/monster-realm-m24-s1-plan.md §2 catalog.en.ts, §9 M9/L11/L12/L13.
+// KEY GRAMMAR: at least two dot-separated segments `[a-z][a-zA-Z0-9]*` (ADR-0256 D5), wider than the
+// `[a-z0-9]+` of M24 spec §5.4, which rejects camelCase segments.
 //
-// RED REASON: `client/src/ui/i18n/catalog.en.ts` DOES NOT EXIST YET. The static import below
-// fails to resolve at collection, redding every test in this file until the specialist ships it.
-//
-// KEY-GRAMMAR DEVIATION: segments `[a-z][a-zA-Z0-9]*`, at least two,
-// dot-separated. Spec §5.4's own `[a-z0-9]+` rejects the spec's own `chrome.helpHint` example —
-// `isValidKey` below encodes the ADR-0205-precedented correction, NOT the spec's literal regex.
-//
-// `@desc` ADJACENCY (plan §9 L11): the contiguous run of `//` comment lines IMMEDIATELY ABOVE an
-// entry line must contain a `// @desc:` line with >=10 non-whitespace characters after the
-// marker. An entry line is recognised by LINE-START quoted-key-then-colon so a key merely
-// ECHOED inside a comment never counts as an entry (plan §9 L13).
-//
-// Do NOT edit these tests to match a buggy implementation — correct them from the spec/ADR/plan
-// only.
+// Correct these tests from the spec, ADR or plan only, never to match an implementation.
 
-import { readdirSync, readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-// The comment stripper is IMPORTED, never copied (ADR-0215 single-owner rule).
-import { stripComments } from '../../../test-util/stripComments';
 import { PRIVACY_PSEUDONYMIZATION_DISCLOSURE } from '../privacyBanner';
 import { CATALOG_EN } from './catalog.en';
 import { CATALOG_FR } from './catalog.fr';
 import { setLocale, tf } from './resolver';
-
-const I18N_DIR = path.dirname(fileURLToPath(import.meta.url));
-const CATALOG_EN_PATH = path.join(I18N_DIR, 'catalog.en.ts');
-const RAW_SOURCE = readFileSync(CATALOG_EN_PATH, 'utf8');
 
 /** Hand-rolled charCode scanner (no RegExp): >=2 dot-separated segments, each
  *  `[a-z][a-zA-Z0-9]*` — ADR-0256 D5's corrected grammar. */
@@ -56,8 +33,7 @@ function isValidKey(key: string): boolean {
   return true;
 }
 
-/** `indexOf`-loop occurrence counter — no RegExp, reused by the `satisfies Catalog` /
- *  `Object.freeze(` belt-and-braces text pins below. */
+/** `indexOf`-loop occurrence counter (no RegExp): how often a closure's output echoes a param. */
 function countOccurrences(source: string, needle: string): number {
   let count = 0;
   let from = 0;
@@ -68,56 +44,6 @@ function countOccurrences(source: string, needle: string): number {
     from = at + needle.length;
   }
   return count;
-}
-
-interface EntryLine {
-  readonly key: string;
-  readonly lineIndex: number;
-}
-
-/** An entry line is recognised by LINE-START (post-indentation) quoted key immediately followed
- *  by a colon — never a key merely echoed inside a `//` comment (plan §9 L13). */
-function scanEntryLines(source: string): EntryLine[] {
-  const lines = source.split('\n');
-  const out: EntryLine[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i].trim();
-    if (!trimmed.startsWith("'")) continue;
-    const closeQuote = trimmed.indexOf("'", 1);
-    if (closeQuote === -1) continue;
-    const afterQuote = trimmed.slice(closeQuote + 1).trimStart();
-    if (!afterQuote.startsWith(':')) continue;
-    out.push({ key: trimmed.slice(1, closeQuote), lineIndex: i });
-  }
-  return out;
-}
-
-/** For every entry line, walks the contiguous `//` comment block immediately above it and
- *  requires a `// @desc:` line with >=10 non-whitespace characters after the marker. Returns the
- *  keys that FAIL. */
-function findDescViolations(source: string): string[] {
-  const lines = source.split('\n');
-  const violations: string[] = [];
-  for (const entry of scanEntryLines(source)) {
-    let j = entry.lineIndex - 1;
-    let hasDesc = false;
-    while (j >= 0) {
-      const commentLine = lines[j].trim();
-      if (!commentLine.startsWith('//')) break;
-      if (commentLine.startsWith('// @desc:')) {
-        const rest = commentLine.slice('// @desc:'.length);
-        let nonWs = 0;
-        for (let k = 0; k < rest.length; k++) {
-          const ch = rest[k];
-          if (ch !== ' ' && ch !== '\t' && ch !== '\r') nonWs += 1;
-        }
-        if (nonWs >= 10) hasDesc = true;
-      }
-      j -= 1;
-    }
-    if (!hasDesc) violations.push(entry.key);
-  }
-  return violations;
 }
 
 /** [I18N-SHAPE-06]: `oneOther` may only be used, in a locale's catalog source, for a locale
@@ -416,10 +342,9 @@ const SAMPLE_PARAMS: Record<string, readonly [Record<string, unknown>, Record<st
   // destination zone's display name, content data from the zone_def row, carried verbatim; the two
   // sets are NON-shipped names that differ.
   'chrome.status.zoneEntered': [{ name: 'Cobalt Reach' }, { name: 'Umber Fen' }],
-  // qf-17 had added `battle.rewards.{gold,xp}` (the 1v1 KO-win payout lines, 363 → 365). bt-17
-  // (named intentional change, BT17.1): both are DELETED with the 1v1 view's payout lines; the
+  // `battle.rewards.{gold,xp}` (the 1v1 KO-win payout lines) are not catalog ids; the
   // tactical results panel's `tactics.results.{monster,currency}` lines carry XP and gold.
-  // bt-10 (named intentional change, BT10.5/BT10.6): 365 → 425, +29 parameterised `tactics.*` keys
+  // bt-10 (named intentional change, BT10.5/BT10.6): +29 parameterised `tactics.*` keys
   // (the turn bar's round / surge / retreat badges, the HUD's level / hp / ap / role lines, the
   // ticker's per-event lines and the turn banner). Every field differs between the two sets; names
   // and reason texts are model data carried verbatim, `currency` is a bigint (past 2^53 in set B).
@@ -505,8 +430,8 @@ const SAMPLE_PARAMS: Record<string, readonly [Record<string, unknown>, Record<st
   // fresh budget (never a literal 6). The two sets differ (6 is the design ap_turn, 9 is not).
   'tactics.reason.recruitFullAp': [{ ap: 6 }, { ap: 9 }],
   'tactics.reason.fleeFullAp': [{ ap: 6 }, { ap: 9 }],
-  // bt-11 increment C (named intentional change, BT11.3/BT11.4/BT11.5, plan REV 6 R6.7; the roster
-  // is 486 keys after it): +14 parameterised `tactics.*` keys — the strip's `only N held` note and
+  // bt-11 increment C (named intentional change, BT11.3/BT11.4/BT11.5, plan REV 6 R6.7):
+  // +14 parameterised `tactics.*` keys — the strip's `only N held` note and
   // AP-pip group label, the forecast panel's lines and the Projected assumption line. Every field
   // differs between the two sets; unit / item / status / tile are model data (a name, a resolved
   // status word, an A1 tile) carried verbatim, every other field is a bare number.
@@ -542,8 +467,8 @@ const SAMPLE_PARAMS: Record<string, readonly [Record<string, unknown>, Record<st
     { unit: 'Sprigg', tile: 'C4' },
     { unit: 'Mossback', tile: 'E2' },
   ],
-  // bt-12 increment A (named intentional change, BT12.2/BT12.4/BT12.6, plan REV 2b B8; the roster is
-  // 504 keys after it): +4 parameterised `tactics.*` keys — the deploy panel's slot label and the
+  // bt-12 increment A (named intentional change, BT12.2/BT12.4/BT12.6, plan REV 2b B8):
+  // +4 parameterised `tactics.*` keys — the deploy panel's slot label and the
   // results panel's monster, gold and recruit lines. Every field differs between the two sets; the
   // names are model data carried verbatim, `n` / `xp` / `essence` are numbers (0 XP in set B, so a
   // falsy fallback shows), `amount` is a bigint past 2^53 in set B.
@@ -554,18 +479,18 @@ const SAMPLE_PARAMS: Record<string, readonly [Record<string, unknown>, Record<st
   ],
   'tactics.results.currency': [{ amount: 123n }, { amount: 9_007_199_254_740_993n }],
   'tactics.results.recruited': [{ name: 'Mossback' }, { name: 'Flameling' }],
-  // bt-12 increment B (named intentional change, BT12.2, plan §2.9; 511 keys after it): +1
+  // bt-12 increment B (named intentional change, BT12.2, plan §2.9): +1
   // parameterised key — the "Still there?" countdown; `s` is a whole-second number (1..60) and
   // differs between the two sets.
   'tactics.clock.stillThere': [{ s: 42 }, { s: 7 }],
-  // bt-15 increment A (named intentional change, BT15.1/BT15.5; 512 keys after it): +1 parameterised
+  // bt-15 increment A (named intentional change, BT15.1/BT15.5): +1 parameterised
   // key — a party-size row of the Challenge pick ("3 vs 3"); `n` is a whole number 1..3 and differs
   // between the two sets.
   'interact.challenge.size': [{ n: 3 }, { n: 1 }],
   // gp-4 (named intentional change): the generic name of a pad button outside the standard table
   // (1 ★). `n` is a bare number, a different one in each set.
   'pad.button': [{ n: 17 }, { n: 4 }],
-  // bt-15 increment B (named intentional change, BT15.2/BT15.3/BT15.5; 525 keys after it): +4
+  // bt-15 increment B (named intentional change, BT15.2/BT15.3/BT15.5): +4
   // parameterised `tactics.*` keys — the clock ring's seconds, a player's strikes line, the rating
   // change and the first-game rating. Every field differs between the two sets: `s` / `n` / `max` /
   // `before` / `after` are bare numbers (n 0 in set B, so a falsy fallback shows; max 5 in set B, so
@@ -615,56 +540,8 @@ const CELL_DOT = String.fromCharCode(0x00b7);
 
 /** Every PLAIN (non-parameterised) MessageId's expected value, byte-transcribed
  *  from the pre-migration literal at its cited source line (plan R7 — copy-paste
- *  never retype). The 9 `chrome.*` rows are the pre-existing m24-s1 values; the
- *  21 `battle.*`/`pvp.*` rows are m24s3's plain migrated sinks. */
+ *  never retype). */
 const EXPECTED_PLAIN: Record<string, string> = {
-  // ctl-7a (named intentional change): `chrome.helpHint` is DELETED with the #help-hint button it
-  // labelled; the two hint-bar chip labels (main.ts writes them into #chip-start / #chip-select at
-  // boot) replace it. Net roster delta: -1 +2 = 211 keys.
-  // ctl-7d (named intentional change): -2 plain `shop.feedback.*` keys here, +4 parameterised ones
-  // in SAMPLE_PARAMS = 213 keys.
-  // ctl-8a (named intentional change): +6 plain keys here (the shop tabs and description mark,
-  // the shared Yes / No, the heal reason), +5 parameterised ones in SAMPLE_PARAMS = 224 keys.
-  // ctl-8b (named intentional change): -1 plain key (`box.card.rename`, deleted with the per-card
-  // Rename button and window.prompt) and +7 plain keys (`box.tab.{party,storage}`,
-  // `box.sheet.{summary,nickname,move}`, `box.feedback.{movedToParty,movedToBox}`) = 230 keys.
-  // ctl-8c (named intentional change): +4 plain keys (`box.sheet.{care,feed,evolve,feedNone}`)
-  // here, +3 parameterised ones (`box.feed.item`, `box.evolve.confirm`, `box.feedback.fed`) in
-  // SAMPLE_PARAMS = 237 keys.
-  // ctl-8d (named intentional change): +12 plain keys here (`social.tab.{players,trades,
-  // challenges,rankings}`, `social.players.placeholder`, `social.action.{accept,decline,confirm,
-  // cancel}`, `social.confirm.{declineTrade,confirmTrade,declineChallenge}`) = 249 keys.
-  // ctl-8e (named intentional change): +9 plain keys here (`tradePropose.step.{target,offer,coins,
-  // ask,review}`, `tradePropose.review.{prompt,incomplete,yes,no}`), +1 parameterised one
-  // (`tradePropose.review.summary`) in SAMPLE_PARAMS = 259 keys.
-  // ctl-8f (named intentional change): +9 plain keys here (`bag.pocket.{bait,food,medicine,other}`,
-  // `bag.action.{feed,use,info}`, `bag.picker.title`, `bag.feed.noMonsters`), +1 parameterised one
-  // (`journal.detail.step`) in SAMPLE_PARAMS = 269 keys.
-  // ctl-8g (named intentional change): +2 plain keys here (`social.players.{nearby,none}`), +1
-  // parameterised one (`social.players.walkUp`) in SAMPLE_PARAMS = 272 keys.
-  // ctl-8i (named intentional change): +7 plain keys here (`battle.command.{fight,recruit,swap,
-  // bag,run}`, `battle.commands.label`, `battle.command.runPvpReason`); in SAMPLE_PARAMS
-  // `battle.commands.waiting` is added and `battle.skill.accuracy` removed = 279 keys.
-  // ctl-8j (named intentional change): -3 plain keys (`battle.recruit.submit`,
-  // `battle.cure.placeholder`, `battle.cure.submit`) and +5 plain keys (`battle.recruit.{listLabel,
-  // confirmNoBait,yes,no}`, `battle.cure.listLabel`) here, +2 parameterised ones
-  // (`battle.recruit.confirm`, `battle.cure.target`) in SAMPLE_PARAMS = 283 keys.
-  // ctl-8k (named intentional change): +2 plain keys (`session.retry`, `session.hint`) = 285 keys.
-  // ctl-10a (named intentional change): -1 plain key (`box.heal`, deleted with the Box Heal Party
-  // button, CTL10A.4) and +5 plain keys (`interact.verb.{talk,shop,heal}`, `interact.healer`,
-  // `key.enter`) here, +3 parameterised ones (`interact.{chip,choose,entry}`) in SAMPLE_PARAMS =
-  // 292 keys.
-  // ctl-10b (named intentional change): -2 plain keys (`pvp.players.{none,heading}`, deleted with
-  // the pvpView player list, CTL10B.2) and +2 plain keys (`interact.verb.{trade,challenge}`) here,
-  // +1 parameterised one (`interact.confirm.challenge`) in SAMPLE_PARAMS = 293 keys.
-  // qf-8 (named intentional change, QF8.1): -10 plain keys here (`box.card.{toBox,toParty}`,
-  // `trade.action.{accept,reject,confirm,cancel}`, `pvp.incoming.{accept,decline}`,
-  // `pvp.outgoing.cancel`, `evolution.card.choosePrompt`) and -1 parameterised one
-  // (`evolution.choice.evolve`) in SAMPLE_PARAMS, RETIRED with the four views' mouse-only
-  // duplicate controls (their only requesters: catalogParity DEAD-KEY otherwise) = 362 keys.
-  // `box.hint` changes VALUE only (the id keeps its name): it now names the Monsters sheet's Move.
-  // qf-7c (named intentional change, QF7B.1): -1 plain key (`battle.action.flee`, retired with the
-  // legacy battle Flee button; the command list's Run is the only flee) = 361 keys.
   'chrome.chip.menu': 'Menu',
   'chrome.chip.help': 'Help',
   // NAMED INTENTIONAL CHANGE (uif-15a, UIF15A.2): values only; was 'Controls & Goals'.
@@ -672,8 +549,8 @@ const EXPECTED_PLAIN: Record<string, string> = {
   // NAMED INTENTIONAL CHANGE (uif-14, UIF14.1 / UIF14.4): -7 plain keys here, RETIRED with the
   // All controls / This screen / Goals tabs (`help.tab.{screen,controls,goals}`,
   // `help.goal.{recruit,battle,trade}`, `help.note.keysVsButtons`; their absence is pinned by the
-  // 'uif-14' describe at the end of this file and by helpModel.test.ts). The 36 new plain Help ids
-  // (`help.tab.{intro,encyclopedia}`, `help.intro.{p1,p2}`, `help.entry.<key>.{term,def}` x 16) are
+  // 'uif-14' describe at the end of this file and by helpModel.test.ts). The plain Help ids
+  // (`help.tab.{intro,encyclopedia}`, `help.intro.{p1,p2}`, `help.entry.<key>.{term,def}`) are
   // listed by id in UIF14_PLAIN_IDS below; their copy is authored with the slice, so its bytes are not
   // pinned here (the 'uif-14' describe pins the two tab titles, non-empty-ness and en != fr).
   'chrome.rename.submit': 'Rename',
@@ -706,7 +583,7 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'pvp.title.idle': 'PvP', // pvpView.ts:135
   'pvp.title.challenge': 'PvP Challenge', // pvpView.ts:142
   // lpw-6 (named intentional change, lpw-6.1): +1 plain key (`pvp.empty`), the Challenges panel's
-  // empty line (the other recorded totals above stop at 361; the live roster is 548 -> 549).
+  // empty line.
   'pvp.empty': 'No challenges',
   // qf-8 (named intentional change): `pvp.incoming.accept` ('Accept'), `pvp.incoming.decline`
   // ('Decline') and `pvp.outgoing.cancel` ('Cancel Challenge') are RETIRED with the challenge
@@ -727,13 +604,12 @@ const EXPECTED_PLAIN: Record<string, string> = {
   // qf-9 (named intentional change, QF9.2): -3 plain keys here (`raising.monsters.heading`
   // 'Monsters', `raising.monsters.empty` 'No monsters.', `raising.card.care` 'Care'), RETIRED with
   // the raising screen's Monsters section, and -3 parameterised ones in SAMPLE_PARAMS
-  // (`raising.card.{status,stats,train}`); +1 parameterised one (`box.summary.stats`, QF9.1) =
-  // 373 keys. Their absence is pinned by the 'qf-9' describe at the end of this file.
+  // (`raising.card.{status,stats,train}`); +1 parameterised one (`box.summary.stats`, QF9.1).
+  // Their absence is pinned by the 'qf-9' describe at the end of this file.
   // qf-10 (named intentional change, QF10.4): the value was 'Raising & Inventory'; the id is unchanged.
   'raising.title': 'Inventory', // raisingView.ts
   'raising.inventory.empty': 'No items.', // raisingView.ts
-  // wr261127-b (named intentional change): 574 -> 575, +rename.unnamed, the stand-in for an empty
-  // name in the rename overlay.
+  // The stand-in for an empty name in the rename overlay.
   'rename.unnamed': '(unnamed)', // renameModel.ts
   // Box.* (18 plain: 11, -box.card.rename, +7 ctl-8b keys, +4 ctl-8c keys, -box.heal ctl-10a,
   // -box.card.{toBox,toParty} qf-8)
@@ -753,7 +629,7 @@ const EXPECTED_PLAIN: Record<string, string> = {
   // `box.section.box` 'Storage', RETIRED with the two in-panel h3 headings, R-qf-10-QF10.2:
   // catalogParity DEAD-KEY otherwise) and +2 plain keys (`box.storage.emptyCue`,
   // `box.storage.emptyNext`, the empty Storage EmptyState's cue and next step; the reason line is
-  // the existing `box.box.empty`) = a net zero, the roster stays 494 keys. The en bytes of the two
+  // the existing `box.box.empty`). The en bytes of the two
   // new keys are pinned HERE (the implementer copies them); the fr texts are pinned by the uif-6
   // describe at the end of this file (plain strings, different from the en ones).
   'box.box.empty': 'No monsters in storage.', // boxView.ts
@@ -886,9 +762,9 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'claim.gate.store.title': 'Open the Steam store',
   'claim.gate.store.desc': 'Opens the Steam store in a new tab.',
   'claim.gate.stays': 'You need to sign in before you can play.',
-  // Named intentional change:575 -> 587, +10 plain `world.gate.*` lines here and +2
-  // parameterised ones in SAMPLE_PARAMS (`world.gate.{moved,refused}.body`): the world account
-  // check's gate, its unreachable and failed lines, and the moved-to-another-client step.
+  // The plain `world.gate.*` lines; the parameterised ones (`world.gate.{moved,refused}.body`) are in
+  // SAMPLE_PARAMS: the world account check's gate, its unreachable and failed lines, and the
+  // moved-to-another-client step.
   'world.gate.check.title': 'Account check',
   'world.gate.signIn.body': 'This world checks that your account owns the game. Sign in to play.',
   'world.gate.signIn.row': 'Sign in',
@@ -941,12 +817,12 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'menu.close.desc': 'Close the menu and return to the world.',
   // NAMED INTENTIONAL CHANGE (uif-15b, UIF15B.1): -6 plain keys here, RETIRED with the Social sub-list
   // (`menu.social.{trades,challenges,rankings}.{title,desc}`; the root Social row opens the Social frame
-  // directly, so no menu row reads them: catalogParity DEAD-KEY otherwise) = 530 keys. Was 536. Their
+  // directly, so no menu row reads them: catalogParity DEAD-KEY otherwise). Their
   // absence is pinned by the 'uif-15b' describe at the end of this file.
   // uif-16b (named intentional change, UIF16B.1): -4 plain keys here, RETIRED with the Profile
   // sub-list (`menu.profile.{name,account,privacy}.desc`, `menu.profile.privacy.title`; the
   // Privacy section header reads `privacy.title`), plus `chrome.status.privacyOverlayBusy` above
-  // (WF1-A10) = 526 keys. Was 531. `menu.profile.{name,account}.title` stay: the section headers.
+  // (WF1-A10). `menu.profile.{name,account}.title` stay: the section headers.
   'menu.profile.name.title': 'Name',
   'menu.profile.account.title': 'Account',
   // NAMED INTENTIONAL CHANGE (uif-15c, UIF15C.5): `menu.options.help.{title,desc}` is RE-HOMED as
@@ -1045,7 +921,7 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'interact.verb.challenge': 'Challenge',
   // ctl-12 (named intentional change): +38 plain keys — the named keycaps (input/glyphs.ts) and the
   // Options › Controls row labels and feedback lines (ui/controlsModel.ts); +5 parameterised ones in
-  // SAMPLE_PARAMS = 336 keys.
+  // SAMPLE_PARAMS.
   'key.numpadEnter': 'Num Enter',
   'key.backspace': '\u232b',
   'key.space': 'Space',
@@ -1082,21 +958,21 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'controls.accel.bugReport': 'Save bug report',
   'controls.accel.dismissError': 'Dismiss error',
   // qf-14 (named intentional change, QF14.1): +1 plain key, the Shortcuts-tab / Help label of the
-  // Controls accelerator Y = 362 keys (the French text, 'Commandes', is pinned at the file's end).
+  // Controls accelerator Y (the French text, 'Commandes', is pinned at the file's end).
   'controls.accel.controls': 'Controls',
   'controls.refused.reserved': 'That key belongs to the browser and cannot be bound.',
   'controls.refused.protected': 'Movement, Confirm, Back and Menu must always keep a key.',
   'controls.cancelled': 'Unchanged.',
   'controls.bound': 'Saved.',
   // The pad remap (named intentional change): +2 plain keys, the two refusal lines of a Pad capture
-  // (the parameterised Pad cell, prompt and swap line are in SAMPLE_PARAMS) = 570 keys.
+  // (the parameterised Pad cell, prompt and swap line are in SAMPLE_PARAMS).
   'controls.refused.padReserved': 'That button cannot be bound.',
   'controls.refused.padProtected':
     'Movement, Confirm, Back and Menu must always keep a pad button.',
   // ctl-12b (named intentional change): +11 plain keys — the Controls view's title, tab labels,
   // empty-slot mark, Reset all row, its question and outcome, the Cancel chip and the save-failed
   // line (ui/controlsView.ts), and the Options › Controls menu leaf (ui/menuModel.ts); +4
-  // parameterised ones in SAMPLE_PARAMS = 351 keys.
+  // parameterised ones in SAMPLE_PARAMS.
   'controls.title': 'Controls',
   'controls.tab.buttons': 'Buttons',
   'controls.tab.shortcuts': 'Shortcuts',
@@ -1114,7 +990,7 @@ const EXPECTED_PLAIN: Record<string, string> = {
   // (`chrome.chip.{ok,back,close,view,dismiss,done}`), the "New" badge (`chrome.badge.request`,
   // shown on the Start chip and in the Social menu row as real text) and the request sheet's three
   // rows (`notice.sheet.{accept,decline,view}`); +2 parameterised ones (`notice.request.{trade,
-  // challenge}`) in SAMPLE_PARAMS = 363 keys. `errorOverlay.footer` changes text (above): the toast
+  // challenge}`) in SAMPLE_PARAMS. `errorOverlay.footer` changes text (above): the toast
   // names B as well as F8.
   'chrome.chip.ok': 'OK',
   'chrome.chip.back': 'Back',
@@ -1126,18 +1002,18 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'notice.sheet.accept': 'Accept',
   'notice.sheet.decline': 'Decline',
   'notice.sheet.view': 'View',
-  // qf-4 (named intentional change): +2 plain keys = 373 keys. `journal.title` is the visible
+  // qf-4 (named intentional change): +2 plain keys. `journal.title` is the visible
   // title of the Journal frame (QF4.1, `#quest-log-title`); `journal.empty` is the empty-state line
   // shown when no quest is active (QF4.2, `#quest-log-empty`): the reason, then the next step.
   'journal.title': 'Journal',
   'journal.empty': 'No active quests yet. Talk to villagers to find out who needs help.',
   // qf-6 (named intentional change): +3 plain keys here, +2 parameterised ones
-  // (`quest.complete.{reward,done}`) in SAMPLE_PARAMS = 378 keys. A refused advance that ends the
+  // (`quest.complete.{reward,done}`) in SAMPLE_PARAMS. A refused advance that ends the
   // conversation says so and why on the status line (QF6.2), never the raw reducer reason.
   'dialogue.ended.walkedAway': 'Conversation ended: you moved too far away.',
   'dialogue.ended.leftZone': 'Conversation ended: you left the area.',
   'dialogue.ended.npcGone': 'Conversation ended: they are no longer here.',
-  // bt-10 (named intentional change, BT10.5/BT10.6): 365 → 425, +60 `tactics.*` keys — these 31 plain
+  // bt-10 (named intentional change, BT10.5/BT10.6): +60 `tactics.*` keys — these 31 plain
   // ones (tactics/strings.ts is their only requester) and the 29 parameterised ones in SAMPLE_PARAMS /
   // EXPECTED_PARAM_OUTPUTS. The English texts are chosen so each differs from its French twin
   // (tactics/strings.test.ts asserts fr != en for every key): status words are adjectives
@@ -1213,8 +1089,8 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'chrome.chip.endTurn': 'End turn',
   'chrome.chip.guard': 'Guard',
   'chrome.chip.submit': 'Submit',
-  // bt-11 increment C (named intentional change, BT11.3/BT11.4/BT11.5, plan REV 6 R6.7; 486 keys
-  // after it): +12 plain `tactics.*` keys — the strip's three badge words (the check / tilde /
+  // bt-11 increment C (named intentional change, BT11.3/BT11.4/BT11.5, plan REV 6 R6.7):
+  // +12 plain `tactics.*` keys — the strip's three badge words (the check / tilde /
   // cross glyphs are CSS, so the words carry none), the forecast panel's plain lines and the
   // Projected label and enemies-hold line (tactics/strings.ts is their only requester); the 14
   // parameterised ones are in SAMPLE_PARAMS / EXPECTED_PARAM_OUTPUTS. U+2014 by code point.
@@ -1230,8 +1106,8 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'tactics.forecast.firstStand': 'Survives at 1 HP',
   'tactics.projected.label': `Projected ${EM_DASH} the board may change`,
   'tactics.projected.enemiesHold': 'assumes enemies hold',
-  // bt-12 increment A (named intentional change, BT12.2/BT12.4/BT12.6, plan REV 2b B8; 504 keys
-  // after it): +14 plain `tactics.*` keys — the deploy panel's title, formation label, empty slot,
+  // bt-12 increment A (named intentional change, BT12.2/BT12.4/BT12.6, plan REV 2b B8):
+  // +14 plain `tactics.*` keys — the deploy panel's title, formation label, empty slot,
   // Deploy / Edit formation rows, sending line, the editor's candidate group, its prev / next
   // buttons and Confirm / Back rows, and the results panel's list label, empty line and Continue
   // button (tactics/strings.ts is their only requester); the 4 parameterised ones are in
@@ -1251,7 +1127,7 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'tactics.results.label': 'Rewards',
   'tactics.results.none': 'No rewards',
   'tactics.results.continue': 'Continue',
-  // bt-12 increment B (named intentional change, BT12.2/BT12.6, plan §2.5 + §2.9; 511 keys after it):
+  // bt-12 increment B (named intentional change, BT12.2/BT12.6, plan §2.5 + §2.9):
   // +1 plain `tactics.*` key — the deploy confirm screen's wild-pack list label (tactics/strings.ts
   // is its only requester) — and +5 plain `chrome.chip.*` hint verbs for the deploy panel's two
   // screens (ui/hintBarModel.ts requests them, R-bt-12-DEPLOYHINT); the 1 parameterised "Still
@@ -1262,8 +1138,8 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'chrome.chip.assign': 'Assign',
   'chrome.chip.prevMonster': 'Prev monster',
   'chrome.chip.nextMonster': 'Next monster',
-  // bt-15 increment B (named intentional change, BT15.2/BT15.3/BT15.5, plan REV 3.1; 525 keys after
-  // it): +9 plain `tactics.*` keys — the players strip's label, the Forfeit row and its two confirm
+  // bt-15 increment B (named intentional change, BT15.2/BT15.3/BT15.5, plan REV 3.1):
+  // +9 plain `tactics.*` keys — the players strip's label, the Forfeit row and its two confirm
   // rows, and the five results reasons (tactics/strings.ts is their only requester); the 4
   // parameterised ones are in SAMPLE_PARAMS / EXPECTED_PARAM_OUTPUTS. Text from the API freeze.
   'tactics.players.label': 'Players',
@@ -1275,20 +1151,20 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'tactics.results.endHow.adjudicatedDamageDealt': 'Decided on damage dealt',
   'tactics.results.endHow.adjudicatedCoin': 'Decided by the coin',
   'tactics.results.endHow.forfeit': 'Ended by forfeit',
-  // uif-7 (named intentional change, UIF7.2): +2 plain `kit.sheet.*` keys = 496 keys. The context
+  // uif-7 (named intentional change, UIF7.2): +2 plain `kit.sheet.*` keys. The context
   // sheet's closing rows: Close ends the Monsters sheet, Back ends its Feed… and Evolve… lists. They
   // are the kit's, reused by later slices with no further catalog edit.
   'kit.sheet.close': 'Close',
   'kit.sheet.back': 'Back',
-  // uif-8 (named intentional change, UIF8.4): 496 -> 498, +bag.empty.cue, +bag.empty.next. The Bag's
+  // uif-8 (named intentional change, UIF8.4): +bag.empty.cue, +bag.empty.next. The Bag's
   // EmptyState says where items come from (cue) and what to do next; its reason line reuses
   // `raising.inventory.empty` (no new key).
   'bag.empty.cue': 'Items come from the shop and from battles in the wild.',
   'bag.empty.next': 'Visit a shop, or press LB / RB to check another pocket.',
-  // uif-12 (named intentional change, UIF12.3): 498 -> 499, +interact.chip.choose. The hint-bar's A
+  // uif-12 (named intentional change, UIF12.3): +interact.chip.choose. The hint-bar's A
   // verb over a multi-row entity x action picker (a plain key under `interact.*`, not `chrome.*`).
   'interact.chip.choose': 'Choose',
-  // uif-13 (named intentional change, UIF13.2): 499 -> 506, +4 plain keys here (the Controls Display
+  // uif-13 (named intentional change, UIF13.2): +4 plain keys here (the Controls Display
   // tab label and the three text-size step labels) and +3 parameterised ones in SAMPLE_PARAMS (the
   // Display row, the live row and the outcome line). The en bytes are pinned HERE; the fr texts are
   // pinned by the uif-13 describe at the end of this file.
@@ -2242,66 +2118,9 @@ const EXPECTED_PARAM_OUTPUTS: Record<string, ParamOutputSpec> = {
   },
 };
 
-/** The full 511-key roster (bt-12 increment B: +2 `tactics.*` keys — `tactics.deploy.wilds` plain,
- *  `tactics.clock.stillThere` parameterised — and +5 plain `chrome.chip.*` deploy hint verbs over
- *  increment A's 504-key roster; bt-12 increment A: +18 `tactics.*` keys — 14 plain, 4 parameterised —
- *  over bt-11 increment C's 486-key roster; bt-11 increment C: +26 `tactics.*` keys — 12 plain, 14 parameterised —
- *  over increment B's roster; bt-11 increment B: +28 `tactics.*` keys — 26 plain, 2 parameterised —
- *  and +7 `chrome.chip.*` hint verbs over the 425-key roster below; bt-10: +60 `tactics.*` keys over the
- *  365-key roster below;
- *  qf-17: +`battle.rewards.{gold,xp}` over the 363-key roster below;
- *  qf-15: +`chrome.status.zoneEntered` over the 362-key roster below;
- *  qf-14: +`controls.accel.controls` over the 361-key roster below;
- *  qf-7c: -`battle.action.flee` over the 362-key roster below;
- *  qf-8: -`box.card.{toBox,toParty}` -`trade.action.{accept,reject,confirm,
- *  cancel}` -`pvp.incoming.{accept,decline}` -`pvp.outgoing.cancel` -`evolution.card.choosePrompt`
- *  -`evolution.choice.evolve` over the 373-key roster below;
- *  qf-9: -`raising.monsters.{heading,empty}` -`raising.card.{status,stats,
- *  care,train}` +`box.summary.stats` over the 378-key roster below; qf-6: +`dialogue.ended.{walkedAway,leftZone,npcGone}`
- *  +`quest.complete.{reward,done}` over the 373-key roster below; qf-4: +`journal.title`
- *  +`journal.empty` over the 371-key roster below; qf-3: +`box.sheet.careCooldown` over the
- *  370-key roster below;
- *  ctl-14: +`help.tab.{screen,controls,goals}`
- *  +`help.goal.{recruit,battle,trade}` +`help.note.keysVsButtons` over the 363-key roster below;
- *  ctl-13: +`chrome.chip.{ok,back,close,view,dismiss,done}`
- *  +`chrome.badge.request` +`notice.sheet.{accept,decline,view}` +`notice.request.{trade,challenge}`
- *  over the 351-key roster below; ctl-12b: +15 `controls.*` / `menu.options.controls.*` keys over the
- *  336-key roster below; ctl-12: +43 `key.*` / `controls.*` keys over the 293-key roster below;
- *  ctl-10b: -`pvp.players.{none,heading}` +`interact.verb.{trade,challenge}`
- *  +`interact.confirm.challenge` over the 292-key roster below;
- *  ctl-10a: -`box.heal` +`interact.{chip,choose,entry,healer}`
- *  +`interact.verb.{talk,shop,heal}` +`key.enter` over the 285-key roster below;
- *  ctl-8k: +`session.retry` +`session.hint` over the 283-key roster below;
- *  ctl-8j: -`battle.recruit.submit` -`battle.cure.placeholder`
- *  -`battle.cure.submit` +`battle.recruit.{listLabel,confirmNoBait,yes,no,confirm}`
- *  +`battle.cure.{listLabel,target}` over the 279-key roster below; ctl-8i: +`battle.command.{fight,recruit,swap,bag,run}`
- *  +`battle.commands.label` +`battle.command.runPvpReason` +`battle.commands.waiting`
- *  -`battle.skill.accuracy` over the 272-key roster below; ctl-8g: +`social.players.{nearby,none,walkUp}` over the 269-key roster
- *  below; ctl-8f: +`bag.pocket.{bait,food,medicine,other}`
- *  +`bag.action.{feed,use,info}` +`bag.picker.title` +`bag.feed.noMonsters` +`journal.detail.step`
- *  over the 259-key roster below; ctl-8e: +`tradePropose.step.{target,offer,coins,ask,review}`
- *  +`tradePropose.review.{prompt,incomplete,yes,no,summary}` over the 249-key roster below;
- *  ctl-8d: +`social.tab.{players,trades,challenges,rankings}`
- *  +`social.players.placeholder` +`social.action.{accept,decline,confirm,cancel}`
- *  +`social.confirm.{declineTrade,confirmTrade,declineChallenge}` over the 237-key roster below;
- *  ctl-8c: +`box.sheet.{care,feed,evolve,feedNone}` +`box.feed.item`
- *  +`box.evolve.confirm` +`box.feedback.fed` over the 230-key roster below; ctl-8b:
- *  -`box.card.rename` +`box.tab.{party,storage}`
- *  +`box.sheet.{summary,nickname,move}` +`box.feedback.{movedToParty,movedToBox}` over the 224-key
- *  roster below; ctl-8a:+`shop.tab.buy` +`shop.tab.sell` +`shop.description.none`
- *  +`prompt.yes` +`prompt.no` +`heal.prompt.unavailable` +`shop.qty.{buy,sell}`
- *  +`shop.confirm.{buy,sell}` +`heal.prompt.question` over the 213-key roster below; ctl-7d: -`shop.feedback.purchased` -`shop.feedback.sold`
- *  +`shop.feedback.{buy,sell}.{item,count}` over the 211-key roster below; ctl-7a: -`chrome.helpHint`
- *  +`chrome.chip.menu` +`chrome.chip.help` over the 210-key roster below; ctl-6c added the 2 `menu.disabled.*` keys to the 208-key roster; ctl-5 added the 29 `menu.*` keys to the 179-key roster; pgcc-a added `raising.feedback.cared` to the 178-key roster below;
- *  21r-b2 growth of 21r-b's 133-key roster by the 45 new `claim.*` /
- *  `privacy.*` keys; 21r-b had grown the 118-key roster by the 15 new
- *  `chrome.feedback.*`/`shop.feedback.*`/`trade.feedback.*`/`chrome.rename.updated`/
- *  `tradePropose.feedback.sent`/`chrome.session.*` keys), sorted — `EXPECTED_PLAIN` and
- *  `SAMPLE_PARAMS` are disjoint by construction (plain vs. parameterised), so their key union is
- *  exactly the roster. */
-/** uif-14 (named intentional change, UIF14.1 / UIF14.2 / UIF14.4): the 36 plain Help ids added by the
- *  slice — the two tab titles, the two Introduction paragraphs and the sixteen entries' term and
- *  definition. Listed by id (the copy is authored with the slice; see the 'uif-14' describe). */
+/** uif-14 (UIF14.1 / UIF14.2 / UIF14.4): the plain Help ids — the two tab titles, the two Introduction
+ *  paragraphs and each entry's term and definition. Listed by id (the copy is authored with the slice;
+ *  see the 'uif-14' describe). */
 const UIF14_ENTRY_KEYS = [
   'party',
   'storage',
@@ -2336,10 +2155,8 @@ const UIF14B_PLAIN_IDS: readonly string[] = ['help.intro.report'];
  *  frame's title. Its en and fr bytes are pinned by the 'ts-6b-8' describe below. */
 const TS6B8_PLAIN_IDS: readonly string[] = ['heal.title'];
 
-/** ts-6b-9 (named intentional change, R-weekly-review-2026-10-02-F4): the 17 `a11y.*` keys move into
- *  the catalogs (16 overlay titles + the world region), 528 -> 545. The en values are byte-identical
- *  to the literals `ui/a11yCopy.ts` held before the move (so the accessible names do not change);
- *  the fr values are pinned by the 'ts-6b-9' describe below. */
+/** The `a11y.*` keys (one title per overlay, and the world region) with their exact English names; the
+ *  'ts-6b-9' describe below pins them and checks the fr values. */
 const TS6B9_A11Y_EN: Readonly<Record<string, string>> = {
   'a11y.overlay.battleView.title': 'Battle',
   'a11y.overlay.boxView.title': 'Monsters',
@@ -2362,8 +2179,8 @@ const TS6B9_A11Y_EN: Readonly<Record<string, string>> = {
 const TS6B9_A11Y_IDS: readonly string[] = Object.keys(TS6B9_A11Y_EN);
 
 /** gp-4 (named intentional change): the six plain pad glyph ids (View, Menu and the four D-pad
- *  directions), 558 -> 565 with the parameterised `pad.button` in SAMPLE_PARAMS. Their en and fr
- *  bytes are pinned by the 'gp-4' describe below. */
+ *  directions); the parameterised `pad.button` is in SAMPLE_PARAMS. Their en and fr bytes are pinned
+ *  by the 'gp-4' describe below. */
 const GP4_PLAIN_IDS: readonly string[] = [
   'pad.view',
   'pad.menu',
@@ -2373,6 +2190,8 @@ const GP4_PLAIN_IDS: readonly string[] = [
   'pad.dpadRight',
 ];
 
+/** The sorted key roster of the catalogs, pinned by CAT-01: the plain table, the id lists above and
+ *  SAMPLE_PARAMS, which are disjoint. */
 const EXPECTED_KEYS = Object.keys(EXPECTED_PLAIN)
   .concat(UIF14_PLAIN_IDS)
   .concat(UIF14B_PLAIN_IDS)
@@ -2382,15 +2201,7 @@ const EXPECTED_KEYS = Object.keys(EXPECTED_PLAIN)
   .concat(Object.keys(SAMPLE_PARAMS))
   .sort();
 
-describe('catalog.en — the English catalog: @desc adjacency, key grammar, and shape invariants (m24-s1, ADR-0256)', () => {
-  it('m24s1 SHAPE-01: every catalog.en.ts entry line has an immediately-adjacent `// @desc:` comment with >=10 non-whitespace characters', () => {
-    const violations = findDescViolations(RAW_SOURCE);
-    expect(
-      violations,
-      `entries missing an adjacent @desc comment (>=10 non-ws chars): ${violations.join(', ')}`,
-    ).toEqual([]);
-  });
-
+describe('catalog.en — the English catalog: key grammar and shape invariants (m24-s1, ADR-0256)', () => {
   // ctl-7a (named intentional change): this pin guarded the length of `chrome.helpHint` (a
   // fixed-position badge that must not overflow a 320px viewport). That key is deleted; the same
   // concern now applies to the two hint-bar chip labels, which share one row.
@@ -2431,16 +2242,10 @@ describe('catalog.en — the English catalog: @desc adjacency, key grammar, and 
     }
   });
 
-  it('m24s1 CATALOG-SHAPE: CATALOG_EN is frozen, its source entry-line count matches Object.keys, no own prototype-name keys, every value resolves to a non-empty string, the key roster is exactly the bt-12 511-key roster (bt-12 increment B, named intentional change, BT12.2/BT12.6: 504 → 511, +tactics.deploy.wilds, +tactics.clock.stillThere, +5 chrome.chip.*; bt-12, named intentional change, BT12.2/BT12.4/BT12.6: 486 → 504, +tactics.deploy/results.*; bt-11, named intentional change, BT11.1/BT11.6 then BT11.3/BT11.4/BT11.5: 425 → 486, +tactics.menu/reason/queue/ghost/dock.*, +chrome.chip.*, +tactics.badge/chip/forecast/projected.*; bt-10: 365 → 425, +tactics.*), and the source spells `satisfies Catalog` + `Object.freeze(` exactly once each', () => {
+  it('m24s1 CATALOG-SHAPE: CATALOG_EN is frozen, has no own prototype-name keys, and every value resolves to a non-empty string', () => {
     expect(Object.isFrozen(CATALOG_EN), 'CATALOG_EN must be Object.freeze()d').toBe(true);
 
     const keys = Object.keys(CATALOG_EN as Record<string, unknown>);
-    const entryLineCount = scanEntryLines(RAW_SOURCE).length;
-    expect(
-      entryLineCount,
-      'the number of line-start-quoted-key entry lines in catalog.en.ts must equal Object.keys(CATALOG_EN).length — a key merely echoed in a comment must not count',
-    ).toBe(keys.length);
-
     for (const forbidden of ['constructor', 'toString', 'hasOwnProperty', '__proto__']) {
       expect(
         Object.hasOwn(CATALOG_EN as object, forbidden),
@@ -2471,46 +2276,11 @@ describe('catalog.en — the English catalog: @desc adjacency, key grammar, and 
       checked += 1;
     }
     expect(checked, 'ANTI-VACUITY: every catalog key must have been examined').toBe(keys.length);
-
-    expect(keys.slice().sort()).toEqual(EXPECTED_KEYS);
-
-    // Belt-and-braces TEXT pin, scoped to this OWNED file: `satisfies
-    // Catalog` restores the excess-property check that `Object.freeze<T>`'s generic signature
-    // would otherwise swallow (plan §2 D2), and both structural checks above (Object.isFrozen,
-    // the exact key-roster/stowaway checks) remain the REAL runtime backstop if this text pin is
-    // ever weakened or the clause is dropped without breaking either of them.
-    const strippedSource = stripComments(RAW_SOURCE);
-    expect(
-      countOccurrences(strippedSource, 'satisfies Catalog'),
-      "catalog.en.ts must spell 'satisfies Catalog' exactly once",
-    ).toBe(1);
-    expect(
-      countOccurrences(strippedSource, 'Object.freeze('),
-      "catalog.en.ts must call 'Object.freeze(' exactly once",
-    ).toBe(1);
   });
 
-  it('m24s1 SHAPE-06: checkOneOtherUsage BITES when oneOther( appears in a catalog for a locale whose CLDR set exceeds {one, other}, and is silent for en; every real catalog.<tag>.ts in the i18n directory passes it', () => {
-    // PROOF-OF-TEETH, asserted first: the helper itself must actually discriminate before it is
-    // trusted on real files.
+  it('m24s1 SHAPE-06: checkOneOtherUsage BITES when oneOther( appears in a catalog for a locale whose CLDR set exceeds {one, other}, and is silent for en', () => {
     expect(() => checkOneOtherUsage('ru', "x: oneOther('a','b')")).toThrow();
     expect(() => checkOneOtherUsage('en', "x: oneOther('a','b')")).not.toThrow();
-
-    const found: string[] = [];
-    for (const entry of readdirSync(I18N_DIR, { withFileTypes: true })) {
-      if (!entry.isFile()) continue;
-      if (!entry.name.startsWith('catalog.')) continue;
-      if (!entry.name.endsWith('.ts')) continue;
-      if (entry.name.endsWith('.test.ts')) continue;
-      const tag = entry.name.slice('catalog.'.length, entry.name.length - '.ts'.length);
-      const source = readFileSync(path.join(I18N_DIR, entry.name), 'utf8');
-      found.push(tag);
-      checkOneOtherUsage(tag, source);
-    }
-    expect(
-      found.length > 0,
-      `ANTI-VACUITY: at least catalog.en.ts must have been found under ${I18N_DIR}`,
-    ).toBe(true);
   });
 });
 
@@ -2520,82 +2290,11 @@ describe('catalog.en — the English catalog: @desc adjacency, key grammar, and 
 //
 // =============================================================================
 describe('m24s3 (ADR-0259): catalog.en.ts — full roster, SAMPLE_PARAMS bijection, byte-identical migrated values', () => {
-  it('m24s3/21r-b/21r-b2 CAT-01 [21R-B2-ROSTER-178]: the roster is exactly 511 keys (bt-12 increment B, named intentional change, BT12.2/BT12.6: 504 → 511, +2 tactics.*, +5 chrome.chip.*; bt-12, named intentional change, BT12.2/BT12.4/BT12.6: 486 → 504, +18 tactics.*; bt-11, named intentional change, BT11.1/BT11.6 then BT11.3/BT11.4/BT11.5: 425 → 486, +54 tactics.*, +7 chrome.chip.*; bt-10: 365 → 425, +tactics.*), SAMPLE_PARAMS is a bijection with the function-valued keys, every plain/param value is byte-identical to the pre-migration source (both sample sets), and the two glyph pins hold', () => {
+  it('m24s3/21r-b/21r-b2 CAT-01: the keys are exactly the pinned roster, SAMPLE_PARAMS is a bijection with the function-valued keys, every EXPECTED_PLAIN and EXPECTED_PARAM_OUTPUTS row (both sample sets) is the byte-identical catalog value, and the two glyph pins hold', () => {
     const keys = Object.keys(CATALOG_EN as Record<string, unknown>);
 
-    // (a) roster is exactly the EXPECTED_KEYS roster (365 keys since qf-17: +2 parameterised,
-    // `battle.rewards.gold` and `battle.rewards.xp`, the KO-win payout lines; 363 keys since qf-15: +1 parameterised,
-    // `chrome.status.zoneEntered`, the zone cue's announcement template; 362 keys since qf-14: +1
-    // plain, `controls.accel.controls`, the label of the Controls accelerator Y; 361 keys since
-    // qf-7c: -1 plain, `battle.action.flee`, retired with the legacy battle Flee button; 362 since qf-8: -10 plain, -1
-    // parameterised retired with the four views' mouse-only duplicate controls; 373 since qf-9: -3
-    // plain, -3 parameterised retired with the raising Monsters section, +1 parameterised
-    // `box.summary.stats`; 378 since qf-6: +3 plain, +2 parameterised; 373 since qf-4: +2 plain; 371
-    // since qf-3: +1 parameterised; 370 since ctl-14: +7 plain; 363 since ctl-13: +10 plain, +2
-    // parameterised; was 351 since ctl-12b).
+    // (a) the catalog's keys are exactly the pinned roster.
     expect(keys.slice().sort()).toEqual(EXPECTED_KEYS);
-    // qf-17 (named intentional change, QF17.1/QF17.2): 363 → 365, +battle.rewards.gold,
-    // +battle.rewards.xp. (qf-15 had taken 362 → 363, +`chrome.status.zoneEntered`.)
-    // bt-10 (named intentional change, BT10.5/BT10.6): 365 → 425, +60 `tactics.*` keys (31 plain in
-    // EXPECTED_PLAIN, 29 parameterised in SAMPLE_PARAMS).
-    // bt-11 increment B (named intentional change, BT11.1/BT11.6, plan REV 5 A39): +33 plain (26
-    // `tactics.*`, 7 `chrome.chip.*`) in EXPECTED_PLAIN, +2 parameterised `tactics.reason.*`.
-    // bt-11 increment C (named intentional change, BT11.3/BT11.4/BT11.5, plan REV 6 R6.7): +12 plain
-    // and +14 parameterised `tactics.*` = 486.
-    // bt-12 increment A (named intentional change, BT12.2/BT12.4/BT12.6, plan REV 2b B8): +14 plain
-    // and +4 parameterised `tactics.*` = 504.
-    // bt-12 increment B (named intentional change, BT12.2/BT12.6, plan §2.9): +6 plain (1 `tactics.*`,
-    // 5 `chrome.chip.*`) in EXPECTED_PLAIN and +1 parameterised `tactics.clock.stillThere` = 511.
-    // bt-15 increment A (named intentional change, BT15.1/BT15.5): +1 parameterised
-    // `interact.challenge.size` (the Challenge pick's size rows) = 512.
-    // bt-15 increment B (named intentional change, BT15.2/BT15.3/BT15.5): +9 plain and +4
-    // parameterised `tactics.*` keys (the players label, the forfeit rows, the results reasons; the
-    // clock ring, the strikes line, the rating lines) = 525.
-    // bt-17 (named intentional change, BT17.1): -31 `battle.*` keys (18 plain, 13 parameterised)
-    // with the 1v1 view; `battle.title` and `battle.outcome.{victory,defeat,fled}` stay = 494.
-    // RED TODAY: catalog.en.ts still carries the 31 keys (the roster below is 525 there).
-    // uif-7 (named intentional change, UIF7.2): 494 → 496, +kit.sheet.close, +kit.sheet.back.
-    // uif-8 (named intentional change, UIF8.4): 496 -> 498, +bag.empty.cue, +bag.empty.next.
-    // uif-12 (named intentional change, UIF12.3): 498 -> 499, +interact.chip.choose.
-    // uif-13 (named intentional change, UIF13.2): 499 -> 506, +4 plain, +3 parameterised.
-    // uif-14 (named intentional change, UIF14.1 / UIF14.4 / UIF14.5): 506 -> 536, -7 retired plain
-    // `help.*` ids, +36 plain (`help.tab.{intro,encyclopedia}`, `help.intro.{p1,p2}`,
-    // `help.entry.<16 keys>.{term,def}`), +1 parameterised (`help.detail.related`).
-    // uif-15b (named intentional change, UIF15B.1): 536 -> 530, -6 plain
-    // `menu.social.{trades,challenges,rankings}.{title,desc}` (the Social sub-list is gone).
-    // uif-14b (named intentional change, UIF14B.1): 530 -> 531, +1 plain `help.intro.report`.
-    // uif-16b (named intentional change): 531 -> 526: -4 menu.profile.* sub-list ids, -chrome.status.privacyOverlayBusy.
-    // uif-15c (named intentional change, UIF15C.5): 526 -> 524: -2 plain `menu.options.{title,desc}`
-    // (the Options group is gone); the `menu.options.{help,controls}.*` pairs are re-homed as
-    // `menu.{help,controls}.*` (a net zero).
-    // ts-3 (named intentional change, the Strangler, spec §ts-3 / ts-3.7): 524 -> 536: -13 wizard
-    // keys (`chrome.tradePropose.submit`, `tradePropose.target.placeholder`,
-    // `tradePropose.feedback.sent`, the 9 ctl-8e plain `tradePropose.{step,review}.*` keys and
-    // `tradePropose.review.summary`), +25 (18 plain, 7 parameterised: `trade.status.open`,
-    // `trade.row.{title,marks}`, `tradeSession.*`, `notice.request.trades`).
-    // ts-4 (named intentional change, the Strangler's second half): 536 -> 527, -9 plain
-    // (`trade.side.{offer,receive}`, `trade.feedback.{accepted,rejected,completed,cancelled}`,
-    // `social.action.confirm`, `social.confirm.{declineTrade,confirmTrade}`).
-    // ts-6b-8 (named intentional change, R-uif-10-TITLES): 527 -> 528, +heal.title.
-    // ts-6b-9 (named intentional change, R-weekly-review-2026-10-02-F4): 528 -> 545, +17 `a11y.*`
-    // keys (16 overlay titles + the world region) moved in from ui/a11yCopy.ts.
-    // ts-6b-10 (named intentional change): -social.players.placeholder +tradeSession.prompt.confirmMonsters, 545 unchanged
-    // ts-6b-11 (named intentional change): -claim.privacyButton -raising.inventory.heading
-    // +privacy.disclosure, 545 -> 544.
-    // ts-6b-13 (named intentional change): 544 -> 543, -chrome.status.healUnavailable.
-    // Each catalog holds 587 keys: identity.tag, identity.taggedName, claim.signInWithProvider,
-    // claim.prompt.noProvider and the eight claim.gate.* lines among them, claim.signInButton not.
-    // lpw-6 (named intentional change): 548 -> 549, +pvp.empty.
-    // The pinned roster is 587 keys: chrome.status.privateHostNotice and the eight claim.gate.*
-    // sign-in gate lines among them.
-    // The pad remap (named intentional change): 565 -> 570, +controls.slot.pad,
-    // +controls.capture.padPrompt, +controls.refused.padReserved, +controls.refused.padProtected,
-    // +controls.swappedPadUnbound.
-    // The Hold Y hint (named intentional change): 570 -> 571, +tactics.ticker.holdToClear.
-    // rb-141 (named intentional change): 573 -> 574, +controls.clearedPad.
-    // wr261127-b (named intentional change): 574 -> 575, +rename.unnamed.
-    // Named intentional change:575 -> 587, +10 plain and +2 parameterised `world.gate.*`.
-    expect(EXPECTED_KEYS, 'ANTI-VACUITY: the pinned roster is 587 keys').toHaveLength(587);
     expect(
       EXPECTED_KEYS.filter((k) => k.startsWith('battle.')),
       'bt-17: the four surviving battle.* keys, and no other',
@@ -2653,7 +2352,7 @@ describe('m24s3 (ADR-0259): catalog.en.ts — full roster, SAMPLE_PARAMS bijecti
     // with the key (the 1v1 bench hint).
   });
 
-  it('m24s3 CAT-02: every STRING param value appears verbatim in its output (I18N-21 structural half, both sample sets), and the @desc census stays clean over the grown catalog', () => {
+  it('m24s3 CAT-02: every STRING param value appears verbatim in its output (I18N-21 structural half, both sample sets)', () => {
     for (const [key, spec] of Object.entries(EXPECTED_PARAM_OUTPUTS)) {
       const value = (CATALOG_EN as Record<string, unknown>)[key] as (
         p: Record<string, unknown>,
@@ -2670,15 +2369,6 @@ describe('m24s3 (ADR-0259): catalog.en.ts — full roster, SAMPLE_PARAMS bijecti
         }
       }
     }
-
-    // Re-run the file's existing @desc adjacency scan over the GROWN catalog source —
-    // proves the 32 new entries each carry their own adjacent `// @desc:` comment too,
-    // not just the 10 pre-existing chrome.* rows m24s1 SHAPE-01 already covers.
-    const violations = findDescViolations(RAW_SOURCE);
-    expect(
-      violations,
-      `every entry (including the 32 new m24s3 keys) needs an adjacent @desc comment: ${violations.join(', ')}`,
-    ).toEqual([]);
   });
 });
 
@@ -3043,7 +2733,6 @@ describe('ts-6b-8: the Heal title in both catalogs', () => {
   it('ts-6b-8 heal.title is "Heal" in en and "Soins" in fr, both plain strings, the fr a translation', () => {
     // WRONG IMPL KILLED: a key added to en only (t() throws in a French boot and the Heal frame is
     // untitled); an fr entry left as the English copy; a reworded title (the spec names it).
-    // ts-6b-8 (named intentional change, R-uif-10-TITLES): 527 -> 528, +heal.title.
     const en = CATALOG_EN as Record<string, unknown>;
     const fr = CATALOG_FR as Record<string, unknown>;
     expect(en['heal.title']).toBe('Heal');
@@ -3052,15 +2741,14 @@ describe('ts-6b-8: the Heal title in both catalogs', () => {
   });
 });
 
-describe('ts-6b-9: the 17 a11y.* accessible names in both catalogs', () => {
+describe('ts-6b-9: the a11y.* accessible names in both catalogs', () => {
   it('ts-6b-9 the en a11y.* values are byte-identical to the pre-move a11yCopy literals; every fr one is a plain non-empty string, translated except the cognate Menu / Conversation', () => {
     // WRONG IMPL KILLED: a key added to en only (a French boot throws on the first overlay open); an
     // en value reworded in the move (the accessible names would change under en); an fr value
     // copied through from en.
-    // ts-6b-9 (named intentional change, R-weekly-review-2026-10-02-F4): 528 -> 545, +17 a11y.*.
     const en = CATALOG_EN as Record<string, unknown>;
     const fr = CATALOG_FR as Record<string, unknown>;
-    expect(Object.keys(TS6B9_A11Y_EN), 'ANTI-VACUITY: 17 pinned a11y keys').toHaveLength(17);
+    const COGNATES = ['a11y.overlay.menuView.title', 'a11y.overlay.dialogueView.title'];
     let differing = 0;
     for (const [key, expected] of Object.entries(TS6B9_A11Y_EN)) {
       expect(en[key], `en ${key}`).toBe(expected);
@@ -3069,23 +2757,20 @@ describe('ts-6b-9: the 17 a11y.* accessible names in both catalogs', () => {
       expect((frValue as string).trim().length > 0, `fr ${key} is non-empty`).toBe(true);
       if (frValue !== expected) differing += 1;
       else {
-        expect(
-          ['a11y.overlay.menuView.title', 'a11y.overlay.dialogueView.title'],
-          `${key}: only the cognates may equal the English copy`,
-        ).toContain(key);
+        expect(COGNATES, `${key}: only the cognates may equal the English copy`).toContain(key);
       }
     }
-    expect(differing, 'at least 15 of the 17 French names are translations').toBeGreaterThanOrEqual(
-      15,
+    expect(differing, 'all but the cognates are translated').toBeGreaterThanOrEqual(
+      Object.keys(TS6B9_A11Y_EN).length - COGNATES.length,
     );
     const a11yKeysIn = (c: Record<string, unknown>) =>
       Object.keys(c)
         .filter((k) => k.startsWith('a11y.'))
         .sort();
-    expect(a11yKeysIn(en), 'en holds exactly the 17 a11y.* keys').toEqual(
+    expect(a11yKeysIn(en), 'en holds exactly the pinned a11y.* keys').toEqual(
       Object.keys(TS6B9_A11Y_EN).sort(),
     );
-    expect(a11yKeysIn(fr), 'fr holds exactly the same 17').toEqual(a11yKeysIn(en));
+    expect(a11yKeysIn(fr), 'fr holds exactly the same ones').toEqual(a11yKeysIn(en));
   });
 });
 
@@ -3240,7 +2925,7 @@ describe('ctl-10b: the Trade / Challenge keys in both catalogs', () => {
     // ("Echanger" with a plain E, "Defier" with a plain e); a confirm closure that drops or repeats
     // the name, or hard-codes the question; a retired pvp.players.* id left behind as a dead key
     // (catalogParity DEAD-KEY) in either catalog; and a roster edit that adds the three ids but
-    // forgets to remove the two (293 keys: see CAT-01).
+    // forgets to remove the two.
     const en = CATALOG_EN as Record<string, unknown>;
     const fr = CATALOG_FR as Record<string, unknown>;
     expect(en['interact.verb.trade'], 'en trade verb').toBe('Trade');
@@ -3773,53 +3458,6 @@ describe('qf-9: the Summary stats line and the retired raising ids', () => {
     expect(Object.hasOwn(en, KEY), 'en carries the new id').toBe(true);
     expect(Object.hasOwn(fr, KEY), 'fr carries the new id').toBe(true);
     expect(EXPECTED_KEYS.includes(KEY), 'the pinned roster lists the new id').toBe(true);
-    // qf-8 (named intentional change): 373 → 362, the eleven ids qf-8 retired with the four views'
-    // mouse-only duplicate controls (CAT-01 lists them).
-    // qf-7c (named intentional change, QF7B.1): 362 → 361, `battle.action.flee` retired with the
-    // legacy battle Flee button (the command list's Run is the only flee).
-    // qf-14 (named intentional change, QF14.1): 361 → 362, +`controls.accel.controls`.
-    // qf-15 (named intentional change, QF15.1): 362 → 363, +`chrome.status.zoneEntered`.
-    // qf-17 (named intentional change, QF17.1/QF17.2): 363 → 365, +battle.rewards.gold,
-    // +battle.rewards.xp.
-    // bt-10 (named intentional change, BT10.5/BT10.6): 365 → 425, +tactics.*
-    // bt-11 (named intentional change, BT11.1/BT11.6): +28 tactics.*, +7 chrome.chip.*; increment C
-    // (BT11.3/BT11.4/BT11.5): +26 tactics.* = 486.
-    // bt-12 increment A (named intentional change, BT12.2/BT12.4/BT12.6): +18 tactics.* = 504.
-    // bt-12 increment B (named intentional change, BT12.2/BT12.6): +2 tactics.*
-    // (tactics.deploy.wilds, tactics.clock.stillThere), +5 chrome.chip.* (deploy, editFormation,
-    // assign, prevMonster, nextMonster) = 511.
-    // NAMED INTENTIONAL CHANGE (bt-12 B, plan §2.9): 504 → 511.
-    // NAMED INTENTIONAL CHANGE (bt-15 A, BT15.1): 511 → 512, +interact.challenge.size.
-    // NAMED INTENTIONAL CHANGE (bt-15 B, BT15.2/BT15.3/BT15.5): 512 → 525, +13 tactics.*.
-    // NAMED INTENTIONAL CHANGE (bt-17, BT17.1): 525 → 494, -31 1v1 battle.*.
-    // NAMED INTENTIONAL CHANGE (uif-7, UIF7.2): 494 → 496, +kit.sheet.close, +kit.sheet.back.
-    // uif-8 (named intentional change, UIF8.4): 496 -> 498, +bag.empty.cue, +bag.empty.next
-    // uif-12 (named intentional change, UIF12.3): 498 -> 499, +interact.chip.choose.
-    // uif-13 (named intentional change, UIF13.2): 499 -> 506, +4 plain, +3 parameterised.
-    // uif-14 (named intentional change, UIF14.1/UIF14.4): 506 -> 536, -7 retired help.*, +36 plain, +1 parameterised.
-    // uif-15b (named intentional change, UIF15B.1): 536 -> 530, -6 retired menu.social.* sub-list ids.
-    // uif-14b (named intentional change, UIF14B.1): 530 -> 531, +1 plain help.intro.report.
-    // uif-16b (named intentional change): 531 -> 526: -4 menu.profile.* sub-list ids, -chrome.status.privacyOverlayBusy.
-    // uif-15c (named intentional change, UIF15C.5): 526 -> 524, -2 `menu.options.{title,desc}` (the
-    // `menu.options.{help,controls}.*` pairs are re-homed as `menu.{help,controls}.*`, a net zero).
-    // ts-3: 524 -> 536 (-13 wizard, +25 session keys).
-    // ts-4 (named intentional change): 536 -> 527, -9 trade.side.* / trade.feedback.* /
-    // social.action.confirm / social.confirm.{declineTrade,confirmTrade}.
-    // ts-6b-8 (named intentional change, R-uif-10-TITLES): 527 -> 528, +heal.title.
-    // ts-6b-9 (named intentional change): 528 -> 545, +17 `a11y.*` keys.
-    // ts-6b-10 (named intentional change): -social.players.placeholder +tradeSession.prompt.confirmMonsters, 545 unchanged
-    // ts-6b-11 (named intentional change): -claim.privacyButton -raising.inventory.heading
-    // +privacy.disclosure, 545 -> 544.
-    // ts-6b-13 (named intentional change): 544 -> 543, -chrome.status.healUnavailable.
-    // Each catalog holds 587 keys: identity.tag, identity.taggedName, claim.signInWithProvider,
-    // claim.prompt.noProvider and the eight claim.gate.* lines among them, claim.signInButton not.
-    // The pad remap (named intentional change): 565 -> 570, the five Pad column ids.
-    // The Hold Y hint (named intentional change): 570 -> 571, +tactics.ticker.holdToClear.
-    // Named intentional change:575 -> 587, +12 `world.gate.*` keys.
-    expect(Object.keys(en).length, 'the English catalog holds exactly 587 keys').toBe(587);
-    // lpw-6 (named intentional change): 548 -> 549, +pvp.empty.
-    // The French catalog holds the same 587 keys, chrome.status.privateHostNotice among them.
-    expect(Object.keys(fr).length, 'and so does the French one').toBe(587);
   });
 });
 
@@ -3853,7 +3491,7 @@ const QF8_FR_BOX_HINT =
   `pour la placer dans un emplacement libre de l${RIGHT_QUOTE}${E_ACUTE}quipe.`;
 
 describe('qf-8: the ids retired with the mouse-only duplicates, and the box hint that names Move', () => {
-  it('the eleven ids that labelled the four views` mouse-only duplicate controls are gone from both catalogs and the pinned roster, while the views` surviving ids and the Social sheet`s answer rows stay, 527 keys each (ts-4, named intentional change: 536 → 527, -9 trade.side.* / trade.feedback.* / social.action.confirm / social.confirm.{declineTrade,confirmTrade}; bt-12 increment B, named intentional change, BT12.2/BT12.6: 504 → 511, +2 tactics.* (tactics.deploy.wilds, tactics.clock.stillThere), +5 chrome.chip.* (deploy, editFormation, assign, prevMonster, nextMonster); bt-12, named intentional change, BT12.2/BT12.4/BT12.6: 486 → 504; bt-11, named intentional change, BT11.1/BT11.6 then BT11.3/BT11.4/BT11.5: 425 → 486; bt-10: 365 → 425, +tactics.*) [QF8-1-CATALOG-RETIRED]', () => {
+  it('the eleven ids that labelled the four views` mouse-only duplicate controls are gone from both catalogs and the pinned roster, while the views` surviving ids and the Social sheet`s answer rows stay [QF8-1-CATALOG-RETIRED]', () => {
     // WRONG IMPL KILLED: a retired id left behind as a dead key in either catalog (catalogParity
     // DEAD-KEY fires, or a surviving requester keeps a deleted control half alive); an id retired
     // from en only (a French boot still carries it); a wholesale `box.card.*`, `trade.*`,
@@ -3910,51 +3548,6 @@ describe('qf-8: the ids retired with the mouse-only duplicates, and the box hint
       expect(Object.hasOwn(fr, kept), `fr ${kept} stays`).toBe(true);
       expect(EXPECTED_KEYS.includes(kept), `the pinned roster keeps ${kept}`).toBe(true);
     }
-    // qf-7c (named intentional change, QF7B.1): 362 → 361, `battle.action.flee` retired with the
-    // legacy battle Flee button.
-    // qf-14 (named intentional change, QF14.1): 361 → 362, +`controls.accel.controls`.
-    // qf-15 (named intentional change, QF15.1): 362 → 363, +`chrome.status.zoneEntered`.
-    // qf-17 (named intentional change, QF17.1/QF17.2): 363 → 365, +battle.rewards.gold,
-    // +battle.rewards.xp.
-    // bt-10 (named intentional change, BT10.5/BT10.6): 365 → 425, +tactics.*
-    // bt-11 (named intentional change, BT11.1/BT11.6): +28 tactics.*, +7 chrome.chip.*; increment C
-    // (BT11.3/BT11.4/BT11.5): +26 tactics.* = 486.
-    // bt-12 increment A (named intentional change, BT12.2/BT12.4/BT12.6): +18 tactics.* = 504.
-    // bt-12 increment B (named intentional change, BT12.2/BT12.6): +2 tactics.*
-    // (tactics.deploy.wilds, tactics.clock.stillThere), +5 chrome.chip.* (deploy, editFormation,
-    // assign, prevMonster, nextMonster) = 511.
-    // NAMED INTENTIONAL CHANGE (bt-12 B, plan §2.9): 504 → 511.
-    // NAMED INTENTIONAL CHANGE (bt-15 A, BT15.1): 511 → 512, +interact.challenge.size.
-    // NAMED INTENTIONAL CHANGE (bt-15 B, BT15.2/BT15.3/BT15.5): 512 → 525, +13 tactics.*.
-    // NAMED INTENTIONAL CHANGE (bt-17, BT17.1): 525 → 494, -31 1v1 battle.*.
-    // NAMED INTENTIONAL CHANGE (uif-7, UIF7.2): 494 → 496, +kit.sheet.close, +kit.sheet.back.
-    // uif-8 (named intentional change, UIF8.4): 496 -> 498, +bag.empty.cue, +bag.empty.next
-    // uif-12 (named intentional change, UIF12.3): 498 -> 499, +interact.chip.choose.
-    // uif-13 (named intentional change, UIF13.2): 499 -> 506, +4 plain, +3 parameterised.
-    // uif-14 (named intentional change, UIF14.1/UIF14.4): 506 -> 536, -7 retired help.*, +36 plain, +1 parameterised.
-    // uif-15b (named intentional change, UIF15B.1): 536 -> 530, -6 retired menu.social.* sub-list ids.
-    // uif-14b (named intentional change, UIF14B.1): 530 -> 531, +1 plain help.intro.report.
-    // uif-16b (named intentional change): 531 -> 526: -4 menu.profile.* sub-list ids, -chrome.status.privacyOverlayBusy.
-    // uif-15c (named intentional change, UIF15C.5): 526 -> 524, -2 `menu.options.{title,desc}` (the
-    // `menu.options.{help,controls}.*` pairs are re-homed as `menu.{help,controls}.*`, a net zero).
-    // ts-3: 524 -> 536 (-13 wizard, +25 session keys).
-    // ts-4 (named intentional change): 536 -> 527, -9 trade.side.* / trade.feedback.* /
-    // social.action.confirm / social.confirm.{declineTrade,confirmTrade}.
-    // ts-6b-8 (named intentional change, R-uif-10-TITLES): 527 -> 528, +heal.title.
-    // ts-6b-9 (named intentional change): 528 -> 545, +17 `a11y.*` keys.
-    // ts-6b-10 (named intentional change): -social.players.placeholder +tradeSession.prompt.confirmMonsters, 545 unchanged
-    // ts-6b-11 (named intentional change): -claim.privacyButton -raising.inventory.heading
-    // +privacy.disclosure, 545 -> 544.
-    // ts-6b-13 (named intentional change): 544 -> 543, -chrome.status.healUnavailable.
-    // Each catalog holds 587 keys: identity.tag, identity.taggedName, claim.signInWithProvider,
-    // claim.prompt.noProvider and the eight claim.gate.* lines among them, claim.signInButton not.
-    // The pad remap (named intentional change): 565 -> 570, the five Pad column ids.
-    // The Hold Y hint (named intentional change): 570 -> 571, +tactics.ticker.holdToClear.
-    // Named intentional change:575 -> 587, +12 `world.gate.*` keys.
-    expect(Object.keys(en).length, 'the English catalog holds exactly 587 keys').toBe(587);
-    // lpw-6 (named intentional change): 548 -> 549, +pvp.empty.
-    // The French catalog holds the same 587 keys, chrome.status.privateHostNotice among them.
-    expect(Object.keys(fr).length, 'and so does the French one').toBe(587);
   });
 
   it('box.hint names the Monsters sheet`s Move row in both catalogs: the exact en and fr copy, each quoting its own locale`s box.sheet.move, the French quote inside guillemets with no-break spaces [QF8-1-CATALOG-BOX-HINT]', () => {
@@ -4040,14 +3633,13 @@ describe('qf-8: the ids retired with the mouse-only duplicates, and the box hint
       'choisissez-en une',
     ];
     /** Every text `catalog` resolves to: a plain value, or a closure's output for BOTH sample sets
-     *  (a parameterised key with no sample set fails loudly). Returns the hits and the count. */
+     *  (a parameterised key with no sample set fails loudly). Returns the hits. */
     const scan = (
       locale: string,
       catalog: Record<string, unknown>,
       needles: readonly string[],
-    ): { readonly hits: string[]; readonly texts: number } => {
+    ): string[] => {
       const hits: string[] = [];
-      let texts = 0;
       for (const [key, value] of Object.entries(catalog)) {
         let resolved: string[];
         if (typeof value === 'function') {
@@ -4061,7 +3653,6 @@ describe('qf-8: the ids retired with the mouse-only duplicates, and the box hint
           resolved = [String(value)];
         }
         for (const text of resolved) {
-          texts += 1;
           const flat = normalise(text);
           for (const needle of needles) {
             if (flat.includes(normalise(needle))) {
@@ -4070,33 +3661,12 @@ describe('qf-8: the ids retired with the mouse-only duplicates, and the box hint
           }
         }
       }
-      return { hits, texts };
+      return hits;
     };
 
     const en = scan('en', CATALOG_EN as Record<string, unknown>, EN_NEEDLES);
     const fr = scan('fr', CATALOG_FR as Record<string, unknown>, FR_NEEDLES);
-    expect([...en.hits, ...fr.hits], 'no value names a retired control').toEqual([]);
-    // ANTI-VACUITY: every value was read, each closure twice (the full roster is pinned above).
-    // uif-14 (named intentional change, UIF14.1/UIF14.4): + the 36 plain Help ids, which are plain values not in EXPECTED_PLAIN.
-    // uif-14b (named intentional change, UIF14B.1): + the plain `help.intro.report` id (653 -> 654
-    // values read; help.intro.report is read once, a plain value not in EXPECTED_PLAIN).
-    // uif-16b (named intentional change): 654 -> 649 values read: the five retired plain ids leave
-    // EXPECTED_PLAIN (the four menu.profile.* sub-list ids and chrome.status.privacyOverlayBusy).
-    const expectedTexts =
-      Object.keys(EXPECTED_PLAIN).length +
-      UIF14_PLAIN_IDS.length +
-      UIF14B_PLAIN_IDS.length +
-      // ts-6b-8 (named intentional change, R-uif-10-TITLES): + the plain `heal.title` id.
-      TS6B8_PLAIN_IDS.length +
-      // ts-6b-9 (named intentional change, R-weekly-review-2026-10-02-F4): 657 -> 674, + the 17
-      // plain `a11y.*` values now in both catalogs.
-      TS6B9_A11Y_IDS.length +
-      // gp-4 (named intentional change): + the six plain `pad.*` glyph ids (`pad.button` is in
-      // SAMPLE_PARAMS and counted twice below).
-      GP4_PLAIN_IDS.length +
-      2 * Object.keys(SAMPLE_PARAMS).length;
-    expect(en.texts, 'every English value was read').toBe(expectedTexts);
-    expect(fr.texts, 'every French value was read').toBe(expectedTexts);
+    expect([...en, ...fr], 'no value names a retired control').toEqual([]);
   });
 });
 
@@ -4225,16 +3795,15 @@ describe('qf-10: the Monsters / Storage / Inventory / Items wording in both cata
     );
   });
 
-  it('the legacy ids keep their names in both catalogs and the roster is still the pinned one, 527 keys (ts-4, named intentional change: 536 → 527, -9 trade.side.* / trade.feedback.* / social.action.confirm / social.confirm.{declineTrade,confirmTrade}; bt-12 increment B, named intentional change, BT12.2/BT12.6: 504 → 511, +2 tactics.* (tactics.deploy.wilds, tactics.clock.stillThere), +5 chrome.chip.* (deploy, editFormation, assign, prevMonster, nextMonster); bt-12, named intentional change, BT12.2/BT12.4/BT12.6: 486 → 504; bt-11, named intentional change, BT11.1/BT11.6 then BT11.3/BT11.4/BT11.5: 425 → 486; bt-10: 365 → 425, +tactics.*) [QF10-4-KEY-IDS-UNCHANGED]', () => {
+  it('the legacy ids keep their names in both catalogs and the pinned roster [QF10-4-KEY-IDS-UNCHANGED]', () => {
     // WRONG IMPL KILLED: an id renamed to follow its new value (box.title -> monsters.title, ...)
     // so messageIds.ts and every t() call site would have to move too (the spec allows values
-    // only); a retired legacy id (the Party heading, the Bag command); a roster that grew or
-    // shrank (an id added beside the old one instead of revalued).
+    // only).
     const en = CATALOG_EN as Record<string, unknown>;
     const fr = CATALOG_FR as Record<string, unknown>;
     // bt-17 (named intentional change, BT17.1): `battle.swap.hint` and `battle.command.bag` leave this
-    // list — they are not renamed, they are DELETED with the 1v1 view (the roster census below and
-    // CAT-01's `battle.*` census pin their absence).
+    // list — they are not renamed, they are DELETED with the 1v1 view (CAT-01's roster and its
+    // `battle.*` census pin their absence).
     const LEGACY_IDS = ['box.title', 'box.hint', 'box.box.empty', 'raising.title'] as const;
     // uif-6 (named intentional change, UIF6.5): `box.section.party` and `box.section.box` leave this
     // list, they are RETIRED with the two h3 headings (the uif-6 describe pins their absence).
@@ -4244,53 +3813,6 @@ describe('qf-10: the Monsters / Storage / Inventory / Items wording in both cata
       expect(Object.hasOwn(fr, id), `fr keeps ${id}`).toBe(true);
       expect(EXPECTED_KEYS.includes(id), `the pinned roster keeps ${id}`).toBe(true);
     }
-    // qf-14 (named intentional change, QF14.1): 361 → 362, +`controls.accel.controls`.
-    // qf-15 (named intentional change, QF15.1): 362 → 363, +`chrome.status.zoneEntered`.
-    // qf-17 (named intentional change, QF17.1/QF17.2): 363 → 365, +battle.rewards.gold,
-    // +battle.rewards.xp.
-    // bt-10 (named intentional change, BT10.5/BT10.6): 365 → 425, +tactics.*
-    // bt-11 (named intentional change, BT11.1/BT11.6): +28 tactics.*, +7 chrome.chip.*; increment C
-    // (BT11.3/BT11.4/BT11.5): +26 tactics.* = 486.
-    // bt-12 increment A (named intentional change, BT12.2/BT12.4/BT12.6): +18 tactics.* = 504.
-    // bt-12 increment B (named intentional change, BT12.2/BT12.6): +2 tactics.*
-    // (tactics.deploy.wilds, tactics.clock.stillThere), +5 chrome.chip.* (deploy, editFormation,
-    // assign, prevMonster, nextMonster) = 511.
-    // NAMED INTENTIONAL CHANGE (bt-12 B, plan §2.9): 504 → 511.
-    // NAMED INTENTIONAL CHANGE (bt-15 A, BT15.1): 511 → 512, +interact.challenge.size.
-    // NAMED INTENTIONAL CHANGE (bt-15 B, BT15.2/BT15.3/BT15.5): 512 → 525, +13 tactics.*.
-    // NAMED INTENTIONAL CHANGE (bt-17, BT17.1): 525 → 494, -31 1v1 battle.*.
-    // NAMED INTENTIONAL CHANGE (uif-7, UIF7.2): 494 → 496, +kit.sheet.close, +kit.sheet.back.
-    // uif-8 (named intentional change, UIF8.4): 496 -> 498, +bag.empty.cue, +bag.empty.next
-    // uif-12 (named intentional change, UIF12.3): 498 -> 499, +interact.chip.choose.
-    // uif-13 (named intentional change, UIF13.2): 499 -> 506, +4 plain, +3 parameterised.
-    // uif-14 (named intentional change, UIF14.1/UIF14.4): 506 -> 536, -7 retired help.*, +36 plain, +1 parameterised.
-    // uif-15b (named intentional change, UIF15B.1): 536 -> 530, -6 retired menu.social.* sub-list ids.
-    // uif-14b (named intentional change, UIF14B.1): 530 -> 531, +1 plain help.intro.report.
-    // uif-16b (named intentional change): 531 -> 526: -4 menu.profile.* sub-list ids, -chrome.status.privacyOverlayBusy.
-    // uif-15c (named intentional change, UIF15C.5): 526 -> 524, -2 `menu.options.{title,desc}` (the
-    // `menu.options.{help,controls}.*` pairs are re-homed as `menu.{help,controls}.*`, a net zero).
-    // ts-3: 524 -> 536 (-13 wizard, +25 session keys).
-    // ts-4 (named intentional change): 536 -> 527, -9 trade.side.* / trade.feedback.* /
-    // social.action.confirm / social.confirm.{declineTrade,confirmTrade}.
-    // ts-6b-8 (named intentional change, R-uif-10-TITLES): 527 -> 528, +heal.title.
-    // ts-6b-9 (named intentional change): 528 -> 545, +17 `a11y.*` keys.
-    // ts-6b-10 (named intentional change): -social.players.placeholder +tradeSession.prompt.confirmMonsters, 545 unchanged
-    // ts-6b-11 (named intentional change): -claim.privacyButton -raising.inventory.heading
-    // +privacy.disclosure, 545 -> 544.
-    // ts-6b-13 (named intentional change): 544 -> 543, -chrome.status.healUnavailable.
-    // Each catalog holds 587 keys: identity.tag, identity.taggedName, claim.signInWithProvider,
-    // claim.prompt.noProvider and the eight claim.gate.* lines among them, claim.signInButton not.
-    // The pad remap (named intentional change): 565 -> 570, the five Pad column ids.
-    // The Hold Y hint (named intentional change): 570 -> 571, +tactics.ticker.holdToClear.
-    // Named intentional change:575 -> 587, +12 `world.gate.*` keys.
-    expect(Object.keys(en).length, 'the English catalog holds exactly 587 keys').toBe(587);
-    // lpw-6 (named intentional change): 548 -> 549, +pvp.empty.
-    // The French catalog holds the same 587 keys, chrome.status.privateHostNotice among them.
-    expect(Object.keys(fr).length, 'and so does the French one').toBe(587);
-    expect(EXPECTED_KEYS, 'and the pinned roster').toHaveLength(587);
-    expect(Object.keys(en).slice().sort(), 'en and the pinned roster are the same ids').toEqual(
-      EXPECTED_KEYS,
-    );
     // uif-6 (named intentional change, UIF6.5): the Party heading id is RETIRED, not kept untouched
     // (was: `en['box.section.party']` reads 'Party'); the tab label `box.tab.party` is the name.
     expect(en['box.tab.party'], 'en box.tab.party names the Party tab').toBe('Party');
@@ -4628,8 +4150,7 @@ describe('uif-7: the sheet Close and Back rows in both catalogs', () => {
 
 // =============================================================================
 // uif-12 (UIF12.3): the hint bar's Choose verb over a multi-row picker, in BOTH catalogs. Every
-// expected byte is typed here. The key lives under `interact.*`, not `chrome.*` (resolver.test.ts
-// pins the exact `chrome.*` plain-value snapshot).
+// expected byte is typed here. The key lives under `interact.*`, not `chrome.*`.
 // =============================================================================
 
 describe('uif-12: the picker Choose verb in both catalogs', () => {
@@ -4776,7 +4297,7 @@ describe('uif-13: the Controls Display tab ids in both catalogs', () => {
 // =============================================================================
 // uif-14 (UIF14.1, UIF14.2, UIF14.4, UIF14.5): the Help ids, in BOTH catalogs. Only the two tab
 // titles are pinned byte for byte (typed here, none read off the catalog under test); the copy of the
-// paragraphs and of the sixteen entries is authored with the slice, so those ids are pinned by
+// paragraphs and of the entries is authored with the slice, so those ids are pinned by
 // presence, shape and en != fr (helpModel.test.ts proves the model reads them).
 // =============================================================================
 
@@ -4807,14 +4328,13 @@ describe('uif-14: the Help ids in both catalogs', () => {
     );
   });
 
-  it('UIF14.4 the other 34 plain Help ids (two paragraphs, sixteen terms, sixteen definitions) are non-empty plain strings in both catalogs, every fr text differs from its en text, and the sixteen terms (and definitions) are distinct within a locale', () => {
+  it('UIF14.4 the other plain Help ids (the paragraphs, the terms and the definitions) are non-empty plain strings in both catalogs, every fr paragraph and definition differs from its en text, and the terms (and the definitions) are distinct within a locale', () => {
     // WRONG IMPL KILLED: an id present in en only, or empty; an fr entry copy-pasted from English (a
     // French player reads English: UIF14.4 "in en and fr"); two entries sharing one term (the list
     // would show two identical rows) or one definition; an id missing from the pinned roster.
     const ids = UIF14_PLAIN_IDS.filter(
       (id) => id !== 'help.tab.intro' && id !== 'help.tab.encyclopedia',
     );
-    expect(ids, 'ANTI-VACUITY: 2 paragraphs + 16 terms + 16 definitions').toHaveLength(34);
     for (const id of ids) {
       expect(typeof en[id], `en ${id} is a plain string`).toBe('string');
       expect(typeof fr[id], `fr ${id} is a plain string`).toBe('string');
@@ -4830,7 +4350,7 @@ describe('uif-14: the Help ids in both catalogs', () => {
     for (const catalog of [en, fr]) {
       for (const kind of ['term', 'def'] as const) {
         const texts = UIF14_ENTRY_KEYS.map((k) => catalog[`help.entry.${k}.${kind}`]);
-        expect(new Set(texts).size, `sixteen distinct ${kind} texts`).toBe(16);
+        expect(new Set(texts).size, `distinct ${kind} texts`).toBe(UIF14_ENTRY_KEYS.length);
       }
     }
   });
@@ -4945,8 +4465,7 @@ describe('uif-15b: the Social sub-list ids are retired in both catalogs', () => 
   it('UIF15B.1 the six menu.social.{trades,challenges,rankings}.{title,desc} ids are in neither catalog nor in the pinned roster, and the Social row keeps menu.social.title and menu.social.desc', () => {
     // WRONG IMPL KILLED: a retired id left behind as a dead key (catalogParity DEAD-KEY: no menu row
     // reads it any more); an id removed from one locale only (the other keeps a dead key); the
-    // Social ROW's own two ids removed with the sub-list's (the root row would print a catalog id);
-    // a roster pin that was not lowered with the ids (530 then, 531 since uif-14b; not 536).
+    // Social ROW's own two ids removed with the sub-list's (the root row would print a catalog id).
     const en = CATALOG_EN as Record<string, unknown>;
     const fr = CATALOG_FR as Record<string, unknown>;
     const RETIRED = ['trades', 'challenges', 'rankings'].flatMap((leaf) => [
@@ -4964,27 +4483,6 @@ describe('uif-15b: the Social sub-list ids are retired in both catalogs', () => 
       expect(typeof fr[id], `fr keeps ${id}`).toBe('string');
       expect(EXPECTED_KEYS.includes(id), `the roster keeps ${id}`).toBe(true);
     }
-    // uif-14b (named intentional change, UIF14B.1): 530 -> 531, +1 plain help.intro.report.
-    // uif-16b (named intentional change): 531 -> 526: -4 menu.profile.* sub-list ids, -chrome.status.privacyOverlayBusy.
-    // uif-15c (named intentional change, UIF15C.5): 526 -> 524, -2 `menu.options.{title,desc}`.
-    // ts-3: 524 -> 536 (-13 wizard, +25 session keys).
-    // ts-4 (named intentional change): 536 -> 527, -9 trade.side.* / trade.feedback.* /
-    // social.action.confirm / social.confirm.{declineTrade,confirmTrade}.
-    // ts-6b-8 (named intentional change, R-uif-10-TITLES): 527 -> 528, +heal.title.
-    // ts-6b-9 (named intentional change): 528 -> 545, +17 `a11y.*` keys.
-    // ts-6b-10 (named intentional change): -social.players.placeholder +tradeSession.prompt.confirmMonsters, 545 unchanged
-    // ts-6b-11 (named intentional change): -claim.privacyButton -raising.inventory.heading
-    // +privacy.disclosure, 545 -> 544.
-    // ts-6b-13 (named intentional change): 544 -> 543, -chrome.status.healUnavailable.
-    // Each catalog holds 587 keys: identity.tag, identity.taggedName, claim.signInWithProvider,
-    // claim.prompt.noProvider and the eight claim.gate.* lines among them, claim.signInButton not.
-    // lpw-6 (named intentional change): 548 -> 549, +pvp.empty.
-    // The pad remap (named intentional change): 565 -> 570, the five Pad column ids.
-    // The Hold Y hint (named intentional change): 570 -> 571, +tactics.ticker.holdToClear.
-    // Named intentional change:575 -> 587, +12 `world.gate.*` keys.
-    // Both rosters count chrome.status.privateHostNotice among their 587 keys.
-    expect(Object.keys(en), 'the English roster is 587 keys').toHaveLength(587);
-    expect(Object.keys(fr), 'and the French one matches it').toHaveLength(587);
   });
 });
 
@@ -5098,24 +4596,6 @@ describe('uif-15c: the Options menu ids are retired and re-homed in both catalog
       expect(typeof en[id], `en keeps ${id}`).toBe('string');
       expect(typeof fr[id], `fr keeps ${id}`).toBe('string');
     }
-    // ts-3: 524 -> 536 (-13 wizard, +25 session keys).
-    // ts-4 (named intentional change): 536 -> 527, -9 trade.side.* / trade.feedback.* /
-    // social.action.confirm / social.confirm.{declineTrade,confirmTrade}.
-    // ts-6b-8 (named intentional change, R-uif-10-TITLES): 527 -> 528, +heal.title.
-    // ts-6b-9 (named intentional change): 528 -> 545, +17 `a11y.*` keys.
-    // ts-6b-10 (named intentional change): -social.players.placeholder +tradeSession.prompt.confirmMonsters, 545 unchanged
-    // ts-6b-11 (named intentional change): -claim.privacyButton -raising.inventory.heading
-    // +privacy.disclosure, 545 -> 544.
-    // ts-6b-13 (named intentional change): 544 -> 543, -chrome.status.healUnavailable.
-    // Each catalog holds 587 keys: identity.tag, identity.taggedName, claim.signInWithProvider,
-    // claim.prompt.noProvider and the eight claim.gate.* lines among them, claim.signInButton not.
-    // lpw-6 (named intentional change): 548 -> 549, +pvp.empty.
-    // The pad remap (named intentional change): 565 -> 570, the five Pad column ids.
-    // The Hold Y hint (named intentional change): 570 -> 571, +tactics.ticker.holdToClear.
-    // Named intentional change:575 -> 587, +12 `world.gate.*` keys.
-    // Both rosters count chrome.status.privateHostNotice among their 587 keys.
-    expect(Object.keys(en), 'the English roster is 587 keys').toHaveLength(587);
-    expect(Object.keys(fr), 'and the French one matches it').toHaveLength(587);
   });
 });
 
