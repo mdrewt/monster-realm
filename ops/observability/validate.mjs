@@ -309,23 +309,41 @@ export function ingestOriginFailures(configured, answers) {
   return failures;
 }
 
+/** Whether `allowHeaders`, the values of an answer's `Access-Control-Allow-Headers`, let a page
+ *  send the request header `content-type`: one of the names listed is it, or is `*`. */
+function allowsContentType(allowHeaders) {
+  return (Array.isArray(allowHeaders) ? allowHeaders : [])
+    .flatMap((value) => String(value).split(','))
+    .map((name) => name.trim().toLowerCase())
+    .some((name) => name === 'content-type' || name === '*');
+}
+
 /**
- * Why `answers` (those of `ingestOriginFailures`, each with the response's `status` and whether
- * its body was the stand-in `upstream`'s) are not the answers a browser's export needs, one line
- * per wrong answer; `[]` when they are right. The ingest answers a preflight itself, with 204; a
- * post goes through to the upstream, whose 200 comes back.
+ * Why `answers` (those of `ingestOriginFailures`, each with the response's `status`, whether its
+ * body was the stand-in `upstream`'s, and its `allowHeaders`) are not the answers a browser's
+ * export needs, one line per wrong answer; `[]` when they are right. The ingest answers a
+ * preflight itself, with 204, and one that allows its origin also allows the `content-type`
+ * request header, which the export sends; a post goes through to the upstream, whose 200 comes
+ * back.
  */
 export function ingestReachFailures(answers) {
   if (!Array.isArray(answers)) return [];
   const failures = [];
-  for (const { origin, method, status, upstream } of answers) {
+  for (const { origin, method, status, upstream, allowOrigin, allowHeaders } of answers) {
     const asked = `${method} from ${origin === undefined ? 'no Origin' : `Origin ${origin}`}`;
     if (method === 'OPTIONS') {
-      if (status !== 204) failures.push(`${asked}: answered ${status}, not the ingest's own 204`);
+      if (status !== 204) {
+        failures.push(`${asked}: answered ${status}; must be the ingest's own 204`);
+      } else if (
+        Array.isArray(allowOrigin) &&
+        allowOrigin.length > 0 &&
+        !allowsContentType(allowHeaders)
+      ) {
+        failures.push(`${asked}: the answer does not allow the request header content-type`);
+      }
     } else if (status !== 200 || upstream !== true) {
-      failures.push(
-        `${asked}: answered ${status}${upstream === true ? '' : ', not by the upstream'}, not the upstream's 200`,
-      );
+      const by = upstream === true ? '' : ' by another than the upstream';
+      failures.push(`${asked}: answered ${status}${by}; must be the upstream's 200`);
     }
   }
   return failures;
@@ -334,6 +352,35 @@ export function ingestReachFailures(answers) {
 /** The origins the real Caddyfile is configured with for the check: a page's, and `*`, which is
  *  no page's and tells a comparison for equality from a matcher that reads it as a wildcard. */
 export const INGEST_CHECK_ORIGINS = Object.freeze(['https://localhost:5173', '*']);
+/** The origin the stand-in upstream allows in its own answer, which the ingest must not pass on. */
+export const UPSTREAM_ORIGIN = 'https://upstream.invalid';
+
+/**
+ * Every failure of the check, `[]` when it passes. `ask(configured, control)` resolves with the
+ * answers of an ingest configured with the origin `configured`; `control` asks the one that passes
+ * the upstream's own allowance on. Each configured origin's answers are judged for the origins
+ * allowed and for what a browser's export needs. The control's answers are judged the same way
+ * and must be failed for the upstream's origin: a check that cannot fail proves nothing.
+ */
+export async function ingestCheckFailures(ask) {
+  const judged = (configured, answers) => [
+    ...ingestOriginFailures(configured, answers),
+    ...ingestReachFailures(answers),
+  ];
+  const failures = [];
+  for (const configured of INGEST_CHECK_ORIGINS) {
+    const lines = judged(configured, await ask(configured, false));
+    failures.push(...lines.map((line) => `configured ${configured}: ${line}`));
+  }
+  const [first] = INGEST_CHECK_ORIGINS;
+  if (!judged(first, await ask(first, true)).some((line) => line.includes(UPSTREAM_ORIGIN))) {
+    failures.push(
+      "control: an ingest that passes the upstream's allowance on was not failed for it",
+    );
+  }
+  return failures;
+}
+
 /** The body only the stand-in upstream answers with. */
 const UPSTREAM_BODY = 'mr-validate-upstream';
 /** The line of the Caddyfile that drops the upstream's allowance; the control runs without it. */
@@ -344,13 +391,15 @@ const UPSTREAM_ALLOWANCE_DROPPED = 'header_down -Access-Control-*';
  *  check that was interrupted leaves no container behind for longer. */
 const ingestCommand = (control) =>
   `caddy respond --listen 127.0.0.1:4318 --status 200 --body ${UPSTREAM_BODY} ` +
-  '--header "Access-Control-Allow-Origin: https://upstream.invalid" ' +
+  `--header "Access-Control-Allow-Origin: ${UPSTREAM_ORIGIN}" ` +
   '--header "Access-Control-Allow-Credentials: true" & ' +
   (control
     ? `grep -vF -e '${UPSTREAM_ALLOWANCE_DROPPED}' /work/Caddyfile > /tmp/Caddyfile && ` +
       'exec timeout 120 caddy run --config /tmp/Caddyfile --adapter caddyfile'
     : 'exec timeout 120 caddy run --config /work/Caddyfile --adapter caddyfile');
 const INGEST_HOST = 'otlp.localhost';
+// The tries and one run's requests (32 at most) stay under the Caddyfile's 120 a minute for one
+// address, so no answer is the rate limit's.
 const INGEST_READY_TRIES = 80;
 const INGEST_READY_GAP_MS = 250;
 
@@ -388,6 +437,7 @@ function askIngest(port, { origin, method }) {
             status: response.statusCode,
             upstream: Buffer.concat(body).toString() === UPSTREAM_BODY,
             allowOrigin: sent['access-control-allow-origin'] ?? [],
+            allowHeaders: sent['access-control-allow-headers'] ?? [],
             vary: sent.vary ?? [],
             otherAccessControl: Object.keys(sent).filter(
               (name) =>
@@ -404,9 +454,9 @@ function askIngest(port, { origin, method }) {
   });
 }
 
-/** The failures of the Caddyfile (of its `control` copy, when asked), run with `configured` as its
+/** The answers of the Caddyfile (of its `control` copy, when asked), run with `configured` as its
  *  origin in front of the stand-in upstream, on a port published on loopback alone. */
-async function ingestFailuresFor(configured, hash, name, control = false) {
+async function ingestAnswersFor(configured, hash, name, control) {
   execFileSync(
     'docker',
     [
@@ -450,12 +500,10 @@ async function ingestFailuresFor(configured, hash, name, control = false) {
       }
       if (!ready) await sleep(INGEST_READY_GAP_MS);
     }
-    if (!ready) return [`configured ${configured}: no post reached the upstream`];
+    if (!ready) throw new Error(`configured ${configured}: no post reached the upstream`);
     const answers = [];
     for (const probe of ingestOriginProbes(configured)) answers.push(await askIngest(port, probe));
-    return [...ingestOriginFailures(configured, answers), ...ingestReachFailures(answers)].map(
-      (line) => `configured ${configured}: ${line}`,
-    );
+    return answers;
   } finally {
     try {
       execFileSync('docker', ['stop', '--time', '1', name], { stdio: 'pipe' });
@@ -465,32 +513,21 @@ async function ingestFailuresFor(configured, hash, name, control = false) {
   }
 }
 
-/** Whether the check fails a Caddyfile that is wrong: the real one without the line that drops
- *  the upstream's allowance, asked the same questions. `[]` when it does. */
-async function ingestControlFailures(hash, name) {
-  if (!readFileSync(path.join(OPS_DIR, 'Caddyfile'), 'utf8').includes(UPSTREAM_ALLOWANCE_DROPPED)) {
-    return [`control: the Caddyfile has no \`${UPSTREAM_ALLOWANCE_DROPPED}\``];
-  }
-  const failures = await ingestFailuresFor(INGEST_CHECK_ORIGINS[0], hash, name, true);
-  return failures.some((line) => line.includes('allows'))
-    ? []
-    : [
-        `control: an ingest that passes the upstream's allowance on was not failed for it (${failures.join('; ') || 'no failure'})`,
-      ];
-}
-
-/** Which pages the real Caddyfile allows, asked of the built image on loopback. */
+/** Which pages the real Caddyfile allows, asked of the built image on loopback; and, as the
+ *  control, of the same file without the line that drops the upstream's allowance. */
 async function ingestOriginCheck(hash) {
   const label = 'caddy ingest origins';
   try {
-    const failures = [];
-    for (const [index, configured] of INGEST_CHECK_ORIGINS.entries()) {
-      const name = `mr-caddy-origins-${process.pid}-${index}`;
-      failures.push(...(await ingestFailuresFor(configured, hash, name)));
+    const caddyfile = readFileSync(path.join(OPS_DIR, 'Caddyfile'), 'utf8');
+    if (!caddyfile.includes(UPSTREAM_ALLOWANCE_DROPPED)) {
+      const detail = `control: the Caddyfile has no \`${UPSTREAM_ALLOWANCE_DROPPED}\``;
+      return { label, status: 'fail', detail };
     }
-    failures.push(
-      ...(await ingestControlFailures(hash, `mr-caddy-origins-${process.pid}-control`)),
-    );
+    let runs = 0;
+    const failures = await ingestCheckFailures((configured, control) => {
+      runs += 1;
+      return ingestAnswersFor(configured, hash, `mr-caddy-origins-${process.pid}-${runs}`, control);
+    });
     return failures.length === 0
       ? { label, status: 'pass', detail: 'ok' }
       : { label, status: 'fail', detail: failures.join('; ').slice(0, 800) };
