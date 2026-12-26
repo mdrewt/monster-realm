@@ -1467,11 +1467,10 @@ the estimate through their imports, and `main.ts` and `shell/commands.ts` call i
 - a batch listener registered after `refreshBattle`'s feeds the shown battle's clock rows to the
   estimate (`feedServerClock`).
 
-`resetBattleFrame` resets the battle and tactics state; `main.ts`'s `onReconnect` calls it. A zone
-switch keeps that state, so a battle's result stays up when its whiteout changes the zone. What
-`shell/battleFrame.ts` needs from above it, the context stack and the outcome edge `shell/frames.ts`
-owns, comes through its port, which `main.ts` installs. Its module scope registers nothing and
-writes nothing to the document.
+A zone switch keeps the battle and tactics state, so a battle's result stays up when its whiteout
+changes the zone; only a reconnect resets it. What `shell/battleFrame.ts` needs from above it, the
+context stack and the outcome edge `shell/frames.ts` owns, comes through its port, which `main.ts`
+installs. Its module scope registers nothing and writes nothing to the document.
 
 `shell/frames.ts` owns the context stack and what sits on it: the one player open (`openFrame`),
 the syncs (`syncStack`, and `reconcileStack` on each batch), the three mirrored-frame tables, the
@@ -1517,7 +1516,7 @@ zone switch: nothing is validated or drawn, and the active zone and the predicti
 
 `resetPredictionState` also re-baselines the session-event latches (`resetEmitLatches`). The zone
 switch (`switchZone`'s commit) also forgets the server clock's battle windows and leaves the battle
-frame alone. Its module scope builds the boot map, the predictor, the
+frame alone. `shell/movement.ts`'s module scope builds the boot map, the predictor, the
 render resolver and the frame window; it registers nothing and writes nothing to the document.
 
 `shell/account.ts` owns the account screens: the session terminal's model (`applySession`), the
