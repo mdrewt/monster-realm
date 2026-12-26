@@ -4,6 +4,7 @@
 //! external_open, overlay_open and steam_app_id are run here only.
 
 use serde_json::Value;
+use shell_core::official_document;
 use shell_core::{
     answer_request, bundle_file_refusal, document_script, external_open_allowed, Site,
     OPEN_EXTERNAL_GAP_MS,
@@ -204,6 +205,23 @@ fn lpw_18_3_pinned_document_vectors() {
             text(case, "db")?,
             text(case, "fingerprint")?,
         );
+        let got = answer.as_ref().map(|d| d.as_str()).map_err(|r| r.reason());
+        compare(expected, got)
+    });
+}
+
+/// The official address becomes the official document, or is refused with the first failing reason.
+#[test]
+fn acs_12_1_official_document_vectors() {
+    check_all(include_str!("../vectors/official_document.json"), |case| {
+        let expect = &case["expect"];
+        let expected: Result<&str, &str> =
+            match (expect["document"].as_str(), expect["refused"].as_str()) {
+                (Some(document), None) => Ok(document),
+                (None, Some(reason)) => Err(reason),
+                _ => return Err(format!("malformed expect {expect}")),
+            };
+        let answer = official_document(text(case, "uri")?, text(case, "db")?);
         let got = answer.as_ref().map(|d| d.as_str()).map_err(|r| r.reason());
         compare(expected, got)
     });

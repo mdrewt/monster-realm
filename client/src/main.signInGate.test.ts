@@ -31,6 +31,7 @@ import {
 } from '../test-util/mainBootHarness';
 import type { Connection, ConnectionOptions } from './net/connection';
 import { SHELL_CONFIG_GLOBAL, type ShellDocument, type TargetKind } from './net/shellDocument';
+import { SHELL_HOST_GLOBAL } from './platform/shellHost';
 import { CATALOG_EN } from './ui/i18n/catalog.en';
 import { CATALOG_FR } from './ui/i18n/catalog.fr';
 import { MENU_ENTRIES } from './ui/menuModel';
@@ -111,10 +112,10 @@ function str(catalog: Record<string, unknown>, key: string): string {
   return value;
 }
 
-/** The sign-in row's label for PROVIDER_NAME, from `catalog`. */
-function signInLabel(catalog: Record<string, unknown>): string {
+/** The sign-in row's label for `provider`, from `catalog`. */
+function signInLabel(catalog: Record<string, unknown>, provider = PROVIDER_NAME): string {
   const fn = catalog['claim.signInWithProvider'] as (p: { provider: string }) => string;
-  return fn({ provider: PROVIDER_NAME });
+  return fn({ provider });
 }
 
 // --- harness ----------------------------------------------------------------------------------
@@ -156,14 +157,16 @@ interface BuildEnv {
 }
 const SIGN_IN_BUILD: BuildEnv = { oidc: true };
 
-/** Boot a fresh main.ts toward a `kind` server with the build `env` names, the page at `url`, and
- *  return the options it handed `connect()`. */
+/** Boot a fresh main.ts toward a `kind` server with the build `env` names, the page at `url` and
+ *  its document naming `host`, and return the options it handed `connect()`. */
 async function boot(
   kind: TargetKind,
   env: BuildEnv = SIGN_IN_BUILD,
   url = '/',
+  host?: 'desktop',
 ): Promise<ConnectionOptions> {
-  const doc = documentFor(kind);
+  const doc: ShellDocument =
+    host === undefined ? documentFor(kind) : { ...documentFor(kind), host };
   (globalThis as Record<string, unknown>)[SHELL_CONFIG_GLOBAL] = doc;
   if (env.oidc) {
     vi.stubEnv('VITE_MR_OIDC_ISSUER', OIDC_ISSUER);
@@ -204,6 +207,7 @@ beforeEach(() => {
 
 afterEach(() => {
   delete (globalThis as Record<string, unknown>)[SHELL_CONFIG_GLOBAL];
+  delete (globalThis as Record<string, unknown>)[SHELL_HOST_GLOBAL];
   vi.unstubAllEnvs();
   for (const r of recorded) r.target.removeEventListener(r.type, r.handler, r.options);
   recorded = [];
@@ -289,22 +293,32 @@ function joinWorld(opts: ConnectionOptions): void {
 }
 
 /** The sign-in screen, as the player should see it in `catalog`'s language. */
-function expectSignInScreen(catalog: Record<string, unknown>, label: string): void {
+function expectSignInScreen(
+  catalog: Record<string, unknown>,
+  label: string,
+  provider = PROVIDER_NAME,
+): void {
   expect(menuShown(), `${label}: the menu frame is shown`).toBe(true);
   expect(frameTitle(), `${label}: the sign-in title`).toBe(str(catalog, 'claim.gate.signIn.title'));
   expect(rowKeys(), `${label}: exactly one row, sign-in`).toEqual(['signIn']);
-  expect(rowTexts(), `${label}: labelled with the provider`).toEqual([signInLabel(catalog)]);
+  expect(rowTexts(), `${label}: labelled with the provider`).toEqual([
+    signInLabel(catalog, provider),
+  ]);
 }
 
 /** The not-owned screen, as the player should see it in `catalog`'s language. */
-function expectNotOwnedScreen(catalog: Record<string, unknown>, label: string): void {
+function expectNotOwnedScreen(
+  catalog: Record<string, unknown>,
+  label: string,
+  provider = PROVIDER_NAME,
+): void {
   expect(menuShown(), `${label}: the menu frame is shown`).toBe(true);
   expect(frameTitle(), `${label}: the not-owned title`).toBe(
     str(catalog, 'claim.gate.notOwned.title'),
   );
   expect(rowKeys(), `${label}: sign-in, then the store`).toEqual(['signIn', 'store']);
   expect(rowTexts(), `${label}: the row labels`).toEqual([
-    signInLabel(catalog),
+    signInLabel(catalog, provider),
     str(catalog, 'claim.gate.store.title'),
   ]);
 }
@@ -682,5 +696,77 @@ describe('the sign-in gate beside the other frames, the status line and the live
     expect(frameLine()).toBe(rejected);
     expect(saidCount(rejected), 'the failure line, once').toBe(1);
     expect(saidCount(body), 'the first line is not said again').toBe(1);
+  });
+});
+
+describe('the sign-in screen of an official page in the desktop shell', () => {
+  const STEAM = 'Steam';
+  const accountToken = (): unknown => ({ kind: 'none' });
+
+  /** Boot an official desktop page over a bridge that holds `accountToken`; the build names no
+   *  issuer, so the shell is its only way to sign in. */
+  function bootDesktop(): Promise<ConnectionOptions> {
+    (globalThis as Record<string, unknown>)[SHELL_HOST_GLOBAL] = { accountToken };
+    return boot('official', { oidc: false }, '/', 'desktop');
+  }
+
+  it('[acs-12.1] hands connect() the bridge`s accountToken as shellAccount, in the shell mode, an account required', async () => {
+    const opts = await bootDesktop();
+    expect(opts.shellAccount).toBe(accountToken);
+    expect(opts.signIn).toBe('shell');
+    expect(opts.accountRequired).toBe(true);
+  });
+
+  it('[acs-12.2] a browser page hands connect() no shellAccount, though a bridge is there', async () => {
+    (globalThis as Record<string, unknown>)[SHELL_HOST_GLOBAL] = { accountToken };
+    const opts = await boot('official');
+    expect(opts.shellAccount).toBeUndefined();
+    expect(opts.signIn).toBe('oidc');
+  });
+
+  it('[acs-12.2] Steam not running before the first snapshot shows the sign-in screen with its line and no Profile', async () => {
+    const opts = await bootDesktop();
+    opts.onSignInFailed?.('steam-not-running');
+    raiseGate(opts);
+    expectSignInScreen(EN, 'not running', STEAM);
+    expect(frameLine()).toBe(str(EN, 'claim.signInFailed.steamNotRunning'));
+    expect(profileShown(), 'no Profile').toBe(false);
+  });
+
+  it('[acs-12.2] F (Y) on the sign-in row says it asks Steam again', async () => {
+    const opts = await bootDesktop();
+    opts.onSignInFailed?.('steam-not-running');
+    raiseGate(opts);
+    tap('KeyF');
+    expect(frameLine()).toBe(str(EN, 'claim.gate.signIn.shellDesc'));
+  });
+
+  it('[acs-12.2] a refused exchange before the first snapshot shows the not-owned screen with the refusal`s line and no Profile', async () => {
+    const opts = await bootDesktop();
+    opts.onSignInFailed?.('steam-refused');
+    raiseGate(opts);
+    expectNotOwnedScreen(EN, 'refused', STEAM);
+    expect(frameLine()).toBe(str(EN, 'claim.signInFailed.steamRefused'));
+    expect(profileShown(), 'no Profile').toBe(false);
+  });
+
+  it('[acs-12.2] Steam not running, then a refused exchange while the screen is up: the not-owned screen with the refusal`s line', async () => {
+    const opts = await bootDesktop();
+    opts.onSignInFailed?.('steam-not-running');
+    raiseGate(opts);
+    expectSignInScreen(EN, 'precondition', STEAM);
+    opts.onSignInFailed?.('steam-refused');
+    expectNotOwnedScreen(EN, 'refused after', STEAM);
+    expect(frameLine()).toBe(str(EN, 'claim.signInFailed.steamRefused'));
+  });
+
+  it('[acs-12.2] a refused exchange, then Steam not running while the screen is up: the line is the latest reason`s', async () => {
+    const opts = await bootDesktop();
+    opts.onSignInFailed?.('steam-refused');
+    raiseGate(opts);
+    expect(frameLine(), 'precondition').toBe(str(EN, 'claim.signInFailed.steamRefused'));
+    opts.onSignInFailed?.('steam-not-running');
+    expect(menuShown(), 'the screen stays up').toBe(true);
+    expect(frameLine()).toBe(str(EN, 'claim.signInFailed.steamNotRunning'));
   });
 });

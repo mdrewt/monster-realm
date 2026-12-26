@@ -27,9 +27,12 @@ import {
   AUTH_SERVICE_TRANSIENT_THRESHOLD,
   type ConnectCredential,
   decideConnectCredential,
+  decideShellCredential,
   mayReachOidc,
   type RenewalOutcome,
+  type ShellAccountOutcome,
   type SignInMode,
+  shellAccountOutcome,
 } from './credentialDecision';
 
 // ---------------------------------------------------------------------------
@@ -557,6 +560,210 @@ describe('mayReachOidc: a credential attempt reaches the OIDC client only in the
           expect(actual).toBe(false);
         },
       ),
+    );
+  });
+
+  it('[acs-12.1] never reaches the OIDC client in the shell mode, whatever the marker and the return leg hold', () => {
+    for (const everAuthenticated of [false, true]) {
+      for (const returnLeg of [false, true]) {
+        expect(
+          mayReachOidc({ signIn: 'shell', everAuthenticated, returnLeg }),
+          `everAuthenticated=${everAuthenticated} returnLeg=${returnLeg}`,
+        ).toBe(false);
+      }
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The desktop shell's answer to "my player's account token": parsed as the word of another
+// process, then decided on.
+// ---------------------------------------------------------------------------
+
+const SHELL_TOKEN = 'aaa.bbb.ccc';
+const MALFORMED: ShellAccountOutcome = { kind: 'malformed' };
+
+/** A three-part token of exactly `length` characters. */
+const tokenOfLength = (length: number): string => `a.b.${'c'.repeat(length - 4)}`;
+
+/** An object whose own `key` accessor throws, holding `rest` beside it. */
+function throwingMember(key: string, rest: Record<string, unknown>): object {
+  return Object.defineProperty({ ...rest }, key, {
+    enumerable: true,
+    get: () => {
+      throw new Error('accessor refused (test)');
+    },
+  });
+}
+
+function revokedProxy(): object {
+  const { proxy, revoke } = Proxy.revocable({ kind: 'token', token: SHELL_TOKEN }, {});
+  revoke();
+  return proxy;
+}
+
+const refusingTrap = (): never => {
+  throw new Error('trap refused (test)');
+};
+
+describe('shellAccountOutcome: the shell`s answer, parsed', () => {
+  it.each([
+    ['a short token', SHELL_TOKEN],
+    ['every base64url character', 'AZaz09-_.AZaz09-_.AZaz09-_'],
+    ['a token of 8192 characters', tokenOfLength(8192)],
+  ])('[acs-12.1] reads %s through, unchanged', (_label, token) => {
+    expect(shellAccountOutcome({ kind: 'token', token })).toStrictEqual({ kind: 'token', token });
+  });
+
+  it('[acs-12.1] answers a new object that holds no extra member of the answer', () => {
+    const answer = { kind: 'token', token: SHELL_TOKEN, ticket: 'deadbeef' };
+    const outcome = shellAccountOutcome(answer);
+    expect(outcome).toStrictEqual({ kind: 'token', token: SHELL_TOKEN });
+    expect(outcome as unknown).not.toBe(answer);
+  });
+
+  it.each([
+    'steam-not-running',
+    'refused',
+    'unavailable',
+    'none',
+  ] as const)('[acs-12.2] reads the kind %s, in a new object with no other member', (kind) => {
+    const answer = { kind, token: SHELL_TOKEN };
+    const outcome = shellAccountOutcome(answer);
+    expect(outcome).toStrictEqual({ kind });
+    expect(outcome as unknown).not.toBe(answer);
+  });
+
+  it.each<[string, unknown]>([
+    ['undefined', undefined],
+    ['null', null],
+    ['a bare token string', SHELL_TOKEN],
+    ['a number', 1],
+    ['an empty object', {}],
+    ['an array', [{ kind: 'token', token: SHELL_TOKEN }]],
+    ['an array with an own kind', Object.assign([], { kind: 'refused' })],
+    ['an unknown kind', { kind: 'granted', token: SHELL_TOKEN }],
+    ['a kind in another case', { kind: 'Token', token: SHELL_TOKEN }],
+    ['a prototype name as the kind', { kind: 'constructor' }],
+    ['a kind that is an array', { kind: ['refused'] }],
+    ['an inherited kind', Object.assign(Object.create({ kind: 'token' }), { token: SHELL_TOKEN })],
+    ['an inherited refusal', Object.create({ kind: 'refused' })],
+    ['an inherited token', Object.assign(Object.create({ token: SHELL_TOKEN }), { kind: 'token' })],
+    ['a kind accessor that throws', throwingMember('kind', { token: SHELL_TOKEN })],
+    ['a token accessor that throws', throwingMember('token', { kind: 'token' })],
+    ['a revoked proxy', revokedProxy()],
+    [
+      'a proxy whose traps throw',
+      new Proxy(
+        { kind: 'token', token: SHELL_TOKEN },
+        { get: refusingTrap, has: refusingTrap, getOwnPropertyDescriptor: refusingTrap },
+      ),
+    ],
+  ])('[acs-12.2] reads %s as malformed', (_label, answer) => {
+    expect(shellAccountOutcome(answer)).toStrictEqual(MALFORMED);
+  });
+
+  it.each<[string, unknown]>([
+    ['no token', undefined],
+    ['a token that is not a string', 7],
+    ['a boxed string', Object(SHELL_TOKEN)],
+    ['an empty token', ''],
+    ['two parts', 'aaa.bbb'],
+    ['four parts', 'aaa.bbb.ccc.ddd'],
+    ['an empty part', 'aaa..ccc'],
+    ['a character outside base64url', 'aaa.b+b.ccc'],
+    ['padding', 'aaa.bbb.cc='],
+    ['a leading space', ' aaa.bbb.ccc'],
+    ['a trailing newline', 'aaa.bbb.ccc\n'],
+    ['8193 characters', tokenOfLength(8193)],
+  ])('[acs-12.2] reads a token answer with %s as malformed', (_label, token) => {
+    expect(shellAccountOutcome({ kind: 'token', token })).toStrictEqual(MALFORMED);
+  });
+
+  it('[acs-12.2] never passes on a token it did not check, when an accessor answers differently each time', () => {
+    let reads = 0;
+    const answer = {
+      kind: 'token',
+      get token(): string {
+        reads += 1;
+        return reads === 1 ? SHELL_TOKEN : 'not a token';
+      },
+    };
+    const outcome = shellAccountOutcome(answer);
+    expect([{ kind: 'token', token: SHELL_TOKEN }, MALFORMED]).toContainEqual(outcome);
+  });
+
+  it('[acs-12.2] never throws and answers one of the six kinds, a new object each time, for any value', () => {
+    const kinds = ['token', 'steam-not-running', 'refused', 'unavailable', 'none', 'malformed'];
+    const answerArb = fc.oneof(
+      fc.anything(),
+      fc.record(
+        { kind: fc.oneof(fc.constantFrom(...kinds), fc.anything()), token: fc.anything() },
+        { requiredKeys: [] },
+      ),
+    );
+    fc.assert(
+      fc.property(answerArb, (answer) => {
+        const outcome = shellAccountOutcome(answer);
+        expect(kinds).toContain(outcome.kind);
+        expect(outcome as unknown).not.toBe(answer);
+        expect(shellAccountOutcome(answer)).not.toBe(outcome);
+      }),
+    );
+  });
+});
+
+const shellOutcomeArb: fc.Arbitrary<ShellAccountOutcome> = fc.oneof(
+  fc.record({ kind: fc.constant('token' as const), token: fc.string() }),
+  fc.constant({ kind: 'steam-not-running' as const }),
+  fc.constant({ kind: 'refused' as const }),
+  fc.constant({ kind: 'unavailable' as const }),
+  fc.constant({ kind: 'none' as const }),
+  fc.constant({ kind: 'malformed' as const }),
+);
+
+describe('decideShellCredential: what a shell answer connects with', () => {
+  it('[acs-12.1] a token connects with that account token, whatever the count', () => {
+    for (const n of COUNTER_VALUES) {
+      expect(decideShellCredential({ kind: 'token', token: SHELL_TOKEN }, n)).toStrictEqual({
+        kind: 'account',
+        token: SHELL_TOKEN,
+      });
+    }
+  });
+
+  it.each([
+    ['steam-not-running', 'steam-not-running'],
+    ['refused', 'steam-refused'],
+    ['none', 'sign-in-off'],
+    ['malformed', 'transient-error'],
+  ] as const)('[acs-12.2] %s is a failed sign-in with the reason %s, whatever the count', (kind, reason) => {
+    for (const n of COUNTER_VALUES) {
+      expect(decideShellCredential({ kind }, n), `count ${n}`).toStrictEqual({
+        kind: 'sign-in-failed',
+        reason,
+      });
+    }
+  });
+
+  it('[acs-12.2] unavailable is retried below the threshold and is steam-unreachable from it on', () => {
+    const at = AUTH_SERVICE_TRANSIENT_THRESHOLD;
+    expect(decideShellCredential({ kind: 'unavailable' }, at - 1)).toStrictEqual({ kind: 'retry' });
+    for (const n of [at, at + 1, 50]) {
+      expect(decideShellCredential({ kind: 'unavailable' }, n), `count ${n}`).toStrictEqual({
+        kind: 'sign-in-failed',
+        reason: 'steam-unreachable',
+      });
+    }
+  });
+
+  it('[acs-12.2] never answers an anonymous credential or a session terminal, for any outcome and count', () => {
+    fc.assert(
+      fc.property(shellOutcomeArb, fc.nat({ max: 500 }), (outcome, n) => {
+        expect(['account', 'retry', 'sign-in-failed']).toContain(
+          decideShellCredential(outcome, n).kind,
+        );
+      }),
     );
   });
 });

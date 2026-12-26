@@ -1,0 +1,41 @@
+[
+  { "name": "a wss server", "uri": "wss://play.example", "db": "monster-realm", "expect": { "document": "{\"connection\":{\"uri\":\"wss://play.example\",\"db\":\"monster-realm\",\"kind\":\"official\"},\"host\":\"desktop\"}" } },
+  { "name": "an upper-case scheme and host with a port and a path, kept as written", "uri": "WSS://Play.Example:8443/x/", "db": "Realm_9", "expect": { "document": "{\"connection\":{\"uri\":\"WSS://Play.Example:8443/x/\",\"db\":\"Realm_9\",\"kind\":\"official\"},\"host\":\"desktop\"}" } },
+  { "name": "a quote and a backslash in the path", "uri": "wss://h/\"x\\y/", "db": "d", "expect": { "document": "{\"connection\":{\"uri\":\"wss://h/\\\"x\\\\y/\",\"db\":\"d\",\"kind\":\"official\"},\"host\":\"desktop\"}" } },
+  { "name": "a path that tries to write another kind", "uri": "wss://h/\",\"kind\":\"private", "db": "d", "expect": { "document": "{\"connection\":{\"uri\":\"wss://h/\\\",\\\"kind\\\":\\\"private\",\"db\":\"d\",\"kind\":\"official\"},\"host\":\"desktop\"}" } },
+  { "name": "ws at localhost", "uri": "ws://localhost:3000", "db": "d", "expect": { "document": "{\"connection\":{\"uri\":\"ws://localhost:3000\",\"db\":\"d\",\"kind\":\"official\"},\"host\":\"desktop\"}" } },
+  { "name": "ws at localhost in capitals", "uri": "WS://LocalHost/", "db": "d", "expect": { "document": "{\"connection\":{\"uri\":\"WS://LocalHost/\",\"db\":\"d\",\"kind\":\"official\"},\"host\":\"desktop\"}" } },
+  { "name": "ws at 127.0.0.1", "uri": "ws://127.0.0.1:3000", "db": "d", "expect": { "document": "{\"connection\":{\"uri\":\"ws://127.0.0.1:3000\",\"db\":\"d\",\"kind\":\"official\"},\"host\":\"desktop\"}" } },
+  { "name": "ws at another 127 address", "uri": "ws://127.255.1.2/", "db": "d", "expect": { "document": "{\"connection\":{\"uri\":\"ws://127.255.1.2/\",\"db\":\"d\",\"kind\":\"official\"},\"host\":\"desktop\"}" } },
+  { "name": "wss at an address that is not this computer", "uri": "wss://203.0.113.5:24000", "db": "d", "expect": { "document": "{\"connection\":{\"uri\":\"wss://203.0.113.5:24000\",\"db\":\"d\",\"kind\":\"official\"},\"host\":\"desktop\"}" } },
+  { "name": "a database of one hyphen", "uri": "wss://h", "db": "-", "expect": { "document": "{\"connection\":{\"uri\":\"wss://h\",\"db\":\"-\",\"kind\":\"official\"},\"host\":\"desktop\"}" } },
+
+  { "name": "ws at a name", "uri": "ws://play.example", "db": "d", "expect": { "refused": "the official server's address must start with wss:// unless its host is this computer" } },
+  { "name": "ws at an address on the LAN", "uri": "ws://192.168.1.5:3000", "db": "d", "expect": { "refused": "the official server's address must start with wss:// unless its host is this computer" } },
+  { "name": "ws at 128.0.0.1", "uri": "ws://128.0.0.1", "db": "d", "expect": { "refused": "the official server's address must start with wss:// unless its host is this computer" } },
+  { "name": "ws at an address with 127 in another place", "uri": "ws://10.127.0.1", "db": "d", "expect": { "refused": "the official server's address must start with wss:// unless its host is this computer" } },
+  { "name": "ws at the all-zero address", "uri": "ws://0.0.0.0:3000", "db": "d", "expect": { "refused": "the official server's address must start with wss:// unless its host is this computer" } },
+  { "name": "ws at a name whose first label is 127", "uri": "ws://127.0.0.1.example/", "db": "d", "expect": { "refused": "the official server's address must start with wss:// unless its host is this computer" } },
+  { "name": "ws at a name whose first label is localhost", "uri": "ws://localhost.example/", "db": "d", "expect": { "refused": "the official server's address must start with wss:// unless its host is this computer" } },
+  { "name": "ws at a name whose last label is localhost", "uri": "ws://play.localhost/", "db": "d", "expect": { "refused": "the official server's address must start with wss:// unless its host is this computer" } },
+  { "name": "ws at a name with localhost in its path", "uri": "ws://play.example/localhost", "db": "d", "expect": { "refused": "the official server's address must start with wss:// unless its host is this computer" } },
+
+  { "name": "an https address", "uri": "https://play.example", "db": "d", "expect": { "refused": "the address must start with ws:// or wss://" } },
+  { "name": "an empty address", "uri": "", "db": "d", "expect": { "refused": "the address must start with ws:// or wss://" } },
+  { "name": "a host holding a semicolon", "uri": "wss://a;b/", "db": "d", "expect": { "refused": "the server's host must be a name or an IPv4 address in letters, digits, dots and hyphens; join a server at an IPv6 address by a name" } },
+  { "name": "this computer's IPv6 address", "uri": "ws://[::1]:3000/", "db": "d", "expect": { "refused": "the server's host must be a name or an IPv4 address in letters, digits, dots and hyphens; join a server at an IPv6 address by a name" } },
+  { "name": "a short form of 127.0.0.1", "uri": "ws://127.1/", "db": "d", "expect": { "refused": "the server's host must be a name or an IPv4 address in letters, digits, dots and hyphens; join a server at an IPv6 address by a name" } },
+  { "name": "port zero", "uri": "wss://h:0/", "db": "d", "expect": { "refused": "the server's port must be a number from 1 to 65535" } },
+
+  { "name": "an empty database", "uri": "wss://h", "db": "", "expect": { "refused": "the official server's database must be letters, digits, hyphens and underscores" } },
+  { "name": "a space in the database", "uri": "wss://h", "db": "a b", "expect": { "refused": "the official server's database must be letters, digits, hyphens and underscores" } },
+  { "name": "a newline after the database", "uri": "wss://h", "db": "d\n", "expect": { "refused": "the official server's database must be letters, digits, hyphens and underscores" } },
+  { "name": "a dot in the database", "uri": "wss://h", "db": "a.b", "expect": { "refused": "the official server's database must be letters, digits, hyphens and underscores" } },
+  { "name": "a slash in the database", "uri": "wss://h", "db": "a/b", "expect": { "refused": "the official server's database must be letters, digits, hyphens and underscores" } },
+  { "name": "a quote in the database", "uri": "wss://h", "db": "a\"b", "expect": { "refused": "the official server's database must be letters, digits, hyphens and underscores" } },
+  { "name": "a letter outside ASCII in the database", "uri": "wss://h", "db": "r\u00e9alm", "expect": { "refused": "the official server's database must be letters, digits, hyphens and underscores" } },
+
+  { "name": "a bad address and a bad database: the address is checked first", "uri": "https://h", "db": "a b", "expect": { "refused": "the address must start with ws:// or wss://" } },
+  { "name": "ws at a name and a bad port: the port is checked first", "uri": "ws://play.example:0", "db": "d", "expect": { "refused": "the server's port must be a number from 1 to 65535" } },
+  { "name": "ws at a name and a bad database: the scheme is checked first", "uri": "ws://play.example", "db": "a b", "expect": { "refused": "the official server's address must start with wss:// unless its host is this computer" } }
+]

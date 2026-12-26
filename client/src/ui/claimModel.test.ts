@@ -57,6 +57,7 @@ import {
   type SignInGateState,
   type SignInOffer,
   senseInvalidCode,
+  shellSignInOffer,
   signInGateStep,
   signInOffer,
 } from './claimModel';
@@ -2116,5 +2117,84 @@ describe('the sign-in gate model: buildSignInGateView projects the screen', () =
     }
     setLocale('en');
     expect(buildSignInGateView(gateState('sign-in'), GATE_PROVIDER_OFFER)).toEqual(english[0]);
+  });
+});
+
+/** Each failure the desktop shell's sign-in reports: its reason, its key and its English line. */
+const SHELL_FAILURE_LINES: ReadonlyArray<readonly [string, string, string]> = [
+  [
+    'steam-not-running',
+    'claim.signInFailed.steamNotRunning',
+    'Steam is not running. Start Steam, then sign in again.',
+  ],
+  [
+    'steam-refused',
+    'claim.signInFailed.steamRefused',
+    'Steam did not sign you in for this game. Sign in to Steam with the account that owns Monster Realm, then try again in a few minutes.',
+  ],
+  [
+    'steam-unreachable',
+    'claim.signInFailed.steamUnreachable',
+    'We could not reach the sign-in service. Please try again in a moment.',
+  ],
+];
+
+describe('the desktop shell`s sign-in: its offer, its row and its failure lines', () => {
+  beforeEach(() => {
+    setLocale('en');
+  });
+  afterEach(() => {
+    setLocale('en');
+  });
+
+  it('[acs-12.1] shellSignInOffer offers Steam, marked as the shell`s', () => {
+    expect(shellSignInOffer()).toStrictEqual({ kind: 'provider', name: 'Steam', shell: true });
+  });
+
+  it('[acs-12.2] the shell`s sign-in row says it asks Steam again, in English and from the French catalog', () => {
+    const description = (): string | undefined =>
+      buildSignInGateView(gateState('sign-in'), shellSignInOffer())?.rows[0]?.description;
+    expect(description()).toBe('Asks Steam to sign you in again.');
+    setLocale('fr');
+    expect(description()).toBe(catalogString(FR_CATALOG, 'fr', 'claim.gate.signIn.shellDesc'));
+  });
+
+  it('[acs-12.2] apart from that description the shell`s gate is the one any provider named Steam gets', () => {
+    const shellDesc = catalogString(EN_CATALOG, 'en', 'claim.gate.signIn.shellDesc');
+    for (const phase of ['sign-in', 'not-owned'] as const) {
+      for (const failure of PRIOR_FAILURES) {
+        const state = gateState(phase, failure);
+        const today = expectedGateView(EN_CATALOG, 'en', state, 'Steam');
+        const [signInRow, ...others] = today.rows;
+        expect(
+          buildSignInGateView(state, shellSignInOffer()),
+          `${phase}/${String(failure)}`,
+        ).toEqual({ ...today, rows: [{ ...signInRow, description: shellDesc }, ...others] });
+      }
+    }
+  });
+
+  it('[acs-12.2] an offer named Steam that is not the shell`s keeps today`s row description', () => {
+    const view = buildSignInGateView(gateState('sign-in'), { kind: 'provider', name: 'Steam' });
+    expect(view).toEqual(expectedGateView(EN_CATALOG, 'en', gateState('sign-in'), 'Steam'));
+  });
+
+  it.each(
+    SHELL_FAILURE_LINES,
+  )('[acs-12.2] the reason %s reads its own line on the gate, in both phases, and in the claim view', (reason, key, english) => {
+    const failed = stateOf({ phase: 'sign-in-failed', signInReason: reason });
+    for (const phase of ['sign-in', 'not-owned'] as const) {
+      expect(buildSignInGateView(gateState(phase, reason), shellSignInOffer())?.line).toEqual({
+        kind: 'error',
+        text: english,
+      });
+    }
+    expect(buildClaimViewModel(failed, shellSignInOffer()).body).toBe(english);
+    setLocale('fr');
+    const french = catalogString(FR_CATALOG, 'fr', key);
+    expect(buildSignInGateView(gateState('sign-in', reason), shellSignInOffer())?.line.text).toBe(
+      french,
+    );
+    expect(buildClaimViewModel(failed, shellSignInOffer()).body).toBe(french);
   });
 });

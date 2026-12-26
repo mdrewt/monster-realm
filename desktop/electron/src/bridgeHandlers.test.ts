@@ -1,6 +1,7 @@
 // The main-process side of the bridges: who may call, and what each verb refuses.
 import { describe, expect, it, vi } from 'vitest';
 import type {
+  AccountTokenResult,
   FriendsRequest,
   FriendsStatus,
   OpenWorldResult,
@@ -8,8 +9,10 @@ import type {
 } from '../../launcher/src/bridge';
 import { worldEntryFromValue } from '../../launcher/src/worldEntry';
 import {
+  accountTokenHandler,
   type DoorOutcome,
   type OpenedAddress,
+  officialHandlers,
   openExternalHandler,
   openWorldHandler,
   saveFileHandler,
@@ -623,6 +626,159 @@ describe('openWorldHandler', () => {
     const rig = doorRig();
     expect(await rig.handler(false, PINNED, 'a')).toEqual({ ok: false, reason: 'refused' });
     expect(rig.order).toEqual([]);
+  });
+});
+
+// --- officialHandlers -------------------------------------------------------------------------
+
+describe('officialHandlers', () => {
+  const OFFICIAL: OpenedAddress = {
+    documentJson: '{"test":"the official document"}',
+    policy: "default-src 'none'",
+    uri: 'wss://play.example',
+    official: true,
+  };
+  const refusedAddress = (): OpenedAddress => {
+    throw new Error('the address is refused (test)');
+  };
+
+  function officialRig(address: () => OpenedAddress | undefined = () => OFFICIAL, busy = false) {
+    const deps = {
+      address: vi.fn(address),
+      busy: () => busy,
+      open: vi.fn((_world: OpenedAddress): void => undefined),
+    };
+    return { handlers: officialHandlers(deps), ...deps };
+  }
+
+  it('[acs-12.1] offers the official server a build names', () => {
+    expect(officialRig().handlers.offered(true)).toBe(true);
+  });
+
+  it.each([
+    { label: 'names none', address: () => undefined },
+    { label: 'names a refused address', address: refusedAddress },
+  ])('[acs-12.2] offers nothing when the build $label', ({ address }) => {
+    expect(officialRig(address).handlers.offered(true)).toBe(false);
+  });
+
+  it('[acs-12.2] offers an untrusted caller nothing and reads no address for it', () => {
+    const rig = officialRig();
+    expect(rig.handlers.offered(false)).toBe(false);
+    expect(rig.address).not.toHaveBeenCalled();
+  });
+
+  it('[acs-12.1] opens exactly the address the build names, once', async () => {
+    const rig = officialRig();
+    expect(await rig.handlers.open(true)).toEqual({ ok: true });
+    expect(rig.open).toHaveBeenCalledTimes(1);
+    expect(rig.open.mock.calls[0]?.[0]).toBe(OFFICIAL);
+  });
+
+  it.each([
+    {
+      label: 'an untrusted caller, before anything else',
+      trusted: false,
+      busy: true,
+      address: () => undefined,
+      reason: 'refused',
+    },
+    {
+      label: 'a second world, before the address',
+      trusted: true,
+      busy: true,
+      address: () => undefined,
+      reason: 'a world is already open',
+    },
+    {
+      label: 'a build that names no server',
+      trusted: true,
+      busy: false,
+      address: () => undefined,
+      reason: 'this build names no official server',
+    },
+    {
+      label: 'a refused address, with its reason',
+      trusted: true,
+      busy: false,
+      address: refusedAddress,
+      reason: 'the address is refused (test)',
+    },
+  ])('[acs-12.2] opens nothing for $label', async ({ trusted, busy, address, reason }) => {
+    const rig = officialRig(address, busy);
+    expect(await rig.handlers.open(trusted)).toEqual({ ok: false, reason });
+    expect(rig.open).not.toHaveBeenCalled();
+  });
+
+  it('[acs-12.2] opens nothing for an untrusted caller where a trusted one could open', async () => {
+    const rig = officialRig();
+    expect(await rig.handlers.open(false)).toEqual({ ok: false, reason: 'refused' });
+    expect(rig.open).not.toHaveBeenCalled();
+  });
+});
+
+// --- accountTokenHandler ----------------------------------------------------------------------
+
+describe('accountTokenHandler', () => {
+  const TOKEN: AccountTokenResult = { kind: 'token', token: 'aaa.bbb.ccc' };
+  const NONE = { kind: 'none' };
+
+  function tokenRig(answer: () => Promise<AccountTokenResult> = async () => TOKEN) {
+    const window = { official: true };
+    const token = vi.fn(answer);
+    const handler = accountTokenHandler({ official: () => window.official, token });
+    return { handler, token, window };
+  }
+
+  it("[acs-12.1] answers the official window's page with the token", async () => {
+    const rig = tokenRig();
+    expect(await rig.handler(true)).toStrictEqual(TOKEN);
+    expect(rig.token).toHaveBeenCalledTimes(1);
+  });
+
+  it('[acs-12.2] answers an untrusted caller none and asks for no token', async () => {
+    const rig = tokenRig();
+    expect(await rig.handler(false)).toStrictEqual(NONE);
+    expect(rig.token).not.toHaveBeenCalled();
+  });
+
+  it('[acs-12.2] answers a window on another world none and asks for no token', async () => {
+    const rig = tokenRig();
+    rig.window.official = false;
+    expect(await rig.handler(true)).toStrictEqual(NONE);
+    expect(rig.token).not.toHaveBeenCalled();
+  });
+
+  it('[acs-12.2] answers none when the window left the official world while it waited', async () => {
+    const waiting = deferred<AccountTokenResult>();
+    const rig = tokenRig(() => waiting.promise);
+    const call = rig.handler(true);
+    rig.window.official = false;
+    waiting.resolve(TOKEN);
+    expect(await call).toStrictEqual(NONE);
+  });
+
+  it('[acs-12.2] answers unavailable when the token cannot be asked for', async () => {
+    const rig = tokenRig(() => Promise.reject(new Error('lost (test)')));
+    expect(await rig.handler(true)).toStrictEqual({ kind: 'unavailable' });
+  });
+
+  it('[acs-12.1] lets nothing but the token across the bridge', async () => {
+    const extra = { ...TOKEN, expiresInMs: 1, ticket: '0abc' };
+    const rig = tokenRig(async () => extra);
+    const answer = await rig.handler(true);
+    expect(answer).toStrictEqual(TOKEN);
+    expect(answer).not.toBe(extra);
+  });
+
+  it.each([
+    'steam-not-running',
+    'refused',
+    'unavailable',
+  ] as const)('[acs-12.2] passes on %s and nothing beside it', async (kind) => {
+    const extra = { kind, status: 503, token: 'aaa.bbb.ccc' };
+    const rig = tokenRig(async () => extra);
+    expect(await rig.handler(true)).toStrictEqual({ kind });
   });
 });
 

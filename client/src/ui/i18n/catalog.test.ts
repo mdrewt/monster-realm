@@ -704,6 +704,14 @@ const EXPECTED_PLAIN: Record<string, string> = {
     'progress is safe.', // claimModel.ts:356-357
   'claim.signInFailed.fallback':
     'Sign-in did not complete. Please try again — your guest progress is safe.', // claimModel.ts:363
+  // The desktop shell's sign-in: its three failures and its sign-in row's description.
+  'claim.signInFailed.steamNotRunning': 'Steam is not running. Start Steam, then sign in again.',
+  'claim.signInFailed.steamRefused':
+    'Steam did not sign you in for this game. Sign in to Steam with the account that owns ' +
+    'Monster Realm, then try again in a few minutes.',
+  'claim.signInFailed.steamUnreachable':
+    'We could not reach the sign-in service. Please try again in a moment.',
+  'claim.gate.signIn.shellDesc': 'Asks Steam to sign you in again.',
   'claim.reject.unusable.title': 'That claim code is no longer usable', // claimModel.ts:335
   'claim.reject.unusable.body':
     'This claim code cannot be used: it was already used, it has expired, or the guest ' +

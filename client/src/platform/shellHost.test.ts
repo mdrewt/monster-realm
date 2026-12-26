@@ -1,5 +1,6 @@
 // The shell bridge as the client reads it: only the host's own `__MR_SHELL_HOST__`, read once,
-// and only its own `openExternal` and `saveFile` functions; anything else on it is left out.
+// and only its own `openExternal`, `saveFile` and `accountToken` functions; anything else on it is
+// left out.
 import { describe, expect, it } from 'vitest';
 import { readShellHost, SHELL_HOST_GLOBAL } from './shellHost';
 
@@ -108,5 +109,27 @@ describe('readShellHost', () => {
       caught = error;
     }
     expect(caught).toBe(boom);
+  });
+
+  it('[acs-12.1] answers the accountToken verb as the same function, alone and beside the other two', () => {
+    const accountToken = (): unknown => ({ kind: 'none' });
+    const alone = readShellHost(hostWith({ accountToken }));
+    expect(Reflect.ownKeys(alone)).toEqual(['accountToken']);
+    expect(alone.accountToken).toBe(accountToken);
+    const all = readShellHost(hostWith({ openExternal, saveFile, accountToken }));
+    expect(Reflect.ownKeys(all).sort()).toEqual(['accountToken', 'openExternal', 'saveFile']);
+    expect(all.accountToken).toBe(accountToken);
+  });
+
+  it.each([
+    { label: 'is not a function', value: { saveFile, accountToken: 'aaa.bbb.ccc' } },
+    {
+      label: 'is only inherited',
+      value: Object.assign(Object.create({ accountToken: () => 'x' }) as object, { saveFile }),
+    },
+  ])('[acs-12.2] leaves out an accountToken that $label, and keeps the verb beside it', ({
+    value,
+  }) => {
+    expect(Reflect.ownKeys(readShellHost(hostWith(value)))).toEqual(['saveFile']);
   });
 });
