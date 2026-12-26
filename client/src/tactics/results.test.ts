@@ -787,4 +787,17 @@ describe('results: the whiteout line', () => {
     });
     expect(dataLines(m.root)).toEqual(['whiteout']);
   });
+
+  // kills: a VM comparison that ignores the whiteout place
+  it('the panel repaints when only the whiteout place changes [wr261225-d.1]', () => {
+    const lost: ResultsVM = { ...VM, outcome: 'lost', whiteoutPlace: null };
+    const m = mountPanel(lost);
+    expect(lineText(m.root, 'whiteout'), 'no whiteout yet').toBeNull();
+    m.panel.render({ ...lost, whiteoutPlace: PLACE });
+    expect(lineText(m.root, 'whiteout'), 'the place arrives').toBe(LINE);
+    m.panel.render({ ...lost, whiteoutPlace: 'Tideglass Cove' });
+    expect(lineText(m.root, 'whiteout'), 'the place changes').toBe(
+      `You whited out ${EM_DASH} your party was healed at Tideglass Cove`,
+    );
+  });
 });

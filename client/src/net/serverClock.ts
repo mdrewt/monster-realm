@@ -279,8 +279,9 @@ export class ServerClock {
     }
   }
 
-  /** Forget every remembered clock id; the offset stays. A reconnect calls it (the next rows are a
-   *  snapshot); a zone switch does not, because a battle's rows carry across it. */
+  /** Forget every remembered clock id; the offset stays. A reconnect and a zone switch both call
+   *  it: the next row of each clock is a first sighting, remembered and not sampled. After a
+   *  reconnect those rows are a snapshot; a zone switch keeps the battle's rows and its frame. */
   forgetWindows(): void {
     this.#seen.clear();
   }

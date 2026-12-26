@@ -992,9 +992,9 @@ fn finish(
     arm_gc(ctx, battle_id, now_ms.saturating_add(GC_DELAY_MS));
     // The whiteout, last: it reads the party as the write-back above left it.
     if let Some(anchor) = &anchor {
-        let zone_of = |who| crate::raising::white_out_if_fainted(ctx, who).map(|to| to.zone_id);
-        let whiteout_zone_a = zone_of(anchor.player_identity);
-        let whiteout_zone_b = zone_of(anchor.opponent_identity);
+        let white_out = |who| crate::raising::white_out_if_fainted(ctx, who).map(|to| to.zone_id);
+        let whiteout_zone_a = white_out(anchor.player_identity);
+        let whiteout_zone_b = white_out(anchor.opponent_identity);
         if whiteout_zone_a.is_some() || whiteout_zone_b.is_some() {
             ctx.db.battle_tactical().battle_id().update(BattleTactical {
                 whiteout_zone_a,

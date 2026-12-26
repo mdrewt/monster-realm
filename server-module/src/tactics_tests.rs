@@ -11816,6 +11816,49 @@ fn the_whiteout_answers_none_when_it_whites_nobody_out_wr261225d_1() {
     );
 }
 
+/// A whiteout whose heal errors (the lead has no `monster_pub` row, so nothing is healed) still
+/// asks for the relocation and answers its destination.
+///
+/// kills: `None` answered, or no relocation requested, when the heal errors.
+#[test]
+fn a_whiteout_whose_heal_errors_still_answers_the_destination_wr261225d_1() {
+    let defs = [wo_heal_location(1, 0, 8, 3)];
+    let fx = fixture();
+    let (w, _tables) = wo_world(&fx);
+    w.join(a(), 1);
+    w.seed_party(a(), &PAIR);
+    for mid in [11u64, 12] {
+        w.edit_monster(mid, |m| m.current_hp = 0);
+    }
+    assert_eq!(
+        w.pubs.remove(11),
+        1,
+        "PRECONDITION: the lead's monster_pub row is removed"
+    );
+
+    assert_eq!(
+        crate::raising::white_out_if_fainted_onto(&fx.ctx_at(at(T0)), a(), &defs),
+        Some(WO_DESTINATION),
+        "the destination is answered although the heal errored"
+    );
+    assert_eq!(
+        w.monster(11).current_hp,
+        0,
+        "PRECONDITION: the heal errored at the lead"
+    );
+    let requested: Vec<_> = w
+        .intents
+        .rows()
+        .into_iter()
+        .map(|r| (r.entity_id, r.pending_relocation))
+        .collect();
+    assert_eq!(
+        requested,
+        vec![(1, Some(WO_DESTINATION))],
+        "the relocation is requested"
+    );
+}
+
 /// `white_out_if_fainted` answers what the whiteout over the shipped heal locations did: the
 /// shipped destination for a wiped party, `None` when asked again of the party it healed.
 ///
@@ -11929,7 +11972,8 @@ fn a_pvp_battle_that_whites_both_out_shows_each_only_its_own_wr261225d_1() {
 /// player as one row, read as side A: its column zone 0, side B's `None`.
 ///
 /// kills: a Practice battle returned once per side; the player read as side B, so its signal is
-/// hidden from it; the second visit of the one identity clearing the signal.
+/// hidden from it; the second visit of the one identity clearing the signal; side B's stored column
+/// copying side A's.
 #[test]
 fn a_practice_whiteout_reads_once_as_side_a_wr261225d_1() {
     wo_assert_shipped_destination();
@@ -11958,6 +12002,10 @@ fn a_practice_whiteout_reads_once_as_side_a_wr261225d_1() {
         (tactical.kind, tactical.phase),
         (BattleKind::Practice, Phase::Finished),
         "PRECONDITION: a Practice battle finished"
+    );
+    assert_eq!(
+        tactical.whiteout_zone_b, None,
+        "the stored row holds no whiteout for side B"
     );
     assert_eq!(
         wo_read_signals(&fx, a()),

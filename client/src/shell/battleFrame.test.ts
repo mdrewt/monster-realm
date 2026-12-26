@@ -365,7 +365,7 @@ function playPvp(
 function expectResults(
   m: Loaded,
   el: HTMLElement,
-  key: 'battle.outcome.defeat' | 'battle.outcome.victory',
+  key: 'battle.outcome.defeat' | 'battle.outcome.victory' | 'battle.outcome.fled',
 ): void {
   expect(m.bf.resultsPanel?.visible, 'the results are shown').toBe(true);
   expect(
@@ -1162,6 +1162,32 @@ describe('shell/battleFrame', () => {
       const { m, el } = await ready(1);
       playPvp(m, 31n, 'A', 'SideAWins', { whiteoutZoneA: 0 });
       expectResults(m, el, 'battle.outcome.victory');
+      expect(whiteoutLines(el)).toEqual([HEALED_IN_HOLLOW]);
+    });
+
+    // kills: the place dropped when the outcome is Fled (a fallback close ends fled)
+    it('a fled battle that whited the player out shows the whiteout line [wr261225-d.1]', async () => {
+      const { m, el } = await ready(1);
+      playPvp(m, 31n, 'A', 'Fled', { whiteoutZoneA: 0 });
+      expectResults(m, el, 'battle.outcome.fled');
+      expect(whiteoutLines(el)).toEqual([HEALED_IN_HOLLOW]);
+    });
+
+    // kills: a practice player, who holds both sides, read as side B
+    it('a practice battle that whited the player out shows the whiteout line from side A [wr261225-d.1]', async () => {
+      const { m, el } = await ready(1);
+      const store = m.session.store;
+      store.upsertMonster(ownMonster(P));
+      store.upsertBattle(anchor(31n, 'Ongoing', ME));
+      store.reconcileTacticalBattlesFromView([tactical(31n, 'Practice', 'Deploying')]);
+      m.bf.refreshBattle();
+      expect(m.bf.deployPanel?.visible, 'fixture: the battle is seen before it ends').toBe(true);
+      store.upsertBattle(anchor(31n, 'SideBWins', ME));
+      store.reconcileTacticalBattlesFromView([
+        { ...tactical(31n, 'Practice', 'Finished'), whiteoutZoneA: 0 },
+      ]);
+      m.bf.refreshBattle();
+      expect(m.bf.resultsPanel?.visible, 'the results are shown').toBe(true);
       expect(whiteoutLines(el)).toEqual([HEALED_IN_HOLLOW]);
     });
 
