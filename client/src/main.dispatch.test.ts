@@ -10455,7 +10455,7 @@ describe('a zone switch keeps the battle frame; a reconnect resets it', {
     woExpectNoBattle('a batch and a frame later');
   });
 
-  // kills: a reconnect that no longer resets the battle frame
+  // kills: a reconnect that leaves the battle frame as it was
   it('a battle that finished while the link was down shows no result after a reconnect of the same identity [wr261225-c.3]', async () => {
     const B = 2n ** 60n + 819n;
     await woActive(B, WO_HOME);

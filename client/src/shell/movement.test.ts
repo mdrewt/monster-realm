@@ -1862,7 +1862,7 @@ describe('shell/movement', () => {
       expect(bf.battleSynced).toBe(true);
     });
 
-    // kills: a switch that no longer forgets the clock windows once it keeps the battle frame
+    // kills: a switch that keeps the clock windows along with the battle frame
     it('a committed switch forgets the clock windows: a window that changed across it is a first sighting, no sample', async () => {
       const m = await fresh();
       join(m);
@@ -1937,7 +1937,7 @@ describe('shell/movement', () => {
       expect(bf.serverClock.sampleCount()).toBe(samples);
     });
 
-    // kills: a switch that no longer resets the emit latches once it keeps the battle frame
+    // kills: a switch that keeps the emit latches along with the battle frame
     it('a committed switch re-baselines the battle emit latch: no battle is active after it', async () => {
       const m = await fresh();
       join(m);
