@@ -40,4 +40,6 @@ export default __t.row({
   pendingPadMs: __t.u32().name("pending_pad_ms"),
   attackDamageDealtA: __t.u32().name("attack_damage_dealt_a"),
   attackDamageDealtB: __t.u32().name("attack_damage_dealt_b"),
+  whiteoutZoneA: __t.option(__t.u32()).name("whiteout_zone_a"),
+  whiteoutZoneB: __t.option(__t.u32()).name("whiteout_zone_b"),
 });
