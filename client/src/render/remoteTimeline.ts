@@ -439,7 +439,8 @@ export class RemoteWatcher {
     } else {
       this.#place(event.fromX, event.fromY, event.prevDir);
     }
-    // A remote that has left has no time to walk far: drawn too far from `from`, it is put on it.
+    // A remote that has left does not linger to walk far: drawn too far from `from`, it is put
+    // on it.
     const drawn = this.#last ?? this.#anchor;
     if (
       this.#leave !== undefined &&
@@ -735,29 +736,33 @@ export class RemoteWatcher {
   }
 
   /** A remote REMOTE_SNAP_TILES or more behind the tile its slots say it has reached by `t` is
-   *  put on that tile, and the moves that reached it are dropped: none of them was drawn. A
-   *  step that reached it with nothing known after it is remembered as ended at `t`; the moves
-   *  known after it are scheduled again, from this frame. */
+   *  put on that tile, and the moves that reached it are dropped: none of them was drawn to its
+   *  end. The remote is where the last frame drew it while a move is under way, and otherwise
+   *  where the moves whose time is over end, drawn or not. A step that reached the tile with
+   *  nothing known after it is remembered as ended at `t`; the moves known after it are scheduled
+   *  from this frame. */
   #placeWhereDue(t: number): void {
     let due = -1;
+    let stands: { x: number; y: number } = this.#anchor;
+    let underWay = false;
     for (let i = 0; i < this.#moves.length; i++) {
       const m = this.#moves[i] as Move;
-      if (m.startMs !== null && endOf(m) <= t) continue;
+      if (m.startMs !== null && endOf(m) <= t) {
+        stands = { x: m.toX, y: m.toY };
+        continue;
+      }
       if (m.implied || m.kind === 'withdraw' || m.slotMs + m.nominalMs > t) break;
+      if (due < 0) underWay = m.startMs !== null && m.startMs <= t;
       due = i;
     }
     if (due < 0) return;
     const reached = this.#moves[due] as Move;
-    const drawn = this.#last ?? this.#anchor;
+    const drawn = underWay ? (this.#last ?? this.#anchor) : stands;
     if (Math.abs(reached.toX - drawn.x) + Math.abs(reached.toY - drawn.y) < REMOTE_SNAP_TILES)
       return;
     this.#fold(due + 1);
-    // None of the moves left has begun, and each was scheduled behind the moves dropped.
-    for (const m of this.#moves) {
-      m.startMs = null;
-      m.durationMs = null;
-      m.compressed = false;
-    }
+    // None of the moves left has begun; one already scheduled was dated behind the moves dropped.
+    for (const m of this.#moves) m.startMs = null;
     this.#arrived =
       reached.kind === 'step' && this.#moves.length === 0
         ? { dir: reached.dir, endMs: t }
