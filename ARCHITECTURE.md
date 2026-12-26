@@ -864,7 +864,7 @@ same at every check, and not a credential.
   (`client/src/net/worldTicket.ts`, `client/src/net/connection.ts`). A move row sends nothing and
   the page says the character is playing on another client; an own account row joins with no request
   to the account service; with neither row and a ticket source it asks for a ticket for the world's
-  name (`worldNameFor`), calls `check_account(ticket)` on the raw connection, and joins only if the
+  name, calls `check_account(ticket)` on the raw connection, and joins only if the
   world answered that the account owns the game; with no source, or a build that checks no account,
   it joins as before. Only the page's first such snapshot runs first contact by itself; a later one
   waits for the player (`Connection.checkIn()`), because an account gets ten tickets a minute across
@@ -1956,7 +1956,7 @@ dev-enforcing module, and `client/e2e/local-identity.spec.ts` holds the `officia
 the sign-in screen.
 
 `net/worldTicket.ts` owns that check's client half: `worldNameFor` (the world's name as a
-browser page authenticated it, or none, and then no ticket is asked for), the `TicketSource`
+browser page authenticated it, or none, and then that page asks for no ticket), the `TicketSource`
 interface (`ticket(world)`, `signIn()`) with `createIdTokenTicketSource` (a page that signs in
 to the account service itself and sends its in-memory ID token only to `<issuer>/ticket`;
 `main.ts` builds it for a `local` or `private` target outside the desktop shell when

@@ -604,11 +604,11 @@ a desktop shell, a `wss:` target with a fingerprint keeps its reconnect token un
 db)`, so a server that moves address with the same certificate resumes the same player. Every other
 target keeps its `(uri, db)` key.
 
-**Not built:** a browser joiner's password prompt; `Allowlist` in the app and a source of tickets for
-the shell; a public name or address for a host behind a router; closing an admitted identity's
-connections when its admission is withdrawn (changing the password removes nobody); in the app, a
-certificate from a certificate authority (the standalone server serves one its host gives it as
-files, or obtains one over ACME for a domain or a public IPv4 address: `docs/hosting.md`); a
+**Not built:** a browser joiner's password prompt; `Allowlist` in the app and a ticket sent to the
+door by the shell; a public name or address for a host behind a router; closing an admitted
+identity's connections when its admission is withdrawn (changing the password removes nobody); in
+the app, a certificate from a certificate authority (the standalone server serves one its host gives
+it as files, or obtains one over ACME for a domain or a public IPv4 address: `docs/hosting.md`); a
 browser's bind.
 
 **Run:** opening, joining and closing against the Electron app on Linux

@@ -4481,11 +4481,9 @@ names the world from what it opened the window on: `spki:<pin>/<db>` for an invi
 fingerprint, `spki:<certificate>/<db>` for a world it hosts, the `dns:` or `ip:` name a browser
 would use for a `wss:` address it did not pin, and no name for anything else. It signs the player
 in through the one session it holds, sends the ID token to `<issuer>/ticket` alone and hands the
-page the ticket or the kind of the failure. Only the game window's main frame is answered, and
-only while the window it asked from is still the open one. One answer is in flight per window; a
-request that gave no ticket is held before the next is sent. With no name the page is answered
-`none` and sends the join a client with no ticket source sends. Details:
-`docs/account-service.md`, "The desktop shell's world tickets".
+page the ticket or the kind of the failure. With no name the page is answered `none` and sends the
+join a client with no ticket source sends. Details: `docs/account-service.md`, "The desktop shell's
+world tickets".
 
 **Why.** A world redeems a ticket only under one of its own names, so the name is what stops a
 host passing a player's ticket on to another world. In the shell a pinned server is vouched for by
@@ -4494,15 +4492,16 @@ the address of an invite that carries somebody else's fingerprint could be redee
 that really is at that address. The page cannot be asked for the name for the same reason it is
 not handed the token: whatever it sends could be chosen by whoever got script into it. A world the
 shell hosts has no fingerprint in its document, so only the main process, which told that world
-its name, knows it. The account service for worlds is a setting of its own because it must be the
-one the embedded module asks, which need not be where the official server's players sign in: in
-the e2e build it is not, and a page given a ticket there would raise every world's gate and have
-its world ask a service on the internet.
+its name, knows it. The account service for worlds is a setting of its own, not taken from the
+official server's, because it must be the one the embedded module asks, a constant of the module's
+build: a build whose official server signs players in elsewhere names none, and no page there is
+given a ticket.
 
 **Rules out.** A verb that takes the world's name or address; the page computing the name
 (`worldNameFor` is a browser's rule and ignores a fingerprint); handing the page the ID token for
 its own `POST /ticket`; turning the verb on wherever an official server is named; a join for an
-identity the world does not know when no ticket could be had; a second token store.
+identity the world does not know after a sign-in or a ticket request that failed; a second token
+store.
 
 **Accepted.** The build cannot check that the service it names is the one its module asks. The
 world's gate says only that the account check failed when Steam is not running. No run has had a
