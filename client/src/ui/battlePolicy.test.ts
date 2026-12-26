@@ -102,7 +102,7 @@ describe('battlePolicy: the rating change of a finished battle (bt-15 B, BT15.3)
 // −7 rows, `ui/screens/types.ts` loses the seven `Command` kinds) and R11/R12 (ONE predicate
 // `renderableBattle(latest, tacticalRow)`: true iff both are defined; the type-level absence check).
 //
-// RED TODAY: `COMMAND_BATTLE_POLICY` still has the seven 1v1 rows; `Command` still
+// RED TODAY: `COMMAND_BATTLE_POLICY` still has the seven 1v1 rows (41 keys, not 34); `Command` still
 // has the seven kinds (the three type-level checks below fail `just client-typecheck`);
 // `battleRenderer(undefined)` is 'legacy'; `renderableBattle` is not exported; the generated bindings
 // still export the seven 1v1 reducers.

@@ -748,10 +748,10 @@ const TACTICS_FILES: string[] = readdirSync(HERE).filter(
 describe('tactics strings: the source scans (A6)', () => {
   it('BT10-6-SCAN-LIVE: no non-strings tactics module imports the resolver, writes an HTML sink, a live region or .animate(, or assigns a literal word to a text sink', () => {
     // WRONG IMPL KILLED: a second resolver importer (this test is what holds strings.ts as the
-    // only one); an innerHTML / insertAdjacentHTML write (hostile species names are data); aria-live /
-    // role=log|status (A11Y-05b keeps live regions in ui/liveRegion.ts); .animate() (the biome
-    // no-waapi rule; reduced motion is CSS + the boolean); a hard-coded English label on
-    // textContent / title / aria-label (the typed catalog is the only text source).
+    // only one); an innerHTML / insertAdjacentHTML write (hostile species names are data);
+    // aria-live / role=log|status (A11Y-05b keeps live regions in ui/liveRegion.ts); .animate()
+    // (the biome no-waapi rule; reduced motion is CSS + the boolean); a hard-coded English label
+    // on textContent / title / aria-label (the typed catalog is the only text source).
     for (const required of [
       'boardModel.ts',
       'boardRender.ts',

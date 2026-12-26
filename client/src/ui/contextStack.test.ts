@@ -2269,7 +2269,7 @@ describe('context stack: battle semantics (ctl-6c)', () => {
 
   it('CTL6C-3-REFUSAL-TABLE: at a battle base every non-battleSafe command is refused and the safe ones are not; at the world or over an outcome nothing is refused; the policy table is total over the literal kinds and battleSafeCommand is the one predicate over it', () => {
     // WRONG IMPL KILLED: a refusal that is a no-op (the policy is never consulted: every row of
-    // the refused list reads false); a policy that refuses everything (a battle's own attack, the
+    // the refused list reads false); a policy that refuses everything (a battle's submitQueue, the
     // stack moves or dismissDialogue would die: Start over [battle, dialogue] must still
     // dismiss); one that refuses nothing; one keyed to the TOP frame or to a store read instead of
     // stack[0] (a menu above the battle, a suspended dialogue or a stack-only battle base must still
