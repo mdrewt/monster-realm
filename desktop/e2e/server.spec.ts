@@ -1097,7 +1097,7 @@ test.describe('one world created, started and upgraded, in order', () => {
     const played = await playedWorld();
     const fixed = fixedEndpoint(played);
     const before = readFileSync(worldFile(played), 'utf8');
-    // It shows the world's own key, so only what it cannot prove tells it from the host.
+    // It holds the port before the start, so the host goes elsewhere and nothing is asked of it.
     const key = readFileSync(join(played.dir, 'keys', 'id_ecdsa.pub'), 'utf8');
     const credentials: string[] = [];
     const holder = createServer(({ url, headers }, response) => {

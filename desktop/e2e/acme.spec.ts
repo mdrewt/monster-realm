@@ -251,7 +251,7 @@ function hostOf(world: World): number {
 function hostEndpoint(world: World): Endpoint {
   const args = commandLine(hostOf(world));
   const match = /^(127\.0\.0\.1):(\d+)$/.exec(args[args.indexOf('--listen-addr') + 1] ?? '');
-  if (match === null) throw new Error(`the host names no address on 127.0.0.1:${args.join(' ')}`);
+  if (match === null) throw new Error(`the host names no address on 127.0.0.1: ${args.join(' ')}`);
   return { address: match[1] ?? '', port: Number(match[2]) };
 }
 

@@ -1355,7 +1355,9 @@ describe('openWorld, the internal port', () => {
     const r = rig();
     r.script.onSpawn = () => r.child.exit(takenText(r.child.at.port));
     const opening = open(r);
-    expect(await refusalMessage(opening)).toContain(takenText(ALTERNATIVES[2]));
+    const message = await refusalMessage(opening);
+    expect(message).toContain('other programs took each of the 4 ports');
+    expect(message).toContain(takenText(ALTERNATIVES[2]));
     await opening.ended;
     const tried = [HOST_AT.port, ...ALTERNATIVES.slice(0, 3)];
     expect(listenedAt(r).map(({ port }) => port)).toEqual(tried);
@@ -1663,6 +1665,84 @@ describe('openWorld, closed while it looks for a port or its host', () => {
     expect(r.children.filter((child) => !child.hasExited())).toEqual([]);
     expect(r.record()).toBeUndefined();
     expect(r.calls('gate.close')).toHaveLength(1);
+  });
+});
+
+describe('openWorld, a program on the port that never answers', () => {
+  const REQUESTS: { label: string; request: keyof Program }[] = [
+    { label: 'the ping', request: 'ping' },
+    { label: 'the public key', request: 'publicKey' },
+    { label: 'the challenge', request: 'exchange' },
+  ];
+
+  /** Put a program on the first child's port that leaves `request` pending for good, and run
+   *  `meanwhile` once it was asked. */
+  const stallAt = (r: Rig, request: keyof Program, meanwhile: () => void): void => {
+    r.script.onSpawn = () => {
+      if (r.children.length > 1) return;
+      r.script.programs.set(HOST_AT.port, {
+        ping: async () => OK,
+        publicKey: async () => KEY_ANSWER,
+        exchange: genuineAnswer,
+        [request]: () => {
+          setImmediate(meanwhile);
+          return new Promise<Answer>(() => undefined);
+        },
+      });
+    };
+  };
+
+  it.each(
+    REQUESTS,
+  )('[lpw-50.2] opens elsewhere once the host exits while $label is pending', async ({
+    request,
+  }) => {
+    const r = rig();
+    const exit = vi.fn(() => r.child.exit(takenText(HOST_AT.port)));
+    stallAt(r, request, exit);
+    expect(await open(r).opened).toEqual(WORLD);
+    expect(exit).toHaveBeenCalledTimes(1);
+    expect(listenedAt(r)).toEqual([HOST_AT, ALTERNATIVE_AT]);
+    expect(r.gateHost()).toEqual(ALTERNATIVE_AT);
+  });
+
+  it.each(REQUESTS)('[lpw-50.2] close() while $label is pending ends the opening', async ({
+    request,
+  }) => {
+    const r = rig();
+    let closing: Promise<void> | undefined;
+    stallAt(r, request, () => {
+      closing = opening.close();
+    });
+    const opening = open(r);
+    await refusalMessage(opening);
+    expect(closing).toBeDefined();
+    await closing;
+    await expectStopped(r, opening);
+    expect(r.children).toHaveLength(1);
+  });
+});
+
+describe('openWorld, a private key it cannot use', () => {
+  it.each([
+    { label: 'is missing', spoil: (path: string): void => rmSync(path) },
+    { label: 'is not a key', spoil: (path: string): void => writeFileSync(path, 'not a key') },
+  ])('[lpw-50.2] refuses at the first poll that needs the key when it $label', async ({
+    spoil,
+  }) => {
+    const r = rig();
+    r.script.onSpawn = () => spoil(join(r.dir, 'keys', 'id_ecdsa'));
+    const opening = open(r);
+    expect(await refusalMessage(opening)).toBe(
+      "this world's private key (keys/id_ecdsa) cannot be used",
+    );
+    await expectStopped(r, opening);
+    expect(r.calls('get')).toEqual([
+      ['get', HOST_AT, PING],
+      ['get', HOST_AT, PUBLIC_KEY],
+    ]);
+    expect(r.calls('exchange')).toEqual([]);
+    expect(r.children).toHaveLength(1);
   });
 });
 
