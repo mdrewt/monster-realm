@@ -83,28 +83,20 @@ describe('announcementsFor — message and overlay transition rules (S1-ANN, spe
     expect(announcementsFor(prev, next)).toEqual([]);
   });
 
-  it('S1-ANN-OVERLAY-OPENED-DERIVED BITES: topOverlay transitioning to each of the 16 ids emits the id-DERIVED catalog title, never a literal', () => {
+  it('S1-ANN-OVERLAY-OPENED-DERIVED BITES: topOverlay transitioning to each overlay id emits the id-DERIVED catalog title, never a literal', () => {
     // WRONG IMPL KILLED: a hardcoded copy string (e.g. always 'Battle', or a switch statement
     // with a typo'd branch) would only coincidentally match ONE of the seventeen ids. Compared
     // against the DERIVED value (`a11yCopy['a11y.overlay.' + id + '.title']`)
     // rather than a literal, and NOT via `t(OVERLAY_A11Y[id].labelKey)` — computing it the same
     // way the implementation itself would could hide a labelKey/catalog mismatch that a
     // differently-derived expectation would still catch.
-    // ctl-12b (named intentional change): 17 -> 18, `controlsView` joined the manifest.
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left, profileView joined.
-    expect(OVERLAY_IDS.length, 'ANTI-VACUITY: the manifest must hold 16 overlays').toBe(16);
-
-    let checked = 0;
     for (const id of OVERLAY_IDS) {
       const prev: A11ySnapshot = { topOverlay: null, message: '' };
       const next: A11ySnapshot = { topOverlay: id, message: '' };
       const expected = (a11yCopy as Record<string, string>)[`a11y.overlay.${id}.title`];
       expect(typeof expected, `a11yCopy must have a derived entry for ${id}`).toBe('string');
       expect(announcementsFor(prev, next), `topOverlay -> ${id}`).toEqual([expected]);
-      checked += 1;
     }
-    // uif-16b (named intentional change): 18 -> 16, same three out, profileView in.
-    expect(checked, 'ANTI-VACUITY: every one of the 16 ids must have been exercised').toBe(16);
   });
 
   it('S1-ANN-OVERLAY-TO-NULL-SILENT BITES: topOverlay transitioning to null emits nothing — the declared a11y.world.region copy gap', () => {

@@ -46,18 +46,14 @@
 //
 // AMENDED by ctl-12b (named intentional change): `controlsView` (Options › Controls, a constructed
 // shell) JOINS the manifest as the 18th member, tiered GUARD_ONLY: it holds a key capture in
-// progress, so a stray hotkey must never force-hide it. Every count below moves with it (17 -> 18
-// overlays, 13 -> 14 GUARD_ONLY, 16 -> 17 non-battle ids, 13x16 -> 14x17 deny cells, 14 -> 15
-// tier-constrained ids, 68 -> 72 A11yMeta fields); no assertion is loosened into a range.
+// progress, so a stray hotkey must never force-hide it.
 //
 // AMENDED by uif-16b (named intentional change, UIF16B.7): Profile is ONE dialog. `renameView`,
 // `claimView` and `privacyView` LEAVE the manifest (their files stay, as SECTIONS of the new frame
 // with no a11y of their own) and `profileView` JOINS it, GUARD_ONLY, at renameView's old slot. It
 // inherits claimView's and privacyView's GUARD_ONLY reasons (the Account section holds a half-typed
-// single-use claim code, the Privacy section a two-step confirm for an irreversible action). Every
-// count below moves with it: 18 -> 16 overlays, 14 -> 12 GUARD_ONLY, 17 -> 15 non-battle ids,
-// 14x17 = 238 -> 12x15 = 180 deny cells, 15 -> 13 tier-constrained ids, 72 -> 64 A11yMeta fields,
-// 18x3 = 54 -> 16x3 = 48 exempt cells. OR-MANIFEST-COMPLETE exempts the three section files BY NAME.
+// single-use claim code, the Privacy section a two-step confirm for an irreversible action).
+// OR-MANIFEST-COMPLETE exempts the three section files BY NAME.
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -273,19 +269,17 @@ describe('overlayRegistry — manifest completeness (AC-6)', () => {
 // ===========================================================================
 
 describe('overlayRegistry — tier partition', () => {
-  it('OR-TIERS-PARTITION BITES: the three tiers are exactly {battle} / {box,raising,evolution} / the other 12, and they partition OVERLAY_IDS', () => {
+  it('OR-TIERS-PARTITION BITES: the three tiers are exactly {battle} / {box,raising,evolution} / the rest, and they partition OVERLAY_IDS', () => {
     // WRONG IMPL KILLED: ANY silent retiering. Promoting `shopView` to HIDE_SWITCH would make
     // KeyB force-hide a shop mid-buy() (shopView.hide() resets the #pending double-spend lock);
     // demoting `menuView` out of GUARD_ONLY would let the trio force-hide the menu. Both fail
     // here on their own readable line because the expectations are hard-coded literals (A4),
     // not a re-derivation of OVERLAY_TIERS.
     //
-    // ANTI-VACUITY: the manifest must be the full 16 with no duplicate id, or the three
-    // sub-set comparisons below could all pass over a truncated table.
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left, profileView joined.
-    expect(OVERLAY_IDS.length, 'the manifest must hold 16 mutual-exclusion overlays').toBe(16);
-    // uif-16b (named intentional change): 18 -> 16 distinct ids, same reason.
-    expect(new Set(OVERLAY_IDS).size, 'OVERLAY_IDS must not contain a duplicate id').toBe(16);
+    // No id is listed twice.
+    expect(new Set(OVERLAY_IDS).size, 'OVERLAY_IDS must not contain a duplicate id').toBe(
+      OVERLAY_IDS.length,
+    );
 
     const inTier = (t: string): string[] =>
       sorted(OVERLAY_IDS.filter((id) => OVERLAY_TIERS[id] === t));
@@ -318,8 +312,6 @@ describe('overlayRegistry — tier partition', () => {
       ...EXPECTED_HIDE_SWITCH,
       ...EXPECTED_GUARD_ONLY,
     ] as readonly string[];
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left, profileView joined.
-    expect(union.length, 'the three hard-coded tier literals must cover all 16 ids').toBe(16);
     expect(sorted(union)).toEqual(sorted(OVERLAY_IDS));
 
     // Pairwise intersections empty: an id may not hold two tiers.
@@ -342,20 +334,16 @@ describe('overlayRegistry — tier partition', () => {
 // ===========================================================================
 
 describe('overlayRegistry — canOpen decision table', () => {
-  it('OR-CANOPEN-EMPTY-ALLOWS-ALL BITES: nothing visible => allow with an EMPTY forceHide, for all 16 (AC-1)', () => {
+  it('OR-CANOPEN-EMPTY-ALLOWS-ALL BITES: nothing visible => allow with an EMPTY forceHide, for every id (AC-1)', () => {
     // WRONG IMPL KILLED: a canOpen that force-hides gratuitously on an unobstructed open (the
     // blind-hideAll instinct, anti-pattern 1), or that denies a target absent from its own tier
     // lookup (an `OVERLAY_TIERS[t] ?? deny` fallback would hide a missing entry behind a deny).
-    let checked = 0;
     for (const id of OVERLAY_IDS) {
       expect(canOpen(id, []), `canOpen('${id}', []) must allow with no force-hide`).toEqual({
         kind: 'allow',
         forceHide: [],
       });
-      checked += 1;
     }
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left, profileView joined.
-    expect(checked, 'ANTI-VACUITY: all 16 targets must have been exercised').toBe(16);
   });
 
   it('OR-CANOPEN-GUARDONLY-9 BITES: {box,raising,evolution} x {dialogue,questLog,heal} — 9 denies; reproduces the ptc5c RED (AC-2)', () => {
@@ -391,7 +379,6 @@ describe('overlayRegistry — canOpen decision table', () => {
     // ctl-3: there is NO carve-out any more. The battleView TARGET row used to allow + force-hide
     // six of these ids (the A1 carve-out); a battle is now server truth, never a player open
     // request, so the battle target denies over every GUARD_ONLY blocker like every other target.
-    let denies = 0;
     for (const g of EXPECTED_GUARD_ONLY) {
       for (const t of OVERLAY_IDS) {
         if (t === g) continue;
@@ -401,14 +388,8 @@ describe('overlayRegistry — canOpen decision table', () => {
           blockedBy: g,
         });
         expect('forceHide' in verdict, 'a deny verdict must not carry forceHide').toBe(false);
-        denies += 1;
       }
     }
-    // ANTI-VACUITY + exactness: 12 GUARD_ONLY blockers x 15 other targets = 180 cells, every one a
-    // deny (the battle-target cells included). ctl-12b: was 13 x 16 = 208 before controlsView.
-    // uif-16b (named intentional change): 14x17 = 238 -> 12x15 = 180: renameView, claimView,
-    // privacyView left, profileView joined.
-    expect(denies, 'ANTI-VACUITY: all 12x15 GUARD_ONLY cells must be exercised and deny').toBe(180);
   });
 
   it('OR-CANOPEN-HIDESWITCH-TRIO BITES: the 3x3 trio matrix allows, force-hiding the sibling; self is exempt (AC-3)', () => {
@@ -439,7 +420,6 @@ describe('overlayRegistry — canOpen decision table', () => {
     // WRONG IMPL KILLED: retiering battleView out of EXCLUSIVE_TOP, or any impl that lets the
     // MENU open over a live battle — `canOpen('menuView', ['battleView'])` is the KeyM case and
     // it must deny.
-    let checked = 0;
     for (const t of OVERLAY_IDS) {
       if (t === 'battleView') continue;
       const verdict = canOpen(t, ['battleView']);
@@ -448,11 +428,7 @@ describe('overlayRegistry — canOpen decision table', () => {
         blockedBy: 'battleView',
       });
       expect('forceHide' in verdict, 'a deny verdict must not carry forceHide').toBe(false);
-      checked += 1;
     }
-    // uif-16b (named intentional change): 17 -> 15 non-battle targets: renameView, claimView,
-    // privacyView left, profileView joined.
-    expect(checked, 'ANTI-VACUITY: all 15 non-battle targets must be exercised').toBe(15);
     // Self is exempt even for the exclusive top (a visible battle re-shows itself).
     expect(canOpen('battleView', ['battleView'])).toEqual({ kind: 'allow', forceHide: [] });
   });
@@ -463,7 +439,6 @@ describe('overlayRegistry — canOpen decision table', () => {
     // A battle is server truth; canOpen is the player-open gate, so it never allows a battle over
     // anything that is visible. Also: a deny that names the wrong blocker, a deny that still
     // carries a forceHide field, and an empty-set verdict that is not a plain allow.
-    let denies = 0;
     for (const b of OVERLAY_IDS) {
       if (b === 'battleView') continue;
       const verdict = canOpen('battleView', [b]);
@@ -472,11 +447,7 @@ describe('overlayRegistry — canOpen decision table', () => {
         blockedBy: b,
       });
       expect('forceHide' in verdict, 'a deny verdict must not carry forceHide').toBe(false);
-      denies += 1;
     }
-    // uif-16b (named intentional change): 17 -> 15 non-battle blockers: renameView, claimView,
-    // privacyView left, profileView joined.
-    expect(denies, 'ANTI-VACUITY: all 15 non-battle blockers must be exercised').toBe(15);
 
     // Several blockers at once: the OVERLAY_IDS-first denier is named (boxView precedes helpView).
     expect(canOpen('battleView', ['helpView', 'leaderboardView', 'boxView'])).toEqual({
@@ -534,7 +505,9 @@ describe('overlayRegistry — canOpen over arbitrary visible sets (A3)', () => {
       'BOTH siblings must be force-hidden, not just the first',
     ).toEqual(['evolutionView', 'raisingView']);
 
-    const visibleArb = fc.uniqueArray(fc.constantFrom(...OVERLAY_IDS), { maxLength: 16 });
+    const visibleArb = fc.uniqueArray(fc.constantFrom(...OVERLAY_IDS), {
+      maxLength: OVERLAY_IDS.length,
+    });
     const targetArb = fc.constantFrom(...OVERLAY_IDS);
 
     fc.assert(
@@ -588,7 +561,7 @@ describe('overlayRegistry — canOpen over arbitrary visible sets (A3)', () => {
     fc.assert(
       fc.property(
         fc.constantFrom(...OVERLAY_IDS),
-        fc.uniqueArray(fc.constantFrom(...OVERLAY_IDS), { maxLength: 16 }),
+        fc.uniqueArray(fc.constantFrom(...OVERLAY_IDS), { maxLength: OVERLAY_IDS.length }),
         (target, visible) => {
           expect(() => {
             canOpen(target, visible);
@@ -625,7 +598,7 @@ function makeProbes(): { flags: Record<string, boolean>; probes: OverlayProbes }
 }
 
 describe('overlayRegistry — anyVisible over a probe table (uxd3-b, AC-7)', () => {
-  it('OR-ANYVISIBLE-PROBES-EVERY-ID BITES: each of the 16 ids is consulted on EVERY call', () => {
+  it('OR-ANYVISIBLE-PROBES-EVERY-ID BITES: every id is consulted on EVERY call', () => {
     // WRONG IMPL KILLED (1) — the headline: a TRUNCATED iteration domain, e.g.
     //   `OVERLAY_IDS.slice(0, 14).some(...)` or a hand-written 14-term `||` chain that
     //   forgot the newest overlay. That overlay then sits outside mutual exclusion in ALL
@@ -643,17 +616,14 @@ describe('overlayRegistry — anyVisible over a probe table (uxd3-b, AC-7)', () 
     //   the loop is the anti-cache control: a memoiser returns the stale `true`.
     const { flags, probes } = makeProbes();
 
-    // ANTI-VACUITY, ASSERTED FIRST: the manifest is the real 16, and an all-false table
+    // ANTI-VACUITY, ASSERTED FIRST: an all-false table
     // answers FALSE. Without this an `anyVisible = () => true` impl passes the whole loop.
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left, profileView joined.
-    expect(OVERLAY_IDS.length, 'the manifest must hold 16 mutual-exclusion overlays').toBe(16);
     expect(
       anyVisible(probes),
       'ANTI-VACUITY: with every probe returning false, anyVisible(probes) must be false — ' +
         'a constant-true implementation would satisfy every per-id assertion below',
     ).toBe(false);
 
-    let checked = 0;
     for (const id of OVERLAY_IDS) {
       flags[id] = true;
       expect(
@@ -669,10 +639,7 @@ describe('overlayRegistry — anyVisible over a probe table (uxd3-b, AC-7)', () 
           'the implementation cached/snapshotted the probe results instead of re-probing, and ' +
           'main.ts builds this table while every view binding is still undefined',
       ).toBe(false);
-      checked += 1;
     }
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left, profileView joined.
-    expect(checked, 'ANTI-VACUITY: all 16 ids must have been flipped individually').toBe(16);
   });
 
   it('OR-ANYVISIBLE-EXEMPT BITES: `exempt` skips EXACTLY that one id and nothing else', () => {
@@ -695,8 +662,6 @@ describe('overlayRegistry — anyVisible over a probe table (uxd3-b, AC-7)', () 
 
     // ANTI-VACUITY, ASSERTED FIRST: with nothing visible the answer is false whatever the
     // exempt argument is, so a constant-true impl cannot satisfy cells (b)/(c) for free.
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left, profileView joined.
-    expect(OVERLAY_IDS.length, 'the manifest must hold 16 mutual-exclusion overlays').toBe(16);
     for (const id of OVERLAY_IDS) {
       expect(
         anyVisible(probes, id),
@@ -704,7 +669,6 @@ describe('overlayRegistry — anyVisible over a probe table (uxd3-b, AC-7)', () 
       ).toBe(false);
     }
 
-    let cells = 0;
     for (const id of OVERLAY_IDS) {
       // Any other manifest member; the non-null assertion is safe (15 >= 2) and this file's
       // override allows it.
@@ -737,11 +701,7 @@ describe('overlayRegistry — anyVisible over a probe table (uxd3-b, AC-7)', () 
 
       flags[id] = false;
       flags[other] = false;
-      cells += 3;
     }
-    // uif-16b (named intentional change): 18x3 = 54 -> 16x3 = 48: renameView, claimView,
-    // privacyView left, profileView joined.
-    expect(cells, 'ANTI-VACUITY: all 16 ids x 3 cells must have been exercised').toBe(48);
   });
 });
 
@@ -780,13 +740,11 @@ describe("overlayRegistry — visibleIds(probes), the write substrate's read hal
     //   `Object.keys` on its argument) still returns OVERLAY_IDS' own declaration order.
     const { flags, probes } = makeProbes();
 
-    // ANTI-VACUITY, ASSERTED FIRST: the manifest is the real 16, and an all-false table answers
+    // ANTI-VACUITY, ASSERTED FIRST: an all-false table answers
     // `[]`. Without this, a constant-`[...OVERLAY_IDS]` implementation would pass every per-id
     // assertion below (every single-true cell would ALSO look like "the full list", which is
     // wrong, but only visible once compared against the exact `[id]` expectation) — asserting the
     // EMPTY case first and independently is what makes that failure legible on its own line.
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left, profileView joined.
-    expect(OVERLAY_IDS.length, 'the manifest must hold 16 mutual-exclusion overlays').toBe(16);
     expect(
       visibleIds(probes),
       'ANTI-VACUITY: with every probe returning false, visibleIds(probes) must be [] — a ' +
@@ -794,7 +752,6 @@ describe("overlayRegistry — visibleIds(probes), the write substrate's read hal
         'reason',
     ).toEqual([]);
 
-    let checked = 0;
     for (const id of OVERLAY_IDS) {
       flags[id] = true;
       expect(
@@ -804,10 +761,7 @@ describe("overlayRegistry — visibleIds(probes), the write substrate's read hal
           'mutual exclusion at every canOpen-routed hotkey site at once',
       ).toEqual([id]);
       flags[id] = false;
-      checked += 1;
     }
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left, profileView joined.
-    expect(checked, 'ANTI-VACUITY: all 16 ids must have been flipped individually').toBe(16);
 
     for (const id of OVERLAY_IDS) flags[id] = true;
     expect(
@@ -1058,15 +1012,7 @@ describe('overlayRegistry — OVERLAY_A11Y, the a11y metadata SSOT (m23-s0, ADR-
     const overlayA11y = (mod as { OVERLAY_A11Y?: Record<string, unknown> }).OVERLAY_A11Y;
     expect(overlayA11y, 'OVERLAY_A11Y must be exported from overlayRegistry.ts').toBeDefined();
 
-    // ANTI-VACUITY: the manifest is the real 16, or both set-equality directions below pass
-    // vacuously over an empty/truncated comparison.
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left, profileView joined.
-    expect(OVERLAY_IDS.length, 'the manifest must hold 16 mutual-exclusion overlays').toBe(16);
-
     const keys = Object.keys(overlayA11y ?? {});
-    // uif-16b (named intentional change): 18 -> 16 OVERLAY_A11Y keys, same three out, profileView in.
-    expect(keys.length, 'OVERLAY_A11Y must have exactly 16 own keys').toBe(16);
-
     const missingFromA11y = OVERLAY_IDS.filter((id) => !keys.includes(id));
     const stowawayInA11y = keys.filter((k) => !(OVERLAY_IDS as readonly string[]).includes(k));
     expect(
@@ -1176,12 +1122,7 @@ describe('overlayRegistry — OVERLAY_A11Y, the a11y metadata SSOT (m23-s0, ADR-
         '§5.1 regex wrongly REJECTS this',
     ).toBe(true);
 
-    // ANTI-VACUITY: the manifest is the real 16.
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left, profileView joined.
-    expect(OVERLAY_IDS.length, 'the manifest must hold 16 mutual-exclusion overlays').toBe(16);
-
     const seenTrimmed = new Map<string, OverlayId>();
-    let checked = 0;
     for (const id of OVERLAY_IDS) {
       const meta = (overlayA11y ?? {})[id];
       expect(meta, `OVERLAY_A11Y.${id} must exist`).toBeDefined();
@@ -1217,15 +1158,11 @@ describe('overlayRegistry — OVERLAY_A11Y, the a11y metadata SSOT (m23-s0, ADR-
           'differing only by trailing whitespace is still caught)',
       ).toBe(true);
       seenTrimmed.set(trimmed, id);
-      checked += 1;
     }
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left, profileView joined.
-    expect(checked, 'ANTI-VACUITY: all 16 ids must have been examined').toBe(16);
-    // uif-16b (named intentional change): 18 -> 16 distinct labelKeys, same reason.
     expect(
       seenTrimmed.size,
-      'ANTI-VACUITY: all 16 (trimmed) labelKeys must be pairwise distinct',
-    ).toBe(16);
+      'ANTI-VACUITY: all (trimmed) labelKeys must be pairwise distinct',
+    ).toBe(OVERLAY_IDS.length);
   });
 
   it('OR-A11Y-DISMISSIBLE-VS-TIER BITES: the constraint is READ FROM OVERLAY_TIERS, not from a second hand-kept id list', async () => {
@@ -1239,10 +1176,6 @@ describe('overlayRegistry — OVERLAY_A11Y, the a11y metadata SSOT (m23-s0, ADR-
     const overlayA11y = (mod as { OVERLAY_A11Y?: Record<string, { dismissible?: unknown }> })
       .OVERLAY_A11Y;
     expect(overlayA11y, 'OVERLAY_A11Y must be exported from overlayRegistry.ts').toBeDefined();
-
-    // ANTI-VACUITY: the manifest is the real 16.
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left, profileView joined.
-    expect(OVERLAY_IDS.length, 'the manifest must hold 16 mutual-exclusion overlays').toBe(16);
 
     let constrained = 0;
     let unconstrained = 0;
@@ -1271,24 +1204,18 @@ describe('overlayRegistry — OVERLAY_A11Y, the a11y metadata SSOT (m23-s0, ADR-
         unconstrained += 1;
       }
     }
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left, profileView joined.
-    expect(constrained + unconstrained, 'ANTI-VACUITY: all 16 ids must have been examined').toBe(
-      16,
-    );
-    // Documents the partition this slice's design relies on: 13 EXCLUSIVE_TOP/GUARD_ONLY ids
-    // (constrained to true) and 3 HIDE_SWITCH ids (box/raising/evolution, unconstrained).
-    // ctl-12b: was 14 constrained before the GUARD_ONLY controlsView joined.
-    // uif-16b (named intentional change): 15 -> 13 constrained: three GUARD_ONLY ids (renameView,
-    // claimView, privacyView) left, one (profileView) joined.
+    // The number of ids on each branch, read from OVERLAY_TIERS, equals the size of the matching
+    // hand-written tier lists.
     expect(
       constrained,
-      'today exactly 13 ids are tier-constrained (EXCLUSIVE_TOP + GUARD_ONLY) — a change here ' +
-        'without a corresponding OVERLAY_TIERS edit signals drift',
-    ).toBe(13);
+      'the number of ids OVERLAY_TIERS puts in EXCLUSIVE_TOP or GUARD_ONLY must equal the ' +
+        'combined size of the hand-written lists — a mismatch means the table and lists disagree',
+    ).toBe(EXPECTED_EXCLUSIVE_TOP.length + EXPECTED_GUARD_ONLY.length);
     expect(
       unconstrained,
-      'today exactly 3 ids are HIDE_SWITCH and unconstrained (box/raising/evolution)',
-    ).toBe(3);
+      'the number of ids OVERLAY_TIERS puts in HIDE_SWITCH must equal the size of the ' +
+        'hand-written list — a mismatch means the table and the list disagree',
+    ).toBe(EXPECTED_HIDE_SWITCH.length);
   });
 });
 
@@ -1330,8 +1257,6 @@ describe('overlayRegistry — OVERLAY_A11Y stays inside the module purity rule (
     const overlayA11y = (mod as { OVERLAY_A11Y?: Record<string, Record<string, unknown>> })
       .OVERLAY_A11Y;
     expect(overlayA11y, 'OVERLAY_A11Y must be exported from overlayRegistry.ts').toBeDefined();
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left, profileView joined.
-    expect(OVERLAY_IDS.length, 'the manifest must hold 16 mutual-exclusion overlays').toBe(16);
 
     // WRONG IMPL KILLED (3): an EMPTY or structurally meaningless `initialFocusSelector`.
     // Red-team MEASURED that blanking all sixteen to '' left `tsc --noEmit` green and this whole
@@ -1360,7 +1285,6 @@ describe('overlayRegistry — OVERLAY_A11Y stays inside the module purity rule (
     ).toBe(true);
 
     let fieldsChecked = 0;
-    let selectorsChecked = 0;
     const seenSelectors = new Set<string>();
     for (const id of OVERLAY_IDS) {
       const meta = (overlayA11y ?? {})[id];
@@ -1378,7 +1302,6 @@ describe('overlayRegistry — OVERLAY_A11Y stays inside the module purity rule (
           'an :nth-child, all of which point at nodes a render rebuild destroys',
       ).toBe(true);
       seenSelectors.add(selector);
-      selectorsChecked += 1;
 
       for (const [field, value] of Object.entries(meta ?? {})) {
         expect(
@@ -1389,30 +1312,21 @@ describe('overlayRegistry — OVERLAY_A11Y stays inside the module purity rule (
         fieldsChecked += 1;
       }
     }
-    // ANTI-VACUITY: 16 ids x 4 A11yMeta fields (role, labelKey, initialFocusSelector,
-    // dismissible) = 64. A truncated OVERLAY_A11Y (missing entries, or entries missing fields)
+    // ANTI-VACUITY: every id carries the 4 A11yMeta fields (role, labelKey, initialFocusSelector,
+    // dismissible). A truncated OVERLAY_A11Y (missing entries, or entries missing fields)
     // would under-count here even if the earlier per-id `.toBeDefined()` calls did not catch it.
-    // uif-16b (named intentional change): 18x4 = 72 -> 16x4 = 64: renameView, claimView,
-    // privacyView left, profileView joined.
     expect(
       fieldsChecked,
-      'ANTI-VACUITY: 16 ids x 4 A11yMeta fields must all have been type-checked',
-    ).toBe(64);
-    // uif-16b (named intentional change): 18 -> 16 selectors, same reason.
-    expect(
-      selectorsChecked,
-      'ANTI-VACUITY: all 16 initialFocusSelector values must have been shape-checked',
-    ).toBe(16);
+      'ANTI-VACUITY: all 4 A11yMeta fields of every id must have been type-checked',
+    ).toBe(4 * OVERLAY_IDS.length);
     // Each overlay focuses its OWN anchor. Sixteen identical selectors would pass every check
     // above (they are all well-shaped) while meaning fifteen overlays focus the wrong element —
     // and §5.1's GOOD fixture only sanctions reusing `role`, never the selector.
-    // uif-16b (named intentional change): 18 -> 16 distinct selectors (profileView inherits
-    // renameView's '#rename-input'; '#claim-signin-btn' and '#privacy-close-btn' leave).
     expect(
       seenSelectors.size,
-      'ANTI-VACUITY: the 16 initialFocusSelector values must be DISTINCT — a single anchor ' +
-        'copy-pasted across all sixteen is well-shaped and would otherwise pass',
-    ).toBe(16);
+      'ANTI-VACUITY: the initialFocusSelector values must be DISTINCT — a single anchor ' +
+        'copy-pasted across every overlay is well-shaped and would otherwise pass',
+    ).toBe(OVERLAY_IDS.length);
   });
 });
 
@@ -1488,7 +1402,7 @@ describe('overlayRegistry — tradeSessionView (ts-3)', () => {
 // ===========================================================================
 
 describe('overlayRegistry — profileView (uif-16b)', () => {
-  it('UIF16B.7 OVERLAY_IDS is the exact 16-id roster in declaration order, profileView at the old renameView slot and none of the three sections a member', () => {
+  it('UIF16B.7 OVERLAY_IDS is the exact roster in declaration order, profileView at the old renameView slot and none of the three sections a member', () => {
     // WRONG IMPL KILLED: keeping any section id as an overlay (two open traps cannot coexist, so a
     // second dialog would steal the trap from the frame), adding profileView at the END (it moves
     // every `blockedBy` tie-break after it), or dropping a sibling id while adding profileView.
