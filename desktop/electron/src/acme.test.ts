@@ -3284,6 +3284,33 @@ describe('stop', () => {
     expect(events).toEqual(['name true']);
   });
 
+  it('[ci-fix-20261226T1710.5] stop waits for a telling made after an earlier one was answered', async () => {
+    const running = await keeping(FROM + DAY);
+    const { certifier, faults, armed, fire, clock, settle, events, orders } = running;
+    const tellings = holdNames(faults);
+    fire(armed()[0]);
+    await eventually(() => expect(tellings).toHaveLength(1));
+    tellings[0].resolve();
+    await settle();
+    clock.now += MINUTE;
+    fire(armed()[0]);
+    await eventually(() => expect(tellings).toHaveLength(2));
+    let done = false;
+    const stopping = certifier.stop().then(() => {
+      done = true;
+    });
+    await settle();
+    expect(done).toBe(false);
+    tellings[1].resolve();
+    await stopping;
+    expect(done).toBe(true);
+    await settle();
+    expect(events).toEqual(['name true', 'name true']);
+    expect([...running.said, ...running.warned]).toEqual([]);
+    expect(armed()).toEqual([]);
+    expect(orders).toEqual([]);
+  });
+
   const live = ({ timers }: ReturnType<typeof rig>): Timer[] =>
     timers.filter((timer) => timer.live);
 
