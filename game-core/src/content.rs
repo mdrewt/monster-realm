@@ -6795,10 +6795,7 @@ mod tests {
 
     // =======================================================================
     //
-    // Upstream panic site: game-core/src/combat/ai.rs `pick_best_skill` calls
-    //   .expect("attacker must have at least one known skill in the skill registry")
-    // The guard in the cross-check loop (section 3 of validate_content) prevents
-    // empty-moveset species from reaching that panic site at runtime.
+    // validate_content refuses a species with no learnable skill.
     //
     // =======================================================================
 

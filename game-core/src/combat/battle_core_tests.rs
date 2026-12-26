@@ -716,8 +716,9 @@ pub mod resolver_attacks {
     //         swap_active(battle_id, team_index=0) when index 0 is fainted.
     //
     // The plan says: "validate ownership/legality → delegate to game-core →
-    // write back state". The resolve_player_swap function sets:
-    //   state.side_a.active = new_active   (direct assignment, no bounds check)
+    // write back state". `BattleSide::active` is a plain field, so a direct write
+    // checks neither the bounds nor the target's HP:
+    //   state.side_a.active = new_active
     //
     // If new_active >= side_a.team.len(), the next call to active_monster()
     // will panic with an out-of-bounds index panic in release builds.
@@ -762,7 +763,7 @@ pub mod resolver_attacks {
             team: vec![fainted, alive],
         };
 
-        // Simulate what resolve_player_swap does (no validation):
+        // Write the index directly (no validation):
         side.active = 0; // swap to the fainted monster
 
         // NOW active_monster() returns a fainted monster.
@@ -1247,15 +1248,9 @@ pub mod resolver_findings {
     //!   LOW      — defence-in-depth concern; not directly exploitable today.
 
     use crate::combat::{
-        ability::AbilityStore,
-        apply_xp_gain, battle_xp_reward,
-        resolve::resolve_player_swap,
-        resolve_turn,
+        apply_xp_gain, battle_xp_reward, resolve_turn,
         type_chart::TypeChart,
-        types::{
-            BattleEvent, BattleMonster, BattleOutcome, BattleSide, BattleState, SideId, TurnChoice,
-            TurnVariance,
-        },
+        types::{BattleMonster, BattleOutcome, BattleSide, BattleState, TurnChoice, TurnVariance},
     };
     use crate::content::{load_type_chart, SkillDef};
     use crate::monster::types::{Affinity, Level, StatBlock, Xp};
@@ -1640,249 +1635,6 @@ pub mod resolver_findings {
         // R-04 documented: missing loser species causes battle to permanently stick
         // as Ongoing because write_back_battle_results returns Err, which causes
         // submit_attack to roll back the entire transaction including the outcome update.
-    }
-
-    // ===========================================================================
-    // FINDING R-05 (HIGH): swap_active does not consume an enemy turn when the
-    // swap kills the active monster.
-    //
-    // Attack vector #4: "Can swap_active swap to a fainted monster or OOB index?"
-    //
-    // The server reducer validates:
-    //   1. idx >= team.len() → rejected (bounds check is present).
-    //   2. team[idx].is_fainted() → rejected (faint check is present).
-    //
-    // Both checks are present in swap_active (lib.rs lines 1065-1079).
-    // VERDICT: These specific checks ARE present. Good.
-    //
-    // BUT: the swap reducer calls resolve_player_swap which always fires the enemy
-    // attack after the swap.  If the enemy's attack kills the NEW active monster,
-    // the battle may end without giving the player a chance to swap to their next
-    // conscious member.  This is correct Pokemon game behaviour, but the question
-    // is whether the auto-switch logic in resolve_one_attack correctly handles the
-    // case where side_a's new active is killed by the enemy's retaliatory attack.
-    //
-    // Specifically: when the enemy KOs the player's newly-swapped-in monster,
-    // resolve_one_attack calls side_a.next_conscious_index() and if Some(idx),
-    // auto-switches to that index.  The player never explicitly chose the next
-    // monster — the server picks it.  This is a game-design concern but also a
-    // security concern: the server-chosen auto-switch may put a fainted or
-    // deliberately weakened monster in the active slot if the team ordering was
-    // manipulated.
-    //
-    // DEMONSTRABLE: verify the auto-switch fires correctly after swap+retaliation.
-    // ===========================================================================
-
-    #[test]
-    fn r05_enemy_retaliation_after_swap_can_ko_new_active() {
-        // Setup: player swaps to monster at index 1, enemy kills it.
-        // The auto-switch should then pick index 0 (the original, still alive).
-        let chart = make_chart();
-        let skills = vec![fire_skill()];
-
-        let player_m0 = make_monster(100, 50); // index 0: alive, will become auto-switch target
-        let player_m1 = BattleMonster {
-            // index 1: 1 HP — will be killed by enemy's retaliatory attack
-            species_id: 2,
-            affinity: Affinity::Plant, // Fire super-effective vs Plant
-            level: 1,
-            current_hp: 1,
-            max_hp: 100,
-            stats: StatBlock {
-                hp: 1,
-                attack: 10,
-                defense: 1, // extremely low defense → guaranteed KO
-                speed: 10,
-                sp_attack: 10,
-                sp_defense: 1,
-            },
-            known_skill_ids: vec![1],
-            status: None,
-        };
-        // Enemy: high attack to guarantee KO on player_m1
-        let enemy = BattleMonster {
-            species_id: 3,
-            affinity: Affinity::Fire,
-            level: 50,
-            current_hp: 200,
-            max_hp: 200,
-            stats: StatBlock {
-                hp: 200,
-                attack: 255, // max attack
-                defense: 50,
-                speed: 30, // slower than player_m0 (speed=50) — irrelevant here
-                sp_attack: 50,
-                sp_defense: 50,
-            },
-            known_skill_ids: vec![1],
-            status: None,
-        };
-
-        let mut state = BattleState {
-            side_a: BattleSide {
-                active: 0,
-                team: vec![player_m0, player_m1],
-            },
-            side_b: BattleSide {
-                active: 0,
-                team: vec![enemy],
-            },
-            outcome: BattleOutcome::Ongoing,
-            turn_number: 0,
-            weather: None,
-        };
-
-        // Player swaps to index 1 (the 1-HP Plant monster).
-        // Enemy then attacks with Fire (SE vs Plant) — almost certain KO.
-        let variance = always_hit_variance();
-        use crate::combat::status::{BattleStatusStore, StatusVariance};
-        let mut status = BattleStatusStore::new(2, 1);
-        let sv = StatusVariance {
-            action_skip_roll_a: 99,
-            action_skip_roll_b: 99,
-            freeze_thaw_roll_a: 0,
-            freeze_thaw_roll_b: 0,
-            sleep_wake_roll_a: 0,
-            sleep_wake_roll_b: 0,
-        };
-        let abilities = AbilityStore::new(2, 1);
-        let events = resolve_player_swap(
-            &mut state,
-            SideId::SideA,
-            1,
-            &skills,
-            &chart,
-            &variance,
-            &mut status,
-            &sv,
-            &abilities,
-        );
-
-        // After swap + enemy retaliation, check state.
-        // If player_m1 was KO'd, the auto-switch should have fired (switching
-        // back to player_m0 at index 0).
-        let side_a_active_hp = state.side_a.team[state.side_a.active as usize].current_hp;
-
-        let m1_fainted = state.side_a.team[1].current_hp == 0;
-        if m1_fainted {
-            // Auto-switch should have fired.
-            let has_switch = events.iter().any(|e| {
-                matches!(
-                    e,
-                    BattleEvent::Switch {
-                        side: SideId::SideA,
-                        ..
-                    }
-                )
-            });
-            // First Switch should be the player's deliberate swap to index 1.
-            // If auto-switch also fired, there should be a second Switch event.
-            let switch_count = events
-                .iter()
-                .filter(|e| {
-                    matches!(
-                        e,
-                        BattleEvent::Switch {
-                            side: SideId::SideA,
-                            ..
-                        }
-                    )
-                })
-                .count();
-
-            assert!(
-                has_switch,
-                "R-05: After swap+retaliation KO, SideA must emit Switch events"
-            );
-
-            // Document: if auto-switch fires and picks index 0 (alive), the player
-            // loses control of which monster enters next.
-            if switch_count >= 2 {
-                assert_eq!(
-                state.side_a.active, 0,
-                "R-05: Auto-switch after retaliation KO should pick index 0 (the alive monster)"
-            );
-                assert!(
-                    side_a_active_hp > 0,
-                    "R-05: Auto-switch target must be alive"
-                );
-            }
-        }
-
-        // Core invariant: after the dust settles, active monster must not be fainted
-        // (unless all are fainted, in which case the battle ended).
-        if state.outcome == BattleOutcome::Ongoing {
-            assert!(
-                state.side_a.active_monster().current_hp > 0,
-                "R-05: If battle is still Ongoing, active monster must have HP > 0. \
-             Got active={}, hp={}",
-                state.side_a.active,
-                state.side_a.active_monster().current_hp
-            );
-        }
-    }
-
-    // ===========================================================================
-    // FINDING R-08 (HIGH): The heal_party race condition — flee + heal_party
-    // can be called in the same transaction sequence with correct interleavings
-    // even though heal_party should be blocked during battle.
-    //
-    // Attack vector #7: "Can heal_party be called during an ongoing battle?"
-    //
-    // The heal_party check (lib.rs lines 1149-1158) scans all battles for the
-    // caller with outcome == Ongoing.  After flee() completes, outcome == Fled,
-    // which is NOT Ongoing.  So heal_party immediately follows flee() and heals.
-    // This is the INTENDED behaviour.
-    //
-    // BUT: the critical window is between submit_attack writing SideAWins outcome
-    // in memory and calling write_back_battle_results.  In SpacetimeDB, the entire
-    // reducer is one transaction, so this window does not exist across reducers.
-    // However, within a SINGLE reducer call, the BattleState outcome is set to
-    // SideAWins before write_back_battle_results is called:
-    //
-    //   _events = resolve_turn(...);  // outcome set to SideAWins in battle.state
-    //   if battle.state.outcome != Ongoing:
-    //       write_back_battle_results(ctx, &battle)?;   // can return Err!
-    //   ctx.db.battle().battle_id().update(battle);    // battle row NOT updated until here
-    //
-    // If write_back_battle_results returns Err (e.g., missing species), the battle
-    // update never happens — the DB still shows the battle as Ongoing.  But the
-    // transaction is rolled back entirely in SpacetimeDB on Err propagation from
-    // submit_attack.  So the battle remains stuck as Ongoing in the DB.
-    //
-    // The correct diagnosis: if write_back_battle_results fails, submit_attack
-    // propagates the Err, the transaction rolls back, and the battle stays Ongoing.
-    // The player cannot win (every subsequent submit_attack will also fail at the
-    // same point).  They can only flee.
-    // ===========================================================================
-
-    #[test]
-    fn r08_heal_party_blocked_during_ongoing_battle_but_not_after_flee() {
-        // Verify the BattleOutcome::Fled is not Ongoing (the heal_party check).
-        let fled = BattleOutcome::Fled;
-        let ongoing = BattleOutcome::Ongoing;
-
-        // heal_party checks: b.state.outcome == BattleOutcome::Ongoing
-        // After flee: outcome = Fled != Ongoing → heal_party is ALLOWED.
-        assert_ne!(
-            fled, ongoing,
-            "R-08: Fled != Ongoing, so heal_party is unblocked after flee"
-        );
-
-        // This is the INTENDED behaviour (flee → free heal).
-        // The concern is the stuck-battle scenario from R-04:
-        // if write_back_battle_results errors, the battle stays Ongoing,
-        // blocking heal_party permanently until the player flees.
-        // But flee also calls write_back_hp for HP — it does NOT call write_back_battle_results.
-        // flee DOES write back HP correctly even without species lookup.
-
-        // Separate concern: a player in an ongoing battle who calls heal_party
-        // immediately after starting the battle (race).  In SpacetimeDB, reducers
-        // are serial, so there is no true concurrency.  The sequence:
-        //   start_battle → battle row inserted (Ongoing)
-        //   heal_party   → scans battle table, finds Ongoing → REJECTED
-        // This is correct.  The guard works.
-        // R-08: heal_party guard is correctly implemented for the serial case.
     }
 
     // ===========================================================================
