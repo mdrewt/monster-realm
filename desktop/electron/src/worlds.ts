@@ -193,6 +193,17 @@ export const present = (path: string): boolean => {
   }
 };
 
+/** Whether nothing is at `path`. A look that fails for any other reason is not taken for that, so
+ *  this is not the negation of `present`. */
+const absent = (path: string): boolean => {
+  try {
+    lstatSync(path);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+};
+
 /** The directories directly under the worlds' root that a world id names; a link is not one. */
 function worldIds(paths: WorldPaths): string[] {
   try {
@@ -814,9 +825,12 @@ export function changeRule(
  *  world with a lower ordinal, an equal one or none goes on. A world whose `state.json` says an
  *  upgrade did not finish is restored from the copy of its data (every step repeatable, because
  *  the copy is the source and stays), and refused unless the module it is back on is this
- *  build's. A world never published has its half-made data removed. A world on another module
- *  has its data copied, the copy replacing the last one only once it is whole; nothing is marked
- *  yet, so a shell that dies here leaves the world as it was.
+ *  build's. A world never published has its half-made data removed, and with no `owner-token` file
+ *  its `keys/` too: the host refuses half a pair for good and makes a new one where there is
+ *  none, and the owner token is the first thing kept that the keys signed. A token file that is
+ *  there keeps the keys, usable or not. A world on another module has its data copied, the copy
+ *  replacing the last one only once it is whole; nothing is marked yet, so a shell that dies here
+ *  leaves the world as it was.
  *
  *  With the host running: a new world gets its owner token (kept before anything is published),
  *  its database and its content, and is recorded as on this build's module and release ordinal
@@ -958,6 +972,7 @@ export function worldSteps(paths: WorldPaths, id: string, deps: PrepareDeps): Op
       }
       if (state.module === null) {
         if (present(data)) await files.removeTree(data);
+        if (absent(join(dir, OWNER_TOKEN.name))) await files.removeTree(join(dir, 'keys'));
         return;
       }
       if (!isDirectory(data)) throw new WorldRefusal("this world's saved data is missing");
