@@ -390,6 +390,11 @@ describe('explainingStep: a short gap (consecutive-ticks)', () => {
     expect(explain([gap(3, 4), gap(5, 6)], steps)).toBeUndefined();
   });
 
+  it('three gaps of which only the first two have a late step are not explained [ci-fix-20261226T2204.3]', () => {
+    const steps = [ms(3, 250), ms(4, 100), ms(5, 250), ms(6, 100), ms(7, 100), ms(8, 100)];
+    expect(explain([gap(3, 4), gap(5, 6), gap(7, 8)], steps)).toBeUndefined();
+  });
+
   it('a late step on the start of the first of two adjoining gaps does not explain the second [ci-fix-20261226T2204.3]', () => {
     const steps = [ms(3, 250), ms(4, 100), ms(5, 100)];
     expect(explain([gap(3, 4), gap(4, 5)], steps)).toBeUndefined();
@@ -425,6 +430,19 @@ describe('explainingStep: a long gap (missed-two-ticks)', () => {
   it('a late step on the ending tile of one of two gaps explains the fault [ci-fix-20261226T2204.2]', () => {
     const steps = [ms(3, 100), ms(4, 100), ms(5, 100), ms(6, 250)];
     expect(explain([gap(3, 4, 600), gap(5, 6, 600)], steps)).toBe(steps[3]);
+  });
+
+  it('a late step on the ending tile of the first of two gaps only explains the fault [ci-fix-20261226T2204.2]', () => {
+    const steps = [ms(3, 100), ms(4, 250), ms(5, 100), ms(6, 100)];
+    expect(explain([gap(3, 4, 600), gap(5, 6, 600)], steps)).toBe(steps[1]);
+  });
+
+  it('a late step on a tile the gap skips explains nothing [ci-fix-20261226T2204.2]', () => {
+    expect(explain([gap(3, 5, 600)], [ms(4, 300), ms(5, 150)])).toBeUndefined();
+  });
+
+  it('a late step only after the gap explains nothing [ci-fix-20261226T2204.2]', () => {
+    expect(explain([gap(3, 4, 600)], [ms(4, 150), ms(5, 300)])).toBeUndefined();
   });
 });
 
@@ -470,6 +488,14 @@ describe('formatGap', () => {
 
   it('rounds the length and the end to whole ms [ci-fix-20261226T2204.4]', () => {
     expect(formatGap(gap(3, 4, 200.4, 11137.6))).toBe('200 ms ending at 4@11138');
+  });
+
+  it('rounds a length just above the half up [ci-fix-20261226T2204.4]', () => {
+    expect(formatGap(gap(3, 4, 200.6, 11138))).toBe('201 ms ending at 4@11138');
+  });
+
+  it('rounds an end just below the half down [ci-fix-20261226T2204.4]', () => {
+    expect(formatGap(gap(3, 4, 200, 11137.4))).toBe('200 ms ending at 4@11137');
   });
 
   it('names the ending tile of a gap that skips a tile [ci-fix-20261226T2204.4]', () => {

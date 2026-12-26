@@ -3177,17 +3177,19 @@ the setup only if a held step reached the server late: 200 ms or more after the 
 walker's Idle row, or with its lateness not measured from that tick (`≤50`, `?`). For the checks
 that name the gaps they fail on, the late step must be on a tile of a named gap: for a step that
 missed two ticks, the tile that ends one of the gaps; for two changes on consecutive ticks, the tile
-that starts or the tile that ends the gap, and every gap that check names needs a late step of its
-own. For the checks that name no gap (the Idle-row count, the two median checks, the inconclusive
-check), a late step anywhere in the walk explains the failure. It then records the failed check with
-the held steps, walks the walker back unheld and holds a new walk; when three held walks fail, it
-fails with a message that begins `SETUP:`. A failed check that no late step explains fails the test
-at once with a message that begins `STREAM:`, with the held steps and the records of any earlier
-repeated setups. The rule's limits: under load a late step on those tiles, or anywhere for a check
-that names no gap, still excuses a check, so a fault that coincides with one is repeated; a check
-broken on the watcher's side (a frame stall of about 100 ms or more) with every held step on time
-fails at once, a false red the rule accepts to catch a fault that leaves the server's dating on
-time; and the step off the start tile follows no step and is not dated, so two changes on
+that starts or the tile that ends the gap, and every gap that check names needs a late step on one
+of its two tiles (one step on a tile two gaps share serves both). For the checks that name no gap
+(the Idle-row count, the two median checks, the inconclusive check), a late step anywhere in the
+walk explains the failure. It then records the failed check with the held steps, walks the walker
+back unheld and holds a new walk; when three held walks fail, it fails with a message that begins
+`SETUP:`. A failed check that no late step explains fails the test at once with a message that
+begins `STREAM:`, with the held steps and the records of any earlier repeated setups. The rule's
+limits: under load a late step on the tiles the rule reads, or anywhere for a check that names no
+gap, still excuses a check, so a fault that coincides with one is repeated; the rule reads only the
+first check a stream fails, so a setup repeated for that check is not examined by the checks after
+it; a check broken on the watcher's side (a frame stall of about 100 ms or more) with every held
+step on time fails at once, a false red the rule accepts to catch a fault that leaves the server's
+dating on time; and the step off the start tile follows no step and is not dated, so two changes on
 consecutive ticks whose gap starts on the tile it moved onto fail at once when the step that ends
 the gap is on time, a false red of the same kind. The FIXTURE checks run on every held walk and
 every walk back; the drawing checks run once, on the first stream that meets every stream check. A
@@ -3213,10 +3215,10 @@ then delays that path past the tick, a delay no player's client has. Repeating o
 that runner delay on the release path from failing a run, while the drawing is asserted once, so a
 product fault in what the watcher draws stays red, and every repeat stays visible beside the
 rerun-passed tests. Every recorded stream failure that no forced fault caused had a held step that
-reached the server 200 ms or more after its tick. In each of the 8 recorded failures of a step
-missing two ticks the late step was on the tile that ended the failing gap: a late step lengthens
-the gap it ends, and cannot lengthen the gap after it. In both recorded failures of two changes on
-consecutive ticks the late step was on the tile that started the gap, 200 ms after its tick, and the
+reached the server 200 ms or more after its tick. In every recorded failure of a step missing two
+ticks the late step was on the tile that ended the failing gap: a late step lengthens the gap it
+ends, and cannot lengthen the gap after it. In both failures of two changes on consecutive ticks
+that CI recorded, the late step was on the tile that started the gap, 200 ms after its tick, and the
 step that ended the gap was on time: a step that reaches the server just after a tick is published
 one tick late, and when its slot is over by then that tick writes its tile as an Idle row at once;
 the walker releases the next step on that row, and the two tiles reach the watcher one tick apart.

@@ -158,11 +158,13 @@ export const TILE_CHECKS: readonly StreamCheck[] = ['missed-two-ticks', 'consecu
 
 /**
  * The tiles of `gap` on which a late step explains `check` failing on it. A gap too long
- * (missed-two-ticks) comes from the step onto its ending tile reaching the server late. A gap too
- * short (consecutive-ticks) comes from that step too, and from the step onto its starting tile: a
- * step that reaches the server just after a tick is published a tick late, and when its slot is
- * over by then, as an Idle row at once; the walker releases the next step on that row, and the
- * next tick publishes it. A late start cannot lengthen the gap after it.
+ * (missed-two-ticks) comes from the step onto its ending tile reaching the server late; a late
+ * start cannot lengthen the gap after it. A gap too short (consecutive-ticks) comes from the step
+ * onto its starting tile: a step that reaches the server just after a tick is published a tick
+ * late, and when its slot is over by then, as an Idle row at once; the walker releases the next
+ * step on that row, and the next tick publishes it. Its ending tile counts as well: a step there
+ * dated onto the previous step's end (`onEnd`), or after no drawn Idle row (`unknown`), follows
+ * the previous change by one tick.
  */
 function explainingTiles(check: StreamCheck, gap: StreamGap): readonly number[] {
   return check === 'consecutive-ticks' ? [gap.startTile, gap.endTile] : [gap.endTile];
@@ -170,10 +172,11 @@ function explainingTiles(check: StreamCheck, gap: StreamGap): readonly number[] 
 
 /**
  * The first held step in walk order that explains `fault`, or undefined. For a check that names
- * gaps, a late step on a tile of a named gap that explains it (`explainingTiles`); a step missing
- * two ticks needs one such gap, two changes on consecutive ticks need every named gap to have a
- * late step of its own. For any other check, a late step anywhere in the walk (the log covers the
- * gaps the Idle-row and median checks read, and more than the inconclusive check reads).
+ * gaps, a late step on a tile of a named gap that explains it (`explainingTiles`): a step missing
+ * two ticks needs one such gap; two changes on consecutive ticks need every named gap to have a
+ * late step on its starting or its ending tile, and one step on a tile two gaps share serves
+ * both. For any other check, a late step anywhere in the walk (the log covers the gaps the
+ * Idle-row and median checks read, and more than the inconclusive check reads).
  */
 export function explainingStep(
   fault: StreamFault,
