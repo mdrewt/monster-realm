@@ -10,9 +10,11 @@ import { test } from 'node:test';
 import {
   DESKTOP_ORIGIN,
   INGEST_CHECK_ORIGINS,
+  ingestCheckFailures,
   ingestOriginFailures,
   ingestOriginProbes,
   ingestReachFailures,
+  UPSTREAM_ORIGIN,
 } from './validate.mjs';
 
 const CONFIGURED = 'https://play.example.test';
@@ -264,7 +266,10 @@ test('[lpw-16.5] an extra answer does not hide a missing one', () => {
   );
 });
 
-const RIGHT_REACH = { OPTIONS: { status: 204 }, POST: { status: 200, upstream: true } };
+const RIGHT_REACH = {
+  OPTIONS: { status: 204, allowHeaders: ['content-type'] },
+  POST: { status: 200, upstream: true },
+};
 
 /** The right answers, each with the status and upstream that `reach` gives its request. */
 const reachAnswers = (reach) =>
@@ -283,7 +288,7 @@ test('[lpw-16.5] preflights answered 204 and exports the upstream answered 200 r
 
 test('[lpw-16.5] a preflight answered 204 need not come from the upstream', () => {
   const answers = reachAnswers((_origin, method) =>
-    method === 'OPTIONS' ? { status: 204, upstream: false } : RIGHT_REACH.POST,
+    method === 'OPTIONS' ? { ...RIGHT_REACH.OPTIONS, upstream: false } : RIGHT_REACH.POST,
   );
   assert.deepEqual(ingestReachFailures(answers), []);
 });
@@ -350,3 +355,231 @@ test('[lpw-16.5] the configured origins checked are non-empty texts, none twice'
 test('[lpw-16.5] the configured origins checked cannot be changed', () => {
   assert.ok(Object.isFrozen(INGEST_CHECK_ORIGINS));
 });
+
+/** A preflight from the desktop page answered 204 with its origin allowed, but for `change`. */
+const preflight = (change) => ({
+  origin: DESKTOP_ORIGIN,
+  method: 'OPTIONS',
+  status: 204,
+  upstream: false,
+  allowOrigin: [DESKTOP_ORIGIN],
+  ...change,
+});
+
+/** Each `allowHeaders` that does not allow the header an export needs. */
+const NO_CONTENT_TYPE = [
+  ['no header', { allowHeaders: [] }],
+  ['another header', { allowHeaders: ['x-other'] }],
+  ['headers whose names only hold it', { allowHeaders: ['x-content-type, content-type-x'] }],
+  ['headers it does not say', {}],
+  ['headers given as a text', { allowHeaders: 'content-type' }],
+  ['headers given as null', { allowHeaders: null }],
+];
+
+for (const [what, change] of NO_CONTENT_TYPE) {
+  test(`[lpw-16.5] a preflight that allows the page and ${what} fails for content-type`, () => {
+    const lines = ingestReachFailures([preflight(change)]);
+    assert.equal(lines.length, 1, JSON.stringify(lines));
+    for (const part of ['OPTIONS', DESKTOP_ORIGIN, 'content-type']) {
+      assert.ok(lines[0].includes(part), `'${part}' is not named: ${lines[0]}`);
+    }
+  });
+}
+
+for (const allowHeaders of [
+  ['content-type'],
+  ['Content-Type'],
+  ['authorization, CONTENT-TYPE'],
+  ['x-a', 'content-type'],
+  ['*'],
+]) {
+  test(`[lpw-16.5] a preflight that allows the headers ${JSON.stringify(allowHeaders)} passes`, () => {
+    assert.deepEqual(ingestReachFailures([preflight({ allowHeaders })]), []);
+  });
+}
+
+test('[lpw-16.5] a preflight answered 403 without content-type gets its status line alone', () => {
+  const lines = ingestReachFailures([preflight({ status: 403, allowHeaders: [] })]);
+  assert.equal(lines.length, 1, JSON.stringify(lines));
+  assert.ok(lines[0].includes('403'), lines[0]);
+});
+
+for (const [what, allowOrigin] of [
+  ['an empty allowOrigin', []],
+  ['no allowOrigin', undefined],
+]) {
+  test(`[lpw-16.5] a preflight with ${what} is not judged for headers`, () => {
+    for (const [, headers] of [...NO_CONTENT_TYPE, ['', { allowHeaders: ['content-type'] }]]) {
+      const { allowOrigin: _allowed, ...answer } = preflight(headers);
+      const answers = [allowOrigin === undefined ? answer : { ...answer, allowOrigin }];
+      assert.deepEqual(ingestReachFailures(answers), [], JSON.stringify(headers));
+    }
+  });
+}
+
+test('[lpw-16.5] an export answered without allowed headers reaches', () => {
+  const answer = preflight({ method: 'POST', ...RIGHT_REACH.POST });
+  assert.deepEqual(ingestReachFailures([answer]), []);
+});
+
+test('[lpw-16.5] the stand-in upstream allows https://upstream.invalid', () => {
+  assert.equal(UPSTREAM_ORIGIN, 'https://upstream.invalid');
+});
+
+for (const configured of [CONFIGURED, 'https://localhost:5173']) {
+  test(`[lpw-16.5] the origin the upstream allows is not asked about for ${configured}`, () => {
+    const asked = ingestOriginProbes(configured).map(({ origin }) => origin);
+    assert.ok(!asked.includes(UPSTREAM_ORIGIN));
+  });
+}
+
+/** Every answer of an ingest that is right in all the check judges. */
+const rightRun = (configured) =>
+  answersOf(configured, (origin, method) => ({
+    upstream: false,
+    ...correctIngest(configured)(origin, method),
+    ...RIGHT_REACH[method],
+  }));
+
+/** The control as it must be: the upstream's own allowance is on every answer. */
+const leakingRun = (configured) =>
+  rightRun(configured).map((answer) => ({
+    ...answer,
+    allowOrigin: [...answer.allowOrigin, UPSTREAM_ORIGIN],
+  }));
+
+/** A right run but for `change` on the preflight from `origin`. */
+const preflightRun = (configured, origin, change) =>
+  rightRun(configured).map((answer) =>
+    answer.origin === origin && answer.method === 'OPTIONS' ? { ...answer, ...change } : answer,
+  );
+
+/** The check's lines when `real` and `control` make the answers of its runs. */
+const checkLines = ({ real = rightRun, control = leakingRun }) =>
+  ingestCheckFailures(async (configured, isControl) =>
+    isControl ? control(configured) : real(configured),
+  );
+
+/** Right for every configured origin but `wrongFor`, whose run `wrong` makes. */
+const realBut = (wrongFor, wrong) => (configured) =>
+  configured === wrongFor ? wrong(configured) : rightRun(configured);
+
+const isControlLine = (line) => line.startsWith('control:');
+
+test('[lpw-16.5] the check asks each configured origin in order, then the control', async () => {
+  const calls = [];
+  await ingestCheckFailures(async (configured, control) => {
+    calls.push([configured, control]);
+    return control ? leakingRun(configured) : rightRun(configured);
+  });
+  assert.deepEqual(calls, [
+    ...INGEST_CHECK_ORIGINS.map((configured) => [configured, false]),
+    [INGEST_CHECK_ORIGINS[0], true],
+  ]);
+});
+
+test('[lpw-16.5] the check passes right runs and a control that leaks', async () => {
+  assert.deepEqual(await checkLines({}), []);
+});
+
+/** Each control in which the upstream's allowance is not seen. */
+const NOT_LEAKING = [
+  ['is right', rightRun],
+  ['is wrong only for its Vary', (c) => rightRun(c).map((answer) => ({ ...answer, vary: [] }))],
+  [
+    'is wrong only for preflights answered 403',
+    (c) =>
+      rightRun(c).map((answer) =>
+        answer.method === 'OPTIONS' ? { ...answer, status: 403 } : answer,
+      ),
+  ],
+];
+
+for (const [what, control] of NOT_LEAKING) {
+  test(`[lpw-16.5] a control that ${what} fails the check with one line`, async () => {
+    const lines = await checkLines({ control });
+    assert.equal(lines.length, 1, JSON.stringify(lines));
+    assert.ok(isControlLine(lines[0]), lines[0]);
+  });
+}
+
+for (const configured of new Set([INGEST_CHECK_ORIGINS[0], INGEST_CHECK_ORIGINS.at(-1)])) {
+  const prefix = `configured ${configured}: `;
+
+  test(`[lpw-16.5] one preflight answered 403 with ${configured} configured fails the check`, async () => {
+    const real = realBut(configured, (c) => preflightRun(c, DESKTOP_ORIGIN, { status: 403 }));
+    const lines = await checkLines({ real });
+    assert.ok(
+      lines.some((line) => line.includes('OPTIONS')),
+      `no line names OPTIONS: ${JSON.stringify(lines)}`,
+    );
+    for (const line of lines) assert.ok(line.startsWith(prefix), line);
+  });
+
+  test(`[lpw-16.5] a hostile origin allowed with ${configured} configured fails the check`, async () => {
+    const hostile = 'mr://app.evil';
+    const real = realBut(configured, (c) => preflightRun(c, hostile, { allowOrigin: [hostile] }));
+    const lines = await checkLines({ real });
+    assert.ok(
+      lines.some((line) => line.startsWith(prefix) && line.includes(hostile)),
+      `no line names ${hostile}: ${JSON.stringify(lines)}`,
+    );
+  });
+
+  test(`[lpw-16.5] a preflight without content-type with ${configured} configured fails the check`, async () => {
+    const real = realBut(configured, (c) => preflightRun(c, DESKTOP_ORIGIN, { allowHeaders: [] }));
+    const lines = await checkLines({ real });
+    assert.ok(
+      lines.some((line) => line.startsWith(prefix) && line.includes('content-type')),
+      `no line names content-type: ${JSON.stringify(lines)}`,
+    );
+  });
+}
+
+test('[lpw-16.5] the check reports every line of both judgements of every real run', async () => {
+  const real = (configured) =>
+    rightRun(configured).map((answer) => ({ ...answer, vary: [], status: 500 }));
+  const expected = INGEST_CHECK_ORIGINS.flatMap((configured) =>
+    [
+      ...ingestOriginFailures(configured, real(configured)),
+      ...ingestReachFailures(real(configured)),
+    ].map((line) => `configured ${configured}: ${line}`),
+  );
+  assert.deepEqual((await checkLines({ real })).sort(), expected.sort());
+});
+
+test('[lpw-16.5] a wrong real run and a control that does not leak are both reported', async () => {
+  const real = realBut(INGEST_CHECK_ORIGINS[0], (c) =>
+    preflightRun(c, DESKTOP_ORIGIN, { status: 403 }),
+  );
+  const lines = await checkLines({ real, control: rightRun });
+  const others = lines.filter((line) => !isControlLine(line));
+  assert.equal(lines.length - others.length, 1, JSON.stringify(lines));
+  assert.ok(others.length > 0, 'the real run is not reported');
+  for (const line of others) {
+    assert.ok(line.startsWith(`configured ${INGEST_CHECK_ORIGINS[0]}: `), line);
+  }
+});
+
+test("[lpw-16.5] the leaking control's own lines are not reported beside a wrong real run", async () => {
+  const real = (configured) => preflightRun(configured, DESKTOP_ORIGIN, { status: 403 });
+  const lines = await checkLines({ real });
+  assert.ok(lines.length > 0, 'the real runs are not reported');
+  for (const line of lines) assert.ok(!line.includes(UPSTREAM_ORIGIN), line);
+});
+
+for (const [what, failsOn] of [
+  ['first', (calls) => calls === 1],
+  ['control', (_calls, control) => control],
+]) {
+  test(`[lpw-16.5] the check rejects with the error its ${what} run rejects with`, async () => {
+    const error = new Error('the ingest did not start');
+    let calls = 0;
+    const checked = ingestCheckFailures(async (configured, control) => {
+      calls += 1;
+      if (failsOn(calls, control)) throw error;
+      return rightRun(configured);
+    });
+    await assert.rejects(checked, (thrown) => thrown === error);
+  });
+}
