@@ -39,8 +39,11 @@ import { claimCode } from './claimCode';
 import {
   type ConnectCredential,
   decideConnectCredential,
+  decideShellCredential,
   mayReachOidc,
+  type ShellAccountOutcome,
   type SignInMode,
+  shellAccountOutcome,
 } from './credentialDecision';
 import { type SendLogger, wrapReducerLogging } from './devLog';
 import { createOidcClient, type OidcClient } from './oidc';
@@ -174,8 +177,14 @@ export interface ConnectionOptions {
   /** The guest-claim reducer settled. */
   readonly onClaimResult?: (result: { readonly ok: boolean; readonly message: string }) => void;
   /** Whether this connection may sign in to an account. `'off'` builds no OIDC client: every
-   *  build is anonymous, no OIDC request is made, and startSignIn reports `'sign-in-off'`. */
+   *  build is anonymous, no OIDC request is made, and startSignIn reports `'sign-in-off'`.
+   *  `'shell'` builds none either: every attempt asks `shellAccount` for the account token, and
+   *  startSignIn starts a fresh attempt. */
   readonly signIn: SignInMode;
+  /** The desktop shell's account-token verb, called once per credential attempt when `signIn` is
+   *  `'shell'`. Absent, a throw and a rejection count as an answer of `unavailable`; what it
+   *  answers is read by `shellAccountOutcome` and believed about nothing else. */
+  readonly shellAccount?: () => unknown;
   /** The OIDC issuer / client-id / redirect for this target, read only when `signIn` is
    *  `'oidc'`. */
   readonly authIssuer?: string;
@@ -239,7 +248,8 @@ export interface Connection {
   sessionState(): SessionState;
   /** mint a claim code, then begin the OIDC sign-in redirect; with sign-in off, only report
    *  `'sign-in-off'` through onSignInFailed. While the server needs an account the redirect begins
-   *  with no claim code: a connection it never admitted has no progress to claim. */
+   *  with no claim code: a connection it never admitted has no progress to claim. Where the
+   *  desktop shell signs in, it starts a fresh connect attempt, which asks the shell again. */
   startSignIn(): void;
   /** Fire a fresh connect attempt for the session 'retry' affordance. It replaces a live link:
    *  the socket is closed, the store wiped and input frozen, with no lost-link report. */
@@ -1523,6 +1533,12 @@ export function connect(opts: ConnectionOptions): Connection {
    */
   async function resolveCredential(): Promise<ConnectCredential> {
     if (forcedAnon) return { kind: 'anon', token: auth.tokenForNextAttempt() };
+    if (opts.signIn === 'shell') {
+      const outcome = await shellAccountAnswer();
+      consecutiveTransientErrors =
+        outcome.kind === 'unavailable' ? consecutiveTransientErrors + 1 : 0;
+      return decideShellCredential(outcome, consecutiveTransientErrors);
+    }
     const attemptGateOpen = mayReachOidc({
       signIn: opts.signIn,
       everAuthenticated: wasEverAuthenticated(globalThis, opts.uri, opts.db),
@@ -1544,6 +1560,17 @@ export function connect(opts: ConnectionOptions): Connection {
       consecutiveTransientErrors,
       auth.tokenForNextAttempt(),
     );
+  }
+
+  /** What the desktop shell answers this attempt's ask for the account token. Total: no verb, a
+   *  throw and a rejection are `unavailable`. */
+  async function shellAccountAnswer(): Promise<ShellAccountOutcome> {
+    try {
+      if (opts.shellAccount === undefined) return { kind: 'unavailable' };
+      return shellAccountOutcome(await opts.shellAccount());
+    } catch {
+      return { kind: 'unavailable' };
+    }
   }
 
   /**
@@ -1648,8 +1675,15 @@ export function connect(opts: ConnectionOptions): Connection {
    *  While the server needs an account (`accountRequired`) there is no guest to claim from: the
    *  connection never joined, and `start_guest_claim` refuses a caller with no player row. The
    *  redirect then begins at once, link or no link, with no code minted and a code already in
-   *  storage left as it is (it is an earlier guest's only way to move its progress). */
+   *  storage left as it is (it is an earlier guest's only way to move its progress).
+   *  Where the desktop shell signs in (`'shell'`) there is no redirect and no claim code: a fresh
+   *  attempt asks the shell again, and reports what it answers. */
   function startSignIn(): void {
+    if (opts.signIn === 'shell') {
+      forcedAnon = false;
+      void attemptBuild();
+      return;
+    }
     if (oidc === undefined) {
       opts.onSignInFailed?.('sign-in-off');
       return;

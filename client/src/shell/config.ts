@@ -19,6 +19,7 @@ import { resolveConnectionConfig } from '../net/connectionConfig';
 import type { SignInMode } from '../net/credentialDecision';
 import { makeFateLogger, makeSendLogger, resolveDevLogLevel } from '../net/devLog';
 import { readShellDocument } from '../net/shellDocument';
+import { readShellHost } from '../platform/shellHost';
 
 // The SpacetimeDB target comes from the shell document, which the page's host sets on
 // `globalThis` ahead of the client module (`net/shellDocument.ts`); nothing here is fixed at
@@ -59,15 +60,23 @@ export const OPERATED_BY_US = TARGET_KIND === 'official' || TARGET_KIND === 'tes
 export const OIDC_ISSUER = OPERATED_BY_US
   ? ((import.meta.env.VITE_MR_OIDC_ISSUER as string | undefined) ?? '')
   : '';
-// Sign-in is on only where OIDC_ISSUER holds an issuer: a server we operate whose build names one.
-// Off, `connect` builds no OIDC client and sends no account token: the one sign-in a page can
-// still make is for a world's ticket (`WORLD_ACCESS` in main.ts), and its token never reaches
-// `connect`.
-export const SIGN_IN_MODE: SignInMode = OIDC_ISSUER === '' ? 'off' : 'oidc';
+// The desktop shell signs its own player in to the official server: its bridge's `accountToken`
+// verb, kept only for an official page running in the shell. Every other page has none, whatever
+// its bridge holds.
+export const SHELL_ACCOUNT: (() => unknown) | undefined =
+  DESKTOP_SHELL && TARGET_KIND === 'official' ? readShellHost(globalThis).accountToken : undefined;
+// Sign-in goes through the shell where it offers its account. Otherwise it is on only where
+// OIDC_ISSUER holds an issuer: a server we operate whose build names one. Off, `connect` builds no
+// OIDC client and sends no account token: the one sign-in a page can still make is for a world's
+// ticket (`WORLD_ACCESS` in main.ts), and its token never reaches `connect`.
+export const SIGN_IN_MODE: SignInMode =
+  SHELL_ACCOUNT !== undefined ? 'shell' : OIDC_ISSUER === '' ? 'off' : 'oidc';
 // The official server admits no player without an account, so a build that can sign in sends it no
-// join before one connects. A `test` server may be open: there the connection learns the same
-// from the first join the server refuses (net/connection.ts `accountRequired`).
-export const ACCOUNT_REQUIRED = TARGET_KIND === 'official' && SIGN_IN_MODE === 'oidc';
+// join before one connects, and neither does a desktop page, which has no anonymous play there
+// even when it has no way to sign in. A `test` server may be open: there the connection learns
+// the same from the first join the server refuses (net/connection.ts `accountRequired`).
+export const ACCOUNT_REQUIRED =
+  TARGET_KIND === 'official' && (DESKTOP_SHELL || SIGN_IN_MODE !== 'off');
 
 export const ZONE_ID = 0;
 

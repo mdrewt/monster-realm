@@ -16,6 +16,7 @@ import {
   type ClaimEvent,
   type ClaimModelState,
   claimStep,
+  shellSignInOffer,
   signInOffer,
 } from '../ui/claimModel';
 import { assembleExportBundle, type ExportAssembly } from '../ui/exportAssembly';
@@ -43,17 +44,21 @@ import {
   sessionStep,
 } from '../ui/sessionModel';
 import { reduceErrorMessage } from '../ui/statusModel';
-import { DB, DELETION_GRACE_MS_DEFAULT, OIDC_ISSUER, URI } from './config';
+import { DB, DELETION_GRACE_MS_DEFAULT, OIDC_ISSUER, SIGN_IN_MODE, URI } from './config';
 import { announceNow, reportError } from './feedback';
 import { frameOpenOf, openFrame } from './frames';
 import { conn, identity, store } from './session';
 import { claimView, privacyView, profileView, renameView, sessionView } from './views';
 
-// The Account section's Sign In offer takes the same issuer `connect` gets (shell/config.ts).
-export const SIGN_IN_OFFER = signInOffer(
-  OIDC_ISSUER,
-  (import.meta.env.VITE_MR_OIDC_PROVIDER_NAME as string | undefined) ?? '',
-);
+// The Account section's Sign In offer takes the same issuer `connect` gets (shell/config.ts);
+// where the desktop shell signs its player in, the offer is the shell's.
+export const SIGN_IN_OFFER =
+  SIGN_IN_MODE === 'shell'
+    ? shellSignInOffer()
+    : signInOffer(
+        OIDC_ISSUER,
+        (import.meta.env.VITE_MR_OIDC_PROVIDER_NAME as string | undefined) ?? '',
+      );
 
 // The pure model states behind Profile's Account section and the session-lifecycle overlay.
 let claimModelState: ClaimModelState = CLAIM_INITIAL;

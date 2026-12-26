@@ -13,9 +13,12 @@ export const SHELL_HOST_GLOBAL = '__MR_SHELL_HOST__';
 export interface ShellHost {
   readonly openExternal?: (url: string) => unknown;
   readonly saveFile?: (file: SavedFile) => unknown;
+  /** The account token of the player the shell signed in; what it answers is read by
+   *  `net/credentialDecision.ts` `shellAccountOutcome`. */
+  readonly accountToken?: () => unknown;
 }
 
-const VERBS = ['openExternal', 'saveFile'] as const;
+const VERBS = ['openExternal', 'saveFile', 'accountToken'] as const;
 
 /**
  * The bridge of `host`: its own `__MR_SHELL_HOST__` property, read once. `{}` when `host` has
