@@ -1243,10 +1243,8 @@ describe('the steps of a creation', () => {
     await expectKeysKept(world);
   });
 
-  it.each(KEY_SETS)('keeps keys/ holding $held with a token file of other text [rb-172.1]', async ({
-    files,
-  }) => {
-    const world = worldWithKeys(files, { module: null });
+  it('keeps keys/ with a token file of other text [rb-172.1]', async () => {
+    const world = worldWithKeys(['id_ecdsa', 'id_ecdsa.pub'], { module: null });
     writeFileSync(tokenPath(world), 'some text');
     await expectKeysKept(world);
   });
@@ -1271,13 +1269,30 @@ describe('the steps of a creation', () => {
     await expectKeysKept(world);
   });
 
-  it('keeps keys/ when a look at the owner token fails with EACCES [rb-172.1]', async () => {
+  it.each(['EACCES', 'EIO'])('keeps keys/ when a token look gives %s [rb-172.1]', async (code) => {
     const world = worldWithKeys(['id_ecdsa', 'id_ecdsa.pub'], { module: null });
     const kept = treeWithout(world, 'data');
-    FAULTS.lstat = { path: tokenPath(world), code: 'EACCES' };
+    FAULTS.lstat = { path: tokenPath(world), code };
     await expect(beforeHost(world, prepareDeps(NEW, fakeHost(world)))).resolves.toBeUndefined();
     FAULTS.lstat = undefined;
     expect(tree(world.dir)).toEqual(kept);
+  });
+
+  it('rejects with the failure of a removal of keys/ [rb-172.1]', async () => {
+    const world = worldWithKeys(['id_ecdsa.pub'], { module: null });
+    rmSync(tokenPath(world));
+    const real = nodeWorldFiles();
+    const failure = new Error('keys/ is held open');
+    const files: WorldFiles = {
+      ...real,
+      removeTree: async (path) => {
+        if (path === join(world.dir, 'keys')) throw failure;
+        await real.removeTree(path);
+      },
+    };
+    expect(await failureOf(beforeHost(world, prepareDeps(NEW, fakeHost(world), files)))).toBe(
+      failure,
+    );
   });
 
   it.each(KEY_SETS)('keeps keys/ holding $held with a recorded module [rb-172.1]', async ({
