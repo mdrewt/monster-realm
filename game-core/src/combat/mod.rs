@@ -11,17 +11,15 @@
 //! - `types`      — value objects (`BattleMonster`, `BattleState`, `BattleEvent`, …)
 //! - `type_chart` — `TypeChart` lookup struct
 //! - `damage`     — damage formula (`calc_damage`) and accuracy check
-//! - `resolve`    — turn resolution (`resolve_turn`, `resolve_full_turn`, `resolve_enemy_turn`, …)
+//! - `resolve`    — turn resolution (`resolve_turn`, `resolve_full_turn`)
 //! - `status`     — per-monster status conditions, DoT, action-block rules (exhaustive-match OCP gate)
 //! - `ability`    — passive per-species ability rules
-//! - `ai`         — enemy AI skill picker (`pick_best_skill`)
 //! - `xp`         — XP reward and level-up (`battle_xp_reward`, `apply_xp_gain`)
 //! - `pvp`        — pure PvP orchestration rules: the forfeit outcome and the challenge TTL
 
 pub mod ability;
 #[cfg(test)]
 pub mod ability_tests;
-pub mod ai;
 #[cfg(test)]
 pub mod battle_0hp_tests;
 #[cfg(test)]
@@ -42,10 +40,9 @@ pub mod xp;
 pub use ability::{
     apply_ability_modifiers, apply_entry_ability, AbilityEffect, AbilityStore, StatusKind,
 };
-pub use ai::pick_best_skill;
 pub use damage::{accuracy_check, calc_damage};
 pub use pvp::{is_challenge_stale, pvp_forfeit_outcome, CHALLENGE_TTL_MS};
-pub use resolve::{resolve_enemy_turn, resolve_full_turn, resolve_player_swap, resolve_turn};
+pub use resolve::{resolve_full_turn, resolve_turn};
 pub use status::{
     apply_post_turn_effects, apply_pre_turn_effects, tick_status, BattleStatusStore, StatusVariance,
 };

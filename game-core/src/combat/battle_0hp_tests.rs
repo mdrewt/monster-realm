@@ -559,7 +559,7 @@ fn a_zero_hp_active_state_self_repairs_and_never_becomes_a_fixpoint() {
 ///
 /// This is the atomic mechanism the self-repair test above depends on, pinned
 /// on its own so a regression is attributed precisely. It also pins the
-/// Faint→Switch **adjacency** invariant: the outer resolvers detect
+/// Faint→Switch **adjacency** invariant: `resolve_full_turn` detects
 /// KO auto-switches by scanning the event stream with `windows(2)` in
 /// `apply_ko_switch_entry_abilities`, so inserting any event between the pair
 /// silently stops entry abilities firing on the switched-in monster.

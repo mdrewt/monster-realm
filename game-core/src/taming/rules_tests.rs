@@ -1402,7 +1402,7 @@ pub mod recruit_hardening {
     // ---------------------------------------------------------------------------
     // FINDING 7 (MED): The on-fail wild counterattack creates a grinding exploit.
     //
-    // When attempt_recruit fails, the wild strikes back via resolve_enemy_turn.
+    // A failed recruit attempt consumes the turn, and the wild acts on its own turn.
     // A player can:
     //   1. Weaken the wild to near-0 HP for ~100% recruit chance.
     //   2. Call attempt_recruit repeatedly.

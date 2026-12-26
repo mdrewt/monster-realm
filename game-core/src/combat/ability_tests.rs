@@ -1267,8 +1267,6 @@ pub mod content_wiring {
     /// `max_hp / denom` (= 100 / 4 = 25).
     ///
     /// Kills:
-    /// - A `resolve_player_swap` that omits the `apply_entry_ability` call — Sproutlet
-    ///   enters at the same HP it had when switched in, never regaining the on-entry heal.
     /// - An EntryHeal impl with the wrong denom (e.g. 8 → heals 12 instead of 25).
     /// - An `apply_entry_ability` that checks SideB but not SideA.
     #[test]
