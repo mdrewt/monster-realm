@@ -1095,7 +1095,7 @@ async function startPebble(
           PATH: process.env.PATH,
           PEBBLE_VA_NOSLEEP: '1',
           // At 0 Pebble still reuses a valid authorization for about 1 later order in 100, and no
-          // value means never: a test that needs a later order refused restarts it.
+          // value means never: a test that needs a later order refused must not ask this process.
           PEBBLE_AUTHZREUSE: '0',
           ...(alwaysValid ? { PEBBLE_VA_ALWAYS_VALID: '1' } : {}),
         },
