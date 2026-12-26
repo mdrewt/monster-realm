@@ -1146,6 +1146,8 @@ interface Upstream {
   readonly upgrades: readonly Seen[];
   /** The connections to it that are open now. */
   readonly open: ReadonlySet<net.Socket>;
+  /** How many connections were ever made to it. */
+  connections(): number;
   /** Every byte that arrived after an upgrade request. */
   received(): Buffer;
 }
@@ -1213,7 +1215,9 @@ async function standInHost(script: UpstreamScript = {}): Promise<Upstream> {
     requests.push(seen(request));
     (script.onRequest ?? answerRequest)(request, response);
   });
+  let connections = 0;
   server.on('connection', (socket: net.Socket) => {
+    connections += 1;
     open.add(socket);
     socket.on('error', () => undefined);
     socket.on('close', () => {
@@ -1242,6 +1246,7 @@ async function standInHost(script: UpstreamScript = {}): Promise<Upstream> {
     requests,
     upgrades,
     open,
+    connections: () => connections,
     received: () => Buffer.concat(bytes),
   };
 }
@@ -1252,7 +1257,10 @@ interface OpenGate {
   listenBeyond(options: BeyondOptions): Promise<BeyondListener>;
 }
 
-async function openGate(host: Endpoint, options: Partial<GateOptions> = {}): Promise<OpenGate> {
+async function openGate(
+  host: GateOptions['host'],
+  options: Partial<GateOptions> = {},
+): Promise<OpenGate> {
   const port = options.port ?? (await freePort());
   const gate = await startGate({ origin: APP_ORIGIN, db: DB, host, ...options, port });
   let closing: Promise<void> | undefined;
@@ -1641,6 +1649,54 @@ describe('startGate, WebSocket upgrades', () => {
       expect(client.closed()).toBe(true);
     });
     expect(client.text()).toMatch(/^HTTP\/1\.1 502 /);
+  });
+});
+
+describe('startGate, a host that is asked for at each request', () => {
+  it('[lpw-50.2] forwards each request to the host named then', async () => {
+    const [first, second] = [await standInHost(), await standInHost()];
+    let current = first.endpoint;
+    const gate = await openGate(() => current);
+    expect((await ask(gate.port, 'GET', '/v1/ping')).status).toBe(200);
+    expect([first.connections(), second.connections()]).toEqual([1, 0]);
+    current = second.endpoint;
+    expect((await ask(gate.port, 'GET', '/v1/ping')).status).toBe(200);
+    await upgraded(gate.port);
+    expect([second.requests.length, second.upgrades.length]).toEqual([1, 1]);
+    expect(first.connections()).toBe(1);
+  });
+
+  it.each<{ label: string; send: (port: number) => Promise<string> }>([
+    {
+      label: 'a ping',
+      send: async (port) => String((await ask(port, 'GET', '/v1/ping')).status),
+    },
+    {
+      label: 'a token exchange',
+      send: async (port) => {
+        const authorized = { Authorization: `Bearer ${GOOD}` };
+        return String((await ask(port, 'POST', EXCHANGE_PATH, authorized)).status);
+      },
+    },
+    {
+      label: 'an upgrade',
+      send: async (port) => {
+        const client = await connect(port);
+        client.socket.write(upgradeText(port));
+        await soon(() => {
+          expect(client.closed()).toBe(true);
+        });
+        return client.text().split(' ')[1] ?? '';
+      },
+    },
+  ])('[lpw-50.2] answers $label with 502 while none is named', async ({ send }) => {
+    const host = await standInHost();
+    let current: Endpoint | undefined = host.endpoint;
+    const gate = await openGate(() => current);
+    expect((await ask(gate.port, 'GET', '/v1/ping')).status).toBe(200);
+    current = undefined;
+    expect(await send(gate.port)).toBe('502');
+    expect(host.connections()).toBe(1);
   });
 });
 

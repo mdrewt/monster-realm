@@ -1,6 +1,7 @@
 // The bundled host: the files of a world directory, how a process is identified, and the order in
 // which a world is opened, refused and closed.
 import { type ChildProcess, spawn } from 'node:child_process';
+import { generateKeyPairSync, type KeyObject, sign, verify } from 'node:crypto';
 import { once } from 'node:events';
 import {
   chmodSync,
@@ -9,6 +10,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -25,6 +27,8 @@ import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveConnectionConfig } from '../../../client/src/net/connectionConfig';
 import {
+  CHROMIUM_RESTRICTED,
+  freeInternalPort,
   type HostChild,
   type HostDeps,
   hostArguments,
@@ -48,16 +52,21 @@ import {
   windowsIdentity,
   worldUri,
 } from './host';
-import type { Endpoint } from './hostGate';
+import type { Endpoint, GateOptions } from './hostGate';
 
-const WORLD: World = { db: 'my-world', port: 40999 };
+const HOST_AT = { address: '127.0.0.1', port: 40123 };
+/** A world made before internal ports were recorded. */
+const EARLIER_WORLD: World = { db: 'my-world', port: 40999 };
+const WORLD: World = { ...EARLIER_WORLD, internalPort: HOST_AT.port };
+/** The ports the fake `internalPort` gives, in order. */
+const ALTERNATIVES = [40201, 40202, 40203, 40204];
+const ALTERNATIVE_AT = { address: '127.0.0.1', port: ALTERNATIVES[0] };
 const ORIGIN = 'mr://app';
 const BINARY = '/opt/game/spacetimedb-standalone';
-const HOST_AT = { address: '127.44.5.6', port: 40123 };
 const GATE_AT = { address: '127.0.0.1', port: WORLD.port };
 const PING = '/v1/ping';
 const PUBLIC_KEY = '/v1/identity/public-key';
-const PEM = '-----BEGIN PUBLIC KEY-----\nMFkwEwYH\n-----END PUBLIC KEY-----';
+const NOT_THE_HOST = "another program answers at the host's address";
 const FRESH_CONFIG = '[module-http]\nenabled = true\n';
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -76,6 +85,56 @@ function temporaryDirectory(): string {
 
 const soon = (check: () => void): Promise<void> =>
   vi.waitFor(check, { timeout: 3_000, interval: 5 });
+
+// --- the world's key and the tokens it signs --------------------------------------------------
+
+const worldKey = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+const otherKey = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+const PEM = worldKey.publicKey.export({ type: 'spki', format: 'pem' }).toString().trim();
+
+/** The two key files a host writes into a world that has none. */
+function writeKeys(dir: string): void {
+  const keys = join(dir, 'keys');
+  mkdirSync(keys, { recursive: true });
+  const privatePem = worldKey.privateKey.export({ type: 'pkcs8', format: 'pem' });
+  writeFileSync(join(keys, 'id_ecdsa'), privatePem, { mode: 0o600 });
+  writeFileSync(join(keys, 'id_ecdsa.pub'), `${PEM}\n`);
+}
+
+function signed(key: KeyObject, claims: object): string {
+  const part = (value: object): string => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const text = `${part({ typ: 'JWT', alg: 'ES256' })}.${part(claims)}`;
+  const signature = sign('sha256', Buffer.from(text), { key, dsaEncoding: 'ieee-p1363' });
+  return `${text}.${signature.toString('base64url')}`;
+}
+
+/** Whether the world's key signed `token`. */
+function signedByWorld(token: string): boolean {
+  const [header, payload, signature = ''] = token.split('.');
+  return verify(
+    'sha256',
+    Buffer.from(`${header}.${payload}`),
+    { key: worldKey.publicKey, dsaEncoding: 'ieee-p1363' },
+    Buffer.from(signature, 'base64url'),
+  );
+}
+
+/** Part `index` of a token: 0 is its header, 1 its claims. */
+const partOf = (token: string, index: number): Record<string, unknown> =>
+  JSON.parse(Buffer.from(token.split('.')[index] ?? '', 'base64url').toString()) as Record<
+    string,
+    unknown
+  >;
+
+/** The claims a host answers a token of `sub` with. */
+const hostClaims = (sub: unknown): object => ({
+  hex_identity: 'c2'.repeat(32),
+  sub,
+  iss: 'localhost',
+  aud: [],
+  iat: 1_790_000_000,
+  exp: 1_790_000_060,
+});
 
 // --- the world file ---------------------------------------------------------------------------
 
@@ -110,6 +169,26 @@ describe('parseWorld', () => {
   ])('[lpw-12.1] refuses $label', ({ text }) => {
     expect(() => parseWorld(text)).toThrow(/./);
   });
+
+  it.each([1024, 65_535])('[lpw-50.3] reads a world with the internal port %i', (internalPort) => {
+    const world = { db: 'w', port: 40999, internalPort };
+    expect(parseWorld(JSON.stringify(world))).toEqual(world);
+  });
+
+  it.each([
+    { label: 'internal port 1023', world: { db: 'w', port: 40999, internalPort: 1023 } },
+    { label: 'internal port 65536', world: { db: 'w', port: 40999, internalPort: 65_536 } },
+    { label: 'a fractional internal port', world: { db: 'w', port: 40999, internalPort: 6679.5 } },
+    { label: 'an internal port as text', world: { db: 'w', port: 40999, internalPort: '6679' } },
+    { label: 'a null internal port', world: { db: 'w', port: 40999, internalPort: null } },
+    { label: 'an internal port and no port', world: { db: 'w', internalPort: 6679 } },
+    {
+      label: 'an extra key beside an internal port',
+      world: { db: 'w', port: 40999, internalPort: 6679, host: 'x' },
+    },
+  ])('[lpw-50.3] refuses $label', ({ world }) => {
+    expect(() => parseWorld(JSON.stringify(world))).toThrow(/./);
+  });
 });
 
 describe('the address and document of a hosted world', () => {
@@ -143,7 +222,7 @@ describe('hostArguments', () => {
       '--jwt-key-dir',
       join('/worlds/one', 'keys'),
       '--listen-addr',
-      '127.44.5.6:40123',
+      '127.0.0.1:40123',
       '--non-interactive',
     ]);
   });
@@ -480,31 +559,70 @@ const refuseConnection = async (): Promise<Answer> => {
   throw new Error('connect ECONNREFUSED (test)');
 };
 
+/** The answer that carries `token`. */
+const tokenAnswer = (token: string): Answer => ({ status: 200, body: JSON.stringify({ token }) });
+
+/** What the world's own host answers a token with. */
+const genuineAnswer = async (token: string): Promise<Answer> =>
+  signedByWorld(token)
+    ? tokenAnswer(signed(worldKey.privateKey, hostClaims(partOf(token, 1).sub)))
+    : { status: 401, body: 'invalid token' };
+
 const RECORDED_PID = 4242;
 const CHILD_PID = 777;
 const RECORDED: ProcessIdentity = { executable: BINARY, startedAt: 'boot:100' };
-const CHILD: ProcessIdentity = { executable: BINARY, startedAt: 'boot:900' };
+/** The nth child a rig spawns, counted from 0, has the pid `CHILD_PID + n`. */
+const childIdentity = (n: number): ProcessIdentity => ({
+  executable: BINARY,
+  startedAt: `boot:${900 + n}`,
+});
+const CHILD = childIdentity(0);
 const RECORD_TEXT = JSON.stringify({ pid: RECORDED_PID, ...RECORDED });
 
+/** What a host that cannot bind its port exits with. */
+const takenText = (port: number): string =>
+  `exit code 1: Error: Port ${port} is already in use. Please free up the port or specify a different port with --listen-addr.`;
+
 interface FakeChild extends HostChild {
+  /** Where it was told to listen. */
+  readonly at: Endpoint;
   exit(text: string): void;
   hasExited(): boolean;
 }
 
+/** A program that is no child of the shell and holds a port. */
+interface Program {
+  ping(): Promise<Answer>;
+  publicKey(): Promise<Answer>;
+  exchange(token: string): Promise<Answer>;
+}
+
+const SILENT: Program = {
+  ping: refuseConnection,
+  publicKey: refuseConnection,
+  exchange: refuseConnection,
+};
+
 /** What the fake dependencies answer; a test replaces the parts it is about. */
 interface Script {
+  /** The pid of the first child; `undefined` when the binary cannot be started. */
   childPid: number | undefined;
   /** The processes `identify` can name. */
   readonly processes: Map<number, ProcessIdentity>;
-  /** Whether the spawned host writes its public key file. */
+  /** The other programs of this computer, by port. */
+  readonly programs: Map<number, Program>;
+  /** Whether the spawned host writes its key files. */
   writesKey: boolean;
   startGate: () => Promise<void>;
+  portFree: (port: number) => Promise<boolean>;
+  internalPort: (except: readonly number[]) => Promise<number>;
   /** The host's answer to the nth ping, counted from 1. */
   hostPing: (n: number) => Promise<Answer>;
   publicKey: () => Promise<Answer>;
+  exchange: (token: string) => Promise<Answer>;
   gatePing: () => Promise<Answer>;
   onSpawn: () => void;
-  onChildSignal: (signal: string) => void;
+  onChildSignal: (signal: string, child: FakeChild) => void;
   onKill: (pid: number, signal: string) => void;
   onSleep: () => void;
 }
@@ -513,11 +631,19 @@ interface Rig {
   readonly dir: string;
   readonly deps: HostDeps;
   readonly script: Script;
+  /** The last child spawned. */
   readonly child: FakeChild;
+  readonly children: readonly FakeChild[];
   /** Every dependency call in order, `sleep` left out. */
   readonly log: readonly (readonly unknown[])[];
   readonly sleeps: readonly number[];
+  /** Every token sent to the host's token route. */
+  readonly tokens: readonly string[];
   calls(name: string): (readonly unknown[])[];
+  /** How often a child was spawned while another ran. */
+  overlaps(): number;
+  /** Where the last gate forwards to now. */
+  gateHost(): Endpoint | undefined;
   /** The text of `host.json`, or `undefined` when there is none. */
   record(): string | undefined;
 }
@@ -527,47 +653,88 @@ function rig(worldText: string | undefined = JSON.stringify(WORLD)): Rig {
   if (worldText !== undefined) writeFileSync(join(dir, 'world.json'), worldText);
   const log: (readonly unknown[])[] = [];
   const sleeps: number[] = [];
+  const tokens: string[] = [];
+  const children: FakeChild[] = [];
   let pings = 0;
-  let exited = false;
-  let settle: (text: string) => void = () => undefined;
-  const exit = (text: string): void => {
-    exited = true;
-    settle(text);
-  };
+  let overlaps = 0;
+  let gateOptions: GateOptions | undefined;
   const script: Script = {
     childPid: CHILD_PID,
-    processes: new Map([[CHILD_PID, CHILD]]),
+    processes: new Map([0, 1, 2, 3].map((n) => [CHILD_PID + n, childIdentity(n)])),
+    programs: new Map(),
     writesKey: true,
     startGate: async () => undefined,
+    portFree: async (port) =>
+      !script.programs.has(port) &&
+      !children.some((child) => child.at.port === port && !child.hasExited()),
+    internalPort: async (except) => {
+      const port = ALTERNATIVES.find((one) => !except.includes(one) && !script.programs.has(one));
+      if (port === undefined) throw new Error('no port is left (test)');
+      return port;
+    },
     hostPing: async () => OK,
     publicKey: async () => KEY_ANSWER,
+    exchange: genuineAnswer,
     gatePing: async () => OK,
     onSpawn: () => undefined,
-    onChildSignal: (signal) => exit(`stopped by ${signal}`),
+    onChildSignal: (signal, child) => child.exit(`stopped by ${signal}`),
     onKill: () => undefined,
     onSleep: () => undefined,
   };
-  const child: FakeChild = {
-    get pid() {
-      return script.childPid;
-    },
-    exited: new Promise<string>((resolve) => {
-      settle = resolve;
-    }),
-    kill: (signal) => {
-      log.push(['child.kill', signal]);
-      script.onChildSignal(signal);
-    },
-    exit,
-    hasExited: () => exited,
+  const newChild = (args: readonly string[]): FakeChild => {
+    const [address = '', port] = (args[args.indexOf('--listen-addr') + 1] ?? '').split(':');
+    const pid = script.childPid === undefined ? undefined : script.childPid + children.length;
+    let exited = false;
+    let settle: (text: string) => void = () => undefined;
+    const child: FakeChild = {
+      pid,
+      at: { address, port: Number(port) },
+      exited: new Promise<string>((resolve) => {
+        settle = resolve;
+      }),
+      kill: (signal) => {
+        log.push(['child.kill', signal]);
+        script.onChildSignal(signal, child);
+      },
+      exit: (text) => {
+        exited = true;
+        settle(text);
+      },
+      hasExited: () => exited,
+    };
+    return child;
+  };
+  const lastChild = (): FakeChild => {
+    const child = children.at(-1);
+    if (child === undefined) throw new Error('no child was spawned');
+    return child;
+  };
+  const gateHost = (): Endpoint | undefined => {
+    if (typeof gateOptions?.host !== 'function') throw new Error('the gate has no host function');
+    return gateOptions.host();
+  };
+  /** What listens at `endpoint` beside the gate: another program, or the last child. */
+  const programAt = (endpoint: Endpoint): Program => {
+    const program = script.programs.get(endpoint.port);
+    if (program !== undefined) return program;
+    const at = children.at(-1)?.at;
+    if (at?.address !== endpoint.address || at.port !== endpoint.port) return SILENT;
+    return {
+      ping: () => {
+        pings += 1;
+        return script.hostPing(pings);
+      },
+      publicKey: () => script.publicKey(),
+      exchange: (token) => script.exchange(token),
+    };
   };
   const deps: HostDeps = {
     spawn: (binary, args) => {
       log.push(['spawn', binary, args]);
-      if (script.writesKey) {
-        mkdirSync(join(dir, 'keys'), { recursive: true });
-        writeFileSync(join(dir, 'keys', 'id_ecdsa.pub'), `${PEM}\n`);
-      }
+      if (children.some((child) => !child.hasExited())) overlaps += 1;
+      const child = newChild(args);
+      children.push(child);
+      if (script.writesKey && !existsSync(join(dir, 'keys', 'id_ecdsa'))) writeKeys(dir);
       script.onSpawn();
       return child;
     },
@@ -579,13 +746,18 @@ function rig(worldText: string | undefined = JSON.stringify(WORLD)): Rig {
       log.push(['kill', pid, signal]);
       script.onKill(pid, signal);
     },
-    freeEndpoint: async () => {
-      log.push(['freeEndpoint']);
-      return HOST_AT;
+    portFree: (port) => {
+      log.push(['portFree', port]);
+      return script.portFree(port);
+    },
+    internalPort: (except) => {
+      log.push(['internalPort', [...except]]);
+      return script.internalPort(except);
     },
     startGate: async (options) => {
       log.push(['startGate', options]);
       await script.startGate();
+      gateOptions = options;
       return {
         close: async () => {
           log.push(['gate.close']);
@@ -594,10 +766,16 @@ function rig(worldText: string | undefined = JSON.stringify(WORLD)): Rig {
     },
     get: async (endpoint, path) => {
       log.push(['get', endpoint, path]);
-      if (endpoint.address === GATE_AT.address) return script.gatePing();
-      if (path === PUBLIC_KEY) return script.publicKey();
-      pings += 1;
-      return script.hostPing(pings);
+      if (endpoint.port === GATE_AT.port) {
+        return gateHost() === undefined ? { status: 502, body: '' } : script.gatePing();
+      }
+      const program = programAt(endpoint);
+      return path === PUBLIC_KEY ? program.publicKey() : program.ping();
+    },
+    exchange: async (host, token) => {
+      log.push(['exchange', host]);
+      tokens.push(token);
+      return programAt(host).exchange(token);
     },
     sleep: async (ms) => {
       sleeps.push(ms);
@@ -612,10 +790,16 @@ function rig(worldText: string | undefined = JSON.stringify(WORLD)): Rig {
     dir,
     deps,
     script,
-    child,
+    get child() {
+      return lastChild();
+    },
+    children,
     log,
     sleeps,
+    tokens,
     calls: (name) => log.filter(([called]) => called === name),
+    overlaps: () => overlaps,
+    gateHost,
     record: () => (existsSync(recordPath) ? readFileSync(recordPath, 'utf8') : undefined),
   };
 }
@@ -628,11 +812,19 @@ function rigWithRecordedHost(): Rig {
   return r;
 }
 
-function open(r: Rig): OpeningWorld {
-  const opening = openWorld(r.dir, BINARY, ORIGIN, r.deps);
+function open(
+  r: Rig,
+  { deps = r.deps, steps }: { readonly deps?: HostDeps; readonly steps?: OpenSteps } = {},
+): OpeningWorld {
+  const opening = openWorld(r.dir, BINARY, ORIGIN, deps, steps);
   opening.opened.catch(() => undefined);
   return opening;
 }
+
+/** The address each child was told to listen at, in order. */
+const listenedAt = (r: Rig): Endpoint[] => r.children.map(({ at }) => at);
+
+const worldText = (r: Rig): string => readFileSync(join(r.dir, 'world.json'), 'utf8');
 
 /** What the player is told; fails unless `opened` rejected with a `WorldRefusal`. */
 async function refusalMessage(opening: OpeningWorld): Promise<string> {
@@ -647,12 +839,13 @@ async function refusalMessage(opening: OpeningWorld): Promise<string> {
   return outcome.message;
 }
 
-/** Once `ended` resolves: the gate closed once, the child told to stop and gone, no record. */
+/** Once `ended` resolves: the gate closed once, the child told to stop, no child left, no record. */
 async function expectStopped(r: Rig, opening: OpeningWorld): Promise<void> {
   await opening.ended;
   expect(r.calls('gate.close')).toHaveLength(1);
   expect(r.calls('child.kill')[0]).toEqual(['child.kill', 'SIGTERM']);
   expect(r.child.hasExited()).toBe(true);
+  expect(r.children.filter((child) => !child.hasExited())).toEqual([]);
   expect(r.record()).toBeUndefined();
 }
 
@@ -684,13 +877,14 @@ describe('openWorld, opening', () => {
     answerGate(OK);
     expect(await opening.opened).toEqual(WORLD);
     expect(r.log.filter(([name]) => name !== 'identify')).toEqual([
-      ['freeEndpoint'],
-      ['startGate', { port: WORLD.port, origin: ORIGIN, db: WORLD.db, host: HOST_AT }],
+      ['startGate', { port: WORLD.port, origin: ORIGIN, db: WORLD.db, host: expect.any(Function) }],
+      ['portFree', HOST_AT.port],
       ['spawn', BINARY, hostArguments(r.dir, HOST_AT)],
       ['get', HOST_AT, PING],
       ['get', HOST_AT, PING],
       ['get', HOST_AT, PING],
       ['get', HOST_AT, PUBLIC_KEY],
+      ['exchange', HOST_AT],
       ['get', GATE_AT, PING],
     ]);
   });
@@ -737,7 +931,7 @@ describe('openWorld, opening', () => {
     const r = rig();
     r.script.publicKey = publicKey;
     const opening = open(r);
-    await refusalMessage(opening);
+    expect(await refusalMessage(opening)).toBe(NOT_THE_HOST);
     await expectStopped(r, opening);
     expect(r.calls('get')).not.toContainEqual(['get', GATE_AT, PING]);
   });
@@ -1055,23 +1249,451 @@ describe('openWorld, a taken port', () => {
     const opening = open(r);
     expect(await refusalMessage(opening)).toContain(String(WORLD.port));
     await opening.ended;
-    expect(r.log.map(([name]) => name)).toEqual(['freeEndpoint', 'startGate']);
+    expect(r.log.map(([name]) => name)).toEqual(['startGate']);
     expect(r.record()).toBe(RECORD_TEXT);
     expect(existsSync(join(r.dir, 'data'))).toBe(false);
   });
+});
 
-  it("[lpw-12.6] says why when the host's own port is taken, and leaves nothing", async () => {
+// --- the host's own port ----------------------------------------------------------------------
+
+describe('openWorld, the internal port', () => {
+  it('[lpw-50.1] starts the host at the recorded port of 127.0.0.1 at every open', async () => {
     const r = rig();
-    const text = 'exit code 1: Error: Port 40123 is already in use';
-    r.script.hostPing = refuseConnection;
+    for (let i = 0; i < 2; i++) {
+      const opening = open(r);
+      expect(await opening.opened).toEqual(WORLD);
+      await opening.close();
+    }
+    expect(listenedAt(r)).toEqual([HOST_AT, HOST_AT]);
+    expect(r.calls('internalPort')).toEqual([]);
+  });
+
+  it('[lpw-50.5] asks for the port once the recorded host is gone, and starts on it', async () => {
+    const r = rigWithRecordedHost();
+    r.script.portFree = async () => !r.script.processes.has(RECORDED_PID);
+    let polls = 0;
+    r.script.onSleep = () => {
+      polls += 1;
+      if (polls === 3) r.script.processes.delete(RECORDED_PID);
+    };
+    expect(await open(r).opened).toEqual(WORLD);
+    expect(r.calls('kill')).toEqual([['kill', RECORDED_PID, 'SIGTERM']]);
+    expect(listenedAt(r)).toEqual([HOST_AT]);
+    expect(r.calls('internalPort')).toEqual([]);
+  });
+
+  it('[lpw-50.2] opens on another port beside a program that holds it, changing neither', async () => {
+    const text = `{ "db": "${WORLD.db}", "port": ${WORLD.port}, "internalPort": ${HOST_AT.port} }\n`;
+    const r = rig(text);
+    r.script.programs.set(HOST_AT.port, SILENT);
+    expect(await open(r).opened).toEqual(WORLD);
+    expect(listenedAt(r)).toEqual([ALTERNATIVE_AT]);
+    expect(r.calls('internalPort')).toEqual([['internalPort', [HOST_AT.port]]]);
+    expect(r.gateHost()).toEqual(ALTERNATIVE_AT);
+    expect(r.calls('kill')).toEqual([]);
+    expect(r.calls('child.kill')).toEqual([]);
+    expect(worldText(r)).toBe(text);
+  });
+
+  it('[lpw-50.2] tries the recorded port first at the open after an alternative', async () => {
+    const r = rig();
+    r.script.programs.set(HOST_AT.port, SILENT);
+    const first = open(r);
+    await first.opened;
+    await first.close();
+    r.script.programs.clear();
+    await open(r).opened;
+    expect(listenedAt(r)).toEqual([ALTERNATIVE_AT, HOST_AT]);
+  });
+
+  it.each([
+    { label: 'says the port is in use', text: takenText(HOST_AT.port), held: false },
+    {
+      label: 'says the address is in use',
+      text: 'exit code 1: Error: Address already in use (os error 98)',
+      held: false,
+    },
+    { label: 'says nothing, its port held', text: 'exit code 1', held: true },
+  ])('[lpw-50.2] starts another host when the first exits and $label', async ({ text, held }) => {
+    const r = rig();
     r.script.onSpawn = () => {
+      if (r.children.length > 1) return;
+      if (held) r.script.programs.set(HOST_AT.port, SILENT);
       r.child.exit(text);
     };
+    expect(await open(r).opened).toEqual(WORLD);
+    expect(listenedAt(r)).toEqual([HOST_AT, ALTERNATIVE_AT]);
+    expect(r.calls('internalPort')).toEqual([['internalPort', [HOST_AT.port]]]);
+    expect(r.overlaps()).toBe(0);
+    expect(worldText(r)).toBe(JSON.stringify(WORLD));
+  });
+
+  it('[lpw-50.2] records only the host that runs', async () => {
+    const r = rig();
+    let atExit: string | undefined;
+    let atSecond: string | undefined = 'no second host';
+    r.script.onSpawn = () => {
+      if (r.children.length === 1) r.script.programs.set(HOST_AT.port, SILENT);
+      else atSecond = r.record();
+    };
+    let polls = 0;
+    r.script.onSleep = () => {
+      polls += 1;
+      if (polls !== 3) return;
+      atExit = r.record();
+      r.child.exit(takenText(HOST_AT.port));
+    };
+    await open(r).opened;
+    expect(parseHostRecord(atExit ?? '')).toEqual({ pid: CHILD_PID, ...CHILD });
+    expect(atSecond).toBeUndefined();
+    expect(parseHostRecord(r.record() ?? '')).toEqual({ pid: CHILD_PID + 1, ...childIdentity(1) });
+  });
+
+  it('[lpw-50.2] refuses after four hosts that found their port taken, and leaves nothing', async () => {
+    const r = rig();
+    r.script.onSpawn = () => r.child.exit(takenText(r.child.at.port));
+    const opening = open(r);
+    expect(await refusalMessage(opening)).toContain(takenText(ALTERNATIVES[2]));
+    await opening.ended;
+    const tried = [HOST_AT.port, ...ALTERNATIVES.slice(0, 3)];
+    expect(listenedAt(r).map(({ port }) => port)).toEqual(tried);
+    expect(r.calls('internalPort')).toEqual(
+      [1, 2, 3].map((count) => ['internalPort', tried.slice(0, count)]),
+    );
+    expect(r.overlaps()).toBe(0);
+    expect(r.calls('gate.close')).toHaveLength(1);
+    expect(r.record()).toBeUndefined();
+  });
+
+  it.each([
+    { label: 'stops for another reason', pid: CHILD_PID, text: 'exit code 1: no such directory' },
+    { label: 'cannot be started', pid: undefined, text: 'spawn ENOENT' },
+  ])('[lpw-50.2] starts no other host when the first $label', async ({ pid, text }) => {
+    const r = rig();
+    r.script.childPid = pid;
+    r.script.onSpawn = () => r.child.exit(text);
     const opening = open(r);
     expect(await refusalMessage(opening)).toContain(text);
     await opening.ended;
+    expect(listenedAt(r)).toEqual([HOST_AT]);
     expect(r.calls('gate.close')).toHaveLength(1);
     expect(r.record()).toBeUndefined();
+  });
+});
+
+describe('openWorld, a world with no internal port on record', () => {
+  /** Every file under `dir` but its world file, with its text. */
+  const otherFiles = (dir: string): Record<string, string> =>
+    Object.fromEntries(
+      readdirSync(dir, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile() && entry.name !== 'world.json')
+        .map((entry) => join(entry.parentPath, entry.name))
+        .map((path) => [path, readFileSync(path, 'utf8')]),
+    );
+
+  it('[lpw-50.3] is given one, changing nothing else, and keeps it', async () => {
+    const r = rig(JSON.stringify(EARLIER_WORLD));
+    writeKeys(r.dir);
+    writeConfig(r, FRESH_CONFIG);
+    writeFileSync(join(r.dir, 'data', 'program-bytes'), 'the module');
+    writeFileSync(join(r.dir, 'state.json'), '{"name":"w"}');
+    const before = otherFiles(r.dir);
+    const given = { ...EARLIER_WORLD, internalPort: ALTERNATIVE_AT.port };
+    for (let i = 0; i < 2; i++) {
+      const opening = open(r);
+      expect(await opening.opened).toEqual(given);
+      await opening.close();
+      expect(JSON.parse(worldText(r))).toEqual(given);
+      expect(otherFiles(r.dir)).toEqual(before);
+    }
+    expect(r.calls('internalPort')).toEqual([['internalPort', [WORLD.port]]]);
+    expect(listenedAt(r)).toEqual([ALTERNATIVE_AT, ALTERNATIVE_AT]);
+  });
+
+  it.each<{ label: string; arrange: (r: Rig) => OpenSteps }>([
+    {
+      label: 'beforeHost refuses',
+      arrange: () => ({
+        beforeHost: async () => {
+          throw new WorldRefusal('this build cannot (test)');
+        },
+      }),
+    },
+    {
+      label: "the world's own port is taken",
+      arrange: (r) => {
+        r.script.startGate = async () => {
+          throw Object.assign(new Error('taken'), { code: 'EADDRINUSE' });
+        };
+        return {};
+      },
+    },
+  ])('[lpw-50.3] is left as it was when $label', async ({ arrange }) => {
+    const r = rig(JSON.stringify(EARLIER_WORLD));
+    const opening = open(r, { steps: arrange(r) });
+    await refusalMessage(opening);
+    await opening.ended;
+    expect(worldText(r)).toBe(JSON.stringify(EARLIER_WORLD));
+    expect(r.calls('internalPort')).toEqual([]);
+  });
+});
+
+describe('openWorld, who is taken for the host', () => {
+  it("[lpw-50.2] asks with a new token of the world's key each time", async () => {
+    const r = rig();
+    for (let i = 0; i < 2; i++) {
+      const opening = open(r);
+      await opening.opened;
+      await opening.close();
+    }
+    expect(r.tokens).toHaveLength(2);
+    for (const token of r.tokens) {
+      expect(signedByWorld(token)).toBe(true);
+      expect(partOf(token, 0)).toMatchObject({ alg: 'ES256' });
+      expect(partOf(token, 1)).toStrictEqual({
+        sub: expect.stringMatching(/./),
+        iss: 'localhost',
+        aud: [],
+        iat: 0,
+      });
+    }
+    expect(new Set(r.tokens.map((token) => partOf(token, 1).sub)).size).toBe(2);
+  });
+
+  it('[lpw-50.2] gives the gate the host from its answer to its exit', async () => {
+    const r = rig();
+    let before: unknown = 'not asked';
+    r.script.exchange = (token) => {
+      before = r.gateHost();
+      return genuineAnswer(token);
+    };
+    const opening = open(r);
+    await opening.opened;
+    expect(before).toBeUndefined();
+    expect(r.gateHost()).toEqual(HOST_AT);
+    r.child.exit('exit code 101');
+    await opening.ended;
+    expect(r.gateHost()).toBeUndefined();
+  });
+
+  /** Another program that answers a ping, and the world's own public key unless told otherwise. */
+  const impostor = (
+    exchange: Program['exchange'],
+    publicKey: Program['publicKey'] = async () => KEY_ANSWER,
+  ): Program => ({ ping: async () => OK, publicKey, exchange });
+
+  const OLDER_TOKEN = signed(worldKey.privateKey, hostClaims('an older sub'));
+  const IMPOSTORS = [
+    { label: 'does not answer the challenge', program: impostor(refuseConnection) },
+    { label: 'echoes the token', program: impostor(async (token) => tokenAnswer(token)) },
+    { label: 'replays an older token', program: impostor(async () => tokenAnswer(OLDER_TOKEN)) },
+    {
+      label: 'signs with another key',
+      program: impostor(async (token) =>
+        tokenAnswer(signed(otherKey.privateKey, hostClaims(partOf(token, 1).sub))),
+      ),
+    },
+    {
+      label: 'gives another public key',
+      program: impostor(genuineAnswer, async () => ({ status: 200, body: 'another key' })),
+    },
+    {
+      label: 'answers the challenge with a 500',
+      program: impostor(async (token) => ({ ...(await genuineAnswer(token)), status: 500 })),
+    },
+  ];
+
+  it.each(
+    IMPOSTORS,
+  )('[lpw-50.2] is not a program that $label, and the world opens elsewhere', async ({
+    program,
+  }) => {
+    const r = rig();
+    r.script.onSpawn = () => {
+      if (r.children.length === 1) r.script.programs.set(HOST_AT.port, program);
+    };
+    const gateHosts: unknown[] = [];
+    r.script.onSleep = () => {
+      if (r.children.length > 1) return;
+      gateHosts.push(r.gateHost());
+      if (gateHosts.length === 3) r.child.exit(takenText(HOST_AT.port));
+    };
+    const withHost = vi.fn(async (_host: Endpoint) => undefined);
+    expect(await open(r, { steps: { withHost } }).opened).toEqual(WORLD);
+    expect(gateHosts).toEqual([undefined, undefined, undefined]);
+    expect(listenedAt(r)).toEqual([HOST_AT, ALTERNATIVE_AT]);
+    expect(withHost.mock.calls).toEqual([[ALTERNATIVE_AT]]);
+    expect(r.gateHost()).toEqual(ALTERNATIVE_AT);
+    // One ping through the gate, and it is the last thing that was asked.
+    expect(r.calls('get').filter(([, at]) => (at as Endpoint).port === GATE_AT.port)).toHaveLength(
+      1,
+    );
+    expect(r.log.at(-1)).toEqual(['get', GATE_AT, PING]);
+  });
+
+  it('[lpw-50.2] refuses after 200 answers of another program beside a host that stays', async () => {
+    const r = rig();
+    let answers = 0;
+    r.script.onSpawn = () => {
+      r.script.programs.set(HOST_AT.port, {
+        ...impostor(refuseConnection),
+        ping: async () => {
+          answers += 1;
+          return OK;
+        },
+      });
+    };
+    const withHost = vi.fn(async () => undefined);
+    const opening = open(r, { steps: { withHost } });
+    expect(await refusalMessage(opening)).toBe(NOT_THE_HOST);
+    await expectStopped(r, opening);
+    expect(answers).toBe(200);
+    expect(withHost).not.toHaveBeenCalled();
+    expect(r.children).toHaveLength(1);
+  });
+
+  it.each<{ label: string; arrange: (r: Rig, exit: () => void) => OpenSteps }>([
+    {
+      label: 'while it answers the challenge',
+      arrange: (r, exit) => {
+        r.script.exchange = (token) => {
+          exit();
+          return genuineAnswer(token);
+        };
+        return {};
+      },
+    },
+    {
+      label: 'after it answered the challenge',
+      arrange: (_r, exit) => ({ withHost: async () => exit() }),
+    },
+    {
+      label: 'during the ping through the gate',
+      arrange: (r, exit) => {
+        r.script.gatePing = async () => {
+          exit();
+          return OK;
+        };
+        return {};
+      },
+    },
+  ])('[lpw-50.2] refuses a host that exits $label', async ({ arrange }) => {
+    const r = rig();
+    const steps = arrange(r, () => r.child.exit('exit code 101'));
+    const opening = open(r, { steps });
+    await refusalMessage(opening);
+    await opening.ended;
+    expect(r.children).toHaveLength(1);
+    expect(r.calls('gate.close')).toHaveLength(1);
+    expect(r.gateHost()).toBeUndefined();
+    expect(r.record()).toBeUndefined();
+  });
+});
+
+describe('openWorld, closed while it looks for a port or its host', () => {
+  /** Have the first child find its port taken. */
+  const firstPortTaken = (r: Rig, onSecond: () => void = () => undefined): void => {
+    r.script.onSpawn = () => {
+      if (r.children.length === 1) r.child.exit(takenText(HOST_AT.port));
+      else onSecond();
+    };
+  };
+
+  it.each<{ label: string; arrange: (r: Rig, close: () => void) => void }>([
+    {
+      label: 'after the first host exited',
+      arrange: (r, close) => {
+        firstPortTaken(r);
+        const { internalPort } = r.script;
+        r.script.internalPort = (except) => {
+          close();
+          return internalPort(except);
+        };
+      },
+    },
+    { label: 'as the second host starts', arrange: (r, close) => firstPortTaken(r, close) },
+    {
+      label: 'while the host answers the challenge',
+      arrange: (r, close) => {
+        r.script.exchange = (token) => {
+          close();
+          return genuineAnswer(token);
+        };
+      },
+    },
+  ])('[lpw-50.2] close() $label leaves no host and no record', async ({ arrange }) => {
+    const r = rig();
+    let closing: Promise<void> | undefined;
+    arrange(r, () => {
+      closing = opening.close();
+    });
+    const opening = open(r);
+    await refusalMessage(opening);
+    expect(closing).toBeDefined();
+    await closing;
+    expect(r.children.filter((child) => !child.hasExited())).toEqual([]);
+    expect(r.record()).toBeUndefined();
+    expect(r.calls('gate.close')).toHaveLength(1);
+  });
+});
+
+describe('freeInternalPort', () => {
+  /** The ports it goes through before any other. */
+  const listed = (): number[] => [...CHROMIUM_RESTRICTED].filter((port) => port >= 1024);
+
+  interface Asked {
+    readonly start?: number;
+    readonly free?: (port: number) => boolean;
+    /** What `anyPort` draws, in turn. */
+    readonly draws?: readonly number[];
+    readonly except?: readonly number[];
+  }
+
+  async function ask({ start = 0, free = () => true, draws = [], except = [] }: Asked) {
+    const probed: number[] = [];
+    const left = [...draws];
+    const randomBelow = vi.fn((_n: number) => start);
+    const deps = {
+      portFree: async (port: number) => {
+        probed.push(port);
+        return free(port);
+      },
+      anyPort: async () => {
+        const port = left.shift();
+        if (port === undefined) throw new Error('no draw is left (test)');
+        return port;
+      },
+      randomBelow,
+    };
+    return { port: await freeInternalPort(deps, except), probed, randomBelow };
+  }
+
+  it('[lpw-50.1] begins at a drawn one of the ports a browser refuses', async () => {
+    const { port, randomBelow } = await ask({ start: 5 });
+    expect(port).toBe(listed()[5]);
+    expect(randomBelow.mock.calls).toEqual([[listed().length]]);
+  });
+
+  it('[lpw-50.1] goes on past the last to the first until one is free', async () => {
+    const ports = listed();
+    const start = ports.length - 1;
+    const { port, probed } = await ask({ start, free: (one) => one === ports[2] });
+    expect(port).toBe(ports[2]);
+    expect(probed).toEqual([ports[start], ports[0], ports[1], ports[2]]);
+  });
+
+  it('[lpw-50.2] skips the ports it is told to', async () => {
+    const ports = listed();
+    const { port } = await ask({ start: 3, except: [ports[3], ports[4]] });
+    expect(port).toBe(ports[5]);
+  });
+
+  it('[lpw-50.2] takes any port once every listed one is taken, but none it must not', async () => {
+    const result = await ask({ free: () => false, draws: [40001, 40001, 40002], except: [40001] });
+    expect(result.port).toBe(40002);
+    expect(result.probed.filter((port) => port < 1024)).toEqual([]);
+    expect(result.probed).toEqual(expect.arrayContaining(listed()));
   });
 });
 
@@ -1118,12 +1740,51 @@ describe.skipIf(!LINUX)('nodeHostDeps on this system', () => {
     expect(await child.exited).toContain('SIGTERM');
   });
 
-  it('[lpw-12.6] freeEndpoint() names a loopback address and port that can be bound', async () => {
-    const { address, port } = await nodeHostDeps().freeEndpoint();
-    expect(address).toMatch(/^127\./);
-    const server = net.createServer();
-    await listen(server, port, address);
-    await stop(server);
+  it('[lpw-50.2] portFree() says whether a port of 127.0.0.1 can be listened on', async () => {
+    const { portFree } = nodeHostDeps();
+    const holder = net.createServer();
+    await listen(holder, 0, '127.0.0.1');
+    const { port } = holder.address() as net.AddressInfo;
+    const whileHeld = await portFree(port);
+    await stop(holder);
+    expect(whileHeld).toBe(false);
+    expect(await portFree(port)).toBe(true);
+  });
+
+  it('[lpw-50.1] internalPort() gives a listed port while one is free on this computer', async () => {
+    const { portFree, internalPort } = nodeHostDeps();
+    const listed = [...CHROMIUM_RESTRICTED].filter((port) => port >= 1024);
+    const free = await Promise.all(listed.map(portFree));
+    const port = await internalPort([]);
+    expect(await portFree(port)).toBe(true);
+    if (free.includes(true)) expect(listed).toContain(port);
+    expect(await internalPort([port])).not.toBe(port);
+  });
+
+  it('[lpw-50.2] internalPort() gives another free port when it may take no listed one', async () => {
+    const { portFree, internalPort } = nodeHostDeps();
+    const listed = [...CHROMIUM_RESTRICTED];
+    const port = await internalPort(listed);
+    expect(listed).not.toContain(port);
+    expect(await portFree(port)).toBe(true);
+  });
+
+  it('[lpw-50.2] exchange() posts the token and answers the status and body', async () => {
+    const seen: unknown[] = [];
+    const server = http.createServer((request, response) => {
+      seen.push([request.method, request.url, request.headers.authorization]);
+      response.writeHead(418).end('an answer');
+    });
+    await listen(server, 0, '127.0.0.1');
+    cleanups.push(async () => {
+      const stopped = stop(server);
+      server.closeAllConnections();
+      await stopped;
+    });
+    const { port } = server.address() as net.AddressInfo;
+    const reply = await nodeHostDeps().exchange({ address: '127.0.0.1', port }, 'a.b.c');
+    expect(reply).toEqual({ status: 418, body: 'an answer' });
+    expect(seen).toEqual([['POST', '/v1/identity/websocket-token', 'Bearer a.b.c']]);
   });
 
   it('[lpw-12.1] get() answers the status and body', async () => {
@@ -1149,6 +1810,15 @@ describe.skipIf(!LINUX)('nodeHostDeps on this system', () => {
     const { port } = server.address() as net.AddressInfo;
     await stop(server);
     await expect(nodeHostDeps().get({ address: '127.0.0.1', port }, PING)).rejects.toThrow();
+  });
+
+  it('[lpw-50.2] exchange() rejects when nothing listens', async () => {
+    const server = net.createServer();
+    await listen(server, 0, '127.0.0.1');
+    const { port } = server.address() as net.AddressInfo;
+    await stop(server);
+    const asked = nodeHostDeps().exchange({ address: '127.0.0.1', port }, 'a.b.c');
+    await expect(asked).rejects.toThrow();
   });
 });
 
@@ -1184,13 +1854,11 @@ describe.skipIf(!LINUX)('nodeHostDeps on this system, what it lets through', () 
     expect(controls).toEqual([]);
   });
 
-  it('[lpw-12.6] freeEndpoint() draws an address anew, and never 127.0.0.1', async () => {
-    const deps = nodeHostDeps();
-    const draws = await Promise.all(Array.from({ length: 20 }, () => deps.freeEndpoint()));
-    const addresses = new Set(draws.map(({ address }) => address));
-    expect(addresses).not.toContain('127.0.0.1');
-    expect(addresses.size).toBeGreaterThan(1);
-  });
+  // The time limit is part of the test: exchange() gives up after 2 s.
+  it('[lpw-50.2] exchange() rejects when a listener never answers', async () => {
+    const endpoint = await serve(() => undefined);
+    await expect(nodeHostDeps().exchange(endpoint, 'a.b.c')).rejects.toThrow();
+  }, 4_000);
 
   it('[lpw-12.1] get() rejects when a listener never answers', async () => {
     const endpoint = await serve(() => undefined);
@@ -1378,7 +2046,7 @@ describe('openWorld, a host or a gate that misbehaves', () => {
         };
       },
     };
-    const opening = open({ ...r, deps });
+    const opening = open(r, { deps });
     expect(await refusalMessage(opening)).toContain(exitText);
     await opening.ended;
     expect(r.calls('identify')).toEqual([['identify', CHILD_PID]]);
@@ -1408,13 +2076,16 @@ describe('openWorld, a host or a gate that misbehaves', () => {
     const r = rig();
     const deps: HostDeps = {
       ...r.deps,
-      startGate: async () => ({
-        close: async () => {
-          throw new Error('the gate did not close (test)');
-        },
-      }),
+      startGate: async (options) => {
+        await r.deps.startGate(options);
+        return {
+          close: async () => {
+            throw new Error('the gate did not close (test)');
+          },
+        };
+      },
     };
-    const opening = open({ ...r, deps });
+    const opening = open(r, { deps });
     await opening.opened;
     await opening.close();
     await opening.ended;
@@ -1524,11 +2195,7 @@ describe('the steps and the taking of a listed world', () => {
   };
   const EDITOR: ProcessIdentity = { executable: '/usr/bin/editor', startedAt: 'boot:60' };
 
-  function openWith(r: Rig, steps: OpenSteps): OpeningWorld {
-    const opening = openWorld(r.dir, BINARY, ORIGIN, r.deps, steps);
-    opening.opened.catch(() => undefined);
-    return opening;
-  }
+  const openWith = (r: Rig, steps: OpenSteps): OpeningWorld => open(r, { steps });
 
   const names = (r: Rig): unknown[] => r.log.map(([name]) => name);
 
@@ -1618,7 +2285,7 @@ describe('the steps and the taking of a listed world', () => {
       expect(readFileSync(path, 'utf8')).toBe(hostConfig(after));
     });
 
-    it('[lpw-13.4] runs withHost after the key check, with the address of the host', async () => {
+    it('[lpw-13.4] runs withHost once the host has proved its key, with its address', async () => {
       const r = rig();
       const given: Endpoint[] = [];
       let last: unknown;
@@ -1629,7 +2296,7 @@ describe('the steps and the taking of a listed world', () => {
         },
       }).opened;
       expect(given).toEqual([HOST_AT]);
-      expect(last).toEqual(['get', HOST_AT, PUBLIC_KEY]);
+      expect(last).toEqual(['exchange', HOST_AT]);
       expect(r.log.at(-1)).toEqual(['get', GATE_AT, PING]);
     });
 
@@ -1874,7 +2541,10 @@ describe('the steps and the taking of a listed world', () => {
       const r = rig();
       const release = await take(r);
       expect(r.calls('startGate')).toEqual([
-        ['startGate', { port: WORLD.port, origin: ORIGIN, db: WORLD.db, host: HOST_AT }],
+        [
+          'startGate',
+          { port: WORLD.port, origin: ORIGIN, db: WORLD.db, host: expect.any(Function) },
+        ],
       ]);
       await turns(r);
       expect(r.calls('gate.close')).toEqual([]);
@@ -1883,6 +2553,15 @@ describe('the steps and the taking of a listed world', () => {
       await release();
       expect(r.calls('gate.close')).toHaveLength(1);
       expect(r.calls('spawn')).toEqual([]);
+    });
+
+    it('[lpw-50.1] looks for no internal port, and its gate forwards to nothing', async () => {
+      const r = rigWithObedientHost();
+      await take(r);
+      expect(r.gateHost()).toBeUndefined();
+      for (const name of ['portFree', 'internalPort', 'exchange']) {
+        expect(r.calls(name), name).toEqual([]);
+      }
     });
 
     it('[lpw-13.6] leaves the host of a world whose port is held alone', async () => {

@@ -25,7 +25,7 @@ import * as net from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { WorldRefusal } from './host';
+import { CHROMIUM_RESTRICTED, WorldRefusal } from './host';
 import type { Endpoint } from './hostGate';
 import { type OwnerSession, PublishRefusal } from './publish';
 import { ensureWorldCert, type WorldCert, withWorldCert } from './worldCert';
@@ -95,8 +95,9 @@ const posixIt = it.skipIf(!POSIX);
 const ID = '0123456789abcdef';
 const OTHER_ID = 'fedcba9876543210';
 const PORT = 23_456;
+const INTERNAL_PORT = 40_123;
 const NOW = 1_790_000_123_456;
-const HOST_AT: Endpoint = { address: '127.44.5.6', port: 40_123 };
+const HOST_AT: Endpoint = { address: '127.0.0.1', port: INTERNAL_PORT };
 const REASON = 'the host answered 530: only the owner may do this';
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -592,6 +593,7 @@ describe('createWorldDirectory', () => {
     randomId: () => ID,
     randomPort: () => PORT,
     portFree: async () => true,
+    internalPort: async () => INTERNAL_PORT,
     ...over,
   });
   /** Draws `ports` in turn, then the last one for ever. */
@@ -613,8 +615,33 @@ describe('createWorldDirectory', () => {
     expect(JSON.parse(readFileSync(join(world.dir, 'world.json'), 'utf8'))).toEqual({
       db: `world-${ID}`,
       port: PORT,
+      internalPort: INTERNAL_PORT,
     });
     expect(stateOf(world)).toEqual({ name: 'My world', module: null, lastPlayed: null });
+  });
+
+  it("[lpw-50.1] asks for an internal port that is not the world's own", async () => {
+    const internalPort = vi.fn(async (_except: readonly number[]) => INTERNAL_PORT);
+    await createWorldDirectory(newPaths(), 'My world', deps({ internalPort }));
+    expect(internalPort.mock.calls).toEqual([[[PORT]]]);
+  });
+
+  it('[lpw-50.1] refuses, leaving no directory, when no internal port is to be had', async () => {
+    const paths = newPaths();
+    const internalPort = async (): Promise<number> => {
+      throw new Error('listen EMFILE (test)');
+    };
+    await refusalOf(createWorldDirectory(paths, 'My world', deps({ internalPort })));
+    expect(madeIn(paths)).toEqual([]);
+  });
+
+  it('[lpw-50.1] nodeCreateDeps gives a free internal port other than the ones ruled out', async () => {
+    const { internalPort, portFree } = nodeCreateDeps();
+    // Every listed port is ruled out, so one given all the same shows whichever is drawn.
+    const ruledOut = [...CHROMIUM_RESTRICTED];
+    const port = await internalPort(ruledOut);
+    expect(ruledOut).not.toContain(port);
+    expect(await portFree(port)).toBe(true);
   });
 
   posixIt('[lpw-13.1] makes the directory and both roots for the user alone', async () => {
@@ -1061,6 +1088,7 @@ describe('the steps of a creation', () => {
       randomId: () => ID,
       randomPort: () => PORT,
       portFree: async () => true,
+      internalPort: async () => INTERNAL_PORT,
     });
     return fixtureAt(paths, id);
   }
@@ -2163,6 +2191,7 @@ describe("[lpw-18.1] a world's certificate", () => {
       randomId: () => ID,
       randomPort: () => PORT,
       portFree: async () => true,
+      internalPort: async () => INTERNAL_PORT,
     });
     const world = fixtureAt(paths, id);
     const report = vi.fn((_message: string): void => undefined);

@@ -33,7 +33,7 @@ import {
   LETS_ENCRYPT,
 } from './acme';
 import { type HostChild, type HostDeps, type ProcessIdentity, WorldRefusal } from './host';
-import type { BeyondOptions, HostGate } from './hostGate';
+import type { BeyondOptions, Endpoint, GateOptions, HostGate } from './hostGate';
 import { CHOOSE_ACCESS } from './openToFriends';
 import { type OwnerSession, PublishRefusal } from './publish';
 import {
@@ -70,8 +70,9 @@ const NAME = 'My world';
 const PORT = 23_456;
 const NOW = 1_790_000_123_456;
 const ORIGIN = 'mr://app';
-const HOST_AT = { address: '127.44.5.6', port: 40_123 };
 const LOOPBACK = '127.0.0.1';
+/** The first internal port the fake dependencies give; the others follow it. */
+const INTERNAL_PORT = 40_123;
 const ADDRESS = '192.168.1.20';
 const OTHER_ADDRESS = '10.0.0.5';
 const RECORDED_PID = 4242;
@@ -110,11 +111,11 @@ const PRIVATE_PEM = pemOf(worldKey.privateKey);
 const OWNER = '11'.repeat(32);
 const PLAYER = '22'.repeat(32);
 
-function mint(key: KeyObject, identity: string): string {
+function mint(key: KeyObject, identity: string, sub = identity.slice(0, 8)): string {
   const part = (value: object): string => Buffer.from(JSON.stringify(value)).toString('base64url');
   const text = `${part({ typ: 'JWT', alg: 'ES256' })}.${part({
     hex_identity: identity,
-    sub: identity.slice(0, 8),
+    sub,
     iss: 'localhost',
     aud: ['spacetimedb'],
     iat: Math.floor(NOW / 1000),
@@ -249,6 +250,8 @@ interface Script {
   /** The files `read` can read. */
   readonly readable: Map<string, string>;
   readonly processes: Map<number, ProcessIdentity>;
+  /** The loopback ports other programs hold. */
+  readonly held: Set<number>;
   askAccess: () => Promise<string | undefined>;
   askPassword: () => Promise<string | undefined>;
   /** Awaited by each ping of the host before it answers. */
@@ -277,6 +280,8 @@ interface Timer {
 }
 
 interface Child extends HostChild {
+  /** The `address:port` it was told to listen at. */
+  readonly at: string;
   exit(text: string): void;
   hasExited(): boolean;
 }
@@ -323,7 +328,8 @@ function rigAt(root: string): Rig {
   const warned: string[] = [];
   const timers: Timer[] = [];
   const children: Child[] = [];
-  const ports = new Set<number>();
+  /** The gates that are open, by port. */
+  const ports = new Map<number, GateOptions>();
   let listeners = 0;
   let rule: AccessRule = 'open';
   const script: Script = {
@@ -331,6 +337,7 @@ function rigAt(root: string): Rig {
     addresses: [ADDRESS],
     readable: new Map(),
     processes: new Map(),
+    held: new Set(),
     askAccess: async () => undefined,
     askPassword: async () => undefined,
     hostPing: async () => undefined,
@@ -364,6 +371,7 @@ function rigAt(root: string): Rig {
     let tell: (text: string) => void = () => undefined;
     const child: Child = {
       pid,
+      at: args[args.indexOf('--listen-addr') + 1],
       exited: new Promise<string>((resolve) => {
         tell = resolve;
       }),
@@ -387,7 +395,7 @@ function rigAt(root: string): Rig {
     if (ports.has(options.port)) {
       throw Object.assign(new Error('taken'), { code: 'EADDRINUSE' });
     }
-    ports.add(options.port);
+    ports.set(options.port, options);
     script.gateStarted();
     let closed = false;
     return {
@@ -499,6 +507,24 @@ function rigAt(root: string): Rig {
     writeWhole: (path, text) => step(['writeWhole', path], () => real.writeWhole(path, text)),
   };
 
+  const portFree = async (port: number): Promise<boolean> =>
+    !script.held.has(port) &&
+    !children.some((child) => child.at === `${LOOPBACK}:${port}` && !child.hasExited());
+
+  const internalPort = async (except: readonly number[]): Promise<number> => {
+    let port = INTERNAL_PORT;
+    while (except.includes(port) || !(await portFree(port))) port += 1;
+    return port;
+  };
+
+  /** Fails unless the last host spawned listens at `endpoint`. */
+  const reach = (endpoint: Endpoint): void => {
+    const child = children.at(-1);
+    if (child?.at !== `${endpoint.address}:${endpoint.port}`) {
+      throw new Error('connect ECONNREFUSED (test)');
+    }
+  };
+
   const host: HostDeps = {
     spawn,
     identify: async (pid) => script.processes.get(pid),
@@ -506,14 +532,24 @@ function rigAt(root: string): Rig {
       log.push(['kill', pid, signal]);
       script.processes.delete(pid);
     },
-    freeEndpoint: async () => HOST_AT,
+    portFree,
+    internalPort,
     startGate,
+    exchange: async (endpoint, token) => {
+      reach(endpoint);
+      const claims = Buffer.from(token.split('.')[1] ?? '', 'base64url').toString();
+      const { sub } = JSON.parse(claims) as { sub: string };
+      const answer = { token: mint(worldKey.privateKey, OWNER, sub) };
+      return { status: 200, body: JSON.stringify(answer) };
+    },
     get: async (endpoint, path) => {
       log.push(['get', endpoint, path]);
-      if (endpoint.address === LOOPBACK) {
-        if (!ports.has(endpoint.port)) throw new Error('connect ECONNREFUSED (test)');
-        return { status: 200, body: '' };
+      const gate = ports.get(endpoint.port);
+      if (gate !== undefined) {
+        const to = typeof gate.host === 'function' ? gate.host() : gate.host;
+        return { status: to === undefined ? 502 : 200, body: '' };
       }
+      reach(endpoint);
       if (path === '/v1/identity/public-key') return { status: 200, body: PUBLIC_PEM };
       await script.hostPing();
       return { status: 200, body: '' };
@@ -533,7 +569,12 @@ function rigAt(root: string): Rig {
       nowMs: () => NOW,
       session,
     },
-    create: { randomId: () => ID, randomPort: () => PORT, portFree: async () => true },
+    create: {
+      randomId: () => ID,
+      randomPort: () => PORT,
+      portFree: async () => true,
+      internalPort,
+    },
     hash: async (typed, salt) =>
       new Uint8Array(createHash('sha256').update(salt).update(typed).digest()),
     salt: () => new Uint8Array(16).fill(9),
@@ -816,7 +857,7 @@ describe('serve, an opening', () => {
     await createWorld(r.deps, NAME);
     await start(r, { access: 'open' }).opened;
     expect(r.calls('startGate')).toEqual([
-      ['startGate', { port: PORT, origin: ORIGIN, db: DB, host: HOST_AT }],
+      ['startGate', { port: PORT, origin: ORIGIN, db: DB, host: expect.any(Function) }],
     ]);
     expect(r.calls('spawn').map(([, binary]) => binary)).toEqual([r.binary]);
   });
@@ -904,6 +945,57 @@ describe('serve, an opening', () => {
     await serve({ ...r.deps, prepare }, ID, { access: 'open' }).opened;
     expect(r.listeners()).toBe(1);
     expect(r.warned).toEqual([expect.stringContaining('disk full (test)')]);
+  });
+});
+
+const worldFileOf = (dir: string): string => readFileSync(join(dir, 'world.json'), 'utf8');
+
+/** Where each host was told to listen, in order. */
+const listenedAt = (r: Rig): string[] => r.children.map(({ at }) => at);
+
+const FIXED = `${LOOPBACK}:${INTERNAL_PORT}`;
+
+describe('serve, the internal port of its host', () => {
+  it("[lpw-50.1] is the one in the world's file at every start", async () => {
+    const r = await newWorld();
+    expect(JSON.parse(worldFileOf(r.dir))).toEqual({
+      db: DB,
+      port: PORT,
+      internalPort: INTERNAL_PORT,
+    });
+    for (let i = 0; i < 2; i += 1) {
+      const serving = start(r, { access: 'open' });
+      await serving.opened;
+      await serving.stop();
+    }
+    expect(listenedAt(r)).toEqual([FIXED, FIXED]);
+  });
+
+  it('[lpw-50.2] is another while a program holds it, and the record stays', async () => {
+    const r = await newWorld();
+    const before = worldFileOf(r.dir);
+    r.script.held.add(INTERNAL_PORT);
+    await start(r, { access: 'open' }).opened;
+    expect(r.listeners()).toBe(1);
+    expect(listenedAt(r)).toEqual([`${LOOPBACK}:${INTERNAL_PORT + 1}`]);
+    expect(r.calls('kill')).toEqual([]);
+    expect(worldFileOf(r.dir)).toBe(before);
+  });
+
+  it('[lpw-50.3] is given to a world that has none', async () => {
+    const r = await playedWorld();
+    editJson(join(r.dir, 'world.json'), { internalPort: undefined });
+    const program = readFileSync(join(r.dir, 'data', 'program-bytes'), 'utf8');
+    await start(r, {}).opened;
+    expect(JSON.parse(worldFileOf(r.dir))).toEqual({
+      db: DB,
+      port: PORT,
+      internalPort: INTERNAL_PORT,
+    });
+    expect(r.children.at(-1)?.at).toBe(FIXED);
+    expect(readFileSync(join(r.dir, 'data', 'program-bytes'), 'utf8')).toBe(program);
+    expect(r.calls('createDatabase')).toEqual([]);
+    expect(r.calls('upgradeDatabase')).toEqual([]);
   });
 });
 
@@ -2331,7 +2423,7 @@ describe('serve, the certifier it asks', () => {
     certifying(r);
     await start(r, { domain: DOMAIN }).opened;
     const throughGate = r.log.findIndex(
-      ([name, at]) => name === 'get' && (at as { address: string }).address === LOOPBACK,
+      ([name, at]) => name === 'get' && (at as Endpoint).port === PORT,
     );
     expect(throughGate).toBeGreaterThanOrEqual(0);
     expect(r.first('certifier.start')).toBeGreaterThan(throughGate);
@@ -3022,6 +3114,42 @@ describe('restore, into a directory that holds the credentials alone', () => {
     await soon(() => {
       expect(r.calls('nameWorld')).toHaveLength(1);
     });
+  });
+});
+
+describe('a backup and its restore, the internal port', () => {
+  it.each([
+    { label: 'that has one', change: {} },
+    { label: 'that has none', change: { internalPort: undefined } },
+  ])('[lpw-50.3] of a world $label make a world that starts', async ({ change }) => {
+    const source = await playedWorld({ access: 'open' }, OLD);
+    editJson(join(source.dir, 'world.json'), change);
+    const file = worldFileOf(source.dir);
+    await backup(source.deps, ID, source.kept);
+    expect(worldFileOf(source.kept)).toBe(file);
+    const r = elsewhere(source);
+    await restore(r.deps, ID, r.kept);
+    expect(worldFileOf(r.dir)).toBe(file);
+    await start(r, { access: 'open' }).opened;
+    expect(r.listeners()).toBe(1);
+    expect(JSON.parse(worldFileOf(r.dir))).toEqual({
+      db: DB,
+      port: PORT,
+      internalPort: INTERNAL_PORT,
+    });
+    expect(listenedAt(r)).toEqual([FIXED]);
+  });
+
+  it.each([
+    { label: 'has none', change: { internalPort: undefined } },
+    { label: 'has another', change: { internalPort: INTERNAL_PORT + 9 } },
+  ])("[lpw-50.3] stay the directory's own when the backup $label", async ({ change }) => {
+    const r = await backedUp();
+    const file = worldFileOf(r.dir);
+    editJson(join(r.kept, 'world.json'), change);
+    expect(worldFileOf(r.kept)).not.toBe(file);
+    await restore(r.deps, ID, r.kept);
+    expect(worldFileOf(r.dir)).toBe(file);
   });
 });
 

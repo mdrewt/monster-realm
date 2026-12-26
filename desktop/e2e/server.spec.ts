@@ -225,8 +225,8 @@ function hostOf(world: World): number {
 /** Where the host of `world` listens, from its command line. */
 function hostEndpoint(world: World): Endpoint {
   const args = commandLine(hostOf(world));
-  const match = /^(127\.\d+\.\d+\.\d+):(\d+)$/.exec(args[args.indexOf('--listen-addr') + 1] ?? '');
-  if (match === null) throw new Error(`the host names no loopback address: ${args.join(' ')}`);
+  const match = /^(127\.0\.0\.1):(\d+)$/.exec(args[args.indexOf('--listen-addr') + 1] ?? '');
+  if (match === null) throw new Error(`the host names no address on 127.0.0.1: ${args.join(' ')}`);
   return { address: match[1] ?? '', port: Number(match[2]) };
 }
 
@@ -428,6 +428,17 @@ function worldAt(root: string, id: string, name: string): World {
     beyond: { address: LAN, port },
     gate: { address: '127.0.0.1', port },
   };
+}
+
+const worldFile = ({ dir }: World): string => join(dir, 'world.json');
+
+/** Where `world.json` says the host of `world` listens. */
+function fixedEndpoint(world: World): Endpoint {
+  const { internalPort } = JSON.parse(readFileSync(worldFile(world), 'utf8')) as {
+    internalPort?: unknown;
+  };
+  if (typeof internalPort !== 'number') throw new Error('world.json records no internal port');
+  return { address: '127.0.0.1', port: internalPort };
 }
 
 function expectRefused(exit: Exit, ...reasons: readonly string[]): void {
@@ -1061,6 +1072,55 @@ test.describe('one world created, started and upgraded, in order', () => {
     }
   });
 
+  test('[lpw-50.1] create records an internal port beside the name and the port', async () => {
+    const created = await create(freshDir('internal'), 'Fern Hollow');
+    expect(JSON.parse(readFileSync(worldFile(created), 'utf8'))).toEqual({
+      db: created.db,
+      port: created.port,
+      internalPort: expect.any(Number),
+    });
+  });
+
+  test('[lpw-50.1] every start has the host on 127.0.0.1 at the port create recorded', async () => {
+    const served = await world();
+    const fixed = fixedEndpoint(served);
+    const before = readFileSync(worldFile(served), 'utf8');
+    for (const start of ['one start', 'the next']) {
+      const serving = await serveOpen(served);
+      expect(hostEndpoint(served), start).toEqual(fixed);
+      await stop(serving);
+      expect(readFileSync(worldFile(served), 'utf8'), `${start}, world.json`).toBe(before);
+    }
+  });
+
+  test('[lpw-50.2] a world whose internal port another program holds is served with its host on another port', async () => {
+    const played = await playedWorld();
+    const fixed = fixedEndpoint(played);
+    const before = readFileSync(worldFile(played), 'utf8');
+    // It shows the world's own key, so only what it cannot prove tells it from the host.
+    const key = readFileSync(join(played.dir, 'keys', 'id_ecdsa.pub'), 'utf8');
+    const credentials: string[] = [];
+    const holder = createServer(({ url, headers }, response) => {
+      if (headers.authorization !== undefined) credentials.push(headers.authorization);
+      response.end(url === '/v1/identity/public-key' ? key : '');
+    });
+    try {
+      holder.listen(fixed.port, fixed.address);
+      await emitted(holder, 'listening');
+      const serving = await serveOpen(played);
+      expect(hostEndpoint(played).port, 'the port of this start').not.toBe(fixed.port);
+      expect(await gatePing(played), 'the world is served').toBe(200);
+      await stop(serving);
+
+      expect((await ask(fixed, PING)).status, 'the other program answers').toBe(200);
+      expect(credentials, 'credentials it was sent').toEqual([]);
+      expect(readFileSync(worldFile(played), 'utf8'), 'world.json').toBe(before);
+    } finally {
+      holder.close();
+      holder.closeAllConnections();
+    }
+  });
+
   test('[lpw-17.1] the package runs with nothing from the repository', async () => {
     const served = await world();
     const { run } = await serveOpen(served);
@@ -1619,6 +1679,40 @@ test.describe('one world backed up and restored elsewhere, in order', () => {
     return kept;
   }
 
+  /** A new root whose directory of `world` holds the credentials of the original alone. */
+  function besideCredentials(world: World): { root: string; dir: string } {
+    const root = freshDir('restored');
+    const dir = join(root, 'worlds', world.id);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    for (const name of ['keys', 'owner-token', 'tls', 'door-password']) {
+      cpSync(join(world.dir, name), join(dir, name), { recursive: true });
+    }
+    chmodSync(join(dir, 'owner-token'), 0o600);
+    return { root, dir };
+  }
+
+  /** The compared tables of the served `world` hold the rows read from the original. */
+  async function expectEveryRow(world: World): Promise<void> {
+    const { rows } = original();
+    const read = await everyTable(world);
+    const compared = new Map([...read].filter(([name]) => rows.has(name)));
+    expect(Object.fromEntries(compared)).toEqual(Object.fromEntries(rows));
+  }
+
+  /** `world.json` as the server wrote it before there was an internal port. */
+  const beforeInternalPort = ({ db, port }: World): string => JSON.stringify({ db, port });
+
+  /** The served `world` has recorded an internal port beside the name and port it had, and its
+   *  host listens there. */
+  function expectInternalPortRecorded(world: World): void {
+    expect(JSON.parse(readFileSync(worldFile(world), 'utf8'))).toEqual({
+      db: world.db,
+      port: world.port,
+      internalPort: expect.any(Number),
+    });
+    expect(hostEndpoint(world), 'where the host listens').toEqual(fixedEndpoint(world));
+  }
+
   test("[lpw-17.2] every table of a guarded world can be read as its owner, its friends' admissions among them", async () => {
     const world = await create(freshDir('original'), 'Delta Quay');
     const serving = await serve(world, [], `Password\n${PHRASE}\n`);
@@ -1701,14 +1795,7 @@ test.describe('one world backed up and restored elsewhere, in order', () => {
 
   test('[lpw-17.2] a restore beside the credentials alone puts back the data byte for byte', async () => {
     const { world, to } = original();
-    const root = freshDir('restored');
-    const dir = join(root, 'worlds', world.id);
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    for (const name of ['keys', 'owner-token', 'tls', 'door-password']) {
-      cpSync(join(world.dir, name), join(dir, name), { recursive: true });
-    }
-    chmodSync(join(dir, 'owner-token'), 0o600);
-
+    const { root, dir } = besideCredentials(world);
     const exit = await once(root, ['restore', world.id, to]);
     expect(exit.code, exit.stderr).toBe(0);
     expect(exit.stdout).toBe(`restored world ${world.id} from ${to}\n`);
@@ -1719,14 +1806,36 @@ test.describe('one world backed up and restored elsewhere, in order', () => {
   });
 
   test('[lpw-17.2] the restored world opens with every row, admits its friends and has the same invite', async () => {
-    const { invite, tokens, rows } = original();
+    const { invite, tokens } = original();
     if (restored === undefined) throw new Error('PRECONDITION: the world was not restored');
     const serving = await serve(restored, ['--access', 'password']);
-    const read = await everyTable(restored);
-    const compared = new Map([...read].filter(([name]) => rows.has(name)));
-    expect(Object.fromEntries(compared)).toEqual(Object.fromEntries(rows));
+    await expectEveryRow(restored);
     for (const token of tokens) await expectAdmittedByToken(restored, token);
     expect(JSON.parse(serving.invite)).toEqual(JSON.parse(invite));
+  });
+
+  test('[lpw-50.3] a start of a world with no internal port on file records one and keeps its data, name and port', async () => {
+    const { world, invite } = original();
+    writeFileSync(worldFile(world), beforeInternalPort(world));
+    const serving = await serve(world, []);
+    expectInternalPortRecorded(world);
+    await expectEveryRow(world);
+    expect(JSON.parse(serving.invite)).toEqual(JSON.parse(invite));
+  });
+
+  test('[lpw-50.3] a backup with no internal port on file, restored beside the credentials alone, starts with its data', async () => {
+    const { world, to } = original();
+    const old = join(freshDir('backups'), 'old');
+    cpSync(to, old, { recursive: true });
+    writeFileSync(worldFile({ ...world, dir: old }), beforeInternalPort(world));
+    const { root } = besideCredentials(world);
+    const exit = await once(root, ['restore', world.id, old]);
+    expect(exit.code, exit.stderr).toBe(0);
+
+    const again = worldAt(root, world.id, world.name);
+    await serve(again, ['--access', 'password']);
+    expectInternalPortRecorded(again);
+    await expectEveryRow(again);
   });
 
   test('[lpw-17.2] a restore into a directory without the credentials is refused and writes nothing', async () => {

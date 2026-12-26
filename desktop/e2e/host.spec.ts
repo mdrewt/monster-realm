@@ -1,5 +1,5 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   closeSync,
   existsSync,
@@ -12,10 +12,11 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { request as httpRequest } from 'node:http';
-import { createServer } from 'node:net';
+import { createServer as createHttpServer, request as httpRequest } from 'node:http';
+import { type AddressInfo, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import type { Duplex } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { _electron, type ElectronApplication, expect, type Page, test } from '@playwright/test';
@@ -179,9 +180,13 @@ function ask(
   });
 }
 
-/** The status a WebSocket upgrade through the gate is answered with; an opened socket is closed. */
-function upgradeStatus(path: string, origin: string | undefined): Promise<number> {
-  const { address, port } = gate();
+/** The status a WebSocket upgrade, through the gate unless `to` says otherwise, is answered with;
+ *  an opened socket is closed. */
+function upgradeStatus(
+  path: string,
+  origin: string | undefined,
+  { address, port }: Endpoint = gate(),
+): Promise<number> {
   const headers: Record<string, string> = {
     Connection: 'Upgrade',
     Upgrade: 'websocket',
@@ -302,25 +307,30 @@ function recordedPid(): number {
 function listenAddress(pid: number): Endpoint {
   const args = commandLine(pid);
   const value = args[args.indexOf('--listen-addr') + 1] ?? '';
-  const match = /^(127\.\d+\.\d+\.\d+):(\d+)$/.exec(value);
+  const match = /^(127\.0\.0\.1):(\d+)$/.exec(value);
   if (!args.includes('--listen-addr') || match === null) {
-    throw new Error(`process ${pid} names no loopback listen address: ${args.join(' ')}`);
+    throw new Error(`process ${pid} names no address on 127.0.0.1: ${args.join(' ')}`);
   }
   return { address: match[1] ?? '', port: Number(match[2]) };
 }
 
-/** The `player` table's identities, read as the database's owner. */
-function playerIdentities(host: Endpoint, configHome: string): string[] {
-  const table = execFileSync(
+/** The rows of `table`, read as the database's owner. */
+function rowsOf(host: Endpoint, configHome: string, table: string): Record<string, string>[] {
+  const printed = execFileSync(
     'spacetime',
-    ['sql', '-s', `http://${host.address}:${host.port}`, DB, 'SELECT * FROM player'],
+    ['sql', '-s', `http://${host.address}:${host.port}`, DB, `SELECT * FROM ${table}`],
     {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env, XDG_CONFIG_HOME: configHome },
     },
   );
-  return sqlRows(table, 'player table').map((row) => row.identity ?? '');
+  return sqlRows(printed, `${table} table`);
+}
+
+/** The `player` table's identities, read as the database's owner. */
+function playerIdentities(host: Endpoint, configHome: string): string[] {
+  return rowsOf(host, configHome, 'player').map((row) => row.identity ?? '');
 }
 
 function appArguments(userDataDir: string): string[] {
@@ -625,7 +635,7 @@ test('[lpw-12.5] quitting the shell stops its host and removes the record', asyn
   });
 });
 
-test('[lpw-12.5] a host a killed shell left behind is stopped at the next start', async () => {
+test('[lpw-12.5] [lpw-50.5] a host a killed shell left behind is stopped at the next start, and the new one takes its port', async () => {
   test.setTimeout(180_000);
   const firstDir = freshUserDataDir();
   try {
@@ -633,6 +643,8 @@ test('[lpw-12.5] a host a killed shell left behind is stopped at the next start'
     try {
       await gameWindow(first);
       const orphan = recordedPid();
+      const fixed: Endpoint = { address: '127.0.0.1', port: internalPortOnFile() };
+      expect(listenAddress(orphan), "PRECONDITION: the orphan has the world's port").toEqual(fixed);
       first.main.kill('SIGKILL');
       await expect
         .poll(() => hasExited(first.main), { message: 'the first shell ends', timeout: GONE_MS })
@@ -647,6 +659,7 @@ test('[lpw-12.5] a host a killed shell left behind is stopped at the next start'
         const replacement = recordedPid();
         expect(replacement, 'the record names a new host').not.toBe(orphan);
         expect(isAlive(replacement), 'the new host runs').toBe(true);
+        expect(listenAddress(replacement), 'the new host has the same port').toEqual(fixed);
       });
     } finally {
       await quitApp(first);
@@ -824,4 +837,457 @@ test("the shell's session spell-checks in no language, so it fetches no dictiona
     );
     expect(languages, 'the languages the session spell-checks in').toEqual([]);
   });
+});
+
+// --- The host's own port ---------------------------------------------------------------------
+
+function worldFile(): string {
+  return join(world().dir, 'world.json');
+}
+
+/** The internal port `world.json` records. */
+function internalPortOnFile(): number {
+  const { internalPort } = JSON.parse(readFileSync(worldFile(), 'utf8')) as {
+    internalPort?: unknown;
+  };
+  if (typeof internalPort !== 'number') throw new Error('world.json records no internal port');
+  return internalPort;
+}
+
+/** The closed world's internal port, after one opening when none is recorded yet. */
+async function fixedInternalPort(): Promise<number> {
+  if (!readFileSync(worldFile(), 'utf8').includes('internalPort')) {
+    await withWorldOpen(async (running) => {
+      await gameWindow(running);
+    });
+  }
+  return internalPortOnFile();
+}
+
+/** The ports from 1024 up that Chromium refuses to connect a page to. */
+async function listedPorts(): Promise<number[]> {
+  // Loaded here, so only the tests that need the module fail without it.
+  const { CHROMIUM_RESTRICTED } = await import('../electron/src/host');
+  return [...CHROMIUM_RESTRICTED].filter((port) => port >= 1024);
+}
+
+/** Whether 127.0.0.1 at `port` can be listened on now. */
+function canListen(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const probe = createServer();
+    probe.once('error', () => resolve(false));
+    probe.listen(port, '127.0.0.1', () => probe.close(() => resolve(true)));
+  });
+}
+
+async function freeListedPorts(): Promise<number[]> {
+  const free: number[] = [];
+  for (const port of await listedPorts()) if (await canListen(port)) free.push(port);
+  return free;
+}
+
+/** The payload of a token, or `undefined` when `text` is no token. */
+function payloadOf(text: string): Record<string, unknown> | undefined {
+  const [, payload, signature] = text.split('.');
+  if (payload === undefined || signature === undefined) return undefined;
+  try {
+    const value: unknown = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    return typeof value === 'object' && value !== null
+      ? (value as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Wait until the identity `page` plays as is among the players of the world at `host`. */
+async function expectJoined(page: Page, host: Endpoint): Promise<void> {
+  await page.waitForLoadState('load');
+  const joined = async (): Promise<boolean> => {
+    const stored = await page.evaluate<string[]>('Object.values(localStorage)');
+    const own = stored
+      .map((text) => payloadOf(text)?.hex_identity)
+      .filter((identity): identity is string => typeof identity === 'string');
+    const players = playerIdentities(host, world().configHome);
+    return own.some((identity) => players.some((player) => player.includes(identity)));
+  };
+  await expect.poll(joined, { message: 'the page joins the world', timeout: JOIN_MS }).toBe(true);
+}
+
+/** Everyone who ever joined, each with the number they were given: rows a player leaves behind. */
+function everJoined(host: Endpoint): string[] {
+  return rowsOf(host, world().configHome, 'player_handle').map((row) => JSON.stringify(row));
+}
+
+interface Received {
+  readonly method: string;
+  readonly path: string;
+  readonly origin: string | undefined;
+  readonly authorization: string | undefined;
+}
+
+interface Impostor {
+  /** Every request it was sent. */
+  readonly requests: readonly Received[];
+  stop(): Promise<void>;
+}
+
+/** Whether `received` is the shell's challenge: a token that names no identity. */
+function isChallenge({ method, path, authorization = '' }: Received): boolean {
+  const payload = payloadOf(authorization.replace(/^Bearer /, ''));
+  return (
+    method === 'POST' &&
+    path === TOKEN_ROUTE &&
+    payload !== undefined &&
+    !('hex_identity' in payload)
+  );
+}
+
+/** Another program on 127.0.0.1 at `port` that answers the ping and shows the world's public key,
+ *  and answers any challenge with `replayed` when it is given. */
+async function startImpostor(
+  port: number,
+  replayed?: string,
+  onChallenge: () => void = () => undefined,
+): Promise<Impostor> {
+  const requests: Received[] = [];
+  const answers = new Map([
+    ['GET /v1/ping', ''],
+    [
+      'GET /v1/identity/public-key',
+      readFileSync(join(world().dir, 'keys', 'id_ecdsa.pub'), 'utf8'),
+    ],
+  ]);
+  if (replayed !== undefined)
+    answers.set(`POST ${TOKEN_ROUTE}`, JSON.stringify({ token: replayed }));
+  const server = createHttpServer((request, response) => {
+    const { method = '', url: path = '', headers } = request;
+    const { origin, authorization } = headers;
+    const received: Received = { method, path, origin, authorization };
+    requests.push(received);
+    request.resume();
+    const answer = answers.get(`${method} ${path}`);
+    response.writeHead(answer === undefined ? 404 : 200).end(answer);
+    if (isChallenge(received)) onChallenge();
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => resolve());
+  });
+  return {
+    requests,
+    stop: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      }),
+  };
+}
+
+test('[lpw-50.3] a world with no internal port on file gets one at its next open and keeps its data, name and port', async () => {
+  test.setTimeout(180_000);
+  const { port } = world();
+  let before: string[] = [];
+  await withWorldOpen(async (running) => {
+    const page = await gameWindow(running);
+    const host = listenAddress(recordedPid());
+    await expectJoined(page, host);
+    before = everJoined(host);
+  });
+  expect(before.length, 'PRECONDITION: somebody played here').toBeGreaterThan(0);
+
+  // The file as the app wrote it before there was an internal port.
+  writeFileSync(worldFile(), JSON.stringify({ db: DB, port }));
+  const listed = await listedPorts();
+  const listedFree = (await freeListedPorts()).length > 0;
+  await withWorldOpen(async (running) => {
+    await gameWindow(running);
+    const written: unknown = JSON.parse(readFileSync(worldFile(), 'utf8'));
+    expect(written).toEqual({ db: DB, port, internalPort: expect.any(Number) });
+    const internalPort = internalPortOnFile();
+    expect(listed.includes(internalPort), 'a port browsers refuse, when one was free').toBe(
+      listedFree,
+    );
+    const host = listenAddress(recordedPid());
+    expect(host, 'where the host listens').toEqual({ address: '127.0.0.1', port: internalPort });
+    expect(everJoined(host), 'the players from before').toEqual(expect.arrayContaining(before));
+  });
+});
+
+test('[lpw-50.1] every open has the host on 127.0.0.1 at the recorded port and leaves world.json alone', async () => {
+  test.setTimeout(180_000);
+  const fixed: Endpoint = { address: '127.0.0.1', port: await fixedInternalPort() };
+  const before = readFileSync(worldFile(), 'utf8');
+  for (const open of ['one open', 'the next']) {
+    await withWorldOpen(async (running) => {
+      await gameWindow(running);
+      expect(listenAddress(recordedPid()), open).toEqual(fixed);
+      expect((await ask(fixed, 'GET', '/v1/ping')).status, `${open}, a ping there`).toBe(200);
+    });
+    expect(readFileSync(worldFile(), 'utf8'), `${open}, world.json`).toBe(before);
+  }
+});
+
+test('[lpw-50.2] a world whose internal port another program holds opens on another port, and is back on its own once that is free', async () => {
+  test.setTimeout(240_000);
+  const fixed: Endpoint = { address: '127.0.0.1', port: await fixedInternalPort() };
+  const before = readFileSync(worldFile(), 'utf8');
+  const impostor = await startImpostor(fixed.port);
+  try {
+    await withWorldOpen(async (running) => {
+      const page = await gameWindow(running);
+      const host = listenAddress(recordedPid());
+      expect(host.port, 'the port of this open').not.toBe(fixed.port);
+      await expectJoined(page, host);
+    });
+    expect((await ask(fixed, 'GET', '/v1/ping')).status, 'the other program answers').toBe(200);
+    expect(
+      impostor.requests.filter(
+        ({ origin, authorization }) => origin === APP_ORIGIN || authorization !== undefined,
+      ),
+      'requests of the page, or with a credential, it was sent',
+    ).toEqual([]);
+    expect(readFileSync(worldFile(), 'utf8'), 'world.json').toBe(before);
+  } finally {
+    await impostor.stop();
+  }
+
+  await withWorldOpen(async (running) => {
+    await gameWindow(running);
+    expect(listenAddress(recordedPid()), 'the open after it is gone').toEqual(fixed);
+  });
+});
+
+/** A stand-in for the host binary. Its first run writes the address it was told to listen on to
+ *  `wanted`, waits until `listening` is there and a moment for `asked`, and then, like every later
+ *  run, becomes the real host with the same arguments. All waits are bounded. */
+const interposedHost = (signals: string, binary: string): string => `#!/bin/sh
+awaited() {
+  looks=0
+  while [ ! -e "$1" ] && [ "$looks" -lt "$2" ]; do
+    sleep 0.05
+    looks=$((looks + 1))
+  done
+}
+if mkdir '${signals}/first' 2>/dev/null; then
+  last=''
+  for arg in "$@"; do
+    if [ "$last" = '--listen-addr' ]; then printf '%s' "$arg" > '${signals}/wanted.part'; fi
+    last="$arg"
+  done
+  mv '${signals}/wanted.part' '${signals}/wanted'
+  awaited '${signals}/listening' 200
+  awaited '${signals}/asked' 20
+fi
+exec '${binary}' "$@"
+`;
+
+test('[lpw-50.2] a program that takes the internal port between the check and the bind is not taken for the host', async () => {
+  test.setTimeout(240_000);
+  const internalPort = await fixedInternalPort();
+  const before = readFileSync(worldFile(), 'utf8');
+  let older = '';
+  await withWorldOpen(async (running) => {
+    await gameWindow(running);
+    older = await mintedToken(listenAddress(recordedPid()));
+  });
+
+  const signals = mkdtempSync(join(tmpdir(), 'mr-desktop-bind-'));
+  const wanted = join(signals, 'wanted');
+  const binary = standaloneBinary();
+  let over = false;
+  // The program takes the port the moment the first host is about to bind it.
+  const taking = (async (): Promise<Impostor | undefined> => {
+    while (!existsSync(wanted)) {
+      if (over) return undefined;
+      await sleep(20);
+    }
+    const impostor = await startImpostor(internalPort, older, () =>
+      writeFileSync(join(signals, 'asked'), ''),
+    );
+    writeFileSync(join(signals, 'listening'), '');
+    return impostor;
+  })();
+  // Awaited below; a failure before that is not an unhandled one.
+  taking.catch(() => undefined);
+  try {
+    // The link goes first: a write through it would replace the real binary.
+    rmSync(HOST_BINARY, { force: true });
+    writeFileSync(HOST_BINARY, interposedHost(signals, binary), { flag: 'wx', mode: 0o755 });
+    await withWorldOpen(async (running) => {
+      const page = await gameWindow(running);
+      expect(readFileSync(wanted, 'utf8'), 'PRECONDITION: the port the first host wanted').toBe(
+        `127.0.0.1:${internalPort}`,
+      );
+      const impostor = await taking;
+      if (impostor === undefined) throw new Error('PRECONDITION: nothing took the port');
+      const pid = recordedPid();
+      const host = listenAddress(pid);
+      expect(host.port, 'the port of this open').not.toBe(internalPort);
+      expect(worldHosts(), 'the recorded host is the only one').toEqual([pid]);
+      await expectJoined(page, host);
+
+      const { requests } = impostor;
+      expect(requests.some(isChallenge), 'PRECONDITION: it was challenged').toBe(true);
+      expect(
+        requests.filter(({ origin }) => origin === APP_ORIGIN),
+        'requests of the page it was sent',
+      ).toEqual([]);
+      expect(
+        requests.filter((got) => got.authorization !== undefined && !isChallenge(got)),
+        'credentials it was sent',
+      ).toEqual([]);
+      expect(
+        (await ask({ address: '127.0.0.1', port: internalPort }, 'GET', '/v1/ping')).status,
+        'it still answers',
+      ).toBe(200);
+    });
+    expect(readFileSync(worldFile(), 'utf8'), 'world.json').toBe(before);
+  } finally {
+    over = true;
+    await (await taking.catch(() => undefined))?.stop();
+    rmSync(HOST_BINARY, { force: true });
+    symlinkSync(binary, HOST_BINARY);
+    removeDir(signals);
+  }
+});
+
+const WS_PROTOCOL = 'v2.bsatn.spacetimedb';
+
+interface Site extends Endpoint {
+  /** `fetch <path>` or `websocket <path>` for each request that arrived. */
+  readonly arrived: readonly string[];
+  stop(): Promise<void>;
+}
+
+/** A web server on a port of the system's choice: it answers every fetch, to any page, and opens
+ *  every WebSocket. */
+async function startSite(): Promise<Site> {
+  const arrived: string[] = [];
+  const sockets = new Set<Duplex>();
+  const server = createHttpServer((request, response) => {
+    arrived.push(`fetch ${request.url}`);
+    response
+      .writeHead(200, { 'Content-Type': 'text/html', 'Access-Control-Allow-Origin': '*' })
+      .end('<!doctype html><title>another site</title>');
+  });
+  server.on('upgrade', (request, socket) => {
+    arrived.push(`websocket ${request.url}`);
+    sockets.add(socket);
+    socket.on('error', () => undefined);
+    // The accept value of RFC 6455, section 4.2.2.
+    const accept = createHash('sha1')
+      .update(`${request.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest('base64');
+    const lines = [
+      'HTTP/1.1 101 Switching Protocols',
+      'Upgrade: websocket',
+      'Connection: Upgrade',
+      `Sec-WebSocket-Accept: ${accept}`,
+      `Sec-WebSocket-Protocol: ${WS_PROTOCOL}`,
+    ];
+    socket.write(`${lines.join('\r\n')}\r\n\r\n`);
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  return {
+    address: '127.0.0.1',
+    port: (server.address() as AddressInfo).port,
+    arrived,
+    stop: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        for (const socket of sockets) socket.destroy();
+        server.closeAllConnections();
+      }),
+  };
+}
+
+/** What a fetch by `page` comes to. `no-cors`, so an answer counts whatever its headers allow. */
+const pageFetch = (page: Page, { address, port }: Endpoint, path: string): Promise<string> =>
+  page.evaluate<string>(
+    `fetch(${JSON.stringify(`http://${address}:${port}${path}`)}, { mode: 'no-cors' })
+      .then(() => 'answered', () => 'failed')`,
+  );
+
+/** What a WebSocket opened by `page` comes to. */
+const pageSocket = (page: Page, { address, port }: Endpoint, path: string): Promise<string> =>
+  page.evaluate<string>(`new Promise((resolve) => {
+    try {
+      const url = ${JSON.stringify(`ws://${address}:${port}${path}`)};
+      const socket = new WebSocket(url, ${JSON.stringify(WS_PROTOCOL)});
+      socket.onopen = () => { resolve('opened'); socket.close(); };
+      socket.onerror = () => resolve('failed');
+    } catch {
+      resolve('failed');
+    }
+  })`);
+
+/** The main file of a plain Electron window, the browser of the test: no preload, no bridge. */
+const BROWSER_MAIN = `const { app, BrowserWindow } = require('electron');
+app.on('window-all-closed', () => {});
+let win;
+app.whenReady().then(() => {
+  win = new BrowserWindow({ show: true });
+  return win.loadURL('about:blank');
+});
+`;
+
+test("[lpw-50.4] a page of another origin in Chromium reaches the host's port by neither fetch nor WebSocket", async () => {
+  test.setTimeout(180_000);
+  await fixedInternalPort();
+  if ((await freeListedPorts()).length === 0) {
+    throw new Error('PRECONDITION: no port that browsers refuse is free on this computer');
+  }
+  const scratch = mkdtempSync(join(tmpdir(), 'mr-desktop-browser-'));
+  const sites: Site[] = [];
+  try {
+    const site = await startSite();
+    sites.push(site);
+    const control = await startSite();
+    sites.push(control);
+    const main = join(scratch, 'main.cjs');
+    writeFileSync(main, BROWSER_MAIN);
+    await withWorldOpen(async (running) => {
+      await gameWindow(running);
+      const host = listenAddress(recordedPid());
+      expect(await listedPorts(), "the host's port is one browsers refuse").toContain(host.port);
+
+      const app = await _electron.launch({
+        args: [main, `--user-data-dir=${join(scratch, 'data')}`],
+      });
+      const browser: RunningApp = { app, main: app.process() };
+      try {
+        const page = await app.firstWindow({ timeout: WINDOW_MS });
+        const origin = `http://${site.address}:${site.port}`;
+        await page.goto(`${origin}/`);
+
+        expect(await pageFetch(page, control, '/v1/ping'), 'fetch of another port').toBe(
+          'answered',
+        );
+        expect(await pageSocket(page, control, SUBSCRIBE), 'WebSocket to another port').toBe(
+          'opened',
+        );
+        expect(control.arrived).toEqual(
+          expect.arrayContaining(['fetch /v1/ping', `websocket ${SUBSCRIBE}`]),
+        );
+
+        expect(await pageFetch(page, host, '/v1/ping'), 'fetch of the host').toBe('failed');
+        expect(await pageSocket(page, host, SUBSCRIBE), 'WebSocket to the host').toBe('failed');
+
+        const ping = await ask(host, 'GET', '/v1/ping', { Origin: origin });
+        expect(ping.status, 'the same request from Node').toBe(200);
+        expect(await upgradeStatus(SUBSCRIBE, origin, host), 'the same upgrade from Node').toBe(
+          101,
+        );
+      } finally {
+        await quitApp(browser);
+      }
+    });
+  } finally {
+    for (const site of sites) await site.stop();
+    removeDir(scratch);
+  }
 });
