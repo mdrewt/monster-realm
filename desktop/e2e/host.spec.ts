@@ -922,12 +922,19 @@ function everJoined(host: Endpoint): string[] {
 interface Received {
   readonly method: string;
   readonly path: string;
-  readonly origin: string | undefined;
+  readonly upgrade: boolean;
   readonly authorization: string | undefined;
 }
 
+/** What the shell itself asks a program on the host's port. */
+const SHELL_ASKS: readonly string[] = [
+  'GET /v1/ping',
+  'GET /v1/identity/public-key',
+  `POST ${TOKEN_ROUTE}`,
+];
+
 interface Impostor {
-  /** Every request it was sent. */
+  /** Every request it was sent, WebSocket upgrades included. */
   readonly requests: readonly Received[];
   stop(): Promise<void>;
 }
@@ -962,13 +969,18 @@ async function startImpostor(
     answers.set(`POST ${TOKEN_ROUTE}`, JSON.stringify({ token: replayed }));
   const server = createHttpServer((request, response) => {
     const { method = '', url: path = '', headers } = request;
-    const { origin, authorization } = headers;
-    const received: Received = { method, path, origin, authorization };
+    const { authorization } = headers;
+    const received: Received = { method, path, upgrade: false, authorization };
     requests.push(received);
     request.resume();
     const answer = answers.get(`${method} ${path}`);
     response.writeHead(answer === undefined ? 404 : 200).end(answer);
     if (isChallenge(received)) onChallenge();
+  });
+  server.on('upgrade', ({ method = '', url: path = '', headers }, socket) => {
+    requests.push({ method, path, upgrade: true, authorization: headers.authorization });
+    socket.on('error', () => undefined);
+    socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n', () => socket.destroy());
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -1040,13 +1052,9 @@ test('[lpw-50.2] a world whose internal port another program holds opens on anot
       expect(host.port, 'the port of this open').not.toBe(fixed.port);
       await expectJoined(page, host);
     });
+    // Before the test's own ping below, which it records too.
+    expect(impostor.requests, 'requests it was sent while the world was open').toEqual([]);
     expect((await ask(fixed, 'GET', '/v1/ping')).status, 'the other program answers').toBe(200);
-    expect(
-      impostor.requests.filter(
-        ({ origin, authorization }) => origin === APP_ORIGIN || authorization !== undefined,
-      ),
-      'requests of the page, or with a credential, it was sent',
-    ).toEqual([]);
     expect(readFileSync(worldFile(), 'utf8'), 'world.json').toBe(before);
   } finally {
     await impostor.stop();
@@ -1130,8 +1138,10 @@ test('[lpw-50.2] a program that takes the internal port between the check and th
       const { requests } = impostor;
       expect(requests.some(isChallenge), 'PRECONDITION: it was challenged').toBe(true);
       expect(
-        requests.filter(({ origin }) => origin === APP_ORIGIN),
-        'requests of the page it was sent',
+        requests.filter(
+          ({ method, path, upgrade }) => upgrade || !SHELL_ASKS.includes(`${method} ${path}`),
+        ),
+        "requests other than the shell's own it was sent",
       ).toEqual([]);
       expect(
         requests.filter((got) => got.authorization !== undefined && !isChallenge(got)),
