@@ -453,6 +453,12 @@ export interface OpenSteps {
   abort?(): void;
 }
 
+/** A child an opening started, and why it exited once it has. */
+interface StartedChild {
+  readonly host: HostChild;
+  exit?: string;
+}
+
 const HOST_NAME = /(?:^|[\\/])spacetimedb-standalone(?:\.exe)?$/i;
 
 /** The pid in `<dir>/data/spacetime.pid` when the process holding it is a `spacetimedb-standalone`
@@ -611,8 +617,8 @@ export function openWorld(
 ): OpeningWorld {
   const recordPath = join(dir, 'host.json');
   let gate: Gate | undefined;
-  /** The child started last, and why it exited once it has. */
-  let child: { readonly host: HostChild; exit?: string } | undefined;
+  /** The child started last. */
+  let child: StartedChild | undefined;
   /** Where the child listens, once it has proved that it does. */
   let proven: Endpoint | undefined;
   let closeAsked = false;
@@ -624,7 +630,7 @@ export function openWorld(
   let stopping: Promise<void> | undefined;
 
   /** Whether `running` exits within `STOP_POLLS` looks. */
-  const exitsSoon = async (running: NonNullable<typeof child>): Promise<boolean> => {
+  const exitsSoon = async (running: StartedChild): Promise<boolean> => {
     for (let poll = 0; poll < STOP_POLLS && running.exit === undefined; poll++) {
       await Promise.race([running.host.exited, deps.sleep(STOP_POLL_MS)]);
     }
@@ -681,10 +687,7 @@ export function openWorld(
 
   /** What `asked` answers, or `undefined` once it failed, `running` exited or `close()` was
    *  called: a program that never answers holds up neither. */
-  const heard = <T>(
-    running: NonNullable<typeof child>,
-    asked: Promise<T>,
-  ): Promise<T | undefined> =>
+  const heard = <T>(running: StartedChild, asked: Promise<T>): Promise<T | undefined> =>
     Promise.race([
       asked.catch(() => undefined),
       running.host.exited.then(() => undefined),
@@ -695,10 +698,7 @@ export function openWorld(
    *  signs a new nonce with the private one. A child that is alive does not prove who listens at
    *  its address, and the public key is anyone's to read; an answer kept from an earlier host of
    *  the world names no new nonce. */
-  const holdsKeys = async (
-    running: NonNullable<typeof child>,
-    host: Endpoint,
-  ): Promise<boolean> => {
+  const holdsKeys = async (running: StartedChild, host: Endpoint): Promise<boolean> => {
     const publicKey = textOf(join(dir, 'keys', 'id_ecdsa.pub'))?.trim();
     const told = await heard(running, deps.get(host, '/v1/identity/public-key'));
     if (publicKey === undefined || publicKey === '') return false;
@@ -717,7 +717,7 @@ export function openWorld(
   /** Start a child listening at `host` and wait until it proved it does. When another program has
    *  that port the child exits: resolves with what it said, its record gone with it. */
   const startAt = async (host: Endpoint): Promise<string | undefined> => {
-    const running: NonNullable<typeof child> = {
+    const running: StartedChild = {
       host: deps.spawn(binary, hostArguments(dir, host)),
     };
     child = running;
