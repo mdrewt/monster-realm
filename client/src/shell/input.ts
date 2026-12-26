@@ -33,7 +33,12 @@ import {
 } from '../input/router';
 import { battleButton, outcomeOnTop } from '../ui/battlePolicy';
 import { popToBase } from '../ui/contextStack';
-import { type CaptureTarget, outcomeText, type SlotTarget } from '../ui/controlsModel';
+import {
+  type CaptureTarget,
+  outcomeText,
+  type PadTarget,
+  type SlotTarget,
+} from '../ui/controlsModel';
 import { battleHoldButtons } from '../ui/screens/battleScreen';
 import { mainMenuPick, mainMenuStep } from '../ui/screens/mainMenuScreen';
 import { type CaptureResult, captureStep, padCaptureStep } from '../ui/screens/optionsScreen';
@@ -529,12 +534,26 @@ const terminalPhase = (): TerminalPhase => {
 /** The terminal's phase at the last pad poll. */
 let padPhase: TerminalPhase = 'closed';
 
+// The session terminal has opened, closed, armed or disarmed its confirm step since the last poll:
+// this frame only records the new phase, then lets everything held go (the pad is read first), so a
+// button held through the change acts only once released and pressed again. A close lets only the
+// pad go: a key pressed since is a press of the game's.
+const letGoAtPhaseChange = (phase: TerminalPhase): void => {
+  padPhase = phase;
+  if (phase === 'closed') {
+    pad.poll();
+    pad.releaseAll();
+  } else {
+    releaseAllInput();
+  }
+};
+
 // The pad under the session terminal, outside the router: the D-pad and the stick move over its
 // buttons, A chooses, and every other button and accelerator does nothing. Nothing held is let go
-// between presses, or a stick flicked straight from Up to Down would stay latched; `pollPad` lets
-// everything go at each phase change instead. A press that changes the phase ends the poll, so no
-// later edge of it lands on the step that press opened. A press made while focus is outside the game
-// screen is read and dropped: it does not act once focus is back.
+// between presses, or a stick flicked straight from Up to Down would stay latched;
+// `letGoAtPhaseChange` lets everything go at each phase change instead. A press that changes the
+// phase ends the poll, so no later edge of it lands on the step that press opened. A press made
+// while focus is outside the game screen is read and dropped: it does not act once focus is back.
 const pollTerminalPad = (phase: TerminalPhase): void => {
   const { edges } = pad.poll();
   if (outsideGameScreen(document.activeElement, gameScreenEl())) return;
@@ -548,52 +567,34 @@ const pollTerminalPad = (phase: TerminalPhase): void => {
   }
 };
 
-// The pad, read once per animation frame. When the session terminal has opened, closed, armed or
-// disarmed its confirm step since the last poll, that frame only lets everything held go (the pad is
-// read first), so a button held through the change acts only once released and pressed again. A
-// close lets only the pad go: a key pressed since is a press of the game's. While the terminal is up
-// the pad works it (`pollTerminalPad`). The rest is the pad with no terminal up.
-// While a Pad cell of Controls waits, the frame takes the pad's `capture()` instead: no pad press
-// routes, and the press read goes to the capture. A pad press is ignored, as a key press is, while
-// focus is outside the game screen, and also while Controls waits for a key; inside the game screen
-// a press of B also ends that capture unchanged. Everything held is let go in each case, so the
-// press owes no release that could end another source's hold and acts only once released and pressed
-// again. A release alone still routes, as a keyup does, except while a Pad cell waits: the releases
-// `capture()` reads reach the first poll after the capture ends. Inside the game screen a pad press
+// The pad while a Pad cell of Controls waits: the frame takes the pad's `capture()` in place of a
+// poll, so no pad press routes, and the press read goes to the capture. A press is ignored, as a key
+// press is, while focus is outside the game screen. No release routes either: the releases
+// `capture()` reads reach the first poll after the capture ends.
+const pollPadCell = (capture: PadTarget): void => {
+  const read = pad.capture();
+  if (read === undefined) return;
+  noteInputSource('pad');
+  // An ignored press: the capture read already took it, so it owes nothing.
+  if (outsideGameScreen(document.activeElement, gameScreenEl())) return;
+  pointerSource?.keyPressed();
+  // The same outcome path as a key's, over the pad table. The captured press owes no release,
+  // and a bind rebinds the pad, so the button acts only once released and pressed again.
+  settleControlsCapture(padCaptureStep(padBindings, capture, read), applyPadBindings);
+};
+
+// The pad in the game: its edges and accelerators, with no terminal up and no Pad cell waiting.
+// `capture` is the Controls slot that waits for a key, or null. A press is ignored, as a key press
+// is, while focus is outside the game screen, and also while Controls waits for a key; inside the
+// game screen a press of B also ends that capture unchanged. Everything held is let go in each case,
+// so the press owes no release that could end another source's hold and acts only once released and
+// pressed again. A release alone still routes, as a keyup does. Inside the game screen a pad press
 // is a button press even with a text field focused (a pad cannot type). A press clears the pointer's
 // hover mark and heals stale focus first, as a key press does; the edges route before the
 // accelerators. An edge that starts a capture ends the poll: no later edge or accelerator routes,
 // and everything held is let go, so a button pressed in that same frame is not a press of the
 // capture's.
-export const pollPad = (): void => {
-  const phase = terminalPhase();
-  if (phase !== padPhase) {
-    padPhase = phase;
-    if (phase === 'closed') {
-      pad.poll();
-      pad.releaseAll();
-    } else {
-      releaseAllInput();
-    }
-    return;
-  }
-  if (phase !== 'closed') {
-    pollTerminalPad(phase);
-    return;
-  }
-  const capture = controlsCapture();
-  if (capture?.slot === 'pad') {
-    const read = pad.capture();
-    if (read === undefined) return;
-    noteInputSource('pad');
-    // An ignored press: the capture read already took it, so it owes nothing.
-    if (outsideGameScreen(document.activeElement, gameScreenEl())) return;
-    pointerSource?.keyPressed();
-    // The same outcome path as a key's, over the pad table. The captured press owes no release,
-    // and a bind rebinds the pad, so the button acts only once released and pressed again.
-    settleControlsCapture(padCaptureStep(padBindings, capture, read), applyPadBindings);
-    return;
-  }
+const pollGamePad = (capture: SlotTarget | null): void => {
   const { edges, accels } = pad.poll();
   const pressed = accels.length > 0 || edges.some((edge) => edge.down);
   // A press, even an ignored one, makes the keycaps the pad's; a release alone leaves them.
@@ -630,6 +631,27 @@ export const pollPad = (): void => {
   } finally {
     syncStack();
   }
+};
+
+// The pad's turn in each animation frame, which one part takes: the frame that finds the session
+// terminal's phase changed lets go, a terminal that is up is worked by the pad, a waiting Pad cell of
+// Controls is fed, and otherwise the pad plays the game.
+export const pollPad = (): void => {
+  const phase = terminalPhase();
+  if (phase !== padPhase) {
+    letGoAtPhaseChange(phase);
+    return;
+  }
+  if (phase !== 'closed') {
+    pollTerminalPad(phase);
+    return;
+  }
+  const capture = controlsCapture();
+  if (capture?.slot === 'pad') {
+    pollPadCell(capture);
+    return;
+  }
+  pollGamePad(capture);
 };
 
 // --- the owner functions main.ts calls ---------------------------------------------------------
