@@ -1530,10 +1530,10 @@ pub struct DeployPick {
 /// PRIVATE per-battle tactical state (design §8.1 `battle_tactical`), keyed
 /// 1:1 by the `battle` anchor. `map_id` carries a btree index (the schema
 /// eval's zoning rule: a map column is a key or an index). `pending_pad_ms` and
-/// the two `attack_damage_dealt` columns are the persistence manifest bt-3
-/// measured beyond §8.1 (`tactics::queue::TacticalBattle`): the clock pad
-/// accumulated since the last `Waiting`, and the adjudication's cumulative
-/// attack damage per side.
+/// the two `attack_damage_dealt` columns persist what the stored battle needs
+/// beyond §8.1 (`tactics::queue::TacticalBattle`): the clock pad accumulated
+/// since the last `Waiting`, and the adjudication's cumulative attack damage
+/// per side.
 #[derive(Clone, PartialEq)]
 #[spacetimedb::table(accessor = battle_tactical)]
 pub struct BattleTactical {
