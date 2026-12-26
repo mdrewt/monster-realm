@@ -270,9 +270,9 @@ stays. **No production path** names the function whose removal ends the behaviou
 ## What the four tactics tests compare against
 
 Four tactics tests, in three files, compare the tactical rule with a 1v1 function and, beside
-that, with the literal below, so the suite proves the two equal. The line that removes the
-function (4 for `resolve_turn`, 5 for the other two) removes the comparison, and the literal
-stays. The tests keep their names: "carried" names the rule, which stays.
+that, with the literal below, so the suite proves the function and the literal equal. The line
+that removes the function (4 for `resolve_turn`, 5 for the other two) removes the comparison,
+and the literal stays. The tests keep their names: "carried" names the rule, which stays.
 
 | Test | 1v1 oracle | Literal expected value |
 |---|---|---|
@@ -308,7 +308,7 @@ rules depends on a removed test.
 
 Each defect below is written into a scratch copy of the tree at `485e8bca` and the tests named
 are run on it, as they stand at that commit. The first three rows leave the four oracle tests
-out, so they show what the tests that hold literals catch without any 1v1 comparison.
+out, so they show what the other tests catch without any 1v1 comparison.
 
 | Carried rule | Defect | What fails |
 |---|---|---|
@@ -398,8 +398,8 @@ list of what is being removed out of the decision entry.
 - **Order.** Line 3 depends on nothing. Line 4 needs line 3; line 5 needs line 4; line 6
   needs lines 4 and 5; line 7 needs line 6.
 - **Kinds.** A **deletion** removes whole `pub` items with the whole tests that name them; the
-  product code that stays does not change. The 1v1 comparison lines 4 and 5 cut out of a
-  tactics test is cut by a tester. The **interface change** is line 7.
+  product code that stays does not change. A tester makes the edit where line 4 or 5
+  removes a 1v1 comparison from a tactics test. The **interface change** is line 7.
 - **What a line carries besides its items.** The private helpers, test helpers and imports its
   deletions leave unused (`cargo clippy --all-targets -D warnings` decides); the `mod`
   declaration of a deleted file; the `pub use` names in `combat/mod.rs` and `lib.rs`; and
