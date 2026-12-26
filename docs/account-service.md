@@ -582,7 +582,7 @@ server (below).
   nothing answered at all), or for the `Retry-After` given. Steam giving no ticket is not held.
 - **Renewal.** While the official window is open, one timer asks for a fresh ticket and token 300 s
   before the held token expires (55 minutes after issue for this service's 3600 s tokens), and
-  again when a failure's hold ends (10 s after Steam gave no ticket) while the old token is live.
+  again when a failure's hold ends (10 s after Steam gave no ticket) while the held token is live.
   Each ask by the page sets the timer again from the clock, so a machine that slept is caught up at
   the page's next ask, and a token that died meanwhile is replaced by a new sign-in at that ask.
 - **What is logged.** On stderr, `account sign-in: refused` and `account sign-in: unavailable`,

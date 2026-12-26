@@ -268,8 +268,8 @@ export function createAccountSession(deps: {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let released = false;
 
-  // A clock set back to before a token was issued, or before a hold began, ends it: its end can
-  // no longer be told.
+  // A clock set back to before a token was issued, or before a hold began, ends it: its end
+  // cannot be told from such a clock.
   const lifeLeft = (now: number): number =>
     held === undefined || now < held.issuedAt ? 0 : held.expiresAt - now;
   const live = (now: number): boolean => lifeLeft(now) > LIVE_MARGIN_MS;
