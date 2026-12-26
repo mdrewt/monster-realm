@@ -269,12 +269,12 @@ stays. **No production path** names the function whose removal ends the behaviou
 
 ## What the four tactics tests compare against
 
-Four tactics tests, in three files, execute a 1v1 function as their expected value. Line 1
-writes the literal beside the 1v1 comparison, so one merged commit proves the two equal; the
-line that removes the function removes the comparison. The tests keep their names: "carried"
-names the rule, which stays.
+Four tactics tests, in three files, compare the tactical rule with a 1v1 function and, beside
+that, with the literal below, so the suite proves the two equal. The line that removes the
+function (4 for `resolve_turn`, 5 for the other two) removes the comparison, and the literal
+stays. The tests keep their names: "carried" names the rule, which stays.
 
-| Test | 1v1 oracle | Expected value once the oracle goes |
+| Test | 1v1 oracle | Literal expected value |
 |---|---|---|
 | `tactics/resolve_tests.rs` `the_status_gate_agrees_with_the_carried_resolver_bt2_5` | `resolve_turn` | Its `want` column, which is a literal: a clean hit applies Burn; an immune hit, a KO and a target that already has a status apply none |
 | `tactics/resolve_tests.rs` `an_applied_status_is_the_carried_m14_status_bt2_5` | `resolve_turn` | A five-row table: Poison, Burn, Paralysis and Freeze apply themselves; Sleep applies `Sleep { turns_remaining: 3 }` |
@@ -395,22 +395,17 @@ tables above. The slice that lands last deletes every section but "Values the re
 and ability rules produce", rewrites this file's opening to say what is left, and takes the
 list of what is being removed out of the decision entry.
 
-- **Order.** Line 3 depends on nothing. Line 4 needs lines 1 and 3; line 5 needs lines 1
-  and 4; line 6 needs lines 4 and 5; line 7 needs line 6.
+- **Order.** Line 3 depends on nothing. Line 4 needs line 3; line 5 needs line 4; line 6
+  needs lines 4 and 5; line 7 needs line 6.
 - **Kinds.** A **deletion** removes whole `pub` items with the whole tests that name them; the
-  product code that stays does not change. A **test change** edits tests only and is written
-  by a tester, as is the 1v1 comparison lines 4 and 5 cut out of a tactics test. The
-  **interface change** is line 7.
+  product code that stays does not change. The 1v1 comparison lines 4 and 5 cut out of a
+  tactics test is cut by a tester. The **interface change** is line 7.
 - **What a line carries besides its items.** The private helpers, test helpers and imports its
   deletions leave unused (`cargo clippy --all-targets -D warnings` decides); the `mod`
   declaration of a deleted file; the `pub use` names in `combat/mod.rs` and `lib.rs`; and
   every row of "Gates and pins that name a removed function" marked with its number.
 - **Who confirms.** Someone other than the slice's author checks each removed family against
   "The tests" before the merge.
-
-1. Test change. `tactics/resolve_tests.rs`, `tactics/queue_tests.rs` and `tactics/upkeep_tests.rs` gain the literal expected values of "What the four tactics tests compare against", beside the 1v1 comparisons they keep until lines 4 and 5. It removes nothing. The tester runs the mutants of `status_of`, `status_blocks_turn` and `status_tick_damage` against each changed test with its 1v1 comparison switched off for that run, and every one is caught.
-
-<!-- Splits the list, so that a renderer keeps the numbers below as written. -->
 
 3. Deletion. `resolve_player_swap`, `resolve_recruit_failure`, `resolve_enemy_turn` and `pick_best_skill` go: the three functions from `combat/resolve.rs` with their 15 inline tests, and all of `combat/ai.rs`. Test files: one test each in `combat/battle_core_tests.rs`, `combat/weather_tests.rs` and `monster/battle_redteam_tests.rs`, three in `combat/status_tests.rs`.
 4. Deletion. `resolve_full_turn`, `resolve_turn` and `advance_turn` (the rest of `combat/resolve.rs`, which is deleted), `TurnChoice`, `TurnVariance`, `PvpAction::into_turn_choice`, `StatusVariance::from_ctx_random` and `BattleSide::has_conscious_member` go. Test files: 14 tests in `combat/battle_core_tests.rs`, 4 in `combat/battle_0hp_tests.rs`, 4 in `combat/weather_tests.rs`, 2 in `combat/ability_tests.rs`, 27 in `combat/status_tests.rs`, the inline tests named above in `status.rs`, `types.rs` and `pvp.rs`, and the `resolve_turn` comparison (`carried_status`) in `tactics/resolve_tests.rs`.

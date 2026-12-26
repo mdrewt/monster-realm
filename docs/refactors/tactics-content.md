@@ -492,7 +492,7 @@ call sites), so the table orders them one after another.
    `game-core` dev-dependency in `server-module/Cargo.toml`. The 48 test literals of `SkillDef`
    in 12 files become calls of it. It shows that the release module and `client-wasm` are built
    without the feature (`cargo tree -e normal,build -e features`, which leaves dev edges out).
-   It edits test files that lines 3 to 8 of `docs/refactors/combat-carried-rules.md` also edit,
+   It edits test files that lines 3 to 7 of `docs/refactors/combat-carried-rules.md` also edit,
    so it is not built at the same time as one of them; whichever lands second converts what the
    first left.
 2. **The monster rules take the species id and base stats they read.** `evolve`,
