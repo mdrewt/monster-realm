@@ -2592,6 +2592,93 @@ describe('worldTicketHandler (rb-176)', () => {
     expect(r.token).toHaveBeenCalledTimes(2);
     expect(r.release).toHaveBeenCalledTimes(2);
   });
+
+  // --- the console ---
+
+  describe('the console', () => {
+    const METHODS = ['log', 'info', 'warn', 'error', 'debug'] as const;
+    const spyOnConsole = () =>
+      METHODS.map((method) => vi.spyOn(console, method).mockImplementation(() => undefined));
+    let spies: ReturnType<typeof spyOnConsole> = [];
+
+    beforeEach(() => {
+      spies = spyOnConsole();
+    });
+    afterEach(() => {
+      for (const spy of spies) spy.mockRestore();
+    });
+
+    const lost = (): Error => new Error(`lost ${ID_TOKEN} (test)`);
+    const CASES: readonly { label: string; run: () => Promise<unknown>; answer: unknown }[] = [
+      { label: 'a ticket', run: () => ticketRig().handler(true), answer: ticketAnswer(1) },
+      ...(['steam-not-running', 'refused', 'unavailable', 'none'] as const).map((kind) => ({
+        label: `a sign-in that answered ${kind}`,
+        run: () => {
+          const r = ticketRig();
+          r.token.mockResolvedValue({ kind });
+          return r.handler(true);
+        },
+        answer: kind === 'none' ? UNAVAILABLE : { kind },
+      })),
+      ...(['token-refused', 'unavailable'] as const).map((kind) => ({
+        label: `a service that answered ${kind}`,
+        run: () => {
+          const r = ticketRig();
+          r.ticket.mockResolvedValue({ kind });
+          return r.handler(true);
+        },
+        answer: UNAVAILABLE,
+      })),
+      ...STEPS.map((step) => ({
+        label: `a ${step} that rejects naming the token`,
+        run: () => {
+          const r = ticketRig();
+          r[step].mockImplementation((): Promise<never> => Promise.reject(lost()));
+          return r.handler(true);
+        },
+        answer: UNAVAILABLE,
+      })),
+      {
+        label: 'a ticket that throws naming the token',
+        run: () => {
+          const r = ticketRig();
+          r.ticket.mockImplementation((): never => {
+            throw lost();
+          });
+          return r.handler(true);
+        },
+        answer: UNAVAILABLE,
+      },
+      { label: 'an untrusted caller', run: () => ticketRig().handler(false), answer: NONE },
+      {
+        label: 'a window with no name',
+        run: () => ticketRig(plainWorld('local', LOOPBACK_URI)).handler(true),
+        answer: NONE,
+      },
+      {
+        label: 'a call answered from the hold',
+        run: async () => (await failed({ kind: 'unavailable' })).handler(true),
+        answer: UNAVAILABLE,
+      },
+      ...STEPS.flatMap((step) =>
+        CHANGES.map(({ change, next }) => ({
+          label: `${step} during which ${change}`,
+          run: async () => {
+            const { r, call, go } = await waitingIn(step);
+            r.window.world = next;
+            go();
+            return call;
+          },
+          answer: NONE,
+        })),
+      ),
+    ];
+
+    it.each(CASES)('[rb-176.2] prints nothing for $label', async ({ run, answer }) => {
+      expect(await run()).toStrictEqual(answer);
+      expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
+    });
+  });
 });
 
 describe('namingReady (rb-176)', () => {

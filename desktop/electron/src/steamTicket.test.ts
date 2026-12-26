@@ -1389,9 +1389,94 @@ describe('requestWorldTicket (rb-176)', () => {
     await pass(60_000);
     expect(fetch.mock.calls[0]![1].signal.aborted).toBe(false);
   });
+
+  describe('the console', () => {
+    const METHODS = ['log', 'info', 'warn', 'error', 'debug'] as const;
+    const spyOnConsole = () =>
+      METHODS.map((method) => vi.spyOn(console, method).mockImplementation(() => undefined));
+    let spies: ReturnType<typeof spyOnConsole> = [];
+
+    beforeEach(() => {
+      spies = spyOnConsole();
+    });
+    afterEach(() => {
+      for (const spy of spies) spy.mockRestore();
+    });
+
+    const lost = (): Error => new Error(`lost Bearer ${ID_TOKEN} (test)`);
+    const CASES: readonly {
+      label: string;
+      fetch: ExchangeDeps['fetch'];
+      outcome: WorldTicketOutcome;
+    }[] = [
+      {
+        label: 'a ticket',
+        fetch: async () => response(200, GOOD).answer,
+        outcome: { kind: 'ticket', ticket: TICKET },
+      },
+      {
+        label: 'a refused token',
+        fetch: async () => response(401, GOOD).answer,
+        outcome: { kind: 'token-refused' },
+      },
+      {
+        label: 'a 429 that names a wait',
+        fetch: async () => response(429, GOOD, { 'Retry-After': '5' }).answer,
+        outcome: { kind: 'unavailable', retryAfterMs: 5_000 },
+      },
+      {
+        label: 'a 429 that names no wait',
+        fetch: async () => response(429, GOOD).answer,
+        outcome: { kind: 'unavailable' },
+      },
+      {
+        label: 'a 500',
+        fetch: async () => response(500, GOOD).answer,
+        outcome: { kind: 'unavailable' },
+      },
+      {
+        label: 'a 200 that is no JSON',
+        fetch: async () => response(200, `${ID_TOKEN} ${TICKET}`).answer,
+        outcome: { kind: 'unavailable' },
+      },
+      {
+        label: 'a 200 whose ticket is malformed',
+        fetch: async () => response(200, JSON.stringify({ ticket: `${TICKET}=` })).answer,
+        outcome: { kind: 'unavailable' },
+      },
+      {
+        label: 'a request that rejects naming the token',
+        fetch: (): Promise<never> => Promise.reject(lost()),
+        outcome: { kind: 'unavailable' },
+      },
+      {
+        label: 'a body that rejects naming the token',
+        fetch: async () => ({
+          ...response(200, '').answer,
+          text: (): Promise<never> => Promise.reject(lost()),
+        }),
+        outcome: { kind: 'unavailable' },
+      },
+      {
+        label: 'a request given up at the limit, whose abort names the token',
+        fetch: (_url, init) =>
+          new Promise((_resolve, reject) => {
+            init.signal.addEventListener('abort', () => reject(lost()));
+          }),
+        outcome: { kind: 'unavailable' },
+      },
+    ];
+
+    it.each(CASES)('[rb-176.2] prints nothing for $label', async ({ fetch, outcome }) => {
+      const seen = watch(ask(fetch));
+      await pass(15_000);
+      expect(seen.value).toStrictEqual(outcome);
+      expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
+    });
+  });
 });
 
-// --- AccountSession.forget --------------------------------------------------------------------
+// --- AccountSession.forget--------------------------------------------------------------------
 
 describe('account session: forget (rb-176)', () => {
   /** How long after one honoured `forget` the next is not honoured. */
