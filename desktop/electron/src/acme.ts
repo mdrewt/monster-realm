@@ -814,11 +814,11 @@ export interface Certifier {
    *  certificate has not expired and the authority's last word on the name was not a refusal),
    *  and places an order when the certificate is due (two thirds of its life gone), none is in
    *  flight and the spacing allows one. A renewed certificate is kept and served at once; one
-   *  that was not renewed leaves the certificate held being served. A renewal has the world
-   *  told the name at once, and a refusal has it told to list the name no more. The world is
-   *  told one call at a time, and no wake and no order waits for its answer: a telling that
-   *  falls due before the world has answered the one before is made once it has. Nothing it
-   *  does throws: each fault is warned. */
+   *  that was not renewed leaves the certificate held being served. A renewal and a refusal
+   *  have the world told as well. The world is told one call at a time, and no wake and no
+   *  order waits for its answer: all the tellings that fall due before the world has answered
+   *  one are made as one call once it has, which says what holds then. Nothing it does throws:
+   *  each fault is warned. */
   keep(hooks: CertifierHooks): void;
   /** Stop at once: no timer stays armed, an order in flight is given up, and nothing is served,
    *  named, said or warned for what settles afterwards. Resolves once the order given up and any
