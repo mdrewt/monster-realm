@@ -500,7 +500,10 @@ async function ingestAnswersFor(configured, hash, name, control) {
       }
       if (!ready) await sleep(INGEST_READY_GAP_MS);
     }
-    if (!ready) throw new Error(`configured ${configured}: no post reached the upstream`);
+    if (!ready) {
+      const run = control ? 'control, configured' : 'configured';
+      throw new Error(`${run} ${configured}: no post reached the upstream`);
+    }
     const answers = [];
     for (const probe of ingestOriginProbes(configured)) answers.push(await askIngest(port, probe));
     return answers;
