@@ -8770,12 +8770,7 @@ fn rb132_tier_rows() -> &'static [(&'static str, bool, bool, u64)] {
             true,
             21_504,
         ),
-        (
-            "neither row, an identity that has only joined: the newcomer",
-            false,
-            false,
-            10_752,
-        ),
+        ("neither row: the newcomer", false, false, 10_752),
     ]
 }
 

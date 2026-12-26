@@ -1101,6 +1101,74 @@ fn data_lifecycle_manifest_entries_name_a_table_and_a_basis() {
     }
 }
 
+/// The `player_dialogue_state` basis names both records the server keeps in `flags`: the
+/// starter marker and the kept profile name.
+///
+/// kills: a basis that calls the row dialogue progress only; one that names a single record;
+/// one that names the kept-name prefix without saying it holds a profile name.
+#[test]
+fn player_dialogue_state_basis_names_both_sys_records_rb170() {
+    let manifest: &[DataLifecycleEntry] = DATA_LIFECYCLE_MANIFEST;
+    let basis = manifest
+        .iter()
+        .find(|entry| entry.table == "player_dialogue_state")
+        .expect("the manifest classifies `player_dialogue_state`")
+        .basis;
+    for needle in [
+        crate::npc::STARTER_CLAIMED_FLAG,
+        "sys:name:",
+        "profile name",
+    ] {
+        assert!(
+            basis.contains(needle),
+            "the `player_dialogue_state` basis does not say `{needle}`: {basis}"
+        );
+    }
+}
+
+/// The `world_account` basis says what the owner's drop keeps: every clause that mentions the
+/// drop carries the character-owner exception, and the basis names the drop's delist and the
+/// re-check's handle replace.
+///
+/// kills: a basis that says the drop deletes the row with no exception, alone or beside a
+/// clause that states it; one that leaves out the delist or the replace.
+#[test]
+fn world_account_basis_states_what_the_owners_drop_keeps_rb170() {
+    let manifest: &[DataLifecycleEntry] = DATA_LIFECYCLE_MANIFEST;
+    let basis = manifest
+        .iter()
+        .find(|entry| entry.table == "world_account")
+        .expect("the manifest classifies `world_account`")
+        .basis;
+
+    let drop_clauses: Vec<&str> = basis
+        .split(';')
+        .filter(|clause| clause.contains("owner's drop"))
+        .collect();
+    assert!(
+        !drop_clauses.is_empty(),
+        "the `world_account` basis does not mention the owner's drop: {basis}"
+    );
+    for clause in drop_clauses {
+        assert!(
+            clause.contains("owns a character") && clause.contains("keeps the row"),
+            "a clause on the owner's drop leaves out that an identity that owns a character \
+             keeps the row: {clause}"
+        );
+    }
+    assert!(
+        basis.contains("off the host's list"),
+        "the `world_account` basis does not say the drop takes the account off the host's \
+         list: {basis}"
+    );
+    assert!(
+        basis
+            .split(';')
+            .any(|clause| clause.contains("re-check") && clause.contains("newer handle")),
+        "no clause of the `world_account` basis says the re-check stores a newer handle: {basis}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // T4 / X6 — EXPORT SCOPE, AS A POSITIVE BIJECTION.
 // ---------------------------------------------------------------------------
@@ -12111,10 +12179,11 @@ mod acct_nh {
 
     /// Admission control through the shipped reducer, at the exact edge. The
     /// global live-row cap is tiered by caller: an account holder gets the whole
-    /// cap, a wallet-holding anonymous caller half, a join-only newcomer a
-    /// quarter. With the store `newcomer_cap - min_bundle` rows full a newcomer
-    /// is still served; one row fuller the newcomer is refused with nothing
-    /// written, while a caller holding a wallet is served.
+    /// cap, a wallet-holding anonymous caller half, a newcomer with neither an
+    /// account nor a wallet row a quarter. With the store
+    /// `newcomer_cap - min_bundle` rows full a newcomer is still served; one row
+    /// fuller the newcomer is refused with nothing written, while a caller
+    /// holding a wallet is served.
     ///
     /// kills: the tier order inverted or collapsed; the cap compared with `<`
     /// instead of `<=`; admission checked after the write.
