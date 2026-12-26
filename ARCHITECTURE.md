@@ -1461,13 +1461,14 @@ batch, and the frame loop pumps the countdown and the PvP clock on the estimate
 that module assigns its state; `main.ts` reads the three views, the results wait, the latch and
 the estimate through their imports, and `main.ts` and `shell/commands.ts` call its owner functions:
 - `main()` mounts the views' element at boot (`mountBattleFrame`);
+- `onReconnect` resets the battle and tactics state (`resetBattleFrame`);
 - `closeFrame` (`shell/commands.ts`) continues a terminal outcome: it latches the battle and hides
   every battle view (`continueOutcome`);
 - a batch listener registered after `refreshBattle`'s feeds the shown battle's clock rows to the
   estimate (`feedServerClock`).
 
-`resetBattleFrame` resets the battle and tactics state; `shell/movement.ts`'s `resetPredictionState`
-calls it, on a reconnect and on a zone switch. What `shell/battleFrame.ts` needs from above it, the
+A zone switch keeps the battle and tactics state, so a battle's result stays up when its whiteout
+changes the zone; only a reconnect resets it. What `shell/battleFrame.ts` needs from above it, the
 context stack and the outcome edge `shell/frames.ts` owns, comes through its port, which `main.ts`
 installs. Its module scope registers nothing and writes nothing to the document.
 
@@ -1513,8 +1514,9 @@ The DEV snapshot (`shell/devHooks.ts`) hands out `step`, `jump` and the module's
 setter (`setRawMapZoneForTest`), which replaces the module's map with another zone's without the
 zone switch: nothing is validated or drawn, and the active zone and the prediction stay.
 
-`resetPredictionState` also re-baselines the session-event latches (`resetEmitLatches`) and resets
-the battle frame. Its module scope builds the boot map, the predictor, the
+`resetPredictionState` also re-baselines the session-event latches (`resetEmitLatches`). The zone
+switch (`switchZone`'s commit) also forgets the server clock's battle windows and leaves the battle
+frame alone. `shell/movement.ts`'s module scope builds the boot map, the predictor, the
 render resolver and the frame window; it registers nothing and writes nothing to the document.
 
 `shell/account.ts` owns the account screens: the session terminal's model (`applySession`), the

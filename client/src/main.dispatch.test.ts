@@ -6610,8 +6610,8 @@ describe('bt-12 B: the tactical shell owns the Active phase (BT12.1, BT12.2)', {
   });
 
   it('a reconnect resets the shell: the same rows re-fill the ticker exactly once, and a held in-flight key is cleared so Start sends again [BT12-1-BOOT-RESEED]', async () => {
-    // WRONG IMPL KILLED (plan §2.8 / §2.10): `resetPredictionState` not calling the shell's `reset()`
-    // (the in-flight key of a submit the dropped link lost keeps the unit locked); the ingest
+    // WRONG IMPL KILLED (plan §2.8 / §2.10): the reconnect (`onReconnect`) not calling the shell's
+    // `reset()` (the in-flight key of a submit the dropped link lost keeps the unit locked); the ingest
     // watermark kept across a reconnect (the re-seeded transcript is skipped: an empty ticker) or the
     // ticker not cleared (every line twice); the shell left shown by RECONNECT_RESETS.
     await bootReady();
@@ -10154,6 +10154,375 @@ describe('ts-6b-7: the server-time estimate and the results drain', { sequential
     const said = log.writes.join(' | ');
     expect(said.includes(KO), 'the KO line reached the live region').toBe(true);
     expect(said.includes(TURN2), 'and so did the round-2 turn line').toBe(true);
+  });
+});
+
+// --- wr261225-c: a lost battle's whiteout into another zone ------------------------------------
+//
+// The player stands in zone 1 and loses a WILD battle (own unit 61, the wild 62): the Finished batch
+// carries the own unit's KO and the BattleEnd (beats: Executed 400 ms, BattleEnd 3000 ms), and the
+// whiteout then moves the own character to zone 0 in a later batch. The shell is the REAL class.
+
+const WO_HOME = 0;
+const WO_AWAY = 1;
+/** The monster on the own unit 61. */
+const WO_MON = 2n ** 60n + 801n;
+/** How long the losing batch plays from its receipt. */
+const WO_BEATS_MS = CAPS.actionMs + CAPS.resultsMs;
+const WO_OUTCOME_UP = ['world', 'battleView'];
+
+/** One batch at `t`: the own player, and the own character in `zoneId` at (`tileX`, 6). */
+function woBatch(t: number, zoneId: number, tileX = 2): void {
+  clock.t = t;
+  opts.store.upsertPlayer({
+    identity: H.identity,
+    entityId: EID,
+    name: 'P',
+    online: true,
+    discriminator: 0,
+    leadLevel: 0,
+  });
+  opts.store.upsertCharacter(
+    {
+      entityId: EID,
+      zoneId,
+      tileX,
+      tileY: 6,
+      facing: 'East',
+      action: 'Idle',
+      moveStartedAtMs: 0n,
+      ackedSeq: 0n,
+      writtenAtMs: 0n,
+      held: false,
+    },
+    t,
+  );
+  opts.store.flushBatch();
+}
+
+/** The live zone change at `t`: the adapter's `onOwnWarp`, then the row's batch. */
+function woWarp(t: number, zoneId: number): void {
+  clock.t = t;
+  must(opts.onOwnWarp, 'onOwnWarp')(zoneId);
+  woBatch(t, zoneId);
+}
+
+/** The losing transcript: the history line, the wild's knock-out of 61, the end. */
+const woTranscript = (battleId: bigint): StoreBattleEvent[] => [
+  bt12bEvent(battleId, 0),
+  ts7Event(battleId, 1, {
+    tag: 'Executed',
+    value: {
+      attacker: 62,
+      skillId: 7,
+      results: [
+        {
+          unit: 61,
+          hit: true,
+          damage: 31,
+          effectiveness: undefined,
+          flank: false,
+          guard: false,
+          ko: true,
+        },
+      ],
+    },
+  }),
+  ts7Event(battleId, 2, { tag: 'Ko', value: { unit: 61 } }),
+  bt15bEnd(battleId, 3, 'SideBWins', 'SideEmpty'),
+];
+
+/** The Finished rows of a battle side A lost, written with no flush. */
+function woLoseRows(battleId: bigint, transcript: readonly StoreBattleEvent[]): void {
+  opts.store.upsertBattle(bt12bAnchor(battleId, 'SideBWins', [WO_MON]));
+  opts.store.reconcileTacticalBattlesFromView([ts7Row(battleId, 'Finished')]);
+  opts.store.reconcileBattleEventsFromView([...transcript]);
+}
+
+/** The zone the frame loop draws. */
+const woDrawnZone = async (): Promise<number> => (await import('./shell/movement')).rawMap.zone_id;
+
+/** Boot, stand in `zoneId` (batch at 1000) and show the shell of an Active battle (batch at 1100). */
+async function woActive(battleId: bigint, zoneId: number): Promise<HTMLElement> {
+  await bootReady();
+  woBatch(1000, zoneId);
+  ts7SeedWild(battleId, WO_MON, [bt12bEvent(battleId, 0)]);
+  woBatch(1100, zoneId);
+  const shell = bt12bShell();
+  if (shell === null) throw new Error('fixture: no tactical shell was built');
+  expect(bt12Displayed(shell), 'fixture: the shell is shown').toBe(true);
+  expect(bt12bTicker(), 'fixture: the history is in the ticker').toEqual(bt12bRoundLines([1]));
+  expect(await woDrawnZone(), 'fixture: the zone drawn').toBe(zoneId);
+  return shell;
+}
+
+/** The result waits: the shell alone is shown and plays, and its log is `ticker`. */
+function woExpectWaiting(shell: HTMLElement, ticker: readonly string[], label: string): void {
+  expect(bt12Displayed(shell), `${label}: the shell is shown`).toBe(true);
+  expect(ts7Playing(), `${label}: the beats are playing`).toBe(true);
+  expect(bt12Shown('tactics-results'), `${label}: the results wait`).toBe(false);
+  const modal = bt12ModalRoots();
+  expect(modal.length, `${label}: one modal root`).toBe(1);
+  expect(modal[0] === shell, `${label}: and it is the shell`).toBe(true);
+  expect(bt12Frames(), `${label}: the outcome frame is on the stack`).toEqual(WO_OUTCOME_UP);
+  expect(bt12bTicker(), `${label}: the ticker`).toEqual(ticker);
+}
+
+/** The results panel alone is shown, titled as a defeat, with the outcome frame on top. */
+function woExpectDefeat(label: string): void {
+  expect(bt12Shown('tactics-results'), `${label}: the results are shown`).toBe(true);
+  const root = bt12Root('tactics-results');
+  expect(
+    root?.querySelector('[data-testid="battle-title"]')?.textContent,
+    `${label}: the title`,
+  ).toBe(i18n.t('battle.outcome.defeat'));
+  const modal = bt12ModalRoots();
+  expect(modal.length, `${label}: one modal root`).toBe(1);
+  expect(modal[0] === root, `${label}: and it is the results panel`).toBe(true);
+  expect(bt12Frames(), `${label}: the outcome frame is on the stack`).toEqual(WO_OUTCOME_UP);
+}
+
+/** No battle view shows and the stack is the world alone. */
+function woExpectNoBattle(label: string): void {
+  expect(bt12Titles().length, `${label}: no battle view`).toBe(0);
+  expect(bt12Frames(), `${label}: the bare world`).toEqual(['world']);
+}
+
+/** The losing batch lands at `t` in zone 1 and its beats play; returns the ticker. */
+function woLoseInAwayZone(battleId: bigint, shell: HTMLElement, t: number, tileX = 2): string[] {
+  woLoseRows(battleId, woTranscript(battleId));
+  woBatch(t, WO_AWAY, tileX);
+  const ticker = bt12bTicker();
+  expect(ticker.length, 'fixture: history, hit, KO and end lines').toBe(4);
+  expect(ticker.slice(-2), 'fixture: the KO and the loss are the last lines').toEqual([
+    i18n.tf('tactics.ticker.ko', { unit: `m${WO_MON}` }),
+    i18n.t('tactics.ticker.lost'),
+  ]);
+  woExpectWaiting(shell, ticker, 'fixture');
+  return ticker;
+}
+
+describe('a zone switch keeps the battle frame; a reconnect resets it', {
+  sequential: true,
+}, () => {
+  afterEach(() => {
+    for (const r of recorded) r.target.removeEventListener(r.type, r.handler, r.options);
+    recorded = [];
+    while (restorers.length > 0) restorers.pop()?.();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    raf.cb = null;
+    H.gate = null;
+    H.frozen = false;
+    window.history.replaceState(null, '', '/');
+    document.body.replaceChildren();
+  });
+
+  // kills: a switch that resets or hides the shell, clears a latch (the batch pre-dismisses the
+  // battle) or forgets the log watermark (the transcript replayed or the ticker emptied)
+  it('a whiteout into another zone while the results wait for the playback keeps the shell playing with its log, and the drained playback shows the defeat once [wr261225-c.1]', async () => {
+    const B = 2n ** 60n + 803n;
+    const shell = await woActive(B, WO_AWAY);
+    const Tb = 1200;
+    const ticker = woLoseInAwayZone(B, shell, Tb);
+    woWarp(Tb + 100, WO_HOME);
+    expect(await woDrawnZone(), 'fixture: the zone switched').toBe(WO_HOME);
+    woExpectWaiting(shell, ticker, 'after the whiteout');
+    frame(Tb + WO_BEATS_MS - 1);
+    woExpectWaiting(shell, ticker, 'one ms before the beats end');
+    const S = Tb + WO_BEATS_MS;
+    frame(S);
+    woExpectDefeat('the drained frame');
+    press('Enter', S + OUTCOME_CONTINUE_GRACE_MS);
+    await flush();
+    woExpectNoBattle('continued');
+    woBatch(S + OUTCOME_CONTINUE_GRACE_MS + 100, WO_HOME);
+    woExpectNoBattle('a batch later: shown once');
+  });
+
+  // The switch is held behind the own slide here, so the frame loop commits it with no batch after.
+  // kills: a switch that nulls the results wait (`resultsAwaitDrain`), which a batch would re-arm
+  it('a zone switch the frame loop commits while the results wait leaves the wait standing: frames alone, with no batch after the whiteout, bring the results at the drain [wr261225-c.1]', async () => {
+    const B = 2n ** 60n + 805n;
+    const shell = await woActive(B, WO_AWAY);
+    const mv = await import('./shell/movement');
+    frame(1150);
+    const Tb = 1200;
+    const ticker = woLoseInAwayZone(B, shell, Tb, 3);
+    frame(Tb + 16);
+    woWarp(Tb + 50, WO_HOME);
+    expect(mv.zoneSwapHeld(), 'fixture: the switch waits for the own slide').toBe(true);
+    frame(Tb + 600);
+    expect(mv.rawMap.zone_id, 'fixture: the frame loop committed the switch').toBe(WO_HOME);
+    woExpectWaiting(shell, ticker, 'after the committing frame');
+    frame(Tb + WO_BEATS_MS - 1);
+    woExpectWaiting(shell, ticker, 'one ms before the beats end');
+    frame(Tb + WO_BEATS_MS);
+    woExpectDefeat('the drained frame');
+  });
+
+  // kills: a switch that hides the shown results, drops the outcome frame, or restarts its edge
+  // (A's grace would run from the switch) or loses it (A would never continue)
+  it('a whiteout into another zone keeps results already shown, and A continues them after the grace from their own show [wr261225-c.1]', async () => {
+    const B = 2n ** 60n + 809n;
+    await woActive(B, WO_AWAY);
+    const S = 1200;
+    woLoseRows(B, [bt12bEvent(B, 0)]);
+    woBatch(S, WO_AWAY);
+    woExpectDefeat('fixture: nothing plays, so the results show at once');
+    woWarp(S + 100, WO_HOME);
+    expect(await woDrawnZone(), 'fixture: the zone switched').toBe(WO_HOME);
+    woExpectDefeat('over the new zone');
+    press('Enter', S + OUTCOME_CONTINUE_GRACE_MS - 1);
+    await flush();
+    woExpectDefeat('A inside the grace');
+    press('Enter', S + OUTCOME_CONTINUE_GRACE_MS + 1);
+    await flush();
+    woExpectNoBattle('A after the grace');
+  });
+
+  // kills: an auto-advance counted from the switch, dropped by it, or run twice
+  it('results shown before a whiteout into another zone auto-advance at their own show plus the results cap, once [wr261225-c.1]', async () => {
+    const B = 2n ** 60n + 811n;
+    await woActive(B, WO_AWAY);
+    const S = 1200;
+    woLoseRows(B, [bt12bEvent(B, 0)]);
+    woBatch(S, WO_AWAY);
+    woWarp(S + 100, WO_HOME);
+    frame(S + CAPS.resultsMs - 1);
+    await flush();
+    woExpectDefeat('one ms before the cap');
+    frame(S + CAPS.resultsMs);
+    await flush();
+    woExpectNoBattle('at the cap');
+    woBatch(S + CAPS.resultsMs + 100, WO_HOME);
+    frame(S + 2 * CAPS.resultsMs + 100);
+    await flush();
+    woExpectNoBattle('a batch and a cap later');
+  });
+
+  // kills: a switch that clears the sighting latch ahead of the finish it shares a batch with (the
+  // battle pre-dismissed, its result never shown)
+  it('a finish and a zone change in one batch play the last beats and then show the defeat [wr261225-c.1]', async () => {
+    const B = 2n ** 60n + 813n;
+    const shell = await woActive(B, WO_AWAY);
+    const Tb = 1200;
+    woLoseRows(B, woTranscript(B));
+    woWarp(Tb, WO_HOME);
+    expect(await woDrawnZone(), 'fixture: the zone switched').toBe(WO_HOME);
+    const ticker = bt12bTicker();
+    expect(ticker.length, 'history, hit, KO and end lines').toBe(4);
+    woExpectWaiting(shell, ticker, 'after the batch');
+    frame(Tb + WO_BEATS_MS);
+    woExpectDefeat('the drained frame');
+  });
+
+  // kills: a fix on the `onOwnWarp` path alone
+  it('a whiteout seen only on the character row (no onOwnWarp) keeps the results waiting and shows them at the drain [wr261225-c.1]', async () => {
+    const B = 2n ** 60n + 815n;
+    const shell = await woActive(B, WO_AWAY);
+    const Tb = 1200;
+    const ticker = woLoseInAwayZone(B, shell, Tb);
+    woBatch(Tb + 100, WO_HOME);
+    expect(await woDrawnZone(), 'fixture: the row alone switched the zone').toBe(WO_HOME);
+    woExpectWaiting(shell, ticker, 'after the whiteout');
+    frame(Tb + WO_BEATS_MS);
+    woExpectDefeat('the drained frame');
+  });
+
+  // kills: a switch that nulls the dismissed battle and keeps the sighting latch (the finished
+  // battle, still in the store, shows its result again)
+  it('a result the player continued is not shown again by a later zone change or the batch after it [wr261225-c.3]', async () => {
+    const B = 2n ** 60n + 817n;
+    await woActive(B, WO_HOME);
+    const S = 1200;
+    woLoseRows(B, [bt12bEvent(B, 0)]);
+    woBatch(S, WO_HOME);
+    woExpectDefeat('fixture: the results are shown');
+    press('Enter', S + OUTCOME_CONTINUE_GRACE_MS);
+    await flush();
+    woExpectNoBattle('fixture: continued');
+    const W = S + 1000;
+    woWarp(W, WO_AWAY);
+    expect(await woDrawnZone(), 'fixture: the zone switched').toBe(WO_AWAY);
+    expect(
+      opts.store.latestPlayerBattle(H.identity)?.outcome,
+      'fixture: the finished battle is still in the store',
+    ).toBe('SideBWins');
+    woExpectNoBattle('after the warp');
+    woBatch(W + 100, WO_AWAY);
+    frame(W + 200);
+    woExpectNoBattle('a batch and a frame later');
+  });
+
+  // kills: a reconnect that leaves the battle frame as it was
+  it('a battle that finished while the link was down shows no result after a reconnect of the same identity [wr261225-c.3]', async () => {
+    const B = 2n ** 60n + 819n;
+    await woActive(B, WO_HOME);
+    opts.store.reset();
+    must(opts.onReconnect, 'onReconnect')(H.identity);
+    ts7SeedWild(B, WO_MON, []);
+    woLoseRows(B, woTranscript(B));
+    woBatch(1300, WO_HOME);
+    woExpectNoBattle('the first snapshot');
+    woBatch(1400, WO_HOME);
+    frame(1500);
+    woExpectNoBattle('a batch and a frame later');
+  });
+
+  // kills: a reconnect that resets the battle frame only while no battle is dismissed (B, not the
+  // dismissed A, would then count as a new result and show)
+  it('after a continued result, a reconnect whose first snapshot holds a later finished battle shows no result of it [wr261225-c.3]', async () => {
+    const A = 2n ** 60n + 825n;
+    // `latestPlayerBattle` is the highest id, so B is the latest whatever the store kept of A.
+    const B = A + 2n;
+    await woActive(A, WO_HOME);
+    const S = 1200;
+    woLoseRows(A, [bt12bEvent(A, 0)]);
+    woBatch(S, WO_HOME);
+    woExpectDefeat('fixture: the results of A are shown');
+    press('Enter', S + OUTCOME_CONTINUE_GRACE_MS);
+    await flush();
+    woExpectNoBattle('fixture: A is continued');
+    const R = S + 1000;
+    clock.t = R;
+    opts.store.reset();
+    must(opts.onReconnect, 'onReconnect')(H.identity);
+    ts7SeedWild(B, WO_MON, []);
+    woLoseRows(B, woTranscript(B));
+    woBatch(R + 100, WO_HOME);
+    const latest = opts.store.latestPlayerBattle(H.identity);
+    expect(latest?.battleId, 'fixture: B is the latest battle').toBe(B);
+    expect(latest?.outcome, 'fixture: B is finished').toBe('SideBWins');
+    woExpectNoBattle('the first snapshot');
+    woBatch(R + 200, WO_HOME);
+    frame(R + 300);
+    woExpectNoBattle('a batch and a frame later');
+  });
+
+  // kills: a reconnect that resets the battle frame only when the identity is unchanged
+  it('a reconnect under a new identity shows no result of a battle that identity had already finished [wr261225-c.3]', async () => {
+    const OLD_IDENTITY = H.identity;
+    try {
+      await woActive(2n ** 60n + 821n, WO_HOME);
+      const B = 2n ** 60n + 823n;
+      opts.store.reset();
+      H.identity = 'ef'.repeat(32);
+      must(opts.onReconnect, 'onReconnect')(H.identity);
+      ts7SeedWild(B, WO_MON, []);
+      woLoseRows(B, woTranscript(B));
+      woBatch(1300, WO_HOME);
+      expect(
+        opts.store.latestPlayerBattle(H.identity)?.battleId,
+        'fixture: the new identity`s finished battle is in the store',
+      ).toBe(B);
+      woExpectNoBattle('the first snapshot');
+      woBatch(1400, WO_HOME);
+      frame(1500);
+      woExpectNoBattle('a batch and a frame later');
+    } finally {
+      H.identity = OLD_IDENTITY;
+    }
   });
 });
 

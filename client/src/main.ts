@@ -50,6 +50,7 @@ import {
   pumpClock,
   pumpStillThere,
   refreshBattle,
+  resetBattleFrame,
   resultsAwaitDrain,
   resultsPanel,
   serverClock,
@@ -914,6 +915,10 @@ async function main(): Promise<void> {
       // Zone state is corrected by the reconcile listener's state-based check on
       // the first post-reconnect batch (12.5c-1 — no special zone logic needed here).
       resetPredictionState();
+      // The battle frame is the reconnect's alone to reset: the rows this connection delivers are
+      // a snapshot, so a battle already finished in it is dismissed at first sight, and the shell
+      // forgets a submit the dropped link lost. A zone switch keeps the frame as it is.
+      resetBattleFrame();
       // The server clock is per connection: this one's write stamps start the estimate over.
       serverClock.forgetWrites();
       resetSenderForReconnect(sameIdentity);

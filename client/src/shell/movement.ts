@@ -57,7 +57,7 @@ import { RenderResolver, remoteTimeline, walkableIn, warpIn } from '../render/re
 import type { RenderEntity, WorldRenderer } from '../render/world';
 import { makeZoneChange } from '../ui/eventRing';
 import { t as i18nT, tf } from '../ui/i18n/resolver';
-import { refreshBattle, resetBattleFrame, serverClock } from './battleFrame';
+import { refreshBattle, serverClock } from './battleFrame';
 import { EFFECT_SEND_LEAD_MS, fateLogger, STEP_MS, TOO_EARLY_MS, TURN_MS, ZONE_ID } from './config';
 import { errorRing, eventRing, MOVE_REJECT_PREFIX, reportError, route } from './feedback';
 import { movementGate } from './frames';
@@ -574,7 +574,8 @@ let worldRevealed = true;
 
 // --- M12.5c: prediction-state reset (moved to module scope for switchZone access) ----
 // Resets the predictor, slide clock, held keys, and sticky latches without touching
-// the store or rawMap. Called from switchZone AND from onReconnect.
+// the store, rawMap or the battle frame. Called from the zone switch (`commitZoneSwitch`) AND
+// from onReconnect, which resets the battle frame itself.
 export function resetPredictionState(): void {
   predictor = makePredictor();
   lastMoveSeq = undefined;
@@ -591,14 +592,13 @@ export function resetPredictionState(): void {
   resolver.reset();
   held.clear();
   sawFractionalOwnMotion = false;
-  resetBattleFrame();
   // Reset camera hold so a fresh zone/reconnect starts at origin rather than
   // holding a position from a prior zone.
   lastCamX = 0;
   lastCamY = 0;
   // re-baseline the event-emit latches (NOT the rings — those are the
-  // session buffer). After a reconnect/zone-switch the old battle is GC'd and the rating
-  // baseline must be re-seeded from the first fresh batch, not carried across.
+  // session buffer). After a reconnect or a zone switch no battle is carried as the active one,
+  // and the rating baseline is re-seeded from the first fresh batch, not carried across.
   resetEmitLatches();
 }
 
@@ -666,6 +666,11 @@ function commitZoneSwitch(newZoneId: number): void {
     const heldSnapshot = held.snapshot();
     resetPredictionState();
     held.restore(heldSnapshot);
+    // The battle frame keeps its state across the switch: a lost battle's whiteout changes the
+    // zone under its result, which stays up (and a result that waits for the shell's playback
+    // keeps waiting). Only the server clock's windows are forgotten: the next row of each clock
+    // is a first sighting.
+    serverClock.forgetWindows();
     arrivedSinceSend = true;
     zoneSyncFailureCount = 0; // success: reset streak
     // emit the zone-change event ONLY on the success path, after set_active_zone.
