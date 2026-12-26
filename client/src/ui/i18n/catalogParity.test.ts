@@ -8,7 +8,8 @@
 // fixture reused across two assertions to inflate apparent coverage. Every assertion message
 // below names the WRONG IMPLEMENTATION it kills.
 
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -1457,6 +1458,25 @@ describe('catalogParity (M24 S7, ADR-0263 §5.3)', () => {
     const l = censusOfSource("import type { t } from './i18n/resolver';\nt('shop.title');");
     expect(l.bindings, '(l) a type-only import must resolve zero bindings').toEqual([]);
     expect(l.calls, '(l) a type-only import must leave the following calls unscanned').toEqual([]);
+
+    // (m) the walk the live census runs, over a tree two directories deep.
+    const root = mkdtempSync(path.join(tmpdir(), 'catalog-parity-walk-'));
+    try {
+      mkdirSync(path.join(root, 'one', 'two'), { recursive: true });
+      writeFileSync(path.join(root, 'top.ts'), '');
+      writeFileSync(path.join(root, 'one', 'middle.ts'), '');
+      writeFileSync(path.join(root, 'one', 'two', 'deep.ts'), '');
+      writeFileSync(path.join(root, 'one', 'two', 'deep.test.ts'), '');
+      const files: string[] = [];
+      walkClientSrc(root, '', files);
+      expect(
+        files.sort(),
+        '(m) every non-test .ts file at every depth, by relative path — kills a walk that stays ' +
+          'in the top directory, one that descends a single level, and one that returns test files',
+      ).toEqual(['one/middle.ts', 'one/two/deep.ts', 'top.ts']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('m24s7 PARITY-03: I18N-27 — UNDEFINED-KEY is per-binding (i18n vs. a11y), live tree is clean', () => {

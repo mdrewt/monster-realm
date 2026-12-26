@@ -755,6 +755,43 @@ describe('catalogShape (M24 S6, ADR-0262 §5.4)', () => {
       ).ok,
       'cldr( usage with no oneOther identifier anywhere must PASS',
     ).toBe(true);
+
+    // The code inside a template's interpolation is scanned; the template's text is not. Soft, so
+    // one run reports all three.
+    const interpolatedCall = [
+      "import * as plural from './plural';",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: fixture IS source text, not a template
+      "const row = (p) => `${plural.oneOther('item', 'items')} left`;",
+    ].join('\n');
+    expect
+      .soft(
+        checkOneOther('ru', interpolatedCall).ok,
+        "a namespace call inside a template's interpolation must FAIL — kills a mask that blanks " +
+          'the interpolated code together with the text',
+      )
+      .toBe(false);
+    // The quoted backtick keeps the call hidden from a mask that ends a template at the next
+    // backtick; the object literal's braces stand in the same interpolation as the call.
+    const nestedCall = [
+      "import * as plural from './plural';",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: fixture IS source text, not a template
+      "const row = (p) => `a ${wrap('`', `b ${pick({ n: p.n }, plural.oneOther('x', 'y'))} c`)} d`;",
+    ].join('\n');
+    expect
+      .soft(
+        checkOneOther('ru', nestedCall).ok,
+        'a namespace call inside a nested template, after an object literal, must FAIL — kills a ' +
+          'mask that ends the interpolation at the first closing brace or handles one level only',
+      )
+      .toBe(false);
+    expect
+      .soft(
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: fixture IS source text, not a template
+        checkOneOther('ru', 'const row = (p) => `${p.n} oneOther word`;').ok,
+        "the word oneOther in a template's text, after a closed interpolation, must PASS — kills a " +
+          'mask that keeps the text or never returns to it after the closing brace',
+      )
+      .toBe(true);
   });
 });
 
