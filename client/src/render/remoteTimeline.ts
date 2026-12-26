@@ -19,9 +19,13 @@
 //   implied tile on that path or withdraws one that is not on it, and then adds the change itself. A row
 //   ahead of the known tile along a straight walk does the same from the row's slot.
 // - Withdrawal walks the remote back to the known tile at walking speed.
-// - Placing. A first row, a row no straight walk reaches, an event whose `from` is
-//   REMOTE_SNAP_TILES or more from the drawn position, and a remote that many tiles behind where
-//   its slots say it is due are drawn on the tile at once.
+// - Placing. A first row, a row no straight walk reaches, an event whose `from` is behind the
+//   known tile or off the line of its `prevDir`, and a remote REMOTE_SNAP_TILES or more behind
+//   the tile its slots say it has reached are drawn on the tile at once. The steps up to an
+//   event's `from` are placed by their slots like any others, never by the event, and after a
+//   withdrawal under way has ended; the moves left after a placing are scheduled from its frame.
+//   Once the remote has left, an event whose `from` is REMOTE_SNAP_TILES or more from the drawn
+//   position places it on `from`.
 // - Entering. A watcher built `entering` draws nothing before the render time its first row takes
 //   effect (`arrivalMs`): a remote that arrives through a warp is first drawn when its door step
 //   ends, on the arrival tile, and its known moves are walked from there.
@@ -435,9 +439,13 @@ export class RemoteWatcher {
     } else {
       this.#place(event.fromX, event.fromY, event.prevDir);
     }
-    // The change begins on `from`: a remote drawn too far from it to walk there is put on it.
+    // A remote that has left does not linger to walk far: drawn too far from `from`, it is put
+    // on it.
     const drawn = this.#last ?? this.#anchor;
-    if (Math.abs(event.fromX - drawn.x) + Math.abs(event.fromY - drawn.y) >= REMOTE_SNAP_TILES)
+    if (
+      this.#leave !== undefined &&
+      Math.abs(event.fromX - drawn.x) + Math.abs(event.fromY - drawn.y) >= REMOTE_SNAP_TILES
+    )
       this.#place(event.fromX, event.fromY, event.prevDir);
 
     if (isStop(event.kind)) {
@@ -728,22 +736,33 @@ export class RemoteWatcher {
   }
 
   /** A remote REMOTE_SNAP_TILES or more behind the tile its slots say it has reached by `t` is
-   *  put on that tile, and the moves that reached it are dropped: none of them was drawn. A
-   *  step that reached it with nothing known after it is remembered as ended at `t`. */
+   *  put on that tile, and the moves that reached it are dropped: none of them was drawn to its
+   *  end. The remote is where the last frame drew it while a move is under way, and otherwise
+   *  where the moves whose time is over end, drawn or not. A step that reached the tile with
+   *  nothing known after it is remembered as ended at `t`; the moves known after it are scheduled
+   *  from this frame. */
   #placeWhereDue(t: number): void {
     let due = -1;
+    let stands: { x: number; y: number } = this.#anchor;
+    let underWay = false;
     for (let i = 0; i < this.#moves.length; i++) {
       const m = this.#moves[i] as Move;
-      if (m.startMs !== null && endOf(m) <= t) continue;
+      if (m.startMs !== null && endOf(m) <= t) {
+        stands = { x: m.toX, y: m.toY };
+        continue;
+      }
       if (m.implied || m.kind === 'withdraw' || m.slotMs + m.nominalMs > t) break;
+      if (due < 0) underWay = m.startMs !== null && m.startMs <= t;
       due = i;
     }
     if (due < 0) return;
     const reached = this.#moves[due] as Move;
-    const drawn = this.#last ?? this.#anchor;
+    const drawn = underWay ? (this.#last ?? this.#anchor) : stands;
     if (Math.abs(reached.toX - drawn.x) + Math.abs(reached.toY - drawn.y) < REMOTE_SNAP_TILES)
       return;
     this.#fold(due + 1);
+    // None of the moves left has begun; one already scheduled was dated behind the moves dropped.
+    for (const m of this.#moves) m.startMs = null;
     this.#arrived =
       reached.kind === 'step' && this.#moves.length === 0
         ? { dir: reached.dir, endMs: t }
