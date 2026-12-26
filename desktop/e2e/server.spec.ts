@@ -1,5 +1,11 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
+import {
+  createHash,
+  generateKeyPairSync,
+  randomBytes,
+  randomUUID,
+  X509Certificate,
+} from 'node:crypto';
 import { once as emitted } from 'node:events';
 import {
   chmodSync,
@@ -1497,6 +1503,24 @@ test.describe('stopping, one world in order', () => {
 
     await serveOpen(world);
     expect(await gatePing(world)).toBe(200);
+  });
+
+  test('a first start that finds half a key pair makes a new pair and serves the world [rb-172.1]', async () => {
+    const world = await create(freshDir('half-pair'), 'Owl Ridge');
+    const keys = join(world.dir, 'keys');
+    const publicPath = join(keys, 'id_ecdsa.pub');
+    const planted = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+      .publicKey.export({ type: 'spki', format: 'pem' })
+      .toString();
+    mkdirSync(keys, { mode: 0o700 });
+    writeFileSync(publicPath, planted);
+    expect(readState(world).module, 'PRECONDITION: no recorded module').toBeNull();
+    expect(readdirSync(world.dir), 'PRECONDITION: no owner token').not.toContain('owner-token');
+
+    await serveOpen(world);
+    expect(await gatePing(world)).toBe(200);
+    expect(readdirSync(keys)).toEqual(expect.arrayContaining(['id_ecdsa', 'id_ecdsa.pub']));
+    expect(readFileSync(publicPath, 'utf8')).not.toBe(planted);
   });
 
   test('[lpw-17.8] a start whose output nobody reads any more stops the world and exits as if told to', async () => {
