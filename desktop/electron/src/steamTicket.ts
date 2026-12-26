@@ -279,7 +279,8 @@ export function boundedFetch(
 export interface AccountSession {
   /** The held token, or the outcome of a sign-in. Never rejects. */
   token(): Promise<AccountTokenResult>;
-  /** Stop renewing: the window is gone. A later `token()` call starts it again. */
+  /** Stop renewing: no window needs the token kept fresh. A later `token()` call starts it
+   *  again. */
   release(): void;
   /** The account service did not take `token`: when it is the held one it is dropped, so the
    *  next `token()` signs in again. */

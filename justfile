@@ -365,6 +365,8 @@ desktop-e2e shell *args:
         env "${specs[@]}" MR_E2E_WORLD_TICKETS=1 "${run[@]}" "$@" || tickets=$?
         trap - EXIT
         plain_again
+        # A run that a signal ended (Ctrl-C) ends the recipe.
+        [ "$tickets" -lt 128 ] || exit "$tickets"
     }
     if [ "$world_tickets" = on ]; then
         with_world_tickets {{args}}

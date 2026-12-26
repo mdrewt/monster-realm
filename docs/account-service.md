@@ -674,6 +674,9 @@ Known limits:
   module asks: whoever builds it must name that one.
 - Two worlds at one host and port whose addresses differ only in their path have one `dns:` or
   `ip:` name, as in a browser.
+- A token the service refuses for a world's ticket after the player has gone on to the official
+  server is dropped all the same: nothing renews it until the official page next asks for the
+  account token, which signs in again.
 
 **Not run end to end.** The e2e (`desktop/e2e/steam.spec.ts`, against the Steam fake and the
 `local-dev` service) runs as far as the ticket: a pinned window's page is answered a ticket from
@@ -683,7 +686,8 @@ check address on loopback, so no local service can be the one a world asks. For 
 hosts, and for a `wss:` address with no fingerprint, only unit tests of the name, the handler and
 the wait (`bridgeHandlers.test.ts`) run. No test runs the main process's own part for a hosted
 world (`main.ts`: reading its certificate's fingerprint for the window, and noting the telling
-that is under way), and none calls the verb's channel from a frame other than the game page's. No
+that is under way) or checks that the main process hands the handler its session's `release`, and
+none calls the verb's channel from a frame other than the game page's. No
 run against Steam itself has been made.
 
 ### The desktop build's settings

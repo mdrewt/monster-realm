@@ -1262,8 +1262,8 @@ export function connect(opts: ConnectionOptions): Connection {
               // that plays under another identity sends nothing. A world that does not know
               // this identity checks the account before the join, when a ticket can be had: the
               // page's first such snapshot asks by itself, a later one says again what the gate
-              // was last told and waits for `checkIn`. Once a first contact found no check to
-              // pass (`joinsUnchecked`), the join below is the world's to answer.
+              // was last told and waits for `checkIn`. While the last first contact to settle
+              // found no check to pass (`joinsUnchecked`), the join below is the world's to answer.
               const entry = isWorld
                 ? worldEntryFor({ known: worldKnowsIdentity(conn), movedAtMs: ownMoveTime(conn) })
                 : undefined;
