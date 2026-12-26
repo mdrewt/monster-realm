@@ -28,14 +28,25 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { copyFile, lstat, mkdir, open, readdir, rename, rm } from 'node:fs/promises';
-import * as net from 'node:net';
 import { dirname, join, win32 } from 'node:path';
 import type { AccessRule, WorldSummary } from '../../launcher/src/bridge';
-import { messageOf, type OpenSteps, parseWorld, textOf, type World, WorldRefusal } from './host';
+import {
+  CHROMIUM_RESTRICTED,
+  flushDirectory,
+  messageOf,
+  nodePorts,
+  type OpenSteps,
+  parseWorld,
+  textOf,
+  type World,
+  WorldRefusal,
+  writeWholeSync,
+} from './host';
 import type { Endpoint } from './hostGate';
 import { isTokenShaped, type OwnerSession, PublishRefusal, tokenIdentity } from './publish';
 
 export type { AccessRule, WorldSummary };
+export { writeWholeSync };
 
 export const WORLD_ID = /^[0-9a-f]{16}$/;
 /** How every refusal of a world this build cannot move to its module begins. */
@@ -159,15 +170,6 @@ export function parseWorldState(text: string): WorldState | undefined {
   };
 }
 
-/** The ports Chromium connects to for no page, whatever listens there. */
-const CHROMIUM_RESTRICTED: ReadonlySet<number> = new Set([
-  0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102,
-  103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465,
-  512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993,
-  995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668,
-  6669, 6679, 6697, 10080,
-]);
-
 /** Whether Chromium refuses to connect a page to `port`: a world there would start and its page
  *  would never reach it. */
 export function chromiumRefusesPort(port: number): boolean {
@@ -240,6 +242,8 @@ export interface CreateDeps {
   randomPort(min: number, max: number): number;
   /** Whether `127.0.0.1:<port>` can be listened on now. */
   portFree(port: number): Promise<boolean>;
+  /** A free port for the world's host, none of `except` (./host `freeInternalPort`). */
+  internalPort(except: readonly number[]): Promise<number>;
 }
 
 /** A world's port is drawn from below every system's range of ports it hands out by itself. */
@@ -247,41 +251,12 @@ const PORT_MIN = 20_000;
 const PORT_MAX = 32_767;
 const PORT_DRAWS = 64;
 
-/** Flush `path`'s directory entry (or a directory's own entries) to disk; a system that cannot
- *  open a directory for it is left to flush in its own time. */
-function flushDirectory(path: string): void {
-  try {
-    const fd = openSync(path, 'r');
-    try {
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    // Windows opens no directory this way.
-  }
-}
-
-/** Write `path` whole or not at all, for the user alone, and have it on disk before returning. */
-export function writeWholeSync(path: string, text: string): void {
-  const scratch = `${path}.tmp`;
-  rmSync(scratch, { force: true });
-  const fd = openSync(scratch, 'wx', 0o600);
-  try {
-    writeFileSync(fd, text);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  renameSync(scratch, path);
-  flushDirectory(dirname(path));
-}
-
 /** Make `<worlds>/<id>/` (for the user alone, as the two roots are) with `world.json` and
  *  `state.json`; resolves with the id. The port is drawn from 20000 to 32767 and drawn again, 64
  *  times at most, while Chromium refuses it, another listed world has it or it cannot be listened
- *  on now. Rejects with a `WorldRefusal`, leaving no directory, for a refused name, an id that is
- *  not a world id or already exists, or no usable port. */
+ *  on now. The port of its host is recorded beside it; two worlds may have the same one. Rejects
+ *  with a `WorldRefusal`, leaving no directory, for a refused name, an id that is not a world id
+ *  or already exists, or no usable port. */
 export async function createWorldDirectory(
   paths: WorldPaths,
   name: string,
@@ -320,7 +295,9 @@ export async function createWorldDirectory(
   }
   try {
     chmodSync(dir, 0o700);
-    writeWholeSync(join(dir, 'world.json'), JSON.stringify({ db: `world-${id}`, port }));
+    const internalPort = await deps.internalPort([port]);
+    const world: World = { db: `world-${id}`, port, internalPort };
+    writeWholeSync(join(dir, 'world.json'), JSON.stringify(world));
     const state: WorldState = { name: name.trim(), module: null, lastPlayed: null };
     writeWholeSync(join(dir, 'state.json'), JSON.stringify(state));
   } catch (error) {
@@ -336,12 +313,7 @@ export function nodeCreateDeps(): CreateDeps {
   return {
     randomId: () => randomBytes(8).toString('hex'),
     randomPort: (min, max) => randomInt(min, max + 1),
-    portFree: (port) =>
-      new Promise((resolve) => {
-        const probe = net.createServer();
-        probe.once('error', () => resolve(false));
-        probe.listen(port, '127.0.0.1', () => probe.close(() => resolve(true)));
-      }),
+    ...nodePorts,
   };
 }
 
@@ -647,7 +619,7 @@ export function stateOf(dir: string): WorldState {
   return state;
 }
 
-/** The host's record of the world in `dir` (its database and port); throws a `WorldRefusal` when
+/** The host's record of the world in `dir` (its database and ports); throws a `WorldRefusal` when
  *  it cannot be read. */
 export function hostWorldOf(dir: string): World {
   const world = hostWorld(dir);

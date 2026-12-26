@@ -67,6 +67,7 @@ const GATE_AT = { address: '127.0.0.1', port: WORLD.port };
 const PING = '/v1/ping';
 const PUBLIC_KEY = '/v1/identity/public-key';
 const NOT_THE_HOST = "another program answers at the host's address";
+const NO_ANSWER = 'the host did not answer in time';
 const FRESH_CONFIG = '[module-http]\nenabled = true\n';
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -1532,23 +1533,50 @@ describe('openWorld, who is taken for the host', () => {
     expect(r.log.at(-1)).toEqual(['get', GATE_AT, PING]);
   });
 
-  it('[lpw-50.2] refuses after 200 answers of another program beside a host that stays', async () => {
+  it('[lpw-50.2] waits past 200 answers of another program for its host to exit', async () => {
     const r = rig();
-    let answers = 0;
+    let pings = 0;
+    r.script.onSpawn = () => {
+      if (r.children.length > 1) return;
+      r.script.programs.set(HOST_AT.port, {
+        ...impostor(refuseConnection),
+        ping: async () => {
+          pings += 1;
+          if (pings === 1000) r.child.exit(takenText(HOST_AT.port));
+          return OK;
+        },
+      });
+    };
+    expect(await open(r).opened).toEqual(WORLD);
+    expect(pings).toBe(1000);
+    expect(listenedAt(r)).toEqual([HOST_AT, ALTERNATIVE_AT]);
+    expect(r.gateHost()).toEqual(ALTERNATIVE_AT);
+  });
+
+  it.each([
+    { label: 'every ping', answers: () => true, message: NOT_THE_HOST },
+    { label: 'only the last ping', answers: (n: number) => n === 1500, message: NOT_THE_HOST },
+    { label: 'all but the last ping', answers: (n: number) => n < 1500, message: NO_ANSWER },
+  ])('[lpw-50.2] refuses after 1500 polls beside a host that stays when another program answers $label', async ({
+    answers,
+    message,
+  }) => {
+    const r = rig();
+    let pings = 0;
     r.script.onSpawn = () => {
       r.script.programs.set(HOST_AT.port, {
         ...impostor(refuseConnection),
         ping: async () => {
-          answers += 1;
-          return OK;
+          pings += 1;
+          return answers(pings) ? OK : refuseConnection();
         },
       });
     };
     const withHost = vi.fn(async () => undefined);
     const opening = open(r, { steps: { withHost } });
-    expect(await refusalMessage(opening)).toBe(NOT_THE_HOST);
+    expect(await refusalMessage(opening)).toBe(message);
     await expectStopped(r, opening);
-    expect(answers).toBe(200);
+    expect(pings).toBe(1500);
     expect(withHost).not.toHaveBeenCalled();
     expect(r.children).toHaveLength(1);
   });
