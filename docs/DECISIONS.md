@@ -936,8 +936,13 @@ the move before it and the frame that first sees it, and a late one is drawn ove
 duration. While the row is `held` and the last known move is a step in the faced direction, one
 implied step (`CONTINUE_TILES` = 1) is drawn past it, never onto a tile that is not walkable and
 never off a warp tile; a stop, any other change event that is not that step, or a row that
-contradicts it walks the remote back at walking speed. A change event dates the steps before its `from` back from its slot. A remote two tiles or
-more from an event's `from`, or that far behind the tile its slots say it has reached, is placed.
+contradicts it walks the remote back at walking speed. A change event dates the steps before its
+`from` back from its slot, and they are drawn at those dates. A remote two tiles or more behind
+the tile its slots say it has reached is placed on it, whether a row or an event made those
+steps known, and the moves known after that tile are scheduled from the placing frame. An event
+places a remote at once only when its `from` is behind the known tile or off the line of the
+facing before the change, or when the remote has left and `from` is two tiles or more from where
+it is drawn.
 
 A remote's zone change is drawn on the same timeline, never on receipt. A remote that appears in
 a zone the watchers were already drawing is first drawn at `arrivalMs` of its row: the later of
@@ -1002,6 +1007,16 @@ in every frame of every walk (`docs/remote-timeline.md`, "The clock's offset: ev
 stamp, and the 60 s best"). The rig differs from the design's
 modelled figures on stand-stills and recoils by at most 1.32 times. Event stamps are no clock samples because their lateness
 beside the tick rows' is unmeasured, and one late event would move every remote.
+
+An event's steps are placed by their slots, not by the event's distance, because a slot can lie
+up to 550 ms ahead of the server's present: placed by distance, a remote jumps ahead of its own
+timeline and stands until the timeline reaches it. Replayed offline over the 80 ms night's walks
+(`docs/remote-timeline.md`, "An event's steps placed by their slots: the 80 ms night replayed"),
+no walk with a turn or switch on the uneven links has a stand over 450 ms where 36 of 880 have
+one placed by distance, and 45 fewer have a placed step; 3 of the 880 gain a recoil at the stop
+of 10.6 to 22.4 px, and the release to rest is 2.0 to 15.0 ms later on the walk with a turn. That
+is a replay fitted to the earlier rule, not a night: no rig night has run on this rule. A remote
+that has left keeps the distance rule, because its departure leaves it no time to walk to a door.
 
 The zone change is on the timeline because the server moves a walker's row into the door's zone
 when it accepts the door step, up to 150 ms before the step's slot starts and a step more before
