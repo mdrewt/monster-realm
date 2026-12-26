@@ -38,6 +38,9 @@ test.describe.configure({ mode: 'serial' });
 const MAIN = fileURLToPath(new URL('../electron/dist/main.cjs', import.meta.url));
 const CLIENT_DIST = fileURLToPath(new URL('../../client/dist', import.meta.url));
 const APP_ORIGIN = 'mr://app';
+/** The game's page. The shell knocks at a pinned world's door from a window nobody sees, at another
+ *  path of this origin, so a page at the origin is not yet the game. */
+const GAME_URL = `${APP_ORIGIN}/`;
 const LAUNCHER_ORIGIN = 'mr-shell://app';
 const REFUSAL_LINE = 'this world could not be joined: ';
 /** How a connection that opens a WebSocket on the world's server begins. */
@@ -387,12 +390,15 @@ async function paste(running: RunningApp, invite: Invite, label: string): Promis
   return launcher;
 }
 
-/** Paste `invite` and return the game page it opens. A launcher that shows a refusal instead fails
- *  the wait with the words it showed. */
+/** Paste `invite` and return the game's own page. Fails if any other page is at the game's origin
+ *  when that page is found. A launcher that shows a refusal instead fails the wait with the words
+ *  it showed. */
 async function openInvite(running: RunningApp, invite: Invite, label: string): Promise<Page> {
   const launcher = await paste(running, invite, label);
+  let game: Page | undefined;
   const seen = async (): Promise<string> => {
-    if (pagesAt(running, APP_ORIGIN).length > 0) return 'the game window is open';
+    game = pagesAt(running, APP_ORIGIN).find((page) => page.url() === GAME_URL);
+    if (game !== undefined) return 'the game window is open';
     return launcher
       .evaluate<string>(`document.querySelector('[data-status]')?.textContent ?? ''`)
       .catch(() => 'the launcher is gone');
@@ -400,8 +406,12 @@ async function openInvite(running: RunningApp, invite: Invite, label: string): P
   await expect
     .poll(seen, { message: `${label}: the game window opens`, timeout: WINDOW_MS })
     .toBe('the game window is open');
-  const [game] = pagesAt(running, APP_ORIGIN);
-  if (game === undefined) throw new Error(`${label}: the game window closed as soon as it opened`);
+  if (game === undefined) throw new Error(`${label}: no game page was kept`);
+  // The shell destroys the window of the knock before it makes the game's.
+  expect(
+    pagesAt(running, APP_ORIGIN).map((page) => page.url()),
+    `${label}: the game's page is alone at its origin`,
+  ).toEqual([GAME_URL]);
   await game.waitForLoadState('load');
   return game;
 }
