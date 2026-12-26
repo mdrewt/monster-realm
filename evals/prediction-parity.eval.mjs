@@ -1,8 +1,9 @@
-// Prediction-parity eval: the rule the client predicts with (the
-// wasm-pack build of `client-wasm`) must produce output byte-identical to the
-// native `game-core` path the server compiles. This is the anti-desync spine —
-// it catches feature-flag/target divergence before any real rule (M1) depends
-// on it. Builds the wasm fresh so it always tests the current source.
+// Prediction-parity eval: the rules the client predicts with (the wasm-pack
+// build of `client-wasm`) must give the same answers as the native `game-core`
+// path the server compiles: the seed rule, the dated move rule, and the exports
+// that date a slot or say where a wild battle starts. It catches a divergence by
+// feature flag, target or marshaling. Builds the wasm fresh so it always tests
+// the current source.
 import { execSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -54,6 +55,91 @@ export function replayDated(walk, applyMoveDated) {
   });
 }
 
+// A slot start in the export cases, in ms after a present-day clock (it does not fit 32 bits).
+const slotStart = (ms) => String(1_790_000_000_000 + ms);
+
+// The right answer of every export case. Native and wasm can agree on a wrong answer, or on a
+// case that no longer shows what it names once a rule or map changes; the written answer shows
+// that.
+const EXPORT_ANSWERS = {
+  'next_slot: no move before': slotStart(1000),
+  'next_slot: queued behind the last': slotStart(1200),
+  'next_slot: a late press': slotStart(1320),
+  'next_slot: a step within the allowance': slotStart(1200),
+  'next_slot: another direction within the allowance': slotStart(1230),
+  'next_slot: too early': 'too early',
+  'next_held_slot: no move before': slotStart(1000),
+  'next_held_slot: queued behind the last': slotStart(1200),
+  'next_held_slot: a late held step': slotStart(1270),
+  'next_held_slot: a late held step in another direction': slotStart(1320),
+  'next_held_slot: behind a turn': slotStart(1150),
+  'next_held_slot: too early': 'too early',
+  'predicted_stop: on the first input': '0@0:2,2',
+  'predicted_stop: on a later input': '1@0:3,2',
+  'predicted_stop: none': 'none',
+  'predicted_stop: no hint': 'none',
+  'predicted_stop: a zone the content does not hold': 'none',
+  'predicted_stop: a lead in no band': 'none',
+  'predicted_stop: after a turn': '1@0:2,2',
+  'stop_owed: owed': 'true',
+  'stop_owed: budget left': 'false',
+  'stop_owed: grace left': 'false',
+  'stop_owed: not on grass': 'false',
+  'stop_owed: no hint': 'false',
+  'stop_owed: a zone the content does not hold': 'false',
+  'stop_owed: a lead in no band': 'false',
+  "stop_bound: on the row's own tile": '2,2',
+  'stop_bound: on the next tile': '3,2',
+  'stop_bound: grace left': 'none',
+  'stop_bound: none': 'none',
+  'stop_bound: no hint': 'none',
+  'stop_bound: a zone the content does not hold': 'none',
+  'stop_bound: a lead in no band': 'none',
+  encounter_horizon: '3',
+};
+
+// What `parity_vectors` prints for `mode` (empty: the seed vectors). A failed run throws, and
+// the message names it as `what`.
+function nativeAnswers(mode, what) {
+  try {
+    const command = `cargo run -q -p sim-harness --bin parity_vectors ${mode}`;
+    return JSON.parse(execSync(command, { encoding: 'utf8' }).trim());
+  } catch (e) {
+    throw new Error(`${what} failed: ${e.message}`);
+  }
+}
+
+// The wasm export's answer to one case, spelled as `parity_vectors exports` spells the native one.
+function exportAnswer(wasm, { fn, args }) {
+  try {
+    if (fn === 'next_slot' || fn === 'next_held_slot') {
+      const [prev, kind, nowMs] = args;
+      return String(wasm[fn](prev, kind, BigInt(nowMs)));
+    }
+    // The client's missing hint is `undefined`, which JSON cannot hold.
+    const answer = wasm[fn](...args.map((arg) => (arg === null ? undefined : arg)));
+    if (fn === 'predicted_stop') {
+      if (answer === undefined) return 'none';
+      const { input_index, zone_id, tile } = answer;
+      return `${input_index}@${zone_id}:${tile.x},${tile.y}`;
+    }
+    if (fn === 'stop_bound') return answer === undefined ? 'none' : `${answer.x},${answer.y}`;
+    return String(answer);
+  } catch (e) {
+    return String(e);
+  }
+}
+
+// The cases whose written, native and wasm answers are not all the same, one line each. A case
+// that only one of the two lists holds is one of them.
+function differingCases(written, cases) {
+  const names = new Set(cases.map((c) => c.name));
+  const missing = Object.keys(written).filter((name) => !names.has(name));
+  return [...cases, ...missing.map((name) => ({ name }))]
+    .filter((c) => c.native !== written[c.name] || c.wasm !== c.native)
+    .map((c) => `${c.name}: want ${written[c.name]}, native ${c.native}, wasm ${c.wasm}`);
+}
+
 export default async function () {
   const name = 'prediction-parity (native game-core == wasm-pack build)';
 
@@ -88,6 +174,13 @@ export default async function () {
   if (!teethOk) {
     return { name, pass: false, detail: 'proof-of-teeth: the dated replay missed a late slot' };
   }
+  // And the export comparison must name a case the wasm answers differently, and only that.
+  const same = { name: 'same', native: '1', wasm: '1' };
+  const other = { name: 'other', native: '1', wasm: '2' };
+  const differing = differingCases({ same: '1', other: '1' }, [same, other]);
+  if (differing.join() !== 'other: want 1, native 1, wasm 2') {
+    return { name, pass: false, detail: 'proof-of-teeth: the export comparison missed a mismatch' };
+  }
 
   // Build the wasm (dev/nodejs) so the eval tests the CURRENT source.
   try {
@@ -104,13 +197,16 @@ export default async function () {
     return { name, pass: false, detail: `wasm pkg not found at ${pkgPath}` };
   }
 
-  // Native (the server path): vectors computed by game-core in a bin.
+  // Native (the server path): answers computed by game-core in a bin.
   let native;
+  let nativeDated;
+  let nativeExports;
   try {
-    const out = execSync('cargo run -q -p sim-harness --bin parity_vectors', { encoding: 'utf8' });
-    native = JSON.parse(out.trim());
+    native = nativeAnswers('', 'native vectors');
+    nativeDated = nativeAnswers('dated', 'native dated vectors');
+    nativeExports = nativeAnswers('exports', 'native export answers');
   } catch (e) {
-    return { name, pass: false, detail: `native vectors failed: ${e.message}` };
+    return { name, pass: false, detail: e.message };
   }
 
   // Wasm: the SAME inputs through the wasm-pack build (u64 <-> BigInt).
@@ -129,23 +225,31 @@ export default async function () {
 
   // The dated move rule: the walk the server path dates natively, replayed through the wasm
   // export the client predicts with, over the same zone 0 map.
-  let nativeDated;
-  try {
-    const out = execSync('cargo run -q -p sim-harness --bin parity_vectors dated', {
-      encoding: 'utf8',
-    });
-    nativeDated = JSON.parse(out.trim());
-  } catch (e) {
-    return { name, pass: false, detail: `native dated vectors failed: ${e.message}` };
-  }
   wasm.set_active_zone(0);
   const wasmDated = replayDated(nativeDated, wasm.apply_move_dated);
-  const datedOk = nativeDated.length > 0 && vectorsMatch(nativeDated, wasmDated);
+  if (nativeDated.length === 0 || !vectorsMatch(nativeDated, wasmDated)) {
+    return {
+      name,
+      pass: false,
+      detail: `DATED DIVERGENCE: ${JSON.stringify(nativeDated.map((v) => v.out))} vs ${JSON.stringify(wasmDated)}`,
+    };
+  }
+
+  // The slot and encounter exports: each case the native list holds, asked of the wasm export.
+  const cases = nativeExports.map((v) => ({
+    name: v.case === '' ? v.fn : `${v.fn}: ${v.case}`,
+    native: v.out,
+    wasm: exportAnswer(wasm, v),
+  }));
+  const differ = differingCases(EXPORT_ANSWERS, cases);
+  if (differ.length > 0) {
+    return { name, pass: false, detail: `EXPORT DIVERGENCE: ${differ.join('; ')}` };
+  }
   return {
     name,
-    pass: datedOk,
-    detail: datedOk
-      ? `${native.length} seed vectors and ${nativeDated.length} dated moves identical native<->wasm (teeth verified)`
-      : `DATED DIVERGENCE: ${JSON.stringify(nativeDated.map((v) => v.out))} vs ${JSON.stringify(wasmDated)}`,
+    pass: true,
+    detail:
+      `${native.length} seed vectors and ${nativeDated.length} dated moves identical, ` +
+      `${cases.length} export answers identical native<->wasm (teeth verified)`,
   };
 }

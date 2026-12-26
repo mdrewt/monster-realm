@@ -4,7 +4,9 @@
 // already pin byte-identical to NATIVE `game-core`. So by transitivity the
 // marshaled path == native, and this eval isolates a *marshaling* fault (a wrong
 // enum tag, a swapped field, a lost `bigint`, a missing time floor) that a build-
-// only parity check would miss. Builds the wasm fresh so it tests current source.
+// only parity check would miss. Each vector's end tile is written down as well, so a
+// wrong tile that both paths give shows too. Builds the wasm fresh so it tests current
+// source.
 import { execSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -26,15 +28,16 @@ export function statesMatch(flat, marshaled) {
   );
 }
 
-// [x, y, facingCode, actionCode, startedMs, inputKind(0=Step,1=Jump), stepDir, nowMs]
+// [x, y, facingCode, actionCode, startedMs, inputKind(0=Step,1=Jump), stepDir, nowMs, end tile]
 const VECTORS = [
-  [1, 1, 0, 0, 0, 0, 2, 200], //   Step East into floor -> (2,1) Walking
-  [1, 1, 2, 0, 0, 0, 0, 200], //   Step North into border wall -> bump, Idle, still faces North
-  [1, 1, 2, 0, 0, 0, 3, 200], //   Step West into border wall -> bump
-  [1, 1, 2, 0, 0, 1, 0, 200], //   Jump East into floor -> (2,1) Jumping
-  [3, 3, 2, 0, 0, 1, 0, 205], //   Jump East into inner wall (4,3) -> hop in place, Jumping
-  [5, 5, 1, 0, 0, 0, 1, 400], //   Step South
-  [1, 1, 0, 0, 0, 0, 2, 200.9], // fractional now -> move_started_at floors to 200
+  [1, 1, 0, 0, 0, 0, 2, 200, [2, 1]], //   Step East onto floor
+  [1, 1, 2, 0, 0, 0, 0, 200, [1, 1]], //   Step North into border wall -> bump, Idle, faces North
+  [1, 1, 2, 0, 0, 0, 3, 200, [1, 1]], //   Step West into border wall -> bump
+  [1, 1, 2, 0, 0, 1, 0, 200, [2, 1]], //   Jump East onto floor
+  [3, 3, 2, 0, 0, 1, 0, 205, [3, 3]], //   Jump East into inner wall -> hop in place, Jumping
+  [5, 5, 1, 0, 0, 0, 1, 400, [5, 5]], //   Step South into the wall below -> bump
+  [3, 12, 0, 0, 0, 0, 2, 200, [4, 12]], // Step East onto shallow water
+  [1, 1, 0, 0, 0, 0, 2, 200.9, [2, 1]], // fractional now -> move_started_at floors to 200
 ];
 
 export default async function () {
@@ -70,7 +73,7 @@ export default async function () {
   const wasm = require(pkgPath);
 
   for (const v of VECTORS) {
-    const [x, y, fc, ac, started, ik, sd, now] = v;
+    const [x, y, fc, ac, started, ik, sd, now, end] = v;
     const flooredNow = Math.max(0, Math.floor(now));
     // Flat path (native-verified): now does not affect position/facing/action, so a
     // floored BigInt is safe and keeps the two paths' rule inputs identical.
@@ -87,12 +90,13 @@ export default async function () {
     };
     const marshaled = wasm.apply_move(state, input, now);
 
+    const answers = `flat=${JSON.stringify(flat)} marshaled=${JSON.stringify(marshaled)}, want tile ${end}`;
     if (!statesMatch(flat, marshaled)) {
-      return {
-        name,
-        pass: false,
-        detail: `DIVERGENCE at ${JSON.stringify(v)}: flat=${JSON.stringify(flat)} marshaled=${JSON.stringify(marshaled)}`,
-      };
+      return { name, pass: false, detail: `DIVERGENCE at ${JSON.stringify(v)}: ${answers}` };
+    }
+    // The two paths' tiles are equal here, so the flat one stands for both.
+    if (flat[0] !== end[0] || flat[1] !== end[1]) {
+      return { name, pass: false, detail: `WRONG END TILE at ${JSON.stringify(v)}: ${answers}` };
     }
     if (marshaled.move_started_at !== flooredNow) {
       return {
@@ -106,6 +110,6 @@ export default async function () {
   return {
     name,
     pass: true,
-    detail: `${VECTORS.length} vectors: serde-marshaled apply_move == flat path + now floored (teeth verified)`,
+    detail: `${VECTORS.length} vectors: serde-marshaled apply_move == flat path, both on the end tile + now floored (teeth verified)`,
   };
 }
