@@ -810,12 +810,15 @@ export interface Certifier {
    *  less than `RETRY_FIRST_MS` ago, and when the order gives no certificate to serve. */
   start(): Promise<Certified>;
   /** Keep the certificate current from now on, once `start` resolved. It wakes at least every
-   *  `WAKE_MAX_MS`. A wake tells the world whether it lists the name (it does while the
+   *  `WAKE_MAX_MS`. A wake has the world told whether it lists the name (it does while the
    *  certificate has not expired and the authority's last word on the name was not a refusal),
    *  and places an order when the certificate is due (two thirds of its life gone), none is in
-   *  flight and the spacing allows one. A renewed certificate is kept, served and named at
-   *  once; one that was not renewed leaves the certificate held being served, and a refusal
-   *  takes the name off the world at once. Nothing it does throws: each fault is warned. */
+   *  flight and the spacing allows one. A renewed certificate is kept and served at once; one
+   *  that was not renewed leaves the certificate held being served. A renewal and a refusal
+   *  have the world told as well. The world is told one call at a time, and no wake and no
+   *  order waits for its answer: all the tellings that fall due before the world has answered
+   *  one are made as one call once it has, which says what holds then. Nothing it does throws:
+   *  each fault is warned. */
   keep(hooks: CertifierHooks): void;
   /** Stop at once: no timer stays armed, an order in flight is given up, and nothing is served,
    *  named, said or warned for what settles afterwards. Resolves once the order given up and any
@@ -1036,9 +1039,10 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
   let telling: Promise<void> = Promise.resolve();
   let tellingDue = false;
   /** Tell the world whether it lists the name, one call at a time: a telling that falls due
-   *  while one is under way is made after it, once, and says what holds then. */
-  const tell = (): Promise<void> => {
-    if (tellingDue) return telling;
+   *  while one is under way is made after it, once, and says what holds then. Nothing waits for
+   *  a telling but `stop`: a world that is slow to answer holds up no order and no wake. */
+  const tell = (): void => {
+    if (tellingDue) return;
     tellingDue = true;
     telling = telling
       .catch(() => undefined)
@@ -1051,7 +1055,7 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
           warn(`the world was not told its names: ${words(messageOf(error))}`);
         });
       });
-    return tracked(telling);
+    void tracked(telling);
   };
 
   const renew = async (): Promise<void> => {
@@ -1074,12 +1078,12 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
       }
       deps.say(`certificate for ${name} renewed, valid until ${day(next.to)}`);
       warnOfClock(next);
-      await tell();
+      tell();
     } catch (error) {
       if (stopped) return;
       if (error instanceof AcmeError) sayTerms(error.terms);
       warn(`the certificate for ${name} was not renewed: ${messageOf(error)}`);
-      if (error instanceof AcmeError && error.refused) await tell();
+      if (error instanceof AcmeError && error.refused) tell();
     } finally {
       ordering = false;
     }
@@ -1148,7 +1152,7 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
           `the certificate for ${name} has expired; it is still served, and the world no longer lists ${name}`,
         );
       }
-      await tell();
+      tell();
       if (stopped || ordering || asks === undefined) return;
       if (now >= dueAt(held) && deps.nowMs() >= allowedAt(held, asks)) {
         ordering = true;
