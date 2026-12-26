@@ -3553,8 +3553,9 @@ them, byte for byte. A `dns:` or an `ip:` name is listed only while the server h
 publicly trusted certificate for it; the certificate for an address is issued for the world's own
 key, so the shell's pin and `spki:` hold on the same listener. The module's half and the client's
 derivation of a name (`client/src/net/worldTicket.ts`) are built; the desktop app and the standalone
-server write a world's `spki:` name, and the server also writes the `dns:` name of a domain it
-certified (`docs/hosting.md`). The rest is designed and not built.
+server write a world's `spki:` name, and the server also writes the `dns:` or `ip:` name of a
+domain or a public IPv4 address it certified (`docs/hosting.md`). The rest is designed and not
+built.
 
 **Why.** A hostile host can have its player's client fetch an attestation addressed to another
 world, carrying that world's nonce, and present it there as its own. An audience and a nonce stop
@@ -3693,10 +3694,10 @@ the database name, not the address. Operator ruling, 2026-11-16,
 reconnect key, and in the Electron app each listed world's key and certificate, the pin, the host
 gate's TLS listener, and opening a world to friends with its door; in the standalone server, the
 same listener with the world's certificate, with a certificate and key the host gives as files, or
-with a certificate it obtains and renews for a domain over ACME (`docs/hosting.md`). The Tauri app
-refuses an address with a fingerprint. Not built: a browser joiner's password prompt, a certificate
-for a bare address, a certificate from a certificate authority in the app, and a browser's bind
-(`docs/local-play.md` §2, "The Electron app's encrypted transport").
+with a certificate it obtains and renews for a domain or a public IPv4 address over ACME
+(`docs/hosting.md`). The Tauri app refuses an address with a fingerprint. Not built: a browser
+joiner's password prompt, a certificate from a certificate authority in the app, and a browser's
+bind (`docs/local-play.md` §2, "The Electron app's encrypted transport").
 
 **Why.** The case that matters is a player hosting for friends over the internet, by bare IP or
 domain, the way Minecraft servers are run. A home host has no certificate a browser trusts, so
@@ -4314,15 +4315,15 @@ with the client and the rules of the entry above, under an `ip` identifier and t
 address is IPv4, written as four decimal numbers with no leading zero, and outside every block of
 the IANA IPv4 special-purpose registry, multicast and 240.0.0.0/4 (`addressRefusal`). Anything else
 is refused before the world's port is taken, and again where the order is placed. A certificate for
-an address that lives over 7 days is not served. After failed asks the wait stops growing at a
-twentieth of the held certificate's life (8 h of 160), which changes nothing for a certificate that
-lives 20 days or more.
+an address that lives over 7 days, or begins more than 7 days ahead, is not served. After failed
+asks the wait stops growing at a twentieth of the held certificate's life (8 h of 160), which
+changes nothing for a certificate that lives 20 days or more.
 
 **Why.** A browser authenticates a server by its address and a publicly trusted certificate
 (`local-play.md` §3, fork (g)), and Let's Encrypt certifies an address only under `shortlived`: 160
-hours, and 5 certificates for one address in 7 days. Renewal falls due after 106 h 40 min, which
-leaves 53 h 20 min. With waits doubling to 24 h, an authority unreachable for 32 h was next asked
-after the expiry; with 8 h at most, eleven asks fit before it. An address changes hands as a domain
+hours, and 5 certificates for one address in 7 days. Renewal falls due 53 h 20 min before the
+expiry: with waits doubling to 24 h, an authority unreachable for 32 h was next asked after it;
+with 8 h at most, eleven asks fit. An address changes hands as a domain
 does not, so its name must not outlive one short validation: hence the 7 days, whatever an
 authority named by `--acme-directory` issues. One spelling, because the address is written into the
 certificate request, the order, the `Host` the challenge answers to, the `ip:` name and the
@@ -4338,8 +4339,7 @@ own address, and Let's Encrypt refuses the whole registry); a cap of our own on 
 (the authority's limit refills sooner than a local count could know, and failed asks back off
 instead); an `ip:` name under the world's self-signed certificate (fork (g), G4b).
 
-**Not defended.** A clock three days or more ahead renews sooner than 5 in 7 days allow. Starting
-with another address, with another authority or with `--domain`, or losing `tls/acme/`, spends an
-issuance each time. A certificate the authority issues that the command cannot write to its
-directory is asked for again at the next start. An authority named by `--acme-directory` that no
-browser trusts still gets the name listed, as for a domain.
+**Not defended.** A clock three days or more ahead renews sooner than 5 in 7 days allow, and one
+more than 53 hours behind renews after the certificate has expired. A certificate the command
+cannot write to its directory is asked for again at the next start. An authority named by
+`--acme-directory` that no browser trusts still gets the name listed, as for a domain.

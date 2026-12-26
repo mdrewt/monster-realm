@@ -59,9 +59,9 @@ start <id> [--address <ipv4>] [--name <host[:port]>] [--cert <file> --key <file>
 ```
 
 It prints three lines once friends can connect (two when the invite has no fingerprint, see
-[Encryption](#encryption)), and nothing listens beyond this computer before that, but for the
-answer to a certificate authority's check while `--domain` or `--public-address` obtains a
-certificate ([A certificate for a domain](#a-certificate-for-a-domain),
+[Encryption](#encryption); one more with `--public-address`), and nothing listens beyond this
+computer before that, but for the answer to a certificate authority's check while `--domain` or
+`--public-address` obtains a certificate ([A certificate for a domain](#a-certificate-for-a-domain),
 [A certificate for a public address](#a-certificate-for-a-public-address)):
 
 ```
@@ -138,11 +138,11 @@ The world is never served in plaintext beyond this computer: the listener friend
 only. The one plaintext answer beyond this computer is to a certificate authority's check, while
 `--domain` or `--public-address` obtains a certificate.
 
-**With none of `--cert`, `--domain` and `--public-address`**, the world serves its own: a key and a self-signed
-certificate made once, at the world's first start, and kept in `tls/` in its directory. The invite
-carries the certificate's fingerprint, and a friend's desktop app connects only to a server that
-shows that certificate. This needs no domain and works for a bare address. A browser warns about
-such a certificate.
+**With none of `--cert`, `--domain` and `--public-address`**, the world serves its own: a key and a
+self-signed certificate made once, at the world's first start, and kept in `tls/` in its directory.
+The invite carries the certificate's fingerprint, and a friend's desktop app connects only to a
+server that shows that certificate. This needs no domain and works for a bare address. A browser
+warns about such a certificate.
 
 **With `--cert <file> --key <file>`**, the command serves that certificate and key instead: a PEM
 certificate (a chain file is served whole) and its PEM private key, with no passphrase. Give
@@ -252,28 +252,30 @@ own key, the spacing of orders, what a failure does and the files in `tls/acme/`
   IPv6 address, in any spelling (the server listens on IPv4 alone); a private address
   (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), a shared one (100.64.0.0/10), loopback, link-local
   (169.254.0.0/16), documentation, benchmarking, multicast and reserved addresses, and every other
-  block of the IANA special-purpose registry. No certificate authority certifies those, and a
-  world on one is joined with the desktop app, under the world's own certificate.
+  block of the IANA special-purpose registry. Let's Encrypt certifies none of those, and a world
+  on one is joined with the desktop app, under the world's own certificate.
 - **`--address` is still where the command listens.** The public address may be one no interface
   of this computer holds, a cloud provider's or a router's that forwards the world's port and
   port 80 here. `--name` may add a port (`--name <ipv4>:443`) when friends reach the world's port
   through another one; any other `--name` is refused.
 - **A fourth line is printed**, the address a friend opens in a browser, after the invite:
-  `browser: https://<ipv4>:<port>/`. The invite carries the address and the fingerprint of the
-  world's key, as under a domain.
+  `browser: https://<ipv4>:<port>/`. It is printed under `Password` too, where a friend who joins
+  in a browser is refused ([What a public host is exposed to](#what-a-public-host-is-exposed-to)).
+  The invite carries the address and the fingerprint of the world's key, as under a domain.
 - **The certificate is short-lived.** The command orders under the authority's `shortlived`
   profile, the one Let's Encrypt certifies an address under: such a certificate lives 160 hours
   and is renewed after 106 hours 40 minutes, so **port 80 must reach this computer every four
   days**, not every two months. A renewal that fails is tried again after 15 and 30 minutes, 1, 2
-  and 4 hours, then every 8 hours: eleven times in the 53 hours before the certificate expires.
-  An authority that gives an address a certificate that lives over 7 days is not served from:
-  the order counts as failed.
+  and 4 hours, then every 8 hours: eleven asks in all, the first included, in the 53 hours before
+  the certificate expires. A certificate for an address that lives over 7 days, or begins more
+  than 7 days ahead, is not served: the order counts as failed.
 - **Let's Encrypt issues an address 5 certificates in 7 days**, for every account together. One
-  world uses fewer than two. Each world certifies with its own key, so three worlds behind one
-  address fit and four do not. A `start` with another address or another authority, or with
-  `--domain` in between, drops the kept certificate, and coming back to the address orders a new
-  one; so does a `start` after `tls/acme/` was lost. A computer whose clock runs three days or
-  more ahead renews too soon to stay within the 5.
+  world uses fewer than two on average. Each world certifies with its own key, so three worlds
+  behind one address fit and four do not. A `start` with another address or another authority, or
+  with `--domain` in between, drops the kept certificate, and coming back to the address orders a
+  new one; so does a `start` after `tls/acme/` was lost. A computer whose clock runs three days or
+  more ahead renews too soon to stay within the 5, and one more than 53 hours behind renews after
+  the certificate has expired.
 - **An address can pass to someone else.** While the command runs it holds a certificate for the
   address it was given, whoever answers there now. Stop it, or start it with the new address,
   when the address changes.
@@ -319,13 +321,14 @@ Known gaps, each open to anyone who can reach the port:
 - Changing the password removes nobody who was already admitted: a player let in by a password
   that has since been changed stays let in.
 - With `--domain` or `--public-address`, the port the authority's check arrives on answers anyone
-  while a certificate is being ordered: 16 connections, 5 seconds each, and when it is full the address holding the most
-  loses its oldest. One address cannot crowd the authority out; many addresses connecting at once
-  can, and so can one behind a forwarder that connects under its own address (a port proxy, a
-  reverse tunnel), since the command then sees every connection as the forwarder's. The order then
-  fails, the certificate held stays served and the next attempt follows the spacing in
-  [A certificate for a domain](#a-certificate-for-a-domain). If the authority turns the check down,
-  the domain's or address's name is also taken off the world until the next certificate.
+  while a certificate is being ordered: 16 connections, 5 seconds each, and when it is full the
+  address holding the most loses its oldest. One address cannot crowd the authority out; many
+  addresses connecting at once can, and so can one behind a forwarder that connects under its own
+  address (a port proxy, a reverse tunnel), since the command then sees every connection as the
+  forwarder's. The order then fails, the certificate held stays served and the next attempt follows
+  the spacing in [A certificate for a domain](#a-certificate-for-a-domain). If the authority turns
+  the check down, the domain's or address's name is also taken off the world until the next
+  certificate.
 
 Under `Open` there is no check at all of who connects. The gate does not hide the host's address
 from the people it serves, and it does not filter traffic: a firewall or a provider's protection

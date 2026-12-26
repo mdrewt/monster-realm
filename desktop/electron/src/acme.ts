@@ -185,8 +185,8 @@ export interface ChallengeRequest {
 
 /** What the answerer sends for `request` while the challenge `pending` is open: the key
  *  authorization, for a `GET` of exactly the token's path whose Host is the name (a domain or
- *  an IPv4 address), in any case, with or without a port. `undefined`, which the answerer sends as a 404 with no body, for
- *  anything else. */
+ *  an IPv4 address), in any case, with or without a port. `undefined`, which the answerer sends
+ *  as a 404 with no body, for anything else. */
 export function challengeAnswer(
   request: ChallengeRequest,
   pending: { readonly name: string; readonly token: string; readonly keyAuthorization: string },
@@ -235,9 +235,10 @@ function addressDatesRefusal(leaf: X509Certificate, nowMs: number): string | und
  *  it is. Refused: text of more bytes than a record kept in the world's directory is read back
  *  with (./worlds `recordOf`); text with no PEM certificate; a leaf over another key; a leaf
  *  that is not for the identifier (`isFor`); a leaf for an address with dates such a certificate
- *  may not have (`addressDatesRefusal`); a leaf that has expired; a pair the listener's TLS 1.3 server cannot be made
- *  from (./hostGate `listenBeyond`). A leaf that is not valid yet is served: the authority's
- *  clock may run ahead. Never throws, and quotes neither the key nor the certificate. */
+ *  may not have (`addressDatesRefusal`); a leaf that has expired; a pair the listener's TLS 1.3
+ *  server cannot be made from (./hostGate `listenBeyond`). A leaf that is not valid yet is
+ *  served: the authority's clock may run ahead. Never throws, and quotes neither the key nor the
+ *  certificate. */
 export function certificateRefusal(
   certPem: string,
   expected: { readonly identifier: Identifier; readonly keyPem: string; readonly nowMs: number },
