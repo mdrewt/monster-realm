@@ -8,6 +8,7 @@ import type { BeginSignInResult } from './oidc';
 import type { TargetKind } from './shellDocument';
 import {
   createIdTokenTicketSource,
+  createShellTicketSource,
   type FirstContactOutcome,
   firstContact,
   type TicketOutcome,
@@ -862,5 +863,210 @@ describe('worldGateStep', () => {
         movedAtMs: 1_700_000_000_000,
       },
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// createShellTicketSource
+// ---------------------------------------------------------------------------
+
+type ShellVerb = (...args: unknown[]) => unknown;
+
+/** A shell source over a recording verb: `impl`, or one that resolves each ask with a ticket. */
+function shellSetup(impl: ShellVerb = async () => ({ kind: 'ticket', ticket: TICKET })) {
+  const verb = vi.fn<ShellVerb>(impl);
+  return { verb, source: createShellTicketSource(verb) };
+}
+
+/** The key that makes an object a thenable, kept out of the literal that uses it. */
+const THEN = 'then';
+
+describe('createShellTicketSource', () => {
+  it('[rb-176.1] a ticket the shell answers is the ticket', async () => {
+    const { source, verb } = shellSetup();
+    expect(await source.ticket(WORLD)).toStrictEqual({ kind: 'ticket', ticket: TICKET });
+    expect(verb).toHaveBeenCalledTimes(1);
+  });
+
+  it('[rb-176.1] a verb that answers without a promise is read the same', async () => {
+    const { source } = shellSetup(() => ({ kind: 'ticket', ticket: TICKET }));
+    expect(await source.ticket(WORLD)).toStrictEqual({ kind: 'ticket', ticket: TICKET });
+  });
+
+  it('[rb-176.1] each ask calls the verb again and answers that ask`s ticket', async () => {
+    const second = `Z${TICKET.slice(1)}`;
+    const queue = [TICKET, second];
+    const { source, verb } = shellSetup(async () => ({ kind: 'ticket', ticket: queue.shift() }));
+    expect(await source.ticket(WORLD)).toStrictEqual({ kind: 'ticket', ticket: TICKET });
+    expect(await source.ticket(WORLD)).toStrictEqual({ kind: 'ticket', ticket: second });
+    expect(verb).toHaveBeenCalledTimes(2);
+  });
+
+  it('[rb-176.1] first contact over the shell source checks exactly the shell`s ticket and is entitled', async () => {
+    const { source } = shellSetup();
+    const check = vi.fn<(ticket: string) => Promise<unknown>>(async () => ({ ok: true }));
+    const outcome = await firstContact({ tickets: source, world: '', check, live: () => true });
+    expect(outcome).toStrictEqual({ kind: 'entitled' });
+    expect(check.mock.calls).toEqual([[TICKET]]);
+  });
+
+  it.each([
+    ['a world name', WORLD],
+    ['the empty name', ''],
+    ['no string at all', { world: WORLD } as unknown as string],
+  ])('[rb-176.2] asked with %s, the verb is called once with no argument', async (_label, world) => {
+    const { source, verb } = shellSetup();
+    await source.ticket(world);
+    expect(verb.mock.calls).toEqual([[]]);
+  });
+
+  it('[rb-176.2] a ticket answer holding other members gives the ticket alone', async () => {
+    const { source } = shellSetup(async () => ({
+      kind: 'ticket',
+      ticket: TICKET,
+      token: 'idToken-A',
+      world: WORLD,
+    }));
+    expect(await source.ticket(WORLD)).toStrictEqual({ kind: 'ticket', ticket: TICKET });
+  });
+
+  const HOSTILE: ReadonlyArray<readonly [label: string, answer: () => unknown]> = [
+    ['a 42-character ticket', () => ({ kind: 'ticket', ticket: TICKET.slice(1) })],
+    ['a 44-character ticket', () => ({ kind: 'ticket', ticket: `${TICKET}a` })],
+    ['a ticket followed by a newline', () => ({ kind: 'ticket', ticket: `${TICKET}\n` })],
+    ['a ticket holding +', () => ({ kind: 'ticket', ticket: `+${TICKET.slice(1)}` })],
+    ['a ticket holding =', () => ({ kind: 'ticket', ticket: `${TICKET.slice(1)}=` })],
+    ['the empty ticket', () => ({ kind: 'ticket', ticket: '' })],
+    ['a numeric ticket', () => ({ kind: 'ticket', ticket: 42 })],
+    ['a ticket in an array', () => ({ kind: 'ticket', ticket: [TICKET] })],
+    ['a ticket answer with no ticket', () => ({ kind: 'ticket' })],
+    [
+      'an inherited ticket',
+      () => Object.assign(Object.create({ ticket: TICKET }) as object, { kind: 'ticket' }),
+    ],
+    [
+      'an inherited kind over an own ticket',
+      () => Object.assign(Object.create({ kind: 'ticket' }) as object, { ticket: TICKET }),
+    ],
+    ['an inherited none', () => Object.create({ kind: 'none' }) as object],
+    ['an inherited refused', () => Object.create({ kind: 'refused' }) as object],
+    [
+      'a kind getter that throws',
+      () => ({
+        get kind(): string {
+          throw new Error('kind refused (test)');
+        },
+        ticket: TICKET,
+      }),
+    ],
+    [
+      'a ticket getter that throws',
+      () => ({
+        kind: 'ticket',
+        get ticket(): string {
+          throw new Error('ticket refused (test)');
+        },
+      }),
+    ],
+    ['an unknown kind', () => ({ kind: 'token', ticket: TICKET })],
+    ['a kind in another case', () => ({ kind: 'Ticket', ticket: TICKET })],
+    [
+      'a client outcome the shell never answers, sign-in-needed',
+      () => ({ kind: 'sign-in-needed' }),
+    ],
+    ['a client outcome the shell never answers, failed', () => ({ kind: 'failed' })],
+    ['a kind in an array', () => ({ kind: ['none'] })],
+    ['an object with no kind', () => ({ ticket: TICKET })],
+    ['a bare ticket', () => TICKET],
+    ['the word none', () => 'none'],
+    ['null', () => null],
+    ['undefined', () => undefined],
+    ['a number', () => 1],
+    ['an array holding a ticket answer', () => [{ kind: 'ticket', ticket: TICKET }]],
+  ];
+
+  it.each(HOSTILE)('[rb-176.2] %s is no ticket: unreachable', async (_label, answer) => {
+    const { source, verb } = shellSetup(async () => answer());
+    expect(await source.ticket(WORLD)).toStrictEqual({ kind: 'unreachable' });
+    expect(verb).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['none', { kind: 'none' }],
+    ['steam-not-running', { kind: 'failed' }],
+    ['refused', { kind: 'failed' }],
+    ['unavailable', { kind: 'unreachable' }],
+  ] as const)('[rb-176.3] a shell answering %s gives %j', async (kind, expected) => {
+    const { source, verb } = shellSetup(async () => ({ kind }));
+    expect(await source.ticket(WORLD)).toStrictEqual(expected);
+    expect(verb).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['none', { kind: 'none' }],
+    ['steam-not-running', { kind: 'failed' }],
+    ['refused', { kind: 'failed' }],
+    ['unavailable', { kind: 'unreachable' }],
+  ] as const)('[rb-176.2] a shell answering %s beside other members gives its kind alone, a ticket among them included', async (kind, expected) => {
+    const { source } = shellSetup(async () => ({ kind, ticket: TICKET, reason: 'text' }));
+    expect(await source.ticket(WORLD)).toStrictEqual(expected);
+  });
+
+  const THROWING: ReadonlyArray<readonly [label: string, verb: ShellVerb]> = [
+    [
+      'throws',
+      () => {
+        throw new Error('verb refused (test)');
+      },
+    ],
+    ['answers a promise that rejects', () => Promise.reject(new Error('ipc closed (test)'))],
+    ['answers a promise that rejects with undefined', () => Promise.reject(undefined)],
+    [
+      'answers a thenable that rejects',
+      () => ({
+        [THEN]: (_resolve: unknown, reject: (err: unknown) => void) => {
+          reject(new Error('thenable refused (test)'));
+        },
+      }),
+    ],
+  ];
+
+  it.each(
+    THROWING,
+  )('[rb-176.3] a verb that %s gives unreachable, and the next ask calls it again', async (_label, impl) => {
+    // A plain function: a vitest mock would subscribe to the thenable itself.
+    let calls = 0;
+    const source = createShellTicketSource(() => {
+      calls += 1;
+      return calls === 1 ? impl() : { kind: 'ticket', ticket: TICKET };
+    });
+    expect(await source.ticket(WORLD)).toStrictEqual({ kind: 'unreachable' });
+    expect(await source.ticket(WORLD)).toStrictEqual({ kind: 'ticket', ticket: TICKET });
+    expect(calls).toBe(2);
+  });
+
+  it('[rb-176.3] signIn() resolves false and never calls the verb', async () => {
+    const { source, verb } = shellSetup();
+    expect(await source.signIn()).toBe(false);
+    expect(verb).not.toHaveBeenCalled();
+  });
+});
+
+describe('firstContact over a source with no ticket for this world, or a failed sign-in', () => {
+  it.each([
+    ['none', { kind: 'no-check' }],
+    ['failed', { kind: 'refused', reason: '' }],
+  ] as const)('[rb-176.3] a source answering %s checks nothing and answers %j', async (kind, expected) => {
+    const t = tickets({ kind });
+    const check = vi.fn(async () => ({ ok: true }));
+    const outcome = await firstContact({
+      tickets: t.source,
+      world: WORLD,
+      check,
+      live: () => true,
+    });
+    expect(outcome).toStrictEqual(expected);
+    expect(check).not.toHaveBeenCalled();
+    expect(t.signIn).not.toHaveBeenCalled();
   });
 });

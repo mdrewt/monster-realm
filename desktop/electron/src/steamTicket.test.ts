@@ -11,6 +11,8 @@ import {
   type ExchangeResponse,
   exchangeTicket,
   keepSignedIn,
+  requestWorldTicket,
+  type WorldTicketOutcome,
 } from './steamTicket';
 
 const HOUR_MS = 3_600_000;
@@ -1213,6 +1215,394 @@ describe('account session: the log', () => {
     r.steam.mockResolvedValueOnce(undefined);
     expect(await r.session.token()).toEqual({ kind: 'steam-not-running' });
     expect(await r.session.token()).toEqual(held(1));
+    expect(r.lines).toEqual([]);
+  });
+});
+
+// --- requestWorldTicket -----------------------------------------------------------------------
+
+describe('requestWorldTicket (rb-176)', () => {
+  const ISSUER = 'http://localhost:4455';
+  const ID_TOKEN = 'aaa.bbb.ccc';
+  const WORLD = `spki:${'a1'.repeat(32)}/mr-desktop-e2e`;
+  /** 43 characters, `_` and `-` among them. */
+  const TICKET = `${'t'.repeat(41)}_-`;
+  const GOOD = JSON.stringify({ ticket: TICKET });
+
+  function response(status: number, body: string, headers: Record<string, string> = {}) {
+    const text = vi.fn(async (): Promise<string> => body);
+    const discard = vi.fn((): void => undefined);
+    const answer: ExchangeResponse = { status, headers: new Headers(headers), text, discard };
+    return { answer, text, discard };
+  }
+
+  const ask = (fetch: ExchangeDeps['fetch']): Promise<WorldTicketOutcome> =>
+    requestWorldTicket({ issuer: ISSUER, fetch }, ID_TOKEN, WORLD);
+
+  const answered = (status: number, body: string, headers?: Record<string, string>) =>
+    ask(async () => response(status, body, headers).answer);
+
+  it('[rb-176.1] posts the name of the world once to the ticket endpoint, following no redirect', async () => {
+    const fetch = vi.fn<ExchangeDeps['fetch']>(async () => response(200, GOOD).answer);
+    await ask(fetch);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [url, init] = fetch.mock.calls[0]!;
+    expect(url).toBe('http://localhost:4455/ticket');
+    expect(init.method).toBe('POST');
+    expect(init.redirect).toBe('error');
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    expect(init.headers).toEqual({
+      Authorization: `Bearer ${ID_TOKEN}`,
+      'Content-Type': 'application/json',
+    });
+    expect(init.body).toBe(`{"world":"${WORLD}"}`);
+  });
+
+  it('[rb-176.1] answers the ticket of a 200 and nothing beside it', async () => {
+    const body = JSON.stringify({ ticket: TICKET, expires_in: 60, id_token: ID_TOKEN });
+    expect(await answered(200, body)).toStrictEqual({ kind: 'ticket', ticket: TICKET });
+  });
+
+  it.each([
+    { label: 'no JSON', body: TICKET },
+    { label: 'an empty body', body: '' },
+    { label: 'null', body: 'null' },
+    { label: 'the ticket alone', body: JSON.stringify(TICKET) },
+    { label: 'a list holding the answer', body: `[${GOOD}]` },
+    { label: 'no ticket', body: '{}' },
+    { label: 'a null ticket', body: '{"ticket":null}' },
+    { label: 'a numeric ticket', body: '{"ticket":7}' },
+    { label: 'a list holding a ticket', body: JSON.stringify({ ticket: [TICKET] }) },
+    { label: 'an empty ticket', body: '{"ticket":""}' },
+    { label: 'a ticket of 42 characters', body: JSON.stringify({ ticket: 't'.repeat(42) }) },
+    { label: 'a ticket of 44 characters', body: JSON.stringify({ ticket: 't'.repeat(44) }) },
+    { label: 'a ticket holding a +', body: JSON.stringify({ ticket: `${'t'.repeat(42)}+` }) },
+    { label: 'a ticket holding a /', body: JSON.stringify({ ticket: `${'t'.repeat(42)}/` }) },
+    { label: 'a padded ticket', body: JSON.stringify({ ticket: `${'t'.repeat(42)}=` }) },
+    { label: 'a ticket and a newline', body: JSON.stringify({ ticket: `${TICKET}\n` }) },
+  ])('[rb-176.1] takes $label at 200 for no ticket', async ({ body }) => {
+    expect(await answered(200, body)).toStrictEqual({ kind: 'unavailable' });
+  });
+
+  it('[rb-176.3] says the token was refused for a 401, giving up its body unread', async () => {
+    const { answer, text, discard } = response(401, GOOD, { 'Retry-After': '5' });
+    expect(await ask(async () => answer)).toStrictEqual({ kind: 'token-refused' });
+    expect(text).not.toHaveBeenCalled();
+    expect(discard).toHaveBeenCalledTimes(1);
+  });
+
+  it('[rb-176.3] says the token was refused for a 401 that has no discard', async () => {
+    const { text } = response(401, '');
+    const answer: ExchangeResponse = { status: 401, headers: new Headers(), text };
+    expect(await ask(async () => answer)).toStrictEqual({ kind: 'token-refused' });
+  });
+
+  it.each([
+    { header: '1', ms: 1_000 },
+    { header: '3600', ms: 3_600_000 },
+  ])('[rb-176.3] a 429 passes on a Retry-After of $header s', async ({ header, ms }) => {
+    expect(await answered(429, '', { 'Retry-After': header })).toStrictEqual({
+      kind: 'unavailable',
+      retryAfterMs: ms,
+    });
+  });
+
+  it.each([
+    '0',
+    '3601',
+    '-5',
+    '1.5',
+    '1e2',
+    'soon',
+    'Wed, 21 Oct 2026 07:28:00 GMT',
+    undefined,
+  ])('[rb-176.3] a 429 with the Retry-After %j names no wait', async (header) => {
+    const headers: Record<string, string> = header === undefined ? {} : { 'Retry-After': header };
+    expect(await answered(429, '', headers)).toStrictEqual({ kind: 'unavailable' });
+  });
+
+  it.each([
+    201, 302, 400, 403, 404, 500, 503,
+  ])('[rb-176.3] answers unavailable, naming no wait, for a %i that holds a ticket', async (status) => {
+    expect(await answered(status, GOOD, { 'Retry-After': '5' })).toStrictEqual({
+      kind: 'unavailable',
+    });
+  });
+
+  it.each([
+    {
+      label: 'rejects',
+      fetch: (): Promise<ExchangeResponse> => Promise.reject(new Error(`lost ${ID_TOKEN} (test)`)),
+    },
+    {
+      label: 'throws',
+      fetch: (): Promise<ExchangeResponse> => {
+        throw new Error(`bad header Bearer ${ID_TOKEN} (test)`);
+      },
+    },
+  ])('[rb-176.2] answers a plain unavailable when the request $label naming the token', async ({
+    fetch,
+  }) => {
+    expect(await ask(fetch)).toStrictEqual({ kind: 'unavailable' });
+  });
+
+  it('[rb-176.2] answers a plain unavailable when reading the body fails naming the token', async () => {
+    const { answer, text } = response(200, '');
+    text.mockRejectedValue(new Error(`cut off ${ID_TOKEN} (test)`));
+    expect(await ask(async () => answer)).toStrictEqual({ kind: 'unavailable' });
+  });
+
+  it('[rb-176.2] sends the token in the Authorization header and nowhere else', async () => {
+    const fetch = vi.fn<ExchangeDeps['fetch']>(async () => response(200, GOOD).answer);
+    await ask(fetch);
+    const [url, init] = fetch.mock.calls[0]!;
+    const { Authorization, ...headers } = init.headers;
+    expect(Authorization).toBe(`Bearer ${ID_TOKEN}`);
+    expect(JSON.stringify([url, init.method, headers, init.body])).not.toContain(ID_TOKEN);
+  });
+
+  it.each([
+    { label: 'the request', stuck: (): Promise<ExchangeResponse> => never() },
+    {
+      label: 'the body',
+      stuck: async (): Promise<ExchangeResponse> => ({
+        ...response(200, '').answer,
+        text: () => never(),
+      }),
+    },
+  ])('[rb-176.3] gives up on $label after 15 s and aborts it', async ({ stuck }) => {
+    const fetch = vi.fn<ExchangeDeps['fetch']>(stuck);
+    const seen = watch(ask(fetch));
+    await pass(14_999);
+    const signal = fetch.mock.calls[0]![1].signal;
+    expect(signal.aborted).toBe(false);
+    expect(seen.value).toBeUndefined();
+    await pass(1);
+    expect(signal.aborted).toBe(true);
+    expect(seen.value).toStrictEqual({ kind: 'unavailable' });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('[rb-176.1] aborts nothing once it has an outcome', async () => {
+    const fetch = vi.fn<ExchangeDeps['fetch']>(async () => response(200, GOOD).answer);
+    await ask(fetch);
+    await pass(60_000);
+    expect(fetch.mock.calls[0]![1].signal.aborted).toBe(false);
+  });
+
+  describe('the console', () => {
+    const METHODS = ['log', 'info', 'warn', 'error', 'debug'] as const;
+    const spyOnConsole = () =>
+      METHODS.map((method) => vi.spyOn(console, method).mockImplementation(() => undefined));
+    let spies: ReturnType<typeof spyOnConsole> = [];
+
+    beforeEach(() => {
+      spies = spyOnConsole();
+    });
+    afterEach(() => {
+      for (const spy of spies) spy.mockRestore();
+    });
+
+    const lost = (): Error => new Error(`lost Bearer ${ID_TOKEN} (test)`);
+    const CASES: readonly {
+      label: string;
+      fetch: ExchangeDeps['fetch'];
+      outcome: WorldTicketOutcome;
+    }[] = [
+      {
+        label: 'a ticket',
+        fetch: async () => response(200, GOOD).answer,
+        outcome: { kind: 'ticket', ticket: TICKET },
+      },
+      {
+        label: 'a refused token',
+        fetch: async () => response(401, GOOD).answer,
+        outcome: { kind: 'token-refused' },
+      },
+      {
+        label: 'a 429 that names a wait',
+        fetch: async () => response(429, GOOD, { 'Retry-After': '5' }).answer,
+        outcome: { kind: 'unavailable', retryAfterMs: 5_000 },
+      },
+      {
+        label: 'a 429 that names no wait',
+        fetch: async () => response(429, GOOD).answer,
+        outcome: { kind: 'unavailable' },
+      },
+      {
+        label: 'a 500',
+        fetch: async () => response(500, GOOD).answer,
+        outcome: { kind: 'unavailable' },
+      },
+      {
+        label: 'a 200 that is no JSON',
+        fetch: async () => response(200, `${ID_TOKEN} ${TICKET}`).answer,
+        outcome: { kind: 'unavailable' },
+      },
+      {
+        label: 'a 200 whose ticket is malformed',
+        fetch: async () => response(200, JSON.stringify({ ticket: `${TICKET}=` })).answer,
+        outcome: { kind: 'unavailable' },
+      },
+      {
+        label: 'a request that rejects naming the token',
+        fetch: (): Promise<never> => Promise.reject(lost()),
+        outcome: { kind: 'unavailable' },
+      },
+      {
+        label: 'a body that rejects naming the token',
+        fetch: async () => ({
+          ...response(200, '').answer,
+          text: (): Promise<never> => Promise.reject(lost()),
+        }),
+        outcome: { kind: 'unavailable' },
+      },
+      {
+        label: 'a request given up at the limit, whose abort names the token',
+        fetch: (_url, init) =>
+          new Promise((_resolve, reject) => {
+            init.signal.addEventListener('abort', () => reject(lost()));
+          }),
+        outcome: { kind: 'unavailable' },
+      },
+    ];
+
+    it.each(CASES)('[rb-176.2] prints nothing for $label', async ({ fetch, outcome }) => {
+      const seen = watch(ask(fetch));
+      await pass(15_000);
+      expect(seen.value).toStrictEqual(outcome);
+      expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
+    });
+  });
+});
+
+// --- AccountSession.forget--------------------------------------------------------------------
+
+describe('account session: forget (rb-176)', () => {
+  /** How long after one honoured `forget` the next is not honoured. */
+  const FORGET_GAP_MS = 150_000;
+
+  /** A session that holds token 1. */
+  async function signedIn(...later: readonly (ExchangeOutcome | Promise<ExchangeOutcome>)[]) {
+    const r = rig(issued(1), ...later);
+    expect(await r.session.token()).toEqual(held(1));
+    return r;
+  }
+
+  /** A session holding token 1 whose renewal by itself has just begun, 300 s before its end. */
+  async function renewing(...outcomes: readonly (ExchangeOutcome | Promise<ExchangeOutcome>)[]) {
+    const r = await signedIn(...outcomes);
+    await pass(HOUR_MS - 300_000);
+    expect(r.exchanges()).toBe(2);
+    return r;
+  }
+
+  it('[rb-176.3] signs in again for the call after the held token was forgotten', async () => {
+    const r = await signedIn(issued(2));
+    r.session.forget(tokenNamed(1));
+    expect(await r.session.token()).toEqual(held(2));
+    expect(r.exchange.mock.calls).toEqual([[hexOf(1)], [hexOf(2)]]);
+    expect(r.steamCalls()).toBe(2);
+  });
+
+  it('[rb-176.3] forgetting asks nobody by itself', async () => {
+    const r = await signedIn(issued(2));
+    r.session.forget(tokenNamed(1));
+    await pass(1_000);
+    expect([r.steamCalls(), r.exchanges()]).toEqual([1, 1]);
+  });
+
+  it.each([
+    { label: 'another token', token: tokenNamed(9) },
+    { label: 'empty text', token: '' },
+    { label: 'the start of the held token', token: tokenNamed(1).slice(0, -1) },
+  ])('[rb-176.3] forgetting $label leaves the held one', async ({ token }) => {
+    const r = await signedIn(issued(2));
+    r.session.forget(token);
+    expect(await r.session.token()).toEqual(held(1));
+    expect(r.steamCalls()).toBe(1);
+  });
+
+  it('[rb-176.3] forgetting a token that is not held does not use up the one forget', async () => {
+    const r = await signedIn(issued(2));
+    r.session.forget(tokenNamed(9));
+    r.session.forget(tokenNamed(1));
+    expect(await r.session.token()).toEqual(held(2));
+  });
+
+  it('[rb-176.3] forgets one token in any 150 s, then another', async () => {
+    const r = await signedIn(issued(2), issued(3));
+    r.session.forget(tokenNamed(1));
+    expect(await r.session.token()).toEqual(held(2));
+    await pass(FORGET_GAP_MS - 1);
+    r.session.forget(tokenNamed(2));
+    expect(await r.session.token(), 'inside 150 s').toEqual(held(2));
+    expect(r.exchanges()).toBe(2);
+    await pass(1);
+    r.session.forget(tokenNamed(2));
+    expect(await r.session.token(), 'after 150 s').toEqual(held(3));
+    expect(r.exchanges()).toBe(3);
+  });
+
+  it('[rb-176.3] a forget that was not honoured does not put off the next', async () => {
+    const r = await signedIn(issued(2), issued(3));
+    r.session.forget(tokenNamed(1));
+    await r.session.token();
+    await pass(FORGET_GAP_MS / 2);
+    r.session.forget(tokenNamed(2));
+    await pass(FORGET_GAP_MS / 2);
+    r.session.forget(tokenNamed(2));
+    expect(await r.session.token()).toEqual(held(3));
+  });
+
+  it.each([
+    { label: 'refused', outcome: REFUSED, ms: 150_000 },
+    { label: 'unavailable', outcome: UNAVAILABLE, ms: 1_000 },
+  ])('[rb-176.3] forgetting ends no hold: $label is answered until it is over', async ({
+    label,
+    outcome,
+    ms,
+  }) => {
+    const r = await renewing(outcome, issued(2));
+    expect(await r.session.token(), 'before').toEqual(held(1));
+    r.session.forget(tokenNamed(1));
+    expect(await r.session.token()).toStrictEqual({ kind: label });
+    await pass(ms - 1);
+    expect(await r.session.token()).toStrictEqual({ kind: label });
+    expect([r.steamCalls(), r.exchanges()]).toEqual([2, 2]);
+    await pass(1);
+    expect(await r.session.token()).toEqual(held(2));
+    expect(r.exchanges()).toBe(3);
+  });
+
+  it('[rb-176.3] leaves a renewal in flight alone, and its token is held', async () => {
+    const answer = deferred<ExchangeOutcome>();
+    const r = await renewing(answer.promise);
+    r.session.forget(tokenNamed(1));
+    const call = r.session.token();
+    await pass(1_000);
+    expect(r.cancels[1]).not.toHaveBeenCalled();
+    answer.resolve(issued(2));
+    expect(await call).toEqual(held(2));
+    expect(await r.session.token()).toEqual(held(2));
+    expect([r.steamCalls(), r.exchanges()]).toEqual([2, 2]);
+  });
+
+  it('[rb-176.3] does not fall back on a token forgotten during a renewal that failed', async () => {
+    const answer = deferred<ExchangeOutcome>();
+    const r = await renewing(answer.promise);
+    r.session.forget(tokenNamed(1));
+    const call = r.session.token();
+    answer.resolve(UNAVAILABLE);
+    expect(await call).toStrictEqual({ kind: 'unavailable' });
+  });
+
+  it('[rb-176.2] forgetting logs nothing, honoured or not', async () => {
+    const r = await signedIn(issued(2));
+    r.session.forget(tokenNamed(9));
+    r.session.forget(tokenNamed(1));
+    await r.session.token();
+    r.session.forget(tokenNamed(2));
     expect(r.lines).toEqual([]);
   });
 });

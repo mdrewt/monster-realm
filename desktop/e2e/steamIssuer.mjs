@@ -10,6 +10,8 @@
 //   GET /ticket/owner?identity=…     a fresh ticket of that player for that identity, as hex
 //   GET /ticket/stranger?identity=…
 //   GET /authentications             how many AuthenticateUserTicket requests the fake received
+//   GET /ticket-requests             how many `POST /ticket` requests the account service received
+import { subscribe } from 'node:diagnostics_channel';
 import { createServer } from 'node:http';
 import { startServer } from '../../account-service/src/server.ts';
 import { startSteamStub } from '../../account-service/test-util/steamStub.ts';
@@ -29,6 +31,7 @@ const service = await startServer(
   { steamBaseUrl: steam.url },
 );
 
+let ticketRequests = 0;
 const control = createServer((request, response) => {
   const url = new URL(request.url ?? '/', 'http://control.invalid');
   const player = /^\/ticket\/(owner|stranger)$/.exec(url.pathname)?.[1];
@@ -38,9 +41,19 @@ const control = createServer((request, response) => {
     body = steam.issueTicket(PLAYERS[player], identity);
   } else if (request.method === 'GET' && url.pathname === '/authentications') {
     body = String(steam.requests.filter((asked) => asked.path === AUTHENTICATE_PATH).length);
+  } else if (request.method === 'GET' && url.pathname === '/ticket-requests') {
+    body = String(ticketRequests);
   }
   response.writeHead(body === undefined ? 404 : 200, { 'content-type': 'text/plain' });
   response.end(body ?? 'not found');
+});
+// Counted as Node hands each request to its server, before the service reads any of it: a request
+// the service refuses is counted too. The service's own server is not reachable from here.
+subscribe('http.server.request.start', ({ request, server }) => {
+  if (server === control || request.method !== 'POST') return;
+  if (new URL(request.url ?? '/', 'http://service.invalid').pathname === '/ticket') {
+    ticketRequests += 1;
+  }
 });
 await new Promise((resolve, reject) => {
   control.once('error', reject);

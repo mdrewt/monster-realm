@@ -8,6 +8,9 @@
 // here are only the windows and the calls that say when. The official server a build names is
 // opened from the launcher with no address from a page, and its player is signed in through
 // Steam here (./steamTicket): the page is handed the account token and never the Steam ticket.
+// In a build that names an account service for worlds, the same sign-in gets the page of any
+// other world that world's one-use ticket, under the name this process authenticated the world
+// by: the page is handed the ticket and never the token.
 
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
@@ -32,6 +35,7 @@ import { answerRequest, type SchemeSite } from './appProtocol';
 import {
   accountTokenHandler,
   type DoorOutcome,
+  namingReady,
   type OpenedAddress,
   officialHandlers,
   openExternalHandler,
@@ -39,6 +43,7 @@ import {
   saveFileHandler,
   senderIs,
   worldsHandlers,
+  worldTicketHandler,
 } from './bridgeHandlers';
 import { listBundleFiles } from './bundleFiles';
 import {
@@ -53,6 +58,7 @@ import {
   OPEN_EXTERNAL_CHANNEL,
   OPEN_WORLD_CHANNEL,
   SAVE_FILE_CHANNEL,
+  WORLD_TICKET_CHANNEL,
   WORLDS_CREATE_CHANNEL,
   WORLDS_LIST_CHANNEL,
   WORLDS_OPEN_CHANNEL,
@@ -95,6 +101,7 @@ import {
   createAccountSession,
   exchangeTicket,
   keepSignedIn,
+  requestWorldTicket,
 } from './steamTicket';
 import { chromiumSwitches } from './switches';
 import {
@@ -106,7 +113,7 @@ import {
   toPinnedServer,
 } from './tlsPin';
 import { gameWindowOptions, hardenContents, hardenSession, launcherWindowOptions } from './windows';
-import { nameByCertificate, withWorldCert } from './worldCert';
+import { ensureWorldCert, nameByCertificate, withWorldCert } from './worldCert';
 import { knock } from './worldDoor';
 import {
   admitPlayer,
@@ -186,6 +193,8 @@ const GAME_STORAGE_LIMIT_MS = 30_000;
 /** How long a quit waits for the hosted world's host to stop. A host that outlives it keeps its
  *  record, and the next start stops it. */
 const QUIT_STOP_MS = 12_000;
+/** How long a ticket for a world this shell hosts waits for that world to be told its name. */
+const NAMING_LIMIT_MS = 10_000;
 
 /** The telemetry endpoint this build names, the one its client bundle posts to
  *  (`VITE_MR_OTLP_ENDPOINT`, which ../build.mjs checks and writes in); `''`: it names none. */
@@ -203,8 +212,17 @@ declare const __MR_OFFICIAL__: {
 } | null;
 const OFFICIAL = __MR_OFFICIAL__;
 
+/** The account service this build names for worlds, where a world's one-use ticket for the
+ *  player is asked (../build.mjs checks it and writes it in); `null`: it names none, and no
+ *  window's page is offered a ticket. With an official server named too it is that server's own
+ *  account service. No page supplies any part of it. */
+declare const __MR_WORLDS__: { readonly issuer: string; readonly clientId: string } | null;
+const WORLDS = __MR_WORLDS__;
+
 /** The open world: its document, its policy and its pin, fixed for its window's life. */
 let world: OpenedAddress | undefined;
+/** The telling of its name to the world this shell hosts in the open window, settled or not. */
+let naming: { readonly world: OpenedAddress; readonly settled: Promise<void> } | undefined;
 /** The client bundle's files, listed once the app is ready. */
 let clientFiles: readonly string[] = [];
 /** The session of each pin a window has been opened with, prepared once for the process. */
@@ -367,6 +385,7 @@ function openGame(opened: OpenedAddress, keepLauncher = false): BrowserWindow {
     if (gameWindow === win) {
       gameWindow = undefined;
       world = undefined;
+      naming = undefined;
     }
     if (!quitting) openLauncher();
   });
@@ -408,16 +427,18 @@ function officialAddress(): OpenedAddress | undefined {
   };
 }
 
-/** The session that signs the official server's player in through Steam, or `undefined` in a
- *  build that names no official server. `steam` is the client of the app's start, if Steam was
- *  running then. A Steam that was started after the app is connected to at the next sign-in,
- *  without the overlay, which only a start can hook. */
-function officialAccount(
+/** The session that signs the player in through Steam at the account service this build names,
+ *  for the official server and for worlds alike, or `undefined` in a build that names none.
+ *  `steam` is the client of the app's start, if Steam was running then. A Steam that was started
+ *  after the app is connected to at the next sign-in, without the overlay, which only a start can
+ *  hook. */
+function accountSession(
   steam: SteamClient | undefined,
   loadSteam: () => SteamBinding,
 ): AccountSession | undefined {
-  if (OFFICIAL === null) return undefined;
-  const { issuer, clientId } = OFFICIAL;
+  const service = OFFICIAL ?? WORLDS;
+  if (service === null) return undefined;
+  const { issuer, clientId } = service;
   return createAccountSession({
     steamTicket: steamTickets({
       client: steam,
@@ -460,6 +481,9 @@ interface HostedOptions {
   readonly gate?: (gate: HostGate) => void;
   /** Leave the launcher open beside the world's window. */
   readonly keepLauncher?: boolean;
+  /** The fingerprint of the world's certificate, asked once when its page is opened. Without it
+   *  the world has no name a ticket could be asked under. */
+  readonly certificate?: () => string | undefined;
 }
 
 /** Host the world in `dir` and open its page once its host answers through the gate. The host
@@ -496,7 +520,11 @@ function openHosted(dir: string, options: HostedOptions): Promise<void> {
   return opening.opened
     .then((opened) => {
       clearTimeout(limit);
-      const address = hostedAddress(opened, options.telemetry?.() ?? false, OTLP_ENDPOINT);
+      const certificate = options.certificate?.();
+      const address: OpenedAddress = {
+        ...hostedAddress(opened, options.telemetry?.() ?? false, OTLP_ENDPOINT),
+        ...(certificate === undefined ? {} : { certificate }),
+      };
       // The page refuses a document its own rules do not take; refused here, the player is told
       // why instead of meeting a page that cannot connect.
       resolveConnectionConfig(JSON.parse(address.documentJson), false);
@@ -791,6 +819,14 @@ function openListed(id: string, forFriends = false): Promise<void> {
   return openHosted(dir, {
     limitMs: LISTED_OPEN_LIMIT_MS,
     telemetry: () => stateOf(dir).telemetry === 'on',
+    certificate: () => {
+      if (!certified) return undefined;
+      try {
+        return ensureWorldCert(dir, deps.tokens).fingerprint;
+      } catch {
+        return undefined;
+      }
+    },
     keepLauncher: forFriends,
     gate: (made) => {
       gate = made;
@@ -812,11 +848,14 @@ function openListed(id: string, forFriends = false): Promise<void> {
       const admitted = admitWhenConnected(win, id, at, deps, touched);
       if (gate !== undefined) playListed(win, id, at, gate, deps, admitted, stayed);
       if (certified) {
-        nameByCertificate(paths, id, at, deps).catch((error: unknown) => {
+        const told = nameByCertificate(paths, id, at, deps).catch((error: unknown) => {
           // The refusals of ./worldCert, ./worlds and ./publish hold no key and no token. The
           // next open tries again.
           console.error(`this world was not told its name: ${messageOf(error)}`);
         });
+        // A ticket for this window waits for it: a world asked before it knows the name refuses
+        // the ticket, and the ticket is spent.
+        if (world !== undefined) naming = { world, settled: told };
       }
     },
   });
@@ -829,10 +868,7 @@ function main(): void {
   }
   // Steam before any window: the overlay hooks the process that presents the frames.
   const loadSteam = (): SteamBinding => require('steamworks.js') as SteamBinding;
-  const account = officialAccount(
-    initSteam({ appIdText: readAppId(), load: loadSteam }),
-    loadSteam,
-  );
+  const account = accountSession(initSteam({ appIdText: readAppId(), load: loadSteam }), loadSteam);
 
   // Standard and secure, so each scheme is an origin with storage that persists.
   const privileges = { standard: true, secure: true, supportFetchAPI: true, stream: true };
@@ -966,6 +1002,26 @@ function main(): void {
     official: () => world?.official === true,
     token: async () => (await account?.token()) ?? { kind: 'none' },
   });
+  const worldTicket =
+    WORLDS === null
+      ? undefined
+      : worldTicketHandler({
+          world: () => world,
+          ready: namingReady({ naming: () => naming, limitMs: NAMING_LIMIT_MS }),
+          token: async () => (await account?.token()) ?? { kind: 'none' },
+          release: () => account?.release(),
+          forget: (token) => account?.forget(token),
+          ticket: (idToken, name) =>
+            requestWorldTicket(
+              {
+                issuer: WORLDS.issuer,
+                fetch: boundedFetch((url, init) => fetch(url, init)),
+              },
+              idToken,
+              name,
+            ),
+          now: () => Date.now(),
+        });
   const openPrivateWorld = openWorldHandler({
     busy: worldBusy,
     open: (opened) => {
@@ -985,6 +1041,10 @@ function main(): void {
   );
   ipcMain.handle(SAVE_FILE_CHANNEL, (event, file: unknown) => saveFile(fromGame(event), file));
   ipcMain.handle(ACCOUNT_TOKEN_CHANNEL, (event) => accountToken(fromGame(event)));
+  if (worldTicket !== undefined) {
+    // Whatever the page sent with the call is not read.
+    ipcMain.handle(WORLD_TICKET_CHANNEL, (event) => worldTicket(fromGame(event)));
+  }
   const fromLauncher = (event: IpcMainInvokeEvent): boolean =>
     senderIs(event, launcherWindow, LAUNCHER);
   ipcMain.handle(OPEN_WORLD_CHANNEL, (event, value: unknown, password: unknown) =>

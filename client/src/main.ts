@@ -23,9 +23,14 @@ import { BUILD_INFO, formatBuildStamp } from './net/buildInfo';
 import { connect } from './net/connection';
 import { createOidcClient } from './net/oidc';
 import type { ProtocolMismatch } from './net/protocolCheck';
-import { createIdTokenTicketSource, worldNameFor } from './net/worldTicket';
+import {
+  createIdTokenTicketSource,
+  createShellTicketSource,
+  worldNameFor,
+} from './net/worldTicket';
 import { resolveTelemetryConfig } from './observability/config';
 import { loadOtelSdk, startClientTelemetry } from './observability/telemetry';
+import { readShellHost } from './platform/shellHost';
 import { installResizeHandler } from './render/resizeWiring';
 import { WorldRenderer } from './render/world';
 import {
@@ -282,10 +287,16 @@ const TELEMETRY_CONFIG = resolveTelemetryConfig(
 // ticket this client gets for it (net/worldTicket.ts). A page in a browser gets that ticket by
 // signing in to the account service, and only where the build names the service for worlds:
 // WORLD_TICKET_ISSUER is the one read of that value, and the sign-in and the ticket route both
-// use it. The desktop shell's page holds no login token, so it builds no source. With no source,
-// or no name this page authenticated the server by (`worldNameFor` names only a `local` or
-// `private` target), `connect` gets no `world`: it joins as it would a server that checks
+// use it. The desktop shell's page holds no login token and signs in nowhere: where its shell
+// offers the `worldTicket` verb (a build that names an account service for worlds), the source
+// is that verb, and the shell names the world, so this page gives it no name. With no source, or
+// in a browser no name this page authenticated the server by (`worldNameFor` names only a `local`
+// or `private` target), `connect` gets no `world`: it joins as it would a server that checks
 // nothing, and the module's answer is shown.
+const SHELL_WORLD_TICKET =
+  DESKTOP_SHELL && (TARGET_KIND === 'local' || TARGET_KIND === 'private')
+    ? readShellHost(globalThis).worldTicket
+    : undefined;
 const WORLD_TICKET_ISSUER = DESKTOP_SHELL
   ? ''
   : ((import.meta.env.VITE_MR_WORLD_TICKET_ISSUER as string | undefined) ?? '');
@@ -296,6 +307,9 @@ const WORLD_NAME = worldNameFor({
   fingerprint: WORLD_FINGERPRINT,
 });
 const WORLD_ACCESS = (() => {
+  if (SHELL_WORLD_TICKET !== undefined) {
+    return { name: '', tickets: createShellTicketSource(SHELL_WORLD_TICKET) };
+  }
   if (WORLD_TICKET_ISSUER === '' || WORLD_NAME === undefined) return undefined;
   const oidc = createOidcClient(globalThis, {
     issuer: WORLD_TICKET_ISSUER,

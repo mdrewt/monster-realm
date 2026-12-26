@@ -201,7 +201,9 @@ export interface ConnectionOptions {
   readonly desktop?: boolean;
   /** The world's name as this client authenticated it, and where a ticket for it comes from.
    *  Present only when a ticket can be had; read only for a `local` or `private` target. With it,
-   *  a connection the world does not know has the world check the account before it joins. */
+   *  a connection the world does not know has the world check the account before it joins. The
+   *  name is handed to the source and used for nothing else: a desktop shell's source names the
+   *  world itself, and its page gives the empty name. */
   readonly world?: { readonly name: string; readonly tickets: TicketSource };
   /** What a `local` or `private` world's account gate shows next: where the character plays, why
    *  no check could be made, what the check answered, or that the world accepted the account.
@@ -338,6 +340,11 @@ export function connect(opts: ConnectionOptions): Connection {
   // What the world's gate was last told to raise by a first contact: said again on each later
   // snapshot of an identity the world still does not know.
   let lastRaised: WorldGateEvent = { kind: 'sign-in-needed' };
+  // Whether the last first contact to settle found no account check to pass (the world checks
+  // none, or the source gets no ticket for it). Every later snapshot then joins as one with no
+  // ticket source does: the world drops the player row with the link, so a reconnect has to join
+  // again.
+  let joinsUnchecked = false;
   // The build generation a first contact is in flight on, 0 for none: a rebuild frees it.
   let contactGen = 0;
   let identity = '';
@@ -971,6 +978,7 @@ export function connect(opts: ConnectionOptions): Connection {
     })
       .then(async (outcome) => {
         if (outcome.kind === 'superseded' || !live()) return;
+        joinsUnchecked = outcome.kind === 'no-check';
         if (outcome.kind === 'entitled' || outcome.kind === 'no-check') {
           // A build that checks no account answers the join itself.
           if (outcome.kind === 'entitled') {
@@ -1254,13 +1262,18 @@ export function connect(opts: ConnectionOptions): Connection {
               // that plays under another identity sends nothing. A world that does not know
               // this identity checks the account before the join, when a ticket can be had: the
               // page's first such snapshot asks by itself, a later one says again what the gate
-              // was last told and waits for `checkIn`.
+              // was last told and waits for `checkIn`. While the last first contact to settle
+              // found no check to pass (`joinsUnchecked`), the join below is the world's to answer.
               const entry = isWorld
                 ? worldEntryFor({ known: worldKnowsIdentity(conn), movedAtMs: ownMoveTime(conn) })
                 : undefined;
               if (entry?.kind === 'moved') {
                 reportMove(entry.movedAtMs);
-              } else if (entry?.kind === 'first-contact' && world !== undefined) {
+              } else if (
+                entry?.kind === 'first-contact' &&
+                world !== undefined &&
+                !joinsUnchecked
+              ) {
                 if (firstContactSpent) {
                   opts.onWorldGate?.(lastRaised);
                 } else {

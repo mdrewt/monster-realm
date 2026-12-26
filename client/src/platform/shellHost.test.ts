@@ -1,6 +1,6 @@
 // The shell bridge as the client reads it: only the host's own `__MR_SHELL_HOST__`, read once,
-// and only its own `openExternal`, `saveFile` and `accountToken` functions; anything else on it is
-// left out.
+// and only its own `openExternal`, `saveFile`, `accountToken` and `worldTicket` functions; anything
+// else on it is left out.
 import { describe, expect, it } from 'vitest';
 import { readShellHost, SHELL_HOST_GLOBAL } from './shellHost';
 
@@ -128,6 +128,39 @@ describe('readShellHost', () => {
       value: Object.assign(Object.create({ accountToken: () => 'x' }) as object, { saveFile }),
     },
   ])('[acs-12.2] leaves out an accountToken that $label, and keeps the verb beside it', ({
+    value,
+  }) => {
+    expect(Reflect.ownKeys(readShellHost(hostWith(value)))).toEqual(['saveFile']);
+  });
+
+  const worldTicket = (): unknown => ({ kind: 'none' });
+
+  it('[rb-176.1] answers the worldTicket verb as the same function when the bridge holds only that verb', () => {
+    const alone = readShellHost(hostWith({ worldTicket }));
+    expect(Reflect.ownKeys(alone)).toEqual(['worldTicket']);
+    expect(alone.worldTicket).toBe(worldTicket);
+  });
+
+  it('[rb-176.1] answers the worldTicket verb beside the other three, each as its own function', () => {
+    const accountToken = (): unknown => ({ kind: 'none' });
+    const all = readShellHost(hostWith({ openExternal, saveFile, accountToken, worldTicket }));
+    expect(Reflect.ownKeys(all).sort()).toEqual([
+      'accountToken',
+      'openExternal',
+      'saveFile',
+      'worldTicket',
+    ]);
+    expect(all.worldTicket).toBe(worldTicket);
+    expect(all.accountToken).toBe(accountToken);
+  });
+
+  it.each([
+    { label: 'is not a function', value: { saveFile, worldTicket: { kind: 'none' } } },
+    {
+      label: 'is only inherited',
+      value: Object.assign(Object.create({ worldTicket }) as object, { saveFile }),
+    },
+  ])('[rb-176.2] leaves out a worldTicket that $label, and keeps the verb beside it', ({
     value,
   }) => {
     expect(Reflect.ownKeys(readShellHost(hostWith(value)))).toEqual(['saveFile']);

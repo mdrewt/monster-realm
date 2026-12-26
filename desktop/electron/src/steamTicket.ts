@@ -1,6 +1,7 @@
 // The exchange of a Steam ticket for the player's account token, and the session that holds the
 // token: one sign-in at a time, failures held so the account service is not asked in a loop, and
-// a fresh token before the held one expires. Neither a ticket nor a token is ever logged.
+// a fresh token before the held one expires. The same service is asked for a world's one-use
+// ticket with that token. Neither a ticket nor a token is ever logged.
 import type { AccountTokenResult } from '../../launcher/src/bridge';
 import type { SteamTicket } from './steam';
 
@@ -33,6 +34,8 @@ const BODY_MAX_CHARS = 16_384;
 const TOKEN_MAX_CHARS = 8192;
 const TOKEN_SHAPE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const RETRY_AFTER_MAX_S = 3600;
+/** A world's ticket: 32 random bytes as unpadded base64url. */
+const WORLD_TICKET_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 
 export type ExchangeOutcome =
   | { readonly kind: 'token'; readonly token: string; readonly expiresInMs: number }
@@ -139,29 +142,90 @@ async function askForToken(
   return refused ? { kind: 'refused' } : { kind: 'unavailable', status };
 }
 
+/** `ask` with `EXCHANGE_LIMIT_MS` to answer in: past that its request is aborted and the answer
+ *  is `late`. */
+async function withinLimit<T>(ask: (signal: AbortSignal) => Promise<T>, late: T): Promise<T> {
+  const abort = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<T>((resolve) => {
+    timer = setTimeout(() => {
+      abort.abort();
+      resolve(late);
+    }, EXCHANGE_LIMIT_MS);
+  });
+  try {
+    return await Promise.race([ask(abort.signal), limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Exchange a Steam ticket (hex) for an account token at `<issuer>/token`. One request, no
  * redirect followed, given up and aborted after `EXCHANGE_LIMIT_MS`. A 400 naming `invalid_grant`
  * is `refused` (the service gives every refusal that one answer); every other answer that is not
  * a well-formed token is `unavailable`. It never rejects.
  */
-export async function exchangeTicket(
-  deps: ExchangeDeps,
-  ticketHex: string,
-): Promise<ExchangeOutcome> {
-  const abort = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const limit = new Promise<ExchangeOutcome>((resolve) => {
-    timer = setTimeout(() => {
-      abort.abort();
-      resolve({ kind: 'unavailable' });
-    }, EXCHANGE_LIMIT_MS);
-  });
+export function exchangeTicket(deps: ExchangeDeps, ticketHex: string): Promise<ExchangeOutcome> {
+  return withinLimit((signal) => askForToken(deps, ticketHex, signal), { kind: 'unavailable' });
+}
+
+export type WorldTicketOutcome =
+  | { readonly kind: 'ticket'; readonly ticket: string }
+  /** The account service does not take the token. */
+  | { readonly kind: 'token-refused' }
+  | { readonly kind: 'unavailable'; readonly retryAfterMs?: number };
+
+async function askForWorldTicket(
+  deps: Pick<ExchangeDeps, 'issuer' | 'fetch'>,
+  idToken: string,
+  world: string,
+  signal: AbortSignal,
+): Promise<WorldTicketOutcome> {
   try {
-    return await Promise.race([askForToken(deps, ticketHex, abort.signal), limit]);
-  } finally {
-    clearTimeout(timer);
+    const response = await deps.fetch(`${deps.issuer}/ticket`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ world }),
+      redirect: 'error',
+      signal,
+    });
+    const status = response.status;
+    if (status !== 200) {
+      response.discard?.();
+      if (status === 401) return { kind: 'token-refused' };
+      const wait = status === 429 ? retryAfterMs(response.headers.get('retry-after')) : undefined;
+      return wait === undefined
+        ? { kind: 'unavailable' }
+        : { kind: 'unavailable', retryAfterMs: wait };
+    }
+    const answer = jsonObject(await response.text());
+    const ticket = answer !== undefined && Object.hasOwn(answer, 'ticket') ? answer.ticket : '';
+    return typeof ticket === 'string' && WORLD_TICKET_SHAPE.test(ticket)
+      ? { kind: 'ticket', ticket }
+      : { kind: 'unavailable' };
+  } catch {
+    // What was thrown may name the request, whose header holds the token: none of it is kept.
+    return { kind: 'unavailable' };
   }
+}
+
+/**
+ * Ask the account service for a one-use ticket for the world named `world`, as the player
+ * `idToken` signs in: one `POST <issuer>/ticket` with the token as its bearer credential and
+ * `{"world"}` as its body, no redirect followed, given up and aborted after `EXCHANGE_LIMIT_MS`.
+ * A 401 is `token-refused`; every other answer that is not a well-formed ticket is `unavailable`,
+ * with the wait a 429 named. The token goes into that one request and nowhere else. It never
+ * rejects.
+ */
+export function requestWorldTicket(
+  deps: Pick<ExchangeDeps, 'issuer' | 'fetch'>,
+  idToken: string,
+  world: string,
+): Promise<WorldTicketOutcome> {
+  return withinLimit((signal) => askForWorldTicket(deps, idToken, world, signal), {
+    kind: 'unavailable',
+  });
 }
 
 /** The part of a `fetch` response `boundedFetch` reads. */
@@ -215,8 +279,12 @@ export function boundedFetch(
 export interface AccountSession {
   /** The held token, or the outcome of a sign-in. Never rejects. */
   token(): Promise<AccountTokenResult>;
-  /** Stop renewing: the window is gone. A later `token()` call starts it again. */
+  /** Stop renewing: no window needs the token kept fresh. A later `token()` call starts it
+   *  again. */
   release(): void;
+  /** The account service did not take `token`: when it is the held one it is dropped, so the
+   *  next `token()` signs in again. */
+  forget(token: string): void;
 }
 
 type SignIn = ExchangeOutcome | { readonly kind: 'steam-not-running' };
@@ -251,6 +319,10 @@ function cancel(ticket: SteamTicket): void {
  * `RENEW_LEAD_MS` before it expires, and again when a failure's hold ends, for as long as the
  * held token is live. Each `token()` call sets that timer again from the clock, so a clock that
  * ran ahead of it (the machine slept) is caught up with at the page's next ask.
+ *
+ * `forget` drops the held token at most once in any `REFUSED_HOLD_MS` (a clock set back to before
+ * the last time allows it again): each one costs a sign-in, which the account service counts. A
+ * hold and a sign-in in flight are left as they are.
  */
 export function createAccountSession(deps: {
   steamTicket(): Promise<SteamTicket | undefined>;
@@ -267,6 +339,7 @@ export function createAccountSession(deps: {
   let flight: Promise<SignIn> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let released = false;
+  let forgotAt: number | undefined;
 
   // A clock set back to before a token was issued, or before a hold began, ends it: its end
   // cannot be told from such a clock.
@@ -400,6 +473,14 @@ export function createAccountSession(deps: {
       clearTimeout(timer);
       timer = undefined;
     },
+    forget(token) {
+      if (held?.token !== token) return;
+      const now = deps.now();
+      if (forgotAt !== undefined && now >= forgotAt && now - forgotAt < REFUSED_HOLD_MS) return;
+      forgotAt = now;
+      held = undefined;
+      arm();
+    },
   };
 }
 
@@ -408,7 +489,7 @@ export function createAccountSession(deps: {
  * so it is there when the page asks, and it is renewed until the window closes.
  */
 export function keepSignedIn(
-  session: AccountSession,
+  session: Pick<AccountSession, 'token' | 'release'>,
   window: { once(event: 'closed', listener: () => void): unknown },
 ): void {
   void session.token();

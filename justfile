@@ -267,6 +267,10 @@ desktop-tauri-package: desktop-build
     done < <(find src-tauri/target/release/bundle -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.exe' -o -name '*.dmg' \) | sort)
     [ "$found" = 1 ] || { echo "desktop-tauri-package: the build left no package" >&2; exit 1; }
 
+# Whether `desktop-e2e` runs its specs against an Electron app built with an account service for
+# worlds (`just world_tickets=on desktop-e2e electron <specs>`); see that recipe.
+world_tickets := "off"
+
 # The desktop end-to-end spec through one shell's driver (`electron` or `tauri`), against a
 # loopback SpacetimeDB the spec's setup starts on a free port with its own data directory and stops
 # again; it needs the `spacetime` CLI and nothing running. The Electron app and the server package
@@ -275,11 +279,21 @@ desktop-tauri-package: desktop-build
 # receiver. The Electron app is also built with an official server of the run's own (the
 # `MR_OFFICIAL_*` values below, all on loopback), which the Steam sign-in spec
 # (`e2e/steam.spec.ts`) starts with the account service and a Steam fake: it needs `cargo` and
-# the ports 14319 and 4455 free, and is skipped under Tauri. The app this recipe built keeps
-# those values until `desktop-build` runs again. The ACME spec (`e2e/acme.spec.ts`) needs
-# `docker`: it copies Pebble, a test certificate authority, out of an image pinned by digest and
-# runs it on loopback; it fails where that cannot be done, and is skipped under Tauri, off Linux
-# and with no address beyond loopback.
+# the ports 14319 and 4455 free, and is skipped under Tauri. The ACME spec (`e2e/acme.spec.ts`)
+# needs `docker`: it copies Pebble, a test certificate authority, out of an image pinned by digest
+# and runs it on loopback; it fails where that cannot be done, and is skipped under Tauri, off
+# Linux and with no address beyond loopback.
+#
+# That app names no account service for worlds, so its pages ask for no world ticket: a world of
+# the spec would raise its account gate otherwise, and its module would ask an account service
+# on the internet. The world-ticket tests of `e2e/steam.spec.ts` need an app that names
+# one, so they run against the Electron bundles built again with `MR_WORLD_ISSUER` and
+# `MR_WORLD_CLIENT_ID` set to the run's account service, and skip everywhere else. With no `args`
+# under Electron the recipe runs them first; `world_tickets=on` runs `args` (which it then needs)
+# against that app instead. Either way the bundles are built once more without the two values
+# before the recipe goes on or ends, and the app it leaves keeps the `MR_OFFICIAL_*` values until
+# `desktop-build` runs again. World-ticket tests that failed do not stop the other specs: the
+# recipe fails once those have run.
 # `args` go to Playwright. On Linux with no display it runs under `xvfb-run`. Electron's window is sandboxed: where the kernel refuses
 # unprivileged user namespaces (Ubuntu 24.04's AppArmor default) Electron exits at start, and
 # `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` allows them. The Tauri driver
@@ -289,13 +303,24 @@ desktop-e2e shell *args:
     #!/usr/bin/env bash
     set -euo pipefail
     shell={{quote(shell)}}
+    world_tickets={{quote(world_tickets)}}
+    args={{quote(args)}}
     otlp=https://127.0.0.1:14318
     official_uri=ws://127.0.0.1:14319
     official_db=mr-desktop-e2e-official
     official_issuer=http://localhost:4455
-    VITE_MR_OTLP_ENDPOINT="$otlp" VITE_MR_OTLP_INTERVAL_MS=15000 \
-        MR_OFFICIAL_URI="$official_uri" MR_OFFICIAL_DB="$official_db" \
-        MR_OFFICIAL_ISSUER="$official_issuer" MR_OFFICIAL_CLIENT_ID=monster-realm \
+    case "$world_tickets" in
+        off) ;;
+        on)
+            [ "$shell" = electron ] || { echo "desktop-e2e: only the Electron app asks for world tickets" >&2; exit 64; }
+            [ -n "$args" ] || { echo "desktop-e2e: world_tickets=on needs the specs to run: the other specs fail against that app" >&2; exit 64; }
+            ;;
+        *) echo "desktop-e2e: world_tickets is on or off" >&2; exit 64 ;;
+    esac
+    built=(VITE_MR_OTLP_ENDPOINT="$otlp" VITE_MR_OTLP_INTERVAL_MS=15000
+        MR_OFFICIAL_URI="$official_uri" MR_OFFICIAL_DB="$official_db"
+        MR_OFFICIAL_ISSUER="$official_issuer" MR_OFFICIAL_CLIENT_ID=monster-realm)
+    env "${built[@]}" MR_WORLD_ISSUER= MR_WORLD_CLIENT_ID= \
         {{quote(just_executable())}} --justfile {{quote(justfile())}} server-package open_join
     case "$shell" in
         electron) ;;
@@ -308,13 +333,55 @@ desktop-e2e shell *args:
         *) echo "desktop-e2e: no driver for the shell '$shell': give electron or tauri" >&2; exit 64 ;;
     esac
     cd desktop
-    run=(npx playwright test {{args}})
+    run=(npx playwright test)
     if [ "$(uname -s)" = Linux ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
         command -v xvfb-run >/dev/null 2>&1 || { echo "desktop-e2e: no display and no xvfb-run on PATH" >&2; exit 1; }
         run=(xvfb-run -a "${run[@]}")
     fi
-    MR_SHELL="$shell" MR_E2E_OTLP_ENDPOINT="$otlp" MR_E2E_OFFICIAL_URI="$official_uri" \
-        MR_E2E_OFFICIAL_DB="$official_db" MR_E2E_OFFICIAL_ISSUER="$official_issuer" "${run[@]}"
+    specs=(MR_SHELL="$shell" MR_E2E_OTLP_ENDPOINT="$otlp" MR_E2E_OFFICIAL_URI="$official_uri"
+        MR_E2E_OFFICIAL_DB="$official_db" MR_E2E_OFFICIAL_ISSUER="$official_issuer")
+    # The Electron bundles again, over the module the build above embedded, with `$1` as the
+    # account service for worlds (nothing: none). The module is read from the copy at `$kept`:
+    # the build empties the place it is embedded at first, so a build that stopped half-way has
+    # left none there.
+    bundles() {
+        env "${built[@]}" MR_WORLD_ISSUER="$1" MR_WORLD_CLIENT_ID="${1:+monster-realm}" \
+            node electron/build.mjs --module="$kept" \
+            --module-sha256="$(sha256sum "$kept" | cut -d' ' -f1)" --module-profile=test
+    }
+    plain_again() {
+        bundles ""
+        rm -f "$kept"
+        rmdir "$(dirname "$kept")"
+    }
+    # Run Playwright with the given arguments against the app that asks for world tickets, and
+    # keep its status in `tickets`: the bundles are put back whatever it was.
+    tickets=0
+    with_world_tickets() {
+        kept="$(mktemp -d)/module.wasm"
+        cp electron/dist/module/module.wasm "$kept"
+        trap plain_again EXIT
+        bundles "$official_issuer"
+        env "${specs[@]}" MR_E2E_WORLD_TICKETS=1 "${run[@]}" "$@" || tickets=$?
+        trap - EXIT
+        plain_again
+        # A run that a signal ended (Ctrl-C) ends the recipe.
+        [ "$tickets" -lt 128 ] || exit "$tickets"
+    }
+    if [ "$world_tickets" = on ]; then
+        with_world_tickets {{args}}
+        exit "$tickets"
+    fi
+    if [ "$shell" = electron ] && [ -z "$args" ]; then
+        with_world_tickets e2e/steam.spec.ts -g 'rb-176'
+    fi
+    plain=0
+    env "${specs[@]}" MR_E2E_WORLD_TICKETS= "${run[@]}" {{args}} || plain=$?
+    if [ "$tickets" != 0 ]; then
+        echo "desktop-e2e: the world ticket specs failed (status $tickets)" >&2
+        [ "$plain" != 0 ] || exit "$tickets"
+    fi
+    exit "$plain"
 
 # Upstream config validators in the digest-pinned images; --require-docker makes a missing
 # docker a failure instead of a skip.
