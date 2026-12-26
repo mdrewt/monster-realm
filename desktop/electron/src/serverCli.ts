@@ -57,6 +57,8 @@ export const USAGE = `usage: ${NAME} [--dir <directory>] <command>
                               a certificate and its key, served in place of the world's own
       --domain <name>         a domain name that reaches this computer: a certificate for it is
                               obtained from a certificate authority, served and renewed
+      --public-address <ipv4> this computer's public address, when it has no domain name: a
+                              certificate for it is obtained, served and renewed the same way
       --acme-directory <url>  that authority's ACME directory (default: Let's Encrypt's)
       --challenge-port <port> where the authority's check of port 80 arrives here (default: 80)
       --access open|password  who may join; asked when it was never chosen
@@ -77,6 +79,7 @@ const OPTIONS: ReadonlyMap<string, { readonly value: boolean; readonly start: bo
   ['cert', { value: true, start: true }],
   ['key', { value: true, start: true }],
   ['domain', { value: true, start: true }],
+  ['public-address', { value: true, start: true }],
   ['acme-directory', { value: true, start: true }],
   ['challenge-port', { value: true, start: true }],
   ['access', { value: true, start: true }],
@@ -130,8 +133,9 @@ export function parseCommand(argv: readonly string[]): Command | undefined {
       const [address, name, cert, key, access] = ['address', 'name', 'cert', 'key', 'access'].map(
         text,
       );
-      const [domain, acmeDirectory, challengePort] = [
+      const [domain, publicAddress, acmeDirectory, challengePort] = [
         'domain',
+        'public-address',
         'acme-directory',
         'challenge-port',
       ].map(text);
@@ -141,6 +145,7 @@ export function parseCommand(argv: readonly string[]): Command | undefined {
         ...(cert === undefined ? {} : { cert }),
         ...(key === undefined ? {} : { key }),
         ...(domain === undefined ? {} : { domain }),
+        ...(publicAddress === undefined ? {} : { publicAddress }),
         ...(acmeDirectory === undefined ? {} : { acmeDirectory }),
         ...(challengePort === undefined ? {} : { challengePort }),
         ...(access === undefined ? {} : { access }),

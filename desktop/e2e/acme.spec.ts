@@ -27,6 +27,8 @@ import {
 import { networkInterfaces, tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
 import {
+  type ConnectionOptions,
+  checkServerIdentity,
   createServer as createTlsServer,
   type SecureVersion,
   type TLSSocket,
@@ -36,15 +38,15 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 import { shellDriver } from './driver';
 
-// acme.spec.ts: the standalone server package certifying its own domain name with Pebble, Let's
-// Encrypt's ACME test server, and seen from outside: what the command prints, its exit code, TLS
-// sockets to this computer's own network address, the files under the world's directory, and SQL
-// asked of the world's host as its owner.
+// acme.spec.ts: the standalone server package certifying its own domain name or public address with
+// Pebble, Let's Encrypt's ACME test server, and seen from outside: what the command prints, its exit
+// code, TLS sockets to this computer's own network address, the files under the world's directory,
+// and SQL asked of the world's host as its owner.
 //
 // Each test has its own authority (Pebble, or a TLS server of the test where the authority must
-// misbehave), world and domain name, and ends everything it started. No name leaves this computer:
-// Pebble asks a DNS answerer of the test. Linux only (/proc). No fixed sleep: every wait polls a
-// predicate with a bound.
+// misbehave) and world, and ends everything it started. No name leaves this computer: Pebble asks a
+// DNS answerer of the test, and for an address it issues without dialling it. Linux only (/proc).
+// No fixed sleep: every wait polls a predicate with a bound.
 
 /** This computer's first IPv4 address beyond loopback: the one the worlds are opened on. */
 const LAN =
@@ -64,6 +66,8 @@ const PEBBLE_IMAGE =
   'ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef';
 /** A loopback address nothing listens on: a name that resolves to it fails its challenge. */
 const NOWHERE = '127.0.0.2';
+/** The public address the worlds are certified for. Nothing connects to it. */
+const PUBLIC = '8.8.8.8';
 /** Ports of this computer that other work uses. */
 const RESERVED_PORTS = [3970, 5470, 5471, 5472, 5473, 5474, 5475, 5476, 5477, 9470];
 
@@ -98,6 +102,14 @@ const SHORT = 30;
 /** Leaves time to start the command again between the two. */
 const RESTARTABLE = 60;
 const LONG = 7_776_000;
+/** 160 hours: long, and within what a certificate for an address may live. */
+const SHORTLIVED = 576_000;
+
+/** What the command says of an address it does not certify. */
+const NOT_AN_ADDRESS =
+  '--public-address takes an IPv4 address: four numbers from 0 to 255 with dots between, and no leading zero';
+const NOT_PUBLIC =
+  '--public-address takes an address the internet reaches: a private, shared, loopback, link-local, documentation, multicast or reserved address is given no certificate';
 
 test.describe.configure({ timeout: TEST_MS });
 
@@ -401,21 +413,33 @@ async function opened(run: Run): Promise<Serving> {
 const serveOpen = (world: World): Promise<Serving> =>
   opened(command(world.root, startArguments(world, ['--access', 'open'])));
 
-/** Run a start of `world` under `domain`, certified by `authority`. */
-const startUnder = (world: World, domain: string, authority: Authority): Run =>
+/** Run a start of `world` under what `naming` names, certified by `authority`. */
+const startCertified = (world: World, naming: readonly string[], authority: Authority): Run =>
   command(
     world.root,
     startArguments(world, [
-      ...['--access', 'open', '--domain', domain],
+      ...['--access', 'open', ...naming],
       ...['--acme-directory', authority.directory],
       ...['--challenge-port', String(authority.challengePort)],
     ]),
     { NODE_EXTRA_CA_CERTS: minicaPath() },
   );
 
+/** Run a start of `world` under `domain`, certified by `authority`. */
+const startUnder = (world: World, domain: string, authority: Authority): Run =>
+  startCertified(world, ['--domain', domain], authority);
+
 /** Start `world` under `domain` and wait for its invite. */
 const serveUnder = (world: World, domain: string, authority: Authority): Promise<Serving> =>
   opened(startUnder(world, domain, authority));
+
+/** Run a start of `world` under the public address `address`, certified by `authority`. */
+const startAt = (world: World, address: string, authority: Authority): Run =>
+  startCertified(world, ['--public-address', address], authority);
+
+/** Start `world` under `address` and wait for its invite. */
+const serveAt = (world: World, address: string, authority: Authority): Promise<Serving> =>
+  opened(startAt(world, address, authority));
 
 /** Tell a serving command to stop and wait for it. */
 async function stop({ run }: Serving): Promise<void> {
@@ -591,9 +615,9 @@ function plainAnswer({ address, port }: Endpoint, text: string): Promise<string>
   });
 }
 
-/** Plain HTTP under `domain` gets no HTTP answer beyond loopback. */
-async function expectNoPlaintext(world: World, domain: string): Promise<void> {
-  const request = `GET /v1/ping HTTP/1.1\r\nHost: ${domain}:${world.port}\r\n\r\n`;
+/** Plain HTTP under `name`, a domain or an address, gets no HTTP answer beyond loopback. */
+async function expectNoPlaintext(world: World, name: string): Promise<void> {
+  const request = `GET /v1/ping HTTP/1.1\r\nHost: ${name}:${world.port}\r\n\r\n`;
   expect(await plainAnswer(world.beyond, request), 'plain HTTP').not.toContain('HTTP/');
 }
 
@@ -635,14 +659,18 @@ async function shownCertificate(to: Endpoint): Promise<X509Certificate> {
   return answer.certificate;
 }
 
-/** A TLS connection to `world` as a browser at `domain` that trusts `root` alone makes it;
+/** A TLS connection to `world` that trusts `root` alone and expects the server `expected` says;
  *  rejects when the certificate shown does not verify. */
-function secured(world: World, domain: string, root: string): Promise<TLSSocket> {
+function trusting(
+  world: World,
+  root: string,
+  expected: Pick<ConnectionOptions, 'servername' | 'checkServerIdentity'>,
+): Promise<TLSSocket> {
   return new Promise((resolve, reject) => {
     const socket = tlsConnect({
       host: world.beyond.address,
       port: world.beyond.port,
-      servername: domain,
+      ...expected,
       ca: root,
       rejectUnauthorized: true,
     });
@@ -661,6 +689,10 @@ function secured(world: World, domain: string, root: string): Promise<TLSSocket>
   });
 }
 
+/** The connection a browser at `domain` makes. */
+const secured = (world: World, domain: string, root: string): Promise<TLSSocket> =>
+  trusting(world, root, { servername: domain });
+
 const certificateOf = (socket: TLSSocket): X509Certificate =>
   new X509Certificate(socket.getPeerCertificate().raw);
 
@@ -671,6 +703,20 @@ async function verifiedCertificate(
   root: string,
 ): Promise<X509Certificate> {
   const socket = await secured(world, domain, root);
+  const certificate = certificateOf(socket);
+  socket.destroy();
+  return certificate;
+}
+
+/** The certificate `world` shows a browser at `address`, which sends no server name. */
+async function verifiedCertificateAt(
+  world: World,
+  address: string,
+  root: string,
+): Promise<X509Certificate> {
+  const socket = await trusting(world, root, {
+    checkServerIdentity: (_dialled, certificate) => checkServerIdentity(address, certificate),
+  });
   const certificate = certificateOf(socket);
   socket.destroy();
   return certificate;
@@ -828,6 +874,8 @@ const domainName = (world: World, domain: string): string =>
   `dns:${domain}:${world.port}/${world.db}`;
 const bothNames = (world: World, domain: string): string[] =>
   [keyName(world), domainName(world, domain)].sort();
+const keyAndAddressNames = (world: World, address: string): string[] =>
+  [keyName(world), `ip:${address}:${world.port}/${world.db}`].sort();
 
 /** Wait until the world lists the name of its key and no other; resolves with the time it did. */
 async function untilKeyNameAlone(world: World, run: Run, ms: number): Promise<number> {
@@ -984,9 +1032,20 @@ function pebbleSays(port: number, path: string): Promise<string> {
   });
 }
 
+interface PebbleOptions {
+  /** Issue without dialling what an order names. */
+  readonly alwaysValid?: boolean;
+  /** Offer the profile `shortlived` too, whose certificates live this many seconds. */
+  readonly shortlived?: number;
+}
+
 /** Start a Pebble whose certificates live `validityPeriod` seconds and to which every name
  *  resolves to `address`. */
-async function startPebble(validityPeriod: number, address = LAN): Promise<Pebble> {
+async function startPebble(
+  validityPeriod: number,
+  address = LAN,
+  { alwaysValid = false, shortlived }: PebbleOptions = {},
+): Promise<Pebble> {
   const dns = await startDns(address);
   const [api, management, challengePort, tlsPort] = await freePorts(4);
   const own = join(pebbleDir(), 'test', 'certs', 'localhost');
@@ -1005,7 +1064,12 @@ async function startPebble(validityPeriod: number, address = LAN): Promise<Pebbl
         externalAccountBindingRequired: false,
         retryAfter: { authz: 1, order: 1 },
         keyAlgorithm: 'ecdsa',
-        profiles: { default: { description: 'test', validityPeriod } },
+        profiles: {
+          default: { description: 'test', validityPeriod },
+          ...(shortlived === undefined
+            ? {}
+            : { shortlived: { description: 'test', validityPeriod: shortlived } }),
+        },
       },
     }),
   );
@@ -1014,7 +1078,12 @@ async function startPebble(validityPeriod: number, address = LAN): Promise<Pebbl
     ['-config', config, '-dnsserver', `127.0.0.1:${dns.port}`],
     {
       cwd: testBase(),
-      env: { PATH: process.env.PATH, PEBBLE_VA_NOSLEEP: '1', PEBBLE_AUTHZREUSE: '0' },
+      env: {
+        PATH: process.env.PATH,
+        PEBBLE_VA_NOSLEEP: '1',
+        PEBBLE_AUTHZREUSE: '0',
+        ...(alwaysValid ? { PEBBLE_VA_ALWAYS_VALID: '1' } : {}),
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
     },
   );
@@ -1049,6 +1118,11 @@ async function startPebble(validityPeriod: number, address = LAN): Promise<Pebbl
   };
 }
 
+/** Start a Pebble that certifies any address: for `shortlived` seconds under the profile of that
+ *  name, and for LONG under its other one. */
+const startAddressPebble = (shortlived: number): Promise<Pebble> =>
+  startPebble(LONG, LAN, { alwaysValid: true, shortlived });
+
 interface FakeAuthority extends Authority {
   /** How many connections were made to it. */
   connections(): number;
@@ -1057,9 +1131,10 @@ interface FakeAuthority extends Authority {
 }
 
 /** An authority on 127.0.0.1 that shows Pebble's own certificate and does `answer` with each
- *  connection a whole request arrived on, and nothing else. */
-async function startFake(answer: (socket: TLSSocket) => void): Promise<FakeAuthority> {
-  const [port, challengePort] = await freePorts(2);
+ *  connection a whole request arrived on, and nothing else. It listens on `at`, or on a free port. */
+async function startFake(answer: (socket: TLSSocket) => void, at?: number): Promise<FakeAuthority> {
+  const [free, challengePort] = await freePorts(2);
+  const port = at ?? free;
   const own = join(pebbleDir(), 'test', 'certs', 'localhost');
   const held = new Set<Socket>();
   let connections = 0;
@@ -1466,4 +1541,188 @@ test('[lpw-48.4] a start while the certificate is not due serves it again and pl
   expect(acmeState(world).askedAt, 'the last ask').toBe(askedAt);
   expect(readFileSync(acmePath(world, 'cert.pem'), 'utf8')).toBe(kept);
   expect(await listedNames(world)).toEqual(bothNames(world, domain));
+});
+
+test('[lpw-49.1] a start with a public address prints its invite and the address for a browser, and serves a short-lived certificate the authority issued for the address over the key of the world', async () => {
+  const pebble = await startAddressPebble(SHORTLIVED);
+  const world = await create(freshDir('address-issued'), 'Cedar Hollow');
+  const { run, invite } = await serveAt(world, PUBLIC, pebble);
+
+  const fingerprint = fingerprintOf(worldCertificate(world));
+  expect(JSON.parse(invite)).toEqual({
+    uri: `wss://${PUBLIC}:${world.port}`,
+    db: world.db,
+    fingerprint,
+  });
+  await until(
+    () => printedAs(run, 'browser') !== undefined,
+    EXIT_MS,
+    () => `the address for a browser is said. stdout: ${run.stdout()}`,
+  );
+  expect(printedAs(run, 'browser')).toBe(`https://${PUBLIC}:${world.port}/`);
+  const lines = run.stdout().split('\n');
+  const order = [
+    lines.findIndex((line) => line.includes(PUBLIC) && line.includes('valid until')),
+    lines.findIndex((line) => line.startsWith(`serving world ${world.id} `)),
+    ...['invite: ', 'fingerprint: ', 'browser: '].map((label) =>
+      lines.findIndex((line) => line.startsWith(label)),
+    ),
+  ];
+  expect(order, `every line is there. ${run.stdout()}`).not.toContain(-1);
+  expect(order, `the lines are in order. ${run.stdout()}`).toEqual(
+    [...order].sort((a, b) => a - b),
+  );
+
+  const served = await verifiedCertificateAt(world, PUBLIC, pebble.root);
+  expect(served.subjectAltName).toBe(`IP Address:${PUBLIC}`);
+  expect(fingerprintOf(served)).toBe(fingerprint);
+  // Only the profile `shortlived` gives this life. Pebble may count its ends a second apart.
+  const life = expiryOf(served) - Date.parse(served.validFrom);
+  expect(Math.abs(life - SHORTLIVED * 1000), `a life of ${life} ms`).toBeLessThanOrEqual(5_000);
+});
+
+test('[lpw-49.1] the page and the WebSocket are both served under the address', async () => {
+  const pebble = await startAddressPebble(SHORTLIVED);
+  const world = await create(freshDir('address-page'), 'Birch Gate');
+  await serveAt(world, PUBLIC, pebble);
+
+  const host = `${PUBLIC}:${world.port}`;
+  const page = await ask(world.beyond, { method: 'GET', path: '/', headers: { Host: host } }, true);
+  expect(page.status, page.body).toBe(200);
+  expect(page.body).toMatch(/<!doctype html>/i);
+  expect(await upgradeStatus(world, host), 'the WebSocket').toBe(101);
+});
+
+test('[lpw-49.1] the certificate for the address is renewed by the same process over the same key', async () => {
+  const pebble = await startAddressPebble(BRIEF);
+  const world = await create(freshDir('address-renewed'), 'Wren Marsh');
+  const { run, invite } = await serveAt(world, PUBLIC, pebble);
+  const host = hostOf(world);
+  const first = await shownCertificate(world.beyond);
+
+  await renewedFrom(world, run, first);
+  const renewed = await verifiedCertificateAt(world, PUBLIC, pebble.root);
+  expect(renewed.serialNumber, 'another certificate').not.toBe(first.serialNumber);
+  expect(renewed.subjectAltName).toBe(`IP Address:${PUBLIC}`);
+  const { fingerprint } = JSON.parse(invite) as { fingerprint: string };
+  expect(fingerprintOf(renewed), 'the key of the invite').toBe(fingerprint);
+  await until(
+    () =>
+      run
+        .stdout()
+        .split('\n')
+        .some((line) => line.includes(PUBLIC) && line.includes('renewed')),
+    EXIT_MS,
+    () => `the renewal is said. stdout: ${run.stdout()}`,
+  );
+  expect(run.exit(), 'the command runs').toBeUndefined();
+  expect(hostOf(world), 'the same host').toBe(host);
+});
+
+test('[lpw-49.1] a start while the certificate for the address is not due serves it again and places no order', async () => {
+  const pebble = await startAddressPebble(SHORTLIVED);
+  const world = await create(freshDir('address-again'), 'Cedar Hollow');
+  const serving = await serveAt(world, PUBLIC, pebble);
+  const first = await shownCertificate(world.beyond);
+  await stop(serving);
+  const { askedAt } = acmeState(world);
+  const kept = readFileSync(acmePath(world, 'cert.pem'), 'utf8');
+  // From here an order could not succeed.
+  await pebble.stop();
+
+  const again = await serveAt(world, PUBLIC, pebble);
+  expect(again.invite).toBe(serving.invite);
+  const served = await verifiedCertificateAt(world, PUBLIC, pebble.root);
+  expect(served.serialNumber).toBe(first.serialNumber);
+  expect(acmeState(world).askedAt, 'the last ask').toBe(askedAt);
+  expect(readFileSync(acmePath(world, 'cert.pem'), 'utf8')).toBe(kept);
+  expect(await listedNames(world)).toEqual(keyAndAddressNames(world, PUBLIC));
+});
+
+test('[lpw-49.2] with a certificate held the world lists the name of its address beside the name of its key', async () => {
+  const pebble = await startAddressPebble(SHORTLIVED);
+  const world = await create(freshDir('address-named'), 'Cedar Hollow');
+  await serveAt(world, PUBLIC, pebble);
+
+  expect(await listedNames(world)).toEqual(keyAndAddressNames(world, PUBLIC));
+});
+
+test('[lpw-49.2] a renewal the authority refuses removes the name of the address before the certificate expires', async () => {
+  const pebble = await startAddressPebble(SHORT);
+  const world = await create(freshDir('address-withdrawn'), 'Birch Gate');
+  const { run } = await serveAt(world, PUBLIC, pebble);
+  const first = await shownCertificate(world.beyond);
+  expect(await listedNames(world), 'PRECONDITION').toEqual(keyAndAddressNames(world, PUBLIC));
+
+  // An authority that refuses the address takes Pebble's place at the same directory.
+  await pebble.stop();
+  const problem = JSON.stringify({
+    type: 'urn:ietf:params:acme:error:rejectedIdentifier',
+    detail: 'no certificates for this address',
+  });
+  const head = [
+    'HTTP/1.1 403 Forbidden',
+    'content-type: application/problem+json',
+    `content-length: ${Buffer.byteLength(problem)}`,
+    'connection: close',
+  ];
+  await startFake(
+    (socket) => socket.end(`${head.join('\r\n')}\r\n\r\n${problem}`),
+    Number(new URL(pebble.directory).port),
+  );
+  const removedAt = await untilKeyNameAlone(world, run, LATE_RENEW_MS);
+  expect(removedAt, 'removed for the refusal, not the expiry').toBeLessThan(expiryOf(first));
+  expect(acmeState(world).refused, 'the refusal is recorded').toBe(true);
+  expect((await shownCertificate(world.beyond)).serialNumber).toBe(first.serialNumber);
+});
+
+test('[lpw-49.2] a certificate for the address that expires takes the name with it and never gives way to plaintext', async () => {
+  const pebble = await startAddressPebble(BRIEF);
+  const world = await create(freshDir('address-expired'), 'Lark Ridge');
+  const { run } = await serveAt(world, PUBLIC, pebble);
+  const first = await shownCertificate(world.beyond);
+  expect(await listedNames(world), 'PRECONDITION').toEqual(keyAndAddressNames(world, PUBLIC));
+  await pebble.stop();
+
+  const removedAt = await untilKeyNameAlone(world, run, RENEW_MS);
+  expect(removedAt, 'kept until the expiry').toBeGreaterThanOrEqual(expiryOf(first));
+  const expired = `the certificate for ${PUBLIC} has expired; it is still served, and the world no longer lists ${PUBLIC}`;
+  await until(
+    () => run.stderr().includes(`${SAID}${expired}\n`),
+    EXIT_MS,
+    () => `the expiry is logged. stderr: ${run.stderr()}`,
+  );
+  expect((await shownCertificate(world.beyond)).serialNumber).toBe(first.serialNumber);
+  await expectNoPlaintext(world, PUBLIC);
+});
+
+/** A start of `world` under each of `addresses` is refused with `reason`, the authority never hears
+ *  of it and nothing is kept; the world then opens and lists the name of its key alone. */
+async function expectNoneCertified(
+  world: World,
+  addresses: readonly string[],
+  reason: string,
+): Promise<void> {
+  const authority = await startFake((socket) => socket.destroy());
+  for (const address of addresses) {
+    await test.step(address, async () => {
+      const exit = await neverServed(world, startAt(world, address, authority));
+      expectRefused(exit, `${SAID}${reason}`);
+      expect(authority.connections(), 'connections to the authority').toBe(0);
+      expect(existsSync(join(world.dir, 'tls', 'acme')), 'tls/acme').toBe(false);
+    });
+  }
+  await serveOpen(world);
+  expect(await listedNames(world)).toEqual([keyName(world)]);
+}
+
+test('[lpw-49.3] a private, a shared and a documentation address are each refused before the authority hears of them and nothing is kept', async () => {
+  const world = await create(freshDir('address-private'), 'Wren Marsh');
+  const addresses = ['192.168.1.10', '10.0.0.1', '100.64.0.1', '203.0.113.5'];
+  await expectNoneCertified(world, addresses, NOT_PUBLIC);
+});
+
+test('[lpw-49.3] an IPv6 address is refused before the authority hears of it and nothing is kept', async () => {
+  const world = await create(freshDir('address-ipv6'), 'Lark Ridge');
+  await expectNoneCertified(world, ['2606:4700:4700::1111'], NOT_AN_ADDRESS);
 });

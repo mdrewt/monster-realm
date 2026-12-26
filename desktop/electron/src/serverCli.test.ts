@@ -246,6 +246,71 @@ describe('USAGE, the options of a domain', () => {
   });
 });
 
+const PUBLIC_ADDRESS = '8.8.8.8';
+
+describe('parseCommand, the public address', () => {
+  it.each([
+    { label: 'after the id', argv: ['start', ID, '--public-address', PUBLIC_ADDRESS] },
+    { label: 'after the id with =', argv: ['start', ID, `--public-address=${PUBLIC_ADDRESS}`] },
+    { label: 'before the id', argv: ['start', '--public-address', PUBLIC_ADDRESS, ID] },
+    { label: 'before the command', argv: ['--public-address', PUBLIC_ADDRESS, 'start', ID] },
+    {
+      label: 'before the command with =',
+      argv: [`--public-address=${PUBLIC_ADDRESS}`, 'start', ID],
+    },
+  ])('[lpw-49.1] reads --public-address of start $label', ({ argv }) => {
+    expect(parseCommand(argv)).toStrictEqual({
+      kind: 'start',
+      id: ID,
+      options: { publicAddress: PUBLIC_ADDRESS },
+    });
+  });
+
+  it('[lpw-49.1] reads --public-address beside --address and the options of an authority', () => {
+    const typed = [
+      '--address=192.168.1.20',
+      `--public-address=${PUBLIC_ADDRESS}`,
+      '--acme-directory=https://ca.example.org/directory',
+      '--challenge-port=8080',
+    ];
+    expect(parseCommand(['start', ID, ...typed])).toStrictEqual({
+      kind: 'start',
+      id: ID,
+      options: {
+        address: '192.168.1.20',
+        publicAddress: PUBLIC_ADDRESS,
+        acmeDirectory: 'https://ca.example.org/directory',
+        challengePort: '8080',
+      },
+    });
+  });
+
+  const others = COMMANDS.filter(({ kind }) => kind !== 'start');
+  it.each(others)('[lpw-49.1] $kind takes no --public-address', ({ words, command }) => {
+    expect(parseCommand(words)).toStrictEqual(command);
+    expect(parseCommand([...words, `--public-address=${PUBLIC_ADDRESS}`])).toBeUndefined();
+    expect(parseCommand(['--public-address', PUBLIC_ADDRESS, ...words])).toBeUndefined();
+  });
+
+  it('[lpw-49.1] asks for nothing with --public-address given twice', () => {
+    const once = ['start', ID, '--public-address', PUBLIC_ADDRESS];
+    expect(parseCommand(once)).toBeDefined();
+    expect(parseCommand([...once, '--public-address', PUBLIC_ADDRESS])).toBeUndefined();
+    expect(parseCommand([...once, `--public-address=${PUBLIC_ADDRESS}`])).toBeUndefined();
+  });
+
+  it('[lpw-49.1] asks for nothing with --public-address and no value', () => {
+    expect(parseCommand(['start', ID, '--public-address', PUBLIC_ADDRESS])).toBeDefined();
+    expect(parseCommand(['start', ID, '--public-address'])).toBeUndefined();
+    expect(parseCommand(['start', ID, '--public-address='])).toBeUndefined();
+    expect(parseCommand(['start', ID, '--public-address', ''])).toBeUndefined();
+  });
+
+  it('[lpw-49.1] USAGE names --public-address and what it takes', () => {
+    expect(USAGE).toContain('--public-address <ipv4>');
+  });
+});
+
 describe('USAGE', () => {
   it.each(['create', 'start', 'backup', 'restore'])('[lpw-17.1] names the command %s', (word) => {
     expect(USAGE).toMatch(new RegExp(`\\b${word}\\b`));

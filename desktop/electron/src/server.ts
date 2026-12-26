@@ -15,11 +15,13 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { worldNameFor } from '../../../client/src/net/worldTicket';
 import type { FriendsStatus } from '../../launcher/src/bridge';
 import {
+  addressRefusal,
   type Certified,
   type Certifier,
   type CertifierHooks,
   type CertifyRequest,
   domainRefusal,
+  type Identifier,
   LETS_ENCRYPT,
   NOT_A_DOMAIN,
 } from './acme';
@@ -94,8 +96,8 @@ export interface ServerDeps {
   /** The text of a certificate or key file; throws when it cannot be read (./worldCert
    *  `readCertificateFile`). */
   read(path: string): string;
-  /** A certifier for one domain name of one world (./acme `createCertifier` over the real
-   *  transport). */
+  /** A certifier for one domain name or public address of one world (./acme `createCertifier`
+   *  over the real transport). */
   certifier(request: CertifyRequest): Certifier;
   /** Ask the host who may join. Resolves with what they answered, or `undefined` when there is
    *  nobody to ask (no terminal and no input left). */
@@ -120,6 +122,9 @@ export interface ServeOptions {
   readonly key?: string;
   /** The domain name to certify over ACME and serve the world under, as typed. */
   readonly domain?: string;
+  /** This computer's public IPv4 address to certify over ACME and serve the world under, as
+   *  typed. */
+  readonly publicAddress?: string;
   /** The certificate authority's ACME directory, as typed; with none, `LETS_ENCRYPT`. */
   readonly acmeDirectory?: string;
   /** The port of this computer where the authority's challenge is answered, as typed; with
@@ -219,47 +224,62 @@ function beyondOf(gate: Gate): Pick<HostGate, 'listenBeyond'> {
   return gate as HostGate;
 }
 
-/** What `--domain` asks for. */
-interface DomainAsked {
-  readonly name: string;
+/** What `--domain` or `--public-address` asks for: a certificate from an authority. */
+interface CertifyAsked {
+  /** What the certificate is for: the domain, or the address. */
+  readonly identifier: Identifier;
   /** The authority's ACME directory. */
   readonly directory: string;
   /** Where the authority's challenge is answered. */
   readonly challengePort: number;
-  /** The authority friends dial: the domain, with the port unless it is 443. */
+  /** The authority friends dial: the domain or the address, with the port unless it is 443. */
   readonly dialled: string;
-  /** The world's name under a certificate for the domain: `dns:<domain>:<port>/<db>`. */
+  /** The world's name under the certificate: `dns:<domain>:<port>/<db>` or
+   *  `ip:<address>:<port>/<db>`. */
   readonly listed: string;
 }
 
 /** The longest name `set_world_names` is sent (./publish). */
 const WORLD_NAME_MAX = 256;
 
-/** What `options` ask for a domain of the world in `dir`, `undefined` when they name none. Throws
- *  a `WorldRefusal`, having read the world's `world.json` and nothing else: the directory or the
- *  challenge's port given with no domain; a domain given with a certificate or key; a domain
- *  that is no domain name (./acme `domainRefusal`); a `--name` of another host; a directory that
- *  is not an `https:` address or that carries a login (its text is never repeated); a port that
- *  is none, or the world's own; a domain too long to be a world's name. */
-function domainAsked(options: ServeOptions, dir: string): DomainAsked | undefined {
-  const { domain: name, acmeDirectory, challengePort: port = '80' } = options;
+/** What `options` ask an authority to certify for the world in `dir`, a domain or a public
+ *  address; `undefined` when they name neither. Throws a `WorldRefusal`, having read the world's
+ *  `world.json` and nothing else: both given; the directory or the challenge's port given with
+ *  neither; either given with a certificate or key; a domain that is no domain name (./acme
+ *  `domainRefusal`); an address that is no IPv4 address or that the internet does not reach
+ *  (./acme `addressRefusal`); a `--name` of another host; a directory that is not an `https:`
+ *  address or that carries a login (its text is never repeated); a port that is none, or the
+ *  world's own; a domain too long to be a world's name. */
+function certifyAsked(options: ServeOptions, dir: string): CertifyAsked | undefined {
+  const { domain, publicAddress, acmeDirectory, challengePort: port = '80' } = options;
+  if (domain !== undefined && publicAddress !== undefined) {
+    throw new WorldRefusal('give --domain or --public-address, not both');
+  }
+  const name = domain ?? publicAddress;
   if (name === undefined) {
     if (acmeDirectory !== undefined || options.challengePort !== undefined) {
-      throw new WorldRefusal('--acme-directory and --challenge-port go with --domain');
+      throw new WorldRefusal(
+        '--acme-directory and --challenge-port go with --domain or --public-address',
+      );
     }
     return undefined;
   }
+  const type = domain === undefined ? 'ip' : 'dns';
+  const [option, kind] = type === 'ip' ? ['--public-address', 'address'] : ['--domain', 'domain'];
   if (options.cert !== undefined || options.key !== undefined) {
-    throw new WorldRefusal('give --domain, or --cert and --key, not both');
+    throw new WorldRefusal(`give ${option}, or --cert and --key, not both`);
   }
-  const refusal = domainRefusal(name) ?? (isAuthority(name) ? undefined : NOT_A_DOMAIN);
+  const refusal =
+    type === 'ip'
+      ? addressRefusal(name)
+      : (domainRefusal(name) ?? (isAuthority(name) ? undefined : NOT_A_DOMAIN));
   if (refusal !== undefined) throw new WorldRefusal(refusal);
   const given = options.name ?? name;
   if (
     given !== name &&
     !(given.startsWith(`${name}:`) && /^[0-9]+$/.test(given.slice(name.length + 1)))
   ) {
-    throw new WorldRefusal('--name must be the domain given to --domain, with or without a port');
+    throw new WorldRefusal(`--name must be the ${kind} given to ${option}, with or without a port`);
   }
   let directory = LETS_ENCRYPT;
   if (acmeDirectory !== undefined) {
@@ -297,10 +317,15 @@ function domainAsked(options: ServeOptions, dir: string): DomainAsked | undefine
     fingerprint: undefined,
   });
   if (listed === undefined || listed.length > WORLD_NAME_MAX) {
-    throw new WorldRefusal("--domain is too long to be a world's name");
+    throw new WorldRefusal(`${option} is too long to be a world's name`);
   }
-  return { name, directory, challengePort, dialled, listed };
+  return { identifier: { type, value: name }, directory, challengePort, dialled, listed };
 }
+
+/** The address a browser joiner opens, which a world certified for its address has printed
+ *  beside its invite. */
+const browserAddress = (certify: CertifyAsked | undefined): string | undefined =>
+  certify?.identifier.type === 'ip' ? `https://${certify.dialled}/` : undefined;
 
 /** `gate`, closed only once `first` has settled: the gate also closes by itself when its host
  *  exits (./host `openWorld`), and nothing may be served a new certificate after that. */
@@ -366,19 +391,22 @@ function renewalHooks(
   };
 }
 
-/** The certifier of the domain asked for, for the world in `dir` served on `address`. */
+/** The certifier of what was asked for, for the world in `dir` served on `address`. An address
+ *  is ordered under the authority's `shortlived` profile, the one Let's Encrypt certifies an
+ *  address under; a domain names no profile. */
 function certifierFor(
   deps: ServerDeps,
-  domain: DomainAsked,
+  certify: CertifyAsked,
   dir: string,
   address: string,
 ): Certifier {
   return deps.certifier({
     dir,
-    directory: domain.directory,
-    identifier: { type: 'dns', value: domain.name },
+    directory: certify.directory,
+    identifier: certify.identifier,
+    ...(certify.identifier.type === 'ip' ? { profile: 'shortlived' } : {}),
     address,
-    port: domain.challengePort,
+    port: certify.challengePort,
   });
 }
 
@@ -387,8 +415,9 @@ function certifierFor(
 interface SettledOptions {
   /** The world's name. */
   readonly name: string;
-  readonly domain: DomainAsked | undefined;
-  /** The authority friends dial, when it is not the address. */
+  /** The domain or public address to certify. */
+  readonly certify: CertifyAsked | undefined;
+  /** The authority friends dial, when it is not the address listened on. */
   readonly dialled: string | undefined;
   readonly address: string;
   /** The host's own certificate. */
@@ -413,12 +442,12 @@ async function settledOptions(
   const state = stateOf(dir);
   const newer = newerRefusal(paths, id, prepare.module);
   if (newer !== undefined) throw new WorldRefusal(newer);
-  const domain = domainAsked(options, dir);
+  const certify = certifyAsked(options, dir);
   if ((options.cert === undefined) !== (options.key === undefined)) {
     throw new WorldRefusal('give --cert and --key together, or neither');
   }
   const dialled =
-    domain?.dialled ??
+    certify?.dialled ??
     (options.name === undefined
       ? undefined
       : dialledName(options.name, () => hostWorldOf(dir).port));
@@ -445,7 +474,7 @@ async function settledOptions(
     const refused = passwordRefusal(password);
     if (refused !== undefined) throw new WorldRefusal(refused);
   }
-  return { name: state.name, domain, dialled, address, certificate, access, password };
+  return { name: state.name, certify, dialled, address, certificate, access, password };
 }
 
 /** What `reportedSteps` tells of an opening. */
@@ -491,14 +520,15 @@ function reportedSteps(steps: OpenSteps, report: StepReports, goOn: () => void):
   };
 }
 
-/** Open the world to friends through `open`, print its invite and resolve with what was printed.
- *  `goOn` throws when the opening is to end; `opened` is called once the world is open, before
- *  anything is printed. */
+/** Open the world to friends through `open`, print its invite and resolve with what was printed;
+ *  `world.browser`, when there is one, is printed after it. `goOn` throws when the opening is to
+ *  end; `opened` is called once the world is open, before anything is printed. */
 async function openedToFriends(
   deps: Pick<ServerDeps, 'say'>,
   world: Pick<SettledOptions, 'name' | 'address' | 'access' | 'password'> & {
     readonly id: string;
     readonly port: number;
+    readonly browser: string | undefined;
   },
   open: Friends['open'],
   goOn: () => void,
@@ -518,6 +548,7 @@ async function openedToFriends(
   deps.say(`serving world ${id} (${name}) on ${address}:${port}`);
   deps.say(`invite: ${invite}`);
   if (fingerprint !== undefined) deps.say(`fingerprint: ${fingerprint}`);
+  if (world.browser !== undefined) deps.say(`browser: ${world.browser}`);
   return { address, port, invite, ...(fingerprint === undefined ? {} : { fingerprint }) };
 }
 
@@ -526,7 +557,7 @@ async function openedToFriends(
  *  Before anything starts, each a refusal that wrote nothing, held no port and started or
  *  signalled no process, in this order: an id that is no world's; a build that can host none; a
  *  `state.json` that cannot be read; a world a newer build recorded (./worlds `newerRefusal`);
- *  what a domain's options do not allow (`domainAsked`); other options that do not go together
+ *  what the options of a domain or a public address do not allow (`certifyAsked`); other options that do not go together
  *  or a name that is no authority; no address to listen on, or
  *  one that is not this computer's; a certificate or key that cannot be used (./worldCert
  *  `givenCertificate`); no choice of who may join (given, else recorded, else asked); a new
@@ -535,12 +566,12 @@ async function openedToFriends(
  *  the questions waited.
  *
  *  Then the opening, bounded by `LISTED_OPEN_LIMIT_MS`: the shell's own steps under the world's
- *  port, the time it was served recorded, for a domain its certificate obtained or found kept
- *  (./acme; refused when there is none, and with a world that has no key of its own), the world
- *  told its names, and the world opened to friends. That is the first moment anything listens
- *  beyond loopback, but for what answers the authority's challenge while a certificate is
- *  ordered. A domain's certificate is then kept current until the serving ends, which stops the
- *  certifier before the gate and the host close. */
+ *  port, the time it was served recorded, for a domain or a public address its certificate
+ *  obtained or found kept (./acme; refused when there is none, and with a world that has no key
+ *  of its own), the world told its names, and the world opened to friends. That is the first
+ *  moment anything listens beyond loopback, but for what answers the authority's challenge while
+ *  a certificate is ordered. That certificate is then kept current until the serving ends, which
+ *  stops the certifier before the gate and the host close. */
 export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serving {
   const { paths, prepare } = deps;
   let stopAsked = false;
@@ -559,7 +590,8 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
   let toFriends = false;
   let late = false;
   let cancelLimit: () => void = () => undefined;
-  /** For a domain: what keeps its certificate, and the listener it is served by. */
+  /** For a domain or a public address: what keeps its certificate, and the listener it is
+   *  served by. */
   let certifier: Certifier | undefined;
   let beyond: BeyondListener | undefined;
   let endCertifying: () => void = () => undefined;
@@ -593,7 +625,7 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
   const run = async (): Promise<Served> => {
     const dir = worldDir(paths, id);
     const asked = await settledOptions(deps, id, dir, options, answered);
-    const { domain, address } = asked;
+    const { certify, address } = asked;
 
     // From here the world's port is taken and its files change.
     goOn();
@@ -619,7 +651,7 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
         ...deps.host,
         startGate: async (given) => {
           const started = await deps.host.startGate(given);
-          gate = domain === undefined ? started : closedAfter(started, stopCertifier);
+          gate = certify === undefined ? started : closedAfter(started, stopCertifier);
           return gate;
         },
       },
@@ -648,20 +680,20 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
     });
     goOn();
     let issued: Certified | undefined;
-    if (domain !== undefined) {
+    if (certify !== undefined) {
       if (!certified) throw new WorldRefusal('this world has no key of its own to certify');
-      certifier = certifierFor(deps, domain, dir, address);
+      certifier = certifierFor(deps, certify, dir, address);
       issued = await certifier.start();
       goOn();
     }
-    /** Tell the world its own name, and its domain's while `listed`. */
+    /** Tell the world its own name, and its domain's or its address's while `listed`. */
     const named = (listed: boolean): Promise<void> =>
       nameByCertificate(
         paths,
         id,
         at,
         prepare,
-        listed && domain !== undefined ? [domain.listed] : [],
+        listed && certify !== undefined ? [certify.listed] : [],
       );
     if (certified) {
       // The refusals of ./worldCert, ./worlds and ./publish hold no key and no token. The next
@@ -694,7 +726,15 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
     friends = toOpen;
     return openedToFriends(
       deps,
-      { id, name: asked.name, port, address, access: asked.access, password: asked.password },
+      {
+        id,
+        name: asked.name,
+        port,
+        address,
+        access: asked.access,
+        password: asked.password,
+        browser: browserAddress(certify),
+      },
       (request) => {
         toFriends = true;
         return toOpen.open(request).finally(() => {

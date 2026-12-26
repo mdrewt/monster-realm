@@ -31,6 +31,8 @@ import {
   type CertifyRequest,
   domainRefusal,
   LETS_ENCRYPT,
+  NOT_AN_ADDRESS,
+  NOT_PUBLIC,
 } from './acme';
 import { type HostChild, type HostDeps, type ProcessIdentity, WorldRefusal } from './host';
 import type { BeyondOptions, Endpoint, GateOptions, HostGate } from './hostGate';
@@ -2181,7 +2183,7 @@ describe('serve, held at its last steps before friends', () => {
 const DOMAIN = 'play.example.org';
 const AUTHORITY = 'https://ca.example.org/directory';
 const NOT_BOTH = 'give --domain, or --cert and --key, not both';
-const WITH_DOMAIN = '--acme-directory and --challenge-port go with --domain';
+const WITH_DOMAIN = '--acme-directory and --challenge-port go with --domain or --public-address';
 const NAME_IS_DOMAIN = '--name must be the domain given to --domain, with or without a port';
 const HTTPS_ONLY = '--acme-directory takes an https: address';
 const PORT_RANGE = '--challenge-port takes a port from 1 to 65535';
@@ -2696,6 +2698,407 @@ describe('serve, the end of a certified serving', () => {
     expect(r.calls('certifier.stop')).not.toEqual([]);
     expect(r.calls('certifier.keep')).toEqual([]);
     expect(r.calls('listenBeyond')).toEqual([]);
+    expectAllStopped(r);
+  });
+
+  it('[lpw-49.1] a stop while the listener opens under a certificate ends the opening with nothing said', async () => {
+    const r = await playedWorld();
+    const stopping = waiting();
+    const listen = waiting();
+    certifying(r, { stopping: () => stopping.promise });
+    r.script.listening = () => listen.promise;
+    const serving = start(r, { domain: DOMAIN });
+    await soon(() => {
+      expect(r.calls('listenBeyond')).toHaveLength(1);
+    });
+    const stopped = serving.stop();
+    await soon(() => {
+      expect(r.calls('certifier.stop')).not.toEqual([]);
+    });
+    // The listener opens while the stop still waits for the certifier.
+    listen.resolve();
+    await settle();
+    expect(r.listeners()).toBe(1);
+    expect(r.said).toEqual([]);
+    expect(r.calls('certifier.keep')).toEqual([]);
+    stopping.resolve();
+    expect(await failureOf(serving.opened)).toBeInstanceOf(StopRefusal);
+    await stopped;
+    expect(r.said).toEqual([]);
+    expect(r.calls('certifier.keep')).toEqual([]);
+    expectAllStopped(r);
+  });
+});
+
+// --- a public address certified over ACME -------------------------------------------------------
+
+const PUBLIC_ADDRESS = '8.8.8.8';
+const OTHER_PUBLIC_ADDRESS = '8.8.4.4';
+const DOMAIN_AND_ADDRESS = 'give --domain or --public-address, not both';
+const ADDRESS_OR_PAIR = 'give --public-address, or --cert and --key, not both';
+const NAME_IS_ADDRESS =
+  '--name must be the address given to --public-address, with or without a port';
+const FULL_WIDTH_EIGHT = String.fromCodePoint(0xff18);
+
+/** What `r` said of where a browser joins. */
+const browserLines = (r: Rig): string[] => r.said.filter((line) => line.startsWith('browser:'));
+
+describe('serve, options of a public address it refuses before anything starts', () => {
+  it.each([
+    '',
+    'localhost',
+    DOMAIN,
+    '8.8.8',
+    '8.8.8.8.8',
+    '8.8.8.8.',
+    '08.8.8.8',
+    '8.8.8.256',
+    '0x8.8.8.8',
+    '134744072',
+    ' 8.8.8.8',
+    '8.8.8.8\n',
+    `${FULL_WIDTH_EIGHT}.8.8.8`,
+    '8.8.8.8:443',
+    '[8.8.8.8]',
+    '::1',
+    '2606:4700:4700::1111',
+    '[2606:4700:4700::1111]',
+    '::ffff:8.8.8.8',
+    '64:ff9b::808:808',
+    'fe80::1%eth0',
+  ])('[lpw-49.3] refuses %j, which is no IPv4 address', async (publicAddress) => {
+    expect(await refusedDomain({ publicAddress })).toBe(NOT_AN_ADDRESS);
+  });
+
+  it.each([
+    '0.0.0.0',
+    '10.1.2.3',
+    '100.64.0.1',
+    '127.0.0.1',
+    '169.254.169.254',
+    '172.16.0.1',
+    '192.0.0.1',
+    '192.0.2.1',
+    '192.31.196.1',
+    '192.52.193.1',
+    '192.88.99.1',
+    '192.168.1.20',
+    '192.175.48.1',
+    '198.18.0.1',
+    '198.51.100.1',
+    '203.0.113.1',
+    '224.0.0.1',
+    '255.255.255.255',
+  ])('[lpw-49.3] refuses %s, which the internet does not reach', async (publicAddress) => {
+    expect(await refusedDomain({ publicAddress })).toBe(NOT_PUBLIC);
+  });
+
+  it.each([
+    { label: 'a domain', domain: DOMAIN, publicAddress: PUBLIC_ADDRESS },
+    { label: 'a domain, neither of them usable', domain: 'localhost', publicAddress: '::1' },
+  ])('[lpw-49.3] refuses an address with $label', async ({ domain, publicAddress }) => {
+    expect(await refusedDomain({ domain, publicAddress })).toBe(DOMAIN_AND_ADDRESS);
+  });
+
+  it.each([
+    { label: 'an empty address with a domain', domain: DOMAIN, publicAddress: '' },
+    { label: 'an address with an empty domain', domain: '', publicAddress: PUBLIC_ADDRESS },
+  ])('[lpw-49.3] refuses $label', async ({ domain, publicAddress }) => {
+    expect(await refusedDomain({ domain, publicAddress })).toBe(DOMAIN_AND_ADDRESS);
+  });
+
+  it.each([
+    { label: 'a certificate and a key', options: GIVEN },
+    { label: 'a certificate alone', options: { cert: CERT_AT } },
+    { label: 'a key alone', options: { key: KEY_AT } },
+  ])('[lpw-49.3] refuses an address with $label', async ({ options }) => {
+    const message = await refusedDomain({ publicAddress: PUBLIC_ADDRESS, ...options });
+    expect(message).toBe(ADDRESS_OR_PAIR);
+  });
+
+  it.each([
+    DOMAIN,
+    OTHER_PUBLIC_ADDRESS,
+    `${OTHER_PUBLIC_ADDRESS}:${PORT}`,
+    `${PUBLIC_ADDRESS}0`,
+    `1${PUBLIC_ADDRESS}`,
+    `${PUBLIC_ADDRESS}.example.org:443`,
+    `${PUBLIC_ADDRESS}:https`,
+  ])('[lpw-49.3] refuses the name %s, which is not the address', async (name) => {
+    expect(await refusedDomain({ publicAddress: PUBLIC_ADDRESS, name })).toBe(NAME_IS_ADDRESS);
+  });
+
+  it.each([
+    'http://ca.example.org/directory',
+    'ca.example.org/directory',
+    `https://${LOGIN}@ca.example.org/directory`,
+  ])('[lpw-49.3] refuses the directory %s for an address', async (acmeDirectory) => {
+    const message = await refusedDomain({ publicAddress: PUBLIC_ADDRESS, acmeDirectory });
+    expect(message).toBe(HTTPS_ONLY);
+  });
+
+  it.each([
+    '0',
+    '65536',
+    '80a',
+    '',
+  ])('[lpw-49.3] refuses the challenge port %j for an address', async (challengePort) => {
+    const message = await refusedDomain({ publicAddress: PUBLIC_ADDRESS, challengePort });
+    expect(message).toBe(PORT_RANGE);
+  });
+
+  it("[lpw-49.3] refuses the world's own port for the challenge of an address", async () => {
+    const options = { publicAddress: PUBLIC_ADDRESS, challengePort: String(PORT) };
+    expect(await refusedDomain(options)).toBe(OWN_PORT);
+  });
+});
+
+describe('serve, the certifier it asks for a public address', () => {
+  it("[lpw-49.1] asks Let's Encrypt for a short-lived certificate of the address", async () => {
+    const r = await playedWorld();
+    certifying(r);
+    await start(r, { publicAddress: PUBLIC_ADDRESS }).opened;
+    // Strict: `identifier` and `profile` are what the order is placed with.
+    expect(r.calls('certifier')).toStrictEqual([
+      [
+        'certifier',
+        {
+          dir: r.dir,
+          directory: LETS_ENCRYPT,
+          identifier: { type: 'ip', value: PUBLIC_ADDRESS },
+          profile: 'shortlived',
+          address: ADDRESS,
+          port: 80,
+        },
+      ],
+    ]);
+    expect(r.calls('certifier.start')).toHaveLength(1);
+  });
+
+  it('[lpw-49.1] asks the given authority for the address, answering where it is told', async () => {
+    const r = await playedWorld();
+    r.script.addresses = [ADDRESS, OTHER_ADDRESS];
+    certifying(r);
+    await start(r, {
+      publicAddress: PUBLIC_ADDRESS,
+      acmeDirectory: AUTHORITY,
+      challengePort: '8080',
+      address: OTHER_ADDRESS,
+    }).opened;
+    expect(r.calls('certifier')).toStrictEqual([
+      [
+        'certifier',
+        {
+          dir: r.dir,
+          directory: AUTHORITY,
+          identifier: { type: 'ip', value: PUBLIC_ADDRESS },
+          profile: 'shortlived',
+          address: OTHER_ADDRESS,
+          port: 8080,
+        },
+      ],
+    ]);
+  });
+
+  it('[lpw-49.1] asks for no address in a world that has no key of its own', async () => {
+    const r = await playedWorld();
+    certifying(r);
+    rmSync(join(r.dir, 'tls'), { recursive: true });
+    writeFileSync(join(r.dir, 'tls'), 'a file');
+    const serving = start(r, { publicAddress: PUBLIC_ADDRESS });
+    expect(await refusalOf(serving.opened)).toBe('this world has no key of its own to certify');
+    await serving.ended;
+    expect(r.calls('certifier')).toEqual([]);
+    expect(r.calls('listenBeyond')).toEqual([]);
+    expectAllStopped(r);
+  });
+
+  it('[lpw-49.1] is started for an address only once the host has opened', async () => {
+    const r = await playedWorld();
+    certifying(r);
+    await start(r, { publicAddress: PUBLIC_ADDRESS }).opened;
+    const throughGate = r.log.findIndex(
+      ([name, at]) => name === 'get' && (at as Endpoint).port === PORT,
+    );
+    expect(throughGate).toBeGreaterThanOrEqual(0);
+    expect(r.first('certifier.start')).toBeGreaterThan(throughGate);
+  });
+});
+
+/** The names an address may be dialled by, and what each makes of the invite and the world's. */
+const ADDRESS_NAMES: readonly {
+  readonly label: string;
+  readonly options: ServeOptions;
+  readonly dialled: string;
+  readonly port: number;
+}[] = [
+  { label: 'no name', options: {}, dialled: `${PUBLIC_ADDRESS}:${PORT}`, port: PORT },
+  {
+    label: 'the bare address',
+    options: { name: PUBLIC_ADDRESS },
+    dialled: `${PUBLIC_ADDRESS}:${PORT}`,
+    port: PORT,
+  },
+  {
+    label: 'port 8443',
+    options: { name: `${PUBLIC_ADDRESS}:8443` },
+    dialled: `${PUBLIC_ADDRESS}:8443`,
+    port: 8443,
+  },
+  {
+    label: 'port 443',
+    options: { name: `${PUBLIC_ADDRESS}:443` },
+    dialled: PUBLIC_ADDRESS,
+    port: 443,
+  },
+];
+
+describe('serve, under a public address', () => {
+  it("[lpw-49.1] listens with the certifier's pair for the address", async () => {
+    const r = await playedWorld();
+    const { given } = certifying(r);
+    await start(r, { publicAddress: PUBLIC_ADDRESS }).opened;
+    const { certPem, keyPem } = listened(r);
+    expect(given.map((pair) => [pair.certPem, pair.keyPem])).toEqual([[certPem, keyPem]]);
+  });
+
+  it.each(ADDRESS_NAMES)('[lpw-49.1] an address with $label is dialled as $dialled', async ({
+    options,
+    dialled,
+  }) => {
+    const r = await playedWorld();
+    certifying(r);
+    const { invite } = await start(r, { publicAddress: PUBLIC_ADDRESS, ...options }).opened;
+    expect(listened(r).names).toEqual([`${ADDRESS}:${PORT}`, dialled]);
+    expect(JSON.parse(invite)).toEqual({
+      uri: `wss://${dialled}`,
+      db: DB,
+      fingerprint: ownFingerprint(r),
+    });
+  });
+
+  it.each(
+    ADDRESS_NAMES,
+  )('[lpw-49.1] an address with $label says where a browser joins, after the invite', async ({
+    options,
+    dialled,
+  }) => {
+    const r = await playedWorld();
+    certifying(r);
+    const serving = start(r, { publicAddress: PUBLIC_ADDRESS, ...options });
+    const { invite, fingerprint } = await serving.opened;
+    expect(r.said).toEqual([
+      `serving world ${ID} (${NAME}) on ${ADDRESS}:${PORT}`,
+      `invite: ${invite}`,
+      `fingerprint: ${fingerprint}`,
+      `browser: https://${dialled}/`,
+    ]);
+  });
+
+  it.each([
+    { label: 'a domain', options: { domain: DOMAIN } },
+    { label: 'a given certificate', options: GIVEN },
+    { label: 'an address as its name alone', options: { name: `${PUBLIC_ADDRESS}:8443` } },
+    { label: 'no option', options: {} },
+  ])('[lpw-49.1] says no browser line with $label', async ({ options }) => {
+    const r = await playedWorld();
+    certifying(r);
+    give(r, newPair());
+    const { invite } = await start(r, options).opened;
+    expect(r.said).toContain(`invite: ${invite}`);
+    expect(browserLines(r)).toEqual([]);
+  });
+
+  it.each(ADDRESS_NAMES)('[lpw-49.2] an address with $label is listed with port $port', async ({
+    options,
+    port,
+  }) => {
+    const r = await playedWorld();
+    certifying(r);
+    await start(r, { publicAddress: PUBLIC_ADDRESS, ...options }).opened;
+    expect(namesTold(r)).toEqual([
+      [`spki:${ownFingerprint(r)}/${DB}`, `ip:${PUBLIC_ADDRESS}:${port}/${DB}`],
+    ]);
+  });
+
+  it('[lpw-49.2] tells the world no ip: name when the certifier lists none', async () => {
+    const r = await newWorld();
+    certifying(r, { named: false });
+    await start(r, { publicAddress: PUBLIC_ADDRESS, access: 'open' }).opened;
+    expect(namesTold(r)).toEqual([[`spki:${ownFingerprint(r)}/${DB}`]]);
+  });
+
+  /** The certifier hooks of a world open under the address, with the log emptied. */
+  async function keptForAddress(r: Rig, options: ServeOptions = {}): Promise<CertifierHooks> {
+    const { hooks } = certifying(r);
+    await start(r, { publicAddress: PUBLIC_ADDRESS, ...options }).opened;
+    await soon(() => {
+      expect(hooks).toHaveLength(1);
+    });
+    r.forget();
+    return hooks[0];
+  }
+
+  it('[lpw-49.1] a renewed certificate of the address reaches the open listener', async () => {
+    const r = await playedWorld();
+    const hooks = await keptForAddress(r);
+    const { certPem, keyPem } = newPair();
+    hooks.serve(certPem, keyPem);
+    expect(r.calls('recertify')).toEqual([['recertify', certPem, keyPem]]);
+    expect(r.calls('listener.close')).toEqual([]);
+    expectNothingStarted(r);
+  });
+
+  it.each(
+    ADDRESS_NAMES,
+  )('[lpw-49.2] an address with $label loses its ip: name and gets it back', async ({
+    options,
+    port,
+  }) => {
+    const r = await playedWorld();
+    const hooks = await keptForAddress(r, options);
+    const spki = `spki:${ownFingerprint(r)}/${DB}`;
+    await hooks.name(false);
+    expect(namesTold(r)).toEqual([[spki]]);
+    await hooks.name(true);
+    expect(namesTold(r)).toEqual([[spki], [spki, `ip:${PUBLIC_ADDRESS}:${port}/${DB}`]]);
+  });
+
+  it.each([
+    'stop',
+    'abort',
+  ] as const)('[lpw-49.1] a %s while the certificate of the address is ordered ends the opening', async (how) => {
+    const r = await playedWorld();
+    certifying(r, { start: never });
+    const serving = start(r, { publicAddress: PUBLIC_ADDRESS });
+    await soon(() => {
+      expect(r.calls('certifier.start')).toHaveLength(1);
+    });
+    await serving[how]();
+    expect(await failureOf(serving.opened)).toBeInstanceOf(StopRefusal);
+    expect(r.calls('certifier.stop')).not.toEqual([]);
+    expect(r.calls('certifier.keep')).toEqual([]);
+    expect(r.calls('listenBeyond')).toEqual([]);
+    expect(r.said).toEqual([]);
+    expectAllStopped(r);
+  });
+
+  // The exit of the host: the gate then closes by itself, unless it waits for the certifier.
+  it('[lpw-49.1] the end of its host stops the certifier of the address before the gate', async () => {
+    const r = await playedWorld();
+    const stopping = waiting();
+    certifying(r, { stopping: () => stopping.promise });
+    const serving = start(r, { publicAddress: PUBLIC_ADDRESS });
+    await serving.opened;
+    r.children.at(-1)?.exit('exit code 101');
+    await soon(() => {
+      expect(r.calls('certifier.stop')).not.toEqual([]);
+    });
+    await settle();
+    expect(r.calls('gate.close')).toEqual([]);
+    stopping.resolve();
+    await serving.ended;
+    expect(r.calls('gate.close')).toHaveLength(1);
     expectAllStopped(r);
   });
 });
