@@ -1961,6 +1961,22 @@ describe('connect() signs in through the desktop shell', () => {
     expect(opts.onAccountRequired).not.toHaveBeenCalled();
   });
 
+  it.each<[string, Record<string, unknown>]>([
+    ['absent', {}],
+    ['false', { accountRequired: false }],
+    ['true', { accountRequired: true }],
+  ])('[acs-12.2] continueAnonymously after the shell answered no token joins nobody, with accountRequired %s', async (_label, extra) => {
+    const shellAccount = shellAnswers({ kind: 'steam-not-running' });
+    const { opts } = gateOpts({ signIn: 'shell', shellAccount, ...extra });
+    const { handle, b } = await bootGate(opts);
+    handle.continueAnonymously();
+    await settle();
+    const b1 = await applyBuild(1, 'anon-tok');
+    expect(b1.onApplied, 'precondition: the base set was subscribed').toBeDefined();
+    expect(b.joinGame, 'the first connection').not.toHaveBeenCalled();
+    expect(b1.joinGame, 'after continueAnonymously').not.toHaveBeenCalled();
+  });
+
   it('[acs-12.2] startSignIn after continueAnonymously asks the shell again and connects with its token', async () => {
     const shellAccount = shellAnswers(
       { kind: 'steam-not-running' },

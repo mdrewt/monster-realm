@@ -288,7 +288,7 @@ fn official_uri_text() -> impl Strategy<Value = String> {
     prop_oneof![
         uri_text(),
         document_text(),
-        r#"[wW][sS][sS]?://(localhost|LocalHost|127\.0\.0\.1|127\.[0-9]\.[0-9]\.[0-9]|126\.0\.0\.1|play\.example)(:[1-9][0-9]{0,3})?(/["\\a-z]{0,5})?"#,
+        r#"[wW][sS][sS]?://(localhost|LocalHost|127\.0\.0\.1|127\.[0-9]\.[0-9]\.[0-9]|127\.[0-9a]\.[0-9a]\.example|126\.0\.0\.1|play\.example)(:[1-9][0-9]{0,3})?(/["\\a-z]{0,5})?"#,
     ]
 }
 
