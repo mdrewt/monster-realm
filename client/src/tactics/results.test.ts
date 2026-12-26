@@ -186,6 +186,7 @@ const input = (o: Partial<ResultsInput> = {}): ResultsInput => ({
   speciesName,
   // bt-15 B (named intentional change): the freeze's required rating, none for these cases.
   rating: null,
+  whiteoutPlace: null,
   ...o,
 });
 
@@ -249,6 +250,7 @@ const VM: ResultsVM = {
   // bt-15 B (named intentional change): the freeze's two required fields, empty here.
   rating: null,
   endHow: null,
+  whiteoutPlace: null,
 };
 
 afterEach(() => {
@@ -721,6 +723,81 @@ describe('results: the adjudication reason and the rating change (bt-15 B, BT15.
     }
     expect(cat(FR, 'tactics.results.ratingNew', { after: 1016 }), 'the catalog agrees').toBe(
       'Classement 1016',
+    );
+  });
+});
+
+/** U+2014 EM DASH (the whiteout line), by code point. */
+const EM_DASH = String.fromCharCode(0x2014);
+
+describe('results: the whiteout line', () => {
+  const PLACE = 'Verdant Hollow';
+  const LINE = `You whited out ${EM_DASH} your party was healed at Verdant Hollow`;
+
+  // kills: a place kept for a loss alone, or taken from the outcome instead of the input
+  it.each([
+    ['lost', 'SideBWins'],
+    ['won', 'SideAWins'],
+    ['fled', 'Fled'],
+  ])('resultsVM carries the whiteout place of a %s battle, and a null one, unchanged [wr261225-d.1]', (seen, outcome) => {
+    const vm = resultsVM(input({ outcome, whiteoutPlace: PLACE }));
+    expect(vm?.outcome, 'fixture: the outcome').toBe(seen);
+    expect(vm?.whiteoutPlace).toBe(PLACE);
+    expect(resultsVM(input({ outcome }))?.whiteoutPlace, 'no whiteout').toBeNull();
+  });
+
+  // kills: the line painted before the rating, twice, or without its place
+  it('the panel ends with one whiteout line naming the place, after the rating line [wr261225-d.1]', () => {
+    const m = mountPanel({
+      ...VM,
+      outcome: 'lost',
+      rating: { before: 1000, after: 984 },
+      whiteoutPlace: PLACE,
+    });
+    expect(lines(m.root).map((li) => li.getAttribute('data-line'))).toEqual([
+      'monster',
+      'monster',
+      'recruit',
+      'currency',
+      'rating',
+      'whiteout',
+    ]);
+    expect(lineText(m.root, 'whiteout')).toBe(LINE);
+  });
+
+  // kills: a line inferred from the lost outcome
+  it('a lost result with no whiteout shows the defeat and no whiteout line [wr261225-d.1]', () => {
+    const m = mountPanel({ ...VM, outcome: 'lost' });
+    expect(m.panel.visible, 'the panel is shown').toBe(true);
+    expect(m.root.querySelector('h2.tactics-title')?.textContent, 'titled as a defeat').toBe(
+      cat(EN, 'battle.outcome.defeat'),
+    );
+    expect(dataLines(m.root)).toEqual(['monster', 'monster', 'recruit', 'currency']);
+  });
+
+  // kills: "No rewards" printed beside the whiteout line
+  it('a whiteout line alone leaves no "No rewards" line [wr261225-d.1]', () => {
+    const m = mountPanel({
+      ...VM,
+      outcome: 'lost',
+      monsters: [],
+      recruits: [],
+      currency: 0n,
+      whiteoutPlace: PLACE,
+    });
+    expect(dataLines(m.root)).toEqual(['whiteout']);
+  });
+
+  // kills: a VM comparison that ignores the whiteout place
+  it('the panel repaints when only the whiteout place changes [wr261225-d.1]', () => {
+    const lost: ResultsVM = { ...VM, outcome: 'lost', whiteoutPlace: null };
+    const m = mountPanel(lost);
+    expect(lineText(m.root, 'whiteout'), 'no whiteout yet').toBeNull();
+    m.panel.render({ ...lost, whiteoutPlace: PLACE });
+    expect(lineText(m.root, 'whiteout'), 'the place arrives').toBe(LINE);
+    m.panel.render({ ...lost, whiteoutPlace: 'Tideglass Cove' });
+    expect(lineText(m.root, 'whiteout'), 'the place changes').toBe(
+      `You whited out ${EM_DASH} your party was healed at Tideglass Cove`,
     );
   });
 });

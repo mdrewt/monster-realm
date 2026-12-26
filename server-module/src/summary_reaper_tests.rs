@@ -151,6 +151,8 @@ fn tactical(battle_id: u64) -> BattleTactical {
         pending_pad_ms: 0,
         attack_damage_dealt_a: 0,
         attack_damage_dealt_b: 0,
+        whiteout_zone_a: None,
+        whiteout_zone_b: None,
     }
 }
 

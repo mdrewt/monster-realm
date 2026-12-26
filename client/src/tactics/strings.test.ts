@@ -283,8 +283,14 @@ const HOLD_Y_PARAM_FIELDS: Readonly<Record<string, readonly string[]>> = {
   'tactics.ticker.holdToClear': ['key'],
 };
 
-/** Every `tactics.*` key: 93 plain, 55 parameterised = 148 (named intentional change, rb-141.5,
- *  the Hold Y hint line names a keycap: 94 -> 93 plain, 54 -> 55 parameterised, total unchanged). */
+/** The results panel's whiteout line, naming the place the party was healed at — 1 parameterised
+ *  key. */
+const WHITEOUT_PARAM_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  'tactics.results.whiteout': ['place'],
+};
+
+/** Every `tactics.*` key: 93 plain, 56 parameterised = 149 (named intentional change, wr261225-d.1,
+ *  the whiteout line: 55 -> 56 parameterised). */
 const PLAIN_KEYS: readonly string[] = [
   ...BT10_PLAIN_KEYS,
   ...BT11_PLAIN_KEYS,
@@ -301,6 +307,7 @@ const PARAM_FIELDS: Readonly<Record<string, readonly string[]>> = {
   ...BT12B_PARAM_FIELDS,
   ...BT15B_PARAM_FIELDS,
   ...HOLD_Y_PARAM_FIELDS,
+  ...WHITEOUT_PARAM_FIELDS,
 };
 
 const PARAM_KEYS = Object.keys(PARAM_FIELDS);
@@ -420,7 +427,7 @@ describe('tactics strings: the catalog (BT10.6, A4, A8)', () => {
     ).toEqual([]);
   });
 
-  it('BT11-1-STRINGS-ROSTER: both catalogs hold exactly the 148 tactics.* keys (named intentional change: 147 → 148, + the Hold Y hint line) — bt-10`s 60, the command menu`s 26 plain and 2 parameterised keys, the strip / forecast / Projected 12 plain and 14 parameterised keys, (bt-12) the deploy / results panels` 14 plain and 4 parameterised keys, (bt-12 increment B) the wild-pack label and the Still-there countdown, and (bt-15 increment B, named intentional change: 134 → 147) the clock / forfeit / results 9 plain and 4 parameterised keys — each bt-11 one the right shape, declared in messageIds.ts and carrying an adjacent @desc, and the two full-budget reasons print their {ap} [rb-141.5]', () => {
+  it('BT11-1-STRINGS-ROSTER: both catalogs hold exactly the 149 tactics.* keys (named intentional change: 147 → 148, + the Hold Y hint line; 148 → 149, + the whiteout line) — bt-10`s 60, the command menu`s 26 plain and 2 parameterised keys, the strip / forecast / Projected 12 plain and 14 parameterised keys, (bt-12) the deploy / results panels` 14 plain and 4 parameterised keys, (bt-12 increment B) the wild-pack label and the Still-there countdown, and (bt-15 increment B, named intentional change: 134 → 147) the clock / forfeit / results 9 plain and 4 parameterised keys — each bt-11 one the right shape, declared in messageIds.ts and carrying an adjacent @desc, and the two full-budget reasons print their {ap} [rb-141.5]', () => {
     // WRONG IMPL KILLED (plan REV 5 A39 / A23 seam; round 4: REV 6 R6.7): a menu label, reason,
     // dock or queue key missing from one locale (a French boot throws on opening the command menu);
     // a badge word, a forecast line or a Projected line missing from one locale (a French boot
@@ -448,8 +455,9 @@ describe('tactics strings: the catalog (BT10.6, A4, A8)', () => {
     // the keycap, so 94 → 93 plain, 54 → 55 parameterised, total unchanged at 148.
     expect(Object.keys(HOLD_Y_PARAM_FIELDS), 'fixture: 1 Hold Y parameterised key').toHaveLength(1);
     expect(PLAIN_KEYS, 'fixture: 93 plain keys in all').toHaveLength(93);
-    expect(PARAM_KEYS, 'fixture: 55 parameterised keys in all').toHaveLength(55);
-    expect(new Set(ROSTER).size, 'fixture: 148 keys, none listed twice').toBe(148);
+    // Named intentional change (wr261225-d.1): + tactics.results.whiteout, 55 → 56 and 148 → 149.
+    expect(PARAM_KEYS, 'fixture: 56 parameterised keys in all').toHaveLength(56);
+    expect(new Set(ROSTER).size, 'fixture: 149 keys, none listed twice').toBe(149);
     expect(
       BT11_ROSTER.filter((k) => BT10_ROSTER.includes(k)),
       'fixture: the increment-B keys are new',
@@ -463,8 +471,8 @@ describe('tactics strings: the catalog (BT10.6, A4, A8)', () => {
       expect(Object.hasOwn(FR, dropped), `fr ${dropped} was dropped by A27`).toBe(false);
     }
 
-    expect(tacticsKeys(EN), 'the English catalog holds exactly the 148-key roster').toEqual(ROSTER);
-    expect(tacticsKeys(FR), 'the French catalog holds exactly the 148-key roster').toEqual(ROSTER);
+    expect(tacticsKeys(EN), 'the English catalog holds exactly the 149-key roster').toEqual(ROSTER);
+    expect(tacticsKeys(FR), 'the French catalog holds exactly the 149-key roster').toEqual(ROSTER);
 
     for (const key of BT11C_PLAIN_KEYS) {
       expect(typeof EN[key], `en ${key} is a plain string`).toBe('string');
@@ -835,7 +843,7 @@ describe('tactics strings: the source scans (A6)', () => {
 });
 
 describe('tactics strings: strings.ts (BT10.6, A6)', () => {
-  it('BT10-6-STRINGS-RESOLVER: strings.ts imports t/tf from the resolver unaliased, every t()/tf() first argument is a string literal, plain keys go through t and parameterised keys through tf, and all 148 tactics.* keys (named intentional change, the Hold Y hint line: 60 + 28 + 26 + 18 + 2 + 13 + 1) are requested', () => {
+  it('BT10-6-STRINGS-RESOLVER: strings.ts imports t/tf from the resolver unaliased, every t()/tf() first argument is a string literal, plain keys go through t and parameterised keys through tf, and all 149 tactics.* keys (named intentional change, the Hold Y hint line and the whiteout line: 60 + 28 + 26 + 18 + 2 + 13 + 1 + 1) are requested', () => {
     // WRONG IMPL KILLED: a dynamic key (`t(\`tactics.stance.${s}\`)` — PARITY-02's dynamic-key scan
     // refuses it, and a typo would only fail at runtime); an aliased import the scan cannot follow;
     // t() on a closure key or tf() on a plain key (the resolver throws); a catalog key nothing
@@ -1235,6 +1243,32 @@ describe('tactics strings: the clock, the forfeit confirm and the results rating
     }
     setLocale('en');
     expect(call('clockRing', 4), 'back to English at the next call').toBe('4 s left');
+  });
+});
+
+describe('tactics strings: the whiteout line of the results panel', () => {
+  const EM_DASH = String.fromCharCode(0x2014);
+  const E_CIRCUMFLEX = String.fromCharCode(0x00ea);
+
+  afterEach(() => {
+    setLocale('en');
+  });
+
+  // kills: the place dropped or hard-coded, or a hyphen in place of the dash
+  it('resultsWhiteout(place) names the place in English [wr261225-d.1]', () => {
+    setLocale('en');
+    expect(s.resultsWhiteout('Verdant Hollow')).toBe(
+      `You whited out ${EM_DASH} your party was healed at Verdant Hollow`,
+    );
+  });
+
+  // kills: the English copied into the French catalog, or a missing accent
+  it('resultsWhiteout(place) names the place in French [wr261225-d.1]', () => {
+    setLocale('fr');
+    expect(s.resultsWhiteout('Verdant Hollow')).toBe(
+      `Vous ${E_CIRCUMFLEX}tes hors de combat ${EM_DASH} votre ${E_ACUTE}quipe a ` +
+        `${E_ACUTE}t${E_ACUTE} soign${E_ACUTE}e ${A_GRAVE} Verdant Hollow`,
+    );
   });
 });
 

@@ -91,8 +91,10 @@ export function armReseed(state: BattleEmitState): BattleEmitState {
   };
 }
 
-/** Reconnect or zone switch (resetPredictionState): the old battle is gone, so the latch
- *  re-baselines from the next batch. Never arms a reseed. */
+/** Reconnect or zone switch (resetPredictionState): the latch forgets its battle and re-baselines
+ *  from the next batch. A reconnect drops the battle with it; a zone switch keeps the battle's
+ *  frame up and still resets the latch, so a battle that finishes in the batch that changes zone
+ *  emits no battleEnd. Never arms a reseed. */
 export function resetBattleEmit(state: BattleEmitState): BattleEmitState {
   return { ...state, activeBattleId: null };
 }

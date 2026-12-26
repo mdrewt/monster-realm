@@ -222,6 +222,7 @@ const UIF11_MOUNT = `(async () => {
   const results = new resultsMod.ResultsPanel(app, { onContinue() {} });
   results.render({
     battleId: 1n, outcome: 'won', recruits: [], currency: 123n, rating: null, endHow: null,
+    whiteoutPlace: null,
     monsters: [{ unitId: 1, name: 'Kip', xp: 53, essence: 7 }],
   });
 

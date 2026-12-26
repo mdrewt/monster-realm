@@ -485,7 +485,10 @@ monster set to full HP (`raising::restore_party`; no cost, no cooldown, Storage 
 `Relocation` stored in `move_intent.pending_relocation` (`movement::request_relocation`, which
 seeds a missing row). The destination (`raising::whiteout_destination`) is the heal location with
 the lowest `location_id` in the character's zone, else the lowest of any zone, else the world spawn
-(`game_core::spawn`, zone 0). The finish writes no `character` row. In `movement_tick`, as soon as
+(`game_core::spawn`, zone 0). The finish also records the destination's zone, per side, on the
+battle's `battle_tactical` row (`whiteout_zone_a`, `whiteout_zone_b`, none for a side it did not
+white out), which is how the player's client learns of it. The finish writes no `character` row.
+In `movement_tick`, as soon as
 a character's intent row is in hand and before anything else the tick does for it, a pending
 relocation is taken, `lock_allowance` is set to 0 and `movement::arrive` writes the zone and tile,
 `Idle` and the ack (`publish_ack`) in one `character` update, updates the
@@ -1192,10 +1195,13 @@ body is the whole security boundary.
 - **Tactical tables.** The participant views join through `battle`'s identity
   indexes, so a stranger gets nothing; the queue and deploy staging are owner-only,
   and `battle_unit` carries no queue or ready field (`docs/DECISIONS.md`, "Tactical
-  battle privacy is structural"). `battle_secret`, `battle_wild_unit` and
-  `battle_summary` have no client read path. Deploy is reveal-by-copy: each side's picks
-  go to its own owner-only `battle_deploy` row (`locked`, written in `tactics::stage_pvp`).
-  The second lock, or the auto-fill when the 45 s window closes (`tactics::expire_pvp_deploy`,
+  battle privacy is structural"). `my_tactical_battle` returns each participant the row with the
+  other side's whiteout column empty, a copy for the wire; the stored row keeps both
+  (`schema::tactical_as_seen_by_side`, a practice battle held as side A). `battle_secret`,
+  `battle_wild_unit` and `battle_summary` have no client read path. Deploy is reveal-by-copy:
+  each side's picks go to its own owner-only `battle_deploy` row (`locked`, written in
+  `tactics::stage_pvp`). The second lock, or the auto-fill when the 45 s window closes
+  (`tactics::expire_pvp_deploy`,
   `pvp_deploy_ms` in `game-core/src/tactics/tuning.rs`), calls `tactics::materialize`, which
   copies both stagings into `battle_unit` rows and flips the phase in one transaction, so no
   unit row exists before both lock and the only participant-visible deploy fact is the phase
@@ -1467,10 +1473,13 @@ the estimate through their imports, and `main.ts` and `shell/commands.ts` call i
 - a batch listener registered after `refreshBattle`'s feeds the shown battle's clock rows to the
   estimate (`feedServerClock`).
 
-A zone switch keeps the battle and tactics state, so a battle's result stays up when its whiteout
-changes the zone; only a reconnect resets it. What `shell/battleFrame.ts` needs from above it, the
-context stack and the outcome edge `shell/frames.ts` owns, comes through its port, which `main.ts`
-installs. Its module scope registers nothing and writes nothing to the document.
+The results panel closes its list with a whiteout line when the shown battle's tactical row holds
+a zone for the side the player holds (`whiteoutPlaceFor`): the zone's name, else `#<zone id>`,
+whatever the outcome.
+A zone switch keeps the battle and tactics state, so a battle's result and that line stay up when
+its whiteout changes the zone; only a reconnect resets it. What `shell/battleFrame.ts` needs from
+above it, the context stack and the outcome edge `shell/frames.ts` owns, comes through its port,
+which `main.ts` installs. Its module scope registers nothing and writes nothing to the document.
 
 `shell/frames.ts` owns the context stack and what sits on it: the one player open (`openFrame`),
 the syncs (`syncStack`, and `reconcileStack` on each batch), the three mirrored-frame tables, the
@@ -2311,7 +2320,9 @@ confirmed Clear plan row.
 
 **Battle frame.** `refreshBattle` routes by the tactical row's phase through `battleRenderer`
 (Deploying → the deploy panel, Active → the tactical shell, Finished → the results panel, no row →
-`none`). `renderableBattle` is the one predicate `reconcileStack` and `refreshBattle` share. The
+`none`). The results panel's whiteout line comes from the same tactical row and the side the player
+holds ("Client", `shell/battleFrame.ts`). `renderableBattle` is the one predicate
+`reconcileStack` and `refreshBattle` share. The
 three roots share the `battleView` record in `OVERLAY_A11Y`, the adopted live region and the focus
 trap; the e2e suites find the battle by `[data-testid="battle-title"]` and the shown root's
 `aria-modal`.

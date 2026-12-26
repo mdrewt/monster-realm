@@ -492,6 +492,12 @@ export type StoreTacticalBattle = {
   readonly pendingPadMs: number;
   readonly attackDamageDealtA: number;
   readonly attackDamageDealtB: number;
+  /** The zone this battle's finish sent side A's player to when the server whited them out.
+   *  Absent when it did not, and always absent for the side the reader does not hold (the
+   *  `my_tactical_battle` view clears that column). */
+  readonly whiteoutZoneA?: number;
+  /** `whiteoutZoneA` for side B's player. */
+  readonly whiteoutZoneB?: number;
 };
 export type StoreBattleUnit = {
   readonly unitId: number;

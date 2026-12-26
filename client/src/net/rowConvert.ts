@@ -1122,6 +1122,9 @@ export function tacticalBattleRowToStore(row: SdkTacticalBattleRow): StoreTactic
     pendingPadMs: row.pendingPadMs,
     attackDamageDealtA: row.attackDamageDealtA,
     attackDamageDealtB: row.attackDamageDealtB,
+    // A key is absent when that side was not whited out, as `StoreTacticalBattle` declares.
+    ...(row.whiteoutZoneA !== undefined ? { whiteoutZoneA: row.whiteoutZoneA } : {}),
+    ...(row.whiteoutZoneB !== undefined ? { whiteoutZoneB: row.whiteoutZoneB } : {}),
   };
 }
 

@@ -446,8 +446,9 @@ pub(crate) fn whiteout_destination(defs: &[HealLocationDef], zone: u32) -> Reloc
 
 /// The whiteout, asked for the identity of each side of a battle that has just finished
 /// (`tactics::finish`, after the HP write-back): `white_out_if_fainted_onto` over the shipped
-/// heal locations. Content that fails to load is logged and read as no heal location.
-pub(crate) fn white_out_if_fainted(ctx: &ReducerContext, player: Identity) {
+/// heal locations, and its answer. Content that fails to load is logged and read as no heal
+/// location.
+pub(crate) fn white_out_if_fainted(ctx: &ReducerContext, player: Identity) -> Option<Relocation> {
     let heal_locations = match crate::content_cache::cached_heal_locations() {
         Ok(defs) => defs.as_slice(),
         Err(e) => {
@@ -458,7 +459,7 @@ pub(crate) fn white_out_if_fainted(ctx: &ReducerContext, player: Identity) {
             &[]
         }
     };
-    white_out_if_fainted_onto(ctx, player, heal_locations);
+    white_out_if_fainted_onto(ctx, player, heal_locations)
 }
 
 /// A player whose party holds no conscious monster is healed in full, at no cost and with
@@ -466,28 +467,25 @@ pub(crate) fn white_out_if_fainted(ctx: &ReducerContext, player: Identity) {
 /// `whiteout_destination(heal_locations, zone)` for the zone the character stands in
 /// (`movement::request_relocation`).
 ///
-/// Nothing happens for an identity with a conscious party monster, with no party (the wild
-/// side's identity owns no monster) or with no character in the game. The party is the
-/// stored one, whether a monster fought in the battle or not; Storage is neither counted nor
-/// healed. Never fails: a heal that errors is logged and the relocation is still asked for.
+/// Answers the destination it asked for, and `None` when it whited nobody out: an identity
+/// with a conscious party monster, with no party (the wild side's identity owns no monster) or
+/// with no character in the game. The party is the stored one, whether a monster fought in
+/// the battle or not; Storage is neither counted nor healed. Never fails: a heal that errors
+/// is logged, the relocation is still asked for and the destination is still answered.
 pub(crate) fn white_out_if_fainted_onto(
     ctx: &ReducerContext,
     player: Identity,
     heal_locations: &[HealLocationDef],
-) {
-    let Some(party) = lead_party_ids(ctx, player) else {
-        return;
-    };
+) -> Option<Relocation> {
+    let party = lead_party_ids(ctx, player)?;
     let conscious = party.iter().any(|&monster_id| {
         let m = ctx.db.monster().monster_id().find(monster_id);
         m.is_some_and(|m| m.current_hp > 0)
     });
     if conscious {
-        return;
+        return None;
     }
-    let Some(ch) = character_of(ctx, player) else {
-        return;
-    };
+    let ch = character_of(ctx, player)?;
     if let Err(e) = restore_party(ctx, player) {
         log::error!(
             "{{\"evt\":\"whiteout_heal_error\",\"player\":\"{player}\",\"reason\":\"{}\"}}",
@@ -502,6 +500,7 @@ pub(crate) fn white_out_if_fainted_onto(
         to.tile_x,
         to.tile_y
     );
+    Some(to)
 }
 
 // ===========================================================================

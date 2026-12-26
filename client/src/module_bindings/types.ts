@@ -319,6 +319,8 @@ export const BattleTactical = __t.object("BattleTactical", {
   pendingPadMs: __t.u32(),
   attackDamageDealtA: __t.u32(),
   attackDamageDealtB: __t.u32(),
+  whiteoutZoneA: __t.option(__t.u32()),
+  whiteoutZoneB: __t.option(__t.u32()),
 });
 export type BattleTactical = __Infer<typeof BattleTactical>;
 

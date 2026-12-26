@@ -363,6 +363,9 @@ export const resultsRating = (before: number, after: number): string => {
 /** A first rated game: no rating stood before it, so only the new one prints. */
 export const resultsRatingNew = (after: number): string =>
   tf('tactics.results.ratingNew', { after });
+/** The server whited the player out: `place` is where the party was healed. */
+export const resultsWhiteout = (place: string): string => tf('tactics.results.whiteout', { place });
+
 /** Why the battle ended when a reason applied (the adjudication tuple's step, or a forfeit). */
 export function resultsEndHow(reason: EndHowReason): string {
   switch (reason) {

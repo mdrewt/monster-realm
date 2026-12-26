@@ -485,6 +485,8 @@ const SAMPLE_PARAMS: Record<string, readonly [Record<string, unknown>, Record<st
     { before: 1493, after: 1509, delta: '+16' },
   ],
   'tactics.results.ratingNew': [{ after: 1016 }, { after: 987 }],
+  // The results panel's whiteout line; `place` is a zone name, carried verbatim.
+  'tactics.results.whiteout': [{ place: 'Verdant Hollow' }, { place: 'Tideglass Cove' }],
   // uif-13 (named intentional change, UIF13.2): +3 parameterised `controls.text.*` keys (the Display
   // tab's row, its live row and the outcome line). `label` is a step label resolved by the caller
   // (carried verbatim); the two sets differ.
@@ -2027,6 +2029,12 @@ const EXPECTED_PARAM_OUTPUTS: Record<string, ParamOutputSpec> = {
     outputA: 'Rating 1016',
     inputB: { after: 987 },
     outputB: 'Rating 987',
+  },
+  'tactics.results.whiteout': {
+    inputA: { place: 'Verdant Hollow' },
+    outputA: `You whited out ${EM_DASH} your party was healed at Verdant Hollow`,
+    inputB: { place: 'Tideglass Cove' },
+    outputB: `You whited out ${EM_DASH} your party was healed at Tideglass Cove`,
   },
   // uif-13 (UIF13.2): the Display tab's three lines; the label sits once, verbatim.
   'controls.text.row': {

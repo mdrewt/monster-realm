@@ -4297,6 +4297,8 @@ function bt12SdkTactical(o: Partial<SdkTacticalBattleRow> = {}): SdkTacticalBatt
     pendingPadMs: 31,
     attackDamageDealtA: 37,
     attackDamageDealtB: 41,
+    whiteoutZoneA: undefined,
+    whiteoutZoneB: undefined,
     ...o,
   };
 }
@@ -4521,6 +4523,29 @@ describe('rowConvert bt-12: the seven tactical views (BT12.1)', () => {
       'Raid',
     );
     expect(raid.warns, 'and warns once').toBe(1);
+  });
+
+  // kills: the two sides swapped, one side dropped, or zone 0 read as absent
+  it('tacticalBattleRowToStore carries each side`s whiteout zone into its own key, zone 0 included [wr261225-d.1]', () => {
+    const both = tacticalBattleRowToStore(bt12SdkTactical({ whiteoutZoneA: 0, whiteoutZoneB: 7 }));
+    expect({ whiteoutZoneA: both?.whiteoutZoneA, whiteoutZoneB: both?.whiteoutZoneB }).toEqual({
+      whiteoutZoneA: 0,
+      whiteoutZoneB: 7,
+    });
+  });
+
+  // kills: an absent column stored as an undefined key, or filled from the other side
+  it('tacticalBattleRowToStore leaves out the key of a side with no whiteout zone, whatever the other side holds [wr261225-d.1]', () => {
+    const keysOf = (o: Partial<SdkTacticalBattleRow>): string[] =>
+      Object.keys(tacticalBattleRowToStore(bt12SdkTactical(o)) ?? {}).filter((k) =>
+        k.startsWith('whiteout'),
+      );
+    expect(keysOf({ whiteoutZoneA: 0 }), 'side A alone').toEqual(['whiteoutZoneA']);
+    expect(keysOf({ whiteoutZoneB: 0 }), 'side B alone').toEqual(['whiteoutZoneB']);
+    const none = tacticalBattleRowToStore(bt12SdkTactical());
+    if (none === null) throw new Error('fixture: a well-formed row converts');
+    expect('whiteoutZoneA' in none, 'neither: no key A').toBe(false);
+    expect('whiteoutZoneB' in none, 'neither: no key B').toBe(false);
   });
 
   it('battleUnitRowToStore keeps the unit id, battle, owner hex and monster id, the affinity name and, as `row`, exactly the bt-11 unitRowOf of the binding row; a wild has a null owner and monster and keeps wild index 0 [BT12-1-CONVERT-UNIT]', () => {
