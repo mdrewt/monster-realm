@@ -6,7 +6,8 @@
 //! copy-forward dual-write every plain monster update in the crate uses.
 
 use crate::guards::{
-    log_reject, reject_if_monster_in_trade, reject_if_monster_locked, require_owner, validate_name,
+    is_in_ongoing_battle, log_reject, reject_if_monster_in_trade, reject_if_monster_locked,
+    require_owner, validate_name,
 };
 use crate::marshal::pub_from_monster;
 use crate::schema::{monster, monster_pub, trade_offer, Monster};
@@ -84,7 +85,8 @@ pub fn set_nickname(ctx: &ReducerContext, monster_id: u64, nickname: String) -> 
 
 /// Set or clear a monster's party slot. `slot = 255` moves to box; `slot < 6`
 /// assigns a party position. Ownership-checked; delegates slot legality to the
-/// pure game-core check (`game_core::check_party_slot`).
+/// pure game-core check (`game_core::check_party_slot`). Refused while the caller
+/// is in an ongoing battle: the whiteout reads the stored party when it ends.
 #[spacetimedb::reducer]
 pub fn set_party_slot(ctx: &ReducerContext, monster_id: u64, slot: u8) -> Result<(), String> {
     crate::access::require_admitted(ctx, "set_party_slot")?;
@@ -97,6 +99,11 @@ pub fn set_party_slot(ctx: &ReducerContext, monster_id: u64, slot: u8) -> Result
         return Err(e);
     };
     require_owner(ctx, "set_party_slot", m.owner_identity)?;
+    if is_in_ongoing_battle(ctx, me) {
+        let e = "cannot change the party during an ongoing battle".to_string();
+        log_reject("set_party_slot", me, &e);
+        return Err(e);
+    }
     // Trade-offer guard, read directly by design: this check judges legacy
     // trade offers and nothing else. A trade session never makes this reducer
     // reject — moving an offered monster to Storage ends the session instead
