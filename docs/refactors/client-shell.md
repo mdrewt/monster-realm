@@ -238,15 +238,15 @@ listed, and a read a pump receives through its parameter object is a read by `ma
 | `battleMount` | `battleFrame.ts` | none | `main()` boot: mount |
 | `tacticsRulesPort` | `battleFrame.ts` | none | none |
 | `tacticsTuning` | `battleFrame.ts` | none | none |
-| `tacticsShown` | `battleFrame.ts` | none | `resetPredictionState`: reset |
+| `tacticsShown` | `battleFrame.ts` | none | `onReconnect`: reset |
 | `tacticsRating` | `battleFrame.ts` | none | none |
-| `tacticsIngested` | `battleFrame.ts` | none | `resetPredictionState`: reset |
-| `lastTacticsVM` | `battleFrame.ts` | none | `resetPredictionState`: reset |
-| `stillThereAnnouncedFor` | `battleFrame.ts` | none | `resetPredictionState`: reset |
-| `dismissedBattleId` | `battleFrame.ts` | `frames` | `closeFrame` continuing the outcome: event; `resetPredictionState`: reset |
-| `battleSynced` | `battleFrame.ts` | `frames` | `resetPredictionState`: reset |
+| `tacticsIngested` | `battleFrame.ts` | none | `onReconnect`: reset |
+| `lastTacticsVM` | `battleFrame.ts` | none | `onReconnect`: reset |
+| `stillThereAnnouncedFor` | `battleFrame.ts` | none | `onReconnect`: reset |
+| `dismissedBattleId` | `battleFrame.ts` | `frames` | `closeFrame` continuing the outcome: event; `onReconnect`: reset |
+| `battleSynced` | `battleFrame.ts` | `frames` | `onReconnect`: reset |
 | `unrenderableReported` | `battleFrame.ts` | none | none |
-| `resultsAwaitDrain` | `battleFrame.ts` | `frames`, `input`, `main` | `resetPredictionState`: reset |
+| `resultsAwaitDrain` | `battleFrame.ts` | `frames`, `input`, `main` | `onReconnect`: reset |
 | `boundShopId` | `screenContext.ts` | `screens` | `openPendingShop`: event; `onReconnect`: reset |
 | `boundHealLocationId` | `screenContext.ts` | `screens` | `runInteract`: event; `onReconnect`: reset |
 | `boundSocialTab` | `screenContext.ts` | none | `openSocial`: event; `onReconnect`: reset |
