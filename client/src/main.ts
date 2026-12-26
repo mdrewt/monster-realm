@@ -70,6 +70,7 @@ import {
   SIGN_IN_MODE,
   sendLogger,
   TARGET_KIND,
+  TELEMETRY_OPTED_IN,
   URI,
   WASM_READY_MS,
   WORLD_FINGERPRINT,
@@ -264,7 +265,8 @@ document.documentElement.lang = LOCALE;
 document.documentElement.dir = isRtl(LOCALE) ? 'rtl' : 'ltr';
 
 // module-scope resolve (F-3 pattern); jitter injected so the resolver stays pure (AM12). The
-// target kind decides first: only an `official` or `test` target can resolve enabled.
+// target kind decides first: an `official` or `test` target can resolve enabled, and a `local`
+// one only when its shell document says its player turned telemetry on.
 const TELEMETRY_CONFIG = resolveTelemetryConfig(
   {
     endpoint: import.meta.env.VITE_MR_OTLP_ENDPOINT as string | undefined,
@@ -273,6 +275,7 @@ const TELEMETRY_CONFIG = resolveTelemetryConfig(
   import.meta.env.DEV,
   Math.random(),
   TARGET_KIND,
+  TELEMETRY_OPTED_IN,
 );
 // A single-player world or a friends server checks the player's account itself, from a one-use
 // ticket this client gets for it (net/worldTicket.ts). A page in a browser gets that ticket by
