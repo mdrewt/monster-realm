@@ -10,12 +10,15 @@ import type { RawTileMap } from '../src/render/map';
 import { type Dir, safeTile, walkPath } from './controls';
 import {
   explainingStep,
+  formatGap,
   formatHeldSteps,
+  gapEndingAt,
   type HeldStep,
   heldSteps,
   repeatRecord,
   type StampedRow,
   type StreamFault,
+  type StreamGap,
   streamFailure,
 } from './heldStream';
 
@@ -48,8 +51,10 @@ import {
 //    step missed two ticks, or where two steps came on consecutive ticks, cannot pass. The
 //    release crosses the test process, which a loaded machine can hold up past the next tick:
 //    a held walk whose stream fails a precondition, when the
-//    server's dating shows a step that reached it late on the tiles the failed check names (or
-//    anywhere in the walk, for a check that names none: `explainingStep` in heldStream.ts), is
+//    server's dating shows a step that reached it late on a tile of a gap the failed check names
+//    (the tile that ends a gap a step missed two ticks in; the tile that starts or the tile that
+//    ends each gap of two changes on consecutive ticks; anywhere in the walk, for a check that
+//    names no gap: `explainingStep` in heldStream.ts), is
 //    recorded (a `setup-repeated` annotation with the walk's held steps), walked back unheld to
 //    (1,1) and held again, at most three held walks in all, and the test fails with `SETUP:` when
 //    none meets them. A failed check no late step explains fails the test at once with
@@ -639,16 +644,17 @@ test.describe
     }
 
     /**
-     * The first stream check the held walk `w` fails: which, the ending tiles of the gaps it names,
-     * and the first line of its message (the check and the walk's arrival log); or null when its
-     * stream meets every check. A failure of any other check is thrown.
+     * The first stream check the held walk `w` fails: which, the gaps it names (each named in the
+     * message by its ending tile), and the first line of its message (the check and the walk's
+     * arrival log); or null when its stream meets every check. A failure of any other check is
+     * thrown.
      */
     function streamFault(w: Walk): StreamFault | null {
       const { frames, releaseAt, stepMs } = w;
       const { tiles, arrivals, log } = arrivalsOf(w);
-      /** The check being asserted, and the ending tiles of the gaps it fails on. */
+      /** The check being asserted, and the gaps it fails on. */
       let check: StreamFault['check'] = 'idle-rows';
-      let named: number[] = [];
+      let named: StreamGap[] = [];
       try {
         // PRECONDITION — the hold shaped the stream: the watcher received the reported stream.
         // Between consecutive position changes it saw a same-tile Idle row, and the changes came
@@ -691,21 +697,16 @@ test.describe
         ).toBeLessThan(2.5 * stepMs);
         // Every gap inside the checked span [arrivals[2], releaseAt]: k = 2 ends at the second
         // change, before the span. Read from `arrivals`, since `gaps` is sorted above.
-        const missedTwo: string[] = [];
         named = [];
         for (let k = 3; k < arrivals.length; k += 1) {
-          const at = arrivals[k] as number;
-          const gap = at - (arrivals[k - 1] as number);
-          if (at <= releaseAt && gap >= 2.5 * stepMs) {
-            missedTwo.push(`${Math.round(gap)} ms ending at ${tiles[k]}@${Math.round(at)}`);
-            named.push(tiles[k] as number);
-          }
+          const gap = gapEndingAt(tiles, arrivals, k);
+          if (gap.endAtMs <= releaseAt && gap.ms >= 2.5 * stepMs) named.push(gap);
         }
         check = 'missed-two-ticks';
         expect(
-          missedTwo,
+          named.map(formatGap),
           `PRECONDITION: a step missed two ticks inside the checked span (gaps ` +
-            `${missedTwo.join(', ')}; arrivals ${log})`,
+            `${named.map(formatGap).join(', ')}; arrivals ${log})`,
         ).toEqual([]);
         // The held walk shows at least two whole gaps between changes only if the third change
         // reaches the watcher at or before the key release.
@@ -719,26 +720,21 @@ test.describe
         ).toBeLessThanOrEqual(releaseAt);
         // Two changes on consecutive ticks are not this stream. Every gap between two changes
         // ending by the release is checked.
-        const consecutiveTicks: string[] = [];
         for (let k = 2; k < arrivals.length; k += 1) {
-          const at = arrivals[k] as number;
-          const gap = at - (arrivals[k - 1] as number);
-          if (at <= releaseAt && gap < 1.5 * stepMs) {
-            consecutiveTicks.push(`${Math.round(gap)} ms ending at ${tiles[k]}@${Math.round(at)}`);
-            named.push(tiles[k] as number);
-          }
+          const gap = gapEndingAt(tiles, arrivals, k);
+          if (gap.endAtMs <= releaseAt && gap.ms < 1.5 * stepMs) named.push(gap);
         }
         check = 'consecutive-ticks';
         expect(
-          consecutiveTicks,
+          named.map(formatGap),
           `PRECONDITION: two position changes on consecutive ticks at or before the release ` +
-            `(gaps ${consecutiveTicks.join(', ')}; arrivals ${log})`,
+            `(gaps ${named.map(formatGap).join(', ')}; arrivals ${log})`,
         ).toEqual([]);
         return null;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         if (!/^(PRECONDITION|INCONCLUSIVE): /.test(message)) throw err;
-        return { check, tiles: named, message: message.split(/\r\n|\r|\n/)[0] as string };
+        return { check, gaps: named, message: message.split(/\r\n|\r|\n/)[0] as string };
       }
     }
 
