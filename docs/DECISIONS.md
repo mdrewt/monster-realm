@@ -4316,13 +4316,13 @@ address is IPv4, written as four decimal numbers with no leading zero, and outsi
 the IANA IPv4 special-purpose registry, multicast and 240.0.0.0/4 (`addressRefusal`). Anything else
 is refused before the world's port is taken, and again where the order is placed. A certificate for
 an address that lives over 7 days, or begins more than 7 days ahead, is not served. After failed
-asks the wait stops growing at a twentieth of the held certificate's life (8 h of 160), which
-changes nothing for a certificate that lives 20 days or more.
+asks the wait stops growing at a twentieth of the held certificate's life (8 h of 160; never under
+15 min), which changes nothing for a certificate that lives 20 days or more.
 
 **Why.** A browser authenticates a server by its address and a publicly trusted certificate
 (`local-play.md` §3, fork (g)), and Let's Encrypt certifies an address only under `shortlived`: 160
 hours, and 5 certificates for one address in 7 days. Renewal falls due 53 h 20 min before the
-expiry: with waits doubling to 24 h, an authority unreachable for 32 h was next asked after it;
+expiry: with waits doubling to 24 h, an authority unreachable for 32 h is next asked after it;
 with 8 h at most, eleven asks fit. An address changes hands as a domain
 does not, so its name must not outlive one short validation: hence the 7 days, whatever an
 authority named by `--acme-directory` issues. One spelling, because the address is written into the
@@ -4339,7 +4339,7 @@ own address, and Let's Encrypt refuses the whole registry); a cap of our own on 
 (the authority's limit refills sooner than a local count could know, and failed asks back off
 instead); an `ip:` name under the world's self-signed certificate (fork (g), G4b).
 
-**Not defended.** A clock three days or more ahead renews sooner than 5 in 7 days allow, and one
-more than 53 hours behind renews after the certificate has expired. A certificate the command
+**Not defended.** A clock about three days or more ahead renews sooner than 5 in 7 days allow, and
+one more than 53 hours behind renews after the certificate has expired. A certificate the command
 cannot write to its directory is asked for again at the next start. An authority named by
 `--acme-directory` that no browser trusts still gets the name listed, as for a domain.

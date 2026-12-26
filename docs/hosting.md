@@ -218,15 +218,15 @@ The command asks the authority sparingly, and keeps count across restarts:
   is followed by none for half of what is left of its life, 24 hours at most, with a line on the
   error output.
 
-**When it fails.** A `start` with no certificate it can serve that does not obtain one is
-refused with the authority's reason, and nothing was served; a `start` within 15 minutes of such
-a failure is refused without asking again, and says when it can be. Start without `--domain` to
-serve the world under its own certificate meanwhile. A renewal that fails is written to the error
-output with the reason, the certificate held stays served, and the next attempt follows the
-spacing above. The world is never served in plaintext. A certificate that expires before a renewal
-succeeds is still served by the running command, with a line on the error output: browsers then
-warn, and the desktop app, which checks the key and not the dates, still connects. A `start` does
-not serve an expired certificate: it asks for a new one.
+**When it fails.** A `start` with no certificate it can serve that does not obtain one is refused
+with the authority's reason, and nothing was served; a `start` within 15 minutes of such a failure
+is refused without asking again, and says when it can be. Start without `--domain` and
+`--public-address` to serve the world under its own certificate meanwhile. A renewal that fails is
+written to the error output with the reason, the certificate held stays served, and the next attempt
+follows the spacing above. The world is never served in plaintext. A certificate that expires before
+a renewal succeeds is still served by the running command, with a line on the error output: browsers
+then warn, and the desktop app, which checks the key and not the dates, still connects. A `start`
+does not serve an expired certificate: it asks for a new one.
 
 **Starting again.** The certificate, the key of the account the authority knows the command by
 and the record of its orders are in `tls/acme/` in the world's directory. A `start` with the same
@@ -273,9 +273,9 @@ own key, the spacing of orders, what a failure does and the files in `tls/acme/`
   world uses fewer than two on average. Each world certifies with its own key, so three worlds
   behind one address fit and four do not. A `start` with another address or another authority, or
   with `--domain` in between, drops the kept certificate, and coming back to the address orders a
-  new one; so does a `start` after `tls/acme/` was lost. A computer whose clock runs three days or
-  more ahead renews too soon to stay within the 5, and one more than 53 hours behind renews after
-  the certificate has expired.
+  new one; so does a `start` after `tls/acme/` was lost. A computer whose clock runs about three
+  days or more ahead renews too soon to stay within the 5, and one more than 53 hours behind renews
+  after the certificate has expired.
 - **An address can pass to someone else.** While the command runs it holds a certificate for the
   address it was given, whoever answers there now. Stop it, or start it with the new address,
   when the address changes.
