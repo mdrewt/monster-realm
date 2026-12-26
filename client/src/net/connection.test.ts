@@ -1745,7 +1745,8 @@ function shellOpts(shellAccount: unknown): { opts: GateOpts; order: string[] } {
   return gateOpts({ signIn: 'shell', accountRequired: true, shellAccount });
 }
 
-const signInFailures = (opts: GateOpts): unknown[][] => opts.onSignInFailed.mock.calls;
+const signInFailures = (opts: GateOpts): unknown[][] =>
+  (opts.onSignInFailed as unknown as Mock).mock.calls;
 
 /** Take build `i` through onConnect and its applied snapshot. */
 async function applyBuild(i: number, token: string): Promise<BuildRec> {
