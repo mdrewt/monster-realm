@@ -4,6 +4,7 @@
 // driven WebView2 through msedgedriver, and WKWebView has no WebDriver server.
 
 import { type ChildProcess, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import {
   chmodSync,
   existsSync,
@@ -13,7 +14,7 @@ import {
   readFileSync,
   writeFileSync,
 } from 'node:fs';
-import { createServer } from 'node:net';
+import { type AddressInfo, createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,20 +46,22 @@ const KEY_CODES: Readonly<Record<string, string>> = {
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** A loopback port nothing listens on now. */
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
+/** Two different loopback ports that nothing listened on when they were picked. Both probes stay
+ *  open until both ports are known: the system can give a closed probe's port to the next one. */
+async function twoFreePorts(): Promise<[number, number]> {
+  const probes: Server[] = [];
+  const pick = async (): Promise<number> => {
     const probe = createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address();
-      probe.close(() =>
-        typeof address === 'object' && address !== null
-          ? resolve(address.port)
-          : reject(new Error('no port was assigned')),
-      );
-    });
-  });
+    probes.push(probe);
+    probe.listen(0, '127.0.0.1');
+    await once(probe, 'listening');
+    return (probe.address() as AddressInfo).port;
+  };
+  try {
+    return [await pick(), await pick()];
+  } finally {
+    for (const probe of probes) await new Promise((resolve) => probe.close(resolve));
+  }
 }
 
 /** The ids of the processes started with `argument` among their arguments. */
@@ -205,8 +208,7 @@ function shellWindow(session: Session, handle: string): ShellWindow {
 async function startServer(
   env: NodeJS.ProcessEnv,
 ): Promise<{ server: ChildProcess; base: string }> {
-  const port = await freePort();
-  const nativePort = await freePort();
+  const [port, nativePort] = await twoFreePorts();
   const server = spawn(
     'tauri-driver',
     ['--port', String(port), '--native-port', String(nativePort)],
