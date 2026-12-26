@@ -8770,12 +8770,7 @@ fn rb132_tier_rows() -> &'static [(&'static str, bool, bool, u64)] {
             true,
             21_504,
         ),
-        (
-            "neither row, an identity that has only joined: the newcomer",
-            false,
-            false,
-            10_752,
-        ),
+        ("neither row: the newcomer", false, false, 10_752),
     ]
 }
 
@@ -8858,10 +8853,9 @@ fn rb132_tier_selection_is_exhaustive_over_account_and_wallet() {
         newcomer, 10_752,
         "[rb132/newcomer-value]: the newcomer ceiling must be exactly 10_752 live rows, a quarter \
          of the reaper's one-window drain and 537 whole twenty-row minimum-size bundles (10_752 / \
-         20 = 537.6). It is the most the \
-         residual's named pattern, a join and then an export per identity, can ever occupy; set \
-         equal to the anonymous ceiling (R1) the tier is deleted, and a value one off it moves \
-         the threshold every never-credited guest is shed at."
+         20 = 537.6). It bounds callers with neither an account nor a wallet row; set equal to \
+         the anonymous ceiling (R1) the tier is deleted, and a value one off it moves the \
+         threshold every never-credited guest is shed at."
     );
     assert_eq!(
         newcomer,

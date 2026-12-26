@@ -1763,10 +1763,11 @@ fn rows_character(ctx: &ReducerContext, owner: Identity) -> Result<Vec<String>, 
 /// caller inside the flood-control cooldown window.
 /// it also rejects, under ONE further static reason, any caller whose bundle
 /// would take `export_bundle` past the global live-row cap — half of it for a
-/// caller with no `account` row, a quarter of it
-/// for a caller with no `player_wallet` row either, so join-only sybils are
-/// shed before anonymous players who have earned currency, and both before
-/// account holders.
+/// caller with no `account` row, so anonymous callers are shed before account
+/// holders, and a quarter of it for a caller with no `player_wallet` row either.
+/// A join's starter kit credits currency, which creates the wallet row, so an
+/// anonymous identity that has only joined is held to the half like any other
+/// anonymous player.
 #[spacetimedb::reducer]
 pub fn request_data_export(ctx: &ReducerContext) -> Result<(), String> {
     crate::access::require_rule_admits(ctx, "request_data_export")?;
@@ -1958,15 +1959,16 @@ pub(crate) const EXPORT_REAP_MAX_STAMPS_PER_TICK: usize = 16;
 // no bundle is ever partly reaped and the floor holds whatever order the window
 // arrives in; Draining a FULL store therefore takes at most 168 ticks (seven days),
 // about 165 over minimum-size bundles, so a row's worst case is two retention
-// windows, not one. THREE thresholds, one
-// count, shed in order of what the caller has invested: a caller with no account
-// row gets half, so anonymous identities can never take the account holders' half;
-// a caller with no wallet row either, a caller never credited currency, gets a
-// quarter, so join-only sybils can never take the credited anonymous players'
-// quarter (the escalation a scripted quest or trade still buys is
-// a known open residual). The bound is on ROWS, not bytes: a chunk carries up to
-// EXPORT_CHUNK_ROWS serialized rows. PRIVATE, like EXPORT_REQUEST_COOLDOWN_MS
-// above: DoS knobs, not legal figures.
+// windows, not one. THREE thresholds, one count: a caller with no account row gets
+// half, so anonymous identities can never take the account holders' half; a caller
+// with no wallet row either gets a quarter. The quarter does not hold back
+// identities that only join: a join's starter kit credits currency, which creates
+// the wallet row, so they share the anonymous half and enough of them can fill it
+// (accepted until launch: docs/DECISIONS.md, "Account deletion and data export").
+// The quarter holds the few callers never credited currency, such as one whose kit
+// did not fit under a cap. The bound is on ROWS, not bytes: a chunk carries up to
+// EXPORT_CHUNK_ROWS serialized rows. PRIVATE, like EXPORT_REQUEST_COOLDOWN_MS above:
+// DoS knobs, not legal figures.
 // ===========================================================================
 
 const EXPORT_LIVE_ROW_CAP: u64 = (EXPORT_REAP_MAX_READ_PER_TICK as u64)
