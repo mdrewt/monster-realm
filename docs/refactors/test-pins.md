@@ -53,7 +53,8 @@ A build run may add a pin file to its own file list when a measurement proves th
 unmerged slice holds the file. That spares the spec author the list and leaves the rest:
 
 - **The edits.** One overlay moves the count and the hand arithmetic of
-  `ui/contextStack.test.ts`, and the frame counts under "Frame ids".
+  `ui/contextStack.test.ts`, and the frame counts under "Frame ids". One whose shell is in
+  `client/index.html` also moves the count of static shells in `ui/overlayA11yWiring.test.ts`.
 - **The serialization.** Two slices that name the same test file never run together, and a run
   that needs a file an unmerged slice holds stops. Every slice that adds a command names
   `ui/contextStack.test.ts`.
@@ -78,7 +79,7 @@ declaration order.
 delete one id's row and its other compile-forced rows; the owner goes red both times.
 
 The tests of `ui/overlayRegistry.test.ts`, `ui/overlayA11y.test.ts`,
-`ui/overlayA11yWiring.test.ts`, `ui/a11yCopy.test.ts` and `ui/announcements.test.ts` state no
+`ui/overlayA11yWiring.test.ts`, `ui/a11yCopy.test.ts` and `ui/announcements.test.ts` assert no
 count of this fact: each derives its expected value from `OVERLAY_IDS` or the hand-written tier
 lists, or asserts its own entity.
 

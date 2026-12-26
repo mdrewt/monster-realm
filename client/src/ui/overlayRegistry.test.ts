@@ -1204,15 +1204,17 @@ describe('overlayRegistry — OVERLAY_A11Y, the a11y metadata SSOT (m23-s0, ADR-
         unconstrained += 1;
       }
     }
-    // The branch each id takes, by its OVERLAY_TIERS row, agrees with the hand-written tier lists.
+    // The number of ids on each branch, read from OVERLAY_TIERS, equals the size of the matching
+    // hand-written tier lists.
     expect(
       constrained,
-      'exactly the EXCLUSIVE_TOP and GUARD_ONLY ids are tier-constrained — a change here ' +
-        'without a corresponding OVERLAY_TIERS edit signals drift',
+      'the number of ids OVERLAY_TIERS puts in EXCLUSIVE_TOP or GUARD_ONLY must equal the ' +
+        'combined size of the hand-written lists — a mismatch means the table and lists disagree',
     ).toBe(EXPECTED_EXCLUSIVE_TOP.length + EXPECTED_GUARD_ONLY.length);
     expect(
       unconstrained,
-      'exactly the HIDE_SWITCH ids are unconstrained (box/raising/evolution)',
+      'the number of ids OVERLAY_TIERS puts in HIDE_SWITCH must equal the size of the ' +
+        'hand-written list — a mismatch means the table and the list disagree',
     ).toBe(EXPECTED_HIDE_SWITCH.length);
   });
 });
