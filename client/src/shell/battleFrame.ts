@@ -458,19 +458,30 @@ function ratingLineFor(battleId: bigint, outcome: string): ResultsInput['rating'
   return change;
 }
 
+/** The place `battleId`'s tactical row says the server healed the party at when its finish whited
+ *  out the side the player holds: the destination zone's name, else `#<zone id>`. null when the
+ *  row holds no whiteout for that side. Nothing else decides it, the outcome included. */
+function whiteoutPlaceFor(battleId: bigint, mySide: RuleSide): string | null {
+  const row = store.tacticalBattle(battleId);
+  const zone = mySide === 'A' ? row?.whiteoutZoneA : row?.whiteoutZoneB;
+  return zone === undefined ? null : (store.zoneName(zone) ?? `#${zone}`);
+}
+
 /** The results panel and its view model from the RAW anchor (bt-12, BT12.4): the raw side decides
- *  won / lost, the transcript's Awards and RecruitResult lines are folded per unit. Builds the panel on
- *  first use. null when the anchor is not terminal — the frame then keeps its current owner. */
+ *  won / lost, the transcript's Awards and RecruitResult lines are folded per unit, and the tactical
+ *  row says whether the server whited the player out. Builds the panel on first use. null when the
+ *  anchor is not terminal — the frame then keeps its current owner. */
 function buildResultsPanel(
   battleId: bigint,
 ): { readonly kind: 'results'; readonly view: ResultsPanel; readonly vm: ResultsVM } | null {
   if (battleMount === undefined) return null;
   const raw = store.latestPlayerBattle(identity);
   if (raw === undefined || raw.battleId !== battleId) return null;
+  const mySide: RuleSide = raw.playerIdentity === identity ? 'A' : 'B';
   const vm = resultsVM({
     battleId,
     outcome: raw.outcome,
-    mySide: raw.playerIdentity === identity ? 'A' : 'B',
+    mySide,
     units: store.battleUnits(battleId),
     events: store.battleEvents(battleId),
     monsterName: (monsterId) => {
@@ -479,6 +490,7 @@ function buildResultsPanel(
     },
     speciesName: (speciesId) => store.species(speciesId)?.name ?? `#${speciesId}`,
     rating: ratingLineFor(battleId, raw.outcome),
+    whiteoutPlace: whiteoutPlaceFor(battleId, mySide),
   });
   if (vm === null) return null;
   resultsPanel ??= new ResultsPanel(battleMount, {

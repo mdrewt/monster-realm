@@ -446,7 +446,8 @@ pub(crate) fn whiteout_destination(defs: &[HealLocationDef], zone: u32) -> Reloc
 
 /// The whiteout, asked for the identity of each side of a battle that has just finished
 /// (`tactics::finish`, after the HP write-back): `white_out_if_fainted_onto` over the shipped
-/// heal locations. Content that fails to load is logged and read as no heal location.
+/// heal locations, and its answer. Content that fails to load is logged and read as no heal
+/// location.
 pub(crate) fn white_out_if_fainted(ctx: &ReducerContext, player: Identity) -> Option<Relocation> {
     let heal_locations = match crate::content_cache::cached_heal_locations() {
         Ok(defs) => defs.as_slice(),
@@ -466,10 +467,11 @@ pub(crate) fn white_out_if_fainted(ctx: &ReducerContext, player: Identity) -> Op
 /// `whiteout_destination(heal_locations, zone)` for the zone the character stands in
 /// (`movement::request_relocation`).
 ///
-/// Nothing happens for an identity with a conscious party monster, with no party (the wild
-/// side's identity owns no monster) or with no character in the game. The party is the
-/// stored one, whether a monster fought in the battle or not; Storage is neither counted nor
-/// healed. Never fails: a heal that errors is logged and the relocation is still asked for.
+/// Answers the destination it asked for, and `None` when it whited nobody out: an identity
+/// with a conscious party monster, with no party (the wild side's identity owns no monster) or
+/// with no character in the game. The party is the stored one, whether a monster fought in
+/// the battle or not; Storage is neither counted nor healed. Never fails: a heal that errors
+/// is logged, the relocation is still asked for and the destination is still answered.
 pub(crate) fn white_out_if_fainted_onto(
     ctx: &ReducerContext,
     player: Identity,
@@ -502,7 +504,7 @@ pub(crate) fn white_out_if_fainted_onto(
         to.tile_x,
         to.tile_y
     );
-    None // RED-STUB
+    Some(to)
 }
 
 // ===========================================================================

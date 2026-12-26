@@ -903,9 +903,11 @@ fn store(
 ///
 /// Last, whatever the `Close` kind, each of the anchor's two identities whose stored party
 /// holds no conscious monster whites out (`raising::white_out_if_fainted`: a free full heal and
-/// a relocation to a heal location, applied by the zone tick). The trigger is the party, not
-/// the outcome: the write-back of a settled close and the unit HP a fallback close writes can
-/// both leave a party with nothing standing. A finish with no anchor names nobody.
+/// a relocation to a heal location, applied by the zone tick), and the tactical row records the
+/// destination's zone for that side (`whiteout_zone_a`, `whiteout_zone_b`), which is how that
+/// player's client learns of it. The trigger is the party, not the outcome: the write-back of a
+/// settled close and the unit HP a fallback close writes can both leave a party with nothing
+/// standing. A finish with no anchor names nobody.
 fn finish(
     ctx: &ReducerContext,
     anchor: Option<Battle>,
@@ -990,8 +992,15 @@ fn finish(
     arm_gc(ctx, battle_id, now_ms.saturating_add(GC_DELAY_MS));
     // The whiteout, last: it reads the party as the write-back above left it.
     if let Some(anchor) = &anchor {
-        for participant in [anchor.player_identity, anchor.opponent_identity] {
-            let _ = crate::raising::white_out_if_fainted(ctx, participant);
+        let zone_of = |who| crate::raising::white_out_if_fainted(ctx, who).map(|to| to.zone_id);
+        let whiteout_zone_a = zone_of(anchor.player_identity);
+        let whiteout_zone_b = zone_of(anchor.opponent_identity);
+        if whiteout_zone_a.is_some() || whiteout_zone_b.is_some() {
+            ctx.db.battle_tactical().battle_id().update(BattleTactical {
+                whiteout_zone_a,
+                whiteout_zone_b,
+                ..tactical
+            });
         }
     }
 }

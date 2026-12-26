@@ -1529,10 +1529,11 @@ pub struct DeployPick {
 
 /// PRIVATE per-battle tactical state (design §8.1 `battle_tactical`), keyed
 /// 1:1 by the `battle` anchor. `map_id` carries a btree index (the schema
-/// eval's zoning rule: a map column is a key or an index). The three trailing
-/// columns are the persistence manifest bt-3 measured beyond §8.1
-/// (`tactics::queue::TacticalBattle`): the clock pad accumulated since the last
-/// `Waiting`, and the adjudication's cumulative attack damage per side.
+/// eval's zoning rule: a map column is a key or an index). `pending_pad_ms` and
+/// the two `attack_damage_dealt` columns are the persistence manifest bt-3
+/// measured beyond §8.1 (`tactics::queue::TacticalBattle`): the clock pad
+/// accumulated since the last `Waiting`, and the adjudication's cumulative
+/// attack damage per side.
 #[derive(Clone, PartialEq)]
 #[spacetimedb::table(accessor = battle_tactical)]
 pub struct BattleTactical {
@@ -1552,8 +1553,13 @@ pub struct BattleTactical {
     pub pending_pad_ms: u32,
     pub attack_damage_dealt_a: u32,
     pub attack_damage_dealt_b: u32,
+    /// The zone side A's player was sent to when this battle's finish whited them
+    /// out (`tactics::finish`, from `raising::white_out_if_fainted`); `None` when
+    /// it did not. A participant reads only the column of the side they hold
+    /// (`my_tactical_battle`).
     #[default(None)]
     pub whiteout_zone_a: Option<u32>,
+    /// `whiteout_zone_a` for side B's player.
     #[default(None)]
     pub whiteout_zone_b: Option<u32>,
 }
@@ -1779,14 +1785,15 @@ pub struct PlayerFormation {
     pub monster_ids: Vec<u64>,
 }
 
-/// Every battle the caller is a side of, each exactly once: the `my_battle`
-/// scan pair (two point reads over `battle`'s identity indexes; the trailing
-/// filter is the practice-battle dedup, see `my_battle`). The four participant
+/// Every battle the caller is a side of, each exactly once, with the side the
+/// caller holds: the `my_battle` scan pair (two point reads over `battle`'s
+/// identity indexes; the trailing filter is the practice-battle dedup, see
+/// `my_battle`, so a practice battle is held as side A). The four participant
 /// views below key their per-battle point reads on this list and nothing else.
 /// The zero identity (a wild battle's opponent column) and the deletion
 /// tombstone are not callers: they would otherwise match every wild or every
 /// anonymised battle, so they get nothing.
-fn participant_battle_ids(ctx: &spacetimedb::ViewContext) -> Vec<u64> {
+fn participant_sides(ctx: &spacetimedb::ViewContext) -> Vec<(u64, SideRow)> {
     let sender = ctx.sender();
     if sender == Identity::ZERO || sender == crate::TOMBSTONE_IDENTITY {
         return Vec::new();
@@ -1795,26 +1802,51 @@ fn participant_battle_ids(ctx: &spacetimedb::ViewContext) -> Vec<u64> {
         .battle()
         .player_identity()
         .filter(sender)
-        .map(|b| b.battle_id)
+        .map(|b| (b.battle_id, SideRow::A))
         .chain(
             ctx.db
                 .battle()
                 .opponent_identity()
                 .filter(sender)
                 .filter(move |b| b.player_identity != sender)
-                .map(|b| b.battle_id),
+                .map(|b| (b.battle_id, SideRow::B)),
         )
         .collect()
 }
 
+/// The battle ids of `participant_sides`.
+fn participant_battle_ids(ctx: &spacetimedb::ViewContext) -> Vec<u64> {
+    participant_sides(ctx)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
+}
+
 /// Participant read path for `battle_tactical`: the tactical row of every
-/// battle the caller is a side of. THIS BODY is the whole boundary.
+/// battle the caller is a side of, each as `tactical_as_seen_by_side` hands it
+/// to the side the caller holds. THIS BODY and `tactical_as_seen_by_side` are
+/// the whole boundary.
 #[spacetimedb::view(accessor = my_tactical_battle, public)]
 fn my_tactical_battle(ctx: &spacetimedb::ViewContext) -> Vec<BattleTactical> {
-    participant_battle_ids(ctx)
+    participant_sides(ctx)
         .into_iter()
-        .filter_map(|id| ctx.db.battle_tactical().battle_id().find(id))
+        .filter_map(|(id, own)| {
+            let row = ctx.db.battle_tactical().battle_id().find(id)?;
+            Some(tactical_as_seen_by_side(row, own))
+        })
         .collect()
+}
+
+/// The tactical `row` as the participant holding side `own` receives it: the
+/// other side's whiteout column is `None`. Whether the other player's stored
+/// party has nothing standing is not match state (the party holds monsters
+/// that did not fight). A wire-only copy: the stored row keeps both columns.
+fn tactical_as_seen_by_side(mut row: BattleTactical, own: SideRow) -> BattleTactical {
+    match own {
+        SideRow::A => row.whiteout_zone_b = None,
+        SideRow::B => row.whiteout_zone_a = None,
+    }
+    row
 }
 
 /// Participant read path for `battle_unit`: BOTH sides' units of every battle

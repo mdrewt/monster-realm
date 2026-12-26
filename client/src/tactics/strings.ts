@@ -364,6 +364,8 @@ export const resultsRating = (before: number, after: number): string => {
 export const resultsRatingNew = (after: number): string =>
   tf('tactics.results.ratingNew', { after });
 /** Why the battle ended when a reason applied (the adjudication tuple's step, or a forfeit). */
+export const resultsWhiteout = (place: string): string => tf('tactics.results.whiteout', { place });
+
 export function resultsEndHow(reason: EndHowReason): string {
   switch (reason) {
     case 'adjudicatedHpPercent':

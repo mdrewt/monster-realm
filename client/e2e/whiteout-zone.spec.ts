@@ -7,7 +7,7 @@ import {
   test,
 } from '@playwright/test';
 import type { Stack } from '../src/ui/contextStack';
-import { t } from '../src/ui/i18n/resolver';
+import { t, tf } from '../src/ui/i18n/resolver';
 import {
   awaitTacticalActive,
   closeAll,
@@ -37,7 +37,8 @@ import { ownerSql, sqlRows } from './stdb';
 
 // whiteout-zone.spec.ts: a wild battle lost in zone 1. The whiteout puts the player on the healer's
 // tile in zone 0, and the lost battle's results stay on screen across that zone change until they
-// are continued (wr261225-c.1). Once continued, a later zone change does not bring them back
+// are continued (wr261225-c.1), and they say that the player whited out and where the party was
+// healed (wr261225-d.1). Once continued, a later zone change does not bring them back
 // (wr261225-c.3).
 //
 // ROUTE. Zone 0's column x=1 to its warp (1,5), which lands on zone 1's (1,5); up column x=1 to
@@ -65,6 +66,8 @@ const SEED_HP = 1;
 const WARP: Tile = { x: 1, y: 5 };
 /** The one heal location (game-core/content/heal_locations), in zone 0. */
 const HEALER: Tile = { x: 8, y: 3 };
+/** Zone 0's display name in the shipped content (`game-core/content/zones`). */
+const ZONE_0_NAME = 'Verdant Hollow';
 /** The floor end of zone 1's grass shuttle; one step East of it is tall grass. */
 const SHUTTLE: Tile = { x: 1, y: 2 };
 const MAX_WALK_STEPS = 160;
@@ -287,8 +290,11 @@ async function lastSeen(p: Page): Promise<string> {
 
 /** Waits for ONE moment at which the results panel is on screen, zone 0 is drawn, the character
  *  stands on the healer's tile and the outcome is the top frame over the world. Returns the
- *  panel's title at that moment. One in-page read: the panel is up for seconds only. */
-async function resultsOverTheNewZone(p: Page): Promise<string> {
+ *  panel's title and its whiteout line (null when it has none) at that moment. One in-page read:
+ *  the panel is up for seconds only. */
+async function resultsOverTheNewZone(
+  p: Page,
+): Promise<{ readonly title: string; readonly whiteout: string | null }> {
   const timeout = RESULTS_SHOW_MS + RELOCATION_MS;
   const seen = await p
     .waitForFunction(
@@ -303,12 +309,16 @@ async function resultsOverTheNewZone(p: Page): Promise<string> {
         if (g.stack.length !== 2 || g.stack[0].kind !== 'world') return null;
         if (top.kind !== 'screen' || top.id !== 'battleView') return null;
         const title = panel.querySelector('[data-testid="battle-title"]');
-        return { title: (title?.textContent ?? '').trim() };
+        const whiteout = panel.querySelector('[data-line="whiteout"]');
+        return {
+          title: (title?.textContent ?? '').trim(),
+          whiteout: whiteout?.textContent ?? null,
+        };
       },
       { results: TACTICS.results, x: HEALER.x, y: HEALER.y },
       { timeout },
     )
-    .then((h) => h.jsonValue() as Promise<{ title: string }>)
+    .then((h) => h.jsonValue() as Promise<{ title: string; whiteout: string | null }>)
     .catch(async (err: unknown) => {
       throw new Error(
         `[wr261225-c.1] the lost battle's results panel was never on screen with zone 0 drawn and ` +
@@ -316,7 +326,7 @@ async function resultsOverTheNewZone(p: Page): Promise<string> {
           `${await lastSeen(p)}: ${(err as Error).message}`,
       );
     });
-  return seen.title;
+  return seen;
 }
 
 test.describe
@@ -368,8 +378,11 @@ test.describe
       }
       expect(lost, `the party fainted in one of ${MAX_BATTLES} battles`).toBe(true);
 
-      const title = await resultsOverTheNewZone(page);
-      expect(title, 'the panel names the defeat').toBe(t('battle.outcome.defeat'));
+      const panel = await resultsOverTheNewZone(page);
+      expect(panel.title, 'the panel names the defeat').toBe(t('battle.outcome.defeat'));
+      expect(panel.whiteout, 'the panel says the party whited out and names zone 0').toBe(
+        tf('tactics.results.whiteout', { place: ZONE_0_NAME }),
+      );
 
       await expect
         .poll(async () => (await readWorld(page)).stackLength, {

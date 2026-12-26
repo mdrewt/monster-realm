@@ -618,6 +618,7 @@ export type MessageId =
   | 'tactics.results.monster'
   | 'tactics.results.currency'
   | 'tactics.results.recruited'
+  | 'tactics.results.whiteout'
   | 'tactics.players.label'
   | 'tactics.clock.ring'
   | 'tactics.clock.strikes'
@@ -927,6 +928,7 @@ export interface MessageParams {
   };
   readonly 'tactics.results.currency': { readonly amount: bigint };
   readonly 'tactics.results.recruited': { readonly name: string };
+  readonly 'tactics.results.whiteout': { readonly place: string };
   // bt-15 increment B: the clock ring's seconds, a player's strike pips, and the rating lines (the
   // delta is pre-formatted SIGNED text: `+16` / `-16` / `+0`).
   readonly 'tactics.clock.ring': { readonly s: number };

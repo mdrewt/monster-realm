@@ -1,5 +1,4 @@
 {
-  "consolidation": "wr261204-z",
   "guest_claim_reaper_schedule": {
     "pk": "scheduled_id",
     "visibility": "private",
@@ -1133,7 +1132,9 @@
       "tie_priority_side": "SideRow",
       "pending_pad_ms": "u32",
       "attack_damage_dealt_a": "u32",
-      "attack_damage_dealt_b": "u32"
+      "attack_damage_dealt_b": "u32",
+      "whiteout_zone_a": "Option<u32>",
+      "whiteout_zone_b": "Option<u32>"
     },
     "order": [
       "battle_id",
@@ -1149,9 +1150,14 @@
       "tie_priority_side",
       "pending_pad_ms",
       "attack_damage_dealt_a",
-      "attack_damage_dealt_b"
+      "attack_damage_dealt_b",
+      "whiteout_zone_a",
+      "whiteout_zone_b"
     ],
-    "defaults": [],
+    "defaults": [
+      "whiteout_zone_a",
+      "whiteout_zone_b"
+    ],
     "unique": [],
     "indexes": [
       "map_id"

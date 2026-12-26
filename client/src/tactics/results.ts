@@ -4,7 +4,9 @@
 // `shouldAutoContinue` (ui/battlePolicy.ts) on the frame clock — this panel keeps no clock. bt-15
 // increment B (BT15.3): the adjudication reason read off the transcript's LAST `BattleEnd` event (`how`)
 // leads the list, and the PvP rating change the shell hands in (`ResultsInput.rating`: the before it
-// snapshotted, the after from the profile) closes it; both lines are absent when none applied. A
+// snapshotted, the after from the profile) follows the rewards; both lines are absent when none
+// applied. The whiteout line closes the list when the server whited the player out
+// (`ResultsInput.whiteoutPlace`), whatever the outcome. A
 // constructed overlay root on the shared `battleView` overlay id (the ui/battleView.ts header's a11y
 // wiring; main.ts keeps the battle views mutually exclusive). Compute-then-write: an equal VM writes
 // no DOM, so a focused Continue keeps its focus across a batch; the list and the button are built once.
@@ -39,6 +41,10 @@ export interface ResultsInput {
   /** bt-15: the PvP rating change (`before` null for a first rated game); null when none applies
    *  (wild, practice, an unrated end, no baseline seen) — the shell decides (`ratingChange`). */
   readonly rating: { readonly before: number | null; readonly after: number } | null;
+  /** The place the party was healed at when the server whited this player out at this battle's
+   *  finish; null when it did not. The shell reads it off the battle's tactical row
+   *  (`whiteoutPlaceFor`); it is never derived from the outcome. */
+  readonly whiteoutPlace: string | null;
 }
 export interface ResultsVM {
   readonly battleId: bigint;
@@ -58,6 +64,8 @@ export interface ResultsVM {
   readonly rating: { readonly before: number | null; readonly after: number } | null;
   /** bt-15: the reason line, from the LAST `BattleEnd` event; null when no reason applies. */
   readonly endHow: EndHowReason | null;
+  /** The whiteout line's place, carried from the input unchanged. */
+  readonly whiteoutPlace: string | null;
 }
 
 /** The results line a `BattleEnd.how` earns, or null (an exhaustive map: a new variant must decide). */
@@ -167,6 +175,7 @@ export function resultsVM(input: ResultsInput): ResultsVM | null {
     currency,
     rating: input.rating,
     endHow,
+    whiteoutPlace: input.whiteoutPlace,
   };
 }
 
@@ -176,7 +185,7 @@ export interface ResultsPanelDeps {
 }
 
 function line(
-  kind: 'endHow' | 'monster' | 'recruit' | 'currency' | 'rating' | 'none',
+  kind: 'endHow' | 'monster' | 'recruit' | 'currency' | 'rating' | 'whiteout' | 'none',
   text: string,
 ): HTMLElement {
   const li = document.createElement('li');
@@ -252,6 +261,9 @@ export class ResultsPanel {
           ? s.resultsRatingNew(rating.after)
           : s.resultsRating(rating.before, rating.after);
       lines.push(line('rating', text));
+    }
+    if (vm.whiteoutPlace !== null) {
+      lines.push(line('whiteout', s.resultsWhiteout(vm.whiteoutPlace)));
     }
     if (lines.length === 0) lines.push(line('none', s.resultsNone()));
     this.#listEl.replaceChildren(...lines);

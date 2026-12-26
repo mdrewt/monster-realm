@@ -279,7 +279,8 @@ export class ServerClock {
     }
   }
 
-  /** Forget every remembered clock id (a reconnect: the next rows are a snapshot); the offset stays. */
+  /** Forget every remembered clock id; the offset stays. A reconnect calls it (the next rows are a
+   *  snapshot); a zone switch does not, because a battle's rows carry across it. */
   forgetWindows(): void {
     this.#seen.clear();
   }

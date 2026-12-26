@@ -1942,6 +1942,11 @@ export const CATALOG_FR: Catalog = Object.freeze({
   // @desc: The results line for a wild recruited during the battle; {name} is its species name. One
   // short exclamation.
   'tactics.results.recruited': (p) => `${p.name} rejoint votre équipe !`,
+  // @desc: The results line shown when the server whited the player out at the battle's end: the
+  // whole party had fainted, so it was healed and the player was moved to a healer; {place} is the
+  // name of the zone that healer is in. One sentence, no full stop.
+  'tactics.results.whiteout': (p) =>
+    `Vous êtes hors de combat — votre équipe a été soignée à ${p.place}`,
   // @desc: Accessible name of the strip under the turn bar that names both PvP players with their
   // strike pips. One word.
   'tactics.players.label': 'Joueurs',
