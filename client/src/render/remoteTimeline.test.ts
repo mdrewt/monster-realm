@@ -1027,14 +1027,33 @@ describe('RemoteWatcher: change events', () => {
     expect(back.d.y).toBeLessThanOrEqual(1);
   });
 
-  it('a `from` 2 tiles from the drawn position places the remote on `from` facing prevDir [wr261204-y2.3]', () => {
+  it('an event 2 tiles ahead whose steps are not due draws no placing: both steps are walked from their dates, then the change is drawn [rb-173 C2.1 due]', () => {
     const w = new RemoteWatcher(OPTS);
     w.row(row(0, 1, { held: false, slotMs: 0 }));
     w.draw({ renderTimeMs: 100, walkable: always });
     w.event(ev('Turn', 2, 1, 1000, { dir: 'North' }));
-    const d = w.draw({ renderTimeMs: 200, walkable: always });
-    expect(d.why.branch).toBe('place');
-    expect([d.x, d.y, d.facing]).toEqual([2, 1, 'East']);
+    const drawn = drawFrames(w, 205, 1400);
+    const first = drawn[0]?.d ?? last(drawn).d;
+    for (const [from, to, slot] of [
+      [0, 1, 1000 - 400],
+      [1, 2, 1000 - 200],
+    ] as const) {
+      const step = moveIn(first, (m) => isStep(m, from, to), `step ${from} to ${to}`);
+      expect([step.slotMs, step.startMs, step.durationMs, step.compressed]).toEqual([
+        slot,
+        slot,
+        200,
+        false,
+      ]);
+    }
+    let x = 0;
+    for (const f of drawn) {
+      expect(f.d.why.branch, `at ${f.t}`).not.toBe('place');
+      expect(f.d.x, `x at ${f.t}`).toBeGreaterThanOrEqual(x - EPS);
+      expect(f.d.facing, `facing at ${f.t}`).toBe(f.t < 1000 ? 'East' : 'North');
+      x = f.d.x;
+    }
+    expect([last(drawn).d.x, last(drawn).d.y]).toEqual([2, 1]);
   });
 });
 
@@ -1080,6 +1099,215 @@ describe('RemoteWatcher: change events at their edges', () => {
     expect(d.why.stamps.eventAcceptedAtMs).toBeNull();
     w.event(ev('Move', 0, 0, 100));
     expect(drawAt(w, 10).why.stamps.eventFromSlotMs).toBe(100);
+  });
+});
+
+/** A remote at rest on (0,1), not held, its slot 0 long over, drawn once at 100. */
+function atRest(o: Partial<WatcherRow> = {}): RemoteWatcher {
+  const w = new RemoteWatcher(OPTS);
+  w.row(row(0, 1, { held: false, slotMs: 0, ...o }));
+  drawAt(w, 100);
+  return w;
+}
+
+/** Each known step of a frame: from x, to x, slot, start, duration, compressed. */
+const stepsOf = (
+  d: WatcherDraw,
+): [number, number, number, number | null, number | null, boolean][] =>
+  d.why.knownMoves
+    .filter((m) => m.kind === 'step')
+    .map((m) => [m.fromX, m.toX, m.slotMs, m.startMs, m.durationMs, m.compressed]);
+
+/** No frame is a placing or moves back West, starting from `fromX`. */
+function expectWalkedEast(drawn: readonly Drawn[], fromX: number): void {
+  let x = fromX;
+  for (const f of drawn) {
+    expect(f.d.why.branch, `at ${f.t}`).not.toBe('place');
+    expect(f.d.x, `x at ${f.t}`).toBeGreaterThanOrEqual(x - EPS);
+    x = f.d.x;
+  }
+}
+
+describe('RemoteWatcher: an event with `from` at the known tile or ahead along prevDir', () => {
+  it('a stop 2 tiles ahead first drawn with both steps due places the remote on `from` facing prevDir, no move left [rb-173 C2.1 due]', () => {
+    const w = atRest({ facing: 'North' });
+    w.event(ev('StopReleased', 2, 1, 1000));
+    const d = drawAt(w, 1000);
+    expect(d.why.branch).toBe('place');
+    expect([d.x, d.y, d.facing]).toEqual([2, 1, 'East']);
+    expect(d.why.knownMoves).toEqual([]);
+  });
+
+  it('a stop 2 tiles ahead first drawn 1 ms before the second step is due is not placed on that frame [rb-173 C2.1 due]', () => {
+    const w = atRest();
+    w.event(ev('StopReleased', 2, 1, 1000));
+    const d = drawAt(w, 999);
+    expect(d.why.branch).not.toBe('place');
+    expect([d.x, d.y]).toEqual([0, 1]);
+  });
+
+  it('an event from a known tile 2 tiles from the drawn position, its steps not due, places nothing: the steps are walked from their dates [rb-173 C2.1 due]', () => {
+    const w = atRest();
+    w.row(row(2, 1, { held: false, slotMs: 2000, writtenAtMs: 1000 }));
+    drawAt(w, 1005);
+    w.event(ev('Turn', 2, 1, 2200, { dir: 'North' }));
+    const drawn = drawFrames(w, 1010, 2600);
+    expect(stepsOf(drawn[0]?.d ?? last(drawn).d)).toEqual([
+      [0, 1, 1800, 1800, 200, false],
+      [1, 2, 2000, 2000, 200, false],
+    ]);
+    expectWalkedEast(drawn, 0);
+    expect([last(drawn).d.x, last(drawn).d.y, last(drawn).d.facing]).toEqual([2, 1, 'North']);
+  });
+
+  it('a withdrawal under way is drawn to its end, and the first frame from there places the remote on a due `from` 2 tiles off its line [rb-173 C2.1 due]', () => {
+    const { w, mid } = impliedHalfway();
+    expect(mid.x).toBe(1.5);
+    w.event(ev('StopReleased', 1, -1, 1300, { dir: 'North', prevDir: 'North' }));
+    const drawn = drawFrames(w, 1300 + FRAME_60, 1700);
+    const withdraw = moveIn(drawn[0]?.d ?? last(drawn).d, (m) => m.kind === 'withdraw', 'withdraw');
+    const end = (withdraw.startMs ?? Number.NaN) + (withdraw.durationMs ?? Number.NaN);
+    expect(end).toBeCloseTo(1300 + FRAME_60 + 100, 6);
+    const back = drawn.filter((f) => f.t < end - EPS);
+    expect(back.length).toBeGreaterThan(3);
+    let x = mid.x;
+    for (const f of back) {
+      expect([f.d.why.branch, f.d.y], `at ${f.t}`).toEqual(['withdraw', 1]);
+      expect(f.d.x, `x at ${f.t}`).toBeLessThanOrEqual(x + EPS);
+      expect(f.d.x, `x at ${f.t}`).toBeGreaterThanOrEqual(1 - EPS);
+      x = f.d.x;
+    }
+    const landed = firstWhere(drawn, (t) => t >= end - EPS).d;
+    expect(landed.why.branch).toBe('place');
+    expect([landed.x, landed.y, landed.facing]).toEqual([1, -1, 'North']);
+  });
+
+  it('an event 5 tiles ahead with no step due places nothing: each step is dated 200 ms before the next, back from fromSlotMs [rb-173 C2.1 due]', () => {
+    const w = atRest();
+    w.event(ev('StopReleased', 5, 1, 2000));
+    const drawn = drawFrames(w, 205, 2300);
+    expect(stepsOf(drawn[0]?.d ?? last(drawn).d)).toEqual([
+      [0, 1, 1000, 1000, 200, false],
+      [1, 2, 1200, 1200, 200, false],
+      [2, 3, 1400, 1400, 200, false],
+      [3, 4, 1600, 1600, 200, false],
+      [4, 5, 1800, 1800, 200, false],
+    ]);
+    expectWalkedEast(drawn, 0);
+    expect([last(drawn).d.x, last(drawn).d.y]).toEqual([5, 1]);
+  });
+
+  it('an event 5 tiles ahead first drawn with 3 steps due places the remote on the third tile and walks the rest [rb-173 C2.1 due]', () => {
+    const w = atRest();
+    w.event(ev('StopReleased', 5, 1, 2000));
+    const d = drawAt(w, 1700);
+    expect(d.why.branch).toBe('place');
+    expect([d.x, d.y]).toEqual([3, 1]);
+    // The step slotted 1600 is drawn 1700–1880, the one slotted 1800 after it, 1880–2060.
+    for (const [t, x] of [
+      [1790, 3.5],
+      [1970, 4.5],
+      [2100, 5],
+    ] as const) {
+      const f = drawAt(w, t);
+      expect(f.why.branch, `at ${t}`).not.toBe('place');
+      expect(f.x, `x at ${t}`).toBeCloseTo(x, 9);
+    }
+  });
+
+  it('an event 3 tiles ahead of the known tile confirms the implied step and places nothing while its steps are not due [rb-173 C2.1 due]', () => {
+    const { w, mid } = impliedHalfway();
+    expect(mid.x).toBe(1.5);
+    w.event(ev('Turn', 4, 1, 1800, { dir: 'North' }));
+    const drawn = drawFrames(w, 1300 + FRAME_60, 2200);
+    const first = drawn[0]?.d ?? last(drawn).d;
+    const confirmed = moveIn(first, (m) => isStep(m, 1, 2), 'confirmed step');
+    expect([confirmed.implied, confirmed.startMs]).toEqual([false, 1200]);
+    expect(moveIn(first, (m) => isStep(m, 2, 3), 'second step').startMs).toBe(1400);
+    expect(moveIn(first, (m) => isStep(m, 3, 4), 'third step').startMs).toBe(1600);
+    expectWalkedEast(drawn, mid.x);
+    expect([last(drawn).d.x, last(drawn).d.y, last(drawn).d.facing]).toEqual([4, 1, 'North']);
+  });
+});
+
+describe('RemoteWatcher: the moves left after a placing where due', () => {
+  it.each<['Move' | 'Turn', number, number]>([
+    ['Move', 0.9 * STEP_MS, 1],
+    ['Turn', 0.9 * TURN_MS, 0],
+  ])('a %s after two due steps starts on the frame that places the remote at the end of a withdrawal [rb-173 C2.1 due]', (kind, durationMs, tiles) => {
+    const { w } = impliedHalfway();
+    w.event(ev(kind, 1, -1, 1300, { dir: 'East', prevDir: 'North' }));
+    const drawn = drawFrames(w, 1300 + FRAME_60, 1500);
+    const i = drawn.findIndex((f) => f.d.why.branch === 'place');
+    const placed = drawn[i];
+    const next = drawn[i + 1];
+    if (placed === undefined || next === undefined) throw new Error('no placing frame');
+    // The withdrawal is drawn for 100 ms from the first frame.
+    expect(placed.t).toBeCloseTo(1300 + FRAME_60 + 100, 6);
+    expect([placed.d.x, placed.d.y]).toEqual([1, -1]);
+    const change = moveIn(placed.d, (m) => m.slotMs === 1300, 'the change');
+    expect(change.startMs ?? Number.NaN).toBeCloseTo(placed.t, 6);
+    expect(change.durationMs ?? Number.NaN).toBeCloseTo(durationMs, 9);
+    expect(change.compressed).toBe(true);
+    expect([next.d.y, next.d.facing, next.d.why.branch]).toEqual([-1, 'East', 'known']);
+    expect(next.d.x).toBeCloseTo(1 + (tiles * FRAME_60) / durationMs, 6);
+  });
+
+  it('a row`s step left by a later frame`s placing starts on that frame, not behind the skipped steps [rb-173 C2.1 due]', () => {
+    const w = atRest();
+    w.row(row(3, 1, { held: false, slotMs: 1000, writtenAtMs: 990 }));
+    // At 999 one step (slotted 600) is due; from 1000 the second (slotted 800) is too.
+    expect(drawAt(w, 999).why.branch).not.toBe('place');
+    const d = drawAt(w, 1010);
+    expect(d.why.branch).toBe('place');
+    expect([d.x, d.y]).toEqual([2, 1]);
+    const left = moveIn(d, (m) => isStep(m, 2, 3), 'step 2 to 3');
+    expect([left.startMs, left.compressed]).toEqual([1010, true]);
+    expect(left.durationMs ?? Number.NaN).toBeCloseTo(0.9 * STEP_MS, 9);
+    expect(drawAt(w, 1100).x).toBeCloseTo(2.5, 9);
+  });
+
+  it('a step left by a placing before its slot is walked on its slot over the full 200 ms [rb-173 C2.1 due]', () => {
+    const w = atRest();
+    w.row(row(2, 1, { held: false, slotMs: 800, writtenAtMs: 790 }));
+    w.row(row(3, 1, { held: false, slotMs: 1300, writtenAtMs: 990 }));
+    // Behind the two late steps, the third would start at 1359.
+    expect(drawAt(w, 999).why.branch).not.toBe('place');
+    const d = drawAt(w, 1010);
+    expect(d.why.branch).toBe('place');
+    expect([d.x, d.y]).toEqual([2, 1]);
+    expect(stepsOf(d)).toEqual([[2, 3, 1300, 1300, 200, false]]);
+    expect(drawAt(w, 1290).x).toBe(2);
+    expect(drawAt(w, 1400).x).toBeCloseTo(2.5, 9);
+  });
+});
+
+describe('RemoteWatcher: an event with `from` behind the known tile or off the line of prevDir', () => {
+  it.each<[string, number, number]>([
+    ['1 tile behind the known tile', 4, 1],
+    ['3 tiles behind the known tile', 2, 1],
+    ['1 tile from the known tile, perpendicular to prevDir', 5, 2],
+    ['diagonal to the known tile', 6, 2],
+  ])('a `from` %s, dated far ahead, places the remote on it on the next frame, facing prevDir [rb-173 C2.1 at once]', (_name, fromX, fromY) => {
+    const w = new RemoteWatcher(OPTS);
+    w.row(row(5, 1, { held: false, facing: 'North', slotMs: 0 }));
+    drawAt(w, 100);
+    w.event(ev('Turn', fromX, fromY, 5000, { dir: 'South' }));
+    const d = drawAt(w, 200);
+    expect(d.why.branch).toBe('place');
+    expect([d.x, d.y, d.facing]).toEqual([fromX, fromY, 'East']);
+    expect(kindsAndSlots(d)).toEqual([['turn', 5000]]);
+  });
+
+  it('a `from` behind the known tile and 1 tile ahead of the drawn position places the remote on it on the next frame [rb-173 C2.1 at once]', () => {
+    const w = atRest();
+    w.row(row(2, 1, { held: false, slotMs: 2000, writtenAtMs: 1000 }));
+    expect(drawAt(w, 1005).x).toBe(0);
+    w.event(ev('Turn', 1, 1, 5000, { dir: 'South' }));
+    const d = drawAt(w, 1010);
+    expect(d.why.branch).toBe('place');
+    expect([d.x, d.y, d.facing]).toEqual([1, 1, 'East']);
+    expect(kindsAndSlots(d)).toEqual([['turn', 5000]]);
   });
 });
 
@@ -2794,6 +3022,77 @@ describe('RemoteWatcher: the leave event', () => {
     w.event(leaveAt(1500, { acceptedAtMs: 1450 }));
     const d = drawAt(w, 1300, AT_DOOR);
     expect([d.why.stamps.eventFromSlotMs, d.why.stamps.eventAcceptedAtMs]).toEqual([1500, 1450]);
+  });
+});
+
+/** The three ways a remote leaves, each dated 5000: past every frame drawn below. */
+const LEFT_BY: readonly [string, (w: RemoteWatcher) => void][] = [
+  ['leave(atMs)', (w) => w.leave(5000)],
+  ['a row of another zone', (w) => w.row(otherZoneRow(5000))],
+  ['a Leave event', (w) => w.event(leaveAt(5000))],
+];
+
+describe('RemoteWatcher: a change event for a remote that has left', () => {
+  it.each(
+    LEFT_BY,
+  )('by %s: a `from` 2 tiles ahead of the drawn position, its steps not due, places the remote on it on the next frame, facing prevDir [rb-173 C2.1 at once]', (_name, leave) => {
+    const w = atRest({ facing: 'North' });
+    drawAt(w, 1300);
+    leave(w);
+    w.event(ev('Turn', 2, 1, 3000, { dir: 'South' }));
+    const d = drawAt(w, 1310);
+    expect([d.phase, d.why.branch]).toEqual(['present', 'place']);
+    expect([d.x, d.y, d.facing]).toEqual([2, 1, 'East']);
+    expect(kindsAndSlots(d)).toEqual([['turn', 3000]]);
+  });
+
+  it.each(
+    LEFT_BY,
+  )('by %s: a `from` 1 tile ahead of the drawn position is not a placing, and its step is walked [rb-173 C2.1 at once]', (_name, leave) => {
+    const w = atRest();
+    drawAt(w, 1300);
+    leave(w);
+    w.event(ev('Turn', 1, 1, 1600, { dir: 'South' }));
+    const d = drawAt(w, 1310);
+    expect([d.phase, d.why.branch, d.x]).toEqual(['present', 'stand', 0]);
+    expect(stepsOf(d)).toEqual([[0, 1, 1400, 1400, 200, false]]);
+    const mid = drawAt(w, 1500);
+    expect([mid.phase, mid.why.branch]).toEqual(['present', 'known']);
+    expect(mid.x).toBeCloseTo(0.5, 9);
+  });
+
+  it.each(
+    LEFT_BY,
+  )('by %s: a `from` on the known tile, 2 tiles from the drawn position, places the remote on it on the next frame [rb-173 C2.1 at once]', (_name, leave) => {
+    const w = atRest();
+    w.row(row(2, 1, { held: false, slotMs: 2000, writtenAtMs: 1000 }));
+    expect(drawAt(w, 1300).x).toBe(0);
+    leave(w);
+    w.event(ev('Turn', 2, 1, 2200, { dir: 'South' }));
+    const d = drawAt(w, 1310);
+    expect([d.phase, d.why.branch]).toEqual(['present', 'place']);
+    expect([d.x, d.y, d.facing]).toEqual([2, 1, 'East']);
+    expect(kindsAndSlots(d)).toEqual([['turn', 2200]]);
+  });
+});
+
+describe('RemoteWatcher: a StopWarp fed before the row of the other zone', () => {
+  it('a remote at rest 3 tiles from the door is walked to it, drawn at rest on it, then gone [rb-173 C2.1 due]', () => {
+    const w = new RemoteWatcher(OPTS);
+    w.row(row(0, 1, { held: false, slotMs: 0, writtenAtMs: 0 }));
+    drawAt(w, 900, AT_DOOR);
+    drawAt(w, 1300, AT_DOOR);
+    w.event(stopWarp(1600));
+    w.row(warpRow());
+    const frames = drawFrames(w, 1310, 2200, AT_DOOR);
+    const firstGone = frames.findIndex((f) => f.d.phase === 'gone');
+    expect(firstGone, 'gone within the run').toBeGreaterThan(0);
+    const present = frames.slice(0, firstGone);
+    expectWalkedEast(present, 0);
+    expect(present[0]?.d.x).toBe(0);
+    const rest = last(present).d;
+    expect([rest.x, rest.y, rest.moving]).toEqual([DOOR.x, DOOR.y, false]);
+    for (const f of frames.slice(firstGone)) expect(f.d.phase, `at ${f.t}`).toBe('gone');
   });
 });
 
