@@ -4278,7 +4278,8 @@ and in no backup. Giving the option accepts the authority's terms; no contact ad
 start with no certificate to serve that cannot obtain one is refused with the authority's reason.
 Every order is recorded before its first request and counts as failed until it yields a certificate
 for that name and key: after n failures in a row the running server waits `min(24 h, 15 min *
-2^(n-1))`, a start with nothing to serve asks once in 15 minutes at most, an order has 120 s, and
+2^(n-1))` (for a certificate that lives under 20 days, a twentieth of its life at most: the next
+entry), a start with nothing to serve asks once in 15 minutes at most, an order has 120 s, and
 after an issue the next is `min(1 h, a third of the certificate's life)` away, or half of what is
 left of its life (no less than that, 24 h at most) when the certificate was due already as it was
 issued (a clock far ahead). A record that cannot be written places no order and counts nothing. A
@@ -4303,6 +4304,42 @@ the key, not the dates, and the alternative is no server at all.
 contact address or a prompt for the terms (the command runs unattended); starting under the world's
 self-signed certificate when a domain was asked for and none was issued (the host would hand out an
 invite that browsers refuse); an order placed at every start, or a retry sooner than the spacing; a
-`dns:` name kept after a refusal or an expiry. A certificate for a bare address is not built:
-`Identifier` has only the `dns` kind, and `OrderRequest.profile` is there for the authority's
-short-lived profile.
+`dns:` name kept after a refusal or an expiry.
+
+## The standalone server certifies a public IPv4 address, in one spelling, and no other kind of address
+
+**Decision.** Given `--public-address`, the server command orders a certificate for the address
+with the client and the rules of the entry above, under an `ip` identifier and the authority's
+`shortlived` profile, and the world lists `ip:<address>:<port>/<db>` while it holds one. The
+address is IPv4, written as four decimal numbers with no leading zero, and outside every block of
+the IANA IPv4 special-purpose registry, multicast and 240.0.0.0/4 (`addressRefusal`). Anything else
+is refused before the world's port is taken, and again where the order is placed. A certificate for
+an address that lives over 7 days is not served. After failed asks the wait stops growing at a
+twentieth of the held certificate's life (8 h of 160), which changes nothing for a certificate that
+lives 20 days or more.
+
+**Why.** A browser authenticates a server by its address and a publicly trusted certificate
+(`local-play.md` §3, fork (g)), and Let's Encrypt certifies an address only under `shortlived`: 160
+hours, and 5 certificates for one address in 7 days. Renewal falls due after 106 h 40 min, which
+leaves 53 h 20 min. With waits doubling to 24 h, an authority unreachable for 32 h was next asked
+after the expiry; with 8 h at most, eleven asks fit before it. An address changes hands as a domain
+does not, so its name must not outlive one short validation: hence the 7 days, whatever an
+authority named by `--acme-directory` issues. One spelling, because the address is written into the
+certificate request, the order, the `Host` the challenge answers to, the `ip:` name and the
+`https:` address a browser opens, and a URL parser also reads `010.1.1.1`, `0x8.8.8.8` and
+`134744072` as addresses. An IPv6 address is refused because the server's listener binds IPv4, and
+the `Host` names its gate answers to and the page's content security policy take no bracketed host
+(shell-core `world_origin`).
+
+**Rules out.** Certifying a private, shared or link-local address (no authority may, and the same
+address is another computer on every network); correcting a spelling instead of refusing it; the
+registry's "globally reachable" column as the rule (its anycast blocks would pass, are no server's
+own address, and Let's Encrypt refuses the whole registry); a cap of our own on certificates issued
+(the authority's limit refills sooner than a local count could know, and failed asks back off
+instead); an `ip:` name under the world's self-signed certificate (fork (g), G4b).
+
+**Not defended.** A clock three days or more ahead renews sooner than 5 in 7 days allow. Starting
+with another address, with another authority or with `--domain`, or losing `tls/acme/`, spends an
+issuance each time. A certificate the authority issues that the command cannot write to its
+directory is asked for again at the next start. An authority named by `--acme-directory` that no
+browser trusts still gets the name listed, as for a domain.

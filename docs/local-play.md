@@ -605,7 +605,8 @@ target keeps its `(uri, db)` key.
 the shell; a public name or address for a host behind a router; closing an admitted identity's
 connections when its admission is withdrawn (changing the password removes nobody); in the app, a
 certificate from a certificate authority (the standalone server serves one its host gives it as
-files: `docs/hosting.md`); ACME; a browser's bind.
+files, or obtains one over ACME for a domain or a public IPv4 address: `docs/hosting.md`); a
+browser's bind.
 
 **Run:** opening, joining and closing against the Electron app on Linux
 (`desktop/e2e/friends.spec.ts`).
@@ -2712,9 +2713,11 @@ navigating to its address, a static IP address included, with security kept. It 
 default fork (c) recorded, under which a page a world's gate serves told the player to bind from
 the desktop app. Two questions are decided here: (f) how a page a gate serves obtains an
 attestation, when that page may be a hostile host's own code and must never hold a login token; and
-(g) what names a server a browser reached by a bare IP address. Nothing here is built: the account
-service has no bind route, the client no bind flow, the gate no `/bind-return`, its door relays no
-bind, and the standalone server obtains no certificate. A bind asks nothing new of the module: a
+(g) what names a server a browser reached by a bare IP address. Of this, the standalone server's
+half is built: it obtains a certificate for a domain or a public IPv4 address over ACME and lists
+the `dns:` or `ip:` name while it holds one (`desktop/electron/src/acme.ts`, `docs/hosting.md`).
+The bind is not: the account service has no bind route, the client no bind flow, the gate no
+`/bind-return`, and its door relays no bind. A bind asks nothing new of the module: a
 world's names are strings its owner writes, and
 `bind_world_account` compares an attestation's `aud` with them byte for byte
 (`server-module/src/world_binding.rs`). The one rule the design wants from it, refusing a second
@@ -2723,7 +2726,7 @@ account for a bound identity, is the lpw-23 row of the last table.
 | Fork                                      | Chosen                                                                                                                                                                                                                                                                   | Rejected                                                                                                                                                                                                                                         | Proved by                                                                                                                                                                                                                                              |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | (f) A page a gate serves                  | F6: the page sends the browser to the account service's own origin; the player signs in and consents there; the service redirects back with a one-use code, and the page redeems it for an attestation whose `aud` the service derived from the address it redirected to | F1: the redirect carries the attestation itself. F5: a window on the account service's origin posts it back. F3: the page signs in with a token scoped to its origin. F2: the page signs in and calls `/attest`. F4: approval on a second device | `account-service/src/bind.test.ts`, `account-service/src/bindName.test.ts`, `client/src/net/attestation.test.ts` and `client/e2e/browser-bind.spec.ts`, none of them built; `mod bind_refuses` in `server-module/src/world_binding_tests.rs`, which is |
-| (g) A server reached by a bare IP address | G1: a publicly trusted certificate for the address, issued for the world's own key; the name is `ip:<address>:<port>/<db>`                                                                                                                                               | G4b: a public address named under the world's self-signed certificate. G2: a DNS name we issue for the server's key. G5: desktop only. G4: any address under any certificate. G3: the account service connects and names the key it saw          | `desktop/src/acme.test.ts` and `desktop/e2e/acme.spec.ts` (lpw-48) and the name vectors of `account-service/src/bindName.test.ts`, none of them built; `mod relay_rig` in `server-module/src/world_binding_tests.rs`, which is                         |
+| (g) A server reached by a bare IP address | G1: a publicly trusted certificate for the address, issued for the world's own key; the name is `ip:<address>:<port>/<db>`                                                                                                                                               | G4b: a public address named under the world's self-signed certificate. G2: a DNS name we issue for the server's key. G5: desktop only. G4: any address under any certificate. G3: the account service connects and names the key it saw          | `desktop/electron/src/acme.test.ts` and `desktop/e2e/acme.spec.ts` (lpw-49); the name vectors of `account-service/src/bindName.test.ts`, which is not built; `mod relay_rig` in `server-module/src/world_binding_tests.rs`, which is                   |
 
 | The server                                                                                                             | How the joiner obtains an attestation                                                                                                                                                                          | The attestation's `aud`                                       | What authenticated it                                                                                                                                                                                                                                                                      |
 | ---------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -3062,13 +3065,17 @@ ACME code cannot obtain a `shortlived` certificate for an address in practice (o
 support was confirmed), or if an address that changes hands proves to be a targeted attack and
 not a matter of chance, which makes the second criterion a gate that G1 fails.
 
-**Proved by.** None of the tests named here exists. `desktop/src/acme.test.ts` and
-`desktop/e2e/acme.spec.ts` (lpw-48), against Pebble: an order with an `ip` identifier and the
-`shortlived` profile, for the world's own key, validated on each of the two ports; the names
-written are exactly those the server holds an unexpired certificate for; a refused renewal and an
-expiry each remove the name; a restart issues nothing. `account-service/src/bindName.test.ts`
-holds the spelling of an address name and the refusal of every address outside the globally
-reachable ranges. In the module nothing is new: `mod bind_refuses` and `mod relay_rig` in
+**Proved by.** For an IPv4 address, `desktop/electron/src/acme.test.ts` and
+`desktop/e2e/acme.spec.ts` (lpw-49), the second against Pebble with its validation switched off
+(Pebble dials the address it validates, and no public address reaches a test computer): an order
+with an `ip` identifier and the `shortlived` profile, for the world's own key; the names written
+are exactly those the server holds an unexpired certificate for; a refused renewal and an expiry
+each remove the name; a restart issues nothing; an address outside the ranges a certificate
+authority certifies is refused before any order. Built for http-01 on port 80 alone, not
+tls-alpn-01 on 443, and not for an IPv6 address, which the command refuses: its listener and the
+names its gate answers to are IPv4. The test that does not exist yet:
+`account-service/src/bindName.test.ts`, to hold the spelling of an address name and the refusal
+of every address outside the globally reachable ranges. In the module nothing is new: `mod bind_refuses` and `mod relay_rig` in
 `server-module/src/world_binding_tests.rs` already refuse an attestation whose `aud` is not one of
 the world's names, whatever its form.
 
@@ -4156,5 +4163,6 @@ either `alg` name (read, not tried); the access design of section 3 beyond the m
 what a row filter costs a subscription; a host version other than 2.11.0 on an access measurement
 that §3 does not mark as measured again on 2.16.1; whether the ownership features leave the schema and the generated bindings
 unchanged; and, of a browser's bind, anything end to end (no part of it is built), any browser but
-Chromium, an ACME order for an IP address, what Steam's sign-in pages do with an opener, and when
+Chromium, an ACME order for an IP address at a public certificate authority (the standalone
+server's is run against Pebble), what Steam's sign-in pages do with an opener, and when
 a browser drops a service worker whose script has stopped answering.

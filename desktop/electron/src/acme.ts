@@ -14,7 +14,8 @@
 // authorization is pending, and gives the one token's answer and nothing else.
 //
 // docs/DECISIONS.md "The standalone server certifies its domain over ACME with its own client"
-// and "The standalone server certifies a public IPv4 address, and no other kind of address".
+// and "The standalone server certifies a public IPv4 address, in one spelling, and no other kind
+// of address".
 import {
   createHash,
   createPrivateKey,
