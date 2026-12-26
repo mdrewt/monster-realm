@@ -1,7 +1,7 @@
 # Test pins: one owner per shared fact
 
-A fact that one product registry holds (the overlay ids, the catalog keys, the subscription
-batch) is written out as a literal by many client tests, so a slice that adds one screen, string
+A fact that one product registry holds (the overlay ids, the command kinds, the subscription
+batch) is written out as a literal by many client tests, so a slice that adds one screen, command
 or subscription edits test files outside the module it changes. This file is the plan for giving
 each such fact one owner. It names each fact, the product value it comes from, the test that owns
 its literal, what every other assertion of it becomes, and the slices still to make. The decision
@@ -331,11 +331,10 @@ the owner goes red.
 
 ## Pins that read source text
 
-Each row is a shared fact that is itself read from source, a hand list that restates a source
-scan, or a source-text fact that more than one test asserts. The dispositions are those of
-`standards/testing-tdd.md`, "Deleting a check is legitimate" and "Behavior-preserving changes". A
-source read in these files that no row names restates no shared fact and is outside this plan:
-the scans of `ui/i18n/catalogParity.test.ts` for dynamic, undefined and dead keys, its parse of
+Each row is a shared fact that is itself read from source, or a hand list that restates a source
+scan. The dispositions are those of `standards/testing-tdd.md`, "Deleting a check is legitimate"
+and "Behavior-preserving changes". A source read in these files that no row names restates no
+shared fact and is outside this plan: the scans of `ui/i18n/catalogParity.test.ts` for dynamic, undefined and dead keys, its parse of
 the unions, the purity read of `ui/overlayRegistry.test.ts`, and the scan of `client/e2e` in
 `ui/reachability.test.ts`.
 
@@ -380,7 +379,7 @@ registry's count from any other title in the files it edits, and rewrites the co
 make false (a note that a list is hand-written, a count in a comment). The slice for a line
 deletes that line, and the slice that deletes the last line deletes this file.
 
-2. The catalog scan's hand lists and the locale registry: `client/src/ui/i18n/catalogParity.test.ts`, `client/src/ui/i18n/catalogShape.test.ts`, `docs/refactors/client-shell.md`. It takes those files' rows of "Pins that read source text", "The accessible-name keys" and "The locale registry", and drops the pointer to `ui/i18n/catalog.test.ts` from the comment on the `stripComments` import of `client/src/ui/i18n/catalogShape.test.ts`: that file imports no stripper.
+2. The catalog scan's hand lists and the locale registry: `client/src/ui/i18n/catalogParity.test.ts`, `client/src/ui/i18n/catalogShape.test.ts`, `client/src/ui/i18n/messageIds.ts` (one comment), `docs/refactors/client-shell.md`. It takes those files' rows of "Pins that read source text", "The accessible-name keys" and "The locale registry". It also corrects two comments: the one on the `stripComments` import of `client/src/ui/i18n/catalogShape.test.ts` points at that import in `client/src/ui/i18n/catalog.test.ts`, which has none, and the one on the plain `chrome.*` ids of `client/src/ui/i18n/messageIds.ts` names `client/src/ui/i18n/resolver.test.ts` for a roster that `client/src/ui/i18n/catalog.test.ts` pins. `client/src/ui/i18n/catalogShape.test.ts` › "m24s6 SHAPE-06: I18N-33" also learns to read the code inside a template's `${...}`: a `oneOther(` reached there through a namespace import passes it.
 3. Command kinds and their battle policy: `client/src/ui/battlePolicy.test.ts`, `client/src/ui/contextStack.test.ts`.
 4. Overlay ids: `client/src/ui/overlayRegistry.test.ts`, `client/src/ui/overlayA11y.test.ts`, `client/src/ui/overlayA11yWiring.test.ts`, `client/src/ui/a11yCopy.test.ts`, `client/src/ui/announcements.test.ts`. It also takes the `ui/a11yCopy.test.ts` row of "The accessible-name keys".
 5. Frame ids: `client/src/ui/contextStack.test.ts`, `client/src/ui/screens/index.test.ts`, `client/src/input/router.test.ts`.

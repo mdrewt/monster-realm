@@ -23,7 +23,7 @@ afterEach(() => {
 });
 
 describe('resolver — the module-level locale cell and the t()/tf() resolvers (m24-s1, ADR-0256)', () => {
-  it('m24s1 RESOLVER-T: t(key) returns the exact CATALOG_EN value for every m24-s1 plain (string-valued) chrome.* key, and the literal English hint-bar chip labels are pinned', () => {
+  it('m24s1 RESOLVER-T: t(key) returns the exact CATALOG_EN value for every plain (string-valued) chrome.* key, and the literal English hint-bar chip labels are pinned', () => {
     // t() returns CATALOG_EN's value verbatim for every plain `chrome.*` key; CAT-01 in
     // catalog.test.ts owns the English text of those keys and of every other plain row.
     const entries = Object.entries(CATALOG_EN as Record<string, unknown>).filter(([key]) =>

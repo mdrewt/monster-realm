@@ -1,9 +1,10 @@
 // ui/i18n/catalog.test.ts — the catalogs' keys and text: the key grammar and shape of the English
-// catalog, CAT-01 (the one owner of the catalog's key roster and of the English byte pins, from the
-// tables below), and the per-string tests of both catalogs.
+// catalog, CAT-01 (the one owner of the catalog's key roster and of the English text held in
+// EXPECTED_PLAIN and EXPECTED_PARAM_OUTPUTS), and the per-string tests of both catalogs. The
+// `a11y.*`, `heal.title`, plain `pad.*` and `help.*` texts are checked by their own tests.
 //
-// KEY GRAMMAR: at least two dot-separated segments `[a-z][a-zA-Z0-9]*` (ADR-0256 D5), wider than the
-// `[a-z0-9]+` of M24 spec §5.4, which rejects camelCase segments.
+// KEY GRAMMAR: at least two dot-separated segments `[a-z][a-zA-Z0-9]*`, wider than the `[a-z0-9]+`
+// of M24 spec §5.4, which rejects camelCase segments.
 //
 // Correct these tests from the spec, ADR or plan only, never to match an implementation.
 
@@ -342,12 +343,10 @@ const SAMPLE_PARAMS: Record<string, readonly [Record<string, unknown>, Record<st
   // destination zone's display name, content data from the zone_def row, carried verbatim; the two
   // sets are NON-shipped names that differ.
   'chrome.status.zoneEntered': [{ name: 'Cobalt Reach' }, { name: 'Umber Fen' }],
-  // `battle.rewards.{gold,xp}` (the 1v1 KO-win payout lines) are not catalog ids; the
-  // tactical results panel's `tactics.results.{monster,currency}` lines carry XP and gold.
-  // bt-10 (named intentional change, BT10.5/BT10.6): +29 parameterised `tactics.*` keys
-  // (the turn bar's round / surge / retreat badges, the HUD's level / hp / ap / role lines, the
-  // ticker's per-event lines and the turn banner). Every field differs between the two sets; names
-  // and reason texts are model data carried verbatim, `currency` is a bigint (past 2^53 in set B).
+  // Parameterised `tactics.*` keys: the turn bar's round / surge / retreat badges, the HUD's level
+  // / hp / ap / role lines, the ticker's per-event lines and the turn banner. Every field differs
+  // between the two sets; names and reason texts are model data carried verbatim, `currency` is a
+  // bigint (past 2^53 in set B).
   'tactics.turnbar.round': [{ round: 3 }, { round: 12 }],
   'tactics.turnbar.surgeIn': [{ n: 2 }, { n: 1 }],
   'tactics.turnbar.retreatAt': [{ round: 31 }, { round: 40 }],
@@ -430,11 +429,10 @@ const SAMPLE_PARAMS: Record<string, readonly [Record<string, unknown>, Record<st
   // fresh budget (never a literal 6). The two sets differ (6 is the design ap_turn, 9 is not).
   'tactics.reason.recruitFullAp': [{ ap: 6 }, { ap: 9 }],
   'tactics.reason.fleeFullAp': [{ ap: 6 }, { ap: 9 }],
-  // bt-11 increment C (named intentional change, BT11.3/BT11.4/BT11.5, plan REV 6 R6.7):
-  // +14 parameterised `tactics.*` keys — the strip's `only N held` note and
-  // AP-pip group label, the forecast panel's lines and the Projected assumption line. Every field
-  // differs between the two sets; unit / item / status / tile are model data (a name, a resolved
-  // status word, an A1 tile) carried verbatim, every other field is a bare number.
+  // Parameterised `tactics.*` keys: the strip's `only N held` note and AP-pip group label, the
+  // forecast panel's lines and the Projected assumption line. Every field differs between the two
+  // sets; unit / item / status / tile are model data (a name, a resolved status word, an A1 tile)
+  // carried verbatim, every other field is a bare number.
   'tactics.badge.onlyHeld': [{ n: 1 }, { n: 3 }],
   'tactics.chip.cost': [{ ap: 5 }, { ap: 11 }],
   'tactics.forecast.vs': [{ unit: 'Mossback' }, { unit: 'Flameling' }],
@@ -467,11 +465,10 @@ const SAMPLE_PARAMS: Record<string, readonly [Record<string, unknown>, Record<st
     { unit: 'Sprigg', tile: 'C4' },
     { unit: 'Mossback', tile: 'E2' },
   ],
-  // bt-12 increment A (named intentional change, BT12.2/BT12.4/BT12.6, plan REV 2b B8):
-  // +4 parameterised `tactics.*` keys — the deploy panel's slot label and the
-  // results panel's monster, gold and recruit lines. Every field differs between the two sets; the
-  // names are model data carried verbatim, `n` / `xp` / `essence` are numbers (0 XP in set B, so a
-  // falsy fallback shows), `amount` is a bigint past 2^53 in set B.
+  // Parameterised `tactics.*` keys: the deploy panel's slot label and the results panel's monster,
+  // gold and recruit lines. Every field differs between the two sets; the names are model data
+  // carried verbatim, `n` / `xp` / `essence` are numbers (0 XP in set B, so a falsy fallback
+  // shows), `amount` is a bigint past 2^53 in set B.
   'tactics.deploy.slot': [{ n: 1 }, { n: 3 }],
   'tactics.results.monster': [
     { name: 'Sprigg', xp: 53, essence: 7 },
@@ -479,22 +476,19 @@ const SAMPLE_PARAMS: Record<string, readonly [Record<string, unknown>, Record<st
   ],
   'tactics.results.currency': [{ amount: 123n }, { amount: 9_007_199_254_740_993n }],
   'tactics.results.recruited': [{ name: 'Mossback' }, { name: 'Flameling' }],
-  // bt-12 increment B (named intentional change, BT12.2, plan §2.9): +1
-  // parameterised key — the "Still there?" countdown; `s` is a whole-second number (1..60) and
-  // differs between the two sets.
+  // The "Still there?" countdown; `s` is a whole-second number (1..60) and differs between the two
+  // sets.
   'tactics.clock.stillThere': [{ s: 42 }, { s: 7 }],
-  // bt-15 increment A (named intentional change, BT15.1/BT15.5): +1 parameterised
-  // key — a party-size row of the Challenge pick ("3 vs 3"); `n` is a whole number 1..3 and differs
+  // A party-size row of the Challenge pick ("3 vs 3"); `n` is a whole number 1..3 and differs
   // between the two sets.
   'interact.challenge.size': [{ n: 3 }, { n: 1 }],
   // gp-4 (named intentional change): the generic name of a pad button outside the standard table
   // (1 ★). `n` is a bare number, a different one in each set.
   'pad.button': [{ n: 17 }, { n: 4 }],
-  // bt-15 increment B (named intentional change, BT15.2/BT15.3/BT15.5): +4
-  // parameterised `tactics.*` keys — the clock ring's seconds, a player's strikes line, the rating
+  // Parameterised `tactics.*` keys: the clock ring's seconds, a player's strikes line, the rating
   // change and the first-game rating. Every field differs between the two sets: `s` / `n` / `max` /
-  // `before` / `after` are bare numbers (n 0 in set B, so a falsy fallback shows; max 5 in set B, so
-  // a literal 4 shows), `name` is a player name and `delta` the caller's SIGNED string, carried
+  // `before` / `after` are bare numbers (n 0 in set B, so a falsy fallback shows; max 5 in set B,
+  // so a literal 4 shows), `name` is a player name and `delta` the caller's SIGNED string, carried
   // verbatim.
   'tactics.clock.ring': [{ s: 29 }, { s: 4 }],
   'tactics.clock.strikes': [
@@ -544,15 +538,11 @@ const CELL_DOT = String.fromCharCode(0x00b7);
 const EXPECTED_PLAIN: Record<string, string> = {
   'chrome.chip.menu': 'Menu',
   'chrome.chip.help': 'Help',
-  // NAMED INTENTIONAL CHANGE (uif-15a, UIF15A.2): values only; was 'Controls & Goals'.
   'chrome.help.title': 'How to Play',
-  // NAMED INTENTIONAL CHANGE (uif-14, UIF14.1 / UIF14.4): -7 plain keys here, RETIRED with the
-  // All controls / This screen / Goals tabs (`help.tab.{screen,controls,goals}`,
-  // `help.goal.{recruit,battle,trade}`, `help.note.keysVsButtons`; their absence is pinned by the
-  // 'uif-14' describe at the end of this file and by helpModel.test.ts). The plain Help ids
-  // (`help.tab.{intro,encyclopedia}`, `help.intro.{p1,p2}`, `help.entry.<key>.{term,def}`) are
-  // listed by id in UIF14_PLAIN_IDS below; their copy is authored with the slice, so its bytes are not
-  // pinned here (the 'uif-14' describe pins the two tab titles, non-empty-ness and en != fr).
+  // The plain Help ids (`help.tab.{intro,encyclopedia}`, `help.intro.{p1,p2}`,
+  // `help.entry.<key>.{term,def}`) are listed by id in UIF14_PLAIN_IDS below; their bytes are not
+  // pinned here (the 'uif-14' describe at the end of this file pins the two tab titles,
+  // non-empty-ness and en != fr).
   'chrome.rename.submit': 'Rename',
   // ts-3 (named intentional change, the Strangler): 'chrome.tradePropose.submit' ('Offer') is
   // DELETED with the trade-propose wizard.
@@ -582,8 +572,7 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'battle.outcome.fled': 'Got away safely!', // battleView.ts:635 (pre-migration source)
   'pvp.title.idle': 'PvP', // pvpView.ts:135
   'pvp.title.challenge': 'PvP Challenge', // pvpView.ts:142
-  // lpw-6 (named intentional change, lpw-6.1): +1 plain key (`pvp.empty`), the Challenges panel's
-  // empty line.
+  // The Challenges panel's empty line.
   'pvp.empty': 'No challenges',
   // qf-8 (named intentional change): `pvp.incoming.accept` ('Accept'), `pvp.incoming.decline`
   // ('Decline') and `pvp.outgoing.cancel` ('Cancel Challenge') are RETIRED with the challenge
@@ -600,13 +589,7 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'evolution.monsters.empty': 'No monsters yet.', // evolutionView.ts
   'evolution.card.noPaths': 'No evolution paths.', // evolutionView.ts
   'evolution.path.allMet': 'All requirements met.', // evolutionView.ts
-  // Raising.* (3 plain)
-  // qf-9 (named intentional change, QF9.2): -3 plain keys here (`raising.monsters.heading`
-  // 'Monsters', `raising.monsters.empty` 'No monsters.', `raising.card.care` 'Care'), RETIRED with
-  // the raising screen's Monsters section, and -3 parameterised ones in SAMPLE_PARAMS
-  // (`raising.card.{status,stats,train}`); +1 parameterised one (`box.summary.stats`, QF9.1).
-  // Their absence is pinned by the 'qf-9' describe at the end of this file.
-  // qf-10 (named intentional change, QF10.4): the value was 'Raising & Inventory'; the id is unchanged.
+  // The Inventory frame's title and its empty line.
   'raising.title': 'Inventory', // raisingView.ts
   'raising.inventory.empty': 'No items.', // raisingView.ts
   // The stand-in for an empty name in the rename overlay.
@@ -625,13 +608,10 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'box.hint':
     'Only monsters in your Party can battle or be swapped in. New recruits arrive in Storage ' +
     `${EM_DASH} select one there and choose "Move" to bring it into an open party slot.`, // boxView.ts
-  // uif-6 (named intentional change, UIF6.5 / UIF6.6): -2 plain keys (`box.section.party` 'Party' and
-  // `box.section.box` 'Storage', RETIRED with the two in-panel h3 headings, R-qf-10-QF10.2:
-  // catalogParity DEAD-KEY otherwise) and +2 plain keys (`box.storage.emptyCue`,
-  // `box.storage.emptyNext`, the empty Storage EmptyState's cue and next step; the reason line is
-  // the existing `box.box.empty`). The en bytes of the two
-  // new keys are pinned HERE (the implementer copies them); the fr texts are pinned by the uif-6
-  // describe at the end of this file (plain strings, different from the en ones).
+  // The empty Storage EmptyState: `box.box.empty` is its reason line, `box.storage.emptyCue` its
+  // cue and `box.storage.emptyNext` its next step. The en bytes are pinned HERE; the fr texts of
+  // the cue and next step are pinned by the uif-6 describe at the end of this file (plain strings,
+  // different from the en ones).
   'box.box.empty': 'No monsters in storage.', // boxView.ts
   'box.storage.emptyCue': 'Monsters you recruit are kept here.', // boxView.ts
   'box.storage.emptyNext': 'Recruit a wild monster in battle, then come back.', // boxView.ts
@@ -815,14 +795,7 @@ const EXPECTED_PLAIN: Record<string, string> = {
   // end of this file.
   'menu.close.title': 'Close',
   'menu.close.desc': 'Close the menu and return to the world.',
-  // NAMED INTENTIONAL CHANGE (uif-15b, UIF15B.1): -6 plain keys here, RETIRED with the Social sub-list
-  // (`menu.social.{trades,challenges,rankings}.{title,desc}`; the root Social row opens the Social frame
-  // directly, so no menu row reads them: catalogParity DEAD-KEY otherwise). Their
-  // absence is pinned by the 'uif-15b' describe at the end of this file.
-  // uif-16b (named intentional change, UIF16B.1): -4 plain keys here, RETIRED with the Profile
-  // sub-list (`menu.profile.{name,account,privacy}.desc`, `menu.profile.privacy.title`; the
-  // Privacy section header reads `privacy.title`), plus `chrome.status.privacyOverlayBusy` above
-  // (WF1-A10). `menu.profile.{name,account}.title` stay: the section headers.
+  // The Profile frame's Name and Account section headers (the Privacy one reads `privacy.title`).
   'menu.profile.name.title': 'Name',
   'menu.profile.account.title': 'Account',
   // NAMED INTENTIONAL CHANGE (uif-15c, UIF15C.5): `menu.options.help.{title,desc}` is RE-HOMED as
@@ -919,9 +892,8 @@ const EXPECTED_PLAIN: Record<string, string> = {
   // name (the Challenge confirm prompt is the parameterised `interact.confirm.challenge`).
   'interact.verb.trade': 'Trade',
   'interact.verb.challenge': 'Challenge',
-  // ctl-12 (named intentional change): +38 plain keys — the named keycaps (input/glyphs.ts) and the
-  // Options › Controls row labels and feedback lines (ui/controlsModel.ts); +5 parameterised ones in
-  // SAMPLE_PARAMS.
+  // The named keycaps (input/glyphs.ts) and the Controls row labels and feedback lines
+  // (ui/controlsModel.ts); the parameterised ones are in SAMPLE_PARAMS.
   'key.numpadEnter': 'Num Enter',
   'key.backspace': '\u232b',
   'key.space': 'Space',
@@ -957,22 +929,21 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'controls.accel.account': 'Account',
   'controls.accel.bugReport': 'Save bug report',
   'controls.accel.dismissError': 'Dismiss error',
-  // qf-14 (named intentional change, QF14.1): +1 plain key, the Shortcuts-tab / Help label of the
-  // Controls accelerator Y (the French text, 'Commandes', is pinned at the file's end).
+  // The Shortcuts-tab / Help label of the Controls accelerator Y (the French text, 'Commandes', is
+  // pinned at the file's end).
   'controls.accel.controls': 'Controls',
   'controls.refused.reserved': 'That key belongs to the browser and cannot be bound.',
   'controls.refused.protected': 'Movement, Confirm, Back and Menu must always keep a key.',
   'controls.cancelled': 'Unchanged.',
   'controls.bound': 'Saved.',
-  // The pad remap (named intentional change): +2 plain keys, the two refusal lines of a Pad capture
-  // (the parameterised Pad cell, prompt and swap line are in SAMPLE_PARAMS).
+  // The two refusal lines of a Pad capture (the parameterised Pad cell, prompt and swap line are in
+  // SAMPLE_PARAMS).
   'controls.refused.padReserved': 'That button cannot be bound.',
   'controls.refused.padProtected':
     'Movement, Confirm, Back and Menu must always keep a pad button.',
-  // ctl-12b (named intentional change): +11 plain keys — the Controls view's title, tab labels,
-  // empty-slot mark, Reset all row, its question and outcome, the Cancel chip and the save-failed
-  // line (ui/controlsView.ts), and the Options › Controls menu leaf (ui/menuModel.ts); +4
-  // parameterised ones in SAMPLE_PARAMS.
+  // The Controls view's title, tab labels, empty-slot mark, Reset all row, its question and
+  // outcome, the Cancel chip and the save-failed line (ui/controlsView.ts), then the Controls menu
+  // row (ui/menuModel.ts); the parameterised ones are in SAMPLE_PARAMS.
   'controls.title': 'Controls',
   'controls.tab.buttons': 'Buttons',
   'controls.tab.shortcuts': 'Shortcuts',
@@ -986,12 +957,11 @@ const EXPECTED_PLAIN: Record<string, string> = {
   // `menu.controls.{title,desc}` (the root Controls row), values unchanged, a net zero.
   'menu.controls.title': 'Controls',
   'menu.controls.desc': 'Choose which key presses each button.',
-  // ctl-13 (named intentional change): +10 plain keys — the hint bar's six verbs
-  // (`chrome.chip.{ok,back,close,view,dismiss,done}`), the "New" badge (`chrome.badge.request`,
-  // shown on the Start chip and in the Social menu row as real text) and the request sheet's three
-  // rows (`notice.sheet.{accept,decline,view}`); +2 parameterised ones (`notice.request.{trade,
-  // challenge}`) in SAMPLE_PARAMS. `errorOverlay.footer` changes text (above): the toast
-  // names B as well as F8.
+  // The hint bar's six verbs (`chrome.chip.{ok,back,close,view,dismiss,done}`), the "New" badge
+  // (`chrome.badge.request`, shown on the Start chip and in the Social menu row as real text) and
+  // the request sheet's three rows (`notice.sheet.{accept,decline,view}`); the parameterised
+  // `notice.request.{trade,challenge}` are in SAMPLE_PARAMS. The toast's `errorOverlay.footer`
+  // (above) names B as well as F8.
   'chrome.chip.ok': 'OK',
   'chrome.chip.back': 'Back',
   'chrome.chip.close': 'Close',
@@ -1002,22 +972,21 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'notice.sheet.accept': 'Accept',
   'notice.sheet.decline': 'Decline',
   'notice.sheet.view': 'View',
-  // qf-4 (named intentional change): +2 plain keys. `journal.title` is the visible
-  // title of the Journal frame (QF4.1, `#quest-log-title`); `journal.empty` is the empty-state line
-  // shown when no quest is active (QF4.2, `#quest-log-empty`): the reason, then the next step.
+  // `journal.title` is the visible title of the Journal frame (`#quest-log-title`); `journal.empty`
+  // is the empty-state line shown when no quest is active (`#quest-log-empty`): the reason, then
+  // the next step.
   'journal.title': 'Journal',
   'journal.empty': 'No active quests yet. Talk to villagers to find out who needs help.',
-  // qf-6 (named intentional change): +3 plain keys here, +2 parameterised ones
-  // (`quest.complete.{reward,done}`) in SAMPLE_PARAMS. A refused advance that ends the
-  // conversation says so and why on the status line (QF6.2), never the raw reducer reason.
+  // A refused advance that ends the conversation says so and why on the status line, never the raw
+  // reducer reason. The parameterised `quest.complete.{reward,done}` lines are in SAMPLE_PARAMS.
   'dialogue.ended.walkedAway': 'Conversation ended: you moved too far away.',
   'dialogue.ended.leftZone': 'Conversation ended: you left the area.',
   'dialogue.ended.npcGone': 'Conversation ended: they are no longer here.',
-  // bt-10 (named intentional change, BT10.5/BT10.6): +60 `tactics.*` keys — these 31 plain
-  // ones (tactics/strings.ts is their only requester) and the 29 parameterised ones in SAMPLE_PARAMS /
-  // EXPECTED_PARAM_OUTPUTS. The English texts are chosen so each differs from its French twin
-  // (tactics/strings.test.ts asserts fr != en for every key): status words are adjectives
-  // ("Poisoned"), the territorial stance is spelled out ("Holds its turf").
+  // Plain `tactics.*` keys (tactics/strings.ts is their only requester): the board, turn bar, HUD,
+  // stance, status, intent, halt-reason and ticker texts; the parameterised ones are in
+  // SAMPLE_PARAMS / EXPECTED_PARAM_OUTPUTS. The English texts are chosen so each differs from its
+  // French twin (tactics/strings.test.ts asserts fr != en for every key): status words are
+  // adjectives ("Poisoned"), the territorial stance is spelled out ("Holds its turf").
   'tactics.board.label': 'Battlefield',
   'tactics.dock.label': 'Commands',
   'tactics.ticker.label': 'Battle log',
@@ -1089,11 +1058,10 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'chrome.chip.endTurn': 'End turn',
   'chrome.chip.guard': 'Guard',
   'chrome.chip.submit': 'Submit',
-  // bt-11 increment C (named intentional change, BT11.3/BT11.4/BT11.5, plan REV 6 R6.7):
-  // +12 plain `tactics.*` keys — the strip's three badge words (the check / tilde /
-  // cross glyphs are CSS, so the words carry none), the forecast panel's plain lines and the
-  // Projected label and enemies-hold line (tactics/strings.ts is their only requester); the 14
-  // parameterised ones are in SAMPLE_PARAMS / EXPECTED_PARAM_OUTPUTS. U+2014 by code point.
+  // Plain `tactics.*` keys: the strip's three badge words (the check / tilde / cross glyphs are
+  // CSS, so the words carry none), the forecast panel's plain lines and the Projected label and
+  // enemies-hold line (tactics/strings.ts is their only requester); the parameterised ones are in
+  // SAMPLE_PARAMS / EXPECTED_PARAM_OUTPUTS. U+2014 by code point.
   'tactics.badge.firm': 'Firm',
   'tactics.badge.provisional': 'Provisional',
   'tactics.badge.stale': 'Stale',
@@ -1106,13 +1074,11 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'tactics.forecast.firstStand': 'Survives at 1 HP',
   'tactics.projected.label': `Projected ${EM_DASH} the board may change`,
   'tactics.projected.enemiesHold': 'assumes enemies hold',
-  // bt-12 increment A (named intentional change, BT12.2/BT12.4/BT12.6, plan REV 2b B8):
-  // +14 plain `tactics.*` keys — the deploy panel's title, formation label, empty slot,
-  // Deploy / Edit formation rows, sending line, the editor's candidate group, its prev / next
-  // buttons and Confirm / Back rows, and the results panel's list label, empty line and Continue
-  // button (tactics/strings.ts is their only requester); the 4 parameterised ones are in
-  // SAMPLE_PARAMS / EXPECTED_PARAM_OUTPUTS. The results TITLE reuses battle.outcome.* (no new key).
-  // U+2026 by code point.
+  // Plain `tactics.*` keys: the deploy panel's title, formation label, empty slot, Deploy / Edit
+  // formation rows, sending line, the editor's candidate group, its prev / next buttons and
+  // Confirm / Back rows, and the results panel's list label, empty line and Continue button
+  // (tactics/strings.ts is their only requester); the parameterised ones are in SAMPLE_PARAMS /
+  // EXPECTED_PARAM_OUTPUTS. The results TITLE reuses battle.outcome.*. U+2026 by code point.
   'tactics.deploy.title': 'Choose your team',
   'tactics.deploy.label': 'Formation',
   'tactics.deploy.empty': 'Empty',
@@ -1127,21 +1093,19 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'tactics.results.label': 'Rewards',
   'tactics.results.none': 'No rewards',
   'tactics.results.continue': 'Continue',
-  // bt-12 increment B (named intentional change, BT12.2/BT12.6, plan §2.5 + §2.9):
-  // +1 plain `tactics.*` key — the deploy confirm screen's wild-pack list label (tactics/strings.ts
-  // is its only requester) — and +5 plain `chrome.chip.*` hint verbs for the deploy panel's two
-  // screens (ui/hintBarModel.ts requests them, R-bt-12-DEPLOYHINT); the 1 parameterised "Still
-  // there?" countdown line is in SAMPLE_PARAMS / EXPECTED_PARAM_OUTPUTS.
+  // The deploy confirm screen's wild-pack list label (tactics/strings.ts is its only requester) and
+  // the plain `chrome.chip.*` hint verbs for the deploy panel's two screens (ui/hintBarModel.ts
+  // requests them); the parameterised "Still there?" countdown line is in SAMPLE_PARAMS /
+  // EXPECTED_PARAM_OUTPUTS.
   'tactics.deploy.wilds': 'Wild pack',
   'chrome.chip.deploy': 'Deploy',
   'chrome.chip.editFormation': 'Edit formation',
   'chrome.chip.assign': 'Assign',
   'chrome.chip.prevMonster': 'Prev monster',
   'chrome.chip.nextMonster': 'Next monster',
-  // bt-15 increment B (named intentional change, BT15.2/BT15.3/BT15.5, plan REV 3.1):
-  // +9 plain `tactics.*` keys — the players strip's label, the Forfeit row and its two confirm
-  // rows, and the five results reasons (tactics/strings.ts is their only requester); the 4
-  // parameterised ones are in SAMPLE_PARAMS / EXPECTED_PARAM_OUTPUTS. Text from the API freeze.
+  // Plain `tactics.*` keys: the players strip's label, the Forfeit row and its two confirm rows,
+  // and the five results reasons (tactics/strings.ts is their only requester); the parameterised
+  // clock, strikes and rating lines are in SAMPLE_PARAMS / EXPECTED_PARAM_OUTPUTS.
   'tactics.players.label': 'Players',
   'tactics.menu.forfeit': 'Forfeit',
   'tactics.menu.forfeitYes': 'Yes, forfeit the match',
@@ -1151,23 +1115,20 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'tactics.results.endHow.adjudicatedDamageDealt': 'Decided on damage dealt',
   'tactics.results.endHow.adjudicatedCoin': 'Decided by the coin',
   'tactics.results.endHow.forfeit': 'Ended by forfeit',
-  // uif-7 (named intentional change, UIF7.2): +2 plain `kit.sheet.*` keys. The context
-  // sheet's closing rows: Close ends the Monsters sheet, Back ends its Feed… and Evolve… lists. They
-  // are the kit's, reused by later slices with no further catalog edit.
+  // The context sheet's closing rows: Close ends the Monsters sheet, Back ends its Feed… and
+  // Evolve… lists. They are the kit's, so any sheet can reuse them.
   'kit.sheet.close': 'Close',
   'kit.sheet.back': 'Back',
-  // uif-8 (named intentional change, UIF8.4): +bag.empty.cue, +bag.empty.next. The Bag's
-  // EmptyState says where items come from (cue) and what to do next; its reason line reuses
-  // `raising.inventory.empty` (no new key).
+  // The Bag's EmptyState says where items come from (cue) and what to do next; its reason line
+  // reuses `raising.inventory.empty`.
   'bag.empty.cue': 'Items come from the shop and from battles in the wild.',
   'bag.empty.next': 'Visit a shop, or press LB / RB to check another pocket.',
-  // uif-12 (named intentional change, UIF12.3): +interact.chip.choose. The hint-bar's A
-  // verb over a multi-row entity x action picker (a plain key under `interact.*`, not `chrome.*`).
+  // The hint-bar's A verb over a multi-row entity x action picker (a plain key under `interact.*`,
+  // not `chrome.*`).
   'interact.chip.choose': 'Choose',
-  // uif-13 (named intentional change, UIF13.2): +4 plain keys here (the Controls Display
-  // tab label and the three text-size step labels) and +3 parameterised ones in SAMPLE_PARAMS (the
-  // Display row, the live row and the outcome line). The en bytes are pinned HERE; the fr texts are
-  // pinned by the uif-13 describe at the end of this file.
+  // The Controls Display tab label and the three text-size step labels; the parameterised Display
+  // row, live row and outcome line are in SAMPLE_PARAMS. The en bytes are pinned HERE; the fr texts
+  // are pinned by the uif-13 describe at the end of this file.
   'controls.tab.display': 'Display',
   'controls.text.normal': 'Normal',
   'controls.text.large': 'Large',
@@ -4495,7 +4456,7 @@ describe('uif-16b: the Profile sub-list ids and the privacy-busy line are retire
     // WRONG IMPL KILLED: a retired id left as a dead key (catalogParity DEAD-KEY: no row and no
     // `privacy-busy` toast reads it); an id removed from one locale only; the frame's own ids
     // removed with the sub-list's (the title, a section header or the Close row would print a
-    // catalog id); a roster pin not lowered with the ids.
+    // catalog id).
     const en = CATALOG_EN as Record<string, unknown>;
     const fr = CATALOG_FR as Record<string, unknown>;
     const RETIRED = [
