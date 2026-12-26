@@ -16,3 +16,4 @@ export const FRIENDS_COPY_CHANNEL = 'mr:friends-copy-invite';
 export const OFFICIAL_OFFERED_CHANNEL = 'mr:official-offered';
 export const OFFICIAL_OPEN_CHANNEL = 'mr:official-open';
 export const ACCOUNT_TOKEN_CHANNEL = 'mr:account-token';
+export const WORLD_TICKET_CHANNEL = 'mr:world-ticket';

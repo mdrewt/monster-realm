@@ -2,6 +2,8 @@
 // whether its caller is the window it serves and trusts nothing else the page sent; what it does
 // to the system (the browser, a save dialog, a new window) is handed in.
 
+import { resolveConnectionConfig } from '../../../client/src/net/connectionConfig';
+import { worldNameFor } from '../../../client/src/net/worldTicket';
 import type {
   AccountTokenResult,
   FriendsRequest,
@@ -11,6 +13,7 @@ import type {
   SaveFileResult,
   TelemetryResult,
   WorldSummary,
+  WorldTicketResult,
 } from '../../launcher/src/bridge';
 import { worldEntryFromValue } from '../../launcher/src/worldEntry';
 import {
@@ -22,6 +25,7 @@ import {
 } from './core';
 import { CHOOSE_ACCESS } from './openToFriends';
 import { isOwnUrl } from './origin';
+import type { WorldTicketOutcome } from './steamTicket';
 import { WORLD_ID, worldNameRefusal } from './worlds';
 
 /**
@@ -108,14 +112,16 @@ export function saveFileHandler(deps: {
 
 /** What a game window is opened on: the document for the game page, the page's policy, the
  *  address the document names and, for an invite that carried a fingerprint, the pin its window
- *  is held to. `official` marks the official server the build names, and nothing a page sent can
- *  set it. */
+ *  is held to. `official` marks the official server the build names, and `certificate` is the
+ *  fingerprint of the certificate of a world this shell hosts; nothing a page sent can set
+ *  either. */
 export interface OpenedAddress {
   readonly documentJson: string;
   readonly policy: string;
   readonly uri: string;
   readonly pin?: string;
   readonly official?: true;
+  readonly certificate?: string;
 }
 
 /** What the door of a friend's world answered this shell's knock. */
@@ -256,6 +262,131 @@ export function accountTokenHandler(deps: {
     }
     if (!deps.official()) return { kind: 'none' };
     return answer.kind === 'token' ? { kind: 'token', token: answer.token } : { kind: answer.kind };
+  };
+}
+
+/**
+ * The name a ticket for the world `opened` is asked under: the name of the server as this shell
+ * authenticated it, which is the only name the world will take the ticket for. `undefined` when
+ * nothing authenticated it, and then no ticket is asked for.
+ *
+ * - A window held to a pin: `spki:<pin>/<db>`, and never the address. The pin is all that vouches
+ *   for a pinned server, so a ticket naming the address of an invite with another server's
+ *   fingerprint could be passed on to the world that really is at that address.
+ * - A world this shell hosts (`local`): `spki:<certificate>/<db>`, the name the shell told that
+ *   world it has; none for a world with no certificate.
+ * - Any other `private` world: what `worldNameFor` answers a browser, the address Chromium's own
+ *   certificate check vouched for over `wss:`, and none over `ws:`.
+ * - The official server: none.
+ */
+export function worldTicketName(opened: OpenedAddress): string | undefined {
+  if (opened.official === true) return undefined;
+  let target: ReturnType<typeof resolveConnectionConfig>;
+  try {
+    target = resolveConnectionConfig(JSON.parse(opened.documentJson), false);
+  } catch {
+    return undefined;
+  }
+  const { kind, uri, db } = target;
+  if (opened.pin !== undefined) return kind === 'private' ? `spki:${opened.pin}/${db}` : undefined;
+  return worldNameFor({
+    kind,
+    uri,
+    db,
+    fingerprint: kind === 'local' ? opened.certificate : undefined,
+  });
+}
+
+/** How long a ticket request that gave no ticket is not repeated, when the service named no
+ *  wait: a page that asks in a loop sends one request in that time. */
+const TICKET_RETRY_MS = 2_000;
+
+/**
+ * `worldTicket`: a one-use ticket for the world the game window shows, for that window's page
+ * and for no other caller. The page sends nothing: the name is `worldTicketName`'s for
+ * `world()`, the object the window was opened on.
+ *
+ * A window with no name (the official server among them) is answered `none`, and for it nothing
+ * is awaited, no token is asked for and no request is sent. Otherwise `ready` is awaited, then
+ * the session's `token`, then `ticket`; `world()` is read again after each, and once it is
+ * another object the answer is `none` and nothing further is asked. One answer is in flight per
+ * window: every call made meanwhile for the same window gets that answer.
+ *
+ * A sign-in that gave no token is answered with its kind. A request that gave no ticket is
+ * answered `unavailable` and held: until the wait the service named, or `TICKET_RETRY_MS`, has
+ * passed (or the clock is set back to before it began), every call is answered `unavailable`
+ * with nothing asked. A token the service did not take is given to `forget` first.
+ *
+ * It never rejects, and only the answer's kind and, with it, the ticket cross to the page.
+ */
+export function worldTicketHandler(deps: {
+  world(): OpenedAddress | undefined;
+  /** Resolves once `world` knows the name its ticket is asked under. */
+  ready(world: OpenedAddress): Promise<void>;
+  token(): Promise<AccountTokenResult>;
+  forget(token: string): void;
+  ticket(idToken: string, name: string): Promise<WorldTicketOutcome>;
+  now(): number;
+}): (trusted: boolean) => Promise<WorldTicketResult> {
+  let flight:
+    | { readonly world: OpenedAddress; readonly answer: Promise<WorldTicketResult> }
+    | undefined;
+  let hold: { readonly from: number; readonly ms: number } | undefined;
+  const holding = (): boolean => {
+    const now = deps.now();
+    return hold !== undefined && now >= hold.from && now - hold.from < hold.ms;
+  };
+
+  async function ask(world: OpenedAddress, name: string): Promise<WorldTicketResult> {
+    const changed = (): boolean => deps.world() !== world;
+    await deps.ready(world);
+    if (changed()) return { kind: 'none' };
+    const signedIn = await deps.token();
+    if (changed()) return { kind: 'none' };
+    if (signedIn.kind !== 'token') {
+      const { kind } = signedIn;
+      return kind === 'steam-not-running' || kind === 'refused'
+        ? { kind }
+        : { kind: 'unavailable' };
+    }
+    let outcome: WorldTicketOutcome;
+    try {
+      outcome = await deps.ticket(signedIn.token, name);
+    } catch {
+      outcome = { kind: 'unavailable' };
+    }
+    if (outcome.kind !== 'ticket') {
+      // Whatever window is open now: the wait and the token are the account's.
+      if (outcome.kind === 'token-refused') deps.forget(signedIn.token);
+      const named = outcome.kind === 'unavailable' ? outcome.retryAfterMs : undefined;
+      hold = { from: deps.now(), ms: named ?? TICKET_RETRY_MS };
+      return changed() ? { kind: 'none' } : { kind: 'unavailable' };
+    }
+    return changed() ? { kind: 'none' } : { kind: 'ticket', ticket: outcome.ticket };
+  }
+
+  return (trusted) => {
+    let world: OpenedAddress | undefined;
+    let name: string | undefined;
+    try {
+      world = trusted ? deps.world() : undefined;
+      name = world === undefined ? undefined : worldTicketName(world);
+    } catch {
+      name = undefined;
+    }
+    if (world === undefined || name === undefined) return Promise.resolve({ kind: 'none' });
+    if (flight?.world === world) return flight.answer;
+    if (holding()) return Promise.resolve({ kind: 'unavailable' });
+    const mine = {
+      world,
+      answer: ask(world, name)
+        .catch((): WorldTicketResult => ({ kind: 'unavailable' }))
+        .finally(() => {
+          if (flight === mine) flight = undefined;
+        }),
+    };
+    flight = mine;
+    return mine.answer;
   };
 }
 

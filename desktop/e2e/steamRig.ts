@@ -38,6 +38,14 @@ export interface SteamRig {
   players(label: string): string[];
   /** How many AuthenticateUserTicket requests the Steam fake has received. */
   authentications(): Promise<number>;
+  /** The account service's address, as the build names it. */
+  readonly issuer: string;
+  /** How many `POST /ticket` requests the account service has received. */
+  ticketRequests(): Promise<number>;
+  /** Present `ticket` at the service's `POST /world/check` as a world answering to `names`
+   *  would. The name the ticket was issued for, or `undefined` when the service refuses it.
+   *  Either way the ticket is spent. An error names the status and never the ticket. */
+  redeem(ticket: string, names: readonly string[]): Promise<string | undefined>;
   stop(): Promise<void>;
 }
 
@@ -54,6 +62,9 @@ const MODULE_WASM = join(
 );
 /** The client id the e2e build signs in with; the token's audience is the one the module allows. */
 const CLIENT_ID = 'monster-realm';
+/** The database identity `redeem` gives as the asking world's: any one will do, since a ticket is
+ *  bound to a name and not to an identity. */
+const REDEEMING_WORLD = 'c0'.repeat(32);
 
 function setting(name: string): string {
   const value = process.env[name]?.trim() ?? '';
@@ -366,9 +377,39 @@ export async function startSteamRig(): Promise<SteamRig> {
       writeFileSync(next, control(state));
       renameSync(next, file);
     };
+    const counted = async (path: string, what: string): Promise<number> => {
+      const answer = await fetch(`${ready.control}${path}`);
+      const count = Number(await answer.text());
+      if (answer.status !== 200 || !Number.isInteger(count)) {
+        throw new Error(`the rig did not say ${what} (${answer.status})`);
+      }
+      return count;
+    };
     return {
       uri,
       db,
+      issuer,
+      ticketRequests: () => counted('/ticket-requests', 'how many tickets were asked for'),
+      redeem: async (ticket, names) => {
+        const answer = await fetch(`${issuer}/world/check`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ ticket, names, world: REDEEMING_WORLD }),
+        });
+        if (answer.status === 403) {
+          await answer.body?.cancel();
+          return undefined;
+        }
+        const body: unknown = answer.status === 200 ? await answer.json() : undefined;
+        const name =
+          typeof body === 'object' && body !== null && Object.hasOwn(body, 'name')
+            ? (body as { name: unknown }).name
+            : undefined;
+        if (typeof name !== 'string') {
+          throw new Error(`the world check gave no name for the ticket (${answer.status})`);
+        }
+        return name;
+      },
       steamFile: (state) => {
         files += 1;
         const file = join(root, `steam-${files}.json`);
@@ -377,14 +418,7 @@ export async function startSteamRig(): Promise<SteamRig> {
       },
       setSteam,
       players,
-      authentications: async () => {
-        const answer = await fetch(`${ready.control}/authentications`);
-        const count = Number(await answer.text());
-        if (answer.status !== 200 || !Number.isInteger(count)) {
-          throw new Error(`the Steam fake did not say how often it was asked (${answer.status})`);
-        }
-        return count;
-      },
+      authentications: () => counted('/authentications', 'how often Steam was asked'),
       stop,
     };
   } catch (error) {

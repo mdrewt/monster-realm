@@ -122,6 +122,10 @@ export interface ShellBridge {
   /** The account token of the player the shell signed in, for the page of the official server's
    *  window; every other window is answered `none`. Present only in a shell that signs in. */
   accountToken?(): Promise<AccountTokenResult>;
+  /** A one-use ticket for the world this window shows, which that world checks the player's
+   *  account with. It takes no argument: the shell names the world itself. Present only in a
+   *  shell whose build names an account service for worlds. */
+  worldTicket?(): Promise<WorldTicketResult>;
 }
 
 /** What the shell answers a game page that asks for its player's account token. */
@@ -133,4 +137,16 @@ export type AccountTokenResult =
   /** No usable answer came; nothing was learnt about the player. */
   | { readonly kind: 'unavailable' }
   /** This window's server takes no account from the shell. */
+  | { readonly kind: 'none' };
+
+/** What the shell answers a game page that asks for its world's ticket. */
+export type WorldTicketResult =
+  | { readonly kind: 'ticket'; readonly ticket: string }
+  | { readonly kind: 'steam-not-running' }
+  /** The account service refused the player's Steam ticket. */
+  | { readonly kind: 'refused' }
+  /** No usable answer came, or one was asked for too soon after a failure. */
+  | { readonly kind: 'unavailable' }
+  /** The shell asks for no ticket for this window: nothing it checked vouches for the server, the
+   *  window shows the official server, or the caller is not the game page. */
   | { readonly kind: 'none' };

@@ -32,6 +32,14 @@
 // With none the app offers no official server. A part missing, an address the shell's rules
 // refuse, an issuer that is not an `https:` origin (or `http:` on this computer) and a malformed
 // client id fail the build.
+//
+// The account service that issues a world's one-use ticket is named by two more, both or neither:
+// `MR_WORLD_ISSUER` (its origin) and `MR_WORLD_CLIENT_ID` (this app's client id there), checked
+// as the official server's pair is. It must be the service the embedded module asks about an
+// account, which this build cannot check: the module does not say. The main process is built with
+// them (`__MR_WORLDS__`, `null` for none) and the game window's preload with whether there are
+// any (`__MR_WORLD_TICKETS__`): with none no page is offered a ticket. The app holds one sign-in,
+// so a build that names an official server too must name the same service for both.
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
@@ -192,6 +200,26 @@ function telemetryEndpoint() {
   return endpoint;
 }
 
+/** Refuse an account service's origin or client id the app cannot sign in at. */
+function checkAccountService(issuerName, issuer, clientIdName, clientId) {
+  let parsed;
+  try {
+    parsed = new URL(issuer);
+  } catch {
+    // Left undefined: refused below.
+  }
+  const local = parsed?.hostname === 'localhost' || parsed?.hostname === '127.0.0.1';
+  const reached = parsed?.protocol === 'https:' || (parsed?.protocol === 'http:' && local);
+  if (parsed === undefined || parsed.origin !== issuer || !reached || parsed.port === '0') {
+    refuse(
+      `${issuerName} must be an origin as a URL parser writes it, https:// or http:// on localhost or 127.0.0.1, and not on port 0`,
+    );
+  }
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(clientId)) {
+    refuse(`${clientIdName} must be 1 to 64 letters, digits, dots, hyphens and underscores`);
+  }
+}
+
 /** The official server this build names; `null`: none. */
 function officialServer() {
   const names = [
@@ -215,23 +243,27 @@ function officialServer() {
       `MR_OFFICIAL_URI or MR_OFFICIAL_DB is refused: ${error instanceof Error ? error.message : error}`,
     );
   }
-  let parsed;
-  try {
-    parsed = new URL(issuer);
-  } catch {
-    // Left undefined: refused below.
-  }
-  const local = parsed?.hostname === 'localhost' || parsed?.hostname === '127.0.0.1';
-  const reached = parsed?.protocol === 'https:' || (parsed?.protocol === 'http:' && local);
-  if (parsed === undefined || parsed.origin !== issuer || !reached || parsed.port === '0') {
+  checkAccountService('MR_OFFICIAL_ISSUER', issuer, 'MR_OFFICIAL_CLIENT_ID', clientId);
+  return { uri, db, issuer, clientId };
+}
+
+/** The account service this build names for worlds' tickets; `null`: none. */
+function worldService(official) {
+  const names = ['MR_WORLD_ISSUER', 'MR_WORLD_CLIENT_ID'];
+  const [issuer, clientId] = names.map((name) => (process.env[name] ?? '').trim());
+  if (issuer === '' && clientId === '') return null;
+  if (issuer === '' || clientId === '') {
     refuse(
-      'MR_OFFICIAL_ISSUER must be an origin as a URL parser writes it, https:// or http:// on localhost or 127.0.0.1, and not on port 0',
+      `the account service for worlds is named in part: set ${issuer === '' ? names[0] : names[1]} too, or neither`,
     );
   }
-  if (!/^[A-Za-z0-9._-]{1,64}$/.test(clientId)) {
-    refuse('MR_OFFICIAL_CLIENT_ID must be 1 to 64 letters, digits, dots, hyphens and underscores');
+  checkAccountService(names[0], issuer, names[1], clientId);
+  if (official !== null && (official.issuer !== issuer || official.clientId !== clientId)) {
+    refuse(
+      'MR_WORLD_ISSUER and MR_WORLD_CLIENT_ID must equal MR_OFFICIAL_ISSUER and MR_OFFICIAL_CLIENT_ID: the app holds one sign-in',
+    );
   }
-  return { uri, db, issuer, clientId };
+  return { issuer, clientId };
 }
 
 const official = officialServer();
@@ -239,6 +271,12 @@ console.log(
   official === null
     ? 'desktop build: no official server named; the launcher offers none'
     : `desktop build: the official server is ${official.uri} (${official.db}), signed in at ${official.issuer}`,
+);
+const worlds = worldService(official);
+console.log(
+  worlds === null
+    ? 'desktop build: no account service named for worlds; no page is offered a ticket'
+    : `desktop build: a world's ticket is asked for at ${worlds.issuer}, which must be the account service the embedded module asks`,
 );
 
 const common = {
@@ -260,6 +298,7 @@ await build({
     'import.meta.url': '__mrFileUrl',
     __MR_OTLP_ENDPOINT__: JSON.stringify(telemetryEndpoint()),
     __MR_OFFICIAL__: JSON.stringify(official),
+    __MR_WORLDS__: JSON.stringify(worlds),
   },
   banner: { js: "const __mrFileUrl = require('node:url').pathToFileURL(__filename).href;" },
 });
@@ -296,6 +335,7 @@ await build({
     launcherPreload: here('./src/launcherPreload.ts'),
   },
   external: ['electron'],
+  define: { __MR_WORLD_TICKETS__: JSON.stringify(worlds !== null) },
 });
 
 if (embed !== undefined) {

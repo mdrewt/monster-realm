@@ -14,7 +14,11 @@ export type TicketOutcome =
   /** The source holds no session: the player must sign in before a ticket can be had. */
   | { readonly kind: 'sign-in-needed' }
   /** The account service could not be reached, or gave no ticket. */
-  | { readonly kind: 'unreachable' };
+  | { readonly kind: 'unreachable' }
+  /** The source gets no ticket for this world: the client joins as one with no source does. */
+  | { readonly kind: 'none' }
+  /** The source signs the player in by itself, and that sign-in did not complete. */
+  | { readonly kind: 'failed' };
 
 /** Where a ticket comes from. Both methods are total: neither rejects. */
 export interface TicketSource {
@@ -187,6 +191,48 @@ export function createIdTokenTicketSource(
   };
 }
 
+/** The own member `key` of `value`; `undefined` when it has none. */
+function own(value: object, key: string): unknown {
+  return Object.hasOwn(value, key) ? (value as Record<string, unknown>)[key] : undefined;
+}
+
+/** What the shell's `worldTicket` verb answered, read strictly: own members only, and a ticket
+ *  only when it has a ticket's shape. Anything else is the service out of reach. */
+function shellTicketOutcome(answer: unknown): TicketOutcome {
+  if (typeof answer !== 'object' || answer === null || Array.isArray(answer)) {
+    return { kind: 'unreachable' };
+  }
+  const kind = own(answer, 'kind');
+  if (kind === 'ticket') {
+    const ticket = own(answer, 'ticket');
+    return typeof ticket === 'string' && TICKET.test(ticket)
+      ? { kind: 'ticket', ticket }
+      : { kind: 'unreachable' };
+  }
+  if (kind === 'none') return { kind: 'none' };
+  if (kind === 'steam-not-running' || kind === 'refused') return { kind: 'failed' };
+  return { kind: 'unreachable' };
+}
+
+/**
+ * The source of a page in a desktop shell: `verb` is the shell bridge's `worldTicket`. The shell
+ * signs the player in and names the world itself, so the verb is called with no argument, the
+ * name this page would give is not used, and no login token reaches the page. There is no
+ * sign-in for the page to start: each ask is the shell's own attempt, and `signIn` answers false.
+ */
+export function createShellTicketSource(verb: () => unknown): TicketSource {
+  return {
+    async ticket() {
+      try {
+        return shellTicketOutcome(await verb());
+      } catch {
+        return { kind: 'unreachable' };
+      }
+    },
+    signIn: () => Promise.resolve(false),
+  };
+}
+
 export type FirstContactOutcome =
   | { readonly kind: 'entitled' }
   | { readonly kind: 'not-entitled' }
@@ -235,7 +281,9 @@ function outcomeOfCheck(answer: unknown): FirstContactOutcome {
  * A world's first contact with this identity: get a ticket, hand it to the world's
  * `check_account`, and say what the world answered. Total. `live` is asked after each wait: a
  * ticket is presented, and an answer kept, only while the connection is still the live one.
- * The ticket lives in this call only.
+ * The ticket lives in this call only. A source with no ticket for this world answers as a world
+ * that checks no account does (the join is the module's to answer), and a source whose own
+ * sign-in failed as a check that failed with no reason to show.
  */
 export async function firstContact(deps: FirstContactDeps): Promise<FirstContactOutcome> {
   let asked: TicketOutcome;
@@ -244,6 +292,8 @@ export async function firstContact(deps: FirstContactDeps): Promise<FirstContact
   } catch {
     return { kind: 'unreachable' };
   }
+  if (asked.kind === 'none') return { kind: 'no-check' };
+  if (asked.kind === 'failed') return { kind: 'refused', reason: '' };
   if (asked.kind !== 'ticket') return { kind: asked.kind };
   if (!deps.live()) return { kind: 'superseded' };
   let outcome: FirstContactOutcome;

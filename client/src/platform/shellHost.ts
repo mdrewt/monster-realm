@@ -16,9 +16,12 @@ export interface ShellHost {
   /** The account token of the player the shell signed in; what it answers is read by
    *  `net/credentialDecision.ts` `shellAccountOutcome`. */
   readonly accountToken?: () => unknown;
+  /** A one-use ticket for the world this page shows; what it answers is read by
+   *  `net/worldTicket.ts` `createShellTicketSource`. */
+  readonly worldTicket?: () => unknown;
 }
 
-const VERBS = ['openExternal', 'saveFile', 'accountToken'] as const;
+const VERBS = ['openExternal', 'saveFile', 'accountToken', 'worldTicket'] as const;
 
 /**
  * The bridge of `host`: its own `__MR_SHELL_HOST__` property, read once. `{}` when `host` has
