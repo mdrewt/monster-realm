@@ -80,8 +80,9 @@ export const INTERP_FLAT_BUFFER_MS = 80;
 
 /** Distance (Manhattan tiles) from where a remote is drawn at which its watcher places it
  *  instead of walking it there.
- *  WHAT: a move event that starts this far or farther from the drawn position, and a remote this
- *  many tiles behind the tile its slots say it has reached, are drawn at the tile.
+ *  WHAT: a remote this many tiles behind the tile its slots say it has reached, and a remote that
+ *  has left whose move event starts this far or farther from the drawn position, are drawn at
+ *  the tile.
  *  WHY 2: a remote one tile from its target is one step behind, and is walked. Two tiles or
  *  more is a stall delivered as one burst; walking that off at one tile per step would leave
  *  the remote behind a walker who never slows. */
