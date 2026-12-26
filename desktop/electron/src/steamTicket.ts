@@ -312,9 +312,6 @@ export function createAccountSession(deps: {
       held = { token: outcome.token, issuedAt: now, expiresAt: now + outcome.expiresInMs };
       hold = undefined;
       unavailableRun = 0;
-      // The timer of the token this one replaces is not this one's.
-      clearTimeout(timer);
-      timer = undefined;
     } else if (outcome.kind === 'refused') {
       holdRefusal(now);
     } else if (outcome.kind === 'unavailable') {
