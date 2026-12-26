@@ -7,6 +7,7 @@ export const WORLDS_LIST_CHANNEL = 'mr:worlds-list';
 export const WORLDS_CREATE_CHANNEL = 'mr:worlds-create';
 export const WORLDS_OPEN_CHANNEL = 'mr:worlds-open';
 export const WORLDS_REMOVE_CHANNEL = 'mr:worlds-remove';
+export const WORLDS_TELEMETRY_CHANNEL = 'mr:worlds-telemetry';
 export const FRIENDS_HOSTED_CHANNEL = 'mr:friends-hosted';
 export const FRIENDS_STATUS_CHANNEL = 'mr:friends-status';
 export const FRIENDS_OPEN_CHANNEL = 'mr:friends-open';

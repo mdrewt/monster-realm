@@ -77,6 +77,9 @@ export interface WorldState {
   readonly player?: string;
   /** Who may join when the world is opened to friends: the host's choice, absent until made. */
   readonly access?: AccessRule;
+  /** `'on'`: this world's player turned telemetry on. Absent: off, as in every world until its
+   *  player says otherwise. */
+  readonly telemetry?: 'on';
 }
 
 const HASH = /^[0-9a-f]{64}$/;
@@ -131,7 +134,7 @@ export function worldNameRefusal(value: unknown): string | undefined {
 /** The state `state.json`'s text holds, or `undefined` for anything but a JSON object of exactly
  *  `name`, `module` (64 lowercase hex or null), `lastPlayed` (a non-negative safe integer or
  *  null) and optionally `ordinal` (a safe integer of at least 1), `upgrading` and `player` (64
- *  lowercase hex each) and `access` (`open` or `password`). */
+ *  lowercase hex each), `access` (`open` or `password`) and `telemetry` (`on`). */
 export function parseWorldState(text: string): WorldState | undefined {
   let value: unknown;
   try {
@@ -140,14 +143,21 @@ export function parseWorldState(text: string): WorldState | undefined {
     return undefined;
   }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
-  const known = ['name', 'module', 'ordinal', 'lastPlayed', 'upgrading', 'player', 'access'];
+  const known = [
+    'name',
+    'module',
+    'ordinal',
+    'lastPlayed',
+    'upgrading',
+    'player',
+    'access',
+    'telemetry',
+  ];
   const keys = Object.keys(value);
   if (keys.some((key) => !known.includes(key))) return undefined;
   if (!['name', 'module', 'lastPlayed'].every((key) => keys.includes(key))) return undefined;
-  const { name, module, ordinal, lastPlayed, upgrading, player, access } = value as Record<
-    string,
-    unknown
-  >;
+  const { name, module, ordinal, lastPlayed, upgrading, player, access, telemetry } =
+    value as Record<string, unknown>;
   const hash = (field: unknown): field is string => typeof field === 'string' && HASH.test(field);
   if (typeof name !== 'string' || worldNameRefusal(name) !== undefined) return undefined;
   if (module !== null && !hash(module)) return undefined;
@@ -159,6 +169,7 @@ export function parseWorldState(text: string): WorldState | undefined {
   if (keys.includes('player') && !hash(player)) return undefined;
   const rule = access === 'open' || access === 'password' ? access : undefined;
   if (keys.includes('access') && rule === undefined) return undefined;
+  if (keys.includes('telemetry') && telemetry !== 'on') return undefined;
   return {
     name,
     module,
@@ -167,6 +178,7 @@ export function parseWorldState(text: string): WorldState | undefined {
     ...(hash(upgrading) ? { upgrading } : {}),
     ...(hash(player) ? { player } : {}),
     ...(rule === undefined ? {} : { access: rule }),
+    ...(telemetry === 'on' ? { telemetry } : {}),
   };
 }
 
@@ -1020,6 +1032,21 @@ export function recordAccess(
 ): Promise<void> {
   const dir = join(paths.worlds, id);
   return inTurn(dir, () => writeState(dir, { ...stateOf(dir), access }, files));
+}
+
+/** Record in `state.json` whether the listed world `id` sends telemetry, in the world's turn:
+ *  `on` writes the setting, off takes it out, and every other field stays as it is read there. */
+export function recordTelemetry(
+  paths: WorldPaths,
+  id: string,
+  on: boolean,
+  files: WorldFiles,
+): Promise<void> {
+  const dir = join(paths.worlds, id);
+  return inTurn(dir, () => {
+    const { telemetry: _stored, ...rest } = stateOf(dir);
+    return writeState(dir, on ? { ...rest, telemetry: 'on' } : rest, files);
+  });
 }
 
 /** How many of a page's stored strings are looked at for the player's token. */

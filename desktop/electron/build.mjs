@@ -16,6 +16,13 @@
 // what the last build left, the host binary, the client's production bundle and the rules crate's
 // wasm build together in <dir> as the server package (docs/hosting.md), and refuses when that
 // build embedded no module or a part is missing.
+//
+// The telemetry endpoint is the client build's own value, `VITE_MR_OTLP_ENDPOINT`, read as that
+// build reads it (the environment, then the client's `.env` files), so the page and its policy
+// name one endpoint. The main process is built with it (`__MR_OTLP_ENDPOINT__`, `""` for none)
+// and names its origin in the policy of a world whose player turned telemetry on. A value the
+// shell's rules refuse, or one they read as another origin than the client posts to, fails the
+// build.
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
@@ -27,10 +34,12 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { build } from 'esbuild';
+import { loadEnv } from 'vite';
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 
@@ -145,6 +154,33 @@ if (named.module === undefined) {
   embed = { bytes, sha256, profile };
 }
 
+/** The telemetry endpoint the client's production build was given; `''`: none. */
+function telemetryEndpoint() {
+  const named = loadEnv('production', here('../../client'), 'VITE_').VITE_MR_OTLP_ENDPOINT;
+  const endpoint = (named ?? '').trim();
+  if (endpoint === '') return '';
+  // The same package the main process loads: one rule for the build and for the policy.
+  const core = createRequire(import.meta.url)('../shell-core-wasm/pkg/shell_core_wasm.js');
+  let origin;
+  try {
+    origin = core.telemetry_origin(endpoint);
+  } catch (error) {
+    refuse(`VITE_MR_OTLP_ENDPOINT is refused: ${error instanceof Error ? error.message : error}`);
+  }
+  let posted;
+  try {
+    posted = new URL(endpoint).origin;
+  } catch {
+    // Left undefined: no origin is equal to it.
+  }
+  if (posted !== origin) {
+    refuse(
+      `VITE_MR_OTLP_ENDPOINT names ${origin} to the shell and another origin to the client's exporter`,
+    );
+  }
+  return endpoint;
+}
+
 const common = {
   bundle: true,
   platform: 'node',
@@ -160,7 +196,10 @@ await build({
   external: ['electron', 'steamworks.js'],
   // `core.ts` resolves the wasm package from its own address, which a CommonJS bundle has only
   // as `__filename`.
-  define: { 'import.meta.url': '__mrFileUrl' },
+  define: {
+    'import.meta.url': '__mrFileUrl',
+    __MR_OTLP_ENDPOINT__: JSON.stringify(telemetryEndpoint()),
+  },
   banner: { js: "const __mrFileUrl = require('node:url').pathToFileURL(__filename).href;" },
 });
 

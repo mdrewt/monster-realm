@@ -648,7 +648,7 @@ describe('createWorldDirectory', () => {
   it('[lpw-16.3] makes a world with telemetry off, beside one that has it on', async () => {
     const paths = newPaths();
     const other = makeWorld({ telemetry: 'on' }, paths, OTHER_ID);
-    await createWorldDirectory(paths, 'My world', deps());
+    await createWorldDirectory(paths, 'My world', deps({ randomPort: () => 23_457 }));
     expect(stateOf(fixtureAt(paths, ID))).not.toHaveProperty('telemetry');
     expect(stateOf(other).telemetry).toBe('on');
   });

@@ -40,7 +40,16 @@ export interface WorldsBridge {
   remove(id: string): Promise<OpenWorldResult>;
   /** Present only in a shell that opens its worlds to friends. */
   readonly friends?: FriendsBridge;
+  /** Whether world `id` sends telemetry: with `on` given, the setting is changed first. It is
+   *  off until the world's player turns it on, and a change takes effect the next time the world
+   *  is opened. Present only in a shell that hosts worlds. */
+  telemetry?(id: string, on?: boolean): Promise<TelemetryResult>;
 }
+
+/** A world's telemetry setting as it is stored, or why it was not read or changed. */
+export type TelemetryResult =
+  | { readonly ok: true; readonly on: boolean }
+  | { readonly ok: false; readonly reason: string };
 
 /** Who may join a world opened to friends: anyone who has its invite, or only those who also
  *  give its password. */

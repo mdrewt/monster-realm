@@ -8,6 +8,7 @@ import type {
   FriendsStatus,
   OpenWorldResult,
   SaveFileResult,
+  TelemetryResult,
   WorldSummary,
 } from '../../launcher/src/bridge';
 import { worldEntryFromValue } from '../../launcher/src/worldEntry';
@@ -126,6 +127,7 @@ export type DoorOutcome =
 /** The longest password `openWorld` hands on, in characters. */
 const DOOR_PASSWORD_MAX_CHARS = 1024;
 const SHELL_BUSY = 'the shell is busy';
+const NO_TELEMETRY = 'this build sends no telemetry';
 const WORLD_OPEN = 'a world is already open';
 
 /**
@@ -236,6 +238,12 @@ function friendsRequest(value: unknown): FriendsRequest | string {
  * request that names neither `open` nor `password` opens nothing. The settings are checked
  * (`friends.refusal`) before anything starts; a world that is not being played is started first.
  * Closing goes through whatever is in flight. Without `deps.friends` every call is refused.
+ *
+ * `telemetry` answers a listed, readable world's stored setting, and changes it first when the
+ * page sent `true` or `false`: no other value is a setting. A change is the one action in flight
+ * while it is recorded and is refused while another is, because an opening writes back the state
+ * it read when it began; a world being open does not refuse it. Without `deps.telemetry` (a build
+ * that names no endpoint) every call is refused.
  */
 export function worldsHandlers(deps: {
   /** Whether a world is open or opening. */
@@ -248,6 +256,11 @@ export function worldsHandlers(deps: {
   confirmRemove(world: WorldSummary): Promise<boolean>;
   remove(id: string): Promise<void>;
   readonly friends?: FriendsActions;
+  readonly telemetry?: {
+    /** Whether world `id` is recorded as sending telemetry. */
+    read(id: string): boolean;
+    record(id: string, on: boolean): Promise<void>;
+  };
 }): {
   list(trusted: boolean): WorldSummary[];
   create(trusted: boolean, name: unknown): Promise<OpenWorldResult>;
@@ -261,7 +274,8 @@ export function worldsHandlers(deps: {
     /** Put the open world's invite on the clipboard; false when none is open. */
     copyInvite(trusted: boolean): boolean;
   };
-  /** Whether a create, open, remove or opening to friends is in flight. */
+  telemetry(trusted: boolean, id: unknown, on?: unknown): Promise<TelemetryResult>;
+  /** Whether a create, open, remove, opening to friends or change of a setting is in flight. */
   working(): boolean;
   /** Resolves when nothing is in flight. */
   idle(): Promise<void>;
@@ -291,7 +305,7 @@ export function worldsHandlers(deps: {
   };
 
   /** Run `work` as the one action in flight; a rejection is its reason. */
-  const act = async <T extends OpenWorldResult | FriendsResult>(
+  const act = async <T extends OpenWorldResult | FriendsResult | TelemetryResult>(
     work: () => Promise<T>,
   ): Promise<T | { readonly ok: false; readonly reason: string }> => {
     let settle: () => void = () => undefined;
@@ -401,6 +415,27 @@ export function worldsHandlers(deps: {
           return false;
         }
       },
+    },
+    telemetry: async (trusted, id, on) => {
+      const { telemetry } = deps;
+      if (!trusted) return refuse('refused');
+      if (telemetry === undefined) return refuse(NO_TELEMETRY);
+      const world = listed(id);
+      if (world?.readable !== true) return refuse('no such world');
+      const stored = (): TelemetryResult => ({ ok: true, on: telemetry.read(world.id) });
+      if (on === undefined) {
+        try {
+          return stored();
+        } catch (error) {
+          return refuse(error instanceof Error ? error.message : String(error));
+        }
+      }
+      if (typeof on !== 'boolean') return refuse('refused');
+      if (inFlight !== undefined) return refuse(SHELL_BUSY);
+      return act(async () => {
+        await telemetry.record(world.id, on);
+        return stored();
+      });
     },
     working: () => inFlight !== undefined,
     idle: () => inFlight ?? Promise.resolve(),

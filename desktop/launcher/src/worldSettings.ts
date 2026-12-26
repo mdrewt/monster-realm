@@ -1,8 +1,10 @@
-// The friends panel of one world: who may join it, its password, the address to listen on, and
-// the button that opens it to friends; while it is open, the invite to give them and the button
-// that closes it again. Nothing opens until the host has chosen who may join. It runs under the
-// launcher's content security policy, so it sets no `style` attribute and writes every string as
-// text. The shell checks everything it is sent again.
+// The settings panel of one world. For friends: who may join it, its password, the address to
+// listen on, and the button that opens it to friends; while it is open, the invite to give them
+// and the button that closes it again. Nothing opens until the host has chosen who may join.
+// Where the shell keeps the setting, also whether the world sends telemetry, which is off until
+// its player turns it on here. It runs under the launcher's content security policy, so it sets
+// no `style` attribute and writes every string as text. The shell checks everything it is sent
+// again.
 
 import type {
   AccessRule,
@@ -10,6 +12,7 @@ import type {
   FriendsRequest,
   FriendsResult,
   FriendsStatus,
+  TelemetryResult,
 } from './bridge';
 
 export interface WorldSettingsDeps {
@@ -17,11 +20,18 @@ export interface WorldSettingsDeps {
   readonly world: { readonly id: string; readonly name: string };
   /** Leave the panel. With it the settings have a Back button. */
   readonly back?: () => void;
+  /** Ask for this world's telemetry setting, or with `on` change it first. Without it the panel
+   *  has no telemetry section. */
+  readonly telemetry?: (on?: boolean) => Promise<TelemetryResult>;
 }
 
 const CHOOSE_FIRST = 'choose who may join first: Open or Password';
 const PASSWORD_NEEDED = 'give the world a password of at least 8 characters';
 const SHELL_SILENT = 'the shell did not answer';
+const TELEMETRY_LABEL = 'Send performance measurements from this world to the makers of the game';
+const TELEMETRY_NOTE =
+  'Off until you turn it on. What is sent: timings, the game version and the kind of device, ' +
+  'with no account and no character. A change takes effect the next time this world is opened.';
 
 /**
  * Build the panel inside `root` and ask the shell for the world's status.
@@ -32,6 +42,12 @@ const SHELL_SILENT = 'the shell did not answer';
  * "Copy invite" and "Close to friends". A refusal is said in the status line and changes nothing
  * else. One call to the shell at a time: `busy()` of what it returns says whether one is pending,
  * and every press meanwhile is ignored.
+ *
+ * With `deps.telemetry` a section below the friends settings holds one checkbox. It shows the
+ * setting the shell last gave and nothing else: it is disabled until the shell has said what is
+ * stored and while any call of the panel is pending, a change is sent once, and after the answer,
+ * a refusal or no answer it shows the stored setting again, with a refusal said in the status
+ * line.
  */
 export function mountWorldSettings(
   root: HTMLElement,
@@ -48,6 +64,16 @@ export function mountWorldSettings(
   line.setAttribute('role', 'alert');
 
   let pending = false;
+  /** The telemetry setting the shell last gave; `undefined` until it has given one. */
+  let stored: boolean | undefined;
+  /** The setting a pending change asked for. */
+  let asked: boolean | undefined;
+  let toggle: HTMLInputElement | undefined;
+  const showToggle = (): void => {
+    if (toggle === undefined) return;
+    toggle.checked = (asked ?? stored) === true;
+    toggle.disabled = pending || stored === undefined;
+  };
 
   const button = (action: string, label: string, pressed: () => void): HTMLButtonElement => {
     const control = doc.createElement('button');
@@ -62,6 +88,7 @@ export function mountWorldSettings(
   const ask = <T>(saying: string, call: () => Promise<T>, done: (answer: T) => void): void => {
     if (pending) return;
     pending = true;
+    showToggle();
     line.textContent = saying;
     call()
       .then(
@@ -75,6 +102,8 @@ export function mountWorldSettings(
       )
       .then(() => {
         pending = false;
+        asked = undefined;
+        showToggle();
       });
   };
 
@@ -180,8 +209,61 @@ export function mountWorldSettings(
     else renderInvite(status.open);
   }
 
+  /** The telemetry section: a sibling of the friends settings, which re-render without it. */
+  const telemetrySection = (
+    telemetry: NonNullable<WorldSettingsDeps['telemetry']>,
+  ): HTMLElement => {
+    const section = doc.createElement('section');
+    section.dataset.telemetry = '';
+    const title = doc.createElement('h3');
+    title.textContent = 'Telemetry';
+    const label = doc.createElement('label');
+    const box = doc.createElement('input');
+    box.type = 'checkbox';
+    box.dataset.telemetryToggle = '';
+    label.append(box, TELEMETRY_LABEL);
+    const note = doc.createElement('p');
+    note.dataset.telemetryNote = '';
+    toggle = box;
+    showToggle();
+    box.addEventListener('change', () => {
+      const wanted = box.checked;
+      if (pending || stored === undefined) {
+        showToggle();
+        return;
+      }
+      asked = wanted;
+      ask(
+        '',
+        () => telemetry(wanted),
+        (result) => {
+          if (result.ok) stored = result.on;
+          else line.textContent = result.reason;
+        },
+      );
+    });
+    // The first read is not a press: the panel is not busy while it waits for it.
+    telemetry().then(
+      (result) => {
+        if (result.ok) stored = result.on;
+        note.textContent = result.ok ? TELEMETRY_NOTE : result.reason;
+        showToggle();
+      },
+      () => {
+        note.textContent = SHELL_SILENT;
+      },
+    );
+    section.append(title, label, note);
+    return section;
+  };
+
   body.replaceChildren(...backButton());
-  root.replaceChildren(heading, body, line);
+  root.replaceChildren(
+    heading,
+    body,
+    line,
+    ...(deps.telemetry === undefined ? [] : [telemetrySection(deps.telemetry)]),
+  );
   // The first status is not a press: the panel is not busy while it waits for it.
   friends.status(world.id).then(show, () => {
     line.textContent = SHELL_SILENT;
