@@ -30,7 +30,8 @@ const PASSWORD_NEEDED = 'give the world a password of at least 8 characters';
 const SHELL_SILENT = 'the shell did not answer';
 const TELEMETRY_LABEL = 'Send performance measurements from this world to the makers of the game';
 const TELEMETRY_NOTE =
-  'Off until you turn it on. What is sent: timings, the game version and the kind of device, ' +
+  'Off until you turn it on. What is sent: frame rates and timings, counts of movement ' +
+  'corrections, the number of the zone you are in, the game version and the kind of device, ' +
   'with no account and no character. A change takes effect the next time this world is opened.';
 
 /**
