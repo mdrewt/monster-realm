@@ -2786,11 +2786,11 @@ out of one it can guess (Electron's Chromium refused both `fetch` and a WebSocke
 gate's and the shell's own requests, made by Node, meet no such list. A fixed port can also be taken
 in advance, and a child that finds its port taken lives some 50 ms longer, in which the program that
 has it can answer for it; the public key is anyone's to read and a token an earlier host signed can
-be kept, so only a signature over a new nonce tells the host from that program. The rules are
-TypeScript because the gate is a listener in Node: the crate ("A desktop shell's rules are one Rust
-crate") exists so that two shells do not each write a rule, Electron is the shell
-(monster-realm#1085), the Tauri app hosts no world, and a pure function called through wasm for
-every request would have one caller.
+be kept, so the host is told from that program by a signature over a new nonce, which takes the
+private key. The rules are TypeScript because the gate is a listener in Node: the crate ("A desktop
+shell's rules are one Rust crate") exists so that two shells do not each write a rule, Electron is
+the shell (monster-realm#1085), the Tauri app hosts no world, and a pure function called through
+wasm for every request would have one caller.
 
 **Rules out.** Handing a page the host's own address; an address drawn anew at every open; recording
 the alternative an open took; judging the internal port taken before the host a killed shell left
@@ -2801,9 +2801,10 @@ signalling a recorded pid on the pid alone. Not defended: a web page that finds 
 reaches the host without the gate, except where the browser refuses the port, and so does a program
 on the machine, under any account. A program that takes the port at the moment the host dies under
 an open world is met only by the owner session's own proof, which takes a token up to five seconds
-old ("The owner token goes only to a host that proved it holds the world's key"). The gate does not
-verify a token's signature: the host does. A second shell that hosts worlds moves the gate's rules
-into the crate.
+old ("The owner token goes only to a host that proved it holds the world's key"). A program that
+passes each request on to another running host with a copy of the world's keys is answered with that
+host's signature. The gate does not verify a token's signature: the host does. A second shell that
+hosts worlds moves the gate's rules into the crate.
 
 ## The owner token goes only to a host that proved it holds the world's key
 

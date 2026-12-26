@@ -1666,6 +1666,23 @@ describe('openWorld, closed while it looks for a port or its host', () => {
     expect(r.record()).toBeUndefined();
     expect(r.calls('gate.close')).toHaveLength(1);
   });
+
+  it('[lpw-50.2] close() while another port is chosen starts no other host', async () => {
+    const r = rig();
+    firstPortTaken(r);
+    const { internalPort } = r.script;
+    let closing: Promise<void> | undefined;
+    r.script.internalPort = (except) => {
+      closing = opening.close();
+      return internalPort(except);
+    };
+    const opening = open(r);
+    await refusalMessage(opening);
+    expect(closing).toBeDefined();
+    await closing;
+    expect(listenedAt(r)).toEqual([HOST_AT]);
+    expect(r.record()).toBeUndefined();
+  });
 });
 
 describe('openWorld, a program on the port that never answers', () => {

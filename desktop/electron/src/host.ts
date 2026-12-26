@@ -748,10 +748,7 @@ export function openWorld(
       answered = ping?.status === 200;
       // A wrong answer is not the end while the child lives: one that finds its port taken exits
       // by itself, later than another program answers.
-      if (answered && (await holdsKeys(running, host))) {
-        stillRunning();
-        return undefined;
-      }
+      if (answered && (await holdsKeys(running, host))) return undefined;
       await deps.sleep(START_POLL_MS);
     }
     stillRunning();
