@@ -27,10 +27,11 @@
 // The official server is named by four environment variables, all or none: `MR_OFFICIAL_URI` and
 // `MR_OFFICIAL_DB` (where its game is), `MR_OFFICIAL_ISSUER` (the account service's origin) and
 // `MR_OFFICIAL_CLIENT_ID` (this app's client id there). The main process is built with them
-// (`__MR_OFFICIAL__`, `null` for none), and no page or client bundle holds them. With none the
-// app offers no official server. A part missing, an address the shell's rules refuse, an issuer
-// that is not an `https:` origin (or `http:` on this computer) and a malformed client id fail the
-// build.
+// (`__MR_OFFICIAL__`, `null` for none), and no page or client bundle supplies them: the game page
+// is handed the address and the database in its document, and nothing of the account service.
+// With none the app offers no official server. A part missing, an address the shell's rules
+// refuse, an issuer that is not an `https:` origin (or `http:` on this computer) and a malformed
+// client id fail the build.
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
