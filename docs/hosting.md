@@ -53,14 +53,16 @@ world the app has open: whoever starts first holds the world's port.
 
 ```
 start <id> [--address <ipv4>] [--name <host[:port]>] [--cert <file> --key <file>]
-           [--domain <name> [--acme-directory <url>] [--challenge-port <port>]]
+           [--domain <name> | --public-address <ipv4>]
+           [--acme-directory <url>] [--challenge-port <port>]
            [--access open|password] [--new-password]
 ```
 
 It prints three lines once friends can connect (two when the invite has no fingerprint, see
-[Encryption](#encryption)), and nothing listens beyond this computer before that, but for the
-answer to a certificate authority's check while `--domain` obtains a certificate
-([A certificate for a domain](#a-certificate-for-a-domain)):
+[Encryption](#encryption); one more with `--public-address`), and nothing listens beyond this
+computer before that, but for the answer to a certificate authority's check while `--domain` or
+`--public-address` obtains a certificate ([A certificate for a domain](#a-certificate-for-a-domain),
+[A certificate for a public address](#a-certificate-for-a-public-address)):
 
 ```
 serving world <id> (<name>) on <address>:<port>
@@ -81,6 +83,10 @@ when the world was created (20000 to 32767) and written in its `world.json`.
 - **`--domain`** is a domain name that reaches this computer. The command obtains a certificate
   for it from a certificate authority, serves it and renews it, and the invite carries the domain:
   [A certificate for a domain](#a-certificate-for-a-domain).
+- **`--public-address`** is this computer's public IPv4 address, for a server that has no domain
+  name. The command obtains a certificate for the address, serves it and renews it, and prints
+  the address a browser opens:
+  [A certificate for a public address](#a-certificate-for-a-public-address).
 - **Who may join** is asked the first time, and kept: `Open` (anyone who can reach the address and
   port; the invite is no secret) or `Password`. `--access` answers it on the command line and
   changes the choice later. With no choice recorded, none given and nobody to ask, the command
@@ -130,13 +136,13 @@ upgrades again.
 
 The world is never served in plaintext beyond this computer: the listener friends reach is TLS 1.3
 only. The one plaintext answer beyond this computer is to a certificate authority's check, while
-`--domain` obtains a certificate.
+`--domain` or `--public-address` obtains a certificate.
 
-**With neither `--cert` nor `--domain`**, the world serves its own: a key and a self-signed
-certificate made once, at the world's first start, and kept in `tls/` in its directory. The invite
-carries the certificate's fingerprint, and a friend's desktop app connects only to a server that
-shows that certificate. This needs no domain and works for a bare address. A browser warns about
-such a certificate.
+**With none of `--cert`, `--domain` and `--public-address`**, the world serves its own: a key and a
+self-signed certificate made once, at the world's first start, and kept in `tls/` in its directory.
+The invite carries the certificate's fingerprint, and a friend's desktop app connects only to a
+server that shows that certificate. This needs no domain and works for a bare address. A browser
+warns about such a certificate.
 
 **With `--cert <file> --key <file>`**, the command serves that certificate and key instead: a PEM
 certificate (a chain file is served whole) and its PEM private key, with no passphrase. Give
@@ -153,6 +159,9 @@ restart the command after renewing.
 
 **With `--domain <name>`**, the command obtains a certificate for that name from a certificate
 authority and renews it while it runs: [A certificate for a domain](#a-certificate-for-a-domain).
+
+**With `--public-address <ipv4>`**, it does the same for this computer's public address:
+[A certificate for a public address](#a-certificate-for-a-public-address).
 
 A reverse proxy in front of the listener is not tested. It would have to connect to the listener
 over TLS, send the name given as `--name` as `Host`, and hand friends an address with no
@@ -200,23 +209,24 @@ The command asks the authority sparingly, and keeps count across restarts:
 - An order has 120 seconds to finish, and counts as failed when it does not. So does one that
   stopping the command ended.
 - After a failed order the running command does not ask again for 15 minutes, after two in a row
-  for 30, then 1 hour, doubling to 24 hours at most. A `start` with no certificate to serve asks
-  once in 15 minutes at most, however many orders failed before it.
+  for 30, then 1 hour, doubling to 24 hours at most; for a certificate that lives under 20 days,
+  to a twentieth of its life at most (and never under 15 minutes). A `start` with no certificate
+  to serve asks once in 15 minutes at most, however many orders failed before it.
 - After a certificate is issued the running command does not ask for another for an hour (a
   third of the certificate's life, for one that lives under three hours). A certificate that is
   due for renewal the moment it is issued, as happens when this computer's clock is far ahead,
   is followed by none for half of what is left of its life, 24 hours at most, with a line on the
   error output.
 
-**When it fails.** A `start` with no certificate it can serve that does not obtain one is
-refused with the authority's reason, and nothing was served; a `start` within 15 minutes of such
-a failure is refused without asking again, and says when it can be. Start without `--domain` to
-serve the world under its own certificate meanwhile. A renewal that fails is written to the error
-output with the reason, the certificate held stays served, and the next attempt follows the
-spacing above. The world is never served in plaintext. A certificate that expires before a renewal
-succeeds is still served by the running command, with a line on the error output: browsers then
-warn, and the desktop app, which checks the key and not the dates, still connects. A `start` does
-not serve an expired certificate: it asks for a new one.
+**When it fails.** A `start` with no certificate it can serve that does not obtain one is refused
+with the authority's reason, and nothing was served; a `start` within 15 minutes of such a failure
+is refused without asking again, and says when it can be. Start without `--domain` and
+`--public-address` to serve the world under its own certificate meanwhile. A renewal that fails is
+written to the error output with the reason, the certificate held stays served, and the next attempt
+follows the spacing above. The world is never served in plaintext. A certificate that expires before
+a renewal succeeds is still served by the running command, with a line on the error output: browsers
+then warn, and the desktop app, which checks the key and not the dates, still connects. A `start`
+does not serve an expired certificate: it asks for a new one.
 
 **Starting again.** The certificate, the key of the account the authority knows the command by
 and the record of its orders are in `tls/acme/` in the world's directory. A `start` with the same
@@ -224,19 +234,66 @@ domain and authority serves the kept certificate and asks for nothing, as long a
 expired; one that is due is renewed after the world is open. Another domain or another authority
 starts over with a new order.
 
+## A certificate for a public address
+
+```sh
+node monster-realm-server.cjs start <id> --public-address <ipv4>
+```
+
+For a server that has an address and no domain name. The command asks the authority for a
+certificate for the address itself, and everything in
+[A certificate for a domain](#a-certificate-for-a-domain) holds for it: the authority and its
+terms (**giving `--public-address` accepts them**), port 80 and `--challenge-port`, the world's
+own key, the spacing of orders, what a failure does and the files in `tls/acme/`. `--domain` and
+`--public-address` are not given together, nor either with `--cert` and `--key`. What differs:
+
+- **The address** is an IPv4 address written as four numbers (no leading zero, no port), and one
+  the internet reaches. Refused before anything starts, and before the authority is asked: an
+  IPv6 address, in any spelling (the server listens on IPv4 alone); a private address
+  (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), a shared one (100.64.0.0/10), loopback, link-local
+  (169.254.0.0/16), documentation, benchmarking, multicast and reserved addresses, and every other
+  block of the IANA special-purpose registry. Let's Encrypt certifies none of those, and a world
+  on one is joined with the desktop app, under the world's own certificate.
+- **`--address` is still where the command listens.** The public address may be one no interface
+  of this computer holds, a cloud provider's or a router's that forwards the world's port and
+  port 80 here. `--name` may add a port (`--name <ipv4>:443`) when friends reach the world's port
+  through another one; any other `--name` is refused.
+- **A fourth line is printed**, the address a friend opens in a browser, after the invite:
+  `browser: https://<ipv4>:<port>/`. It is printed under `Password` too, where a friend who joins
+  in a browser is refused ([What a public host is exposed to](#what-a-public-host-is-exposed-to)).
+  The invite carries the address and the fingerprint of the world's key, as under a domain.
+- **The certificate is short-lived.** The command orders under the authority's `shortlived`
+  profile, the one Let's Encrypt certifies an address under: such a certificate lives 160 hours
+  and is renewed after 106 hours 40 minutes, so **port 80 must reach this computer every four
+  days**, not every two months. A renewal that fails is tried again after 15 and 30 minutes, 1, 2
+  and 4 hours, then every 8 hours: eleven asks in all, the first included, in the 53 hours before
+  the certificate expires. A certificate for an address that lives over 7 days, or begins more
+  than 7 days ahead, is not served: the order counts as failed.
+- **Let's Encrypt issues an address 5 certificates in 7 days**, for every account together. One
+  world uses fewer than two on average. Each world certifies with its own key, so three worlds
+  behind one address fit and four do not. A `start` with another address or another authority, or
+  with `--domain` in between, drops the kept certificate, and coming back to the address orders a
+  new one; so does a `start` after `tls/acme/` was lost. A computer whose clock runs about three
+  days or more ahead renews too soon to stay within the 5, and one more than 53 hours behind renews
+  after the certificate has expired.
+- **An address can pass to someone else.** While the command runs it holds a certificate for the
+  address it was given, whoever answers there now. Stop it, or start it with the new address,
+  when the address changes.
+
 ### Which servers a browser can bind
 
 A world lists the names it may be signed in to under. Every world lists the name of its key,
 which the desktop app binds by: that is all a world under its own certificate, or under
 `--cert` and `--key`, lists. A world started with `--domain` also lists its domain's name
-(`dns:<domain>:<port>/<database>`, the port being the one friends dial) while it holds an
+(`dns:<domain>:<port>/<database>`, the port being the one friends dial), and one started with
+`--public-address` its address's (`ip:<address>:<port>/<database>`), while it holds an
 unexpired certificate the authority issued and the authority's last answer about the name was
 not a refusal. Only such a server is one a browser can bind: a browser authenticates a server by
-its address and a publicly trusted certificate, and by nothing else. The domain's name is taken
-off the world when the authority refuses a renewal and when the certificate expires, and put back
-by the next certificate; the key's name stays throughout. The sign-in a browser binds with is not
-built ([`local-play.md`](local-play.md) §3, "A browser binds a friends server it reached by
-address"), and a certificate for a bare public address is not built either.
+its address and a publicly trusted certificate, and by nothing else. The domain's or address's
+name is taken off the world when the authority refuses a renewal and when the certificate
+expires, and put back by the next certificate; the key's name stays throughout. The sign-in a
+browser binds with is not built ([`local-play.md`](local-play.md) §3, "A browser binds a friends
+server it reached by address").
 
 ## What a public host is exposed to
 
@@ -263,14 +320,15 @@ Known gaps, each open to anyone who can reach the port:
   and the world refuses them. Under `Password`, friends join with the desktop app.
 - Changing the password removes nobody who was already admitted: a player let in by a password
   that has since been changed stays let in.
-- With `--domain`, the port the authority's check arrives on answers anyone while a certificate is
-  being ordered: 16 connections, 5 seconds each, and when it is full the address holding the most
-  loses its oldest. One address cannot crowd the authority out; many addresses connecting at once
-  can, and so can one behind a forwarder that connects under its own address (a port proxy, a
-  reverse tunnel), since the command then sees every connection as the forwarder's. The order then
-  fails, the certificate held stays served and the next attempt follows the spacing in
-  [A certificate for a domain](#a-certificate-for-a-domain). If the authority turns the check down,
-  the domain's name is also taken off the world until the next certificate.
+- With `--domain` or `--public-address`, the port the authority's check arrives on answers anyone
+  while a certificate is being ordered: 16 connections, 5 seconds each, and when it is full the
+  address holding the most loses its oldest. One address cannot crowd the authority out; many
+  addresses connecting at once can, and so can one behind a forwarder that connects under its own
+  address (a port proxy, a reverse tunnel), since the command then sees every connection as the
+  forwarder's. The order then fails, the certificate held stays served and the next attempt follows
+  the spacing in [A certificate for a domain](#a-certificate-for-a-domain). If the authority turns
+  the check down, the domain's or address's name is also taken off the world until the next
+  certificate.
 
 Under `Open` there is no check at all of who connects. The gate does not hide the host's address
 from the people it serves, and it does not filter traffic: a firewall or a provider's protection
@@ -280,17 +338,17 @@ against floods is the host's to arrange.
 
 `<directory>/worlds/<id>/`, for this user alone:
 
-| Entry           | What it is                                                        | Secret |
-| --------------- | ----------------------------------------------------------------- | ------ |
-| `data/`         | The world: every table, as the host stores it                     | no     |
-| `world.json`    | The database name and the port                                    | no     |
-| `state.json`    | The name, the module the data is on, who may join                 | no     |
-| `keys/`         | The host's signing keys: every player's token is checked by them  | yes    |
-| `owner-token`   | The credential that may upgrade the world and change its rules    | yes    |
-| `tls/`          | The world's certificate and its key: what every invite is tied to | yes    |
-| `tls/acme/`     | With `--domain`: the certificate, the authority account's key     | yes    |
-| `door-password` | The salted hash of the world's password                           | yes    |
-| `host.json`     | The host process, while one runs                                  | no     |
+| Entry           | What it is                                                                                   | Secret |
+| --------------- | -------------------------------------------------------------------------------------------- | ------ |
+| `data/`         | The world: every table, as the host stores it                                                | no     |
+| `world.json`    | The database name, the world's port and its host's internal port                             | no     |
+| `state.json`    | The name, the module the data is on, who may join                                            | no     |
+| `keys/`         | The host's signing keys: every player's token is checked by them                             | yes    |
+| `owner-token`   | The credential that may upgrade the world and change its rules                               | yes    |
+| `tls/`          | The world's certificate and its key: what every invite is tied to                            | yes    |
+| `tls/acme/`     | With `--domain` or `--public-address`: the certificate obtained, the authority account's key | yes    |
+| `door-password` | The salted hash of the world's password                                                      | yes    |
+| `host.json`     | The host process, while one runs                                                             | no     |
 
 ## Backup and restore
 
@@ -309,7 +367,8 @@ Keep the four secret entries apart, once: they do not change as the world is pla
 record changes when you change the password, and `tls/acme/` at each order). Without `keys/` and
 `owner-token` a backup cannot be restored; without `tls/` it can, and every invite given out ends,
 because the world gets a new certificate. `tls/acme/` alone can be left out: a `start` with
-`--domain` then registers with the authority again and orders a new certificate.
+`--domain` or `--public-address` then registers with the authority again and orders a new
+certificate, which counts toward what the authority issues one name or address in a week.
 
 ```sh
 node monster-realm-server.cjs restore <id> /mnt/backups/my-world-2027-01-05
