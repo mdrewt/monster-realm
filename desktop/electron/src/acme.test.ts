@@ -41,6 +41,8 @@ import {
   type AcmeAsk,
   type AcmeDeps,
   AcmeError,
+  ADDRESS_LIFE_MAX_MS,
+  addressRefusal,
   type CertifierHooks,
   type CertifyRequest,
   type ChallengeRequest,
@@ -51,12 +53,15 @@ import {
   type Identifier,
   ISSUED_WAIT_MAX_MS,
   type Issued,
+  NOT_AN_ADDRESS,
+  NOT_PUBLIC,
   nodeAcmeDeps,
   ORDER_LIMIT_MS,
   type OrderRequest,
   order,
   POLL_MAX_MS,
   RETRY_FIRST_MS,
+  RETRY_LIFE_SHARE,
   RETRY_MAX_MS,
   WAKE_MAX_MS,
   WAKE_MIN_MS,
@@ -80,6 +85,10 @@ const TOKENS: TokenDeps = POSIX
 const NAME = 'play.example.org';
 const OTHER_NAME = 'other.example.org';
 const IDENTIFIER: Identifier = { type: 'dns', value: NAME };
+/** The address a world is certified for, and one it is not. Nothing here connects to either. */
+const PUBLIC = '8.8.8.8';
+const OTHER_PUBLIC = '8.8.4.4';
+const IP_IDENTIFIER: Identifier = { type: 'ip', value: PUBLIC };
 
 const cleanups: (() => void)[] = [];
 
@@ -142,7 +151,12 @@ function tlv(tag: number, ...parts: readonly Uint8Array[]): Buffer {
 const sequence = (...parts: readonly Uint8Array[]): Buffer => tlv(0x30, ...parts);
 const oid = (hex: string): Buffer => tlv(0x06, Buffer.from(hex, 'hex'));
 const ECDSA_SHA256 = sequence(oid('2a8648ce3d040302'));
-const COMMON_NAME = sequence(tlv(0x31, sequence(oid('550403'), tlv(0x0c, Buffer.from('test')))));
+const named = (commonName: string): Buffer =>
+  sequence(tlv(0x31, sequence(oid('550403'), tlv(0x0c, Buffer.from(commonName)))));
+
+/** The entries of a subjectAltName: a dNSName, and an iPAddress of an IPv4 address. */
+const dnsEntry = (name: string): Buffer => tlv(0x82, Buffer.from(name, 'ascii'));
+const ipEntry = (address: string): Buffer => tlv(0x87, Buffer.from(address.split('.').map(Number)));
 
 /** A date as DER's UTCTime: YYMMDDHHMMSSZ. */
 const utcTime = (ms: number): Buffer =>
@@ -151,31 +165,59 @@ const utcTime = (ms: number): Buffer =>
     Buffer.from(`${new Date(ms).toISOString().replace(/[-:T]/g, '').slice(2, 14)}Z`, 'ascii'),
   );
 
-/** A self-signed certificate over `keyPem` for one DNS name, valid from `from` to `to`. openssl's
- *  `-days` gives neither a chosen first second nor a life of hours. */
+interface Minted {
+  readonly name?: string;
+  readonly from?: number;
+  readonly to?: number;
+  /** The entries of the subjectAltName instead of `name`; with none there is no such extension. */
+  readonly altNames?: readonly Buffer[];
+  readonly commonName?: string;
+}
+
+/** A self-signed certificate over `keyPem`, for one DNS name unless told otherwise, valid from
+ *  `from` to `to`. openssl's `-days` gives neither a chosen first second nor a life of hours. */
 function mint(
   keyPem: string,
-  { name = NAME, from = FROM, to = END }: { name?: string; from?: number; to?: number } = {},
+  {
+    name = NAME,
+    from = FROM,
+    to = END,
+    altNames = [dnsEntry(name)],
+    commonName = 'test',
+  }: Minted = {},
 ): string {
   const key = createPrivateKey(keyPem);
   const serial = randomBytes(16);
   serial[0] = (serial[0] & 0x7f) | 0x01;
-  const altName = sequence(tlv(0x82, Buffer.from(name, 'ascii')));
+  const altName = sequence(oid('551d11'), tlv(0x04, sequence(...altNames)));
   const body = sequence(
     tlv(0xa0, tlv(0x02, Buffer.from([2]))),
     tlv(0x02, serial),
     ECDSA_SHA256,
-    COMMON_NAME,
+    named(commonName),
     sequence(utcTime(from), utcTime(to)),
-    COMMON_NAME,
+    named(commonName),
     createPublicKey(key).export({ type: 'spki', format: 'der' }),
-    tlv(0xa3, sequence(sequence(oid('551d11'), tlv(0x04, altName)))),
+    ...(altNames.length === 0 ? [] : [tlv(0xa3, sequence(altName))]),
   );
   const signature = tlv(0x03, Buffer.from([0]), sign('sha256', body, key));
   const text = sequence(body, ECDSA_SHA256, signature).toString('base64');
   const lines = text.match(/.{1,64}/g) ?? [];
   return `-----BEGIN CERTIFICATE-----\n${lines.join('\n')}\n-----END CERTIFICATE-----\n`;
 }
+
+/** The life of a `shortlived` certificate, and when the one valid from `FROM` is due and ends. */
+const ADDRESS_LIFE = 160 * HOUR;
+const ADDRESS_DUE = FROM + 106 * HOUR + 40 * MINUTE;
+const ADDRESS_END = FROM + ADDRESS_LIFE;
+
+/** A certificate over `keyPem` for the public address, of 160 hours unless told otherwise. */
+const mintAddress = (keyPem: string, over: Minted = {}): string =>
+  mint(keyPem, {
+    altNames: [ipEntry(PUBLIC)],
+    to: (over.from ?? FROM) + ADDRESS_LIFE,
+    ...over,
+  });
 
 /** The most a kept certificate file may hold and still be read back. */
 const KEPT_MAX_BYTES = 65_536;
@@ -276,6 +318,200 @@ describe('domainRefusal', () => {
         expect(domainRefusal([...labels, 'org'].join('.'))).toBeUndefined();
       }),
     );
+  });
+});
+
+describe('addressRefusal', () => {
+  const FULL_WIDTH_EIGHT = String.fromCodePoint(0xff18);
+
+  it.each([
+    { label: 'nothing', address: '' },
+    { label: 'three numbers', address: '8.8.8' },
+    { label: 'five numbers', address: '8.8.8.8.8' },
+    { label: 'an empty number', address: '8..8.8' },
+    { label: 'a leading zero in the first number', address: '08.8.8.8' },
+    { label: 'a leading zero in the last number', address: '8.8.8.08' },
+    { label: 'a number of two zeros', address: '8.8.8.00' },
+    { label: 'a number over 255', address: '8.8.8.256' },
+    { label: 'a number of four digits', address: '8.8.8.1000' },
+    { label: 'a hexadecimal number', address: '0x8.8.8.8' },
+    { label: 'a signed number', address: '8.8.8.+8' },
+    { label: 'a short form', address: '8.8.2056' },
+    { label: 'one number', address: '134744072' },
+    { label: 'a trailing dot', address: '8.8.8.8.' },
+    { label: 'a leading dot', address: '.8.8.8.8' },
+    { label: 'a space before', address: ' 8.8.8.8' },
+    { label: 'a space after', address: '8.8.8.8 ' },
+    { label: 'a line break at the end', address: '8.8.8.8\n' },
+    { label: 'a port', address: '8.8.8.8:443' },
+    { label: 'brackets', address: '[8.8.8.8]' },
+    { label: 'a prefix length', address: '8.8.8.8/32' },
+    { label: 'a full-width digit', address: `${FULL_WIDTH_EIGHT}.8.8.8` },
+    { label: 'the IPv6 loopback address', address: '::1' },
+    { label: 'an IPv6 address', address: '2606:4700:4700::1111' },
+    { label: 'an IPv6 address in brackets', address: '[2606:4700:4700::1111]' },
+    { label: 'an IPv4-mapped IPv6 address', address: '::ffff:8.8.8.8' },
+    { label: 'an IPv4-compatible IPv6 address', address: '::8.8.8.8' },
+    { label: 'a NAT64 address', address: '64:ff9b::808:808' },
+    { label: 'an IPv6 address with a zone', address: 'fe80::1%eth0' },
+    { label: 'a domain name', address: NAME },
+  ])('[lpw-49.3] refuses $label as no address', ({ address }) => {
+    expect(addressRefusal(address)).toBe(NOT_AN_ADDRESS);
+  });
+
+  it.each([
+    { label: 'undefined', value: undefined },
+    { label: 'null', value: null },
+    { label: 'a number', value: 134_744_072 },
+    { label: 'an object', value: {} },
+    { label: 'an object with no prototype', value: Object.create(null) as object },
+    { label: 'a list of one address', value: [PUBLIC] },
+  ])('[lpw-49.3] refuses $label as no address, and does not throw', ({ value }) => {
+    expect(addressRefusal(value as unknown as string)).toBe(NOT_AN_ADDRESS);
+  });
+
+  // The first and last address of each block. 224.0.0.0/4 and 240.0.0.0/4 touch.
+  it.each([
+    { block: '0.0.0.0/8', first: '0.0.0.0', last: '0.255.255.255' },
+    { block: '10.0.0.0/8', first: '10.0.0.0', last: '10.255.255.255' },
+    { block: '100.64.0.0/10', first: '100.64.0.0', last: '100.127.255.255' },
+    { block: '127.0.0.0/8', first: '127.0.0.0', last: '127.255.255.255' },
+    { block: '169.254.0.0/16', first: '169.254.0.0', last: '169.254.255.255' },
+    { block: '172.16.0.0/12', first: '172.16.0.0', last: '172.31.255.255' },
+    { block: '192.0.0.0/24', first: '192.0.0.0', last: '192.0.0.255' },
+    { block: '192.0.2.0/24', first: '192.0.2.0', last: '192.0.2.255' },
+    { block: '192.31.196.0/24', first: '192.31.196.0', last: '192.31.196.255' },
+    { block: '192.52.193.0/24', first: '192.52.193.0', last: '192.52.193.255' },
+    { block: '192.88.99.0/24', first: '192.88.99.0', last: '192.88.99.255' },
+    { block: '192.168.0.0/16', first: '192.168.0.0', last: '192.168.255.255' },
+    { block: '192.175.48.0/24', first: '192.175.48.0', last: '192.175.48.255' },
+    { block: '198.18.0.0/15', first: '198.18.0.0', last: '198.19.255.255' },
+    { block: '198.51.100.0/24', first: '198.51.100.0', last: '198.51.100.255' },
+    { block: '203.0.113.0/24', first: '203.0.113.0', last: '203.0.113.255' },
+    { block: '224.0.0.0/4', first: '224.0.0.0', last: '239.255.255.255' },
+    { block: '240.0.0.0/4', first: '240.0.0.0', last: '255.255.255.255' },
+  ])('[lpw-49.3] refuses the first and the last address of $block', ({ first, last }) => {
+    expect(addressRefusal(first)).toBe(NOT_PUBLIC);
+    expect(addressRefusal(last)).toBe(NOT_PUBLIC);
+  });
+
+  it.each([
+    { block: '0.0.0.0/8', outside: ['1.0.0.0'] },
+    { block: '10.0.0.0/8', outside: ['9.255.255.255', '11.0.0.0'] },
+    { block: '100.64.0.0/10', outside: ['100.63.255.255', '100.128.0.0'] },
+    { block: '127.0.0.0/8', outside: ['126.255.255.255', '128.0.0.0'] },
+    { block: '169.254.0.0/16', outside: ['169.253.255.255', '169.255.0.0'] },
+    { block: '172.16.0.0/12', outside: ['172.15.255.255', '172.32.0.0'] },
+    { block: '192.0.0.0/24', outside: ['191.255.255.255', '192.0.1.0'] },
+    { block: '192.0.2.0/24', outside: ['192.0.1.255', '192.0.3.0'] },
+    { block: '192.31.196.0/24', outside: ['192.31.195.255', '192.31.197.0'] },
+    { block: '192.52.193.0/24', outside: ['192.52.192.255', '192.52.194.0'] },
+    { block: '192.88.99.0/24', outside: ['192.88.98.255', '192.88.100.0'] },
+    { block: '192.168.0.0/16', outside: ['192.167.255.255', '192.169.0.0'] },
+    { block: '192.175.48.0/24', outside: ['192.175.47.255', '192.175.49.0'] },
+    { block: '198.18.0.0/15', outside: ['198.17.255.255', '198.20.0.0'] },
+    { block: '198.51.100.0/24', outside: ['198.51.99.255', '198.51.101.0'] },
+    { block: '203.0.113.0/24', outside: ['203.0.112.255', '203.0.114.0'] },
+    { block: '224.0.0.0/4', outside: ['223.255.255.255'] },
+  ])('[lpw-49.3] accepts the addresses beside $block', ({ outside }) => {
+    expect(outside.filter((address) => addressRefusal(address) !== undefined)).toEqual([]);
+  });
+
+  it.each([
+    PUBLIC,
+    OTHER_PUBLIC,
+    '1.1.1.1',
+    '8.0.0.8',
+    '128.0.0.1',
+    '200.100.50.25',
+  ])('[lpw-49.3] accepts %s', (address) => {
+    expect(addressRefusal(address)).toBeUndefined();
+  });
+
+  it('[lpw-49.3] never throws, and accepts only four plain numbers', () => {
+    const tried = fc.oneof(fc.string(), fc.anything(), fc.stringMatching(/^[0-9.:x ]{1,15}$/));
+    fc.assert(
+      fc.property(tried, (value) => {
+        if (addressRefusal(value as string) !== undefined) return;
+        const parts = (value as string).split('.');
+        expect(parts).toHaveLength(4);
+        expect(parts.map((part) => String(Number(part)))).toEqual(parts);
+        expect(parts.every((part) => Number(part) <= 255)).toBe(true);
+      }),
+    );
+  });
+});
+
+describe('challengeAnswer, for an address', () => {
+  const PENDING = { name: PUBLIC, token: 'the-Token_1', keyAuthorization: 'the-Token_1.thumb' };
+  const target = `/.well-known/acme-challenge/${PENDING.token}`;
+
+  it.each([
+    PUBLIC,
+    `${PUBLIC}:5002`,
+  ])('[lpw-49.1] gives the key authorization to the host %s', (host) => {
+    expect(challengeAnswer({ method: 'GET', target, host }, PENDING)).toBe(
+      PENDING.keyAuthorization,
+    );
+  });
+
+  it.each([
+    { label: 'another address', host: OTHER_PUBLIC },
+    { label: 'the address in brackets', host: `[${PUBLIC}]` },
+    { label: 'the address with a trailing dot', host: `${PUBLIC}.` },
+    { label: 'no host', host: undefined },
+  ])('[lpw-49.1] gives nothing for $label', ({ host }) => {
+    expect(challengeAnswer({ method: 'GET', target, host }, PENDING)).toBeUndefined();
+  });
+});
+
+describe('certificateRefusal, for an address', () => {
+  const KEY = newKey();
+  const judge = (certPem: string, nowMs = FROM) =>
+    certificateRefusal(certPem, { identifier: IP_IDENTIFIER, keyPem: KEY, nowMs });
+
+  it('[lpw-49.2] passes a certificate for the address over the key', () => {
+    expect(judge(mintAddress(KEY))).toBeUndefined();
+  });
+
+  it('[lpw-49.2] passes a certificate that holds the address beside other names', () => {
+    const altNames = [dnsEntry(NAME), ipEntry(OTHER_PUBLIC), ipEntry(PUBLIC)];
+    expect(judge(mintAddress(KEY, { altNames }))).toBeUndefined();
+  });
+
+  it.each([
+    { label: 'another address', altNames: [ipEntry(OTHER_PUBLIC)] },
+    { label: 'an address that begins with it', altNames: [ipEntry('8.8.8.80')] },
+    {
+      label: 'the IPv6 address it maps to',
+      altNames: [tlv(0x87, Buffer.from(`${'00'.repeat(10)}ffff08080808`, 'hex'))],
+    },
+    { label: 'a DNS name that spells it', altNames: [dnsEntry(PUBLIC)] },
+    {
+      label: 'a DNS name that spells an entry for it',
+      altNames: [dnsEntry(`a, IP Address:${PUBLIC}, b`)],
+    },
+    { label: 'no name but a common name that spells it', altNames: [], commonName: PUBLIC },
+  ])('[lpw-49.2] refuses a certificate for $label', ({ altNames, commonName }) => {
+    expect(judge(mintAddress(KEY, { altNames, commonName }))).toBe(`it is not for ${PUBLIC}`);
+  });
+
+  it('[lpw-49.2] refuses a certificate over another key', () => {
+    expect(judge(mintAddress(newKey()))).toBe("it is not for the world's key");
+  });
+
+  it('[lpw-49.2] passes a life of exactly 7 days and refuses one a second longer', () => {
+    expect(ADDRESS_LIFE_MAX_MS).toBe(7 * DAY);
+    expect(judge(mintAddress(KEY, { to: FROM + 7 * DAY }))).toBeUndefined();
+    expect(judge(mintAddress(KEY, { to: FROM + 7 * DAY + 1_000 }))).toBe(
+      'it lives longer than a certificate for an address may',
+    );
+  });
+
+  it('[lpw-49.2] passes a certificate until its last moment and refuses it from there', () => {
+    const cert = mintAddress(KEY);
+    expect(judge(cert, ADDRESS_END - 1)).toBeUndefined();
+    expect(judge(cert, ADDRESS_END)).toBe('it has expired');
   });
 });
 
@@ -1298,6 +1534,145 @@ describe("order, the authority's own words", () => {
     expect(message).toContain('denied');
     expect(message).toMatch(/^[\x20-\x7e]+$/);
     expect(message.split(/\r|\n/)).toHaveLength(1);
+  });
+});
+
+describe('order, for an address', () => {
+  /** An authority that is asked for `identifier`, an address, and names it in its answers. */
+  function addressRig(script: Script = {}, identifier = IP_IDENTIFIER) {
+    return orderRig(
+      {
+        order: () => ({ json: orderBody({ identifiers: [identifier] }) }),
+        authorization: (look) => ({
+          json: authorizationBody({ identifier, status: look === 1 ? 'pending' : 'valid' }),
+        }),
+        ...script,
+      },
+      { request: { identifier, profile: 'shortlived' } },
+    );
+  }
+
+  it('[lpw-49.1] orders an ip identifier under the shortlived profile', async () => {
+    const { place, to } = addressRig();
+    await place();
+    expect(decoded(jwsOf(to('order')[0]).payload)).toEqual({
+      identifiers: [{ type: 'ip', value: PUBLIC }],
+      profile: 'shortlived',
+    });
+  });
+
+  it('[lpw-49.1] answers the challenge where asked and resolves with the certificate', async () => {
+    const { place, steps, open } = addressRig();
+    expect((await place()).certPem).toBe(CHAIN);
+    expect(steps()).toEqual([
+      'GET /directory',
+      'HEAD /new-nonce',
+      'POST /new-account',
+      'POST /new-order',
+      'POST /authorization/1',
+      `listen ${ADDRESS}:${PORT}`,
+      'POST /challenge/1',
+      'POST /authorization/1',
+      'close',
+      'POST /finalize/1',
+      'POST /order/1',
+      'POST /certificate/1',
+    ]);
+    expect(open()).toBe(0);
+  });
+
+  it('[lpw-49.1] answers the challenge to the host of the address alone', async () => {
+    const given: (string | undefined)[] = [];
+    const target = `/.well-known/acme-challenge/${CHALLENGE}`;
+    const rig = addressRig({
+      challenge: () => {
+        const [answer] = rig.answers;
+        for (const host of [PUBLIC, OTHER_PUBLIC, ADDRESS]) {
+          given.push(answer({ method: 'GET', target, host }));
+        }
+        return undefined;
+      },
+    });
+    await rig.place();
+    expect(given).toEqual([expect.stringContaining(`${CHALLENGE}.`), undefined, undefined]);
+  });
+
+  it.each([
+    { label: 'another address', identifier: { type: 'ip', value: OTHER_PUBLIC } },
+    { label: 'a DNS name that spells the address', identifier: { type: 'dns', value: PUBLIC } },
+  ])('[lpw-49.1] fails on an authorization for $label', async ({ identifier }) => {
+    const { failed, answers, to } = addressRig({
+      authorization: () => ({ json: authorizationBody({ identifier }) }),
+    });
+    const { message, refused } = await failed();
+    expect(message).toBe('the certificate authority asked to authorize another name');
+    expect(refused).toBe(false);
+    expect(answers).toEqual([]);
+    expect(to('finalize')).toEqual([]);
+  });
+
+  interface Element {
+    readonly tag: number;
+    readonly body: Buffer;
+  }
+
+  /** The DER elements that stand one after the other in `der`. */
+  function elements(der: Buffer): Element[] {
+    const found: Element[] = [];
+    for (let next = 0; next < der.length; ) {
+      const tag = der[next];
+      let length = der[next + 1];
+      let start = next + 2;
+      if (length >= 0x80) {
+        const size = length & 0x7f;
+        length = der.readUIntBE(start, size);
+        start += size;
+      }
+      next = start + length;
+      found.push({ tag, body: der.subarray(start, next) });
+    }
+    return found;
+  }
+
+  /** The GeneralNames of the one subjectAltName a PKCS#10 request asks for, read from its DER. */
+  function altNamesOf(csr: Buffer): { tag: number; hex: string }[] {
+    const [request] = elements(csr);
+    const [info] = elements(request.body);
+    const attributes = elements(info.body)[3];
+    const [extensionRequest] = elements(attributes.body);
+    const [extensions] = elements(elements(extensionRequest.body)[1].body);
+    const altNames = elements(extensions.body)
+      .map(({ body }) => elements(body))
+      .filter(([id]) => id.body.toString('hex') === '551d11');
+    expect(altNames).toHaveLength(1);
+    const [extension] = altNames;
+    const [names] = elements(extension[extension.length - 1].body);
+    return elements(names.body).map(({ tag, body }) => ({ tag, hex: body.toString('hex') }));
+  }
+
+  it.each([
+    { address: PUBLIC, hex: '08080808' },
+    { address: '223.255.0.1', hex: 'dfff0001' },
+  ])('[lpw-49.1] asks for a certificate for the address $address alone', async ({
+    address,
+    hex,
+  }) => {
+    const { place, to } = addressRig({}, { type: 'ip', value: address });
+    await place();
+    const { csr } = decoded(jwsOf(to('finalize')[0]).payload);
+    expect(altNamesOf(Buffer.from(csr as string, 'base64url'))).toEqual([{ tag: 0x87, hex }]);
+  });
+
+  it.each([
+    { value: '10.0.0.1', refusal: NOT_PUBLIC },
+    { value: '::1', refusal: NOT_AN_ADDRESS },
+    { value: '08.8.8.8', refusal: NOT_AN_ADDRESS },
+  ])('[lpw-49.3] refuses $value before any request', async ({ value, refusal }) => {
+    const { failed, timeline } = addressRig({}, { type: 'ip', value });
+    const { message, refused } = await failed();
+    expect(message).toBe(refusal);
+    expect(refused).toBe(false);
+    expect(timeline).toEqual([]);
   });
 });
 
@@ -2868,6 +3243,218 @@ describe('what the certifier tells the host', () => {
     const lines = [...said, ...warned].join('\n');
     expectNoKey(lines, keyPem);
     expectNoKey(lines, readFileSync(accountPath(dir), 'utf8'));
+  });
+});
+
+// --- the certifier of an address ------------------------------------------------------------
+
+const ADDRESS_REQUEST: Partial<CertifyRequest> = {
+  identifier: IP_IDENTIFIER,
+  profile: 'shortlived',
+};
+const ADDRESS_RECORD: AcmeRecord = { ...RECORD, name: PUBLIC };
+const ADDRESS_NOT_RENEWED = `${LINE} ${PUBLIC} was not renewed: `;
+
+/** A certifier of the address that runs its loop at `now` over a certificate kept from `FROM`. */
+async function keepingAddress(
+  now: number,
+  record: Partial<AcmeRecord> = {},
+  life: number = ADDRESS_LIFE,
+) {
+  const running = rig({ now, request: ADDRESS_REQUEST });
+  const certPem = mintAddress(running.keyPem, { to: FROM + life });
+  leave(running.dir, certPem, { name: PUBLIC, ...record });
+  await running.certifier.start();
+  running.certifier.keep(running.hooks);
+  await eventually(() => expect(running.armed()).toHaveLength(1));
+  return { ...running, certPem };
+}
+
+describe('start, for an address', () => {
+  async function started(issued: Partial<Issued> = {}) {
+    const running = rig({ request: ADDRESS_REQUEST });
+    const starting = running.begin();
+    const { request, resolve } = await running.placed();
+    const certPem = mintAddress(running.keyPem);
+    resolve({ certPem, ...issued });
+    return { ...running, request, certPem, ...(await starting) };
+  }
+
+  it('[lpw-49.1] orders the address under its profile, answered where asked', async () => {
+    const { dir, keyPem, request } = await started();
+    expect(request).toEqual({
+      directory: DIRECTORY,
+      identifier: { type: 'ip', value: PUBLIC },
+      profile: 'shortlived',
+      accountKeyPem: readFileSync(accountPath(dir), 'utf8'),
+      keyPem,
+      address: ADDRESS,
+      port: PORT,
+      signal: expect.any(AbortSignal),
+    });
+  });
+
+  it('[lpw-49.1] resolves with the certificate, and says the address and until when', async () => {
+    const { certified, certPem, keyPem, said, warned } = await started();
+    expect(certified).toEqual({ certPem, keyPem, named: true });
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain(PUBLIC);
+    expect(said[0]).toContain('valid until');
+    expect(warned).toEqual([]);
+  });
+
+  it('[lpw-49.1] keeps the certificate and a record under the address', async () => {
+    const { dir, certPem } = await started();
+    expect(readFileSync(keptCertPath(dir), 'utf8')).toBe(certPem);
+    expect(recordAt(dir)).toEqual(ADDRESS_RECORD);
+    expect(readdirSync(acmeDir(dir)).sort()).toEqual(['account.pem', 'cert.pem', 'state.json']);
+  });
+
+  it('[lpw-49.1] says which option accepts the terms', async () => {
+    const { said } = await started({ terms: TERMS });
+    expect(said).toContain(
+      `the certificate authority's terms, which using --public-address accepts: ${TERMS}`,
+    );
+  });
+
+  it('[lpw-49.1] the certificate one start obtained is served by the next', async () => {
+    const { dir, certPem, keyPem, certifier } = await started();
+    await certifier.stop();
+    const next = rig({ dir, now: ADDRESS_END - 1, request: ADDRESS_REQUEST });
+    expect(await next.certifier.start()).toEqual({ certPem, keyPem, named: true });
+    await next.settle();
+    expect(next.orders).toEqual([]);
+  });
+});
+
+describe('keep, for an address', () => {
+  it('[lpw-49.1] renews at two thirds of 160 hours, serves the new one and names it', async () => {
+    const running = await keepingAddress(ADDRESS_DUE - HOUR);
+    const { dir, keyPem, wake, placed, settle, orders, events, served, said, warned } = running;
+    await wake(ADDRESS_DUE - 1);
+    expect(orders).toEqual([]);
+    await wake(ADDRESS_DUE);
+    const { request, resolve } = await placed();
+    expect(request.identifier).toEqual(IP_IDENTIFIER);
+    expect(request.profile).toBe('shortlived');
+    const newPem = mintAddress(keyPem, { from: ADDRESS_DUE });
+    resolve({ certPem: newPem });
+    await settle();
+    expect(events).toEqual(['name true', 'name true', 'serve', 'name true']);
+    expect(served).toEqual([{ certPem: newPem, keyPem }]);
+    expect(readFileSync(keptCertPath(dir), 'utf8')).toBe(newPem);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain(PUBLIC);
+    expect(said[0]).toContain('renewed');
+    expect(warned).toEqual([]);
+  });
+
+  it.each([
+    {
+      label: 'for another address',
+      over: { altNames: [ipEntry(OTHER_PUBLIC)] },
+    },
+    { label: 'that lives too long', over: { to: ADDRESS_DUE + ADDRESS_LIFE_MAX_MS + 1_000 } },
+  ])('[lpw-49.2] serves no certificate $label', async ({ over }) => {
+    const { dir, certPem, keyPem, wake, placed, settle, served, warned } =
+      await keepingAddress(ADDRESS_DUE);
+    await wake(ADDRESS_DUE);
+    (await placed()).resolve({ certPem: mintAddress(keyPem, { from: ADDRESS_DUE, ...over }) });
+    await settle();
+    expect(served).toEqual([]);
+    expect(warned).toHaveLength(1);
+    expect(warned[0].startsWith(ADDRESS_NOT_RENEWED)).toBe(true);
+    expect(readFileSync(keptCertPath(dir), 'utf8')).toBe(certPem);
+  });
+
+  async function refusedRenewal() {
+    const running = await keepingAddress(ADDRESS_DUE);
+    await running.wake(ADDRESS_DUE);
+    (await running.placed()).reject(new AcmeError('not this address (test)', true));
+    await running.settle();
+    return running;
+  }
+
+  it('[lpw-49.2] withdraws the name when a renewal is refused, the certificate unexpired', async () => {
+    const { dir, events, warned, served, certPem } = await refusedRenewal();
+    expect(events).toEqual(['name true', 'name false']);
+    expect(warned).toEqual([`${ADDRESS_NOT_RENEWED}not this address (test)`]);
+    expect(served).toEqual([]);
+    expect(readFileSync(keptCertPath(dir), 'utf8')).toBe(certPem);
+    expect(recordAt(dir)).toEqual({
+      ...ADDRESS_RECORD,
+      askedAt: ADDRESS_DUE,
+      failures: 1,
+      refused: true,
+    });
+  });
+
+  it('[lpw-49.2] gives the name back when a later renewal succeeds', async () => {
+    const { keyPem, wake, placed, settle, events } = await refusedRenewal();
+    await wake(ADDRESS_DUE + RETRY_FIRST_MS);
+    (await placed(2)).resolve({ certPem: mintAddress(keyPem, { from: ADDRESS_DUE }) });
+    await settle();
+    expect(events).toEqual(['name true', 'name false', 'name false', 'serve', 'name true']);
+  });
+
+  it('[lpw-49.2] withdraws the name when the certificate expires, and says so once', async () => {
+    const waiting = { askedAt: ADDRESS_END - 1, failures: 1 };
+    const { wake, events, warned, served } = await keepingAddress(ADDRESS_END - 1, waiting);
+    await wake(ADDRESS_END - 1);
+    expect(events).toEqual(['name true']);
+    expect(warned).toEqual([]);
+    await wake(ADDRESS_END);
+    await wake(ADDRESS_END + MINUTE);
+    expect(events).toEqual(['name true', 'name false', 'name false']);
+    expect(warned).toEqual([
+      `${LINE} ${PUBLIC} has expired; it is still served, and the world no longer lists ${PUBLIC}`,
+    ]);
+    expect(served).toEqual([]);
+  });
+});
+
+describe('keep, the asks that fail within the life of a short certificate', () => {
+  /** When each ask is placed, in minutes after a 160-hour certificate is due. */
+  const ASKS = [0, 15, 45, 105, 225, 465, 945, 1425, 1905, 2385, 2865];
+
+  it('[lpw-49.1] are eleven, never more than a twentieth of the life apart', async () => {
+    expect(ADDRESS_LIFE / RETRY_LIFE_SHARE).toBe((ASKS[10] - ASKS[9]) * MINUTE);
+    const { wake, placed, orders, settle } = await keepingAddress(ADDRESS_DUE - HOUR);
+    for (const [index, after] of ASKS.entries()) {
+      await wake(ADDRESS_DUE + after * MINUTE - 1);
+      expect(orders, `before ${after} minutes`).toHaveLength(index);
+      await wake(ADDRESS_DUE + after * MINUTE);
+      expect(orders, `after ${after} minutes`).toHaveLength(index + 1);
+      (await placed(index + 1)).reject(new AcmeError('away (test)'));
+      await settle();
+    }
+    await wake(ADDRESS_END - 1);
+    expect(orders).toHaveLength(ASKS.length);
+  }, 20_000);
+
+  it('[lpw-49.1] end with one that succeeds, served and named', async () => {
+    const waiting = { askedAt: ADDRESS_DUE + ASKS[9] * MINUTE, failures: 10 };
+    const last = ADDRESS_DUE + ASKS[10] * MINUTE;
+    const running = await keepingAddress(last - 1, waiting);
+    const { dir, keyPem, wake, placed, settle, orders, events, served } = running;
+    await wake(last - 1);
+    expect(orders).toEqual([]);
+    await wake(last);
+    const newPem = mintAddress(keyPem, { from: last });
+    (await placed()).resolve({ certPem: newPem });
+    await settle();
+    expect(served).toEqual([{ certPem: newPem, keyPem }]);
+    expect(events.slice(-2)).toEqual(['serve', 'name true']);
+    expect(recordAt(dir)).toEqual({ ...ADDRESS_RECORD, askedAt: last });
+  });
+
+  it('[lpw-49.1] are never less than 15 minutes apart, however short the life', async () => {
+    const due = FROM + 2 * HOUR;
+    const { wake, orders } = await keepingAddress(due, { askedAt: due, failures: 2 }, 3 * HOUR);
+    await wake(due + RETRY_FIRST_MS - 1);
+    expect(orders).toEqual([]);
+    await wake(due + RETRY_FIRST_MS);
+    expect(orders).toHaveLength(1);
   });
 });
 
