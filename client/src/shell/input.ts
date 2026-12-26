@@ -535,9 +535,9 @@ const terminalPhase = (): TerminalPhase => {
 let padPhase: TerminalPhase = 'closed';
 
 // The session terminal has opened, closed, armed or disarmed its confirm step since the last poll:
-// this frame only lets everything held go (the pad is read first), so a button held through the
-// change acts only once released and pressed again. A close lets only the pad go: a key pressed
-// since is a press of the game's.
+// this frame only records the new phase, then lets everything held go (the pad is read first), so a
+// button held through the change acts only once released and pressed again. A close lets only the
+// pad go: a key pressed since is a press of the game's.
 const letGoAtPhaseChange = (phase: TerminalPhase): void => {
   padPhase = phase;
   if (phase === 'closed') {
