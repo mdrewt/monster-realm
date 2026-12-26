@@ -514,8 +514,9 @@ open.
 
 **Opening to friends** (`openToFriends.ts`, `launcher/src/worldSettings.ts`). Each readable listed
 world has a Friends button. Its panel asks who may join, `Open` or `Password`, and opens nothing
-until the host has chosen. Under `Password` a world with no kept password asks for one of 8 to 128
-characters. The host picks one of the computer's non-internal IPv4 addresses. "Play and open to
+until the host has chosen; it also holds the world's telemetry checkbox. Under `Password` a world
+with no kept password asks for one of 8 to 128 characters. The host picks one of the computer's
+non-internal IPv4 addresses. "Play and open to
 friends" starts the world with the launcher kept open beside the game as its friends window: it shows
 the invite (the `wss:` `uri`, `db` and certificate `fingerprint`, as text the address form accepts),
 copies it, and closes the world to friends. A world is open to friends only beside that window:

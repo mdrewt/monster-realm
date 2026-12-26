@@ -49,7 +49,7 @@ Validate the configuration without running it:
 
 ```sh
 node --test ops/observability/checks/stack-config-checks.test.mjs   # pure config checks (run by just test)
-just observability-validate                                         # upstream validators in the pinned images
+just observability-validate                                         # upstream validators and the ingest origin check
 ```
 
 ## Network posture

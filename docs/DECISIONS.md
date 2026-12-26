@@ -2930,7 +2930,10 @@ the Tauri app, whose webview cannot enforce one (it refuses the address instead)
 **Decision.** A desktop shell serves the game page with `script-src 'self' 'unsafe-eval'`. Its
 `connect-src` holds the page's own origin and the world's server under both schemes the client
 reaches it by: the WebSocket origin, and the same host and port over `http:` (`https:` for `wss:`).
-Nothing else is in that directive, and the launcher page's policy allows neither.
+A world whose player turned telemetry on has one more source there, the build's telemetry origin
+(see "A target's kind gates telemetry and account sign-in: servers we operate get both, and a
+single-player world's telemetry is its player's choice"). Nothing else is in that directive, and the
+launcher page's policy allows neither.
 
 **Why.** The pinned SpacetimeDB SDK writes its row serializers as text and compiles them with
 `Function(...)`: without `'unsafe-eval'` the connection fails, whatever the renderer does (measured,
@@ -3040,8 +3043,8 @@ and the desktop page's `mr://app`; it answers `Vary: Origin` and allows no crede
 
 The OTLP endpoint stays a build value, `VITE_MR_OTLP_ENDPOINT`; the run-time decision is only
 whether to use it. The Electron build reads the same value the client's build reads and refuses to
-build with one that the shell core refuses or that is more than an origin, so the page and its
-policy name one endpoint.
+build with one that the shell core refuses (anything but an `https` origin) or that a URL parser
+reads as another origin than the shell core does, so the page and its policy name one endpoint.
 
 The client reads the build's login issuer in one module-scope assignment that keeps it only for
 `official` or `test`, and hands the connection the client id under the same kind test; that one
@@ -3375,7 +3378,8 @@ On, it adds nothing a host's owner could not already do: the host refuses loopba
 addresses, and the module reaches only the account service the build names.
 
 **Rules out.** Sending an account token to a world we do not operate (see "A target's kind gates
-telemetry and account sign-in"); a third-party provider as the party a world asks; storing an
+telemetry and account sign-in: servers we operate get both, and a single-player world's telemetry is
+its player's choice"); a third-party provider as the party a world asks; storing an
 account's subject in a world; a ticket or a handle in a log line; refusing a known identity while
 the service cannot be reached; running a failed re-check again within the connection that armed
 it, or arming one for an identity at every connection;
@@ -4087,7 +4091,8 @@ made before the server enforced, so the gate's sign-in never destroys it: the ac
 returns as meets the claim flow's own join veto.
 
 **Rules out.** A build variable that says the server enforces (see "A target's kind gates telemetry
-and account sign-in": the build must not know its server). Treating a `test` target with an issuer
+and account sign-in: servers we operate get both, and a single-player world's telemetry is its
+player's choice": the build must not know its server). Treating a `test` target with an issuer
 as enforcing, as an `official` one is (a `test` target that names an issuer may be open, as the
 browser suite's is). Clearing the stored claim code when the gate's sign-in starts. Lowering the
 gate when a connection is merely allowed to try: the refusal arrives after `onReady`, so that hides
