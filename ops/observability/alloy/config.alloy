@@ -107,15 +107,9 @@ otelcol.receiver.otlp "s4" {
 	http {
 		endpoint = "127.0.0.1:4318"
 
-		// Driven by the SAME env var Caddy uses (MR_OTLP_ALLOWED_ORIGIN) rather than a second
-		// hardcoded list: Alloy applies its own CORS check independently of Caddy's header, so
-		// two independently-maintained origin lists would silently diverge the moment an
-		// operator edited .env — the same two-representations trap D15's $trace_pair_set names.
-		cors {
-			allowed_origins = [sys.env("MR_OTLP_ALLOWED_ORIGIN")]
-			allowed_headers = ["content-type"]
-			max_age         = 3600
-		}
+		// No `cors` block: Caddy alone answers a browser for its origin (the Caddyfile's two
+		// origins) and drops any Access-Control header sent from here, so a second origin list
+		// kept in this file could only drift from that one.
 	}
 
 	output {

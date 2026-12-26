@@ -7,6 +7,7 @@ use shell_core::{
     content_security_policy, content_type, private_document, saved_file_refusal, served_file,
     world_origin, SAVED_FILE_MAX_BYTES,
 };
+use shell_core::{content_security_policy_with_telemetry, telemetry_origin, TelemetryOrigin};
 use shell_core::{overlay_open_allowed, steam_app_id, OPEN_OVERLAY_GAP_MS};
 
 /// The private document, read strictly: an unknown or doubled key fails to parse.
@@ -278,6 +279,144 @@ proptest! {
     ) {
         prop_assume!(!name.ends_with(".json"));
         prop_assert!(saved_file_refusal(&name, "application/json", byte_len).is_some(), "{name:?} was accepted");
+    }
+}
+
+/// Whether `text` is `https://` and a canonical host and port.
+fn is_canonical_endpoint(text: &str) -> bool {
+    text.strip_prefix("https://")
+        .is_some_and(|rest| is_canonical_origin(&format!("wss://{rest}")))
+}
+
+/// A host the rules accept: a name whose last label starts with a letter, or an IPv4 address.
+fn endpoint_host() -> impl Strategy<Value = String> {
+    prop_oneof![
+        r"([a-zA-Z0-9]([a-zA-Z0-9-]{0,4}[a-zA-Z0-9])?\.){0,2}[a-zA-Z]([a-zA-Z0-9-]{0,4}[a-zA-Z0-9])?",
+        any::<[u8; 4]>().prop_map(|[a, b, c, d]| format!("{a}.{b}.{c}.{d}")),
+    ]
+}
+
+/// No port, or `:` and one from 1 to 65535.
+fn endpoint_port() -> impl Strategy<Value = String> {
+    prop_oneof![
+        Just(String::new()),
+        (1u16..=u16::MAX).prop_map(|port| format!(":{port}")),
+    ]
+}
+
+/// A well-formed endpoint, in any letter case and with or without its final slash.
+fn valid_endpoint() -> impl Strategy<Value = String> {
+    (
+        "[hH][tT][tT][pP][sS]",
+        endpoint_host(),
+        endpoint_port(),
+        "/?",
+    )
+        .prop_map(|(scheme, host, port, slash)| format!("{scheme}://{host}{port}{slash}"))
+}
+
+/// Endpoint text: well formed, nearly so, a world's address, or anything at all.
+fn endpoint_text() -> impl Strategy<Value = String> {
+    prop_oneof![
+        any::<String>(),
+        valid_endpoint(),
+        (
+            valid_endpoint(),
+            any::<char>(),
+            any::<prop::sample::Index>()
+        )
+            .prop_map(|(mut text, c, at)| {
+                text.insert(at.index(text.len() + 1), c);
+                text
+            }),
+        r"(https|HTTPS|http|wss)://[a-zA-Z0-9.:@%/\[\]?#;,'*_ -]{0,20}",
+        r"https://[a-zA-Z0-9]{1,5}(\.[a-zA-Z0-9-]{1,5}){0,4}(:[0-9]{1,6})?(/.{0,3})?",
+        uri_text(),
+    ]
+}
+
+/// The origin of an endpoint the rules must accept.
+fn accepted(endpoint: &str) -> Result<TelemetryOrigin, TestCaseError> {
+    telemetry_origin(endpoint)
+        .map_err(|r| TestCaseError::fail(format!("{endpoint:?} was refused: {}", r.reason())))
+}
+
+/// Characters no endpoint's host may hold.
+const NOT_IN_A_HOST: &[char] = &[
+    ';', ',', '\'', '"', '*', ' ', '\t', '\n', '@', '?', '#', '_', '%',
+];
+
+proptest! {
+    /// Any text is refused or answered as a canonical https origin, which is accepted again unchanged.
+    #[test]
+    fn lpw_16_4_telemetry_origin_is_canonical_or_refused(endpoint in endpoint_text()) {
+        if let Ok(origin) = telemetry_origin(&endpoint) {
+            let text = origin.as_str();
+            prop_assert!(is_canonical_endpoint(text), "{endpoint:?} answered {text:?}");
+            let again = accepted(text)?;
+            prop_assert_eq!(again.as_str(), text);
+        }
+    }
+
+    /// A well-formed endpoint is answered in lower case without its final slash.
+    #[test]
+    fn lpw_16_4_telemetry_origin_folds_a_well_formed_endpoint(endpoint in valid_endpoint()) {
+        let expected = endpoint.strip_suffix('/').unwrap_or(&endpoint).to_ascii_lowercase();
+        let origin = accepted(&endpoint)?;
+        prop_assert_eq!(origin.as_str(), expected.as_str());
+    }
+
+    /// With telemetry the policy is the template with the endpoint's origin after the world's two, in its only connect-src.
+    #[test]
+    fn lpw_16_4_policy_with_telemetry_adds_only_the_endpoint(uri in uri_text(), endpoint in valid_endpoint()) {
+        if let Ok(origin) = world_origin(&uri) {
+            let telemetry = accepted(&endpoint)?;
+            let sources = format!("{} {} {}", origin.as_str(), http_origin_of(origin.as_str()), telemetry.as_str());
+            let policy = content_security_policy_with_telemetry(&origin, &telemetry);
+            let expected_connect = format!("connect-src 'self' {sources}");
+            let connect: Vec<&str> = policy.split("; ").filter(|d| d.starts_with("connect-src")).collect();
+            prop_assert_eq!(connect, vec![expected_connect.as_str()]);
+            prop_assert_eq!(policy.matches(';').count(), GAME_POLICY_TEMPLATE.matches(';').count());
+            prop_assert_eq!(policy, GAME_POLICY_TEMPLATE.replace("ORIGIN", &sources));
+        }
+    }
+
+    /// Without telemetry the policy is the template with the world's two origins, and holds an endpoint's text only where those do.
+    #[test]
+    fn lpw_16_4_policy_without_telemetry_names_no_endpoint(uri in uri_text(), endpoint in valid_endpoint()) {
+        if let Ok(origin) = world_origin(&uri) {
+            let telemetry = accepted(&endpoint)?;
+            let own = format!("{} {}", origin.as_str(), http_origin_of(origin.as_str()));
+            let policy = content_security_policy(&origin);
+            prop_assert_eq!(policy.contains(telemetry.as_str()), own.contains(telemetry.as_str()));
+            prop_assert_eq!(policy, GAME_POLICY_TEMPLATE.replace("ORIGIN", &own));
+        }
+    }
+
+    /// One forbidden character anywhere in an accepted endpoint's host makes it refused.
+    #[test]
+    fn lpw_16_4_telemetry_origin_refuses_a_forbidden_character_in_the_host(
+        host in endpoint_host(),
+        port in endpoint_port(),
+        bad in prop::sample::select(NOT_IN_A_HOST),
+        at in any::<prop::sample::Index>(),
+    ) {
+        accepted(&format!("https://{host}{port}"))?;
+        let cut = at.index(host.len() + 1);
+        let endpoint = format!("https://{}{bad}{}{port}", &host[..cut], &host[cut..]);
+        prop_assert!(telemetry_origin(&endpoint).is_err(), "{endpoint:?} was accepted");
+    }
+
+    /// A path segment after an accepted endpoint makes it refused.
+    #[test]
+    fn lpw_16_4_telemetry_origin_refuses_a_path(
+        host in endpoint_host(),
+        port in endpoint_port(),
+        segment in "[a-zA-Z0-9._-]{1,8}/?",
+    ) {
+        accepted(&format!("https://{host}{port}/"))?;
+        let endpoint = format!("https://{host}{port}/{segment}");
+        prop_assert!(telemetry_origin(&endpoint).is_err(), "{endpoint:?} was accepted");
     }
 }
 

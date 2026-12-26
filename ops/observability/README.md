@@ -49,7 +49,7 @@ Validate the configuration without running it:
 
 ```sh
 node --test ops/observability/checks/stack-config-checks.test.mjs   # pure config checks (run by just test)
-just observability-validate                                         # upstream validators in the pinned images
+just observability-validate                                         # upstream validators and the ingest origin check
 ```
 
 ## Network posture
@@ -71,7 +71,12 @@ Caddy applies two policies:
 | `grafana.localhost:8443` | yes | basic auth | operator only |
 | `otlp.localhost:8443` | yes | none (browsers post here) | CORS origin scoping, rate limit, body-size cap |
 
-CORS stops other websites from using a visitor's browser to post telemetry; the rate
+CORS stops other websites from using a visitor's browser to post telemetry. Caddy alone
+answers it, for two page origins and by exact equality: the one in `MR_OTLP_ALLOWED_ORIGIN`
+(one literal origin, never a list or a pattern) and the desktop app's game page, `mr://app`,
+which is built in. Any other origin, and a request with none, gets no allowance; every
+answer carries `Vary: Origin` and none allows credentials. Alloy's receiver answers no
+origin, and Caddy drops any `Access-Control-*` header an upstream sends. The rate
 limit and body cap bound scripted clients. Neither bounds the label space. The
 attribute allowlist in `alloy/config.alloy` does that, so a flood of distinct
 attributes cannot grow Prometheus series without limit.
@@ -88,7 +93,7 @@ attributes cannot grow Prometheus series without limit.
 | `grafana/provisioning/`, `grafana/dashboards/monster-realm.json` | Datasources, dashboards, alert rules and contact point |
 | `Caddyfile`, `Dockerfile` | The two exposure policies; `xcaddy` build with `caddy-ratelimit` |
 | `checks/` | Pure configuration predicates and their tests |
-| `validate.mjs` | Runs each config through its upstream validator in the pinned image |
+| `validate.mjs` | Runs each config through its upstream validator in the pinned image, and asks the built Caddy image, on loopback, which origins the ingest allows |
 | `relay/` | `mr-trace-relay` (see `relay/README.md`) |
 
 Tempo is pinned to the 2.x line; its 7-day retention is the top-level

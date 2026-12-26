@@ -57,6 +57,7 @@ import {
   readForUserAlone,
   readOwnerToken,
   recordAccess,
+  recordTelemetry,
   removeWorld,
   ruleInForce,
   type TokenDeps,
@@ -567,6 +568,30 @@ describe('parseWorldState', () => {
     expect(parseWorldState(JSON.stringify({ ...LEAST, access }))).toBeUndefined();
   });
 
+  it('[lpw-16.3] reads a state with no telemetry as one with none', () => {
+    expect(parseWorldState(JSON.stringify(LEAST))).toStrictEqual(LEAST);
+  });
+
+  it('[lpw-16.3] reads telemetry on', () => {
+    const state = { ...LEAST, telemetry: 'on' };
+    expect(parseWorldState(JSON.stringify(state))).toStrictEqual(state);
+  });
+
+  it.each([
+    { label: 'the text off', telemetry: 'off' },
+    { label: 'upper case', telemetry: 'ON' },
+    { label: 'a trailing space', telemetry: 'on ' },
+    { label: 'empty text', telemetry: '' },
+    { label: 'true', telemetry: true },
+    { label: 'false', telemetry: false },
+    { label: 'a number', telemetry: 1 },
+    { label: 'null', telemetry: null },
+    { label: 'a list', telemetry: ['on'] },
+    { label: 'an object', telemetry: { on: 1 } },
+  ])('[lpw-16.3] refuses a state whose telemetry is $label', ({ telemetry }) => {
+    expect(parseWorldState(JSON.stringify({ ...LEAST, telemetry }))).toBeUndefined();
+  });
+
   it.each([
     1,
     Number.MAX_SAFE_INTEGER,
@@ -618,6 +643,14 @@ describe('createWorldDirectory', () => {
       internalPort: INTERNAL_PORT,
     });
     expect(stateOf(world)).toEqual({ name: 'My world', module: null, lastPlayed: null });
+  });
+
+  it('[lpw-16.3] makes a world with telemetry off, beside one that has it on', async () => {
+    const paths = newPaths();
+    const other = makeWorld({ telemetry: 'on' }, paths, OTHER_ID);
+    await createWorldDirectory(paths, 'My world', deps({ randomPort: () => 23_457 }));
+    expect(stateOf(fixtureAt(paths, ID))).not.toHaveProperty('telemetry');
+    expect(stateOf(other).telemetry).toBe('on');
   });
 
   it("[lpw-50.1] asks for an internal port that is not the world's own", async () => {
@@ -1615,6 +1648,142 @@ describe('touchPlayed', () => {
     const before = stateOf(world);
     await touchPlayed(world.paths, world.id, NOW, nodeWorldFiles());
     expect(stateOf(world)).toEqual({ ...before, lastPlayed: NOW });
+  });
+});
+
+describe('recordTelemetry', () => {
+  const record = (world: Fixture, on: boolean, files = nodeWorldFiles()): Promise<void> =>
+    recordTelemetry(world.paths, world.id, on, files);
+  const PLAYED: Partial<WorldState> = {
+    ordinal: OLD.ordinal,
+    player: PLAYER,
+    access: 'password',
+  };
+
+  it('[lpw-16.3] turns telemetry on and keeps the other fields', async () => {
+    const world = makeWorld(PLAYED);
+    const before = stateOf(world);
+    await record(world, true);
+    expect(stateOf(world)).toStrictEqual({ ...before, telemetry: 'on' });
+  });
+
+  it('[lpw-16.3] turns telemetry off again and keeps the other fields', async () => {
+    const world = makeWorld(PLAYED);
+    const before = stateOf(world);
+    await record(world, true);
+    await record(world, false);
+    expect(stateOf(world)).toStrictEqual(before);
+  });
+
+  it.each([true, false])('[lpw-16.3] set to %s, leaves every other world as it was', async (on) => {
+    const paths = newPaths();
+    const world = makeWorld(on ? {} : { telemetry: 'on' }, paths, ID);
+    const other = makeWorld(on ? {} : { telemetry: 'on' }, paths, OTHER_ID);
+    const before = tree(other.dir);
+    await record(world, on);
+    expect(stateOf(world).telemetry).toBe(on ? 'on' : undefined);
+    expect(tree(other.dir)).toEqual(before);
+  });
+
+  it.each([
+    { label: 'before', order: ['telemetry', 'played', 'access'] },
+    { label: 'between', order: ['played', 'telemetry', 'access'] },
+    { label: 'after', order: ['played', 'access', 'telemetry'] },
+  ])('[lpw-16.3] asked $label other records in the same moment, undoes none', async ({ order }) => {
+    const world = makeWorld();
+    const before = stateOf(world);
+    const files = nodeWorldFiles();
+    const works: Record<string, () => Promise<void>> = {
+      telemetry: () => record(world, true),
+      played: () => touchPlayed(world.paths, world.id, NOW, files),
+      access: () => recordAccess(world.paths, world.id, 'password', files),
+    };
+    await Promise.all(order.map((name) => works[name]()));
+    expect(stateOf(world)).toStrictEqual({
+      ...before,
+      lastPlayed: NOW,
+      access: 'password',
+      telemetry: 'on',
+    });
+  });
+
+  it.each([
+    { label: 'whose state cannot be read', id: ID },
+    { label: 'that is not there', id: OTHER_ID },
+  ])('[lpw-16.3] rejects for a world $label and writes nothing', async ({ id }) => {
+    const paths = newPaths();
+    writeFileSync(join(makeWorld({}, paths, ID).dir, 'state.json'), '{');
+    const before = tree(paths.worlds);
+    const { files, ops } = notedFiles();
+    expect(await failureOf(recordTelemetry(paths, id, true, files))).toBeInstanceOf(Error);
+    expect(ops).toEqual([]);
+    expect(tree(paths.worlds)).toEqual(before);
+  });
+});
+
+describe('what leaves the telemetry setting alone', () => {
+  const STORED: readonly { stored: string; setting: Partial<WorldState> }[] = [
+    { stored: 'on', setting: { telemetry: 'on' } },
+    { stored: 'off', setting: {} },
+  ];
+  const WRITES: readonly {
+    label: string;
+    state?: Partial<WorldState>;
+    run(world: Fixture, files: WorldFiles): Promise<unknown>;
+  }[] = [
+    {
+      label: 'touchPlayed',
+      run: ({ paths, id }, files) => touchPlayed(paths, id, NOW, files),
+    },
+    {
+      label: 'recordAccess',
+      run: ({ paths, id }, files) => recordAccess(paths, id, 'password', files),
+    },
+    {
+      label: 'an admission',
+      run: (world, files) =>
+        admitPlayer(
+          world.paths,
+          world.id,
+          HOST_AT,
+          [PLAYER_TOKEN],
+          prepareDeps(OLD, fakeHost(world), files),
+        ),
+    },
+    {
+      label: 'the open that creates the database',
+      state: { module: null },
+      run: (world, files) => open(world, prepareDeps(NEW, fakeHost(world), files)),
+    },
+    {
+      label: 'an upgrade',
+      run: (world, files) => open(world, prepareDeps(NEW, fakeHost(world), files)),
+    },
+    {
+      label: 'a refused upgrade and its restore',
+      run: async (world, files) => {
+        const refusing = fakeHost(world, { refuse: 'syncContent' });
+        await refusalOf(open(world, prepareDeps(NEW, refusing, files)));
+        await refusalOf(beforeHost(world, prepareDeps(NEW, fakeHost(world), files)));
+      },
+    },
+  ];
+
+  it.each(
+    WRITES.flatMap((write) => STORED.map((stored) => ({ ...write, ...stored }))),
+  )('[lpw-16.3] $label keeps telemetry $stored in every state it writes', async ({
+    state,
+    setting,
+    run,
+  }) => {
+    const world = makeWorld({ ...state, ...setting });
+    const { files, states } = recordedStates();
+    await run(world, files);
+    expect(states.length).toBeGreaterThan(0);
+    for (const written of [...states, stateOf(world)]) {
+      expect(Object.hasOwn(written, 'telemetry')).toBe(Object.hasOwn(setting, 'telemetry'));
+      expect(written.telemetry).toBe(setting.telemetry);
+    }
   });
 });
 

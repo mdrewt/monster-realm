@@ -118,8 +118,18 @@ const HARD_STRINGS: readonly string[] = [
 const docOf = (uri: string, db: string, kind?: TargetKind): ShellDocument =>
   kind === undefined ? { connection: { uri, db } } : { connection: { uri, db, kind } };
 
+/** A single-player world whose player turned telemetry on. */
+const optedInDocOf = (uri: string, db: string): ShellDocument => ({
+  connection: { uri, db, kind: 'local', telemetry: 'on' },
+});
+
 const LOOPBACK_AUTHORITIES = ['127.0.0.1:3000', '[::1]:3000', 'localhost:3000'] as const;
-/** An origin the resolver accepts: `ws:` to a loopback host, `wss:` to any host. */
+/** An origin the resolver accepts with every kind, `local` included. */
+const arbLoopbackOrigin = fc
+  .tuple(fc.constantFrom('ws', 'WS', 'wss', 'Wss'), fc.constantFrom(...LOOPBACK_AUTHORITIES))
+  .map(([scheme, authority]) => `${scheme}://${authority}`);
+/** An origin the resolver accepts with any kind but `local`: `ws:` to a loopback host, `wss:` to
+ *  any host. */
 const arbOrigin = fc
   .oneof(
     fc.tuple(fc.constantFrom('ws', 'WS'), fc.constantFrom(...LOOPBACK_AUTHORITIES)),
@@ -157,9 +167,10 @@ const arbPath = fc.option(
   { nil: '' },
 );
 const arbPad = fc.constantFrom('', ' ', '  ', '\t', '\n ');
-const arbUri = fc
-  .tuple(arbPad, arbOrigin, arbPath, arbPad)
-  .map(([a, o, p, b]) => `${a}${o}${p}${b}`);
+const uriOver = (origin: fc.Arbitrary<string>): fc.Arbitrary<string> =>
+  fc.tuple(arbPad, origin, arbPath, arbPad).map(([a, o, p, b]) => `${a}${o}${p}${b}`);
+const arbUri = uriOver(arbOrigin);
+const arbLoopbackUri = uriOver(arbLoopbackOrigin);
 const arbDb = fc
   .tuple(
     arbPad,
@@ -171,7 +182,9 @@ const arbDb = fc
   )
   .map(([a, d, b]) => `${a}${d}${b}`);
 const arbKind = fc.option(fc.constantFrom(...TARGET_KINDS), { nil: undefined });
-const arbDoc = fc.tuple(arbUri, arbDb, arbKind).map(([u, d, k]) => docOf(u, d, k));
+const arbDoc = fc
+  .tuple(arbUri, arbLoopbackUri, arbDb, arbKind)
+  .map(([u, loopback, d, k]) => docOf(k === 'local' ? loopback : u, d, k));
 
 describe('shell document constants', () => {
   it('names the page global, the served script and the four target kinds', () => {
@@ -267,7 +280,8 @@ describe('renderShellConfigScript', () => {
     HARD_STRINGS.map((s) => [JSON.stringify(s), s] as const),
   )('round-trips a uri path holding %s', (_label, hard) => {
     for (const kind of [undefined, ...TARGET_KINDS]) {
-      checkRoundTrip(docOf(`wss://play.example/stdb/${hard}/`, 'realm-hard', kind));
+      const host = kind === 'local' ? 'localhost' : 'play.example';
+      checkRoundTrip(docOf(`wss://${host}/stdb/${hard}/`, 'realm-hard', kind));
     }
   });
 
@@ -283,6 +297,17 @@ describe('renderShellConfigScript', () => {
         checkRoundTrip(doc);
       }),
       { numRuns: 300 },
+    );
+  });
+
+  it('[lpw-16.1] for every opted-in local document: exact script, and the read-back resolves with telemetry on', () => {
+    fc.assert(
+      fc.property(arbLoopbackUri, arbDb, (uri, db) => {
+        const doc = optedInDocOf(uri, db);
+        checkRoundTrip(doc);
+        const readBack = readShellDocument(runOnFreshGlobal(renderShellConfigScript(doc)));
+        expect(resolveConnectionConfig(readBack, true).telemetry).toBe(true);
+      }),
     );
   });
 });

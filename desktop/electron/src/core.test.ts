@@ -45,6 +45,19 @@ function reasonOf(error: unknown): string {
   return error instanceof Error ? error.message : `<not an Error: ${String(error)}>`;
 }
 
+/** Undefined when `ask` throws an Error with a reason; else what it did instead. */
+function notRefused(ask: () => string): string | undefined {
+  let answer: string;
+  try {
+    answer = ask();
+  } catch (error) {
+    return error instanceof Error && error.message !== ''
+      ? undefined
+      : `threw without a reason: ${String(error)}`;
+  }
+  return `expected a refusal, got ${JSON.stringify(answer)}`;
+}
+
 function expectAllPass<T extends NamedCase>(file: string, run: (c: T) => string | undefined): void {
   const cases = readCases<T>(file);
   expect(cases.length).toBeGreaterThan(0);
@@ -67,7 +80,9 @@ interface WorldOriginCase extends NamedCase {
 interface PolicyCase extends NamedCase {
   readonly uri?: string;
   readonly launcher?: boolean;
-  readonly expect: string;
+  readonly telemetry?: string;
+  readonly refused?: boolean;
+  readonly expect?: string;
 }
 interface PrivateDocumentCase extends NamedCase {
   readonly uri: string;
@@ -121,9 +136,46 @@ describe('shell-core vectors through the wasm build', () => {
   it('[lpw-11.3] the game policy names only its world in connect-src and the launcher policy connects nowhere', () => {
     expectAllPass<PolicyCase>('policy', (c) => {
       if (c.launcher === true) return same(c.expect, core.launcher_policy());
-      if (c.uri === undefined) return 'the case has neither uri nor launcher';
-      return same(c.expect, core.content_security_policy(c.uri));
+      const { uri, telemetry } = c;
+      if (uri === undefined) return 'the case has neither uri nor launcher';
+      if (c.refused !== true) return same(c.expect, core.content_security_policy(uri, telemetry));
+      if (telemetry === undefined) return 'the refused case has no telemetry';
+      core.content_security_policy(uri); // the world alone is accepted, so the endpoint is refused
+      return (
+        notRefused(() => core.telemetry_origin(telemetry)) ??
+        notRefused(() => core.content_security_policy(uri, telemetry))
+      );
     });
+  });
+
+  it('[lpw-16.4] a policy asked for without an endpoint is the original text', () => {
+    const originals = readCases<PolicyCase>('policy').filter(
+      (c) => c.uri !== undefined && c.telemetry === undefined,
+    );
+    expect(originals).toHaveLength(3);
+    expect(
+      failures(originals, ({ uri = '', expect: text }) => {
+        return (
+          same(text, core.content_security_policy(uri)) ??
+          same(text, core.content_security_policy(uri, undefined))
+        );
+      }),
+    ).toEqual([]);
+  });
+
+  it('[lpw-16.4] telemetry_origin answers the lower-case origin without its final slash', () => {
+    expect(core.telemetry_origin('HTTPS://Otlp.Example:4318/')).toBe('https://otlp.example:4318');
+  });
+
+  it('[lpw-16.4] a refused endpoint gives no policy', () => {
+    const uri = 'ws://127.0.0.1:3000';
+    expect(core.content_security_policy(uri, 'https://a')).toContain(' https://a;');
+    expect(() => core.content_security_policy(uri, 'https://a;x')).toThrow(Error);
+  });
+
+  it('[lpw-16.4] a refused world gives no policy, whatever the endpoint', () => {
+    expect(core.telemetry_origin('https://otlp.example')).toBe('https://otlp.example');
+    expect(() => core.content_security_policy('ws://a;x', 'https://otlp.example')).toThrow(Error);
   });
 
   it('[lpw-11.5] private_document is the exact private, desktop document', () => {

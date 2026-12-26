@@ -12,8 +12,12 @@ export interface ShellCore {
   content_type(name: string): string | undefined;
   /** `scheme://host[:port]` of the world at `uri`; throws an `Error` holding the reason. */
   world_origin(uri: string): string;
-  /** The game page's policy for the world at `uri`; throws as `world_origin` does. */
-  content_security_policy(uri: string): string;
+  /** The game page's policy for the world at `uri`, which also names the telemetry endpoint
+   *  `telemetry` when one is given; throws as `world_origin` and `telemetry_origin` do. */
+  content_security_policy(uri: string, telemetry?: string): string;
+  /** `https://host[:port]` of the telemetry endpoint a build names; throws an `Error` holding
+   *  the reason. */
+  telemetry_origin(endpoint: string): string;
   launcher_policy(): string;
   permissions_policy(): string;
   /** The shell document for a typed address, as JSON; its kind is always `private`. */
@@ -42,6 +46,7 @@ export const {
   content_type,
   world_origin,
   content_security_policy,
+  telemetry_origin,
   launcher_policy,
   permissions_policy,
   private_document,

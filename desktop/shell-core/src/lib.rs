@@ -33,6 +33,9 @@ const ORIGIN_HOST: Refusal = Refusal(
     "the server's host must be a name or an IPv4 address in letters, digits, dots and hyphens; join a server at an IPv6 address by a name",
 );
 const ORIGIN_PORT: Refusal = Refusal("the server's port must be a number from 1 to 65535");
+const ENDPOINT: Refusal = Refusal(
+    "the telemetry endpoint must be https://, a host name or an IPv4 address and optionally a port, with nothing after it but one slash",
+);
 const SAVED_NAME: Refusal =
     Refusal("the file name must be letters, digits, dots, hyphens and underscores ending in .json");
 const SAVED_TYPE: Refusal = Refusal("the file type must be application/json");
@@ -267,21 +270,82 @@ pub fn world_origin(uri: &str) -> Result<WorldOrigin, Refusal> {
     Ok(WorldOrigin(origin))
 }
 
+/// A telemetry endpoint's origin, `https://host[:port]`, as `telemetry_origin` wrote it. Only
+/// that function makes one, so a policy never holds text that was not checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TelemetryOrigin(String);
+
+impl TelemetryOrigin {
+    /// The origin's text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The origin of the telemetry endpoint a build names, for a policy's `connect-src`.
+///
+/// The text is `https://` in any letter case, a host and optionally a port as `world_origin`
+/// takes them, and optionally one final `/`. The answer is written again from those parts, in
+/// lower case and with no slash. Anything else is refused: another scheme, userinfo, a path, a
+/// query, a fragment, space around it. Such text would end a directive or widen a source in a
+/// policy, or name another place than the client's exporter posts to.
+pub fn telemetry_origin(endpoint: &str) -> Result<TelemetryOrigin, Refusal> {
+    let (scheme, rest) = endpoint.split_once("://").ok_or(ENDPOINT)?;
+    if !scheme.eq_ignore_ascii_case("https") {
+        return Err(ENDPOINT);
+    }
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    // A second slash, a path, `?`, `#` and `@` are no part of a host or of a port.
+    if !is_host(host) || !port.is_none_or(is_port) {
+        return Err(ENDPOINT);
+    }
+    let mut origin = format!("https://{}", host.to_ascii_lowercase());
+    if let Some(port) = port {
+        origin.push(':');
+        origin.push_str(port);
+    }
+    Ok(TelemetryOrigin(origin))
+}
+
+/// The game page's policy, whose `connect-src` names `sources`.
+fn game_policy(sources: &str) -> String {
+    format!(
+        "default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self'; \
+         style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; \
+         connect-src 'self' {sources}; worker-src blob:; base-uri 'none'; \
+         form-action 'none'; frame-ancestors 'none'; object-src 'none'"
+    )
+}
+
+/// The world's server under both of its schemes, as `connect-src` names it.
+fn world_sources(origin: &WorldOrigin) -> String {
+    let socket = origin.as_str();
+    // `ws` becomes `http` and `wss` becomes `https`: the scheme's first two letters change.
+    let http = socket.strip_prefix("ws").unwrap_or(socket);
+    format!("{socket} http{http}")
+}
+
 /// The game page's content security policy: the least the unchanged client runs under.
 /// `connect-src` names the page's own origin (the wasm module is fetched from it) and the world's
 /// server under both of its schemes, and nothing else: the WebSocket origin, and the same host and
 /// port over `http:` (`https:` for `wss:`), where the SDK exchanges a kept reconnect token before
 /// it opens the socket. A webview does not let a `ws:` source stand for `http:`.
 pub fn content_security_policy(origin: &WorldOrigin) -> String {
-    let socket = origin.as_str();
-    // `ws` becomes `http` and `wss` becomes `https`: the scheme's first two letters change.
-    let http = socket.strip_prefix("ws").unwrap_or(socket);
-    format!(
-        "default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self'; \
-         style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; \
-         connect-src 'self' {socket} http{http}; worker-src blob:; base-uri 'none'; \
-         form-action 'none'; frame-ancestors 'none'; object-src 'none'"
-    )
+    game_policy(&world_sources(origin))
+}
+
+/// `content_security_policy` for a world whose player turned telemetry on: `connect-src` also
+/// names the build's telemetry endpoint, where the page's exporter posts, and nothing else
+/// differs.
+pub fn content_security_policy_with_telemetry(
+    origin: &WorldOrigin,
+    telemetry: &TelemetryOrigin,
+) -> String {
+    game_policy(&format!("{} {}", world_sources(origin), telemetry.as_str()))
 }
 
 /// The launcher page's content security policy: it runs no wasm and opens no connection.

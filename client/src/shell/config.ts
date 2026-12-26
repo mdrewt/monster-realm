@@ -30,6 +30,7 @@ export const {
   db: DB,
   kind: TARGET_KIND,
   fingerprint: WORLD_FINGERPRINT,
+  telemetry: TELEMETRY_OPTED_IN,
   desktop: DESKTOP_SHELL,
 } = resolveConnectionConfig(readShellDocument(globalThis), import.meta.env.DEV);
 // dev-observability: resolve VITE_MR_DEVLOG at MODULE scope too, for the same

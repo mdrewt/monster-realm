@@ -4,7 +4,9 @@
  * the build's OIDC issuer and client id, only toward an official or test server. Toward a
  * single-player world (`local`) or a friends server (`private`) it does neither, whatever the
  * build's telemetry and OIDC variables hold: the loader is never called and `connect()` receives
- * an empty issuer and client id. A production build whose document names no kind is `private`.
+ * an empty issuer and client id. The one exception is a `local` document that says its player
+ * turned telemetry on: the SDK loads as toward an official server. A production build whose
+ * document names no kind is `private`.
  *
  * Every case boots the REAL main.ts, over the real client/index.html shell with the real views,
  * under a shell document on the page global that names the target kind, with the build env
@@ -196,7 +198,8 @@ interface SdkBuild {
 
 // --- what each target kind gets ----------------------------------------------------------------
 
-/** Which target kinds receive telemetry and offer account sign-in. Typed over every TargetKind,
+/** Which target kinds receive telemetry and offer account sign-in, under a document that says
+ *  nothing about telemetry. Typed over every TargetKind,
  *  so a kind added to TARGET_KINDS does not compile here until it is classified. */
 const EXPECTED: Record<TargetKind, { readonly telemetry: boolean; readonly signIn: boolean }> = {
   official: { telemetry: true, signIn: true },
@@ -215,9 +218,13 @@ const OTLP_EXPORTER_URL = 'https://otlp.example:8443/v1/metrics';
 const OIDC_ISSUER = 'https://auth.example/realms/monster-realm/';
 const OIDC_CLIENT_ID = 'monster-realm-web-client';
 
+/** Where documentFor(kind) points: a `local` world is on this machine, any other server remote. */
+const uriFor = (kind: TargetKind): string =>
+  kind === 'local' ? 'wss://127.0.0.1:4443/' : 'wss://gate.example:4443/';
+
 /** The shell document for `kind`: a target that is not the development default. */
 function documentFor(kind: TargetKind): ShellDocument {
-  return { connection: { uri: 'wss://gate.example:4443/', db: 'realm-gate', kind } };
+  return { connection: { uri: uriFor(kind), db: 'realm-gate', kind } };
 }
 
 // --- harness ------------------------------------------------------------------------------
@@ -439,6 +446,33 @@ describe('the booted client gates telemetry and account sign-in on the target ki
   });
 });
 
+describe('the booted client loads the telemetry SDK toward a single-player world whose player turned it on', () => {
+  const OPTED_IN: ShellDocument = {
+    connection: { ...documentFor('local').connection, telemetry: 'on' },
+  };
+
+  for (const isDev of [true, false]) {
+    it(`[lpw-16.1] a local document with telemetry on loads the SDK once, exporting to <origin>/v1/metrics as toward an official server (DEV ${isDev})`, async () => {
+      vi.stubEnv('DEV', isDev);
+      await bootWith(OPTED_IN, 'a local document with telemetry on');
+      expect(H.loadSdk).toHaveBeenCalledTimes(1);
+      expect(H.loadSdk.mock.calls[0]?.[0].exporterUrl).toBe(OTLP_EXPORTER_URL);
+    });
+  }
+
+  it('[lpw-16.1] a local document with telemetry on never loads the SDK in a build with no telemetry endpoint', async () => {
+    await bootWith(OPTED_IN, 'telemetry on, no endpoint', { telemetry: false, oidc: true });
+    expect(H.loadSdk).not.toHaveBeenCalled();
+  });
+
+  for (const kind of ['local', 'private'] as const) {
+    it(`[lpw-16.1] a ${kind} document of the desktop shell without telemetry never loads the SDK, though the endpoint is valid`, async () => {
+      await bootWith(desktopDocumentFor(kind), `a desktop ${kind} document without telemetry`);
+      expect(H.loadSdk).not.toHaveBeenCalled();
+    });
+  }
+});
+
 // --- the Account section's Sign In, as a player opens it -------------------------------------
 
 function el(id: string): HTMLElement {
@@ -623,8 +657,7 @@ describe('the booted client hands connect() sign-in off unless an official or te
 
 // --- the whole booted page, over the real connection ------------------------------------------
 
-/** documentFor's connection target: the OIDC flow and the kind marker are keyed on it. */
-const DOC_URI = 'wss://gate.example:4443/';
+/** documentFor's database: with uriFor(kind), what the OIDC flow and the kind marker are keyed on. */
 const DOC_DB = 'realm-gate';
 const RETURN_CODE = 'lpw1-authorization-code';
 const RETURN_STATE = '7c'.repeat(32);
@@ -640,24 +673,25 @@ const LONGEST_BACKOFF_MS = 30_000;
 
 /**
  * Prepare a whole-page boot: put the REAL `connect` on H for the next boot, leave an OIDC sign-in
- * on the page for the document's target (a `?code&state` return leg in the URL, the matching
+ * on the page for documentFor(kind)'s target (a `?code&state` return leg in the URL, the matching
  * state, the PKCE verifier and a refresh token stored, the `account` kind marker stored), and stub
  * fetch with a spy that answers every request with a bare 503. The real connection, auth-token and
  * OIDC modules are loaded here, so no other case loads them. Each seed is asserted in place, so a
  * seeding mistake fails HERE. Returns the fetch spy and the OIDC flow's storage key for a slot.
  */
-async function prepareWholePage() {
+async function prepareWholePage(kind: TargetKind) {
+  const docUri = uriFor(kind);
   const { connect } = await vi.importActual<typeof import('./net/connection')>('./net/connection');
   const { wasEverAuthenticated, writeAuthKind } = await import('./net/authToken');
   const { oidcFlowStorageKey } = await import('./net/oidc');
   /** One slot of the OIDC flow's storage for the document's target (oidc.ts:
    *  `<oidcFlowStorageKey>|<slot>` in sessionStorage). */
   const flowKey = (slot: 'state' | 'verifier' | 'refresh'): string =>
-    `${oidcFlowStorageKey(DOC_URI, DOC_DB)}|${slot}`;
+    `${oidcFlowStorageKey(docUri, DOC_DB)}|${slot}`;
   expect(
-    documentFor('local').connection,
+    documentFor(kind).connection,
     'precondition: the seeded target is the document target',
-  ).toEqual({ uri: DOC_URI, db: DOC_DB, kind: 'local' });
+  ).toEqual({ uri: docUri, db: DOC_DB, kind });
   // Nothing an earlier case stored (an anon token, a claim code) rides into this one.
   sessionStorage.clear();
   localStorage.clear();
@@ -666,7 +700,7 @@ async function prepareWholePage() {
   sessionStorage.setItem(flowKey('state'), RETURN_STATE);
   sessionStorage.setItem(flowKey('verifier'), RETURN_VERIFIER);
   sessionStorage.setItem(flowKey('refresh'), STORED_REFRESH);
-  writeAuthKind(globalThis, DOC_URI, DOC_DB, 'account');
+  writeAuthKind(globalThis, docUri, DOC_DB, 'account');
   expect(globalThis.location.search, 'precondition: the page URL carries a code and state').toBe(
     search,
   );
@@ -677,7 +711,7 @@ async function prepareWholePage() {
     RETURN_VERIFIER,
   );
   expect(
-    wasEverAuthenticated(globalThis, DOC_URI, DOC_DB),
+    wasEverAuthenticated(globalThis, docUri, DOC_DB),
     'precondition: the account kind marker',
   ).toBe(true);
   const fetchSpy = vi.fn((_url: unknown, _init?: unknown) =>
@@ -718,7 +752,7 @@ describe('the booted page makes no OIDC request toward a local or private server
       // WRONG IMPL KILLED: main.ts handing 'oidc' (or no mode) to a local or private target while
       // connect() still constructs the OIDC client: the return leg and the marker send the
       // discovery request at boot, to the page's own origin when the issuer is empty.
-      const { fetchSpy, flowKey } = await prepareWholePage();
+      const { fetchSpy, flowKey } = await prepareWholePage(kind);
       try {
         const label = `a ${kind} document, an OIDC sign-in left on the page`;
         await bootWith(documentFor(kind), label, FULL_BUILD_ENV);
@@ -762,7 +796,7 @@ describe('the booted page makes no OIDC request toward a local or private server
   it('requests the issuer discovery document from the same page toward an official server built with an issuer [lpw-1.1]', async () => {
     // The control: the same OIDC sign-in left on the page DOES reach the issuer toward a server
     // that signs in, so the zero-request result above is the target kind's doing.
-    const { fetchSpy } = await prepareWholePage();
+    const { fetchSpy } = await prepareWholePage('official');
     try {
       const label = 'an official document, an OIDC sign-in left on the page';
       await bootWith(documentFor('official'), label, FULL_BUILD_ENV);
@@ -787,8 +821,8 @@ describe('the booted page makes no OIDC request toward a local or private server
 //
 // connect() keeps the anonymous reconnect token on the device (localStorage) for a local or
 // private target in the desktop shell, and per tab (sessionStorage) in a browser and for an
-// official or test target, so the booted page must hand it the resolved kind and the host. The uri never says which: a local document here names a remote
-// wss host and an official one a loopback ws address.
+// official or test target, so the booted page must hand it the resolved kind and the host. The uri
+// never says which: an official document here names a loopback ws address, as a local one may.
 
 /** An official document on a loopback address, so the kind is not derivable from the uri. */
 const LOOPBACK_OFFICIAL_DOC: ShellDocument = {
@@ -805,8 +839,9 @@ function tokenKeysOf(s: Storage): string[] {
   return keys;
 }
 
-/** The reconnect-token key for the document target (DOC_URI, DOC_DB). */
-const DOC_TOKEN_KEY = `mr.authToken.v1|${encodeURIComponent(DOC_URI)}|${encodeURIComponent(DOC_DB)}`;
+/** The reconnect-token key for documentFor(kind)'s target. */
+const tokenKeyFor = (kind: TargetKind): string =>
+  `mr.authToken.v1|${encodeURIComponent(uriFor(kind))}|${encodeURIComponent(DOC_DB)}`;
 
 /**
  * Prepare an anonymous whole-page boot: put the REAL `connect` on H for the next boot, with both
@@ -828,10 +863,13 @@ async function prepareAnonymousWholePage(): Promise<void> {
 }
 
 describe('the booted client hands connect() the resolved target kind', () => {
-  for (const kind of ['local', 'private'] as const) {
-    it(`hands connect() targetKind ${kind} for a ${kind} document on a remote wss uri [lpw-2.1]`, async () => {
+  for (const [kind, where, uri] of [
+    ['local', 'loopback', 'wss://127.0.0.1:4443/'],
+    ['private', 'remote', 'wss://gate.example:4443/'],
+  ] as const) {
+    it(`hands connect() targetKind ${kind} for a ${kind} document on a ${where} wss uri [lpw-2.1]`, async () => {
       const opts = await bootUnder(kind);
-      expect(opts.uri, 'precondition: a remote wss target').toBe(DOC_URI);
+      expect(opts.uri, `precondition: a ${where} wss target`).toBe(uri);
       expect(opts.targetKind, `targetKind under a ${kind} document`).toBe(kind);
     });
   }
@@ -883,6 +921,7 @@ describe('the booted client tells connect() whether it runs in the desktop shell
 describe('the booted page stores the anonymous reconnect token by target kind', () => {
   for (const kind of ['local', 'private'] as const) {
     it(`in a browser toward a ${kind} server, stores the anonymous reconnect token in sessionStorage and none in localStorage [lpw-24.6]`, async () => {
+      const tokenKey = tokenKeyFor(kind);
       await prepareAnonymousWholePage();
       try {
         const label = `a ${kind} document in a browser, anonymous`;
@@ -892,9 +931,9 @@ describe('the booted page stores the anonymous reconnect token by target kind', 
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         b0.onConnect?.(b0.conn, { toHexString: () => H.identity }, 'lpw24-anon-token');
         expect(tokenKeysOf(sessionStorage), `${label}: the token entry per tab`).toEqual([
-          DOC_TOKEN_KEY,
+          tokenKey,
         ]);
-        expect(sessionStorage.getItem(DOC_TOKEN_KEY), `${label}: the stored token`).toBe(
+        expect(sessionStorage.getItem(tokenKey), `${label}: the stored token`).toBe(
           'lpw24-anon-token',
         );
         expect(tokenKeysOf(localStorage), `${label}: no token entry in localStorage`).toEqual([]);
@@ -904,17 +943,18 @@ describe('the booted page stores the anonymous reconnect token by target kind', 
     }, 30_000);
 
     it(`in a browser toward a ${kind} server, removes a token left in localStorage for the target and never hands it to the build [lpw-24.6]`, async () => {
+      const tokenKey = tokenKeyFor(kind);
       await prepareAnonymousWholePage();
       try {
         const label = `a ${kind} document in a browser, a device token left behind`;
-        localStorage.setItem(DOC_TOKEN_KEY, 'lpw24-device-token');
-        expect(localStorage.getItem(DOC_TOKEN_KEY), 'precondition: the planted token').toBe(
+        localStorage.setItem(tokenKey, 'lpw24-device-token');
+        expect(localStorage.getItem(tokenKey), 'precondition: the planted token').toBe(
           'lpw24-device-token',
         );
         await bootWith(documentFor(kind), label, FULL_BUILD_ENV);
         const b0 = await sdkBuild(0);
         expect(b0.token, `${label}: the build was handed no token`).toBeUndefined();
-        expect(localStorage.getItem(DOC_TOKEN_KEY), `${label}: the token is gone`).toBeNull();
+        expect(localStorage.getItem(tokenKey), `${label}: the token is gone`).toBeNull();
       } finally {
         endRealConnection();
       }
@@ -922,6 +962,7 @@ describe('the booted page stores the anonymous reconnect token by target kind', 
   }
 
   it('from the desktop shell toward a local server, stores the anonymous reconnect token in localStorage and none in sessionStorage [lpw-24.7]', async () => {
+    const tokenKey = tokenKeyFor('local');
     await prepareAnonymousWholePage();
     try {
       const label = 'a local document in the desktop shell, anonymous';
@@ -932,11 +973,9 @@ describe('the booted page stores the anonymous reconnect token by target kind', 
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       b0.onConnect?.(b0.conn, { toHexString: () => H.identity }, 'lpw2-anon-token');
       expect(tokenKeysOf(localStorage), `${label}: the token entry in localStorage`).toEqual([
-        DOC_TOKEN_KEY,
+        tokenKey,
       ]);
-      expect(localStorage.getItem(DOC_TOKEN_KEY), `${label}: the stored token`).toBe(
-        'lpw2-anon-token',
-      );
+      expect(localStorage.getItem(tokenKey), `${label}: the stored token`).toBe('lpw2-anon-token');
       expect(tokenKeysOf(sessionStorage), `${label}: no token entry per tab`).toEqual([]);
     } finally {
       endRealConnection();
@@ -944,6 +983,7 @@ describe('the booted page stores the anonymous reconnect token by target kind', 
   }, 30_000);
 
   it('from the desktop shell toward a local server, resumes the token kept in localStorage with no request [lpw-24.7]', async () => {
+    const tokenKey = tokenKeyFor('local');
     await prepareAnonymousWholePage();
     const fetchSpy = vi.fn((_url: unknown, _init?: unknown) =>
       Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({}) }),
@@ -952,11 +992,11 @@ describe('the booted page stores the anonymous reconnect token by target kind', 
     vi.stubEnv('VITE_MR_WORLD_TICKET_ISSUER', 'https://auth.example.test');
     try {
       const label = 'a local document in the desktop shell, a kept device token';
-      localStorage.setItem(DOC_TOKEN_KEY, 'lpw24-device-token');
+      localStorage.setItem(tokenKey, 'lpw24-device-token');
       await bootWith(desktopDocumentFor('local'), label, FULL_BUILD_ENV);
       const b0 = await sdkBuild(0);
       expect(b0.token, `${label}: the build resumes the kept token`).toBe('lpw24-device-token');
-      expect(localStorage.getItem(DOC_TOKEN_KEY), `${label}: the token is kept`).toBe(
+      expect(localStorage.getItem(tokenKey), `${label}: the token is kept`).toBe(
         'lpw24-device-token',
       );
       expect(fetchSpy.mock.calls, `${label}: no request`).toEqual([]);
@@ -966,6 +1006,7 @@ describe('the booted page stores the anonymous reconnect token by target kind', 
   }, 30_000);
 
   it('stores the anonymous reconnect token in sessionStorage, and none in localStorage, toward an official server [lpw-2.2]', async () => {
+    const tokenKey = tokenKeyFor('official');
     await prepareAnonymousWholePage();
     try {
       const label = 'an official document, anonymous';
@@ -974,10 +1015,8 @@ describe('the booted page stores the anonymous reconnect token by target kind', 
       expect(b0.token, `${label}: the first build has no stored token`).toBeUndefined();
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       b0.onConnect?.(b0.conn, { toHexString: () => H.identity }, 'lpw2-anon-token');
-      expect(tokenKeysOf(sessionStorage), `${label}: the token entry per tab`).toEqual([
-        DOC_TOKEN_KEY,
-      ]);
-      expect(sessionStorage.getItem(DOC_TOKEN_KEY), `${label}: the stored token`).toBe(
+      expect(tokenKeysOf(sessionStorage), `${label}: the token entry per tab`).toEqual([tokenKey]);
+      expect(sessionStorage.getItem(tokenKey), `${label}: the stored token`).toBe(
         'lpw2-anon-token',
       );
       expect(tokenKeysOf(localStorage), `${label}: no token entry in localStorage`).toEqual([]);

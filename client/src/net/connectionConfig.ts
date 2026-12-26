@@ -23,6 +23,8 @@ export interface ResolvedConnection {
   readonly kind: TargetKind;
   /** The fingerprint of the world's certificate key, when the document carries one. */
   readonly fingerprint: string | undefined;
+  /** Whether the document says the player of this single-player world turned telemetry on. */
+  readonly telemetry: boolean;
   /** Whether the document says the page runs in the desktop shell. */
   readonly desktop: boolean;
 }
@@ -162,6 +164,17 @@ function fingerprintOf(connection: Fields): string | undefined {
   return raw;
 }
 
+/** Whether the document's own `connection.telemetry`, read once, says the world's player turned
+ *  telemetry on. Its one value is `'on'`, and only a target of kind `local` may carry it. */
+function telemetryOf(connection: Fields, kind: TargetKind): boolean {
+  if (!Object.hasOwn(connection, 'telemetry')) return false;
+  if (connection.telemetry !== 'on') throw refusal('connection.telemetry', 'must be "on"');
+  if (kind !== 'local') {
+    throw refusal('connection.telemetry', 'is accepted only with kind local');
+  }
+  return true;
+}
+
 /** Whether the document's own `host`, read once, says the page runs in the desktop shell. */
 function desktopOf(doc: Fields): boolean {
   if (!Object.hasOwn(doc, 'host')) return false;
@@ -176,13 +189,16 @@ function desktopOf(doc: Fields): boolean {
  * production build throws, because it has no server of its own to assume.
  *
  * Present: `doc` must be an object holding `connection` and optionally `host` and nothing else;
- * `connection` an object holding `uri`, `db` and optionally `kind` and `fingerprint` and nothing
- * else, each an own property read once. `uri` must pass `isWsUrl` and, unless its host is a
+ * `connection` an object holding `uri`, `db` and optionally `kind`, `fingerprint` and `telemetry`
+ * and nothing else, each an own property read once. `uri` must pass `isWsUrl` and, unless its host is a
  * loopback address (`localhost`, `[::1]`, an IPv4 address in 127.0.0.0/8), be `wss:`: nothing
  * a player types or is sent travels unencrypted to another machine; `db` must match
  * `[A-Za-z0-9_-]+`; `kind` must be one of `TARGET_KINDS`; `fingerprint` must be 1 to 128
  * characters of `[A-Za-z0-9_-]`; `host` must be `'desktop'`, which the desktop shell writes and a
- * browser page's document leaves out. Both are accepted with every kind. A production build also
+ * browser page's document leaves out. Both are accepted with every kind. A named kind `local` is
+ * accepted only for a `uri` whose host is a loopback address: a single-player world runs on the
+ * player's own machine. `telemetry` must be `'on'` and is accepted only with kind `local`: it is
+ * that world's player's choice, which no other kind of server has. A production build also
  * refuses the development database in any letter case: a misconfiguration guard by name, so a
  * released client never writes into the dev loop's data.
  *
@@ -193,7 +209,14 @@ function desktopOf(doc: Fields): boolean {
 export function resolveConnectionConfig(doc: unknown, isDev: boolean): ResolvedConnection {
   if (doc === undefined) {
     if (isDev) {
-      return { uri: DEV_URI, db: DEV_DB, kind: 'test', fingerprint: undefined, desktop: false };
+      return {
+        uri: DEV_URI,
+        db: DEV_DB,
+        kind: 'test',
+        fingerprint: undefined,
+        telemetry: false,
+        desktop: false,
+      };
     }
     throw refusal(
       SHELL_CONFIG_GLOBAL,
@@ -206,12 +229,19 @@ export function resolveConnectionConfig(doc: unknown, isDev: boolean): ResolvedC
   if (!Object.hasOwn(doc, 'connection')) throw refusal('connection', 'is missing');
   const connection = doc.connection;
   if (!isObject(connection)) throw refusal('connection', 'must be an object');
-  refuseUnknownKeys(connection, ['uri', 'db', 'kind', 'fingerprint'], 'connection');
+  refuseUnknownKeys(connection, ['uri', 'db', 'kind', 'fingerprint', 'telemetry'], 'connection');
+  const uri = uriOf(connection);
+  const db = dbOf(connection, isDev);
+  const kind = kindOf(connection, isDev);
+  if (kind === 'local' && !isLoopback(new URL(uri).hostname)) {
+    throw refusal('connection.kind', 'local is accepted only for a loopback uri host');
+  }
   return {
-    uri: uriOf(connection),
-    db: dbOf(connection, isDev),
-    kind: kindOf(connection, isDev),
+    uri,
+    db,
+    kind,
     fingerprint: fingerprintOf(connection),
+    telemetry: telemetryOf(connection, kind),
     desktop: desktopOf(doc),
   };
 }

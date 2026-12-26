@@ -36,7 +36,7 @@ netcode deterministically without a browser.
 | `evals/` | Node checks run by `just eval` (`evals/run.mjs`), with baselines in `evals/baselines/`. |
 | `scripts/` | Commit-message and secret checks, playtest verifiers, the smoke-republish script. |
 | `ops/` | Deployment recipes: `observability/` (self-hosted monitoring stack) and `auth/` (the OIDC issuer). |
-| `desktop/` | The desktop shells, which host the unchanged client bundle: `shell-core` (the rules a shell enforces on its windows, schemes and bridge, a Rust crate with its vectors), `shell-core-wasm` (that crate for Node), `launcher/` (the address form, the world entry and, in the Electron app, the list of the player's own worlds), `electron/` (the Electron app, which also creates, upgrades and deletes the player's worlds, each a directory with its data, keys and owner token, and starts a world's bundled host behind its host gate; its build embeds the server module it is given by hash. Each listed world also has a key and certificate in `tls/`, beside `data/` (`worldCert.ts`), and is told its `spki:` name (`worlds.ts` `nameWorld`); the gate's `listenBeyond` serves TLS 1.3 and the client page beyond loopback for a world its host opened to friends (`openToFriends.ts`), under connection caps, and answers the world's door at `/v1/door` itself (`worldDoor.ts`); a world with a fingerprint runs in a session partition pinned to it (`tlsPin.ts`), and its door is knocked at first (`worldDoor.ts` `knock`). The standalone server command (`serverCli.ts` over `server.ts`) runs those hosting modules under plain Node with no window: create, start, backup and restore, with a world's own certificate, one its host gives, or one it obtains and renews for a domain or a public IPv4 address from a certificate authority (`acme.ts`, an ACME client of its own; the world is then told its `dns:` or `ip:` name beside its `spki:` one); its build bundles it apart from the app, and `just server-package` puts it together with the module, the host binary and the client page (`docs/hosting.md`)), `tauri/` (the Tauri app, a Cargo workspace of its own), `e2e/` (the shell spec against a driver per shell, and the bundled host's, the worlds', the pin's and the friends specs against the Electron app, and the server spec and the ACME spec, which orders from Pebble (a test certificate authority), against the built server package run by plain `node`). Its own npm package and lock file. See `docs/refactors/desktop-shells.md`. |
+| `desktop/` | The desktop shells, which host the unchanged client bundle: `shell-core` (the rules a shell enforces on its windows, schemes and bridge, a Rust crate with its vectors), `shell-core-wasm` (that crate for Node), `launcher/` (the address form, the world entry and, in the Electron app, the list of the player's own worlds), `electron/` (the Electron app, which also creates, upgrades and deletes the player's worlds, each a directory with its data, keys and owner token, and starts a world's bundled host behind its host gate, and lets a listed world's page send telemetry only where its player turned that on; its build embeds the server module it is given by hash. Each listed world also has a key and certificate in `tls/`, beside `data/` (`worldCert.ts`), and is told its `spki:` name (`worlds.ts` `nameWorld`); the gate's `listenBeyond` serves TLS 1.3 and the client page beyond loopback for a world its host opened to friends (`openToFriends.ts`), under connection caps, and answers the world's door at `/v1/door` itself (`worldDoor.ts`); a world with a fingerprint runs in a session partition pinned to it (`tlsPin.ts`), and its door is knocked at first (`worldDoor.ts` `knock`). The standalone server command (`serverCli.ts` over `server.ts`) runs those hosting modules under plain Node with no window: create, start, backup and restore, with a world's own certificate, one its host gives, or one it obtains and renews for a domain or a public IPv4 address from a certificate authority (`acme.ts`, an ACME client of its own; the world is then told its `dns:` or `ip:` name beside its `spki:` one); its build bundles it apart from the app, and `just server-package` puts it together with the module, the host binary and the client page (`docs/hosting.md`)), `tauri/` (the Tauri app, a Cargo workspace of its own), `e2e/` (the shell spec against a driver per shell, and the bundled host's, the worlds', the pin's and the friends specs against the Electron app, and the server spec and the ACME spec, which orders from Pebble (a test certificate authority), against the built server package run by plain `node`). Its own npm package and lock file. See `docs/refactors/desktop-shells.md`. |
 | `vendor/` | The crates.io packages of `spacetimedb` and `spacetimedb-bindings-sys` at the pinned version, patched in `#[cfg]` attributes (`native-host.patch`) and wired by the root `[patch.crates-io]`; not workspace members. `PRISTINE.sha256` records the published files. See `vendor/README.md`. |
 
 The Cargo workspace (`Cargo.toml`) has seven members: `game-core`, `client-wasm`,
@@ -1711,14 +1711,22 @@ wasm-pack `bundler` package, and the browser awaits its init at module top level
 `net/connection.ts` builds the SpacetimeDB connection from the target in `shell/config.ts`
 (`URI`, `DB`). The host sets that target in a page global: `index.html` loads a classic script,
 `/shell-config.js`, as a `<body>` child before the module script, and it assigns
-`globalThis.__MR_SHELL_CONFIG__` to the shell document `{ connection: { uri, db, kind, fingerprint }, host }`.
+`globalThis.__MR_SHELL_CONFIG__` to the shell document
+`{ connection: { uri, db, kind, fingerprint, telemetry }, host }`.
 `net/shellDocument.ts` owns the global's and the script's names, the four kinds (`official`,
 `test`, `local`, `private`), `readShellDocument` (the global's own value only) and
 `renderShellConfigScript`. `net/connectionConfig.ts` holds the one resolver, which rejects and
 never clamps. With no document a development build joins `ws://127.0.0.1:3000`, database
 `monster-realm`, kind `test`, and a production build throws. A present document must hold only
-`connection` and optionally `host`; `connection` holds `uri`, `db` and optionally `kind` and
-`fingerprint`; anything else throws in every build. `fingerprint` (the world's certificate
+`connection` and optionally `host`; `connection` holds `uri`, `db` and optionally `kind`,
+`fingerprint` and `telemetry`; anything else throws in every build. `telemetry`, whose only value
+is `'on'`, is accepted with kind `local` alone, and kind `local` only for a `uri` whose host is
+loopback; `shell/config.ts` exports it as `TELEMETRY_OPTED_IN`. The Electron app writes it for a
+world whose `state.json` holds `telemetry: 'on'` (`hostedAddress` in `desktop/electron/src/host.ts`,
+which also names the build's endpoint in that page's policy through
+`content_security_policy_with_telemetry` in `desktop/shell-core`); the launcher's settings panel
+sets it through the `mr:worlds-telemetry` call (`worldSettings.ts`, `bridgeHandlers.ts`,
+`recordTelemetry` in `worlds.ts`). `fingerprint` (the world's certificate
 key's fingerprint, 1 to 128 characters of `A-Z a-z 0-9 - _`) and a top-level `host`, whose
 only value is `'desktop'`, are accepted with every kind and exported by `shell/config.ts` as
 `WORLD_FINGERPRINT` and `DESKTOP_SHELL`. The Electron app writes `fingerprint` for a pinned
@@ -2397,10 +2405,12 @@ their elements with its `el`.
 - `VITE_MR_DEVLOG` enables a DEV console log of outbound reducer calls
   (`net/devLog.ts`).
 - Client telemetry (`observability/`) exports OpenTelemetry metrics over OTLP/HTTP to
-  `VITE_MR_OTLP_ENDPOINT` when set and the target kind is `official` or `test`
-  (`resolveTelemetryConfig` takes `TARGET_KIND` from `shell/config.ts` as a required parameter
-  and runs an exhaustive `switch` on it before it reads any env value: only `official` and `test`
-  reach the endpoint and interval rules, and a `local` or `private` target never loads the SDK).
+  `VITE_MR_OTLP_ENDPOINT` when set and the target kind is `official` or `test`, or `local` with
+  the shell document's `telemetry: 'on'`
+  (`resolveTelemetryConfig` takes `TARGET_KIND` and `TELEMETRY_OPTED_IN` from `shell/config.ts`
+  as required parameters and runs an exhaustive `switch` on the kind before it reads any env
+  value: `official`, `test` and an opted-in `local` reach the endpoint and interval rules, and
+  a `private` target, or a `local` one that did not opt in, never loads the SDK).
   It fails silently, loads the SDK only when
   enabled, and labels metrics with a small allowlist of attributes.
 
