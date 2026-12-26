@@ -151,7 +151,7 @@ export type MessageId =
   | 'controls.text.current'
   | 'controls.text.set'
   | 'chrome.help.title'
-  // qf-4: not `chrome.journal.title` — resolver.test.ts pins the exact plain `chrome.*` roster.
+  // Not `chrome.journal.title`: catalog.test.ts pins the exact plain `chrome.*` roster.
   | 'journal.title'
   | 'help.tab.intro'
   | 'help.tab.encyclopedia'

@@ -39,8 +39,6 @@ enough to match one test in that file. Counts are those of commit `485e8bca`.
    test that imported it would compare the batch with itself.
 5. **A test's own fixture is not a registry.** A count of rows the test built is read from the
    fixture (`SAMPLE_VM.entries.length`) or dropped.
-6. **A hand list that restates what a source scan measured goes,** once an executing check holds
-   whatever the list alone held ("Pins that read source text" below).
 
 ## What the pins cost
 
@@ -52,9 +50,7 @@ enough to match one test in that file. Counts are those of commit `485e8bca`.
 | Command kinds (36: 10 safe, 26 refused) | 4 sites in `ui/battlePolicy.test.ts`, 6 in `ui/contextStack.test.ts` |
 | Menu root rows (8) | the same eight-key array written out in five test files, and the numbers 8 and 7 at 15 sites in five |
 
-Of the last 300 commits on `master` (`git log -300 --name-only`), 27 changed
-`ui/i18n/catalogParity.test.ts`; of the twelve most recent, seven edited the hand list of the keys
-`main.ts` resolves and four the hand list of the files that import the resolver. Ten changed
+Of the last 300 commits on `master` (`git log -300 --name-only`), ten changed
 `ui/contextStack.test.ts` and left `ui/contextStack.ts` alone; six of them moved the command
 counts. Four titles state a count their bodies do not assert: 18 overlays above 16 in
 `ui/overlayA11y.test.ts` (twice) and `ui/overlayA11yWiring.test.ts`, and 15 safe commands above 10
@@ -137,7 +133,6 @@ catalogs; the owner goes red.
 | Test | Asserts of this fact | Disposition |
 |---|---|---|
 | `ui/a11yCopy.test.ts` › "a11yCopy is exactly the a11y.* entries of CATALOG_EN" | `a11yCopy` has 17 keys, and equals the `a11y.*` entries read from `CATALOG_EN` | delete the count; survivor: the same test's equality |
-| `ui/i18n/catalogParity.test.ts` › "m24s7 PARITY-01: I18N-26" | the parsed `A11yKey` union has 17 members | delete; survivor: the same test's comparison of the parsed total with `Object.keys(CATALOG_EN).length` |
 
 ### Frame ids
 
@@ -214,9 +209,7 @@ locale; the owner goes red.
 
 | Test | Asserts of this fact | Disposition |
 |---|---|---|
-| `ui/i18n/catalogParity.test.ts` › "m24s7 PARITY-01: I18N-26" | the registry's keys are `en` and `fr` | delete; survivor: the owner |
 | `ui/i18n/catalogParity.test.ts` › "m24s7 PLURAL-01" | its plural table's keys equal the registry's | already derived |
-| `ui/i18n/catalogShape.test.ts` › "m24s6 SHAPE-04: a11y.* keys stay out of tf()" | the registry's keys are `en` and `fr` | delete; survivor: the owner. Its loop over the registered locales stays |
 
 ### Help entries
 
@@ -331,26 +324,16 @@ the owner goes red.
 
 ## Pins that read source text
 
-Each row is a shared fact that is itself read from source, or a hand list that restates a source
-scan. The dispositions are those of `standards/testing-tdd.md`, "Deleting a check is legitimate"
-and "Behavior-preserving changes". A source read in these files that no row names restates no
-shared fact and is outside this plan: the scans of `ui/i18n/catalogParity.test.ts` for dynamic,
-undefined and dead keys, its parse of the unions, the purity read of
-`ui/overlayRegistry.test.ts`, and the scan of `client/e2e` in `ui/reachability.test.ts`.
+Each row is a test of a shared fact that reads source, and why it stays. A source read that no
+row names restates no shared fact and is outside this plan: the scans of
+`ui/i18n/catalogParity.test.ts` for dynamic, undefined and dead keys, its parse of the unions, the
+purity read of `ui/overlayRegistry.test.ts`, and the scan of `client/e2e` in
+`ui/reachability.test.ts`.
 
 | Test | Reads | Disposition |
 |---|---|---|
-| `ui/i18n/catalogParity.test.ts` › "m24s7/21r-b PARITY-02: I18N-27": the two lists of the literal keys `main.ts` resolves, one per binding | `main.ts`, through the scan | delete (rule 6): the lists restate what the scan measured. Survivor: `ui/i18n/catalogParity.test.ts` › "m24s7 PARITY-02: fixtures", which proves alias and two-binding resolution on fixtures |
-| `ui/i18n/catalogParity.test.ts` › "m24s7/21r-b PARITY-02: I18N-27": the list of the files that import the resolver | every non-test file under `client/src`, through the scan | replace first: the list is the only check that the walk reaches every directory. `ui/i18n/catalogParity.test.ts` › "m24s7 PARITY-02: fixtures" gains a fixture tree with a file two directories down, run through the same walk, and is watched red on a walk that does not descend; then the list goes. The title loses its file count |
 | `ui/overlayRegistry.test.ts` › "OR-MANIFEST-COMPLETE BITES" | the names of the `ui/*View.ts` files | stays, re-pointed if the views move. It is the only protection of an accessibility behaviour: a view file outside the registry opens with no accessible name, focus anchor or exclusion, and only a directory listing finds a file that nothing imports |
 | `ui/overlayA11yWiring.test.ts`, every test | `client/index.html` and `client/src/styles.css`, loaded as the document the real views run on | not a pin: the files are the fixture, and the assertions are on the DOM and on computed style |
-
-**Defect to re-create for the key lists.** Make the scan resolve no aliased import; the fixtures
-test goes red.
-
-`docs/refactors/client-shell.md`, "Tests and docs that follow the code", has two rows that edit
-these hand lists as code leaves `main.ts`. The slice that removes the lists rewrites those rows:
-nothing follows the code there once the lists are gone.
 
 ## What this plan leaves alone
 
@@ -379,8 +362,7 @@ registry's count from any other title in the files it edits, and rewrites the co
 make false (a note that a list is hand-written, a count in a comment). The slice for a line
 deletes that line, and the slice that deletes the last line deletes this file.
 
-2. The catalog scan's hand lists and the locale registry: `client/src/ui/i18n/catalogParity.test.ts`, `client/src/ui/i18n/catalogShape.test.ts`, `client/src/ui/i18n/messageIds.ts` (one comment), `docs/refactors/client-shell.md`. It takes those files' rows of "Pins that read source text", "The accessible-name keys" and "The locale registry". It also corrects two comments: the one on the `stripComments` import of `client/src/ui/i18n/catalogShape.test.ts` points at that import in `client/src/ui/i18n/catalog.test.ts`, which has none, and the one on the plain `chrome.*` ids of `client/src/ui/i18n/messageIds.ts` names `client/src/ui/i18n/resolver.test.ts` for a roster that `client/src/ui/i18n/catalog.test.ts` pins. `client/src/ui/i18n/catalogShape.test.ts` › "m24s6 SHAPE-06: I18N-33" also learns to read the code inside a template's `${...}`: a `oneOther(` reached there through a namespace import passes it.
-3. Command kinds and their battle policy: `client/src/ui/battlePolicy.test.ts`, `client/src/ui/contextStack.test.ts`.
+3. Command kinds and their battle policy: `client/src/ui/battlePolicy.test.ts`, `client/src/ui/contextStack.test.ts`. It also corrects two comments that name a list of resolver importers no test holds: the first line of `client/src/tactics/strings.ts` ("PARITY-02 roster") and the first comment of "BT10-6-SCAN-LIVE" in `client/src/tactics/strings.test.ts` ("PARITY-02's roster is exact"). That test is what holds the one importer.
 4. Overlay ids: `client/src/ui/overlayRegistry.test.ts`, `client/src/ui/overlayA11y.test.ts`, `client/src/ui/overlayA11yWiring.test.ts`, `client/src/ui/a11yCopy.test.ts`, `client/src/ui/announcements.test.ts`. It also takes the `ui/a11yCopy.test.ts` row of "The accessible-name keys".
 5. Frame ids: `client/src/ui/contextStack.test.ts`, `client/src/ui/screens/index.test.ts`, `client/src/input/router.test.ts`.
 6. Subscription batch: `client/src/net/connection.runtime.test.ts`, `client/src/net/connection.test.ts`.
@@ -389,9 +371,7 @@ deletes that line, and the slice that deletes the last line deletes this file.
 
 Lines 3 and 5 both edit `client/src/ui/contextStack.test.ts`, and lines 5 and 7
 `client/src/input/router.test.ts`: each pair runs in that order. Lines 7 and 8 each edit a
-`client/src/main.*.test.ts` file, and line 2 edits `client/src/ui/i18n/catalogParity.test.ts`,
-which an extraction from `main.ts` edits until line 2 lands; none of the three runs beside a
-slice that claims those files.
+`client/src/main.*.test.ts` file; neither runs beside a slice that claims those files.
 
 A title that loses a count is checked against the open acceptance ledgers before it changes: a
 ledger that selects a test by its title would select nothing afterwards.

@@ -47,21 +47,6 @@ function countOccurrences(source: string, needle: string): number {
   return count;
 }
 
-/** [I18N-SHAPE-06]: `oneOther` may only be used, in a locale's catalog source, for a locale
- *  whose Intl.PluralRules category set is exactly {one, other}. Throws naming the locale and its
- *  real category set otherwise. */
-function checkOneOtherUsage(localeTag: string, source: string): void {
-  if (!source.includes('oneOther(')) return;
-  const categories = new Intl.PluralRules(localeTag).resolvedOptions().pluralCategories;
-  const isTwoCategory =
-    categories.length === 2 && categories.includes('one') && categories.includes('other');
-  if (!isTwoCategory) {
-    throw new Error(
-      `oneOther( used in a catalog for locale '${localeTag}' whose CLDR category set is ${JSON.stringify(categories)} — exceeds {one, other}; author with cldr(...) instead`,
-    );
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Sample params + expected literals, transcribed from the
 // PRE-MIGRATION battleView.ts/pvpView.ts source (plan R7: this transcription is
@@ -2237,11 +2222,6 @@ describe('catalog.en — the English catalog: key grammar and shape invariants (
       checked += 1;
     }
     expect(checked, 'ANTI-VACUITY: every catalog key must have been examined').toBe(keys.length);
-  });
-
-  it('m24s1 SHAPE-06: checkOneOtherUsage BITES when oneOther( appears in a catalog for a locale whose CLDR set exceeds {one, other}, and is silent for en', () => {
-    expect(() => checkOneOtherUsage('ru', "x: oneOther('a','b')")).toThrow();
-    expect(() => checkOneOtherUsage('en', "x: oneOther('a','b')")).not.toThrow();
   });
 });
 

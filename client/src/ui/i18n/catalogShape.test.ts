@@ -18,8 +18,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-// The comment stripper is IMPORTED, never copied (ADR-0215 single-owner rule). Same path as
-// ui/i18n/catalog.test.ts:31.
+// The comment stripper is IMPORTED, never copied.
 import { stripComments } from '../../../test-util/stripComments';
 import { CATALOGS } from './resolver';
 
@@ -547,7 +546,6 @@ describe('catalogShape (M24 S6, ADR-0262 §5.4)', () => {
     expect(braceViolations, `a11y.* brace violations: ${JSON.stringify(braceViolations)}`).toEqual(
       [],
     );
-    expect(Object.keys(catalogs).sort(), 'both locales are registered').toEqual(['en', 'fr']);
     for (const locale of Object.keys(catalogs)) {
       const a11yEntries = Object.entries(catalogs[locale]).filter(([k]) => startsWith(k, 'a11y.'));
       expect(
@@ -755,6 +753,72 @@ describe('catalogShape (M24 S6, ADR-0262 §5.4)', () => {
       ).ok,
       'cldr( usage with no oneOther identifier anywhere must PASS',
     ).toBe(true);
+
+    // The code inside a template's interpolation is scanned; the template's text is not. Soft, so
+    // one run reports every case.
+    const interpolatedCall = [
+      "import * as plural from './plural';",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: fixture IS source text, not a template
+      "const row = (p) => `${plural.oneOther('item', 'items')} left`;",
+    ].join('\n');
+    expect
+      .soft(
+        checkOneOther('ru', interpolatedCall).ok,
+        "a namespace call inside a template's interpolation must FAIL — kills a mask that blanks " +
+          'the interpolated code together with the text',
+      )
+      .toBe(false);
+    // The quoted backtick keeps the call hidden from a mask that ends a template at the next
+    // backtick; the object literal's braces stand in the same interpolation as the call.
+    const nestedCall = [
+      "import * as plural from './plural';",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: fixture IS source text, not a template
+      "const row = (p) => `a ${wrap('`', `b ${pick({ n: p.n }, plural.oneOther('x', 'y'))} c`)} d`;",
+    ].join('\n');
+    expect
+      .soft(
+        checkOneOther('ru', nestedCall).ok,
+        'a namespace call inside a nested template, after an object literal, must FAIL — kills a ' +
+          'mask that ends the interpolation at the first closing brace or handles one level only',
+      )
+      .toBe(false);
+    expect
+      .soft(
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: fixture IS source text, not a template
+        checkOneOther('ru', 'const row = (p) => `${p.n} oneOther word`;').ok,
+        "the word oneOther in a template's text, after a closed interpolation, must PASS — kills a " +
+          'mask that keeps the text or never returns to it after the closing brace',
+      )
+      .toBe(true);
+    const nestedText = [
+      'const row = (p) =>',
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: fixture IS source text, not a template
+      '  `a ${wrap({ n: p.n }, `one oneOther word ${p.n}`)} b oneOther word`;',
+    ].join('\n');
+    expect
+      .soft(
+        checkOneOther('ru', nestedText).ok,
+        "the word oneOther in a nested template's text and in the outer text after it must PASS — " +
+          'kills a mask that reads a nested template as code, forgets the outer template, or ' +
+          'miscounts the closing braces',
+      )
+      .toBe(true);
+    const commentedInterpolation = [
+      "import * as plural from './plural';",
+      'export const CATALOG_RU = Object.freeze({',
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: fixture IS source text, not a template
+      "  'a.count': (p) => `${/* l'un */ p.n} left`,",
+      '});',
+      "const forms = plural.oneOther('x', 'y');",
+    ].join('\n');
+    expect
+      .soft(
+        checkOneOther('ru', commentedInterpolation).ok,
+        'a plain call after a catalog object whose interpolation holds a comment must FAIL — kills ' +
+          "a mask that reads the comment's apostrophe as a string opener, and one that keeps the " +
+          "interpolation open and reads the object's closing brace as its end",
+      )
+      .toBe(false);
   });
 });
 
@@ -1110,24 +1174,54 @@ function checkTSignature(src: string): TSignatureCheck {
 // SHAPE-06 checker.
 // ---------------------------------------------------------------------------
 
-/** Blanks out string/template literal PAYLOAD (post comment-strip) so an `oneOther` mention
- *  inside a plain string value never counts as an identifier use. Simpler than SHAPE-01's mask:
- *  `stripComments` has already removed every comment, so this only needs to track sq/dq/tl. */
+/** Blanks out string literals and template TEXT (post comment-strip) so an `oneOther` mention
+ *  inside a string value never counts as an identifier use. The code inside a template's `${…}`,
+ *  at any nesting depth, is kept: a call there is an identifier use. A comment inside `${…}`, which
+ *  `stripComments` can leave in place, is blanked too. The output has the input's length.
+ *  Limit: `stripComments` reads a nested template's text as code, so a `//` or a block-comment
+ *  opener in that text removes what follows it before this mask runs. */
 function maskOutLiteralText(src: string): string {
   const out: string[] = [];
   let state: 'code' | 'sq' | 'dq' | 'tl' = 'code';
+  // One entry per open `${…}`, innermost last: how many of its own braces are open.
+  const interpBraces: number[] = [];
   for (let i = 0; i < src.length; i++) {
     const ch = src.charAt(i);
     if (state === 'code') {
+      const innermost = interpBraces.length - 1;
+      const next = src.charAt(i + 1);
+      if (innermost >= 0 && ch === '/' && (next === '/' || next === '*')) {
+        // A line comment ends before its newline, a block comment after its closer.
+        const close = next === '/' ? src.indexOf('\n', i) : src.indexOf('*/', i + 2);
+        const end = close === -1 ? src.length : next === '/' ? close : close + 2;
+        out.push(' '.repeat(end - i));
+        i = end - 1;
+        continue;
+      }
       if (ch === "'" || ch === '"' || ch === '`') {
         state = ch === "'" ? 'sq' : ch === '"' ? 'dq' : 'tl';
         out.push(' ');
-      } else {
-        out.push(ch);
+        continue;
       }
+      if (innermost >= 0 && ch === '}' && interpBraces[innermost] === 0) {
+        interpBraces.pop();
+        state = 'tl';
+        out.push(' ');
+        continue;
+      }
+      if (innermost >= 0 && ch === '{') interpBraces[innermost] += 1;
+      if (innermost >= 0 && ch === '}') interpBraces[innermost] -= 1;
+      out.push(ch);
       continue;
     }
     if (ch === '\\' && i + 1 < src.length) {
+      out.push(' ', ' ');
+      i += 1;
+      continue;
+    }
+    if (state === 'tl' && ch === '$' && src.charAt(i + 1) === '{') {
+      interpBraces.push(0);
+      state = 'code';
       out.push(' ', ' ');
       i += 1;
       continue;
