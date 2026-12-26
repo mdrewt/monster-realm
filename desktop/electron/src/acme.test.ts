@@ -158,17 +158,22 @@ const named = (commonName: string): Buffer =>
 const dnsEntry = (name: string): Buffer => tlv(0x82, Buffer.from(name, 'ascii'));
 const ipEntry = (address: string): Buffer => tlv(0x87, Buffer.from(address.split('.').map(Number)));
 
-/** A date as DER's UTCTime: YYMMDDHHMMSSZ. */
-const utcTime = (ms: number): Buffer =>
-  tlv(
-    0x17,
-    Buffer.from(`${new Date(ms).toISOString().replace(/[-:T]/g, '').slice(2, 14)}Z`, 'ascii'),
-  );
+/** A date as DER's UTCTime: YYMMDDHHMMSSZ, or the text given, whether or not it is a date. */
+const utcTime = (at: number | string): Buffer => {
+  const text =
+    typeof at === 'string'
+      ? at
+      : `${new Date(at).toISOString().replace(/[-:T]/g, '').slice(2, 14)}Z`;
+  return tlv(0x17, Buffer.from(text, 'ascii'));
+};
 
 interface Minted {
   readonly name?: string;
   readonly from?: number;
   readonly to?: number;
+  /** The text of a date as it is written, instead of `from` or `to`. */
+  readonly fromText?: string;
+  readonly toText?: string;
   /** The entries of the subjectAltName instead of `name`; with none there is no such extension. */
   readonly altNames?: readonly Buffer[];
   readonly commonName?: string;
@@ -182,6 +187,8 @@ function mint(
     name = NAME,
     from = FROM,
     to = END,
+    fromText,
+    toText,
     altNames = [dnsEntry(name)],
     commonName = 'test',
   }: Minted = {},
@@ -195,7 +202,7 @@ function mint(
     tlv(0x02, serial),
     ECDSA_SHA256,
     named(commonName),
-    sequence(utcTime(from), utcTime(to)),
+    sequence(utcTime(fromText ?? from), utcTime(toText ?? to)),
     named(commonName),
     createPublicKey(key).export({ type: 'spki', format: 'der' }),
     ...(altNames.length === 0 ? [] : [tlv(0xa3, sequence(altName))]),
@@ -512,6 +519,44 @@ describe('certificateRefusal, for an address', () => {
     const cert = mintAddress(KEY);
     expect(judge(cert, ADDRESS_END - 1)).toBeUndefined();
     expect(judge(cert, ADDRESS_END)).toBe('it has expired');
+  });
+
+  // Node's OpenSSL is expected to parse a certificate without reading its dates, so the refusal
+  // is of the dates, not `it is not a PEM certificate`.
+  it.each([
+    { label: 'first', over: { fromText: '261301000000Z' } },
+    { label: 'last', over: { toText: '261301000000Z' } },
+  ])('[lpw-49.2] refuses a certificate whose $label date is of month 13', ({ over }) => {
+    expect(judge(mintAddress(KEY, over))).toBe('its dates cannot be read');
+  });
+
+  it('[lpw-49.2] refuses a certificate that begins after it ends', () => {
+    const cert = mintAddress(KEY, { from: FROM + 2 * HOUR, to: FROM + HOUR });
+    expect(judge(cert)).toBe('its dates cannot be read');
+  });
+
+  it('[lpw-49.2] passes a certificate that begins in 7 days and refuses one a second later', () => {
+    const begins = FROM + 7 * DAY;
+    expect(judge(mintAddress(KEY, { from: begins }))).toBeUndefined();
+    expect(judge(mintAddress(KEY, { from: begins + 1_000 }))).toBe(
+      'it begins too far ahead for a certificate for an address',
+    );
+  });
+
+  it('[lpw-49.2] keeps the dates of a certificate for a domain unjudged', () => {
+    const cert = mint(KEY, { from: FROM + 30 * DAY, to: FROM + 120 * DAY });
+    const expected = { identifier: IDENTIFIER, keyPem: KEY, nowMs: FROM };
+    expect(certificateRefusal(cert, expected)).toBeUndefined();
+  });
+
+  it.each([
+    { value: 'a.example.org', altNames: [ipEntry(PUBLIC)] },
+    { value: '::1', altNames: [tlv(0x87, Buffer.from(`${'00'.repeat(15)}01`, 'hex'))] },
+  ])('[lpw-49.2] refuses, and does not throw, for the address $value', ({ value, altNames }) => {
+    const expected = { identifier: { type: 'ip', value }, keyPem: KEY, nowMs: FROM } as const;
+    expect(certificateRefusal(mintAddress(KEY, { altNames }), expected)).toBe(
+      `it is not for ${value}`,
+    );
   });
 });
 

@@ -2801,6 +2801,13 @@ describe('serve, options of a public address it refuses before anything starts',
   });
 
   it.each([
+    { label: 'an empty address with a domain', domain: DOMAIN, publicAddress: '' },
+    { label: 'an address with an empty domain', domain: '', publicAddress: PUBLIC_ADDRESS },
+  ])('[lpw-49.3] refuses $label', async ({ domain, publicAddress }) => {
+    expect(await refusedDomain({ domain, publicAddress })).toBe(DOMAIN_AND_ADDRESS);
+  });
+
+  it.each([
     { label: 'a certificate and a key', options: GIVEN },
     { label: 'a certificate alone', options: { cert: CERT_AT } },
     { label: 'a key alone', options: { key: KEY_AT } },
