@@ -9,9 +9,10 @@
 
 /**
  * Whether this connection may sign in to an account at all. `'off'` builds no OIDC client: every
- * connection is anonymous and no OIDC request is ever made.
+ * connection is anonymous and no OIDC request is ever made. `'shell'` builds none either: the
+ * desktop shell signs its player in, and each attempt asks the shell for the account token.
  */
-export type SignInMode = 'oidc' | 'off';
+export type SignInMode = 'oidc' | 'shell' | 'off';
 
 /**
  * Pure decision: may this credential attempt reach the OIDC client? Only in `'oidc'` mode, and
@@ -90,4 +91,83 @@ export function decideConnectCredential(
   return everAuthenticated
     ? { kind: 'auth-service-unreachable' }
     : { kind: 'sign-in-failed', reason: 'auth-service-unreachable' };
+}
+
+/** What the desktop shell answered an ask for its player's account token, as this module read
+ *  it. `none`: this page's server takes no account from the shell. `malformed`: anything that is
+ *  not one of the shell's answers. */
+export type ShellAccountOutcome =
+  | { readonly kind: 'token'; readonly token: string }
+  | { readonly kind: 'steam-not-running' }
+  | { readonly kind: 'refused' }
+  | { readonly kind: 'unavailable' }
+  | { readonly kind: 'none' }
+  | { readonly kind: 'malformed' };
+
+const SHELL_TOKEN_MAX_CHARS = 8192;
+const SHELL_TOKEN_SHAPE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
+/**
+ * Read what the shell answered. Total: it never throws, an accessor that throws included, and
+ * returns a FRESH object. Only own members are read; a token must be three base64url parts of at
+ * most 8192 characters.
+ */
+export function shellAccountOutcome(answer: unknown): ShellAccountOutcome {
+  try {
+    if (typeof answer !== 'object' || answer === null || Array.isArray(answer)) {
+      return { kind: 'malformed' };
+    }
+    const own = (key: string): unknown =>
+      Object.hasOwn(answer, key) ? (answer as Record<string, unknown>)[key] : undefined;
+    const kind = own('kind');
+    if (kind === 'token') {
+      const token = own('token');
+      return typeof token === 'string' &&
+        token.length <= SHELL_TOKEN_MAX_CHARS &&
+        SHELL_TOKEN_SHAPE.test(token)
+        ? { kind: 'token', token }
+        : { kind: 'malformed' };
+    }
+    if (
+      kind === 'steam-not-running' ||
+      kind === 'refused' ||
+      kind === 'unavailable' ||
+      kind === 'none'
+    ) {
+      return { kind };
+    }
+    return { kind: 'malformed' };
+  } catch {
+    return { kind: 'malformed' };
+  }
+}
+
+/**
+ * Pure decision for a `'shell'` connection: the credential `build()` acts on for what the shell
+ * answered. A token connects as the account. Every other answer is a failed sign-in with its own
+ * reason, except that an `unavailable` answer is retried until `consecutiveUnavailable` (already
+ * counting this one) reaches `AUTH_SERVICE_TRANSIENT_THRESHOLD`. It never answers `anon`,
+ * `session-expired` or `auth-service-unreachable`: the shell's player has no anonymous token to
+ * fall back on and no browser session to expire.
+ */
+export function decideShellCredential(
+  outcome: ShellAccountOutcome,
+  consecutiveUnavailable: number,
+): ConnectCredential {
+  switch (outcome.kind) {
+    case 'token':
+      return { kind: 'account', token: outcome.token };
+    case 'steam-not-running':
+      return { kind: 'sign-in-failed', reason: 'steam-not-running' };
+    case 'refused':
+      return { kind: 'sign-in-failed', reason: 'steam-refused' };
+    case 'unavailable':
+      return consecutiveUnavailable < AUTH_SERVICE_TRANSIENT_THRESHOLD
+        ? { kind: 'retry' }
+        : { kind: 'sign-in-failed', reason: 'steam-unreachable' };
+    case 'none':
+      return { kind: 'sign-in-failed', reason: 'sign-in-off' };
+    default:
+      return { kind: 'sign-in-failed', reason: 'transient-error' };
+  }
 }

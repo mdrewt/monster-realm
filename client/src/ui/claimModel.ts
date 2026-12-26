@@ -285,10 +285,16 @@ export function claimStep(state: ClaimModelState, event: ClaimEvent): ClaimStep 
   }
 }
 
-/** Whether this build can start a sign-in, and under which provider's name. */
+/** Whether this build can start a sign-in, and under which provider's name. `shell` marks the
+ *  sign-in the desktop shell makes for its player: asking again opens no page. */
 export type SignInOffer =
   | { readonly kind: 'none' }
-  | { readonly kind: 'provider'; readonly name: string };
+  | { readonly kind: 'provider'; readonly name: string; readonly shell?: true };
+
+/** The offer of a page whose desktop shell signs its player in through Steam. */
+export function shellSignInOffer(): SignInOffer {
+  return { kind: 'provider', name: 'Steam', shell: true };
+}
 
 /** The offer for a build's OIDC issuer and provider name. `issuer` is the value `connect`
  *  receives: empty means the build has no issuer for this server, so nothing is offered. A build
@@ -384,6 +390,12 @@ function signInFailedBody(reason: string | undefined): string {
       return t('claim.signInFailed.declined');
     case 'auth-service-unreachable':
       return t('claim.signInFailed.unreachable');
+    case 'steam-not-running':
+      return t('claim.signInFailed.steamNotRunning');
+    case 'steam-refused':
+      return t('claim.signInFailed.steamRefused');
+    case 'steam-unreachable':
+      return t('claim.signInFailed.steamUnreachable');
     default:
       return t('claim.signInFailed.fallback');
   }
@@ -515,7 +527,8 @@ export function buildSignInGateView(
   const signIn: SignInGateRow = {
     key: 'signIn',
     label: tf('claim.signInWithProvider', { provider: offer.name }),
-    description: t('claim.gate.signIn.desc'),
+    description:
+      offer.shell === true ? t('claim.gate.signIn.shellDesc') : t('claim.gate.signIn.desc'),
   };
   const store: SignInGateRow = {
     key: 'store',

@@ -113,6 +113,13 @@ pub fn pinned_document(uri: &str, db: &str, fingerprint: &str) -> Result<String,
     shell_core::pinned_document(uri, db, fingerprint).map_err(refused)
 }
 
+/// The official server's document as JSON; throws an `Error` whose message is the refusal's
+/// reason.
+#[wasm_bindgen]
+pub fn official_document(uri: &str, db: &str) -> Result<String, JsError> {
+    shell_core::official_document(uri, db).map_err(refused)
+}
+
 #[wasm_bindgen]
 pub fn external_allowed(url: &str) -> bool {
     shell_core::external_allowed(url)

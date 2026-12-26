@@ -95,6 +95,11 @@ interface PinnedDocumentCase extends NamedCase {
   readonly fingerprint: string;
   readonly expect: { readonly document: string } | { readonly refused: string };
 }
+interface OfficialDocumentCase extends NamedCase {
+  readonly uri: string;
+  readonly db: string;
+  readonly expect: { readonly document: string } | { readonly refused: string };
+}
 interface ExternalCase extends NamedCase {
   readonly url: string;
   readonly expect: boolean;
@@ -189,6 +194,18 @@ describe('shell-core vectors through the wasm build', () => {
       let got: { document: string } | { refused: string };
       try {
         got = { document: core.pinned_document(c.uri, c.db, c.fingerprint) };
+      } catch (error) {
+        got = { refused: reasonOf(error) };
+      }
+      return same(JSON.stringify(c.expect), JSON.stringify(got));
+    });
+  });
+
+  it('[acs-12.1] official_document is the exact official document or throws the exact reason', () => {
+    expectAllPass<OfficialDocumentCase>('official_document', (c) => {
+      let got: { document: string } | { refused: string };
+      try {
+        got = { document: core.official_document(c.uri, c.db) };
       } catch (error) {
         got = { refused: reasonOf(error) };
       }

@@ -402,15 +402,24 @@ test("[lpw-11.3] the game page is served under the world's policy and sees only 
         const d = Object.getOwnPropertyDescriptor(globalThis, '__MR_SHELL_HOST__');
         return {
           keys: Object.keys(h).sort(),
-          types: [typeof h.openExternal, typeof h.saveFile],
+          types: [typeof h.accountToken, typeof h.openExternal, typeof h.saveFile],
           writable: d === undefined ? 'absent' : d.writable === true,
         };
       })()`);
-      expect(host).toEqual({
-        keys: ['openExternal', 'saveFile'],
-        types: ['function', 'function'],
-        writable: false,
-      });
+      // Only the Electron shell hands the game page an account token.
+      expect(host).toEqual(
+        shellDriver().shell === 'electron'
+          ? {
+              keys: ['accountToken', 'openExternal', 'saveFile'],
+              types: ['function', 'function', 'function'],
+              writable: false,
+            }
+          : {
+              keys: ['openExternal', 'saveFile'],
+              types: ['undefined', 'function', 'function'],
+              writable: false,
+            },
+      );
 
       expect(
         await game.evaluate<string[]>(
@@ -566,7 +575,7 @@ test('[lpw-11.3] the launcher page sees only openWorld, which refuses an address
         ),
       ).toEqual(['undefined', 'undefined', 'undefined', 'undefined']);
       expect(await launcher.evaluate<string[]>('Object.keys(__MR_LAUNCHER__)')).toEqual(
-        shellDriver().shell === 'electron' ? ['openWorld', 'worlds'] : ['openWorld'],
+        shellDriver().shell === 'electron' ? ['openWorld', 'worlds', 'official'] : ['openWorld'],
       );
       const value = JSON.stringify({ uri, db, kind: 'official' });
       const answer = await launcher.evaluate<{ ok: unknown; reason?: unknown }>(
@@ -865,7 +874,9 @@ test('[lpw-11.6] closing the game window brings the launcher back, the app keeps
       expect(
         await launcher.evaluate<string[]>('Object.keys(__MR_LAUNCHER__)'),
         "hand-over: the new launcher's bridge answers",
-      ).toEqual(shellDriver().shell === 'electron' ? ['openWorld', 'worlds'] : ['openWorld']);
+      ).toEqual(
+        shellDriver().shell === 'electron' ? ['openWorld', 'worlds', 'official'] : ['openWorld'],
+      );
       await holdFor(HOLD_MS, async (read) => {
         const at = `hand-over: read ${read + 1}`;
         expect(await app.count('launcher'), `${at}, one launcher`).toBe(1);

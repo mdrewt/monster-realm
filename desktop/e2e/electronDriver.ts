@@ -9,6 +9,8 @@ import { _electron, type ElectronApplication, type Page } from '@playwright/test
 import type { ShellApp, ShellDriver, ShellWindow, WindowKind } from './driver';
 
 const MAIN = fileURLToPath(new URL('../electron/dist/main.cjs', import.meta.url));
+/** The stand-in for `steamworks.js`, loaded ahead of the app when a start names a control file. */
+const STEAM_FAKE = fileURLToPath(new URL('./steamFake.cjs', import.meta.url));
 
 const ORIGINS: Readonly<Record<WindowKind, string>> = {
   launcher: 'mr-shell://app',
@@ -93,8 +95,16 @@ export function electronDriver(): ShellDriver {
   return {
     shell: 'electron',
     origins: ORIGINS,
-    start: async (userDataDir) => {
-      const app = await _electron.launch({ args: [MAIN, `--user-data-dir=${userDataDir}`] });
+    start: async (userDataDir, options) => {
+      const steam = options?.steam;
+      const app = await _electron.launch({
+        args: [
+          ...(steam === undefined ? [] : ['-r', STEAM_FAKE]),
+          MAIN,
+          `--user-data-dir=${userDataDir}`,
+        ],
+        ...(steam === undefined ? {} : { env: { ...process.env, MR_E2E_STEAM: steam } }),
+      });
       // A directory of the run's own, so a download that got through would be seen and the
       // machine's real one is never read.
       const downloads = mkdtempSync(join(tmpdir(), 'mr-desktop-downloads-'));

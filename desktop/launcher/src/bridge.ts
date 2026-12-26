@@ -97,6 +97,16 @@ export interface LauncherBridge {
   openWorld(entry: WorldEntry, password?: string): Promise<OpenWorldResult>;
   /** Present only in a shell that hosts worlds. */
   readonly worlds?: WorldsBridge;
+  /** Present only in a shell whose build can name an official server. */
+  readonly official?: OfficialBridge;
+}
+
+/** The official server a shell's build names. The page names no address: the shell holds it. */
+export interface OfficialBridge {
+  /** Whether this build names an official server the shell can open. */
+  offered(): Promise<boolean>;
+  /** Open the official server's game window, or answer with the refusal to show. */
+  open(): Promise<OpenWorldResult>;
 }
 
 /** What became of a save: written where the player picked, the dialog dismissed, refused by the
@@ -109,4 +119,18 @@ export interface ShellBridge {
   openExternal(url: string): Promise<boolean>;
   /** Write `file` where the player picks in a save dialog. */
   saveFile(file: SavedFile): Promise<SaveFileResult>;
+  /** The account token of the player the shell signed in, for the page of the official server's
+   *  window; every other window is answered `none`. Present only in a shell that signs in. */
+  accountToken?(): Promise<AccountTokenResult>;
 }
+
+/** What the shell answers a game page that asks for its player's account token. */
+export type AccountTokenResult =
+  | { readonly kind: 'token'; readonly token: string }
+  | { readonly kind: 'steam-not-running' }
+  /** The account service refused the player's Steam ticket. */
+  | { readonly kind: 'refused' }
+  /** No usable answer came; nothing was learnt about the player. */
+  | { readonly kind: 'unavailable' }
+  /** This window's server takes no account from the shell. */
+  | { readonly kind: 'none' };

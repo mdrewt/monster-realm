@@ -1,6 +1,6 @@
 // The launcher window's preload: it gives the launcher page the shell's functions for joining a
-// world by address, for the worlds this shell hosts and for opening one of them to friends. Each is
-// checked again in the main process.
+// world by address, for the worlds this shell hosts, for opening one of them to friends and for
+// the official server the build names. Each is checked again in the main process.
 
 import { contextBridge, ipcRenderer } from 'electron';
 import { LAUNCHER_BRIDGE_GLOBAL, type LauncherBridge } from '../../launcher/src/bridge';
@@ -10,6 +10,8 @@ import {
   FRIENDS_HOSTED_CHANNEL,
   FRIENDS_OPEN_CHANNEL,
   FRIENDS_STATUS_CHANNEL,
+  OFFICIAL_OFFERED_CHANNEL,
+  OFFICIAL_OPEN_CHANNEL,
   OPEN_WORLD_CHANNEL,
   WORLDS_CREATE_CHANNEL,
   WORLDS_LIST_CHANNEL,
@@ -33,6 +35,10 @@ const bridge: LauncherBridge = {
       close: () => ipcRenderer.invoke(FRIENDS_CLOSE_CHANNEL),
       copyInvite: () => ipcRenderer.invoke(FRIENDS_COPY_CHANNEL),
     },
+  },
+  official: {
+    offered: () => ipcRenderer.invoke(OFFICIAL_OFFERED_CHANNEL),
+    open: () => ipcRenderer.invoke(OFFICIAL_OPEN_CHANNEL),
   },
 };
 contextBridge.exposeInMainWorld(LAUNCHER_BRIDGE_GLOBAL, bridge);

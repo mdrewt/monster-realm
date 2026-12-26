@@ -5,7 +5,9 @@
 // directory holds and how its data moves to a new module is ./worlds. A world joined by an invite
 // that pins its server's certificate runs in that pin's own session (./tlsPin), after a knock at
 // its door (./worldDoor). A listed world is opened to friends and closed again by ./openToFriends;
-// here are only the windows and the calls that say when.
+// here are only the windows and the calls that say when. The official server a build names is
+// opened from the launcher with no address from a page, and its player is signed in through
+// Steam here (./steamTicket): the page is handed the account token and never the Steam ticket.
 
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
@@ -28,8 +30,10 @@ import { reconnectKey } from '../../../client/src/net/authToken';
 import { resolveConnectionConfig } from '../../../client/src/net/connectionConfig';
 import { answerRequest, type SchemeSite } from './appProtocol';
 import {
+  accountTokenHandler,
   type DoorOutcome,
   type OpenedAddress,
+  officialHandlers,
   openExternalHandler,
   openWorldHandler,
   saveFileHandler,
@@ -38,11 +42,14 @@ import {
 } from './bridgeHandlers';
 import { listBundleFiles } from './bundleFiles';
 import {
+  ACCOUNT_TOKEN_CHANNEL,
   FRIENDS_CLOSE_CHANNEL,
   FRIENDS_COPY_CHANNEL,
   FRIENDS_HOSTED_CHANNEL,
   FRIENDS_OPEN_CHANNEL,
   FRIENDS_STATUS_CHANNEL,
+  OFFICIAL_OFFERED_CHANNEL,
+  OFFICIAL_OPEN_CHANNEL,
   OPEN_EXTERNAL_CHANNEL,
   OPEN_WORLD_CHANNEL,
   SAVE_FILE_CHANNEL,
@@ -52,7 +59,14 @@ import {
   WORLDS_REMOVE_CHANNEL,
   WORLDS_TELEMETRY_CHANNEL,
 } from './channels';
-import { game_scheme, launcher_policy, launcher_scheme, passwordHasher } from './core';
+import {
+  content_security_policy,
+  game_scheme,
+  launcher_policy,
+  launcher_scheme,
+  official_document,
+  passwordHasher,
+} from './core';
 import {
   hostedAddress,
   messageOf,
@@ -74,7 +88,14 @@ import {
 } from './openToFriends';
 import { APP_HOST } from './origin';
 import { isTokenShaped, nodeConnect, openOwnerSession } from './publish';
-import { initSteam, type SteamBinding } from './steam';
+import { initSteam, type SteamBinding, type SteamClient, steamTickets } from './steam';
+import {
+  type AccountSession,
+  boundedFetch,
+  createAccountSession,
+  exchangeTicket,
+  keepSignedIn,
+} from './steamTicket';
 import { chromiumSwitches } from './switches';
 import {
   PIN_REFUSED,
@@ -170,6 +191,17 @@ const QUIT_STOP_MS = 12_000;
  *  (`VITE_MR_OTLP_ENDPOINT`, which ../build.mjs checks and writes in); `''`: it names none. */
 declare const __MR_OTLP_ENDPOINT__: string;
 const OTLP_ENDPOINT = __MR_OTLP_ENDPOINT__;
+
+/** The official server this build names and the account service that signs its players in
+ *  (../build.mjs checks them and writes them in); `null`: it names none. No page supplies any
+ *  part of it. */
+declare const __MR_OFFICIAL__: {
+  readonly uri: string;
+  readonly db: string;
+  readonly issuer: string;
+  readonly clientId: string;
+} | null;
+const OFFICIAL = __MR_OFFICIAL__;
 
 /** The open world: its document, its policy and its pin, fixed for its window's life. */
 let world: OpenedAddress | undefined;
@@ -354,6 +386,51 @@ function openGame(opened: OpenedAddress, keepLauncher = false): BrowserWindow {
   }
   load(win, GAME);
   return win;
+}
+
+/** What the official server's game window is opened on, or `undefined` in a build that names
+ *  none. The policy names the build's telemetry endpoint when it has one: the official server is
+ *  the one target whose page sends telemetry without being asked. Throws the reason for an
+ *  address the shell's rules or the page's own refuse. */
+function officialAddress(): OpenedAddress | undefined {
+  if (OFFICIAL === null) return undefined;
+  const { uri, db } = OFFICIAL;
+  const documentJson = official_document(uri, db);
+  resolveConnectionConfig(JSON.parse(documentJson), false);
+  return {
+    documentJson,
+    policy:
+      OTLP_ENDPOINT === ''
+        ? content_security_policy(uri)
+        : content_security_policy(uri, OTLP_ENDPOINT),
+    uri,
+    official: true,
+  };
+}
+
+/** The session that signs the official server's player in through Steam, or `undefined` in a
+ *  build that names no official server. `steam` is the client of the app's start, if Steam was
+ *  running then. A Steam that was started after the app is connected to at the next sign-in,
+ *  without the overlay, which only a start can hook. */
+function officialAccount(
+  steam: SteamClient | undefined,
+  loadSteam: () => SteamBinding,
+): AccountSession | undefined {
+  if (OFFICIAL === null) return undefined;
+  const { issuer, clientId } = OFFICIAL;
+  return createAccountSession({
+    steamTicket: steamTickets({
+      client: steam,
+      connect: () => initSteam({ appIdText: readAppId(), load: loadSteam, overlay: false }),
+    }),
+    exchange: (ticketHex) =>
+      exchangeTicket(
+        { issuer, clientId, fetch: boundedFetch((url, init) => fetch(url, init)) },
+        ticketHex,
+      ),
+    now: () => Date.now(),
+    log: (line) => console.error(line),
+  });
 }
 
 /** Tell the player `what` happened to a world and `why`, over the launcher. The line on stderr is
@@ -751,10 +828,11 @@ function main(): void {
     else app.commandLine.appendSwitch(name, value);
   }
   // Steam before any window: the overlay hooks the process that presents the frames.
-  initSteam({
-    appIdText: readAppId(),
-    load: () => require('steamworks.js') as SteamBinding,
-  });
+  const loadSteam = (): SteamBinding => require('steamworks.js') as SteamBinding;
+  const account = officialAccount(
+    initSteam({ appIdText: readAppId(), load: loadSteam }),
+    loadSteam,
+  );
 
   // Standard and secure, so each scheme is an origin with storage that persists.
   const privileges = { standard: true, secure: true, supportFetchAPI: true, stream: true };
@@ -874,9 +952,22 @@ function main(): void {
     },
     write: (path, text) => writeFile(path, text, 'utf8'),
   });
+  const worldBusy = (): boolean =>
+    world !== undefined || gameWindow !== undefined || hosted !== undefined || worlds.working();
+  const officialServer = officialHandlers({
+    address: officialAddress,
+    busy: worldBusy,
+    open: (opened) => {
+      const win = openGame(opened);
+      if (account !== undefined) keepSignedIn(account, win);
+    },
+  });
+  const accountToken = accountTokenHandler({
+    official: () => world?.official === true,
+    token: async () => (await account?.token()) ?? { kind: 'none' },
+  });
   const openPrivateWorld = openWorldHandler({
-    busy: () =>
-      world !== undefined || gameWindow !== undefined || hosted !== undefined || worlds.working(),
+    busy: worldBusy,
     open: (opened) => {
       openGame(opened);
     },
@@ -893,6 +984,7 @@ function main(): void {
     openExternal(fromGame(event), url),
   );
   ipcMain.handle(SAVE_FILE_CHANNEL, (event, file: unknown) => saveFile(fromGame(event), file));
+  ipcMain.handle(ACCOUNT_TOKEN_CHANNEL, (event) => accountToken(fromGame(event)));
   const fromLauncher = (event: IpcMainInvokeEvent): boolean =>
     senderIs(event, launcherWindow, LAUNCHER);
   ipcMain.handle(OPEN_WORLD_CHANNEL, (event, value: unknown, password: unknown) =>
@@ -918,6 +1010,8 @@ function main(): void {
   );
   ipcMain.handle(FRIENDS_CLOSE_CHANNEL, (event) => worlds.friends.close(fromLauncher(event)));
   ipcMain.handle(FRIENDS_COPY_CHANNEL, (event) => worlds.friends.copyInvite(fromLauncher(event)));
+  ipcMain.handle(OFFICIAL_OFFERED_CHANNEL, (event) => officialServer.offered(fromLauncher(event)));
+  ipcMain.handle(OFFICIAL_OPEN_CHANNEL, (event) => officialServer.open(fromLauncher(event)));
 
   app
     .whenReady()

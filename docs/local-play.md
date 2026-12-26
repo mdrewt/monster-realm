@@ -1489,7 +1489,7 @@ process that held Steam's module it worked in part (e16 to e18).
 
 - _What ships_: `--in-process-gpu` and `--disable-direct-composition`, set by the app
   (`switches.ts:12`) and again by the binding's `electronEnableSteamOverlay()`
-  (`desktop/electron/src/steam.ts:25`). The overlay opens, takes a click and closes (measured, e01
+  (`desktop/electron/src/steam.ts:39`). The overlay opens, takes a click and closes (measured, e01
   to e07 above and the comparison's overlay starts).
 - _Its cost_: the GPU code runs as a thread of the main process (read: source 18), the process that
   holds Node and that Chromium's sandbox does not cover (read: source 17). A fault in that code ends
@@ -1662,7 +1662,7 @@ Every size below is an estimate with its ground stated; none is a measurement.
 | Trim the distribution: locale files for languages the game lacks, the software Vulkan files | `package-electron.mjs:52-54` copies all of `electron/dist` and removes the sample app alone | Installed size and download down | Tens of MiB of 362.5; unmeasured | One public report puts the locale files at 33 MB of a 241 MB build, about a seventh (read: source 25; a user's report, its Electron version not given). The licence file, 8.6 MB there, is left out: whether the components' licences let it go was not read. No published floor was found. Each removal has a behaviour to check |
 | Pack the app's files into an archive | `package-electron.mjs:13-14` | Start down a little | Small; start is 426 ms with no cap already. No saving in size is stated | Read: Electron says an archive improves the reading of files and eases long paths on Windows (source 17). The main process reads its wasm file and loads its native module from disk, which an archive must leave outside |
 | Clear the application menu before the app is ready | `main.ts:541` clears it after | Start down | Small; Electron gives no figure | Read: Electron's performance guide (source 17) |
-| Pass `true` to the binding's overlay call | `steam.ts:25`, and the interface at `steam.ts:7` | CPU down while a page is not painting | Likely nothing during play | Measured in the probe (e03, e10: one start each); the gain unmeasured |
+| Pass `true` to the binding's overlay call | `steam.ts:39`, and the interface at `steam.ts:20` | CPU down while a page is not painting | Likely nothing during play | Measured in the probe (e03, e10: one start each); the gain unmeasured |
 | A separate GPU process | None | None | None | Measured: the overlay needs the GPU in the main process (e02, e09, e12; e16 to e18 in part) |
 
 **Both apps, in the client.** The client draws once for every animation frame

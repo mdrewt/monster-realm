@@ -25,6 +25,11 @@ export interface ShellCore {
   /** The shell document for an invite that pins its server's certificate, as JSON; throws an
    *  `Error` holding the reason unless `fingerprint` is 64 lowercase hex and `uri` is `wss:`. */
   pinned_document(uri: string, db: string, fingerprint: string): string;
+  /** The shell document for the official server a build names, as JSON; its kind is always
+   *  `official`. Throws an `Error` holding the reason for an address `world_origin` refuses, one
+   *  that is not `wss:` to a host other than this computer, and a database name outside
+   *  `[A-Za-z0-9_-]`. */
+  official_document(uri: string, db: string): string;
   external_allowed(url: string): boolean;
   /** Why a save is refused, or `undefined`. */
   saved_file_refusal(name: string, mime_type: string, byte_len: bigint): string | undefined;
@@ -51,6 +56,7 @@ export const {
   permissions_policy,
   private_document,
   pinned_document,
+  official_document,
   external_allowed,
   saved_file_refusal,
   game_scheme,

@@ -1174,6 +1174,20 @@ export const CATALOG_FR: Catalog = Object.freeze({
   'claim.signInFailed.fallback':
     'La connexion ne s’est pas terminée. Veuillez réessayer — votre progression d’invité est en ' +
     'sécurité.',
+  // @desc: Line on the sign-in screen of the desktop app when Steam gave no answer because it is
+  // not running. Two short sentences; "Steam" is a name.
+  'claim.signInFailed.steamNotRunning':
+    'Steam n’est pas lancé. Démarrez Steam, puis connectez-vous à nouveau.',
+  // @desc: Line on the sign-in screen of the desktop app when the sign-in service refused the
+  // player's Steam sign-in; it does not say why. The wait is a few minutes. Two sentences; "Steam"
+  // and "Monster Realm" are names.
+  'claim.signInFailed.steamRefused':
+    'Steam ne vous a pas connecté pour ce jeu. Connectez-vous à Steam avec le compte qui possède ' +
+    'Monster Realm, puis réessayez dans quelques minutes.',
+  // @desc: Line on the sign-in screen of the desktop app when the sign-in service could not be
+  // reached. Two sentences.
+  'claim.signInFailed.steamUnreachable':
+    'Impossible de joindre le service de connexion. Veuillez réessayer dans un instant.',
   // @desc: Heading of the guest-claim overlay when the server refused the claim because the code
   // is invalid, already used or expired, or the guest progress has no monster. One short line.
   // claimModel.ts:335 (resolved in buildClaimViewModel)
@@ -1223,6 +1237,9 @@ export const CATALOG_FR: Catalog = Object.freeze({
   // @desc: Description of the sign-in row on the sign-in screen, shown when the player asks what
   // the row does. One sentence.
   'claim.gate.signIn.desc': 'Ouvre la page de connexion, puis vous ramène ici.',
+  // @desc: Description of the sign-in row on the sign-in screen of the desktop app, where Steam
+  // signs the player in and no page opens. One sentence; "Steam" is a name.
+  'claim.gate.signIn.shellDesc': 'Demande à Steam de vous connecter à nouveau.',
   // @desc: Title of the sign-in screen after the server refused the player because the game is not
   // owned. Also the status line on a server that shows no sign-in screen. Short heading; "Monster
   // Realm" and "Steam" are names.

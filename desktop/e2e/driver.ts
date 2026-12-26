@@ -44,8 +44,10 @@ export interface ShellDriver {
   readonly shell: ShellName;
   /** The origin of each window's page under this shell on this system. */
   readonly origins: Readonly<Record<WindowKind, string>>;
-  /** Start the app over `userDataDir`. */
-  start(userDataDir: string): Promise<ShellApp>;
+  /** Start the app over `userDataDir`. `steam` is the path of a Steam control file
+   *  (./steamRig.ts): the app is then started with a stand-in Steam client that does what the
+   *  file says at each call. Without it the app meets whatever Steam the machine has. */
+  start(userDataDir: string, options?: { readonly steam?: string }): Promise<ShellApp>;
 }
 
 /** The driver of the shell under test, named by `MR_SHELL` (default `electron`). */

@@ -1151,6 +1151,19 @@ export const CATALOG_EN: Catalog = Object.freeze({
   // claimModel.ts:363
   'claim.signInFailed.fallback':
     'Sign-in did not complete. Please try again — your guest progress is safe.',
+  // @desc: Line on the sign-in screen of the desktop app when Steam gave no answer because it is
+  // not running. Two short sentences; "Steam" is a name.
+  'claim.signInFailed.steamNotRunning': 'Steam is not running. Start Steam, then sign in again.',
+  // @desc: Line on the sign-in screen of the desktop app when the sign-in service refused the
+  // player's Steam sign-in; it does not say why. The wait is a few minutes. Two sentences; "Steam"
+  // and "Monster Realm" are names.
+  'claim.signInFailed.steamRefused':
+    'Steam did not sign you in for this game. Sign in to Steam with the account that owns ' +
+    'Monster Realm, then try again in a few minutes.',
+  // @desc: Line on the sign-in screen of the desktop app when the sign-in service could not be
+  // reached. Two sentences.
+  'claim.signInFailed.steamUnreachable':
+    'We could not reach the sign-in service. Please try again in a moment.',
   // @desc: Heading of the guest-claim overlay when the server refused the claim because the code
   // is invalid, already used or expired, or the guest progress has no monster. One short line.
   // claimModel.ts:335 (resolved in buildClaimViewModel)
@@ -1198,6 +1211,9 @@ export const CATALOG_EN: Catalog = Object.freeze({
   // @desc: Description of the sign-in row on the sign-in screen, shown when the player asks what
   // the row does. One sentence.
   'claim.gate.signIn.desc': 'Opens the sign-in page, then brings you back here.',
+  // @desc: Description of the sign-in row on the sign-in screen of the desktop app, where Steam
+  // signs the player in and no page opens. One sentence; "Steam" is a name.
+  'claim.gate.signIn.shellDesc': 'Asks Steam to sign you in again.',
   // @desc: Title of the sign-in screen after the server refused the player because the game is not
   // owned. Also the status line on a server that shows no sign-in screen. Short heading; "Monster
   // Realm" and "Steam" are names.

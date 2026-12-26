@@ -36,7 +36,7 @@ netcode deterministically without a browser.
 | `evals/` | Node checks run by `just eval` (`evals/run.mjs`), with baselines in `evals/baselines/`. |
 | `scripts/` | Commit-message and secret checks, playtest verifiers, the smoke-republish script. |
 | `ops/` | Deployment recipes: `observability/` (self-hosted monitoring stack) and `auth/` (the OIDC issuer). |
-| `desktop/` | The desktop shells, which host the unchanged client bundle: `shell-core` (the rules a shell enforces on its windows, schemes and bridge, a Rust crate with its vectors), `shell-core-wasm` (that crate for Node), `launcher/` (the address form, the world entry and, in the Electron app, the list of the player's own worlds), `electron/` (the Electron app, which also creates, upgrades and deletes the player's worlds, each a directory with its data, keys and owner token, and starts a world's bundled host behind its host gate, and lets a listed world's page send telemetry only where its player turned that on; its build embeds the server module it is given by hash. Each listed world also has a key and certificate in `tls/`, beside `data/` (`worldCert.ts`), and is told its `spki:` name (`worlds.ts` `nameWorld`); the gate's `listenBeyond` serves TLS 1.3 and the client page beyond loopback for a world its host opened to friends (`openToFriends.ts`), under connection caps, and answers the world's door at `/v1/door` itself (`worldDoor.ts`); a world with a fingerprint runs in a session partition pinned to it (`tlsPin.ts`), and its door is knocked at first (`worldDoor.ts` `knock`). The standalone server command (`serverCli.ts` over `server.ts`) runs those hosting modules under plain Node with no window: create, start, backup and restore, with a world's own certificate, one its host gives, or one it obtains and renews for a domain or a public IPv4 address from a certificate authority (`acme.ts`, an ACME client of its own; the world is then told its `dns:` or `ip:` name beside its `spki:` one); its build bundles it apart from the app, and `just server-package` puts it together with the module, the host binary and the client page (`docs/hosting.md`)), `tauri/` (the Tauri app, a Cargo workspace of its own), `e2e/` (the shell spec against a driver per shell, and the bundled host's, the worlds', the pin's and the friends specs against the Electron app, and the server spec and the ACME spec, which orders from Pebble (a test certificate authority), against the built server package run by plain `node`). Its own npm package and lock file. See `docs/refactors/desktop-shells.md`. |
+| `desktop/` | The desktop shells, which host the unchanged client bundle: `shell-core` (the rules a shell enforces on its windows, schemes and bridge, a Rust crate with its vectors; `official_document` judges the official server's address and database), `shell-core-wasm` (that crate for Node), `launcher/` (the address form, the world entry and, in the Electron app, the list of the player's own worlds and the official server's entry, `officialEntry.ts`, over the bridge's `official.offered()` and `official.open()`), `electron/` (the Electron app, which in a build that names an official server (`MR_OFFICIAL_URI`, `_DB`, `_ISSUER`, `_CLIENT_ID`; `build.mjs`) signs its player in there through Steam from the main process (`steam.ts`, `steamTicket.ts`) and hands the official game page the account token through the bridge's `accountToken` verb; it also creates, upgrades and deletes the player's worlds, each a directory with its data, keys and owner token, and starts a world's bundled host behind its host gate, and lets a listed world's page send telemetry only where its player turned that on; its build embeds the server module it is given by hash. Each listed world also has a key and certificate in `tls/`, beside `data/` (`worldCert.ts`), and is told its `spki:` name (`worlds.ts` `nameWorld`); the gate's `listenBeyond` serves TLS 1.3 and the client page beyond loopback for a world its host opened to friends (`openToFriends.ts`), under connection caps, and answers the world's door at `/v1/door` itself (`worldDoor.ts`); a world with a fingerprint runs in a session partition pinned to it (`tlsPin.ts`), and its door is knocked at first (`worldDoor.ts` `knock`). The standalone server command (`serverCli.ts` over `server.ts`) runs those hosting modules under plain Node with no window: create, start, backup and restore, with a world's own certificate, one its host gives, or one it obtains and renews for a domain or a public IPv4 address from a certificate authority (`acme.ts`, an ACME client of its own; the world is then told its `dns:` or `ip:` name beside its `spki:` one); its build bundles it apart from the app, and `just server-package` puts it together with the module, the host binary and the client page (`docs/hosting.md`)), `tauri/` (the Tauri app, a Cargo workspace of its own), `e2e/` (the shell spec against a driver per shell, and the bundled host's, the worlds', the pin's and the friends specs against the Electron app, the Steam sign-in spec against the Electron app, and the server spec and the ACME spec, which orders from Pebble (a test certificate authority), against the built server package run by plain `node`). Its own npm package and lock file. See `docs/refactors/desktop-shells.md`. |
 | `vendor/` | The crates.io packages of `spacetimedb` and `spacetimedb-bindings-sys` at the pinned version, patched in `#[cfg]` attributes (`native-host.patch`) and wired by the root `[patch.crates-io]`; not workspace members. `PRISTINE.sha256` records the published files. See `vendor/README.md`. |
 
 The Cargo workspace (`Cargo.toml`) has seven members: `game-core`, `client-wasm`,
@@ -1382,8 +1382,9 @@ happened. It imports no client module and registers nothing.
 set at import: the connection target (`URI`, `DB`, `TARGET_KIND`, resolved from the shell
 document on the page global; a production build throws at import when the document is missing
 or refused), the dev-log level and its send and fate
-loggers, the sign-in constants (`OPERATED_BY_US`, `OIDC_ISSUER`, `SIGN_IN_MODE`,
-`ACCOUNT_REQUIRED`, resolved from `TARGET_KIND` and the build's `VITE_MR_OIDC_ISSUER`), the
+loggers, the sign-in constants (`OPERATED_BY_US`, `OIDC_ISSUER`, `SHELL_ACCOUNT`,
+`SIGN_IN_MODE`, `ACCOUNT_REQUIRED`, resolved from `TARGET_KIND`, the desktop shell's bridge and the
+build's `VITE_MR_OIDC_ISSUER`), the
 zone id, the game-core constants read from the wasm exports, and the wasm-ready mark. It writes
 nothing to the document and registers nothing. `shell/views.ts` owns the handles
 of the views built at boot (the screens, the Profile sections, the session overlay, the
@@ -1530,8 +1531,9 @@ render resolver and the frame window; it registers nothing and writes nothing to
 
 `shell/account.ts` owns the account screens: the session terminal's model (`applySession`), the
 claim prompt (`applyClaim`, `renderClaim`) and the Account section's Sign In offer
-(`SIGN_IN_OFFER`, which `signInOffer` builds at import from `OIDC_ISSUER` and the build's
-`VITE_MR_OIDC_PROVIDER_NAME`), Profile's open (`openProfile`) with its Name, Account and Privacy
+(`SIGN_IN_OFFER`, built at import: `shellSignInOffer` where the desktop shell signs in, else
+`signInOffer` from `OIDC_ISSUER` and the build's `VITE_MR_OIDC_PROVIDER_NAME`), Profile's open
+(`openProfile`) with its Name, Account and Privacy
 sections, the privacy model and the three requests it sends (`applyPrivacy`), and the export
 transport's client end: the assembly of the moment and its download (`downloadExportBundle`,
 through `saveFile`). Only that module assigns their state. `shell/input.ts` reads the session
@@ -1893,14 +1895,22 @@ the player their identity. Sign-in is OIDC (authorization code with
 PKCE, `net/oidc.ts`) against the issuer in `VITE_MR_OIDC_ISSUER`. `main.ts` hands
 `connect` the issuer and client id only for a target of kind `official` or `test`; a
 `local` or `private` target gets both empty and connects under the anonymous token.
-The Profile screen's Account section offers Sign In only when `connect` received an
+Outside the desktop shell's sign-in (below), the Profile screen's Account section offers Sign In
+only when `connect` received an
 issuer, labelled with the build's `VITE_MR_OIDC_PROVIDER_NAME` (the issuer when the
 build names none); `signInOffer` in `ui/claimModel.ts` decides it from that one value.
 `shell/config.ts` reads `VITE_MR_OIDC_ISSUER` in one module-scope assignment (`OIDC_ISSUER`), and every kind
 but `official` and `test` holds the empty string; `VITE_MR_OIDC_CLIENT_ID` also reaches the
 world-ticket client, which only a `local` or `private` target builds. `connect` gets `signIn:
-'oidc'` only when that issuer is non-empty, `'off'` otherwise; with `'off'` it builds no OIDC client
-and `startSignIn` only reports `'sign-in-off'`. The control reads `claim.signInWithProvider`. The
+'shell'` for an `official` page in the desktop shell whose bridge has `accountToken`
+(`SHELL_ACCOUNT`), else `'oidc'` when that issuer is non-empty and `'off'` otherwise. With
+`'shell'` or `'off'` it builds no OIDC client. In `'off'`, `startSignIn` only reports
+`'sign-in-off'`. In `'shell'`, every connection attempt asks the verb (`shellAccountOutcome` and
+`decideShellCredential`, `net/credentialDecision.ts`; no answer of theirs is an anonymous
+credential), no anonymous connection joins, `startSignIn` starts a fresh attempt, and the Account
+section's offer is the shell's (`shellSignInOffer`); the main process's side is
+`docs/account-service.md`, "The desktop shell's sign-in". The control reads
+`claim.signInWithProvider`. The
 e2e build sets the server's placeholder issuer `https://auth.monster-realm.invalid/` and a provider
 name (`client/playwright.config.ts`), so the browser suite runs the labelled sign-in and its
 fail-safe; the hidden control is proven by the DOM view tests and `main.targetKindGate.test.ts`. Two
@@ -1922,17 +1932,19 @@ fails: an anonymous connect, no claim code, a transient sign-in error.
 A server that admits only players who own the game refuses `join_game` with
 `ownership required`. `connect` sends no `join_game` from an anonymous connection once
 it knows the server needs an account: `main.ts` says so up front for an `official`
-target whose build names an issuer (`accountRequired`), and toward any other target the
+target whose build names an issuer or whose page runs in the desktop shell (`accountRequired`),
+and toward any other target the
 first such refusal teaches it for the rest of the page. It reports a withheld join
 (`onAccountRequired`) and a refused one (`onOwnershipRefused`, never the error line),
-and its sign-in then starts the OIDC redirect with no claim code. `main.ts` feeds both
+and its sign-in then starts the OIDC redirect with no claim code (where the desktop shell signs in,
+a fresh attempt instead). `main.ts` feeds both
 to the sign-in gate (`applySignInGate`, `shell/menu.ts`; the rules are `signInGateStep` and
 `buildSignInGateView` in `ui/claimModel.ts`),
 which the main menu frame shows in place of its entries (`openSignInGate`,
 `ui/screens/mainMenuScreen.ts`): a sign-in row, and after a refusal the not-owned title
 with a row that opens the store. Nothing closes it, Escape included; it goes down when
 the own `player` row arrives. A target with no sign-in to offer (`local`, `private`, a
-build with no issuer) gets one status line instead of the screen, unless it is a `local` or
+browser build with no issuer) gets one status line instead of the screen, unless it is a `local` or
 `private` world's account check. `shell/menu.ts` answers Start's "close every frame" as B on the
 gate (`holdSignInGate`).
 `client/src/main.signInGate.test.ts` boots `main.ts` under each kind;
@@ -2430,7 +2442,8 @@ their elements with its `el`.
 - **Anonymous by default.** Every connection has a SpacetimeDB identity. Game data is
   keyed by that identity; there is no account row and no PII.
 - **Signing in.** With OIDC configured on the client and a target of kind `official` or
-  `test`, sign-in redirects to the issuer and reconnects with the resulting JWT. Toward a
+  `test`, sign-in redirects to the issuer and reconnects with the resulting JWT (an `official`
+  page in the Electron app gets its JWT from the shell's Steam sign-in instead). Toward a
   `local` or `private` world `connect` is given no issuer or client id and runs with
   sign-in off: it builds no OIDC client, every connection is anonymous, no OIDC request
   leaves the page and the Account section offers no Sign In. `on_connect` creates an
