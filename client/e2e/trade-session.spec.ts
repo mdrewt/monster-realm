@@ -48,10 +48,10 @@ import {
 //     owned − outgoing + incoming: a one-for-one monster swap always passes it;
 //   - the execute puts each received monster in the receiver's lowest free party slot once the
 //     receiver's own outgoing monsters have left (`arrival_slots`, D4), else Storage;
-//   - set_party_slot(id, 255) (to Storage) is legal for any owned monster not in a LEGACY trade
-//     offer (check_party_slot: the box is always legal; no session guard), and its write seam
-//     (`update_monster_synced` → `cancel_sessions_listing`) deletes every session listing the
-//     monster once it is no longer in the party (the auto-cancel, ts-3.6).
+//   - set_party_slot(id, 255) (to Storage) is legal, outside an ongoing battle, for any owned
+//     monster not in a LEGACY trade offer (check_party_slot: the box is always legal; no session
+//     guard), and its write seam (`update_monster_synced` → `cancel_sessions_listing`) deletes
+//     every session listing the monster once it is no longer in the party (the auto-cancel, ts-3.6).
 //
 // A FRESH IDENTITY HOLDS THE STARTER KIT (the first join_game grants a starter monster, a wallet
 // of 200, Lure Berry x2 and Antidote x1). So each editor's own coins row reads a balance of 200, A
