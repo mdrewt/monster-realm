@@ -58,8 +58,9 @@ export function replayDated(walk, applyMoveDated) {
 // A slot start in the export cases, in ms after a present-day clock (it does not fit 32 bits).
 const slotStart = (ms) => String(1_790_000_000_000 + ms);
 
-// The right answer of every export case. Native and wasm agree on any inputs, so without
-// these a changed rule or map could turn a case into one that no longer shows what it names.
+// The right answer of every export case. Native and wasm can agree on a wrong answer, or on a
+// case that no longer shows what it names once a rule or map changes; the written answer shows
+// that.
 const EXPORT_ANSWERS = {
   'next_slot: no move before': slotStart(1000),
   'next_slot: queued behind the last': slotStart(1200),
@@ -82,18 +83,31 @@ const EXPORT_ANSWERS = {
   'predicted_stop: after a turn': '1@0:2,2',
   'stop_owed: owed': 'true',
   'stop_owed: budget left': 'false',
+  'stop_owed: grace left': 'false',
   'stop_owed: not on grass': 'false',
   'stop_owed: no hint': 'false',
   'stop_owed: a zone the content does not hold': 'false',
   'stop_owed: a lead in no band': 'false',
   "stop_bound: on the row's own tile": '2,2',
   'stop_bound: on the next tile': '3,2',
+  'stop_bound: grace left': 'none',
   'stop_bound: none': 'none',
   'stop_bound: no hint': 'none',
   'stop_bound: a zone the content does not hold': 'none',
   'stop_bound: a lead in no band': 'none',
   encounter_horizon: '3',
 };
+
+// What `parity_vectors` prints for `mode` (empty: the seed vectors). A failed run throws, and
+// the message names it as `what`.
+function nativeAnswers(mode, what) {
+  try {
+    const command = `cargo run -q -p sim-harness --bin parity_vectors ${mode}`;
+    return JSON.parse(execSync(command, { encoding: 'utf8' }).trim());
+  } catch (e) {
+    throw new Error(`${what} failed: ${e.message}`);
+  }
+}
 
 // The wasm export's answer to one case, spelled as `parity_vectors exports` spells the native one.
 function exportAnswer(wasm, { fn, args }) {
@@ -183,13 +197,16 @@ export default async function () {
     return { name, pass: false, detail: `wasm pkg not found at ${pkgPath}` };
   }
 
-  // Native (the server path): vectors computed by game-core in a bin.
+  // Native (the server path): answers computed by game-core in a bin.
   let native;
+  let nativeDated;
+  let nativeExports;
   try {
-    const out = execSync('cargo run -q -p sim-harness --bin parity_vectors', { encoding: 'utf8' });
-    native = JSON.parse(out.trim());
+    native = nativeAnswers('', 'native vectors');
+    nativeDated = nativeAnswers('dated', 'native dated vectors');
+    nativeExports = nativeAnswers('exports', 'native export answers');
   } catch (e) {
-    return { name, pass: false, detail: `native vectors failed: ${e.message}` };
+    return { name, pass: false, detail: e.message };
   }
 
   // Wasm: the SAME inputs through the wasm-pack build (u64 <-> BigInt).
@@ -208,15 +225,6 @@ export default async function () {
 
   // The dated move rule: the walk the server path dates natively, replayed through the wasm
   // export the client predicts with, over the same zone 0 map.
-  let nativeDated;
-  try {
-    const out = execSync('cargo run -q -p sim-harness --bin parity_vectors dated', {
-      encoding: 'utf8',
-    });
-    nativeDated = JSON.parse(out.trim());
-  } catch (e) {
-    return { name, pass: false, detail: `native dated vectors failed: ${e.message}` };
-  }
   wasm.set_active_zone(0);
   const wasmDated = replayDated(nativeDated, wasm.apply_move_dated);
   if (nativeDated.length === 0 || !vectorsMatch(nativeDated, wasmDated)) {
@@ -228,15 +236,6 @@ export default async function () {
   }
 
   // The slot and encounter exports: each case the native list holds, asked of the wasm export.
-  let nativeExports;
-  try {
-    const out = execSync('cargo run -q -p sim-harness --bin parity_vectors exports', {
-      encoding: 'utf8',
-    });
-    nativeExports = JSON.parse(out.trim());
-  } catch (e) {
-    return { name, pass: false, detail: `native export answers failed: ${e.message}` };
-  }
   const cases = nativeExports.map((v) => ({
     name: v.case === '' ? v.fn : `${v.fn}: ${v.case}`,
     native: v.out,

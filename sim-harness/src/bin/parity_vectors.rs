@@ -148,14 +148,9 @@ fn without_battle(case: StopCase) -> [(&'static str, StopCase); 3] {
     ]
 }
 
-/// `value` as `json` spells it, or JSON's `null`.
-fn or_null<T>(value: Option<T>, json: impl Fn(T) -> String) -> String {
-    value.map_or_else(|| "null".to_owned(), json)
-}
-
-/// The answer `value` as `text` spells it, or `none`.
-fn or_none<T>(value: Option<T>, text: impl Fn(T) -> String) -> String {
-    value.map_or_else(|| "none".to_owned(), text)
+/// `value` as `text` spells it, or the word `missing`: `null` in JSON, `none` in an answer.
+fn text_or<T>(missing: &str, value: Option<T>, text: impl Fn(T) -> String) -> String {
+    value.map_or_else(|| missing.to_owned(), text)
 }
 
 /// `kind` in the shape serde gives it across the wasm boundary.
@@ -194,7 +189,7 @@ fn row_args(case: &StopCase) -> String {
         "{},{},{}",
         row_json(&case.row),
         case.zone_id,
-        or_null(case.hint, hint_json)
+        text_or("null", case.hint, hint_json)
     )
 }
 
@@ -248,7 +243,11 @@ fn slot_cases() -> Vec<String> {
     .into_iter()
     .map(|((export, rule), case, prev, kind, now)| {
         let now = CLOCK + now;
-        let args = format!("{},{},{now}", or_null(prev, slot_json), kind_json(kind));
+        let args = format!(
+            "{},{},{now}",
+            text_or("null", prev, slot_json),
+            kind_json(kind)
+        );
         let out = rule(prev, kind, now).map_or_else(|e| e.to_string(), |start| start.to_string());
         export_json(export, case, &args, &out)
     })
@@ -270,12 +269,14 @@ fn stop_cases(content: &EncounterContent<'_>) -> Vec<String> {
     let mut owed = vec![
         ("owed", at(2, 0, 0)),
         ("budget left", at(2, 1, 0)),
+        ("grace left", at(2, 0, 1)),
         ("not on grass", at(1, 0, 0)),
     ];
     owed.extend(without_battle(at(2, 0, 0)));
     let mut bound = vec![
         ("on the row's own tile", at(2, 0, 0)),
         ("on the next tile", at(2, 1, 0)),
+        ("grace left", at(2, 0, 2)),
         ("none", at(2, 1_000_000, 0)),
     ];
     bound.extend(without_battle(at(2, 1, 0)));
@@ -292,7 +293,7 @@ fn stop_cases(content: &EncounterContent<'_>) -> Vec<String> {
                 c.lead_level,
                 CostState {},
             );
-            let out = or_none(stop, |stop| {
+            let out = text_or("none", stop, |stop| {
                 let TilePos { x, y } = stop.tile;
                 format!("{}@{}:{x},{y}", stop.input_index, stop.zone_id)
             });
@@ -322,7 +323,7 @@ fn stop_cases(content: &EncounterContent<'_>) -> Vec<String> {
             c.lead_level,
             CostState {},
         );
-        let out = or_none(tile, |tile| format!("{},{}", tile.x, tile.y));
+        let out = text_or("none", tile, |tile| format!("{},{}", tile.x, tile.y));
         let args = format!("{},{}", row_args(&c), c.lead_level);
         items.push(export_json("stop_bound", name, &args, &out));
     }

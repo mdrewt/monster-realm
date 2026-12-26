@@ -5,7 +5,8 @@
 // marshaled path == native, and this eval isolates a *marshaling* fault (a wrong
 // enum tag, a swapped field, a lost `bigint`, a missing time floor) that a build-
 // only parity check would miss. Each vector's end tile is written down as well, so a
-// fault both paths share shows too. Builds the wasm fresh so it tests current source.
+// wrong tile that both paths give shows too. Builds the wasm fresh so it tests current
+// source.
 import { execSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -93,8 +94,8 @@ export default async function () {
     if (!statesMatch(flat, marshaled)) {
       return { name, pass: false, detail: `DIVERGENCE at ${JSON.stringify(v)}: ${answers}` };
     }
-    const tiles = [flat.slice(0, 2), [marshaled.pos.x, marshaled.pos.y]];
-    if (!tiles.every(([tx, ty]) => tx === end[0] && ty === end[1])) {
+    // The two paths' tiles are equal here, so the flat one stands for both.
+    if (flat[0] !== end[0] || flat[1] !== end[1]) {
       return { name, pass: false, detail: `WRONG END TILE at ${JSON.stringify(v)}: ${answers}` };
     }
     if (marshaled.move_started_at !== flooredNow) {
