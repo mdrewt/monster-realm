@@ -2933,15 +2933,12 @@ describe('keep, the name is told one call at a time', () => {
     const running = await keeping(FROM + DAY);
     const { armed, fire, clock, settle, events, faults, orders } = running;
     const tellings = holdNames(faults);
-    const [first] = armed();
-    fire(first);
+    fire(armed()[0]);
     await eventually(() => expect(tellings).toHaveLength(1));
-    // A wake that waits for the open call arms no timer: its own is then run again.
+    await settle();
     for (let count = 0; count < 3; count += 1) {
       clock.now += MINUTE;
-      const [next] = armed();
-      if (next === undefined) first.run();
-      else fire(next);
+      fire(armed()[0]);
       await settle();
     }
     expect(events).toEqual(['name true']);
@@ -2963,6 +2960,154 @@ describe('keep, the name is told one call at a time', () => {
     await settle();
     expect(events).toEqual(['name true', 'name true', 'serve']);
     await stopping;
+  });
+});
+
+describe('keep, a telling the world is slow to answer', () => {
+  type Running = Awaited<ReturnType<typeof keeping>>;
+
+  /** Hold every telling open from now on, and count those that are open at once. */
+  function holdAndCount({ faults }: Running) {
+    const tellings = holdNames(faults);
+    const hold = faults.name;
+    let open = 0;
+    let most = 0;
+    faults.name = async () => {
+      open += 1;
+      most = Math.max(most, open);
+      try {
+        await hold?.();
+      } finally {
+        open -= 1;
+      }
+    };
+    return { tellings, open: () => open, most: () => most };
+  }
+
+  /** The telling of the wake at `now`, held open. */
+  async function slowWake(before: number, now: number) {
+    const running = await keeping(before);
+    const names = holdAndCount(running);
+    running.clock.now = now;
+    running.fire(running.armed()[0]);
+    await eventually(() => expect(names.tellings).toHaveLength(1));
+    return { ...running, ...names };
+  }
+
+  /** The first renewal's order, in flight since DUE, and every telling from then on held open. */
+  async function slowRenewal() {
+    const running = await keeping(DUE - 1);
+    await running.wake(DUE);
+    const asked = await running.placed();
+    return { ...running, asked, ...holdAndCount(running) };
+  }
+
+  /** Settle the tellings a test leaves open, and end the certifier with its order. */
+  async function end({ certifier }: Running, tellings: readonly Telling[]): Promise<void> {
+    const stopping = certifier.stop();
+    for (const telling of tellings) telling.resolve();
+    await stopping;
+  }
+
+  it('[ci-fix-20261226T1710.1] places the order that is due while the telling is open', async () => {
+    const running = await slowWake(DUE - 1, DUE);
+    const { placed, orders, events, tellings, open } = running;
+    await placed();
+    expect(orders).toHaveLength(1);
+    expect(open()).toBe(1);
+    expect(events).toEqual(['name true']);
+    await end(running, tellings);
+  });
+
+  it('[ci-fix-20261226T1710.2] arms the next wake while the telling is open', async () => {
+    const running = await slowWake(FROM + DAY, FROM + DAY);
+    const { armed, fire, clock, settle, events, tellings, open } = running;
+    await settle();
+    expect(armed()).toHaveLength(1);
+    clock.now += MINUTE;
+    fire(armed()[0]);
+    await settle();
+    expect(armed()).toHaveLength(1);
+    expect(open()).toBe(1);
+    expect(events).toEqual(['name true']);
+    await end(running, tellings);
+  });
+
+  it('[ci-fix-20261226T1710.2] warns of the expiry while the telling is open and an order is in flight', async () => {
+    const running = await slowWake(DUE - 1, DUE);
+    const { armed, fire, clock, placed, settle, orders, warned, events, tellings, open } = running;
+    await eventually(() => expect(armed()).toHaveLength(1));
+    await placed();
+    clock.now = END;
+    fire(armed()[0]);
+    await settle();
+    expect(warned.filter((line) => line.includes('has expired'))).toHaveLength(1);
+    expect(open()).toBe(1);
+    expect(events).toEqual(['name true']);
+    expect(orders).toHaveLength(1);
+    expect(armed()).toHaveLength(1);
+    await end(running, tellings);
+  });
+
+  it('[ci-fix-20261226T1710.3] places the next order while the telling after a refused renewal is open', async () => {
+    const running = await slowRenewal();
+    const { asked, armed, fire, clock, placed, settle, orders, events, tellings, open } = running;
+    asked.reject(new AcmeError('not this name (test)', true));
+    await eventually(() => expect(tellings).toHaveLength(1));
+    await settle();
+    clock.now = DUE + RETRY_FIRST_MS;
+    fire(armed()[0]);
+    await placed(2);
+    expect(orders).toHaveLength(2);
+    expect(open()).toBe(1);
+    expect(events).toEqual(['name true', 'name false']);
+    await end(running, tellings);
+  });
+
+  it('[ci-fix-20261226T1710.3] places the next order while the telling after a renewal is open', async () => {
+    const running = await slowRenewal();
+    const { asked, keyPem, armed, fire, clock, placed, settle, orders, events } = running;
+    asked.resolve({ certPem: mint(keyPem, { from: DUE, to: DUE + 3 * DAY }) });
+    await eventually(() => expect(running.tellings).toHaveLength(1));
+    await settle();
+    // Two thirds of the three days are gone, so it is due; the ask at DUE gave a certificate, so
+    // the next is allowed from ISSUED_WAIT_MAX_MS (less than a third of the life) after it.
+    clock.now = DUE + 2 * DAY;
+    fire(armed()[0]);
+    await placed(2);
+    expect(orders).toHaveLength(2);
+    expect(running.open()).toBe(1);
+    expect(events).toEqual(['name true', 'serve', 'name true']);
+    await end(running, running.tellings);
+  });
+
+  it('[ci-fix-20261226T1710.4] never has two tellings open, and makes the one that fell due once, after the open one', async () => {
+    const running = await slowWake(DUE - 1, DUE);
+    const { armed, fire, clock, placed, settle, events, warned, tellings, open, most } = running;
+    const wakeAgain = async (): Promise<void> => {
+      clock.now += MINUTE;
+      fire(armed()[0]);
+      await settle();
+      expect(events).toEqual(['name true']);
+    };
+    await settle();
+    await wakeAgain();
+    await wakeAgain();
+    (await placed()).reject(new AcmeError('not this name (test)', true));
+    await eventually(() => expect(warned).toHaveLength(1));
+    await settle();
+    await wakeAgain();
+    expect(open()).toBe(1);
+    tellings[0].resolve();
+    await eventually(() => expect(tellings).toHaveLength(2));
+    await settle();
+    expect(events).toEqual(['name true', 'name false']);
+    tellings[1].resolve();
+    await settle();
+    expect(events).toEqual(['name true', 'name false']);
+    expect(open()).toBe(0);
+    expect(most()).toBe(1);
+    await end(running, tellings);
   });
 });
 
@@ -3112,29 +3257,31 @@ describe('stop', () => {
   it.each([
     { label: 'told', told: true },
     { label: 'not told', told: false },
-  ])('[lpw-48.2] waits for the world being told, silent when it was $label', async ({ told }) => {
+  ])('[lpw-48.2] [ci-fix-20261226T1710.5] stop waits for the open telling and gives up the order placed beside it, silent when the world was $label', async ({
+    told,
+  }) => {
     const running = await keeping(DUE - 1);
-    const { certifier, faults, armed, fire, clock, settle, events, warned, orders } = running;
-    let release = (): void => undefined;
-    faults.name = () =>
-      new Promise((resolve, reject) => {
-        release = told ? resolve : () => reject(new Error('cut off (test)'));
-      });
+    const { certifier, faults, armed, fire, clock, placed, settle, events, orders } = running;
+    const tellings = holdNames(faults);
     clock.now = DUE;
     fire(armed()[0]);
-    await eventually(() => expect(events).toEqual(['name true']));
+    const { request } = await placed();
+    expect(tellings).toHaveLength(1);
     let done = false;
     const stopping = certifier.stop().then(() => {
       done = true;
     });
+    expect(request.signal.aborted).toBe(true);
     await settle();
     expect(done).toBe(false);
-    release();
+    if (told) tellings[0].resolve();
+    else tellings[0].reject(new Error('cut off (test)'));
     await stopping;
     await settle();
-    expect(warned).toEqual([]);
-    expect(orders).toEqual([]);
+    expect([...running.said, ...running.warned]).toEqual([]);
+    expect(orders).toHaveLength(1);
     expect(armed()).toEqual([]);
+    expect(events).toEqual(['name true']);
   });
 
   const live = ({ timers }: ReturnType<typeof rig>): Timer[] =>
@@ -3166,6 +3313,26 @@ describe('stop', () => {
     release();
     await settle();
     expect(orders).toEqual([]);
+    expect(live(running)).toEqual([]);
+    await expect(stopping).resolves.toBeUndefined();
+  });
+
+  it('[ci-fix-20261226T1710.6] places no order when a wake is stopped while the record of a clock gone back is written', async () => {
+    const running = await keeping(DUE, { askedAt: DUE + HOUR, failures: 1 });
+    const { dir, certifier, faults, armed, fire, clock, orders, events, settle } = running;
+    const { reached, release } = holdRecord(faults);
+    fire(armed()[0]);
+    await eventually(() => expect(reached()).toBe(true));
+    const stopping = certifier.stop();
+    // The certificate is due since DUE. The corrected record counts one failed ask at DUE, so the
+    // next is allowed RETRY_FIRST_MS later: the time it is when the write ends.
+    clock.now = DUE + RETRY_FIRST_MS;
+    release();
+    await settle();
+    expect(orders).toEqual([]);
+    // An ask is recorded before its order is placed: the record is the corrected one alone.
+    expect(recordAt(dir)).toEqual({ ...RECORD, askedAt: DUE, failures: 1 });
+    expect(events).toEqual([]);
     expect(live(running)).toEqual([]);
     await expect(stopping).resolves.toBeUndefined();
   });
