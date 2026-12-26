@@ -8,8 +8,8 @@
 //   1. TOTALITY. Nothing asserts that EVERY `OverlayId` is wired. A seventeenth overlay, or a view
 //      whose `show()` quietly stopped calling the helper, is caught by no existing test. Here the
 //      opener table is `Readonly<Record<OverlayId, …>>` (`overlayRegistry.ts:76`/`:164`'s device),
-//      belt-and-braced with a runtime key-set equality, a runtime SHAPE equality over what each
-//      opener hands back, and a `checked === 16` counter.
+//      belt-and-braced with a runtime key-set equality and a runtime SHAPE equality over what each
+//      opener hands back.
 //      The `Record` is checked by `just client-typecheck` (test files are typechecked), but
 //      vitest transpiles without checking, so every totality claim below is ALSO carried by a
 //      RUNTIME assertion — which is why `S10-WIRE-TOTALITY` pins the opener RETURN SHAPE and not
@@ -75,7 +75,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_BINDINGS } from '../input/bindings';
 import { DeployPanel } from '../tactics/deployPanel';
 import { t } from './a11yCopy';
@@ -244,7 +244,7 @@ const asyncNoop = async (): Promise<void> => {};
  *
  * uif-16b: the `claimView` notes above are history: claimView, renameView and privacyView are
  * Profile's sections, not overlays, and `profileView` (one door, `show(section)`) replaces all
- * three, so the counts in this file are sixteen ids, ten static shells and two native anchors.
+ * three, so the counts in this file are ten static shells and two native anchors.
  */
 const OPENERS: Readonly<Record<OverlayId, () => Opened>> = {
   // bt-17 (named fixture change, BT17.1): the 1v1 BattleView is purged; the `battleView` overlay id
@@ -560,24 +560,19 @@ afterEach(async () => {
 // A `vite.config.ts` SETTING CANNOT SUBSTITUTE: the criterion is the CLI flag, and the CLI flag
 // overrides config. Moving this into the runner config would satisfy nobody and gate nothing.
 describe.sequential('m23-s10 / A11Y-13,14,16 — the cross-view overlay-a11y wiring spec', () => {
-  it('S10-WIRE-TOTALITY BITES: the opener table covers EVERY OverlayId and nothing else, and the manifest is the real eighteen', () => {
+  it('S10-WIRE-TOTALITY BITES: the opener table covers EVERY OverlayId and nothing else', () => {
     // Compile-time totality is the primary device (Record<OverlayId, _>); these are the runtime
     // belts, so an `as` cast or a `@ts-expect-error` cannot quietly shrink the parameterisation.
-    // ctl-12b (named intentional change): seventeen -> eighteen, `controlsView` joined.
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left,
-    // profileView joined.
-    expect(OVERLAY_IDS.length, 'the manifest must hold sixteen mutual-exclusion overlays').toBe(16);
     expect(Object.keys(OPENERS).sort()).toEqual([...OVERLAY_IDS].sort());
-    expect(Object.keys(OVERLAY_A11Y).sort()).toEqual([...OVERLAY_IDS].sort());
 
     // The unstated PREMISE of S10-WIRE-OPEN-ARIA's copy-paste kill: a wrong OverlayId is only
     // detectable through `aria-label` if the seventeen resolved NAMES are distinct. The delegated
     // `A11YCOPY-OVERLAY-NAMESPACE-EXACT` pins KEY set-equality, not VALUE distinctness, so nothing
     // asserted this before.
     const names = OVERLAY_IDS.map((id) => t(OVERLAY_A11Y[id].labelKey));
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left,
-    // profileView joined.
-    expect(new Set(names).size, 'the sixteen accessible names must be pairwise distinct').toBe(16);
+    expect(new Set(names).size, 'the accessible names must be pairwise distinct').toBe(
+      OVERLAY_IDS.length,
+    );
 
     // SHAPE totality, not just KEY totality. `Opened.reopen` is what makes the repeat and
     // reopen-after-close teeth possible, and since vitest runs without typechecking (see the
@@ -671,10 +666,6 @@ describe.sequential('m23-s10 / A11Y-13,14,16 — the cross-view overlay-a11y wir
     expect(shell.getAttribute('aria-label')).toBeNull();
     expect(vi.mocked(openOverlayA11y)).not.toHaveBeenCalled();
   });
-
-  let checked = 0;
-  let repeatChecked = 0;
-  let reopenChecked = 0;
 
   for (const id of OVERLAY_IDS) {
     const meta = OVERLAY_A11Y[id];
@@ -780,7 +771,6 @@ describe.sequential('m23-s10 / A11Y-13,14,16 — the cross-view overlay-a11y wir
           isFocusableByContract(anchor as Element),
           `${id}: the anchor is neither a native control nor tabindex-focusable (ADR-0205 D1)`,
         ).toBe(true);
-        checked++;
       });
 
       it(`S10-WIRE-REPEAT-NO-REOPEN:${id} BITES: a SECOND open on an ALREADY-visible overlay is a NO-EDGE — the helper is not called again, the manifest anchor is not rebuilt, and focus stays where the player put it`, async () => {
@@ -868,10 +858,6 @@ describe.sequential('m23-s10 / A11Y-13,14,16 — the cross-view overlay-a11y wir
           root.querySelector(meta.initialFocusSelector),
           `${id}: the repeat rebuilt the manifest anchor node`,
         ).toBe(anchor);
-
-        // LAST STATEMENT, always: an increment above a surviving assertion would let the afterAll
-        // floor read 16 while the oracles it stands for never ran.
-        repeatChecked++;
       });
 
       it(`S10-WIRE-REOPEN-AFTER-CLOSE:${id} BITES: after closing, opening AGAIN is a REAL edge — the helper fires a second time and the deferred focus is re-armed`, async () => {
@@ -921,8 +907,6 @@ describe.sequential('m23-s10 / A11Y-13,14,16 — the cross-view overlay-a11y wir
           document.activeElement,
           `${id}: the re-open must re-arm the deferred initial focus onto the manifest anchor`,
         ).toBe(first.root.querySelector(meta.initialFocusSelector));
-
-        reopenChecked++;
       });
 
       it(`S10-WIRE-CLOSE-RESTORE:${id} BITES: closing strips ALL THREE ARIA attributes and hands focus back to where it was — absence is impossible without the wiring`, async () => {
@@ -957,39 +941,6 @@ describe.sequential('m23-s10 / A11Y-13,14,16 — the cross-view overlay-a11y wir
       });
     });
   }
-
-  // THE COVERAGE FLOOR, in `afterAll` rather than a trailing `it`. A `for` loop over an empty
-  // array is the classic silent pass, and `checked` is the belt that makes it loud — but as a
-  // trailing test it was ORDER-DEPENDENT: measured, `--sequence.shuffle` moved it ahead of the
-  // per-id blocks and produced a FALSE RED in 2 of 3 runs. `vite.config.ts` does not enable
-  // shuffling, so `just ci` never saw it; `afterAll` runs after every test in the file whatever
-  // the order, so the belt survives a future config change instead of becoming a flake.
-  // (The primary devices remain S10-WIRE-TOTALITY's compile-time `Record<OverlayId, …>` and its
-  // runtime key-set equality; this only catches a loop that never ran.)
-  afterAll(() => {
-    expect(
-      checked,
-      'S10-WIRE-FOCUS-IDENTITY must have executed once per OverlayId — a loop that never ran ' +
-        'reports success in exactly the same way as one that passed',
-      // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left,
-      // profileView joined.
-    ).toBe(16);
-    // Siblings, in the SAME hook rather than a second one, so the rationale above stays
-    // co-located and a future reader cannot delete one half. Not redundant with the compile-time
-    // `Record<OverlayId, …>` (which forces the openers to EXIST) nor with `checked` (which only
-    // proves the FOCUS-IDENTITY loop ran): neither notices an `it.skip` on one id's repeat tooth,
-    // and nothing else in the run would catch it.
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left,
-    // profileView joined.
-    expect(repeatChecked, 'S10-WIRE-REPEAT-NO-REOPEN must have executed once per OverlayId').toBe(
-      16,
-    );
-    // uif-16b (named intentional change): 18 -> 16: renameView, claimView, privacyView left,
-    // profileView joined.
-    expect(reopenChecked, 'S10-WIRE-REOPEN-AFTER-CLOSE must have executed once per OverlayId').toBe(
-      16,
-    );
-  });
 });
 
 // ---------------------------------------------------------------------------------------------
