@@ -88,8 +88,8 @@ import {
 } from './openToFriends';
 import { APP_HOST } from './origin';
 import { isTokenShaped, nodeConnect, openOwnerSession } from './publish';
-import { initSteam, type SteamBinding, steamTickets } from './steam';
-import { createAccountSession, exchangeTicket } from './steamTicket';
+import { initSteam, type SteamBinding, type SteamClient, steamTickets } from './steam';
+import { type AccountSession, createAccountSession, exchangeTicket } from './steamTicket';
 import { chromiumSwitches } from './switches';
 import {
   PIN_REFUSED,
@@ -400,6 +400,28 @@ function officialAddress(): OpenedAddress | undefined {
     uri,
     official: true,
   };
+}
+
+/** The session that signs the official server's player in through Steam, or `undefined` in a
+ *  build that names no official server. `steam` is the client of the app's start, if Steam was
+ *  running then. A Steam that was started after the app is connected to at the next sign-in,
+ *  without the overlay, which only a start can hook. */
+function officialAccount(
+  steam: SteamClient | undefined,
+  loadSteam: () => SteamBinding,
+): AccountSession | undefined {
+  if (OFFICIAL === null) return undefined;
+  const { issuer, clientId } = OFFICIAL;
+  return createAccountSession({
+    steamTicket: steamTickets({
+      client: steam,
+      connect: () => initSteam({ appIdText: readAppId(), load: loadSteam, overlay: false }),
+    }),
+    exchange: (ticketHex) =>
+      exchangeTicket({ issuer, clientId, fetch: (url, init) => fetch(url, init) }, ticketHex),
+    now: () => Date.now(),
+    log: (line) => console.error(line),
+  });
 }
 
 /** Tell the player `what` happened to a world and `why`, over the launcher. The line on stderr is
@@ -798,30 +820,10 @@ function main(): void {
   }
   // Steam before any window: the overlay hooks the process that presents the frames.
   const loadSteam = (): SteamBinding => require('steamworks.js') as SteamBinding;
-  const steam = initSteam({ appIdText: readAppId(), load: loadSteam });
-  // The player of the official server is signed in here. A Steam that was started after the app
-  // is connected to at the next sign-in, without the overlay, which only a start can hook.
-  const official = OFFICIAL;
-  const account =
-    official === null
-      ? undefined
-      : createAccountSession({
-          steamTicket: steamTickets({
-            client: steam,
-            connect: () => initSteam({ appIdText: readAppId(), load: loadSteam, overlay: false }),
-          }),
-          exchange: (ticketHex) =>
-            exchangeTicket(
-              {
-                issuer: official.issuer,
-                clientId: official.clientId,
-                fetch: (url, init) => fetch(url, init),
-              },
-              ticketHex,
-            ),
-          now: () => Date.now(),
-          log: (line) => console.error(line),
-        });
+  const account = officialAccount(
+    initSteam({ appIdText: readAppId(), load: loadSteam }),
+    loadSteam,
+  );
 
   // Standard and secure, so each scheme is an origin with storage that persists.
   const privileges = { standard: true, secure: true, supportFetchAPI: true, stream: true };

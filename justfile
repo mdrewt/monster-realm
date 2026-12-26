@@ -276,9 +276,10 @@ desktop-tauri-package: desktop-build
 # `MR_OFFICIAL_*` values below, all on loopback), which the Steam sign-in spec
 # (`e2e/steam.spec.ts`) starts with the account service and a Steam fake: it needs `cargo` and
 # the ports 14319 and 4455 free, and is skipped under Tauri. The app this recipe built keeps
-# those values until `desktop-build` runs again. The ACME spec (`e2e/acme.spec.ts`) needs `docker`: it copies Pebble, a test
-# certificate authority, out of an image pinned by digest and runs it on loopback; it fails where
-# that cannot be done, and is skipped under Tauri, off Linux and with no address beyond loopback.
+# those values until `desktop-build` runs again. The ACME spec (`e2e/acme.spec.ts`) needs
+# `docker`: it copies Pebble, a test certificate authority, out of an image pinned by digest and
+# runs it on loopback; it fails where that cannot be done, and is skipped under Tauri, off Linux
+# and with no address beyond loopback.
 # `args` go to Playwright. On Linux with no display it runs under `xvfb-run`. Electron's window is sandboxed: where the kernel refuses
 # unprivileged user namespaces (Ubuntu 24.04's AppArmor default) Electron exits at start, and
 # `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` allows them. The Tauri driver

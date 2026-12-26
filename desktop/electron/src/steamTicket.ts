@@ -18,9 +18,12 @@ export const MAX_TOKEN_LIFE_S = 86_400;
 /** How long a refusal is answered again without asking: a refused exchange counts against the
  *  player's hourly limit at the account service. */
 export const REFUSED_HOLD_MS = 150_000;
-/** The first wait after an exchange with no usable answer; doubled for each one in a row. */
+/** The first wait after an exchange with no usable answer; doubled for each one in a row, up to
+ *  the longer limit when the service answered and the shorter when nothing answered at all (the
+ *  player is offline, and should be signed in soon after that ends). */
 export const UNAVAILABLE_HOLD_MS = 1_000;
 export const UNAVAILABLE_HOLD_MAX_MS = 300_000;
+export const UNREACHED_HOLD_MAX_MS = 30_000;
 /** A token with no more than this left to live is not handed out. */
 export const LIVE_MARGIN_MS = 30_000;
 /** How long after Steam gave no ticket a renewal asks it again. */
@@ -159,7 +162,8 @@ export async function exchangeTicket(
   }
 }
 
-/** The player's account token for one official game window. */
+/** The player's account token, signed in for and kept fresh. One session serves the app: the
+ *  token is kept, in this process's memory alone, until it expires or the app ends. */
 export interface AccountSession {
   /** The held token, or the outcome of a sign-in. Never rejects. */
   token(): Promise<AccountTokenResult>;
@@ -196,7 +200,8 @@ function cancel(ticket: SteamTicket): void {
  * and a live token is answered whatever a later sign-in said. A failed exchange is held: until
  * the hold ends the same failure is answered with no request (`REFUSED_HOLD_MS` for a refusal;
  * for no usable answer the wait the service named, else `UNAVAILABLE_HOLD_MS` doubled per
- * failure in a row up to `UNAVAILABLE_HOLD_MAX_MS`). Steam giving no ticket is not held.
+ * failure in a row up to `UNAVAILABLE_HOLD_MAX_MS`, or `UNREACHED_HOLD_MAX_MS` when no answer
+ * came at all). Steam giving no ticket is not held.
  *
  * While a token is held and the session is not released, one timer asks for its replacement
  * `RENEW_LEAD_MS` before it expires, and again when a failure's hold ends, for as long as the
@@ -208,7 +213,9 @@ export function createAccountSession(deps: {
   now(): number;
   log(line: string): void;
 }): AccountSession {
-  let held: { readonly token: string; readonly expiresAt: number } | undefined;
+  let held:
+    | { readonly token: string; readonly issuedAt: number; readonly expiresAt: number }
+    | undefined;
   let hold: Hold | undefined;
   let unavailableRun = 0;
   let steamRetryAt: number | undefined;
@@ -216,9 +223,11 @@ export function createAccountSession(deps: {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let released = false;
 
-  const lifeLeft = (now: number): number => (held === undefined ? 0 : held.expiresAt - now);
+  // A clock set back to before a token was issued, or before a hold began, ends it: its end can
+  // no longer be told.
+  const lifeLeft = (now: number): number =>
+    held === undefined || now < held.issuedAt ? 0 : held.expiresAt - now;
   const live = (now: number): boolean => lifeLeft(now) > LIVE_MARGIN_MS;
-  // A clock set back to before the hold began ends it: the hold's end can no longer be trusted.
   const holding = (now: number): boolean =>
     hold !== undefined && now >= hold.from && now - hold.from < hold.ms;
 
@@ -245,16 +254,21 @@ export function createAccountSession(deps: {
     const now = deps.now();
     steamRetryAt = undefined;
     if (outcome.kind === 'token') {
-      held = { token: outcome.token, expiresAt: now + outcome.expiresInMs };
+      held = { token: outcome.token, issuedAt: now, expiresAt: now + outcome.expiresInMs };
       hold = undefined;
       unavailableRun = 0;
+      // The timer of the token this one replaces is not this one's.
+      clearTimeout(timer);
+      timer = undefined;
     } else if (outcome.kind === 'refused') {
       hold = { kind: 'refused', from: now, ms: REFUSED_HOLD_MS };
       unavailableRun = 0;
       deps.log('account sign-in: refused');
     } else if (outcome.kind === 'unavailable') {
       const doubled = UNAVAILABLE_HOLD_MS * 2 ** Math.min(unavailableRun, 30);
-      const ms = outcome.retryAfterMs ?? Math.min(doubled, UNAVAILABLE_HOLD_MAX_MS);
+      const longest =
+        outcome.status === undefined ? UNREACHED_HOLD_MAX_MS : UNAVAILABLE_HOLD_MAX_MS;
+      const ms = outcome.retryAfterMs ?? Math.min(doubled, longest);
       hold = { kind: 'unavailable', from: now, ms };
       unavailableRun += 1;
       const why = timedOut ? ' (no answer in time)' : '';

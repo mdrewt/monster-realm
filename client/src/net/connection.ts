@@ -391,13 +391,16 @@ export function connect(opts: ConnectionOptions): Connection {
   // (NOT per build/attempt): a per-attempt copy resets on every reconnect and defeats each one.
   let isReturnLegAttempt = false; // set once from the OIDC return leg below; SINGLE-USE (D12)
   let consecutiveTransientErrors = 0; // AUTH_SERVICE_TRANSIENT_THRESHOLD's counter (D17)
-  let forcedAnon = false; // set ONLY by continueAnonymously(); sticky for the tab's page life
+  // Set by continueAnonymously(), and kept for the page's life in every mode but `'shell'`, where
+  // startSignIn() clears it.
+  let forcedAnon = false;
   // The session terminal state the registry-external overlay reads through sessionState().
   let sessionMode: SessionState = 'hidden';
-  // Whether the server admits no player without an account: what the caller said, or what the
-  // first ownership refusal of this page taught. It only ever turns on. While it is on an
-  // anonymous build sends no joinGame, and a sign-in starts with no claim code.
-  let accountRequired = opts.accountRequired === true;
+  // Whether the server admits no player without an account: what the caller said, what the
+  // first ownership refusal of this page taught, or that the desktop shell signs this connection
+  // in (it then has no anonymous play, whatever the caller said). It only ever turns on. While it
+  // is on an anonymous build sends no joinGame, and a sign-in starts with no claim code.
+  let accountRequired = opts.accountRequired === true || opts.signIn === 'shell';
   // Whether `current` connected with an account token.
   let currentIsAccount = false;
   // In `'oidc'` mode, consume the OIDC return leg exactly once on cold start (D12): a matched state
@@ -1575,7 +1578,7 @@ export function connect(opts: ConnectionOptions): Connection {
 
   /**
    * The ONE caller of build(), and so the entry of every build path: the rebuild timer, the cold
-   * start, reconnectNow and continueAnonymously. It replaces whatever came before it: a pending
+   * start, reconnectNow, continueAnonymously and, where the desktop shell signs in, startSignIn. It replaces whatever came before it: a pending
    * rebuild is cancelled, and the previous build is superseded, its socket closed and its rows
    * wiped, the connected link included. It starts the reconnect attempt and its watchdog
    * before the async gap, resolves the credential inside an exception boundary (C1: an ordinary

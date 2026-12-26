@@ -6,7 +6,16 @@
 // `just desktop-e2e` builds the app with them and passes the same values to this run.
 
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -265,7 +274,8 @@ export async function startSteamRig(): Promise<SteamRig> {
     );
     if (!existsSync(MODULE_WASM)) throw new Error(`module build: ${MODULE_WASM} is missing`);
 
-    const log = openSync(join(root, 'host.log'), 'a');
+    const logFile = join(root, 'host.log');
+    const log = openSync(logFile, 'a');
     const started = spawn(
       standaloneBinary(),
       [
@@ -281,13 +291,15 @@ export async function startSteamRig(): Promise<SteamRig> {
       ],
       { stdio: ['ignore', log, log] },
     );
+    closeSync(log);
     host = started;
     let hostEnded: string | undefined;
     started.once('error', (error) => {
       hostEnded = `the host could not start: ${error.message}`;
     });
     started.once('exit', (code, signal) => {
-      hostEnded = `the host ended (${code ?? signal})`;
+      // Its log goes with the rig's directory, so what it last said is kept here.
+      hostEnded = `the host ended (${code ?? signal})\n${readFileSync(logFile, 'utf8').slice(-4000)}`;
     });
     await answers(`${server}/`, 60_000, () => hostEnded);
     // Published as the identity this host issued, kept in a CLI config of its own.
