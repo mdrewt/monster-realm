@@ -50,16 +50,17 @@ import {
 //    on. Asserted as a precondition, so a run where the hold did not shape the stream, where a
 //    step missed two ticks, or where two steps came on consecutive ticks, cannot pass. The
 //    release crosses the test process, which a loaded machine can hold up past the next tick: a
-//    held walk whose stream fails a precondition, when the server's dating shows a step that
-//    reached it late where the failed check looks (`explainingStep` in heldStream.ts: for a step
-//    that missed two ticks, on the tile that ends a gap the check names; for two changes on
-//    consecutive ticks, on the tile that starts or the tile that ends every gap it names; for a
-//    check that names no gap, anywhere in the walk), is recorded (a `setup-repeated` annotation
-//    with the walk's held steps), walked back unheld to (1,1) and held again, at most three held
-//    walks in all, and the test fails with `SETUP:` when none meets them. A failed check no late
-//    step explains fails the test at once with `STREAM:`. The last failed setup gets no
-//    `setup-repeated` annotation, since nothing repeats it: its record is in the `SETUP:` message
-//    only. The drawing is asserted only on the first stream that meets them, once.
+//    held walk whose stream fails a stream check, when the server's dating shows a step that
+//    reached it late, or whose lateness it does not measure, where the failed check looks
+//    (`explainingStep` in heldStream.ts: for a step that missed two ticks, on the tile that ends a
+//    gap the check names; for two changes on consecutive ticks, on the tile that starts or the tile
+//    that ends every gap it names; for a check that names no gap, anywhere in the walk), is
+//    recorded (a `setup-repeated` annotation with the walk's held steps), walked back unheld to
+//    (1,1) and held again, at most three held walks in all, and the test fails with `SETUP:` when
+//    none meets them. A failed check no late step explains fails the test at once with `STREAM:`.
+//    The last failed setup gets no `setup-repeated` annotation, since nothing repeats it: its
+//    record is in the `SETUP:` message only. The drawing is asserted only on the first stream that
+//    meets them, once.
 // 2. UNHELD walk (back west). Localhost: a step on every tick, no Idle row between steps. A
 //    held key's steps can reach the server two inside one tick, published as one row two tiles
 //    on (annotated on the run). So this walk asserts the order and the rest. On the leg walked

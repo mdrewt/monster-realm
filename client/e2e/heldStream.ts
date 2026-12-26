@@ -162,9 +162,9 @@ export const TILE_CHECKS: readonly StreamCheck[] = ['missed-two-ticks', 'consecu
  * start cannot lengthen the gap after it. A gap too short (consecutive-ticks) comes from the step
  * onto its starting tile: a step that reaches the server just after a tick is published a tick
  * late, and when its slot is over by then, as an Idle row at once; the walker releases the next
- * step on that row, and the next tick publishes it. Its ending tile counts as well: a step there
- * dated onto the previous step's end (`onEnd`), or after no drawn Idle row (`unknown`), follows
- * the previous change by one tick.
+ * step on that row, and the next tick publishes it. A late step of any kind on its ending tile
+ * counts as well: among them a step dated onto the previous step's end (`onEnd`), or after no
+ * drawn Idle row (`unknown`), which here follows the previous change by one tick.
  */
 function explainingTiles(check: StreamCheck, gap: StreamGap): readonly number[] {
   return check === 'consecutive-ticks' ? [gap.startTile, gap.endTile] : [gap.endTile];
