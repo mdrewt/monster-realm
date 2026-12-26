@@ -638,7 +638,7 @@ describe('context stack: pure core (ctl-2)', () => {
 //
 // MIGRATED SURVIVORS. ctl-3 deletes BATTLE_FORCE_HIDE / NEVER_FORCE_HIDE / hideAllExceptPlan from
 // overlayRegistry.ts, and with them the cases that pinned them. What each retired case guarded
-// survives here, FIRST in this block, as a literal-table reconcile case:
+// survives here, FIRST in this block, as a reconcile case:
 //   OR-FORCEHIDE-EXACT (the exact force-hide list, "not a superset, not a spot-check")
 //       -> CTL3-2-DROP-EXACT: every player id is dropped and nothing else is, in stack order.
 //          (Deliberate behaviour change: the old list was 9 ids; a battle now also drops quest log,
