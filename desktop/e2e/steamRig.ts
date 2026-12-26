@@ -30,16 +30,12 @@ export interface SteamRig {
   /** The official server the e2e build names. */
   readonly uri: string;
   readonly db: string;
-  /** The account service's origin. */
-  readonly issuer: string;
   /** Write a new control file for the stand-in Steam client and answer its path. */
   steamFile(state: SteamState): string;
   /** Rewrite a control file in place: the running app sees the new state at its next call. */
   setSteam(file: string, state: SteamState): void;
   /** The official database's `player` identities, lowercase hex without a `0x`. */
   players(label: string): string[];
-  /** A statement run as the official database's owner. */
-  sql(query: string, label: string): Record<string, string>[];
   /** How many AuthenticateUserTicket requests the Steam fake has received. */
   authentications(): Promise<number>;
   stop(): Promise<void>;
@@ -348,17 +344,15 @@ export async function startSteamRig(): Promise<SteamRig> {
       throw new Error(`set-entitlement: the owner is not entitled\n${entitled.slice(-2000)}`);
     }
 
-    const sql = (query: string, label: string): Record<string, string>[] => {
-      if (!/^[A-Za-z0-9_ *=(),]+$/.test(query)) {
-        throw new Error(`${label}: refusing a non-literal-shaped sql statement: ${query}`);
-      }
-      const out = run(label, 'spacetime', ['sql', '-s', server, db, query], {
-        cwd: REPO,
-        env: asOwner,
-        timeoutMs: 15_000,
-      });
-      return sqlRows(out, label);
-    };
+    const players = (label: string): string[] =>
+      sqlRows(
+        run(label, 'spacetime', ['sql', '-s', server, db, 'SELECT * FROM player'], {
+          cwd: REPO,
+          env: asOwner,
+          timeoutMs: 15_000,
+        }),
+        label,
+      ).map((row) => bareHex(row.identity ?? ''));
     const control = (state: SteamState): string =>
       JSON.stringify(
         state === 'not-running'
@@ -375,7 +369,6 @@ export async function startSteamRig(): Promise<SteamRig> {
     return {
       uri,
       db,
-      issuer,
       steamFile: (state) => {
         files += 1;
         const file = join(root, `steam-${files}.json`);
@@ -383,9 +376,7 @@ export async function startSteamRig(): Promise<SteamRig> {
         return file;
       },
       setSteam,
-      players: (label) =>
-        sql('SELECT * FROM player', label).map((row) => bareHex(row.identity ?? '')),
-      sql,
+      players,
       authentications: async () => {
         const answer = await fetch(`${ready.control}/authentications`);
         const count = Number(await answer.text());

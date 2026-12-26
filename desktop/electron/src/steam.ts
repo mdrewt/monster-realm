@@ -44,9 +44,9 @@ export function initSteam(deps: {
 }
 
 /** The service a ticket is made for; the account service asks Steam for the same identity. */
-export const STEAM_TICKET_IDENTITY = 'monster-realm-account';
+const STEAM_TICKET_IDENTITY = 'monster-realm-account';
 /** How long Steam may take to answer a ticket request. */
-export const STEAM_TICKET_TIMEOUT_S = 20;
+const STEAM_TICKET_TIMEOUT_S = 20;
 
 /**
  * A function that asks Steam for one ticket for the account service, or answers `undefined` when

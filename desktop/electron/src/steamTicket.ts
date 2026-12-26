@@ -5,27 +5,27 @@ import type { AccountTokenResult } from '../../launcher/src/bridge';
 import type { SteamTicket } from './steam';
 
 /** The account service's grant type for a Steam ticket. */
-export const STEAM_TICKET_GRANT = 'urn:monster-realm:steam-ticket';
+const STEAM_TICKET_GRANT = 'urn:monster-realm:steam-ticket';
 /** How long one request to the account service may take. */
-export const EXCHANGE_LIMIT_MS = 15_000;
+const EXCHANGE_LIMIT_MS = 15_000;
 /** How long one sign-in (Steam's ticket, then the exchange) may take. */
-export const SIGN_IN_LIMIT_MS = 25_000;
+const SIGN_IN_LIMIT_MS = 25_000;
 /** How long before a token expires its replacement is asked for. */
-export const RENEW_LEAD_MS = 300_000;
+const RENEW_LEAD_MS = 300_000;
 /** The shortest and longest token life the shell takes from the account service. */
-export const MIN_TOKEN_LIFE_S = 600;
-export const MAX_TOKEN_LIFE_S = 86_400;
+const MIN_TOKEN_LIFE_S = 600;
+const MAX_TOKEN_LIFE_S = 86_400;
 /** How long a refusal is answered again without asking: a refused exchange counts against the
  *  player's hourly limit at the account service. */
-export const REFUSED_HOLD_MS = 150_000;
+const REFUSED_HOLD_MS = 150_000;
 /** The first wait after an exchange with no usable answer; doubled for each one in a row, up to
  *  the longer limit when the service answered and the shorter when nothing answered at all (the
  *  player is offline, and should be signed in soon after that ends). */
-export const UNAVAILABLE_HOLD_MS = 1_000;
-export const UNAVAILABLE_HOLD_MAX_MS = 300_000;
-export const UNREACHED_HOLD_MAX_MS = 30_000;
+const UNAVAILABLE_HOLD_MS = 1_000;
+const UNAVAILABLE_HOLD_MAX_MS = 300_000;
+const UNREACHED_HOLD_MAX_MS = 30_000;
 /** A token with no more than this left to live is not handed out. */
-export const LIVE_MARGIN_MS = 30_000;
+const LIVE_MARGIN_MS = 30_000;
 /** How long after Steam gave no ticket a renewal asks it again. */
 const STEAM_RETRY_MS = 10_000;
 
@@ -227,10 +227,6 @@ interface Hold {
   readonly ms: number;
 }
 
-function hex(bytes: Uint8Array): string {
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
 function cancel(ticket: SteamTicket): void {
   try {
     ticket.cancel();
@@ -291,7 +287,7 @@ export function createAccountSession(deps: {
     if (ticket === undefined) return { kind: 'steam-not-running' };
     try {
       if (over()) return { kind: 'unavailable' };
-      return await deps.exchange(hex(ticket.getBytes()));
+      return await deps.exchange(Buffer.from(ticket.getBytes()).toString('hex'));
     } catch {
       return { kind: 'unavailable' };
     } finally {
