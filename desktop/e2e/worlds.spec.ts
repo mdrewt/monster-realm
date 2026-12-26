@@ -203,9 +203,9 @@ function soleHost(data: string): number {
 function listenAddress(pid: number): Endpoint {
   const args = commandLine(pid);
   const value = args[args.indexOf('--listen-addr') + 1] ?? '';
-  const match = /^(127\.\d+\.\d+\.\d+):(\d+)$/.exec(value);
+  const match = /^(127\.0\.0\.1):(\d+)$/.exec(value);
   if (!args.includes('--listen-addr') || match === null) {
-    throw new Error(`process ${pid} names no loopback listen address: ${args.join(' ')}`);
+    throw new Error(`process ${pid} names no address on 127.0.0.1: ${args.join(' ')}`);
   }
   return { address: match[1] ?? '', port: Number(match[2]) };
 }
@@ -648,6 +648,7 @@ test('[lpw-13.1] creating a world publishes the embedded module as its owner and
   expect(JSON.parse(readFileSync(join(dir, 'world.json'), 'utf8'))).toEqual({
     db: `world-${id}`,
     port: expect.any(Number),
+    internalPort: expect.any(Number),
   });
   expect(readState(dir)).toMatchObject({ name: 'Fern Hollow', module: embeddedHash() });
   for (const name of ['data', join('keys', 'id_ecdsa.pub'), 'host.json']) {

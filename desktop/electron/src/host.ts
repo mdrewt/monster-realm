@@ -1,14 +1,16 @@
 // The bundled host of a world this shell opens: a `spacetimedb-standalone` child process that
-// keeps its data and keys in the world's directory and listens on a loopback address the shell
-// gives to no page, behind the host gate on the world's own port. A page is given the world only after the child answered
-// with the world's key and a ping came back through the gate; the host is stopped with the world.
+// keeps its data and keys in the world's directory and listens on 127.0.0.1 at the world's internal
+// port, or at another one when a different program holds that, behind the host gate on the world's
+// own port. A page is given the world only after the child proved it holds the world's key and a
+// ping came back through the gate; the host is stopped with the world.
 //
 // docs/DECISIONS.md "The host gate is the only door to a bundled host".
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
-import { randomInt } from 'node:crypto';
+import { createPrivateKey, randomInt, randomUUID, sign } from 'node:crypto';
 import {
   closeSync,
   existsSync,
+  fsyncSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -21,17 +23,33 @@ import { readFile, readlink } from 'node:fs/promises';
 import * as http from 'node:http';
 import * as net from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { DB_NAME, type Endpoint, type Gate, type GateOptions, startGate } from './hostGate';
+import { dirname, join } from 'node:path';
+import {
+  DB_NAME,
+  type Endpoint,
+  type Gate,
+  type GateOptions,
+  HOST_ISSUER,
+  startGate,
+} from './hostGate';
+import { tokenIdentity } from './publish';
 
 export interface World {
   readonly db: string;
   /** The world's fixed loopback port: the one its page dials, where the gate listens. */
   readonly port: number;
+  /** The port its host listens on when no other program holds it; absent until an open of a
+   *  world made without one chooses it. */
+  readonly internalPort?: number;
 }
 
-/** The JSON object `text` holds when its keys are exactly `keys`, else `undefined`. */
-function objectWith(text: string, keys: readonly string[]): Record<string, unknown> | undefined {
+/** The JSON object `text` holds when its keys are exactly `keys`, or those and any of
+ *  `optional`; else `undefined`. */
+function objectWith(
+  text: string,
+  keys: readonly string[],
+  optional: readonly string[] = [],
+): Record<string, unknown> | undefined {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -40,22 +58,68 @@ function objectWith(text: string, keys: readonly string[]): Record<string, unkno
   }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
   const own = Object.keys(value);
-  if (own.length !== keys.length || !keys.every((key) => own.includes(key))) return undefined;
+  if (!keys.every((key) => own.includes(key))) return undefined;
+  if (!own.every((key) => keys.includes(key) || optional.includes(key))) return undefined;
   return value as Record<string, unknown>;
 }
 
+const isPort = (value: unknown): value is number =>
+  Number.isInteger(value) && (value as number) >= 1024 && (value as number) <= 65_535;
+
 /** The world `world.json`'s text describes; throws an `Error` saying what is wrong. The text
- *  must be a JSON object with exactly the keys `db` (a string matching `^[A-Za-z0-9_-]{1,64}$`)
- *  and `port` (an integer from 1024 to 65535). */
+ *  must be a JSON object of `db` (a string matching `^[A-Za-z0-9_-]{1,64}$`), `port` (an integer
+ *  from 1024 to 65535) and optionally `internalPort` (the same), with no other key. */
 export function parseWorld(text: string): World {
-  const value = objectWith(text, ['db', 'port']);
-  if (value === undefined) throw new Error('it is not a JSON object of exactly db and port');
-  const { db, port } = value;
-  if (typeof db !== 'string' || !DB_NAME.test(db)) throw new Error('its db is not a world name');
-  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1024 || port > 65_535) {
-    throw new Error('its port is not a whole number from 1024 to 65535');
+  const value = objectWith(text, ['db', 'port'], ['internalPort']);
+  if (value === undefined) {
+    throw new Error('it is not a JSON object of db, port and optionally internalPort');
   }
-  return { db, port };
+  const { db, port, internalPort } = value;
+  if (typeof db !== 'string' || !DB_NAME.test(db)) throw new Error('its db is not a world name');
+  if (!isPort(port)) throw new Error('its port is not a whole number from 1024 to 65535');
+  if (!Object.hasOwn(value, 'internalPort')) return { db, port };
+  if (!isPort(internalPort)) {
+    throw new Error('its internalPort is not a whole number from 1024 to 65535');
+  }
+  return { db, port, internalPort };
+}
+
+/** The ports browsers connect no page to, though not every version refuses all of them. */
+export const CHROMIUM_RESTRICTED: ReadonlySet<number> = new Set([
+  0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102,
+  103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465,
+  512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993,
+  995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668,
+  6669, 6679, 6697, 10080,
+]);
+
+/** The ports a world's host is given first: Chromium connects a page to none of them, whatever
+ *  listens there. It does connect to 4190 and 6679 (Chromium 156). */
+export const INTERNAL_PORTS: readonly number[] = [...CHROMIUM_RESTRICTED].filter(
+  (port) => port >= 1024 && port !== 4190 && port !== 6679,
+);
+
+export interface PortDeps {
+  /** Whether `127.0.0.1:<port>` can be listened on now. */
+  portFree(port: number): Promise<boolean>;
+  /** A port of `127.0.0.1` the system had free. */
+  anyPort(): Promise<number>;
+  /** A whole number from 0 to `n - 1`. */
+  randomBelow(n: number): number;
+}
+
+/** A free port for a world's host, none of `except`. The host answers every origin, so the port
+ *  is one browsers connect no page to while any of those is free, tried from a random one on so
+ *  that worlds do not all share one; only with all of them taken is it any free port. */
+export async function freeInternalPort(deps: PortDeps, except: readonly number[]): Promise<number> {
+  const from = deps.randomBelow(INTERNAL_PORTS.length);
+  for (const port of [...INTERNAL_PORTS.slice(from), ...INTERNAL_PORTS.slice(0, from)]) {
+    if (!except.includes(port) && (await deps.portFree(port))) return port;
+  }
+  for (;;) {
+    const port = await deps.anyPort();
+    if (!except.includes(port)) return port;
+  }
 }
 
 /** `ws://127.0.0.1:<port>`: the address the page dials, which is the gate. */
@@ -290,13 +354,21 @@ export interface HostDeps {
   spawn(binary: string, args: readonly string[]): HostChild;
   identify(pid: number): Promise<ProcessIdentity | undefined>;
   kill(pid: number, signal: 'SIGTERM' | 'SIGKILL'): void;
-  /** A loopback address and port nothing listens on now, for the host. */
-  freeEndpoint(): Promise<Endpoint>;
+  /** Whether `127.0.0.1:<port>` can be listened on now. */
+  portFree(port: number): Promise<boolean>;
+  /** A free port of `127.0.0.1` for the host, none of `except` (`freeInternalPort`). */
+  internalPort(except: readonly number[]): Promise<number>;
   startGate(options: GateOptions): Promise<Gate>;
   /** `GET http://<address>:<port><path>`; rejects when nothing answers. */
   get(
     endpoint: Endpoint,
     path: string,
+  ): Promise<{ readonly status: number; readonly body: string }>;
+  /** Hand `token` to the host's token exchange: `POST /v1/identity/websocket-token` with it as the
+   *  bearer. Rejects when nothing answers. */
+  exchange(
+    host: Endpoint,
+    token: string,
   ): Promise<{ readonly status: number; readonly body: string }>;
   sleep(ms: number): Promise<void>;
 }
@@ -323,6 +395,9 @@ const STOP_POLLS = 100;
 /** How often a starting host is pinged, and how many pings it gets. */
 const START_POLL_MS = 10;
 const START_POLLS = 1500;
+/** How many children an opening may start, each on another port, while the ones before it found
+ *  theirs taken. */
+const HOST_TRIES = 4;
 
 const sameProcess = (a: ProcessIdentity | undefined, b: ProcessIdentity): boolean =>
   a !== undefined && a.executable === b.executable && a.startedAt === b.startedAt;
@@ -330,13 +405,35 @@ const sameProcess = (a: ProcessIdentity | undefined, b: ProcessIdentity): boolea
 export const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
-/** Write `path` whole or not at all (a half-written record names no process), and in place of a
- *  link at `path` or at the scratch name, never through one. */
-function writeWhole(path: string, text: string): void {
+/** Flush `path`'s directory entry (or a directory's own entries) to disk; a system that cannot
+ *  open a directory for it is left to flush in its own time. */
+export function flushDirectory(path: string): void {
+  try {
+    const fd = openSync(path, 'r');
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    // Windows opens no directory this way.
+  }
+}
+
+/** Write `path` whole or not at all, for the user alone, and have it on disk before returning; in
+ *  place of a link at `path` or at the scratch name, never through one. */
+export function writeWholeSync(path: string, text: string): void {
   const scratch = `${path}.tmp`;
   rmSync(scratch, { force: true });
-  writeFileSync(scratch, text, { flag: 'wx' });
+  const fd = openSync(scratch, 'wx', 0o600);
+  try {
+    writeFileSync(fd, text);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
   renameSync(scratch, path);
+  flushDirectory(dirname(path));
 }
 
 /** The text of the file at `path`, or `undefined` when it cannot be read. */
@@ -359,6 +456,12 @@ export interface OpenSteps {
   withHost?(host: Endpoint): Promise<void>;
   /** Called by `close()` while a step runs, to end what the step waits on. */
   abort?(): void;
+}
+
+/** A child an opening started, and why it exited once it has. */
+interface StartedChild {
+  readonly host: HostChild;
+  exit?: string;
 }
 
 const HOST_NAME = /(?:^|[\\/])spacetimedb-standalone(?:\.exe)?$/i;
@@ -388,6 +491,40 @@ const portRefusal = (port: number, error: unknown): WorldRefusal =>
         `port ${port} is in use by another program, or this world is already open; close that program and try again`,
       )
     : new WorldRefusal(`port ${port} could not be opened: ${messageOf(error)}`);
+
+const segment = (value: object): string => Buffer.from(JSON.stringify(value)).toString('base64url');
+
+/** A token the world's key signs for the subject `nonce`. It names no `hex_identity`, which every
+ *  token a host mints does, so sent back as it is it is no answer. */
+function challengeToken(privateKeyPem: string, nonce: string): string {
+  const signed = `${segment({ typ: 'JWT', alg: 'ES256' })}.${segment({
+    sub: nonce,
+    iss: HOST_ISSUER,
+    aud: [],
+    iat: 0,
+  })}`;
+  const signature = sign('sha256', Buffer.from(signed), {
+    key: createPrivateKey(privateKeyPem),
+    dsaEncoding: 'ieee-p1363',
+  });
+  return `${signed}.${signature.toString('base64url')}`;
+}
+
+/** Whether `body` answers the challenge `nonce`: it holds a token the world's key signed for that
+ *  subject, as a host mints them. */
+function answersChallenge(body: string, nonce: string, publicKeyPem: string): boolean {
+  try {
+    const { token } = JSON.parse(body) as { token?: unknown };
+    if (typeof token !== 'string' || tokenIdentity(token, publicKeyPem) === undefined) return false;
+    const claims = Buffer.from(token.split('.')[1] ?? '', 'base64url').toString();
+    return (JSON.parse(claims) as { sub?: unknown }).sub === nonce;
+  } catch {
+    return false;
+  }
+}
+
+/** What a host says of a port or an address it could not bind. */
+const PORT_IN_USE = /\b(?:port \d+|address) (?:is )?already in use\b/i;
 
 /** Stop the host an earlier shell left running in `dir` and remove its record; a process that is
  *  not that host is left alone. `step` runs between two looks and may throw to end the wait. */
@@ -438,9 +575,9 @@ export async function takeWorld(
   let gate: Gate | undefined;
   if (world !== undefined) {
     try {
-      // A gate towards an address nothing listens on: it holds the port and carries nothing.
-      const nowhere = await deps.freeEndpoint();
-      gate = await deps.startGate({ port: world.port, origin, db: world.db, host: nowhere });
+      // A gate with no host: it holds the port and carries nothing.
+      const host = (): undefined => undefined;
+      gate = await deps.startGate({ port: world.port, origin, db: world.db, host });
     } catch (error) {
       throw portRefusal(world.port, error);
     }
@@ -469,7 +606,13 @@ export async function takeWorld(
  *  touched, so a second shell on the same world stops here and leaves the first one's host and
  *  record alone; a host an earlier shell left running is stopped only when the process holding
  *  the recorded pid has the recorded executable and start time. With `steps`, a host nothing
- *  recorded refuses the opening before the first step, and the steps run inside that order. */
+ *  recorded refuses the opening before the first step, and the steps run inside that order.
+ *
+ *  Only then is the world's internal port looked at, so the world's own earlier host is never
+ *  taken for another program. A port another program holds, or takes before the host binds it, is
+ *  left to it and the host started on another, for this open alone. Whoever listens there may
+ *  answer first, so until it has signed a nonce with the world's key the gate forwards nothing to
+ *  it and no step is given its address. */
 export function openWorld(
   dir: string,
   binary: string,
@@ -479,34 +622,39 @@ export function openWorld(
 ): OpeningWorld {
   const recordPath = join(dir, 'host.json');
   let gate: Gate | undefined;
-  let child: HostChild | undefined;
-  /** Why the child exited, once it has. */
-  let exit: string | undefined;
+  /** The child started last. */
+  let child: StartedChild | undefined;
+  /** Where the child listens, once it has proved that it does. */
+  let proven: Endpoint | undefined;
   let closeAsked = false;
+  let tellClosed: () => void = () => undefined;
+  const closed = new Promise<void>((resolve) => {
+    tellClosed = resolve;
+  });
   let opening = true;
   let stopping: Promise<void> | undefined;
 
-  /** Whether the child exits within `STOP_POLLS` looks. */
-  const exitsSoon = async (running: HostChild): Promise<boolean> => {
-    for (let poll = 0; poll < STOP_POLLS && exit === undefined; poll++) {
-      await Promise.race([running.exited, deps.sleep(STOP_POLL_MS)]);
+  /** Whether `running` exits within `STOP_POLLS` looks. */
+  const exitsSoon = async (running: StartedChild): Promise<boolean> => {
+    for (let poll = 0; poll < STOP_POLLS && running.exit === undefined; poll++) {
+      await Promise.race([running.host.exited, deps.sleep(STOP_POLL_MS)]);
     }
-    return exit !== undefined;
+    return running.exit !== undefined;
   };
 
   const stop = (): Promise<void> => {
     stopping ??= (async () => {
       await gate?.close().catch(() => undefined);
       if (child === undefined) return;
-      if (exit === undefined) {
-        child.kill('SIGTERM');
+      if (child.exit === undefined) {
+        child.host.kill('SIGTERM');
         if (!(await exitsSoon(child))) {
-          child.kill('SIGKILL');
+          child.host.kill('SIGKILL');
           await exitsSoon(child);
         }
       }
       // A child that outlived both signals keeps its record, for the next start to stop it.
-      if (exit !== undefined) rmSync(recordPath, { force: true });
+      if (child.exit !== undefined) rmSync(recordPath, { force: true });
     })();
     return stopping;
   };
@@ -519,9 +667,11 @@ export function openWorld(
     void stop().then(finish, finish);
   };
 
-  /** A host that exited while it was starting ends the opening with what it said. */
+  /** The refusal of an opening whose host exited, with what it said. */
+  const exitedRefusal = (how: string): WorldRefusal =>
+    new WorldRefusal(`the host stopped while starting: ${how}`);
   const stillRunning = (): void => {
-    if (exit !== undefined) throw new WorldRefusal(`the host stopped while starting: ${exit}`);
+    if (child?.exit !== undefined) throw exitedRefusal(child.exit);
   };
 
   /** Between two steps: the place where a `close()` during the opening takes effect. */
@@ -540,6 +690,101 @@ export function openWorld(
     }
   };
 
+  /** What `asked` answers, or `undefined` once it failed, `running` exited or `close()` was
+   *  called: a program that never answers holds up neither. */
+  const heard = <T>(running: StartedChild, asked: Promise<T>): Promise<T | undefined> =>
+    Promise.race([
+      asked.catch(() => undefined),
+      running.host.exited.then(() => undefined),
+      closed.then(() => undefined),
+    ]);
+
+  /** Whether the program at `host` holds this world's keys: it answers with the public one and
+   *  signs a new nonce with the private one. A child that is alive does not prove who listens at
+   *  its address, and the public key is anyone's to read; an answer kept from an earlier host of
+   *  the world names no new nonce. */
+  const holdsKeys = async (running: StartedChild, host: Endpoint): Promise<boolean> => {
+    const publicKey = textOf(join(dir, 'keys', 'id_ecdsa.pub'))?.trim();
+    const told = await heard(running, deps.get(host, '/v1/identity/public-key'));
+    if (publicKey === undefined || publicKey === '') return false;
+    if (told?.status !== 200 || told.body.trim() !== publicKey) return false;
+    const nonce = randomUUID();
+    let challenge: string;
+    try {
+      challenge = challengeToken(readFileSync(join(dir, 'keys', 'id_ecdsa'), 'utf8'), nonce);
+    } catch {
+      throw new WorldRefusal("this world's private key (keys/id_ecdsa) cannot be used");
+    }
+    const answer = await heard(running, deps.exchange(host, challenge));
+    return answer?.status === 200 && answersChallenge(answer.body, nonce, publicKey);
+  };
+
+  /** Start a child listening at `host` and wait until it proved it does. When another program has
+   *  that port the child exits: resolves with what it said, its record gone with it. */
+  const startAt = async (host: Endpoint): Promise<string | undefined> => {
+    const running: StartedChild = {
+      host: deps.spawn(binary, hostArguments(dir, host)),
+    };
+    child = running;
+    void running.host.exited.then((text) => {
+      running.exit = text;
+    });
+
+    step();
+    const { pid } = running.host;
+    if (typeof pid === 'number') {
+      const identity = await deps.identify(pid);
+      if (identity !== undefined && running.exit === undefined) {
+        const record: HostRecord = { pid, ...identity };
+        writeWholeSync(recordPath, JSON.stringify(record));
+      }
+    }
+
+    let answered = false;
+    for (let poll = 0; poll < START_POLLS; poll++) {
+      step();
+      if (running.exit !== undefined) {
+        const taken = PORT_IN_USE.test(running.exit) || !(await deps.portFree(host.port));
+        if (!taken) throw exitedRefusal(running.exit);
+        rmSync(recordPath, { force: true });
+        return running.exit;
+      }
+      const ping = await heard(running, deps.get(host, '/v1/ping'));
+      answered = ping?.status === 200;
+      // A wrong answer is not the end while the child lives: one that finds its port taken exits
+      // by itself, later than another program answers.
+      if (answered && (await holdsKeys(running, host))) return undefined;
+      await deps.sleep(START_POLL_MS);
+    }
+    stillRunning();
+    throw new WorldRefusal(
+      answered
+        ? "another program answers at the host's address"
+        : 'the host did not answer in time',
+    );
+  };
+
+  /** Start the world's host on `internalPort`, or on another port when a different program has
+   *  that one, and resolve with where it listens. */
+  const started = async (internalPort: number): Promise<Endpoint> => {
+    const tried: number[] = [];
+    let port = internalPort;
+    if (!(await deps.portFree(port))) port = await deps.internalPort([port]);
+    for (;;) {
+      step();
+      const host = { address: '127.0.0.1', port };
+      const taken = await startAt(host);
+      if (taken === undefined) return host;
+      tried.push(port);
+      if (tried.length === HOST_TRIES) {
+        throw new WorldRefusal(
+          `other programs took each of the ${HOST_TRIES} ports its host was started on; try again (${taken})`,
+        );
+      }
+      port = await deps.internalPort(tried);
+    }
+  };
+
   const run = async (): Promise<World> => {
     const worldPath = join(dir, 'world.json');
     const worldText = textOf(worldPath);
@@ -552,9 +797,13 @@ export function openWorld(
     }
 
     step();
-    const host = await deps.freeEndpoint();
     try {
-      gate = await deps.startGate({ port: world.port, origin, db: world.db, host });
+      gate = await deps.startGate({
+        port: world.port,
+        origin,
+        db: world.db,
+        host: () => (child?.exit === undefined ? proven : undefined),
+      });
     } catch (error) {
       throw portRefusal(world.port, error);
     }
@@ -579,42 +828,16 @@ export function openWorld(
       throw new WorldRefusal("the host's config.toml cannot be read");
     }
     const wanted = hostConfig(config);
-    if (wanted !== config) writeWhole(configPath, wanted);
-    const started = deps.spawn(binary, hostArguments(dir, host));
-    child = started;
-    void started.exited.then((text) => {
-      exit = text;
-    });
+    if (wanted !== config) writeWholeSync(configPath, wanted);
 
-    step();
-    if (typeof started.pid === 'number') {
-      const identity = await deps.identify(started.pid);
-      if (identity !== undefined && exit === undefined) {
-        const record: HostRecord = { pid: started.pid, ...identity };
-        writeWhole(recordPath, JSON.stringify(record));
-      }
+    let { internalPort } = world;
+    if (internalPort === undefined) {
+      internalPort = await deps.internalPort([world.port]);
+      world = { ...world, internalPort };
+      writeWholeSync(worldPath, JSON.stringify(world));
     }
-
-    let answered = false;
-    for (let poll = 0; poll < START_POLLS && !answered; poll++) {
-      step();
-      stillRunning();
-      const ping = await deps.get(host, '/v1/ping').catch(() => undefined);
-      answered = ping?.status === 200;
-      if (!answered) await deps.sleep(START_POLL_MS);
-    }
-    stillRunning();
-    if (!answered) throw new WorldRefusal('the host did not answer in time');
-
-    // Whoever answers at the host's address must answer with this world's public key, and the
-    // child must be alive: another program on that address is not given the page.
-    step();
-    const key = textOf(join(dir, 'keys', 'id_ecdsa.pub'))?.trim();
-    const told = await deps.get(host, '/v1/identity/public-key').catch(() => undefined);
-    if (key === undefined || key === '' || told?.status !== 200 || told.body.trim() !== key) {
-      throw new WorldRefusal("another program answers at the host's address");
-    }
-    stillRunning();
+    const host = await started(internalPort);
+    proven = host;
 
     if (steps?.withHost !== undefined) {
       step();
@@ -629,6 +852,7 @@ export function openWorld(
     if (through?.status !== 200) {
       throw new WorldRefusal('the host did not answer through the gate');
     }
+    stillRunning();
     step();
     return world;
   };
@@ -641,7 +865,7 @@ export function openWorld(
       opening = false;
       if (closeAsked) end();
       // A host that exits by itself takes its gate with it.
-      else void child?.exited.then(end);
+      else void child?.host.exited.then(end);
     },
     () => {
       opening = false;
@@ -654,6 +878,7 @@ export function openWorld(
     ended,
     close: () => {
       closeAsked = true;
+      tellClosed();
       if (stepping) steps?.abort?.();
       if (!opening) end();
       return ended;
@@ -717,35 +942,51 @@ function spawnHost(binary: string, args: readonly string[], detached = false): H
   };
 }
 
-/** A loopback address and port for the host. The host answers any page that reaches it, so it
- *  does not listen where a page would look: the address is drawn anew for each open from the
- *  whole loopback block (macOS routes only `127.0.0.1`), the port is one the system had free. */
-function freeEndpoint(): Promise<Endpoint> {
-  const address =
-    process.platform === 'darwin'
-      ? '127.0.0.1'
-      : `127.${randomInt(1, 255)}.${randomInt(0, 256)}.${randomInt(1, 255)}`;
+/** Listen on `127.0.0.1:<port>` for a moment and resolve with the port that was given: `port`, or
+ *  one the system chose for 0. Rejects when it cannot be listened on. */
+function boundPort(port: number): Promise<number> {
   return new Promise((resolve, reject) => {
     const probe = net.createServer();
     probe.once('error', reject);
-    probe.listen(0, address, () => {
-      const { port } = probe.address() as net.AddressInfo;
-      probe.close(() => resolve({ address, port }));
+    probe.listen(port, '127.0.0.1', () => {
+      const bound = (probe.address() as net.AddressInfo).port;
+      probe.close(() => resolve(bound));
     });
   });
 }
 
+/** The real `PortDeps`. */
+const PORTS: PortDeps = {
+  portFree: (port) =>
+    boundPort(port).then(
+      () => true,
+      () => false,
+    ),
+  anyPort: () => boundPort(0),
+  randomBelow: (n) => randomInt(n),
+};
+
+/** What of the real dependencies finds a host its port: `HostDeps`' and ./worlds `CreateDeps`'. */
+export const nodePorts: Pick<HostDeps, 'portFree' | 'internalPort'> = {
+  portFree: PORTS.portFree,
+  internalPort: (except) => freeInternalPort(PORTS, except),
+};
+
 const GET_MS = 2_000;
 const GET_MAX_BYTES = 65_536;
 
-function get(endpoint: Endpoint, path: string): Promise<{ status: number; body: string }> {
+function ask(
+  endpoint: Endpoint,
+  path: string,
+  options: Pick<http.RequestOptions, 'method' | 'headers'> = {},
+): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     const fail = (why: string): void => {
       reject(new Error(why));
       request.destroy();
     };
-    const request = http.get(
-      { host: endpoint.address, port: endpoint.port, path, agent: false },
+    const request = http.request(
+      { ...options, host: endpoint.address, port: endpoint.port, path, agent: false },
       (response) => {
         const chunks: Buffer[] = [];
         let size = 0;
@@ -768,6 +1009,7 @@ function get(endpoint: Endpoint, path: string): Promise<{ status: number; body: 
       fail('the connection closed with no answer');
     });
     request.on('error', reject);
+    request.end();
   });
 }
 
@@ -785,9 +1027,14 @@ export function nodeHostDeps(options: { readonly detached?: boolean } = {}): Hos
         // The process is gone or not ours to signal; the caller looks at it again either way.
       }
     },
-    freeEndpoint,
+    ...nodePorts,
     startGate,
-    get,
+    get: (endpoint, path) => ask(endpoint, path),
+    exchange: (host, token) =>
+      ask(host, '/v1/identity/websocket-token', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Length': 0 },
+      }),
     sleep: (ms) =>
       new Promise((resolve) => {
         setTimeout(resolve, ms);

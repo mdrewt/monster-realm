@@ -469,7 +469,9 @@ function decided(
 }
 
 export interface GateOptions extends GateWorld {
-  readonly host: Endpoint;
+  /** Where the host listens. A function is asked at every request the gate would forward; while it
+   *  gives `undefined` the request is answered 502 and no connection is made. */
+  readonly host: Endpoint | (() => Endpoint | undefined);
 }
 
 export interface Gate {
@@ -761,7 +763,9 @@ function limitConnections(secure: https.Server, counts: ConnectionCounts): void 
  *  `^[A-Za-z0-9_-]{1,64}$`, an origin that is empty or not printable ASCII, or a port outside 1
  *  to 65535. */
 export function startGate(options: GateOptions): Promise<HostGate> {
-  const { host, port, origin, db } = options;
+  const { port, origin, db } = options;
+  const hostNow = (): Endpoint | undefined =>
+    typeof options.host === 'function' ? options.host() : options.host;
   const world: GateWorld = { port, origin, db };
   if (!DB_NAME.test(db)) return Promise.reject(new Error(`not a database name: ${db}`));
   if (!/^[\x21-\x7e]+$/.test(origin)) return Promise.reject(new Error('not an origin'));
@@ -790,7 +794,10 @@ export function startGate(options: GateOptions): Promise<HostGate> {
       item.once('close', () => held.delete(item));
       return item;
     };
-    const ask = (answer: Extract<GateAnswer, { kind: 'forward' }>): http.ClientRequest =>
+    const ask = (
+      host: Endpoint,
+      answer: Extract<GateAnswer, { kind: 'forward' }>,
+    ): http.ClientRequest =>
       hold(
         http.request({
           host: host.address,
@@ -912,7 +919,12 @@ export function startGate(options: GateOptions): Promise<HostGate> {
         });
         return;
       }
-      const upstream = ask(answer);
+      const host = hostNow();
+      if (host === undefined) {
+        reply(502, answer.responseHeaders);
+        return;
+      }
+      const upstream = ask(host, answer);
       const late = setTimeout(() => {
         reply(502, answer.responseHeaders);
         upstream.destroy();
@@ -965,6 +977,11 @@ export function startGate(options: GateOptions): Promise<HostGate> {
         refuseUpgrade(socket, answer.kind === 'refuse' ? answer.status : 404, refusedWith);
         return;
       }
+      const host = hostNow();
+      if (host === undefined) {
+        refuseUpgrade(socket, 502, refusedWith);
+        return;
+      }
       // The upgrade takes its place among the carried ones now, before the host is asked, so
       // upgrades that arrive together cannot all pass a count the host's answers would make.
       if (beyond !== undefined && !beyond.carry(socket)) {
@@ -979,7 +996,7 @@ export function startGate(options: GateOptions): Promise<HostGate> {
       };
       socket.on('data', drop);
 
-      const upstream = ask(answer);
+      const upstream = ask(host, answer);
       let settled = false;
       const fail = (status: number): void => {
         if (settled) return;
