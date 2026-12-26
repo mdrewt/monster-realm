@@ -17,7 +17,8 @@ In a browser, the sign-in step sends them to Steam's own sign-in and checks what
 (Design, "Steam browser sign-in"): the only step on `production`, and offered beside the password
 form on a dev profile. On the desktop, the token endpoint takes a Steam ticket: a desktop client
 exchanges the ticket its Steam client made for an ID token, with no browser and no password
-(Design, "Steam ticket sign-in"). The checks behind both are in section "Steam": asking Steam
+(Design, "Steam ticket sign-in"; the Electron app's side of it is in section "Steam", "The desktop
+shell's sign-in"). The checks behind both are in section "Steam": asking Steam
 whose ticket a ticket is and what licence a player holds, the rule that turns that licence into
 "owns the game", our own deny-list, and the settings that say which Steam app a profile checks. A
 service with no Steam setting never reaches Steam.
@@ -544,10 +545,97 @@ ownership per SteamID, records every request, and can be told to answer the next
 status, any body, a redirect, nothing at all, a body that never ends or a closed connection. It
 does not fake Steam's OpenID sign-in.
 
+`just desktop-e2e electron e2e/steam.spec.ts` runs the desktop shell's sign-in against it
+(`desktop/e2e/steam.spec.ts`, `desktop/e2e/steamRig.ts`; Electron only). The rig starts its own
+`spacetimedb-standalone` on `127.0.0.1:14319` with the module built `--no-default-features
+--features dev_issuers` (it enforces ownership and trusts the dev issuer), this service in the
+`local-dev` profile on `http://localhost:4455` with the fake as its Steam
+(`desktop/e2e/steamIssuer.mjs`), and the app with a stand-in `steamworks.js`
+(`desktop/e2e/steamFake.cjs`), which the e2e driver preloads with `-r` and which reads the control
+file `MR_E2E_STEAM` names. Ports 14319 and 4455 must be free: the spec refuses to start beside
+whatever holds them.
+
+### The desktop shell's sign-in
+
+The Electron app signs its player in to the official server from its main process
+(`desktop/electron/src/steam.ts`, `steamTicket.ts`); the page asks for the token and never holds a
+Steam ticket. The Tauri app has no such sign-in. It exists only in a build that names an official
+server (below).
+
+- **The ticket.** The main process asks `steamworks.js` for
+  `getAuthTicketForWebApi('monster-realm-account', 20)`, the identity this service names to Steam.
+  When it holds no Steam client it connects first, so a Steam started after the app is found; only
+  the app's start hooks the overlay.
+- **The exchange.** One `POST <issuer>/token`, a form of `grant_type`
+  `urn:monster-realm:steam-ticket`, `client_id` and `steam_ticket` (hex). No redirect is followed
+  and the request is given up after 15 s. A `200` with a JWT-shaped `id_token` of at most 8192
+  characters and a whole-number `expires_in` from 600 to 86,400 is a token; a `400`
+  `invalid_grant` is a refusal; anything else is no usable answer (a `429`'s `Retry-After` of 1 to
+  3600 s is kept). An answer is read no further than 16,384 bytes. The ticket is cancelled once
+  its exchange has settled.
+- **The session.** One sign-in runs at a time and is given up after 25 s. The token is held in the
+  main process's memory alone, never on disk; it stays after the official window closes, until it
+  expires or the app ends. It is answered while more than 30 s of its life are left, whatever a
+  later sign-in said.
+- **Holds.** A refusal is held for 150 s: a refused exchange counts against the 30 an hour this
+  service allows a SteamID. No usable answer is held for 1 s, doubling to 300 s (to 30 s when
+  nothing answered at all), or for the `Retry-After` given. Steam giving no ticket is not held.
+- **Renewal.** While the official window is open, one timer asks for a fresh ticket and token 300 s
+  before the held token expires (55 minutes after issue for this service's 3600 s tokens), and
+  again when a failure's hold ends (10 s after Steam gave no ticket) while the old token is live.
+  Each ask by the page sets the timer again from the clock, so a machine that slept is caught up at
+  the page's next ask, and a token that died meanwhile is replaced by a new sign-in at that ask.
+- **What is logged.** On stderr, `account sign-in: refused` and `account sign-in: unavailable`,
+  the second with the status or `(no answer in time)` where there is one. Never a ticket or a
+  token.
+- **The page.** `__MR_SHELL_HOST__.accountToken()` (`gamePreload.ts`, `bridgeHandlers.ts`
+  `accountTokenHandler`) answers `{kind:'token', token}`, or a `kind` of `steam-not-running`,
+  `refused`, `unavailable` or `none`. Only the main frame of the game window gets a token, and only
+  while the world it shows is the official one, checked before and after the wait; every other
+  caller gets `none` and causes no sign-in.
+- **What the player sees.** Each connection attempt asks the verb, with no prompt. The sign-in
+  screen shows why a sign-in failed and offers a button that asks again; a refusal also raises the
+  not-owned screen (`client/src/net/credentialDecision.ts`, `client/src/main.ts`
+  `onSignInFailed`). A desktop page on the official server never joins anonymously.
+
+Known limits:
+
+- A `local` or `private` world's one-use ticket (`POST /ticket`) is not asked for from the desktop
+  shell: it signs in to the official server only.
+- A token the server stops accepting while its life is not over is retried on the reconnect ladder
+  until it expires; nothing asks Steam earlier.
+- A release build is not refused a loopback issuer or a `ws://` loopback server, which the e2e
+  build needs; release packaging owns that check.
+
+**Not run against Steam.** The shell's sign-in has been run against the Steam fake only; no run as
+App ID 480 on the operator's Windows host has been made with the shell. Such a run needs the
+Electron app built on that host with the four settings below, Steam running there, this service
+started with `MR_STEAM_APP_ID=480` and the Web API key, and an enforcing server. It would show
+what the e2e does not: that the ticket `steamworks.js` really gets is one Steam's
+`AuthenticateUserTicket` accepts for the identity `monster-realm-account`.
+
+### The desktop build's settings
+
+`desktop/electron/build.mjs` reads these when it builds the Electron app and writes them into the
+main-process bundle. No page, client bundle or run-time setting supplies any of them.
+
+| Build setting | What it is | Refused |
+|---|---|---|
+| `MR_OFFICIAL_URI` | The official server's websocket address. | Anything but `wss://`, or `ws://` on `localhost` or a `127.x.x.x` address (`official_document`, `desktop/shell-core/src/lib.rs`). |
+| `MR_OFFICIAL_DB` | Its database. | Anything but letters, digits, `_` and `-`. |
+| `MR_OFFICIAL_ISSUER` | The account service's origin. | Anything but an origin exactly as a URL parser writes it, `https://`, or `http://` on `localhost` or `127.0.0.1`; port 0. |
+| `MR_OFFICIAL_CLIENT_ID` | The client id the Steam ticket grant is asked with. | Anything but 1 to 64 letters, digits, `.`, `_` and `-`. |
+
+A build takes all four or none: one given some of them is refused. A build that names none offers
+no official-server entry in the launcher. No official server is deployed, so no release build names
+one; `just desktop-e2e` names its own loopback one (database `mr-desktop-e2e-official`, client id
+`monster-realm`).
+
 ## Settings
 
 A setting that is unset or empty takes its default, if it has one. A set value is taken exactly
-as written.
+as written. These are the service's; the desktop app's build settings are in section "Steam", "The
+desktop build's settings".
 
 | Setting | Meaning |
 |---|---|
