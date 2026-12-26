@@ -272,7 +272,11 @@ desktop-tauri-package: desktop-build
 # again; it needs the `spacetime` CLI and nothing running. The Electron app and the server package
 # are built with the `open_join` module embedded, which the worlds they create in the spec are
 # published with, and with a telemetry endpoint on loopback, where the worlds spec runs its own
-# receiver. The ACME spec (`e2e/acme.spec.ts`) needs `docker`: it copies Pebble, a test
+# receiver. The Electron app is also built with an official server of the run's own (the
+# `MR_OFFICIAL_*` values below, all on loopback), which the Steam sign-in spec
+# (`e2e/steam.spec.ts`) starts with the account service and a Steam fake: it needs `cargo` and
+# the ports 14319 and 4455 free, and is skipped under Tauri. The app this recipe built keeps
+# those values until `desktop-build` runs again. The ACME spec (`e2e/acme.spec.ts`) needs `docker`: it copies Pebble, a test
 # certificate authority, out of an image pinned by digest and runs it on loopback; it fails where
 # that cannot be done, and is skipped under Tauri, off Linux and with no address beyond loopback.
 # `args` go to Playwright. On Linux with no display it runs under `xvfb-run`. Electron's window is sandboxed: where the kernel refuses
@@ -285,7 +289,13 @@ desktop-e2e shell *args:
     set -euo pipefail
     shell={{quote(shell)}}
     otlp=https://127.0.0.1:14318
-    VITE_MR_OTLP_ENDPOINT="$otlp" VITE_MR_OTLP_INTERVAL_MS=15000 {{quote(just_executable())}} --justfile {{quote(justfile())}} server-package open_join
+    official_uri=ws://127.0.0.1:14319
+    official_db=mr-desktop-e2e-official
+    official_issuer=http://localhost:4455
+    VITE_MR_OTLP_ENDPOINT="$otlp" VITE_MR_OTLP_INTERVAL_MS=15000 \
+        MR_OFFICIAL_URI="$official_uri" MR_OFFICIAL_DB="$official_db" \
+        MR_OFFICIAL_ISSUER="$official_issuer" MR_OFFICIAL_CLIENT_ID=monster-realm \
+        {{quote(just_executable())}} --justfile {{quote(justfile())}} server-package open_join
     case "$shell" in
         electron) ;;
         tauri)
@@ -302,7 +312,8 @@ desktop-e2e shell *args:
         command -v xvfb-run >/dev/null 2>&1 || { echo "desktop-e2e: no display and no xvfb-run on PATH" >&2; exit 1; }
         run=(xvfb-run -a "${run[@]}")
     fi
-    MR_SHELL="$shell" MR_E2E_OTLP_ENDPOINT="$otlp" "${run[@]}"
+    MR_SHELL="$shell" MR_E2E_OTLP_ENDPOINT="$otlp" MR_E2E_OFFICIAL_URI="$official_uri" \
+        MR_E2E_OFFICIAL_DB="$official_db" MR_E2E_OFFICIAL_ISSUER="$official_issuer" "${run[@]}"
 
 # Upstream config validators in the digest-pinned images; --require-docker makes a missing
 # docker a failure instead of a skip.
