@@ -1,7 +1,7 @@
 # Test pins: one owner per shared fact
 
-A fact that one product registry holds (the overlay ids, the command kinds, the subscription
-batch) is written out as a literal by many client tests, so a slice that adds one screen, command
+A fact that one product registry holds (the overlay ids, the menu's root rows, the subscription
+batch) is written out as a literal by many client tests, so a slice that adds one screen, menu row
 or subscription edits test files outside the module it changes. This file is the plan for giving
 each such fact one owner. It names each fact, the product value it comes from, the test that owns
 its literal, what every other assertion of it becomes, and the slices still to make. The decision
@@ -47,14 +47,10 @@ enough to match one test in that file. Counts are those of commit `485e8bca`.
 | Overlay ids (16) | the number at 36 assertion sites in five files: `ui/overlayRegistry.test.ts` 19, `ui/overlayA11y.test.ts` 6, `ui/overlayA11yWiring.test.ts` 5, `ui/a11yCopy.test.ts` 4, `ui/announcements.test.ts` 2, and once more in `ui/contextStack.test.ts`; numbers worked out from it by hand (15, 48, 64, 180) in the first, and (14, 15, 17, 23, 48, 51, 272) in `ui/contextStack.test.ts` |
 | Subscription batch (29) | 3 sites in `net/connection.runtime.test.ts`, beside the exact roster in `net/connection.test.ts` |
 | Help entries (16) | 5 sites in `main.help.test.ts`, 4 in `ui/helpView.test.ts`, 4 in `ui/helpModel.test.ts` |
-| Command kinds (36: 10 safe, 26 refused) | 4 sites in `ui/battlePolicy.test.ts`, 6 in `ui/contextStack.test.ts` |
 | Menu root rows (8) | the same eight-key array written out in five test files, and the numbers 8 and 7 at 15 sites in five |
 
-Of the last 300 commits on `master` (`git log -300 --name-only`), ten changed
-`ui/contextStack.test.ts` and left `ui/contextStack.ts` alone; six of them moved the command
-counts. Four titles state a count their bodies do not assert: 18 overlays above 16 in
-`ui/overlayA11y.test.ts` (twice) and `ui/overlayA11yWiring.test.ts`, and 15 safe commands above 10
-in `ui/contextStack.test.ts`. Nothing checks a title.
+Three titles state a count their bodies do not assert: 18 overlays above 16 in
+`ui/overlayA11y.test.ts` (twice) and `ui/overlayA11yWiring.test.ts`. Nothing checks a title.
 
 A build run may add a pin file to its own file list when a measurement proves the need and no
 unmerged slice holds the file. That spares the spec author the list and leaves the rest:
@@ -255,33 +251,6 @@ Add `SELECT * FROM trade_offer` to the batch; double `zone_def`; drop `my_wallet
 | `net/connection.runtime.test.ts` › "the one subscription batch names each of the seven owner-scoped tactical views exactly once" | the batch has 29 queries | own entity: the seven views once each and no private battle table. The count: delete; survivor: the owner. The title loses its count |
 | `net/connection.runtime.test.ts` › "the one subscription batch names my_trade_session exactly once" | the batch has 29 queries | own entity: the view once and never the private table. The count: delete; survivor: the owner. The title loses its count |
 
-### Command kinds and their battle policy
-
-**Product value.** `COMMAND_BATTLE_POLICY` in `ui/battlePolicy.ts`, a
-`Record<Command['kind'], 'safe' | 'refuse'>`: the compiler holds its keys to the `Command` union
-of `ui/screens/types.ts`.
-
-**Owner.** `ui/battlePolicy.test.ts` › "the battle policy table has no row for any of the seven
-1v1 commands": the table's keys equal `COMMAND_KINDS`, a hand-written list the compiler checks
-against `Command['kind']` in both directions. Its title loses the count.
-
-The policy of each kind is a per-member expectation (rule 3), held by
-`ui/contextStack.test.ts` › "CTL6C-3-REFUSAL-TABLE": one sample command per kind in two hand
-lists, safe and refused, compared with the table row by row.
-
-**Protected:** gameplay (which commands a battle refuses). **Defect to re-create.** Add a row to
-the table for a kind that is not a `Command`, by a cast; the owner goes red. Flip one kind's row
-from `refuse` to `safe`; "CTL6C-3-REFUSAL-TABLE" goes red.
-
-| Test | Asserts of this fact | Disposition |
-|---|---|---|
-| `ui/battlePolicy.test.ts` › "the battle policy table has no row for any of the seven 1v1 commands" | `COMMAND_KINDS` has 36 members | delete; survivor: the same test's type-level check that the list is exactly the `Command` kinds |
-| `ui/battlePolicy.test.ts` › "UIF14B.3 reportProblem is classified once" | the table has 36 keys | own entity: `reportProblem` is safe. The count: delete; survivor: the owner |
-| `ui/battlePolicy.test.ts` › "ts-4.6 the policy table has no respondTrade" | the keys equal `COMMAND_KINDS`; 10 rows safe, 26 refused | own entity: no row for the three kinds it names. The key equality: delete; survivor: the owner. The two counts: delete; survivor: `ui/contextStack.test.ts` › "CTL6C-3-REFUSAL-TABLE". The title loses its counts |
-| `ui/contextStack.test.ts` › "CTL6C-3-REFUSAL-TABLE" | its lists have 10 and 26 rows, 36 kinds in all; the safe kinds in order; the table's keys equal the kinds listed | the two lists and the key equality stay (rule 3). The three counts: delete; survivor: the same test's key equality. The ordered safe list: delete; survivor: the same test's row-by-row comparison. The title loses its count |
-| `ui/contextStack.test.ts` › "deployUnits is battle-safe" | the table holds 10 safe, 26 refused, 36 kinds | own entity: `deployUnits` is safe and no battle stack refuses it. The three counts: delete; survivors: `ui/contextStack.test.ts` › "CTL6C-3-REFUSAL-TABLE" for the split and the owner for the total. The title loses its counts |
-| `main.dispatch.test.ts` › "at a battle base every view callback of a command the battle refuses" | the refused kinds its callbacks reach, and the safe kinds it drives, against the table | own entity: the kinds its own callbacks send. Stays |
-
 ### Menu root rows
 
 **Product value.** `MENU_ENTRIES` in `ui/menuModel.ts`, in display order.
@@ -362,16 +331,14 @@ registry's count from any other title in the files it edits, and rewrites the co
 make false (a note that a list is hand-written, a count in a comment). The slice for a line
 deletes that line, and the slice that deletes the last line deletes this file.
 
-3. Command kinds and their battle policy: `client/src/ui/battlePolicy.test.ts`, `client/src/ui/contextStack.test.ts`. It also corrects two comments that name a list of resolver importers no test holds: the first line of `client/src/tactics/strings.ts` ("PARITY-02 roster") and the first comment of "BT10-6-SCAN-LIVE" in `client/src/tactics/strings.test.ts` ("PARITY-02's roster is exact"). That test is what holds the one importer.
 4. Overlay ids: `client/src/ui/overlayRegistry.test.ts`, `client/src/ui/overlayA11y.test.ts`, `client/src/ui/overlayA11yWiring.test.ts`, `client/src/ui/a11yCopy.test.ts`, `client/src/ui/announcements.test.ts`. It also takes the `ui/a11yCopy.test.ts` row of "The accessible-name keys".
 5. Frame ids: `client/src/ui/contextStack.test.ts`, `client/src/ui/screens/index.test.ts`, `client/src/input/router.test.ts`.
 6. Subscription batch: `client/src/net/connection.runtime.test.ts`, `client/src/net/connection.test.ts`.
 7. Menu root rows and accelerators: `client/src/ui/menuModel.test.ts`, `client/src/ui/screens/mainMenuScreen.test.ts`, `client/src/ui/menuView.test.ts`, `client/src/main.menu.test.ts`, `client/src/ui/reachability.test.ts`, `client/src/input/router.test.ts`.
 8. Help entries: `client/src/ui/helpModel.test.ts`, `client/src/ui/helpView.test.ts`, `client/src/main.help.test.ts`, `client/src/ui/screens/helpScreen.test.ts`.
 
-Lines 3 and 5 both edit `client/src/ui/contextStack.test.ts`, and lines 5 and 7
-`client/src/input/router.test.ts`: each pair runs in that order. Lines 7 and 8 each edit a
-`client/src/main.*.test.ts` file; neither runs beside a slice that claims those files.
+Lines 5 and 7 both edit `client/src/input/router.test.ts` and run in that order. Lines 7 and 8 each
+edit a `client/src/main.*.test.ts` file; neither runs beside a slice that claims those files.
 
 A title that loses a count is checked against the open acceptance ledgers before it changes: a
 ledger that selects a test by its title would select nothing afterwards.
