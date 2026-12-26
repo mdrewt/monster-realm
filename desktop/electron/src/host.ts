@@ -84,7 +84,7 @@ export function parseWorld(text: string): World {
   return { db, port, internalPort };
 }
 
-/** The ports Chromium connects to for no page, whatever listens there. */
+/** The ports browsers connect no page to, though not every version refuses all of them. */
 export const CHROMIUM_RESTRICTED: ReadonlySet<number> = new Set([
   0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102,
   103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465,
@@ -92,6 +92,12 @@ export const CHROMIUM_RESTRICTED: ReadonlySet<number> = new Set([
   995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668,
   6669, 6679, 6697, 10080,
 ]);
+
+/** The ports a world's host is given first: Chromium connects a page to none of them, whatever
+ *  listens there. It does connect to 4190 and 6679 (Chromium 156). */
+export const INTERNAL_PORTS: readonly number[] = [...CHROMIUM_RESTRICTED].filter(
+  (port) => port >= 1024 && port !== 4190 && port !== 6679,
+);
 
 export interface PortDeps {
   /** Whether `127.0.0.1:<port>` can be listened on now. */
@@ -106,9 +112,8 @@ export interface PortDeps {
  *  is one browsers connect no page to while any of those is free, tried from a random one on so
  *  that worlds do not all share one; only with all of them taken is it any free port. */
 export async function freeInternalPort(deps: PortDeps, except: readonly number[]): Promise<number> {
-  const listed = [...CHROMIUM_RESTRICTED].filter((port) => port >= 1024);
-  const from = deps.randomBelow(listed.length);
-  for (const port of [...listed.slice(from), ...listed.slice(0, from)]) {
+  const from = deps.randomBelow(INTERNAL_PORTS.length);
+  for (const port of [...INTERNAL_PORTS.slice(from), ...INTERNAL_PORTS.slice(0, from)]) {
     if (!except.includes(port) && (await deps.portFree(port))) return port;
   }
   for (;;) {

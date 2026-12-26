@@ -33,6 +33,7 @@ import {
   type HostDeps,
   hostArguments,
   hostConfig,
+  INTERNAL_PORTS,
   identifyProcess,
   localDocument,
   macIdentity,
@@ -1765,7 +1766,7 @@ describe('openWorld, a private key it cannot use', () => {
 
 describe('freeInternalPort', () => {
   /** The ports it goes through before any other. */
-  const listed = (): number[] => [...CHROMIUM_RESTRICTED].filter((port) => port >= 1024);
+  const listed = (): number[] => [...INTERNAL_PORTS];
 
   interface Asked {
     readonly start?: number;
@@ -1819,6 +1820,15 @@ describe('freeInternalPort', () => {
     expect(result.port).toBe(40002);
     expect(result.probed.filter((port) => port < 1024)).toEqual([]);
     expect(result.probed).toEqual(expect.arrayContaining(listed()));
+  });
+
+  it('[lpw-50.4] never tries 4190 or 6679, which the Chromium in our Electron connects to', async () => {
+    const open = [4190, 6679];
+    const { port, probed } = await ask({ free: (one) => open.includes(one), draws: [40001] });
+    expect(port).toBe(40001);
+    expect(probed.filter((one) => open.includes(one))).toEqual([]);
+    // Another browser may refuse them, so they stay ruled out for a world's own port.
+    expect([...CHROMIUM_RESTRICTED]).toEqual(expect.arrayContaining(open));
   });
 });
 
@@ -1878,19 +1888,17 @@ describe.skipIf(!LINUX)('nodeHostDeps on this system', () => {
 
   it('[lpw-50.1] internalPort() gives a listed port while one is free on this computer', async () => {
     const { portFree, internalPort } = nodeHostDeps();
-    const listed = [...CHROMIUM_RESTRICTED].filter((port) => port >= 1024);
-    const free = await Promise.all(listed.map(portFree));
+    const free = await Promise.all(INTERNAL_PORTS.map(portFree));
     const port = await internalPort([]);
     expect(await portFree(port)).toBe(true);
-    if (free.includes(true)) expect(listed).toContain(port);
+    if (free.includes(true)) expect(INTERNAL_PORTS).toContain(port);
     expect(await internalPort([port])).not.toBe(port);
   });
 
   it('[lpw-50.2] internalPort() gives another free port when it may take no listed one', async () => {
     const { portFree, internalPort } = nodeHostDeps();
-    const listed = [...CHROMIUM_RESTRICTED];
-    const port = await internalPort(listed);
-    expect(listed).not.toContain(port);
+    const port = await internalPort(INTERNAL_PORTS);
+    expect(INTERNAL_PORTS).not.toContain(port);
     expect(await portFree(port)).toBe(true);
   });
 

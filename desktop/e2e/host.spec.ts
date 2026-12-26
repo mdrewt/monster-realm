@@ -864,11 +864,11 @@ async function fixedInternalPort(): Promise<number> {
   return internalPortOnFile();
 }
 
-/** The ports from 1024 up that Chromium refuses to connect a page to. */
+/** The ports a world's internal port is drawn from. */
 async function listedPorts(): Promise<number[]> {
   // Loaded here, so only the tests that need the module fail without it.
-  const { CHROMIUM_RESTRICTED } = await import('../electron/src/host');
-  return [...CHROMIUM_RESTRICTED].filter((port) => port >= 1024);
+  const { INTERNAL_PORTS } = await import('../electron/src/host');
+  return [...INTERNAL_PORTS];
 }
 
 /** Whether 127.0.0.1 at `port` can be listened on now. */
@@ -1170,9 +1170,9 @@ interface Site extends Endpoint {
   stop(): Promise<void>;
 }
 
-/** A web server on a port of the system's choice: it answers every fetch, to any page, and opens
- *  every WebSocket. */
-async function startSite(): Promise<Site> {
+/** A web server on `wanted`, or on a port of the system's choice: it answers every fetch, to any
+ *  page, and opens every WebSocket. */
+async function startSite(wanted = 0): Promise<Site> {
   const arrived: string[] = [];
   const sockets = new Set<Duplex>();
   const server = createHttpServer((request, response) => {
@@ -1200,7 +1200,7 @@ async function startSite(): Promise<Site> {
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => resolve());
+    server.listen(wanted, '127.0.0.1', () => resolve());
   });
   return {
     address: '127.0.0.1',
@@ -1234,6 +1234,27 @@ const pageSocket = (page: Page, { address, port }: Endpoint, path: string): Prom
       resolve('failed');
     }
   })`);
+
+/** The free listed ports at which `page` reaches a site by fetch or WebSocket. */
+async function reachedPorts(page: Page): Promise<number[]> {
+  const reached: number[] = [];
+  for (const port of await freeListedPorts()) {
+    const site = await startSite(port).catch((error: NodeJS.ErrnoException) => {
+      // Taken since it was found free.
+      if (error.code === 'EADDRINUSE') return undefined;
+      throw error;
+    });
+    if (site === undefined) continue;
+    try {
+      const fetched = await pageFetch(page, site, '/v1/ping');
+      const socket = await pageSocket(page, site, SUBSCRIBE);
+      if (fetched !== 'failed' || socket !== 'failed') reached.push(port);
+    } finally {
+      await site.stop();
+    }
+  }
+  return reached;
+}
 
 /** The main file of a plain Electron window, the browser of the test: no preload, no bridge. */
 const BROWSER_MAIN = `const { app, BrowserWindow } = require('electron');
@@ -1286,6 +1307,7 @@ test("[lpw-50.4] a page of another origin in Chromium reaches the host's port by
 
         expect(await pageFetch(page, host, '/v1/ping'), 'fetch of the host').toBe('failed');
         expect(await pageSocket(page, host, SUBSCRIBE), 'WebSocket to the host').toBe('failed');
+        expect(await reachedPorts(page), 'the other listed ports the page reaches').toEqual([]);
 
         const ping = await ask(host, 'GET', '/v1/ping', { Origin: origin });
         expect(ping.status, 'the same request from Node').toBe(200);

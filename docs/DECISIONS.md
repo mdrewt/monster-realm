@@ -2753,7 +2753,7 @@ keeps its data and keys in the world's directory and listens on `127.0.0.1` at t
 port, which is kept in the world's `world.json` and given to no page. While another program holds
 that port, before the opening or by the time the host binds it, the host starts on another free
 port, for that open alone. Each is chosen from the ports of 1024 and above that browsers connect no
-page to (`CHROMIUM_RESTRICTED`) while one of those is free, else from any free port. The page dials
+page to (`INTERNAL_PORTS`) while one of those is free, else from any free port. The page dials
 the world's own fixed loopback port, where the shell's host gate listens; that one has no
 alternative. There the gate accepts four requests and refuses every other (its second listener, TLS
 beyond loopback, open only while the host has the world open to friends, forwards the same requests
