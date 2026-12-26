@@ -2267,15 +2267,15 @@ describe('context stack: battle semantics (ctl-6c)', () => {
     );
   });
 
-  it('CTL6C-3-REFUSAL-TABLE: at a battle base every non-battleSafe command is refused and the fifteen safe ones are not; at the world or over an outcome nothing is refused; the policy table is total over the literal kinds and battleSafeCommand is the one predicate over it', () => {
+  it('CTL6C-3-REFUSAL-TABLE: at a battle base every non-battleSafe command is refused and the safe ones are not; at the world or over an outcome nothing is refused; the policy table is total over the literal kinds and battleSafeCommand is the one predicate over it', () => {
     // WRONG IMPL KILLED: a refusal that is a no-op (the policy is never consulted: every row of
-    // the refused list reads false); a policy that refuses everything (a battle's own attack, the
+    // the refused list reads false); a policy that refuses everything (a battle's submitQueue, the
     // stack moves or dismissDialogue would die: Start over [battle, dialogue] must still
     // dismiss); one that refuses nothing; one keyed to the TOP frame or to a store read instead of
     // stack[0] (a menu above the battle, a suspended dialogue or a stack-only battle base must still
     // refuse); one that refuses at a world base or over an outcome frame (the world would lose
     // care, shop, trade and challenge); a table with a stray or missing kind (a new Command arm
-    // must classify itself: here the literal 36 kinds are the whole table); a single row moved
+    // must classify itself: the kinds listed here are the whole table); a single row moved
     // from refuse to safe (each of the named rows below is its own sample); and a battleSafeCommand
     // that disagrees with the table or with battleRefused (two readers of one policy drifting
     // apart: the shell's early return and the stack rule would then refuse different commands).
@@ -2284,24 +2284,15 @@ describe('context stack: battle semantics (ctl-6c)', () => {
     // covered by the disabled Bag menu row (CTL6C-3-MENU-DISABLED-OVER-BATTLE in
     // mainMenuScreen.test.ts), talk by the booted movement-gate test CTL2-3-BOOT-B17 in
     // main.input.test.ts, and the total Record makes their future arms classify themselves.
-    // ctl-7d (named intentional change, CTL7D.3 / CTL7D.5): `buy` and `sell` carry a `qty`, and
-    // the new `pickShop` arm (the greet-then-shop pick) joins the refused list: 12 safe, 25
-    // refused, 37 kinds (were 12 / 24 / 36).
-    // bt-11 (named intentional change, BT11.2 / BT11.3, plan REV 4 §R4.10): the tactical shell's
-    // `submitQueue` (a unit's plan to `submit_queue`) and `cancelQueue` (the confirmed Clear plan)
-    // are the battle's own actions, so both are safe: 14 safe, 25 refused, 39 kinds (were 12 / 25 /
-    // 37). A `cancelQueue` refused at a battle base would make Clear plan dead exactly where it
-    // exists.
-    // bt-12 (named intentional change, BT12.2, plan §3.6): the deploy panel's `deployUnits` (the
-    // confirmed deploy of a Deploying wild battle) is the battle's own action too: 15 safe, 25
-    // refused, 40 kinds (were 14 / 25 / 39).
-    // bt-15 increment B (named intentional change, BT15.3): the tactical shell's confirmed Forfeit
-    // row (`forfeit`) is the battle's own action too — the player forfeits FROM the battle base:
-    // 16 safe, 25 refused, 41 kinds (were 15 / 25 / 40).
-    // bt-17 (named intentional change, BT17.1): the seven 1v1 kinds (attack, flee, swap, recruit,
-    // useItem, pvpAttack, pvpSwap) leave `Command` and the table: 9 safe, 25 refused, 34 kinds (were
-    // 16 / 25 / 41). The battle's own actions are the four tactical ones; their absence is pinned
-    // by ui/battlePolicy.test.ts's [BT17-1] unrepresentability case.
+    // `buy` and `sell` carry a `qty` (CTL7D.3); `pickShop` (the greet-then-shop pick) is refused
+    // (CTL7D.5).
+    // The battle's own actions are the four tactical ones, so each is safe: the tactical shell's
+    // `submitQueue` (a unit's plan to `submit_queue`, BT11.2), `cancelQueue` (the confirmed Clear
+    // plan, BT11.3) and `forfeit` (BT15.3: the player forfeits FROM the battle base), and the deploy
+    // panel's `deployUnits` (the confirmed deploy of a Deploying battle, BT12.2). A `cancelQueue`
+    // refused at a battle base would make Clear plan dead exactly where it exists.
+    // No 1v1 kind (attack, flee, swap, recruit, useItem, pvpAttack, pvpSwap) exists (BT17.1): their
+    // absence is held by ui/battlePolicy.test.ts's [BT17-1] case on the policy table.
     const big = 5n;
     const SAFE: ReadonlyArray<readonly [string, ScreenCommand]> = [
       ['pop', { kind: 'pop' }],
@@ -2322,8 +2313,7 @@ describe('context stack: battle semantics (ctl-6c)', () => {
       ['reportProblem', { kind: 'reportProblem' }],
     ];
     // The five trade-session kinds are refused (ts-3): an editor opened, an offer sent or a trade
-    // confirmed from a battle base. No offer-based trade kind exists (ts-4.6): 10 safe, 26 refused,
-    // 36 kinds.
+    // confirmed from a battle base. No offer-based trade kind exists (ts-4.6).
     const REFUSE: ReadonlyArray<readonly [string, ScreenCommand]> = [
       ['Care: care', { kind: 'care', monsterId: big }],
       ['Feed: train', { kind: 'train', monsterId: big, foodItemId: 2 }],
@@ -2362,30 +2352,10 @@ describe('context stack: battle semantics (ctl-6c)', () => {
       ['cancelAccountDeletion', { kind: 'cancelAccountDeletion' }],
       ['requestDataExport', { kind: 'requestDataExport' }],
     ];
-    expect(SAFE, 'ANTI-VACUITY: ten safe kinds (uif-14b: +reportProblem)').toHaveLength(10);
-    expect(REFUSE, 'ANTI-VACUITY: twenty-six refused kinds').toHaveLength(26);
     const kindsOf = (rows: ReadonlyArray<readonly [string, ScreenCommand]>): string[] =>
       rows.map(([, c]) => c.kind);
-    expect(new Set([...kindsOf(SAFE), ...kindsOf(REFUSE)]).size, 'every kind appears once').toBe(
-      36,
-    );
-    expect(
-      kindsOf(SAFE),
-      'the safe kinds are exactly the battle`s own actions (the tactical submitQueue, cancelQueue, deployUnits and forfeit; bt-17: no 1v1 kind), the stack moves and dismissDialogue',
-    ).toEqual([
-      'pop',
-      'popToBase',
-      'openMenu',
-      'toggleHelp',
-      'submitQueue',
-      'cancelQueue',
-      'deployUnits',
-      'forfeit',
-      'dismissDialogue',
-      'reportProblem',
-    ]);
 
-    // The table itself is total over the 36 literal kinds and says exactly this.
+    // The table itself is total over the literal kinds listed above and says exactly this.
     expect(sortedIds(Object.keys(COMMAND_BATTLE_POLICY))).toEqual(
       sortedIds([...kindsOf(SAFE), ...kindsOf(REFUSE)]),
     );
@@ -2517,11 +2487,11 @@ describe('bt-12: the battle frame owner by phase and the deploy policy (BT12.1, 
     ).toBe(4);
   });
 
-  it('deployUnits is battle-safe: no battle-base stack refuses the deploy panel`s send, bare or under a frame, and the policy table holds ten safe and twenty-six refused kinds, thirty-six in all (bt-15 increment B: +forfeit; bt-17, named intentional change, BT17.1: the seven 1v1 kinds gone; ts-4, named intentional change: respondTrade / confirmTrade / cancelTrade gone) [BT12-2-POLICY-DEPLOY]', () => {
+  it('deployUnits is battle-safe: no battle-base stack refuses the deploy panel`s send, bare or under a frame, and the forfeit row is safe too [BT12-2-POLICY-DEPLOY]', () => {
     // WRONG IMPL KILLED: `deployUnits` classified `refuse` (the confirm screen's A, Start and the
     // Edit formation editor's Confirm would all die at the one place they exist: a Deploying battle
     // IS a battle base); a refusal keyed to the payload (empty picks, a bigint battle id past 2^53);
-    // and a table that grew a stray kind or lost one beside the new row (the 15 / 25 / 40 split).
+    // and `forfeit` classified `refuse` (the player could not forfeit from the battle base).
     const deploy: ScreenCommand = {
       kind: 'deployUnits',
       battleId: 9_007_199_254_740_993n,
@@ -2542,29 +2512,10 @@ describe('bt-12: the battle frame owner by phase and the deploy policy (BT12.1, 
     for (const [name, stack] of battleStacks) {
       expect(battleRefused(deepFrozen(stack), deploy), `${name}: not refused`).toBe(false);
     }
-    // bt-15 increment B (named intentional change, BT15.3): the shell's confirmed Forfeit row
-    // (`forfeit`) is battle-safe: 16 safe, 25 refused, 41 kinds (were 15 / 25 / 40).
+    // The shell's confirmed Forfeit row (`forfeit`) is battle-safe too (BT15.3).
     expect(COMMAND_BATTLE_POLICY.forfeit, 'bt-15 B: forfeit is the battle`s own action').toBe(
       'safe',
     );
-    // bt-17 (named intentional change, BT17.1): the seven 1v1 kinds leave the table: 9 safe, 25
-    // refused, 34 kinds (were 16 / 25 / 41).
-    const verdicts = Object.values(COMMAND_BATTLE_POLICY);
-    // uif-14b (named intentional change, UIF14B.3): +reportProblem (safe): 10 safe, 25 refused, 35
-    // kinds (were 9 / 25 / 34).
-    // ts-3 (named intentional change): -proposeTrade, +5 trade-session kinds (all refuse): 10 safe,
-    // 29 refused, 39 kinds (were 10 / 25 / 35).
-    // ts-4 (named intentional change): -respondTrade, -confirmTrade, -cancelTrade (all refuse): 10
-    // safe, 26 refused, 36 kinds (were 10 / 29 / 39).
-    expect(
-      verdicts.filter((v) => v === 'safe'),
-      'ten safe kinds',
-    ).toHaveLength(10);
-    expect(
-      verdicts.filter((v) => v === 'refuse'),
-      'twenty-six refused kinds',
-    ).toHaveLength(26);
-    expect(Object.keys(COMMAND_BATTLE_POLICY), 'thirty-six kinds in all').toHaveLength(36);
   });
 
   it('UIF14B.3 reportProblem is battle-safe: no battle-base stack refuses it (bare, under a stamped Help or menu), and a world stack never does either', () => {

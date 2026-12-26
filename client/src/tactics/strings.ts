@@ -1,4 +1,4 @@
-// tactics/strings.ts — the ONE resolver importer for client/src/tactics (PARITY-02 roster). Every
+// tactics/strings.ts — the ONE resolver importer for client/src/tactics. Every
 // player-facing or assistive-technology string the tactical client shows comes out of one of these
 // functions; no other tactics module imports the resolver or writes a literal word to a text sink
 // (tactics/strings.test.ts scans for both).
