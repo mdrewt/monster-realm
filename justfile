@@ -73,7 +73,7 @@ test:
         fi
     }
     shopt -s nullglob
-    door "ops node suites" 141 ops/observability/relay/*.test.mjs ops/observability/checks/stack-config-checks.test.mjs
+    door "ops node suites" 170 ops/observability/relay/*.test.mjs ops/observability/checks/stack-config-checks.test.mjs ops/observability/validate.test.mjs
     door "scripts node suites" 531 scripts/*.test.mjs
     door "net-experiment node suites" 217 scripts/net-experiment/*.test.mjs
     door "justfile node suite" 90 justfile.test.mjs
@@ -193,6 +193,9 @@ _desktop-unembed:
 # build checks the file against the hash and the profile it is given
 # (desktop/electron/build.mjs). The module of the build before goes first of all
 # (`_desktop-unembed`), so a build that fails at any step leaves an app that embeds none.
+#
+# `VITE_MR_OTLP_ENDPOINT`, from the environment or client/.env*, is the telemetry endpoint of the
+# client bundle and of the Electron app alike (docs/local-play.md); with none, the app sends none.
 desktop-build module="": _desktop-unembed wasm desktop-install desktop-wasm
     #!/usr/bin/env bash
     set -euo pipefail
@@ -267,7 +270,8 @@ desktop-tauri-package: desktop-build
 # loopback SpacetimeDB the spec's setup starts on a free port with its own data directory and stops
 # again; it needs the `spacetime` CLI and nothing running. The Electron app and the server package
 # are built with the `open_join` module embedded, which the worlds they create in the spec are
-# published with. The ACME spec (`e2e/acme.spec.ts`) needs `docker`: it copies Pebble, a test
+# published with, and with a telemetry endpoint on loopback, where the worlds spec runs its own
+# receiver. The ACME spec (`e2e/acme.spec.ts`) needs `docker`: it copies Pebble, a test
 # certificate authority, out of an image pinned by digest and runs it on loopback; it fails where
 # that cannot be done, and is skipped under Tauri, off Linux and with no address beyond loopback.
 # `args` go to Playwright. On Linux with no display it runs under `xvfb-run`. Electron's window is sandboxed: where the kernel refuses
@@ -275,10 +279,12 @@ desktop-tauri-package: desktop-build
 # `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` allows them. The Tauri driver
 # runs on Linux and needs `tauri-driver` (`cargo install tauri-driver --locked`) and
 # `WebKitWebDriver` (Ubuntu 26.04: webkitgtk-webdriver; earlier releases: webkit2gtk-driver) on PATH.
-desktop-e2e shell *args: (server-package "open_join")
+desktop-e2e shell *args:
     #!/usr/bin/env bash
     set -euo pipefail
     shell={{quote(shell)}}
+    otlp=https://127.0.0.1:14318
+    VITE_MR_OTLP_ENDPOINT="$otlp" VITE_MR_OTLP_INTERVAL_MS=15000 {{quote(just_executable())}} --justfile {{quote(justfile())}} server-package open_join
     case "$shell" in
         electron) ;;
         tauri)
@@ -295,7 +301,7 @@ desktop-e2e shell *args: (server-package "open_join")
         command -v xvfb-run >/dev/null 2>&1 || { echo "desktop-e2e: no display and no xvfb-run on PATH" >&2; exit 1; }
         run=(xvfb-run -a "${run[@]}")
     fi
-    MR_SHELL="$shell" "${run[@]}"
+    MR_SHELL="$shell" MR_E2E_OTLP_ENDPOINT="$otlp" "${run[@]}"
 
 # Upstream config validators in the digest-pinned images; --require-docker makes a missing
 # docker a failure instead of a skip.

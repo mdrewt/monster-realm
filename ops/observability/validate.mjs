@@ -10,6 +10,11 @@
 // Tier 1 (the real gate, `checks/stack-config-checks.test.mjs`) is pure text predicates and runs
 // with no dependencies at all. This file is the complement, not a replacement.
 //
+// One check asks instead of validating: the built Caddy image runs the real Caddyfile on a
+// loopback port, in front of a stand-in upstream, and is asked from every origin that matters
+// which page it allows (`ingestOriginProbes`, judged by `ingestOriginFailures`). It reaches no
+// deployed ingest.
+//
 // Usage:  node ops/observability/validate.mjs [--require-docker]
 //
 //   (no flag)         docker absent → one `skipped` result, exit 0 (the laptop path).
@@ -18,12 +23,14 @@
 //                     nothing).
 //   anything else     usage on stderr, exit 64 (EX_USAGE), before any docker work.
 //
-// The module body does nothing at import time: all work lives in `main(argv)`, which RETURNS an
-// exit code rather than calling process.exit, so the suite can drive it in-process.
+// The module body does nothing at import time: all work lives in `main(argv)`, which resolves
+// with an exit code rather than calling process.exit, so a suite can drive it in-process.
 
 import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
+import https from 'node:https';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const OPS_DIR = import.meta.dirname;
@@ -108,13 +115,14 @@ export const IMAGES = {
 };
 
 /**
- * The non-vacuity floor: one check per pinned image, plus the three that are not image-pinned
- * (`docker compose config`, the Caddy image build, and `caddy validate`). It is a floor, not the
+ * The non-vacuity floor: one check per pinned image, plus the four that are not image-pinned
+ * (`docker compose config`, the Caddy image build, `caddy validate` and the ingest's origin
+ * answers). It is a floor, not the
  * check count: the Prometheus image runs three checks, so a full run reports more. DERIVED from
  * IMAGES rather than hand-typed, because a second hand-maintained constant is exactly the thing
  * that silently drifts down as checks are deleted.
  */
-export const EXPECTED_MIN_CHECKS = Object.keys(IMAGES).length + 3;
+export const EXPECTED_MIN_CHECKS = Object.keys(IMAGES).length + 4;
 
 const CADDY_VALIDATE_TAG = 'mr-caddy-validate:local';
 
@@ -215,8 +223,217 @@ export function summarize(results, { requireDocker = false } = {}) {
   return { exitCode: 0, failed, skipped, reason: '' };
 }
 
+/** The desktop app's game page origin, which the ingest answers beside the configured one. */
+export const DESKTOP_ORIGIN = 'mr://app';
+
+const PROBE_METHODS = ['OPTIONS', 'POST'];
+
+/**
+ * Every request the origin check makes of an ingest whose configured origin is `configured`, as
+ * `{ origin, method }` (`origin` undefined: a request with no Origin). Each origin is asked as a
+ * preflight and as the post: the two pages that are allowed, no Origin, and origins that differ
+ * from an allowed one by a suffix, a prefix or letter case, plus `null`, `*` and a stranger. A
+ * configured `*` is no page's origin, so nothing is derived from it.
+ */
+export function ingestOriginProbes(configured) {
+  const origins = new Set([
+    ...(configured === '*'
+      ? []
+      : [configured, `${configured}.evil.example`, `evil${configured}`, configured.toUpperCase()]),
+    DESKTOP_ORIGIN,
+    undefined,
+    'mr://app.evil',
+    'evilmr://app',
+    'MR://APP',
+    'null',
+    '*',
+    'https://evil.example',
+  ]);
+  return [...origins].flatMap((origin) => PROBE_METHODS.map((method) => ({ origin, method })));
+}
+
+/**
+ * Why `answers` are not what the ingest must answer, one line each; `[]` when they are right.
+ * An answer is `{ origin, method, allowOrigin, vary, otherAccessControl }`: every
+ * `Access-Control-Allow-Origin` value of the response, every `Vary` value, and the lower-case
+ * names of its other `access-control-*` headers.
+ *
+ * For each request of `ingestOriginProbes(configured)`: an answer must be there; the configured
+ * origin and the desktop page's get exactly their own origin, once; every other origin, and no
+ * Origin, gets none; every answer varies on Origin and none allows credentials. With `*`
+ * configured no page origin but the desktop's is allowed, and the answer to the origin `*`
+ * itself, which no page has, is not judged for its allowance.
+ */
+export function ingestOriginFailures(configured, answers) {
+  const given = Array.isArray(answers) ? answers : [];
+  const failures = [];
+  for (const { origin, method } of ingestOriginProbes(configured)) {
+    const asked = `${method} from ${origin === undefined ? 'no Origin' : `Origin ${origin}`}`;
+    const answer = given.find((a) => a.origin === origin && a.method === method);
+    if (answer === undefined) {
+      failures.push(`${asked}: not asked`);
+      continue;
+    }
+    const allowed = Array.isArray(answer.allowOrigin) ? answer.allowOrigin : [];
+    const said = JSON.stringify(allowed);
+    const isPage = origin === DESKTOP_ORIGIN || (configured !== '*' && origin === configured);
+    if (isPage) {
+      if (allowed.length !== 1 || allowed[0] !== origin) {
+        failures.push(`${asked}: must be allowed as itself, once; the answer allows ${said}`);
+      }
+    } else if (allowed.length !== 0 && !(configured === '*' && origin === '*')) {
+      failures.push(`${asked}: must be given no allowance; the answer allows ${said}`);
+    }
+    const varies = (Array.isArray(answer.vary) ? answer.vary : [])
+      .flatMap((value) => String(value).split(','))
+      .some((value) => value.trim().toLowerCase() === 'origin');
+    if (!varies) failures.push(`${asked}: the answer has no Vary: Origin`);
+    const others = Array.isArray(answer.otherAccessControl) ? answer.otherAccessControl : [];
+    if (others.includes('access-control-allow-credentials')) {
+      failures.push(`${asked}: the answer allows credentials`);
+    }
+  }
+  return failures;
+}
+
+/** The origin the ingest is configured with for the check, and one that is no page's. */
+const PROBE_CONFIGURED = ['https://localhost:5173', '*'];
+/** What the stand-in upstream answers: headers of its own that the ingest must not pass on. */
+const UPSTREAM_STUB =
+  'caddy respond --listen 127.0.0.1:4318 --status 200 --body ok ' +
+  '--header "Access-Control-Allow-Origin: https://upstream.invalid" ' +
+  '--header "Access-Control-Allow-Credentials: true" & ' +
+  'exec caddy run --config /work/Caddyfile --adapter caddyfile';
+const INGEST_HOST = 'otlp.localhost';
+const INGEST_READY_TRIES = 40;
+const INGEST_READY_GAP_MS = 250;
+
+/** Ask the ingest published on loopback `port` as a page at `origin` would, and read its answer. */
+function askIngest(port, { origin, method }) {
+  const headers = { Host: `${INGEST_HOST}:8443` };
+  if (origin !== undefined) headers.Origin = origin;
+  if (method === 'OPTIONS') {
+    headers['Access-Control-Request-Method'] = 'POST';
+    headers['Access-Control-Request-Headers'] = 'content-type';
+  } else {
+    headers['Content-Type'] = 'application/json';
+  }
+  return new Promise((resolve, reject) => {
+    const request = https.request(
+      {
+        host: '127.0.0.1',
+        port,
+        servername: INGEST_HOST,
+        // The image's own internal authority signed the certificate; nothing here is secret.
+        rejectUnauthorized: false,
+        method,
+        path: '/v1/metrics',
+        headers,
+        timeout: 5000,
+      },
+      (response) => {
+        response.resume();
+        response.on('end', () => {
+          const sent = response.headersDistinct;
+          resolve({
+            origin,
+            method,
+            allowOrigin: sent['access-control-allow-origin'] ?? [],
+            vary: sent.vary ?? [],
+            otherAccessControl: Object.keys(sent).filter(
+              (name) =>
+                name.startsWith('access-control-') && name !== 'access-control-allow-origin',
+            ),
+          });
+        });
+      },
+    );
+    request.on('timeout', () => request.destroy(new Error('the ingest did not answer in time')));
+    request.on('error', reject);
+    if (method === 'POST') request.write('{}');
+    request.end();
+  });
+}
+
+/** The failures of the real Caddyfile, run with `configured` as its origin in front of the
+ *  stand-in upstream, on a port published on loopback alone. */
+async function ingestFailuresFor(configured, hash, name) {
+  execFileSync(
+    'docker',
+    [
+      'run',
+      '--detach',
+      '--rm',
+      '--name',
+      name,
+      '--publish',
+      '127.0.0.1::8443',
+      // Inside the container: the published port reaches it on the container's own address.
+      '-e',
+      'MR_CADDY_BIND_ADDR=0.0.0.0',
+      '-e',
+      'MR_GRAFANA_BASIC_AUTH_USER=operator',
+      '-e',
+      `MR_GRAFANA_BASIC_AUTH_HASH=${hash}`,
+      '-e',
+      `MR_OTLP_ALLOWED_ORIGIN=${configured}`,
+      '-v',
+      `${OPS_DIR}:/work:ro`,
+      '--entrypoint',
+      'sh',
+      CADDY_VALIDATE_TAG,
+      '-c',
+      UPSTREAM_STUB,
+    ],
+    { stdio: 'pipe' },
+  );
+  try {
+    const published = execFileSync('docker', ['port', name, '8443/tcp'], { stdio: 'pipe' });
+    const port = Number(published.toString().split('\n')[0].split(':').pop());
+    let ready = false;
+    for (let tries = 0; tries < INGEST_READY_TRIES && !ready; tries += 1) {
+      try {
+        await askIngest(port, { origin: undefined, method: 'OPTIONS' });
+        ready = true;
+      } catch {
+        await sleep(INGEST_READY_GAP_MS);
+      }
+    }
+    if (!ready) return [`configured ${configured}: the ingest did not start`];
+    const answers = [];
+    for (const probe of ingestOriginProbes(configured)) answers.push(await askIngest(port, probe));
+    return ingestOriginFailures(configured, answers).map(
+      (line) => `configured ${configured}: ${line}`,
+    );
+  } finally {
+    try {
+      execFileSync('docker', ['stop', '--time', '1', name], { stdio: 'pipe' });
+    } catch {
+      // Already gone: `--rm` removed it when its process ended.
+    }
+  }
+}
+
+/** Which pages the real Caddyfile allows, asked of the built image on loopback. */
+async function ingestOriginCheck(hash) {
+  const label = 'caddy ingest origins';
+  try {
+    const failures = [];
+    for (const [index, configured] of PROBE_CONFIGURED.entries()) {
+      const name = `mr-caddy-origins-${process.pid}-${index}`;
+      failures.push(...(await ingestFailuresFor(configured, hash, name)));
+    }
+    return failures.length === 0
+      ? { label, status: 'pass', detail: 'ok' }
+      : { label, status: 'fail', detail: failures.join('; ').slice(0, 800) };
+  } catch (err) {
+    const stderr = err.stderr ? err.stderr.toString().trim() : '';
+    return { label, status: 'fail', detail: (stderr || err.message).slice(0, 800) };
+  }
+}
+
 /** Every tool-backed check, in order. Only reached when docker is available. */
-function runDockerChecks() {
+async function runDockerChecks() {
   const results = [
     // `-f <absolute path>` deliberately, not a bare filename plus a cwd: the absolute path is
     // the only part of a compose invocation that proves WHICH file was rendered (and it closes
@@ -321,16 +538,17 @@ function runDockerChecks() {
       'caddyfile',
     ]),
   );
+  results.push(await ingestOriginCheck(hash));
   return results;
 }
 
 /**
- * Parse argv, run the checks, print the report, and RETURN the exit code.
+ * Parse argv, run the checks, print the report, and resolve with the exit code.
  *
  * Argv validation runs BEFORE hasDocker(): a validator that pulls 1.6 GB of images and only then
  * complains about its own flags is not argv validation.
  */
-export function main(argv) {
+export async function main(argv) {
   const args = Array.isArray(argv) ? argv : [];
   let requireDocker = false;
   if (args.length === 1 && args[0] === '--require-docker') {
@@ -343,7 +561,7 @@ export function main(argv) {
 
   const results = [];
   if (hasDocker()) {
-    results.push(...runDockerChecks());
+    results.push(...(await runDockerChecks()));
   } else {
     // ONE result, one status word, one printer. Under --require-docker the status is `fail`,
     // so the run can never print a false-comfort `validate SKIPPED:` line beside exit 1.
@@ -391,4 +609,4 @@ function isEntryPoint() {
   }
 }
 
-if (isEntryPoint()) process.exit(main(process.argv.slice(2)));
+if (isEntryPoint()) process.exit(await main(process.argv.slice(2)));
