@@ -2,7 +2,13 @@
 // The launcher's friends panel: who may join is chosen before anything opens, one request at a
 // time, the invite while the world is open to friends, and the settings again once it is closed.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { FriendsBridge, FriendsRequest, FriendsResult, FriendsStatus } from './bridge';
+import type {
+  FriendsBridge,
+  FriendsRequest,
+  FriendsResult,
+  FriendsStatus,
+  TelemetryResult,
+} from './bridge';
 import { mountWorldSettings } from './worldSettings';
 
 const WORLD = { id: '00000000000000a1', name: 'Fern Hollow' };
@@ -43,6 +49,7 @@ interface MountOptions {
   readonly close?: () => Promise<FriendsResult>;
   readonly copyInvite?: () => Promise<boolean>;
   readonly back?: () => void;
+  readonly telemetry?: (on?: boolean) => Promise<TelemetryResult>;
 }
 
 /** Drain the microtask queue so a settled bridge answer has been applied. */
@@ -70,6 +77,7 @@ async function shown(options: MountOptions = {}) {
     friends,
     world: WORLD,
     ...(options.back === undefined ? {} : { back: options.back }),
+    ...(options.telemetry === undefined ? {} : { telemetry: options.telemetry }),
   });
   await settle();
   return { root, mounted, hosted, status, open, close, copyInvite };
@@ -329,6 +337,238 @@ describe('world settings: one call at a time', () => {
     expect(mounted.busy()).toBe(true);
     await settle();
     expect(mounted.busy()).toBe(false);
+  });
+});
+
+describe('world settings: telemetry', () => {
+  const REASON = 'not now (test)';
+  const notNow = (): Promise<TelemetryResult> => Promise.resolve({ ok: false, reason: REASON });
+
+  interface HeldAnswer {
+    readonly promise: Promise<TelemetryResult>;
+    answer(result: TelemetryResult): void;
+  }
+
+  function heldAnswer(): HeldAnswer {
+    let answer: (result: TelemetryResult) => void = () => undefined;
+    const promise = new Promise<TelemetryResult>((resolve) => {
+      answer = resolve;
+    });
+    return { promise, answer };
+  }
+
+  /** A shell that keeps the world's setting and answers with it; `sets` answers each set instead,
+   *  in turn, while there are any. */
+  function telemetryShell(stored: boolean, ...sets: (() => Promise<TelemetryResult>)[]) {
+    let held = stored;
+    return vi.fn((on?: boolean): Promise<TelemetryResult> => {
+      const instead = on === undefined ? undefined : sets.shift();
+      if (instead !== undefined) return instead();
+      held = on ?? held;
+      return Promise.resolve({ ok: true, on: held });
+    });
+  }
+
+  const setsOf = (telemetry: ReturnType<typeof telemetryShell>): unknown[][] =>
+    telemetry.mock.calls.filter((call) => call.length > 0);
+
+  const toggle = (root: HTMLElement): HTMLInputElement =>
+    root.querySelector<HTMLInputElement>(
+      'section[data-telemetry] label input[type="checkbox"][data-telemetry-toggle]',
+    )!;
+
+  const note = (root: HTMLElement): HTMLElement =>
+    root.querySelector<HTMLElement>('section[data-telemetry] p[data-telemetry-note]')!;
+
+  const shownBox = (root: HTMLElement): { checked: boolean; disabled: boolean } => ({
+    checked: toggle(root).checked,
+    disabled: toggle(root).disabled,
+  });
+
+  it('[lpw-16.3] has no telemetry section in a shell that offers no setting', async () => {
+    const { root } = await shown();
+    expect(action(root, 'open-friends')).not.toBeNull();
+    expect(root.querySelector('[data-telemetry]')).toBeNull();
+    expect(root.querySelector('[data-telemetry-toggle]')).toBeNull();
+    expect(root.querySelector('[data-telemetry-note]')).toBeNull();
+  });
+
+  it('[lpw-16.3] the box is unchecked and disabled until the shell says what is stored', async () => {
+    const reading = heldAnswer();
+    const { root } = await shown({ telemetry: () => reading.promise });
+    expect(shownBox(root)).toEqual({ checked: false, disabled: true });
+    reading.answer({ ok: true, on: true });
+    await settle();
+    expect(shownBox(root)).toEqual({ checked: true, disabled: false });
+  });
+
+  it.each([true, false])('[lpw-16.3] shows the stored setting %s', async (on) => {
+    const { root } = await shown({ telemetry: telemetryShell(on) });
+    expect(shownBox(root)).toEqual({ checked: on, disabled: false });
+  });
+
+  it('[lpw-16.3] says a change takes effect the next time the world is opened', async () => {
+    const { root } = await shown({ telemetry: telemetryShell(false) });
+    expect(note(root).textContent).toContain('next time');
+  });
+
+  it.each([
+    { label: 'refused', read: notNow, why: REASON },
+    { label: 'not answered', read: gone, why: SHELL_SILENT },
+  ])('[lpw-16.3] a read that is $label leaves the box disabled and says why', async ({
+    read,
+    why,
+  }) => {
+    const { root } = await shown({ telemetry: read });
+    expect(shownBox(root)).toEqual({ checked: false, disabled: true });
+    expect(note(root).textContent).toContain(why);
+  });
+
+  it('[lpw-16.3] a friends call does not enable a box whose setting was never read', async () => {
+    const { root } = await shown({
+      settings: PASSWORD_KEPT,
+      telemetry: () => Promise.resolve({ ok: false, reason: REASON }),
+    });
+    await pressed(root, 'open-friends');
+    expect(invite(root)).not.toBeNull();
+    expect(shownBox(root)).toEqual({ checked: false, disabled: true });
+  });
+
+  it('[lpw-16.3] asks once with no argument and sets nothing without a change of the box', async () => {
+    const telemetry = telemetryShell(true);
+    const { root } = await shown({ settings: PASSWORD_KEPT, telemetry });
+    await pressed(root, 'open-friends');
+    await pressed(root, 'copy-invite');
+    await pressed(root, 'close-friends');
+    expect(toggle(root).checked).toBe(true);
+    expect(telemetry.mock.calls).toStrictEqual([[]]);
+  });
+
+  it.each([true, false])('[lpw-16.3] a change to %s is sent once and shown', async (on) => {
+    const telemetry = telemetryShell(!on);
+    const { root } = await shown({ telemetry });
+    toggle(root).click();
+    await settle();
+    expect(setsOf(telemetry)).toStrictEqual([[on]]);
+    expect(shownBox(root)).toEqual({ checked: on, disabled: false });
+  });
+
+  it('[lpw-16.3] is busy, its box disabled, until a change is answered', async () => {
+    const setting = heldAnswer();
+    const { root, mounted } = await shown({
+      telemetry: telemetryShell(false, () => setting.promise),
+    });
+    expect(mounted.busy()).toBe(false);
+    toggle(root).click();
+    expect(mounted.busy()).toBe(true);
+    expect(toggle(root).disabled).toBe(true);
+    setting.answer({ ok: true, on: true });
+    await settle();
+    expect(mounted.busy()).toBe(false);
+    expect(shownBox(root)).toEqual({ checked: true, disabled: false });
+  });
+
+  it('[lpw-16.3] the friends buttons do nothing while a change is pending, then work', async () => {
+    const setting = heldAnswer();
+    const { root, open } = await shown({
+      settings: PASSWORD_KEPT,
+      telemetry: telemetryShell(false, () => setting.promise),
+    });
+    toggle(root).click();
+    await pressed(root, 'open-friends');
+    expect(open).not.toHaveBeenCalled();
+    setting.answer({ ok: true, on: true });
+    await settle();
+    await pressed(root, 'open-friends');
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it('[lpw-16.3] the box is disabled and sets nothing while a friends call is pending', async () => {
+    let release: (result: FriendsResult) => void = () => undefined;
+    const telemetry = telemetryShell(true);
+    const { root } = await shown({
+      settings: PASSWORD_KEPT,
+      open: () =>
+        new Promise<FriendsResult>((resolve) => {
+          release = resolve;
+        }),
+      telemetry,
+    });
+    await pressed(root, 'open-friends');
+    expect(shownBox(root)).toEqual({ checked: true, disabled: true });
+    changed(toggle(root));
+    expect(setsOf(telemetry)).toEqual([]);
+    release({ ok: true, status: OPENED });
+    await settle();
+    expect(shownBox(root)).toEqual({ checked: true, disabled: false });
+  });
+
+  it("[lpw-16.3] shows the shell's answer, not the click", async () => {
+    const telemetry = telemetryShell(false, () => Promise.resolve({ ok: true, on: false }));
+    const { root } = await shown({ telemetry });
+    toggle(root).click();
+    await settle();
+    expect(setsOf(telemetry)).toStrictEqual([[true]]);
+    expect(shownBox(root)).toEqual({ checked: false, disabled: false });
+  });
+
+  it.each([
+    { label: 'a refused', set: notNow, why: REASON },
+    { label: 'an unanswered', set: gone, why: SHELL_SILENT },
+  ])('[lpw-16.3] $label change shows the stored setting again and says why', async ({
+    set,
+    why,
+  }) => {
+    for (const stored of [true, false]) {
+      const { root, mounted } = await shown({ telemetry: telemetryShell(stored, set) });
+      toggle(root).click();
+      await settle();
+      expect(shownBox(root)).toEqual({ checked: stored, disabled: false });
+      expect(statusLine(root).textContent).toBe(why);
+      expect(mounted.busy()).toBe(false);
+    }
+  });
+
+  it('[lpw-16.3] a refused change goes back to the last answer, not to the first', async () => {
+    const telemetry = telemetryShell(
+      false,
+      () => Promise.resolve({ ok: true, on: true }),
+      () => Promise.resolve({ ok: false, reason: REASON }),
+    );
+    const { root } = await shown({ telemetry });
+    toggle(root).click();
+    await settle();
+    toggle(root).click();
+    await settle();
+    expect(setsOf(telemetry)).toStrictEqual([[true], [false]]);
+    expect(toggle(root).checked).toBe(true);
+  });
+
+  it('[lpw-16.3] a second change while one is pending is not sent and does not stay shown', async () => {
+    const setting = heldAnswer();
+    const telemetry = telemetryShell(false, () => setting.promise);
+    const { root } = await shown({ telemetry });
+    toggle(root).click();
+    toggle(root).click();
+    toggle(root).checked = false;
+    changed(toggle(root));
+    await settle();
+    expect(setsOf(telemetry)).toStrictEqual([[true]]);
+    setting.answer({ ok: true, on: true });
+    await settle();
+    expect(shownBox(root)).toEqual({ checked: true, disabled: false });
+    expect(setsOf(telemetry)).toStrictEqual([[true]]);
+  });
+
+  it('[lpw-16.3] the section stays, with its setting, from settings to invite and back', async () => {
+    const { root } = await shown({ settings: PASSWORD_KEPT, telemetry: telemetryShell(true) });
+    await pressed(root, 'open-friends');
+    expect(invite(root)).not.toBeNull();
+    expect(shownBox(root)).toEqual({ checked: true, disabled: false });
+    await pressed(root, 'close-friends');
+    expect(invite(root)).toBeNull();
+    expect(shownBox(root)).toEqual({ checked: true, disabled: false });
+    expect(root.querySelectorAll('section[data-telemetry]')).toHaveLength(1);
   });
 });
 

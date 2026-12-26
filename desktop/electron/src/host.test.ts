@@ -26,6 +26,7 @@ import { join } from 'node:path';
 import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveConnectionConfig } from '../../../client/src/net/connectionConfig';
+import * as core from './core';
 import {
   CHROMIUM_RESTRICTED,
   freeInternalPort,
@@ -33,6 +34,7 @@ import {
   type HostDeps,
   hostArguments,
   hostConfig,
+  hostedAddress,
   INTERNAL_PORTS,
   identifyProcess,
   localDocument,
@@ -212,6 +214,89 @@ describe('the address and document of a hosted world', () => {
       kind: 'local',
       desktop: true,
     });
+  });
+
+  it('[lpw-16.4] the document of a world with telemetry off says nothing of it', () => {
+    expect(localDocument(WORLD, false)).toBe(
+      '{"connection":{"uri":"ws://127.0.0.1:40999","db":"my-world","kind":"local"},' +
+        '"host":"desktop"}',
+    );
+  });
+
+  it('[lpw-16.4] the document of a world with telemetry on says so', () => {
+    expect(localDocument(WORLD, true)).toBe(
+      '{"connection":{"uri":"ws://127.0.0.1:40999","db":"my-world","kind":"local",' +
+        '"telemetry":"on"},"host":"desktop"}',
+    );
+  });
+
+  it.each([true, false])('[lpw-16.4] the client reads telemetry %s from the document', (on) => {
+    const document: unknown = JSON.parse(localDocument(WORLD, on));
+    expect(resolveConnectionConfig(document, false)).toMatchObject({
+      uri: worldUri(WORLD),
+      db: WORLD.db,
+      kind: 'local',
+      telemetry: on,
+      desktop: true,
+    });
+  });
+});
+
+describe('hostedAddress', () => {
+  const ENDPOINT = 'https://telemetry.example.org:4318';
+  const REFUSED_ENDPOINT = 'https://a;x';
+  const URI = worldUri(WORLD);
+
+  /** The sources of the policy's `connect-src`. */
+  const connectSources = (policy: string): string[] =>
+    policy
+      .split(';')
+      .map((directive) => directive.trim().split(' '))
+      .filter(([name]) => name === 'connect-src')
+      .flatMap(([, ...sources]) => sources);
+
+  it("[lpw-16.4] a world with telemetry on may reach the build's endpoint", () => {
+    const address = hostedAddress(WORLD, true, ENDPOINT);
+    expect(address).toStrictEqual({
+      documentJson: localDocument(WORLD, true),
+      policy: core.content_security_policy(URI, ENDPOINT),
+      uri: URI,
+    });
+    expect(connectSources(address.policy)).toContain(ENDPOINT);
+  });
+
+  it('[lpw-16.4] the endpoint is all that telemetry adds to the policy', () => {
+    const { policy } = hostedAddress(WORLD, true, ENDPOINT);
+    expect(policy.split(ENDPOINT)).toHaveLength(2);
+    expect(policy.replace(` ${ENDPOINT}`, '')).toBe(core.content_security_policy(URI));
+  });
+
+  it.each([
+    { label: 'telemetry off and an endpoint', telemetry: false, endpoint: ENDPOINT },
+    { label: 'telemetry on and no endpoint', telemetry: true, endpoint: '' },
+    { label: 'telemetry off and no endpoint', telemetry: false, endpoint: '' },
+  ])('[lpw-16.4] with $label the policy names no telemetry origin', ({ telemetry, endpoint }) => {
+    const address = hostedAddress(WORLD, telemetry, endpoint);
+    expect(address).toStrictEqual({
+      documentJson: localDocument(WORLD, telemetry),
+      policy: core.content_security_policy(URI),
+      uri: URI,
+    });
+    expect(address.policy).not.toContain(ENDPOINT);
+    expect(connectSources(address.policy).filter((source) => source.startsWith('https:'))).toEqual(
+      [],
+    );
+  });
+
+  it('[lpw-16.4] a world with telemetry on is not opened for a refused endpoint', () => {
+    expect(hostedAddress(WORLD, true, ENDPOINT).uri).toBe(URI);
+    expect(() => hostedAddress(WORLD, true, REFUSED_ENDPOINT)).toThrow(/./);
+  });
+
+  it('[lpw-16.4] a refused endpoint does not matter to a world with telemetry off', () => {
+    expect(hostedAddress(WORLD, false, REFUSED_ENDPOINT).policy).toBe(
+      core.content_security_policy(URI),
+    );
   });
 });
 

@@ -494,6 +494,19 @@ describe('openWorldHandler', () => {
     expect(rig.open).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { label: 'a typed address', entry: { uri: WORLD_URI, db: WORLD_DB } },
+    { label: 'an invite', entry: { uri: PINNED_URI, db: WORLD_DB, fingerprint: PIN } },
+  ])('[lpw-16.4] $label opens with no telemetry in its policy or document', async ({ entry }) => {
+    const rig = worldRig();
+    expect(await rig.handler(true, entry)).toEqual({ ok: true });
+    const world = rig.open.mock.calls[0]?.[0];
+    expect(world?.policy).toBe(core.content_security_policy(entry.uri));
+    const { connection } = JSON.parse(world?.documentJson ?? 'null') as { connection: object };
+    expect(connection).toMatchObject({ uri: entry.uri, kind: 'private' });
+    expect(connection).not.toHaveProperty('telemetry');
+  });
+
   // --- the door ---
 
   const PINNED = { uri: PINNED_URI, db: WORLD_DB, fingerprint: PIN };
@@ -1084,6 +1097,248 @@ describe('worldsHandlers', () => {
     expect(idle).toBe(true);
   });
 
+  // --- telemetry ---
+
+  describe('telemetry', () => {
+    const SENDS_NONE = { ok: false, reason: 'this build sends no telemetry' };
+
+    interface TelemetryOptions extends RigOptions {
+      /** The ids of the worlds with telemetry on. */
+      readonly stored?: readonly string[];
+      readonly read?: (id: string) => boolean;
+      readonly record?: (id: string, on: boolean) => Promise<void>;
+    }
+
+    function telemetryRig(options: TelemetryOptions = {}) {
+      const stored = new Set(options.stored ?? []);
+      const { deps, listed } = rig(options);
+      const telemetry = {
+        read: vi.fn(options.read ?? ((id: string): boolean => stored.has(id))),
+        record: vi.fn(
+          options.record ??
+            (async (id: string, on: boolean): Promise<void> => {
+              if (on) stored.add(id);
+              else stored.delete(id);
+            }),
+        ),
+      };
+      return { handlers: worldsHandlers({ ...deps, telemetry }), telemetry, deps, listed };
+    }
+
+    type TelemetryRig = ReturnType<typeof telemetryRig>;
+
+    function expectUntouched({ telemetry }: TelemetryRig): void {
+      expect(telemetry.read).not.toHaveBeenCalled();
+      expect(telemetry.record).not.toHaveBeenCalled();
+    }
+
+    // --- who may ask, and about what ---
+
+    it('[lpw-16.3] refuses an untrusted caller, reading and recording nothing', async () => {
+      const r = telemetryRig({ stored: [FERN.id] });
+      expect(await r.handlers.telemetry(false, FERN.id)).toEqual(REFUSED);
+      expect(await r.handlers.telemetry(false, FERN.id, true)).toEqual(REFUSED);
+      expectUntouched(r);
+    });
+
+    it('[lpw-16.3] tells an untrusted caller nothing of a build that sends none', async () => {
+      expect(await rig().handlers.telemetry(false, FERN.id)).toEqual(REFUSED);
+    });
+
+    it('[lpw-16.3] says so in a build that sends no telemetry', async () => {
+      const r = rig();
+      expect(await r.handlers.telemetry(true, FERN.id)).toEqual(SENDS_NONE);
+      expect(await r.handlers.telemetry(true, FERN.id, true)).toEqual(SENDS_NONE);
+    });
+
+    it.each(BAD_IDS)('[lpw-16.3] knows no world by $label', async ({ id }) => {
+      const r = telemetryRig();
+      if (typeof id === 'string') r.listed.push({ ...FERN, id });
+      expect(await r.handlers.telemetry(true, id)).toEqual(NO_SUCH_WORLD);
+      expect(await r.handlers.telemetry(true, id, true)).toEqual(NO_SUCH_WORLD);
+      expectUntouched(r);
+    });
+
+    it.each([
+      { label: 'that is not listed', id: ABSENT_ID },
+      { label: 'whose files cannot be read', id: BROKEN.id },
+    ])('[lpw-16.3] knows no world $label', async ({ id }) => {
+      const r = telemetryRig();
+      expect(await r.handlers.telemetry(true, id)).toEqual(NO_SUCH_WORLD);
+      expect(await r.handlers.telemetry(true, id, true)).toEqual(NO_SUCH_WORLD);
+      expectUntouched(r);
+    });
+
+    // --- reading ---
+
+    it.each([
+      { label: 'on', id: FERN.id, on: true },
+      { label: 'off', id: MOSS.id, on: false },
+    ])('[lpw-16.3] a read answers $label and records nothing', async ({ id, on }) => {
+      const r = telemetryRig({ stored: [FERN.id] });
+      expect(await r.handlers.telemetry(true, id)).toEqual({ ok: true, on });
+      expect(r.telemetry.read.mock.calls).toEqual([[id]]);
+      expect(r.telemetry.record).not.toHaveBeenCalled();
+    });
+
+    it('[lpw-16.3] a read that fails says why', async () => {
+      const read = (): boolean => {
+        throw new Error('no state (test)');
+      };
+      const r = telemetryRig({ read });
+      expect(await r.handlers.telemetry(true, FERN.id)).toEqual({
+        ok: false,
+        reason: 'no state (test)',
+      });
+    });
+
+    it('[lpw-16.3] a read is answered while a world is open', async () => {
+      const r = telemetryRig({ busy: true, stored: [FERN.id] });
+      expect(await r.handlers.telemetry(true, FERN.id)).toEqual({ ok: true, on: true });
+    });
+
+    // --- setting ---
+
+    it.each([
+      { label: 'text', on: 'true' },
+      { label: 'the text on', on: 'on' },
+      { label: 'a number', on: 1 },
+      { label: 'zero', on: 0 },
+      { label: 'null', on: null },
+      { label: 'an object', on: {} },
+      { label: 'a list holding a boolean', on: [true] },
+    ])('[lpw-16.3] refuses $label as the setting and records nothing', async ({ on }) => {
+      const r = telemetryRig();
+      expect(await r.handlers.telemetry(true, FERN.id, on)).toEqual(REFUSED);
+      expect(r.telemetry.record).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      true,
+      false,
+    ])('[lpw-16.3] sets %s once, for the world asked about only', async (on) => {
+      const r = telemetryRig({ stored: on ? [] : [FERN.id, MOSS.id] });
+      expect(await r.handlers.telemetry(true, FERN.id, on)).toEqual({ ok: true, on });
+      expect(r.telemetry.record.mock.calls).toEqual([[FERN.id, on]]);
+      expect(await r.handlers.telemetry(true, MOSS.id)).toEqual({ ok: true, on: !on });
+    });
+
+    it('[lpw-16.3] a set answers with what is stored after it, not with what was asked', async () => {
+      const r = telemetryRig({ read: () => false });
+      expect(await r.handlers.telemetry(true, FERN.id, true)).toEqual({ ok: true, on: false });
+      expect(r.telemetry.record).toHaveBeenCalledTimes(1);
+    });
+
+    it('[lpw-16.3] a set goes through while a world is open', async () => {
+      const r = telemetryRig({ busy: true });
+      expect(await r.handlers.telemetry(true, FERN.id, true)).toEqual({ ok: true, on: true });
+      expect(r.telemetry.record.mock.calls).toEqual([[FERN.id, true]]);
+    });
+
+    it('[lpw-16.3] a set that cannot be recorded says why and ends', async () => {
+      const r = telemetryRig({ record: () => Promise.reject(new Error('disk full (test)')) });
+      expect(await r.handlers.telemetry(true, FERN.id, true)).toEqual({
+        ok: false,
+        reason: 'disk full (test)',
+      });
+      await drain();
+      expect(r.handlers.working()).toBe(false);
+    });
+
+    // --- one at a time ---
+
+    type Handlers = TelemetryRig['handlers'];
+
+    interface Action {
+      readonly label: string;
+      /** The rig whose action waits for `step`. */
+      readonly waits: (step: Promise<void>) => RigOptions;
+      readonly begin: (handlers: Handlers) => Promise<OpenWorldResult>;
+    }
+
+    const ACTIONS: readonly Action[] = [
+      {
+        label: 'a creation',
+        waits: (step) => ({ create: () => step.then(() => MOSS.id) }),
+        begin: (handlers) => handlers.create(true, 'Dew Point'),
+      },
+      {
+        label: 'an opening',
+        waits: (step) => ({ open: () => step }),
+        begin: (handlers) => handlers.open(true, MOSS.id),
+      },
+      {
+        label: 'a dialog',
+        waits: (step) => ({ confirm: () => step.then(() => true) }),
+        begin: (handlers) => handlers.remove(true, MOSS.id),
+      },
+      {
+        label: 'a removal',
+        waits: (step) => ({ remove: () => step }),
+        begin: (handlers) => handlers.remove(true, MOSS.id),
+      },
+    ];
+
+    it.each(ACTIONS)('[lpw-16.3] a set is refused during $label, then accepted', async ({
+      waits,
+      begin,
+    }) => {
+      const step = held<void>();
+      const r = telemetryRig(waits(step.promise));
+      const call = begin(r.handlers);
+      await drain();
+      expect(await r.handlers.telemetry(true, FERN.id, true)).toEqual(SHELL_BUSY);
+      expect(r.telemetry.record).not.toHaveBeenCalled();
+      step.resolve(undefined);
+      expect(await call).toEqual({ ok: true });
+      await drain();
+      expect(await r.handlers.telemetry(true, FERN.id, true)).toEqual({ ok: true, on: true });
+    });
+
+    it.each(ACTIONS)('[lpw-16.3] a read is answered during $label', async ({ waits, begin }) => {
+      const step = held<void>();
+      const r = telemetryRig({ ...waits(step.promise), stored: [FERN.id] });
+      const call = begin(r.handlers);
+      await drain();
+      expect(r.handlers.working()).toBe(true);
+      expect(await r.handlers.telemetry(true, FERN.id)).toEqual({ ok: true, on: true });
+      step.resolve(undefined);
+      await call;
+    });
+
+    it('[lpw-16.3] a set is the one action in flight until it is recorded', async () => {
+      const step = held<void>();
+      const r = telemetryRig({ record: () => step.promise });
+      const call = r.handlers.telemetry(true, FERN.id, true);
+      expect(r.handlers.working()).toBe(true);
+      await drain();
+      expect(await r.handlers.create(true, 'Second')).toEqual(SHELL_BUSY);
+      expect(await r.handlers.open(true, FERN.id)).toEqual(SHELL_BUSY);
+      expect(await r.handlers.remove(true, FERN.id)).toEqual(SHELL_BUSY);
+      expect([r.deps.create, r.deps.open, r.deps.confirmRemove].map((d) => d.mock.calls)).toEqual([
+        [],
+        [],
+        [],
+      ]);
+      expect(r.handlers.working()).toBe(true);
+      step.resolve(undefined);
+      await call;
+      await drain();
+      expect(r.handlers.working()).toBe(false);
+      expect(await r.handlers.open(true, FERN.id)).toEqual({ ok: true });
+    });
+
+    it('[lpw-16.3] a second set is refused while the first is being recorded', async () => {
+      const step = held<void>();
+      const r = telemetryRig({ record: () => step.promise });
+      const call = r.handlers.telemetry(true, FERN.id, true);
+      expect(await r.handlers.telemetry(true, MOSS.id, true)).toEqual(SHELL_BUSY);
+      step.resolve(undefined);
+      await call;
+      expect(r.telemetry.record.mock.calls).toEqual([[FERN.id, true]]);
+    });
+  });
+
   // --- friends ---
 
   describe('friends', () => {
@@ -1317,6 +1572,22 @@ describe('worldsHandlers', () => {
       expectNothingOpened(r);
       removing.resolve(undefined);
       expect(await call).toEqual({ ok: true });
+    });
+
+    it('[lpw-16.3] telemetry is not set while a world is being opened to friends', async () => {
+      const step = held<void>();
+      const { base, friends } = friendsRig({ start: () => step.promise });
+      const telemetry = {
+        read: vi.fn((_id: string): boolean => true),
+        record: vi.fn(async (_id: string, _on: boolean): Promise<void> => undefined),
+      };
+      const handlers = worldsHandlers({ ...base, friends, telemetry });
+      const call = handlers.friends.open(true, FERN.id, REQUEST);
+      await drain();
+      expect(await handlers.telemetry(true, FERN.id, true)).toEqual(SHELL_BUSY);
+      expect(telemetry.record).not.toHaveBeenCalled();
+      step.resolve(undefined);
+      expect(await call).toEqual({ ok: true, status: OPENED });
     });
 
     // --- closing ---

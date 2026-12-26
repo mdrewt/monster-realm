@@ -7,7 +7,7 @@
 //   ops/observability/alloy/config.alloy — the receiver behind it.
 //
 // THE CONTRACT THIS FILE FIXES:
-//   resolveTelemetryConfig(env, isDev, jitter, kind) is PURE and TOTAL and returns a
+//   resolveTelemetryConfig(env, isDev, jitter, kind, optedIn) is PURE and TOTAL and returns a
 //   discriminated union — { kind: 'disabled', reason } | { kind: 'enabled', endpoint,
 //   exportIntervalMs }. `env` is the structural record `{ endpoint?: string; intervalMs?: string }`
 //   — BOTH members optional, both raw `import.meta.env` strings, so main.ts can pass the two VITE
@@ -21,6 +21,9 @@
 //       TARGET_KINDS without being classified here) ⇒ disabled, with a reason naming that kind,
 //       whatever the endpoint, interval, build mode and jitter. A run-time value outside
 //       TargetKind (a cast, or a caller that omits the argument) is disabled too, and never throws.
+//     • THE ONE EXCEPTION is `local` with the fifth parameter `optedIn` exactly `true` (the player
+//       turned telemetry on for that world): it resolves as `official` does. `optedIn` is REQUIRED
+//       and changes nothing for any other target kind.
 //     • endpoint UNSET ⇒ disabled, with ZERO console output (T-I1). vitest, Playwright and every
 //       default build must be inert: no machinery, no SDK chunk, no noise.
 //     • ENDPOINT IS REJECT-DON'T-CLAMP: PROD accepts absolute `https:` origins only; DEV also
@@ -41,12 +44,22 @@ import * as fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TARGET_KINDS, type TargetKind } from '../net/shellDocument';
 import {
-  resolveTelemetryConfig,
+  resolveTelemetryConfig as resolveWithOptIn,
   TELEMETRY_INTERVAL_DEFAULT_MS,
   TELEMETRY_INTERVAL_MAX_MS,
   TELEMETRY_INTERVAL_MIN_MS,
   TELEMETRY_JITTER_FRACTION,
+  type TelemetryConfig,
+  type TelemetryEnv,
 } from './config';
+
+/** The resolver for a player who has not opted in: every case that does not name the opt-in. */
+const resolveTelemetryConfig = (
+  env: TelemetryEnv,
+  isDev: boolean,
+  jitter: number,
+  kind: TargetKind,
+): TelemetryConfig => resolveWithOptIn(env, isDev, jitter, kind, false);
 
 /** Built, never written: see the header note. Joins to the plaintext http scheme + `://`
  *  with no contiguous scheme-and-separator literal anywhere in this file. */
@@ -97,6 +110,32 @@ function disabledReasonOrThrow(cfg: ReturnType<typeof resolveTelemetryConfig>): 
   }
   return cfg.reason;
 }
+
+/** Any endpoint a build may hold: unset, valid, refused or garbage. */
+const arbEndpoint = fc.oneof(
+  fc.constant(undefined),
+  fc.string(),
+  fc.webUrl(),
+  fc.constantFrom(
+    '',
+    '   ',
+    HTTPS_LOOPBACK,
+    HTTPS_NAMED,
+    `${HTTPS_NAMED}/`,
+    DEV_LOOPBACK_HTTP,
+    DEV_LOCALHOST_HTTP,
+    HTTPS_WITH_USERINFO,
+    `${WS}127.0.0.1:3000`,
+    'https://127.0.0.1:8443/v1/metrics',
+    'not a url at all',
+  ),
+);
+/** Any export interval a build may hold. */
+const arbInterval = fc.oneof(
+  fc.constant(undefined),
+  fc.string(),
+  fc.integer({ min: -1000, max: 10_000_000 }).map(String),
+);
 
 /** The whole words of `text`: maximal runs of ASCII letters, digits and underscores. */
 function wordsOf(text: string): string[] {
@@ -549,34 +588,11 @@ describe('resolveTelemetryConfig: a target kind other than official and test dis
   it('gives a gated target kind one result for every endpoint, interval, build mode and jitter', () => {
     // The gate decides before any input is read: a malformed endpoint, a garbage interval or an
     // out-of-contract jitter yields the very value (same reason string) a valid https origin does.
-    const endpoints = fc.oneof(
-      fc.constant(undefined),
-      fc.string(),
-      fc.webUrl(),
-      fc.constantFrom(
-        '',
-        '   ',
-        HTTPS_LOOPBACK,
-        HTTPS_NAMED,
-        `${HTTPS_NAMED}/`,
-        DEV_LOOPBACK_HTTP,
-        DEV_LOCALHOST_HTTP,
-        HTTPS_WITH_USERINFO,
-        `${WS}127.0.0.1:3000`,
-        'https://127.0.0.1:8443/v1/metrics',
-        'not a url at all',
-      ),
-    );
-    const intervals = fc.oneof(
-      fc.constant(undefined),
-      fc.string(),
-      fc.integer({ min: -1000, max: 10_000_000 }).map(String),
-    );
     fc.assert(
       fc.property(
         fc.constantFrom(...GATED_KINDS),
-        endpoints,
-        intervals,
+        arbEndpoint,
+        arbInterval,
         fc.boolean(),
         fc.double(),
         (kind, endpoint, intervalMs, isDev, jitter) => {
@@ -672,7 +688,7 @@ describe('resolveTelemetryConfig: a target kind other than official and test dis
     // The directive below is itself the compile-time half: if the parameter were optional or
     // had a default, the call would typecheck and the unused directive is a TS2578 error.
     // @ts-expect-error the target kind is a required parameter
-    const cfg = resolveTelemetryConfig({ endpoint: HTTPS_NAMED }, false, 0);
+    const cfg = resolveWithOptIn({ endpoint: HTTPS_NAMED }, false, 0);
     const reason = disabledReasonOrThrow(cfg);
     expect(reason.length).toBeGreaterThan(0);
   });
@@ -693,5 +709,85 @@ describe('resolveTelemetryConfig: a target kind other than official and test dis
       { seed: 20250809, numRuns: 400 },
     );
     expect(total()).toBe(0);
+  });
+});
+
+describe('resolveTelemetryConfig: the player`s opt-in opens a single-player world, and nothing else', () => {
+  it('[lpw-16.1] an opted-in local world is enabled with the build`s endpoint and jittered interval', () => {
+    const env = { endpoint: HTTPS_NAMED, intervalMs: '60000' };
+    expect(resolveWithOptIn(env, false, 0.5, 'local', true)).toEqual({
+      kind: 'enabled',
+      endpoint: HTTPS_NAMED,
+      exportIntervalMs: 63_000,
+    });
+  });
+
+  it('[lpw-16.1] an opted-in local world resolves exactly as official does, for every endpoint, interval, build mode and jitter', () => {
+    fc.assert(
+      fc.property(
+        arbEndpoint,
+        arbInterval,
+        fc.boolean(),
+        fc.double(),
+        (endpoint, intervalMs, isDev, jitter) => {
+          const env = { endpoint, intervalMs };
+          expect(resolveWithOptIn(env, isDev, jitter, 'local', true)).toEqual(
+            resolveWithOptIn(env, isDev, jitter, 'official', false),
+          );
+        },
+      ),
+      { seed: 20250809, numRuns: 500 },
+    );
+  });
+
+  it.each([
+    ['false', false],
+    ['undefined', undefined],
+    ['null', null],
+    ['the string on', 'on'],
+    ['the string true', 'true'],
+    ['the number 1', 1],
+    ['an object', {}],
+  ])('[lpw-16.1] a local world whose opt-in is %s is disabled, and no env value is read', (_label, optedIn) => {
+    let reads = 0;
+    const env: TelemetryEnv = {
+      get endpoint() {
+        reads += 1;
+        return HTTPS_NAMED;
+      },
+      get intervalMs() {
+        reads += 1;
+        return '60000';
+      },
+    };
+    const reason = disabledReasonOrThrow(
+      resolveWithOptIn(env, false, 0, 'local', optedIn as boolean),
+    );
+    expect(reason).toContain('local');
+    expect(reason).toContain('telemetry off');
+    expect(reads).toBe(0);
+  });
+
+  it('a friends server is disabled with one reason whatever the opt-in is', () => {
+    const env = { endpoint: HTTPS_NAMED };
+    const optedOut = resolveWithOptIn(env, false, 0, 'private', false);
+    const reason = disabledReasonOrThrow(optedOut);
+    expect(reason).toContain('private');
+    expect(reason).toContain('telemetry off');
+    expect(resolveWithOptIn(env, false, 0, 'private', true)).toEqual(optedOut);
+  });
+
+  it.each(ALLOWED_KINDS)('a server of kind %s is enabled whatever the opt-in is', (kind) => {
+    for (const optedIn of [true, false]) {
+      expect(
+        enabledOrThrow(resolveWithOptIn({ endpoint: HTTPS_NAMED }, false, 0, kind, optedIn)),
+      ).toEqual({ endpoint: HTTPS_NAMED, exportIntervalMs: TELEMETRY_INTERVAL_DEFAULT_MS });
+    }
+  });
+
+  it('requires the opt-in: a call that omits it does not typecheck and disables a local world', () => {
+    // @ts-expect-error the opt-in is a required parameter
+    const cfg = resolveWithOptIn({ endpoint: HTTPS_NAMED }, false, 0, 'local');
+    expect(cfg.kind).toBe('disabled');
   });
 });

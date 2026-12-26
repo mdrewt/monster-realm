@@ -1,7 +1,9 @@
 //! The world password's hash against answers another Argon2id implementation gave (Node's
 //! `crypto.argon2Sync`: 19456 KiB, 2 passes, 1 lane, a 32-byte tag), and the inputs it refuses.
+//! Then the policy exports against `shell-core`'s own answers. A `JsError` cannot be made outside
+//! wasm, so their refusals are tested through the wasm build (desktop/electron/src/core.test.ts).
 
-use crate::argon2id;
+use crate::{argon2id, content_security_policy, telemetry_origin};
 
 const PASSWORD: &[u8] = b"correct horse battery staple";
 
@@ -48,4 +50,42 @@ fn lpw_14_6_argon2id_refuses_a_salt_outside_16_to_64_bytes() {
     assert!(argon2id(PASSWORD, &[7; 15]).is_err());
     assert!(argon2id(PASSWORD, &[7; 65]).is_err());
     assert!(argon2id(PASSWORD, &[7; 64]).is_ok());
+}
+
+const WORLD: &str = "WSS://Play.Example:3000/x/";
+const ENDPOINT: &str = "HTTPS://Otlp.Example:4318/";
+
+fn world() -> shell_core::WorldOrigin {
+    shell_core::world_origin(WORLD).expect("the world's address is accepted")
+}
+
+fn endpoint() -> shell_core::TelemetryOrigin {
+    shell_core::telemetry_origin(ENDPOINT).expect("the endpoint is accepted")
+}
+
+#[test]
+fn lpw_16_4_policy_without_an_endpoint_is_the_cores() {
+    assert_eq!(
+        content_security_policy(WORLD, None).ok(),
+        Some(shell_core::content_security_policy(&world()))
+    );
+}
+
+#[test]
+fn lpw_16_4_policy_with_an_endpoint_is_the_cores_with_telemetry() {
+    assert_eq!(
+        content_security_policy(WORLD, Some(ENDPOINT.to_owned())).ok(),
+        Some(shell_core::content_security_policy_with_telemetry(
+            &world(),
+            &endpoint()
+        ))
+    );
+}
+
+#[test]
+fn lpw_16_4_telemetry_origin_is_the_cores_answer() {
+    assert_eq!(
+        telemetry_origin(ENDPOINT).ok().as_deref(),
+        Some(endpoint().as_str())
+    );
 }
