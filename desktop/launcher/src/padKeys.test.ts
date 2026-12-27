@@ -979,6 +979,27 @@ describe('pad keys: while the overlay is open', () => {
     expect(acted(page)).toBe(1);
   });
 
+  it.each([
+    ...PRESSES,
+    RIGHT,
+  ])('$button first pressed on a later read of the open overlay does nothing [sws-6.2]', async ({
+    button,
+    acted,
+  }) => {
+    const page = await launcherPage();
+    let open = false;
+    const { keys, press } = padRig(fakePad(), { overlayOpen: () => open });
+    open = true;
+    keys.poll();
+    keys.poll();
+    press(button);
+    expect(focused()).toBe('fern');
+    expect(acted(page)).toBe(0);
+    open = false;
+    press(button);
+    expect(acted(page), 'control: closed').toBe(1);
+  });
+
   it.each(
     PRESSES,
   )('$button held as the overlay closes acts only once released and pressed again [sws-6.2]', async ({

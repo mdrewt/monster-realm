@@ -393,6 +393,26 @@ test.describe('the launcher', () => {
     await launcher.reload();
     await expectOverlay(launcher, true, 'the page loaded again answers open');
   });
+
+  // The game page's address has no server: the page opens and never connects.
+  test('a launcher opened while the overlay is open answers open at its first read [sws-6.5]', async () => {
+    test.setTimeout(240_000);
+    const steam = steamRunning();
+    const running = await startApp(newUserDataDir(), steam);
+    const first = await launcherReady(running);
+    await first.locator('input[data-field="uri"]').fill('ws://127.0.0.1:9');
+    await first.locator('input[data-field="db"]').fill('nowhere');
+    await pressEnter(first);
+    const game = await gameOpens(running, first);
+    await expect
+      .poll(() => first.isClosed(), { message: 'the first launcher closes', timeout: WINDOW_MS })
+      .toBe(true);
+    await openOverlay(steam, game);
+    // The page may be gone before it answers.
+    await game.evaluate('window.close()').catch(() => undefined);
+    const next = await launcherReady(running);
+    expect(await overlayAnswer(next), 'what the new launcher answers').toBe(true);
+  });
 });
 
 // --- A world ----------------------------------------------------------------------------------
@@ -614,6 +634,19 @@ test.describe('a world', () => {
     await setButton(game, PAD_LEFT, true);
     await expectWalksWestOf(stopped, 'the fresh press walks on: no wall stopped the player');
     await setButton(game, PAD_LEFT, false);
+  });
+
+  test('a key press in the game page told that the overlay is open makes it closed until it is told again [sws-6.4]', async () => {
+    test.setTimeout(120_000);
+    const { game, steam } = world();
+    await openOverlay(steam, game);
+    await game.keyboard.press('Shift');
+    await expectOverlay(game, false, 'the page takes the overlay as closed');
+    setOverlay(steam, false);
+    // The page answers the same before and after this report: the hold gives it time to pass.
+    await expectHolds(() => overlayAnswer(game), false, 'a report of closed changes nothing');
+    await openOverlay(steam, game);
+    await closeOverlay(steam, game);
   });
 
   test('Start on the pad opens no menu while the overlay is open, and opens it once the overlay is closed [sws-6.2]', async () => {
