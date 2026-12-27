@@ -41,9 +41,10 @@ description: Writing or modifying SpacetimeDB reducers, table definitions, schem
   silently clamp.
 - Deterministic apart from table writes. No `std::net`/`std::fs`, no mutable globals,
   no `std::time` (clippy enforces this).
-- Time: `crate::marshal::now_ms(ctx)` (from `ctx.timestamp`). Randomness:
-  `ctx.random()`, mapped through a `game-core` helper such as
-  `TurnVariance::from_ctx_random`. Identity: `ctx.sender()`; never trust a client-passed
+- Time: `crate::marshal::now_ms(ctx)` (from `ctx.timestamp`). Randomness: a seed
+  from `ctx.random()`, handed to `game-core`, which draws the rolls from it (a
+  tactical battle's accuracy and variance rolls come from its stored seed through
+  `tactics::resolve::draw_rolls`). Identity: `ctx.sender()`; never trust a client-passed
   identity.
 - A reducer is a thin shell over `game-core`: read rows, call the pure rule, write
   rows. Shared checks live in `server-module/src/guards.rs`. A module writes only its

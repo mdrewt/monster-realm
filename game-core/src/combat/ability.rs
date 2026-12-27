@@ -11,10 +11,10 @@
 //! - [`apply_ability_modifiers`] — call once per turn before pre-turn action
 //!   blocking checks (enforces ongoing passives like status immunity).
 //!
-//! Both hooks are called from `resolve.rs`: `apply_ability_modifiers` in
-//! Phase 0 of `resolve_full_turn`, and `apply_entry_ability` after an attack
-//! knocks a monster out and the next conscious monster of that side switches
-//! in.
+//! No production path calls either hook. The values they produce and the
+//! moments they apply at are recorded in
+//! `docs/refactors/combat-carried-rules.md` ("Values the removed weather and
+//! ability rules produce").
 
 use serde::{Deserialize, Serialize};
 

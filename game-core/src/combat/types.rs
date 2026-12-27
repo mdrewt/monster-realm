@@ -114,12 +114,6 @@ impl BattleSide {
         &mut self.team[self.active as usize]
     }
 
-    /// `true` if any team member still has HP > 0.
-    #[must_use]
-    pub fn has_conscious_member(&self) -> bool {
-        self.team.iter().any(|m| !m.is_fainted())
-    }
-
     /// The index of the first non-fainted member that is NOT the current active.
     #[must_use]
     pub fn next_conscious_index(&self) -> Option<u32> {
@@ -131,8 +125,8 @@ impl BattleSide {
     }
 
     /// Set the active slot to `idx`, rejecting illegal swaps (reject-not-clamp).
-    /// The ONLY sanctioned mutator of `active`: makes an out-of-range or fainted active
-    /// unreachable via the resolver. Bounds is checked BEFORE the fainted index, so an
+    /// The checked way to change `active`: it never leaves `active` on an out-of-range
+    /// or fainted slot. Bounds is checked BEFORE the fainted index, so an
     /// out-of-range index can never panic-index `team[idx]`.
     /// Returns `Err(SwapError::OutOfBounds)` if `idx as usize >= team.len()`,
     /// `Err(SwapError::Fainted)` if the target is fainted, else sets `active` and returns `Ok(())`.
@@ -174,20 +168,6 @@ pub struct BattleState {
     pub weather: Option<WeatherEffect>,
 }
 
-/// What a player chooses to do on their turn.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TurnChoice {
-    Attack {
-        skill_id: u32,
-    },
-    Swap {
-        team_index: u32,
-    },
-    /// The side takes no action — used by [`resolve_full_turn`] when a status
-    /// effect blocks the side's intended choice (Paralysis, Sleep, Freeze).
-    Pass,
-}
-
 /// A discriminant for which side of the battle we refer to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SideId {
@@ -204,10 +184,13 @@ pub enum Effectiveness {
     SuperEffective,
 }
 
-/// Atomic event emitted by the battle resolver — consumed by UI and logging.
+/// Atomic event of the 1v1 rules. The status and weather rules of `combat` emit the
+/// faint, switch, battle-end, status-damage, action-blocked, status-cured,
+/// weather-damage and weather-expired variants; nothing emits `Damage`, `Miss`,
+/// `StatusApplied` or `WeatherSet`.
 ///
-/// DO NOT add `SpacetimeType` here — `BattleEvent` is transient (resolver return
-/// value only, never stored in a table). Adding it would make new variants a
+/// DO NOT add `SpacetimeType` here — `BattleEvent` is transient (a return value
+/// only, never stored in a table). Adding it would make new variants a
 /// breaking wire-format change for old clients.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,21 +213,12 @@ pub enum BattleEvent {
     Miss {
         side: SideId,
     },
-    /// A status condition was applied to the monster at `slot` on the given side this
-    /// turn (by a skill with `applies_status`). Emitted by the resolver and applied
-    /// to `BattleStatusStore` in `run_post_turn_phases` AFTER the turn's DoT step so
-    /// the newly-applied status takes effect the FOLLOWING turn.
-    ///
-    /// `slot` is `state.side_X.active` captured at emission time inside
-    /// `resolve_one_attack`. The targeted monster did not faint from THIS attack
-    /// (the `!fainted` guard ensures that), but DoT (Phase 3) or weather chip
-    /// (Phase 3.5) can subsequently faint it and trigger an auto-switch before
-    /// Phase 4.5 writes the status. Carrying the slot in the event makes the target
-    /// unambiguous; Phase 4.5 drops the write if the targeted monster is no longer
-    /// conscious.
+    /// A status condition applied to the monster at `slot` on the given side by a
+    /// skill with `applies_status`. The tactical engine reports an applied status as
+    /// `TacticalEvent::StatusApplied`.
     StatusApplied {
         side: SideId,
-        /// Team slot index of the targeted monster, captured at emission time.
+        /// Team slot index of the targeted monster.
         slot: u32,
         status: StatusEffect,
     },
@@ -276,52 +250,6 @@ pub enum BattleEvent {
     },
     /// The active weather expired (turns_remaining reached 0 after tick).
     WeatherExpired,
-}
-
-/// Injected variance for a single turn — deterministic, caller-supplied.
-///
-/// All rolls are pre-computed by the caller (server or sim-harness), then
-/// passed through so the resolver is a pure function of `(state, choices, variance)`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TurnVariance {
-    /// Damage roll for side A, must be in 85..=100.
-    pub damage_roll_a: u8,
-    /// Damage roll for side B, must be in 85..=100.
-    pub damage_roll_b: u8,
-    /// Accuracy roll for side A, must be in 0..=99.
-    pub accuracy_roll_a: u8,
-    /// Accuracy roll for side B, must be in 0..=99.
-    pub accuracy_roll_b: u8,
-    /// Determines A-goes-first on a speed tie (true = A first).
-    pub speed_tie_breaker: bool,
-}
-
-impl TurnVariance {
-    /// Derive a deterministic `TurnVariance` from a single u32 seed.
-    ///
-    /// Used by the server to convert a random u32 (from SpacetimeDB's
-    /// `ctx.random()`) into the five rolls the resolver needs. The mapping is
-    /// pure: replaying the same seed reproduces the same battle turn.
-    #[must_use]
-    pub fn from_ctx_random(seed: u32) -> TurnVariance {
-        // Splitmix64-style mixing to derive independent values from one seed.
-        let mut s = seed as u64;
-        let mut next = || -> u32 {
-            s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let mut z = s;
-            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            (z ^ (z >> 31)) as u32
-        };
-
-        TurnVariance {
-            damage_roll_a: 85 + (next() % 16) as u8,
-            damage_roll_b: 85 + (next() % 16) as u8,
-            accuracy_roll_a: (next() % 100) as u8,
-            accuracy_roll_b: (next() % 100) as u8,
-            speed_tie_breaker: next() & 1 == 1,
-        }
-    }
 }
 
 // ===========================================================================
@@ -397,23 +325,6 @@ mod tests {
         let side = make_battle_side(m.clone());
         assert_eq!(side.active_monster().species_id, m.species_id);
         assert_eq!(side.active_monster().affinity, Affinity::Water);
-    }
-
-    /// Kills: an impl of `has_conscious_member` that returns false when the
-    /// active monster has HP remaining.
-    #[test]
-    fn has_conscious_member_true_when_active_is_alive() {
-        let m = make_battle_monster(Affinity::Fire, 10, 30);
-        let side = make_battle_side(m);
-        assert!(side.has_conscious_member());
-    }
-
-    /// Kills: an impl that doesn't check the full team (only the active slot).
-    #[test]
-    fn has_conscious_member_false_when_all_fainted() {
-        let m = make_battle_monster(Affinity::Fire, 0, 30);
-        let side = make_battle_side(m);
-        assert!(!side.has_conscious_member());
     }
 
     /// Kills: an impl where `next_conscious_index` returns the active index itself.
@@ -777,21 +688,6 @@ mod tests {
         assert_eq!(ev, back);
     }
 
-    /// Kills: a serde impl where TurnVariance round-trip loses any field.
-    #[test]
-    fn turn_variance_serde_round_trip() {
-        let tv = TurnVariance {
-            damage_roll_a: 95,
-            damage_roll_b: 87,
-            accuracy_roll_a: 42,
-            accuracy_roll_b: 99,
-            speed_tie_breaker: true,
-        };
-        let s = ron::to_string(&tv).unwrap();
-        let back: TurnVariance = ron::from_str(&s).unwrap();
-        assert_eq!(tv, back);
-    }
-
     // -----------------------------------------------------------------------
     // Property tests
     // -----------------------------------------------------------------------
@@ -856,38 +752,6 @@ mod tests {
             let s = ron::to_string(&state).unwrap();
             let back: BattleState = ron::from_str(&s).unwrap();
             prop_assert_eq!(state, back);
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // Determinism contract:
-    // replaying a stored seed must reproduce the same battle turn forever.
-    // -----------------------------------------------------------------------
-
-    /// Kills: all bit-mixing and parity mutants in `from_ctx_random`.
-    /// Vectors computed with an independent Python replica; both
-    /// `speed_tie_breaker` parities are represented.
-    #[test]
-    fn from_ctx_random_known_answer_vectors() {
-        let expect = [
-            (0u32, (100u8, 89u8, 15u8, 20u8, true)),
-            (1, (86, 92, 70, 51, true)),
-            (0x1234_5678, (100, 92, 7, 85, false)),
-            (u32::MAX, (85, 89, 19, 34, false)),
-        ];
-        for (seed, want) in expect {
-            let v = TurnVariance::from_ctx_random(seed);
-            assert_eq!(
-                (
-                    v.damage_roll_a,
-                    v.damage_roll_b,
-                    v.accuracy_roll_a,
-                    v.accuracy_roll_b,
-                    v.speed_tie_breaker
-                ),
-                want,
-                "seed {seed:#x}"
-            );
         }
     }
 }

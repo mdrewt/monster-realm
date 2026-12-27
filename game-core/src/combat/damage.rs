@@ -25,11 +25,11 @@ use super::weather::WeatherEffect;
 /// Compute damage dealt by `attacker` using `skill` against `defender`,
 /// optionally scaled by the active field weather.
 ///
-/// Returns `(damage, effectiveness)` — a pair so the caller can emit
-/// `BattleEvent::Damage` with the correct effectiveness label.
+/// Returns `(damage, effectiveness)` — a pair, so the caller can report the
+/// effectiveness with the damage.
 ///
 /// # Contract
-/// - `variance` MUST be in 85..=100 (caller's responsibility; see `TurnVariance`).
+/// - `variance` MUST be in 85..=100 (the caller's job; `tactics::resolve::draw_rolls` does it).
 /// - `defender.stats.defense >= 1` (callers/boundary guarantee it; the formula
 ///   divides by it — see `battle_monster_from_row` for the trust boundary).
 /// - Returns `(0, Immune)` when effectiveness == 0.

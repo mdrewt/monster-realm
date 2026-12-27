@@ -34,13 +34,9 @@ use proptest::prelude::*;
 
 use crate::combat::ability::StatusKind;
 use crate::combat::damage::calc_damage;
-use crate::combat::resolve::resolve_turn;
 use crate::combat::type_chart::tests::make_type_chart;
 use crate::combat::type_chart::TypeChart;
-use crate::combat::types::{
-    BattleEvent, BattleMonster, BattleOutcome, BattleSide, BattleState, Effectiveness, SideId,
-    StatusEffect, TurnChoice, TurnVariance,
-};
+use crate::combat::types::{BattleMonster, BattleOutcome, Effectiveness, StatusEffect};
 use crate::content::{load_species, SkillDef, TypeRelation};
 use crate::monster::derive_stats;
 use crate::monster::types::{Affinity, EVs, IVs, Level, Nature, NatureKind, StatBlock};
@@ -1459,96 +1455,11 @@ fn a_status_lands_only_on_a_clean_surviving_hit_bt2_5() {
     );
 }
 
-/// The status the carried 1v1 `resolve_turn` applies to its defender, or `None` when it applies
-/// none: a Water attack-10 attacker uses a Fire power-20 skill applying `kind` (the same numbers
-/// as the tactics fixtures) under `chart` against a Water defender of 100 max HP at
-/// `defender_hp`, with `defender_defense` and the `prior` status.
-fn carried_status(
-    kind: StatusKind,
-    chart: &TypeChart,
-    defender_hp: u16,
-    defender_defense: u16,
-    prior: Option<StatusEffect>,
-) -> Option<StatusEffect> {
-    let attacker = BattleMonster {
-        species_id: 1,
-        affinity: Affinity::Water,
-        level: 5,
-        current_hp: 100,
-        max_hp: 100,
-        stats: stat_block(100, 10, CHIP_DEF, 50),
-        known_skill_ids: vec![1],
-        status: None,
-    };
-    let defender = BattleMonster {
-        species_id: 2,
-        current_hp: defender_hp,
-        stats: stat_block(100, 10, defender_defense, 40),
-        status: prior,
-        ..attacker.clone()
-    };
-    let mut battle = BattleState {
-        side_a: BattleSide {
-            active: 0,
-            team: vec![attacker],
-        },
-        side_b: BattleSide {
-            active: 0,
-            team: vec![defender],
-        },
-        outcome: BattleOutcome::Ongoing,
-        turn_number: 0,
-        weather: None,
-    };
-    let skill = SkillDef {
-        id: 1,
-        name: String::new(),
-        affinity: Affinity::Fire,
-        power: 20,
-        accuracy: 100,
-        pp: 10,
-        sets_weather: None,
-        applies_status: Some(kind),
-    };
-    let variance = TurnVariance {
-        damage_roll_a: 100,
-        damage_roll_b: 100,
-        accuracy_roll_a: 0,
-        accuracy_roll_b: 0,
-        speed_tie_breaker: true,
-    };
-    resolve_turn(
-        &mut battle,
-        TurnChoice::Attack { skill_id: 1 },
-        TurnChoice::Pass,
-        &[skill],
-        chart,
-        &variance,
-    )
-    .into_iter()
-    .find_map(|e| match e {
-        BattleEvent::StatusApplied {
-            side: SideId::SideB,
-            status,
-            ..
-        } => Some(status),
-        _ => None,
-    })
-}
-
-/// The status the carried resolver applies on a clean chip hit (live chart, 100 HP, no prior).
-fn carried_status_for(kind: StatusKind) -> StatusEffect {
-    carried_status(kind, &chart(), 100, CHIP_DEF, None)
-        .expect("the carried resolver applies the status on a clean hit")
-}
-
-/// BT2.5 (desync guard): the tactics status gate and the carried 1v1 resolver AGREE on whether
-/// a status lands, driven with the same numbers — both apply Burn on a clean surviving hit, and
-/// NEITHER applies one on an immune hit (hand-built immune chart), on a KO (3 HP, lethal
-/// defence), or onto a defender that already has a status. The tactics result also equals the
-/// literal expected status of each case.
-/// Kills: a tactics gate that drifts from M14 on any of the three negatives (e.g. a status
-/// applied on an immune hit, onto a fainting target, or stacked over Poison).
+/// BT2.5: the status a tactics hit announces equals the literal expected status of each case —
+/// Burn on a clean surviving hit, and none on an immune hit (hand-built immune chart), on a KO
+/// (3 HP, lethal defence), or onto a defender that already has a status.
+/// Kills: a gate that announces no status on the clean hit, or announces one on an immune hit,
+/// onto a fainting target, or stacked over Poison.
 #[test]
 fn the_status_gate_agrees_with_the_carried_resolver_bt2_5() {
     let burn = SkillTactics {
@@ -1578,7 +1489,6 @@ fn the_status_gate_agrees_with_the_carried_resolver_bt2_5() {
         ),
     ];
     for (name, ch, hp, defense, prior, want) in cases {
-        let carried = carried_status(StatusKind::Burn, ch, hp, defense, prior);
         let (_, events) = status_after(
             burn.clone(),
             water(100, defense, 40, vec![]),
@@ -1591,16 +1501,14 @@ fn the_status_gate_agrees_with_the_carried_resolver_bt2_5() {
             TacticalEvent::StatusApplied { unit: 2, status } => Some(*status),
             _ => None,
         });
-        assert_eq!(carried, want, "carried, {name}");
-        assert_eq!(tactics, carried, "tactics vs carried, {name}");
         assert_eq!(tactics, want, "tactics, {name}");
     }
 }
 
-/// BT2.5 (plan A10): the status a tactics hit applies is the carried M14 one for every
-/// `StatusKind` — pinned by executing the carried public `resolve_turn` — and Sleep arrives
-/// with 3 turns remaining. The unit's status and the event also equal a literal table.
-/// Kills: a re-stated mapping that drifts from the carried one; Sleep with 1 or 2 turns.
+/// BT2.5: for every `StatusKind`, the status a clean tactics hit leaves on the unit and the one
+/// its `StatusApplied` event carries both equal a literal table, in which Sleep arrives with 3
+/// turns remaining.
+/// Kills: a kind mapped to another kind's effect; Sleep with 1 or 2 turns.
 #[test]
 fn an_applied_status_is_the_carried_m14_status_bt2_5() {
     let kinds = [
@@ -1614,22 +1522,12 @@ fn an_applied_status_is_the_carried_m14_status_bt2_5() {
         (StatusKind::Freeze, StatusEffect::Freeze),
     ];
     for (kind, want) in kinds {
-        let carried = carried_status_for(kind);
         let skill = SkillTactics {
             applies_status: Some(kind),
             ..light(10, Affinity::Fire, melee())
         };
         let mut st = versus(skill, water(100, CHIP_DEF, 40, vec![]), 100);
         let out = strike(&mut st, &chart());
-        assert_eq!(unit_of(&st, 2).status, Some(carried), "{kind:?}");
-        assert!(
-            out.events.contains(&TacticalEvent::StatusApplied {
-                unit: 2,
-                status: carried,
-            }),
-            "{kind:?}: {:?}",
-            out.events
-        );
         assert_eq!(unit_of(&st, 2).status, Some(want), "{kind:?} vs the table");
         assert!(
             out.events.contains(&TacticalEvent::StatusApplied {
@@ -1640,10 +1538,6 @@ fn an_applied_status_is_the_carried_m14_status_bt2_5() {
             out.events
         );
     }
-    assert_eq!(
-        carried_status_for(StatusKind::Sleep),
-        StatusEffect::Sleep { turns_remaining: 3 }
-    );
 }
 
 // ===========================================================================

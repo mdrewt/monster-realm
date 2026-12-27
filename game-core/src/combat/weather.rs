@@ -163,8 +163,7 @@ fn weather_chip_amount(max_hp: u16) -> u16 {
 }
 
 /// Apply per-turn weather chip damage (Sandstorm/Hail end-of-turn DoT) for
-/// both active monsters. Called by `resolve_full_turn` after the post-turn
-/// status DoT phase.
+/// both active monsters.
 ///
 /// Only `Sandstorm` and `Hail` deal chip damage. `Rain` and `Sun` have no
 /// end-of-turn damage (their effect is on attack modifiers via
@@ -264,8 +263,7 @@ pub fn apply_weather_damage(state: &mut BattleState, events: &mut Vec<BattleEven
 /// Advance the weather by one turn, emitting [`BattleEvent::WeatherExpired`]
 /// if the weather expires this turn.
 ///
-/// Called at the end of `resolve_full_turn`, after status tick. No-op when
-/// `state.weather` is `None`.
+/// No-op when `state.weather` is `None`.
 pub fn tick_weather(state: &mut BattleState, events: &mut Vec<BattleEvent>) {
     let remaining = match &mut state.weather {
         None => return,

@@ -1400,27 +1400,16 @@ pub mod recruit_hardening {
     }
 
     // ---------------------------------------------------------------------------
-    // FINDING 7 (MED): The on-fail wild counterattack creates a grinding exploit.
+    // FINDING 7 (MED): The recruit formula carries no attempt limit.
     //
-    // A failed recruit attempt consumes the turn, and the wild acts on its own turn.
-    // A player can:
-    //   1. Weaken the wild to near-0 HP for ~100% recruit chance.
-    //   2. Call attempt_recruit repeatedly.
-    //   3. On each failure, the wild strikes back.
-    //   4. If the player's active is tanky enough, this creates an infinite retry loop
-    //      as long as the player's monster doesn't faint.
-    //
-    // This is an "infinite turns" exploit that lets a player:
-    //   - Repeatedly attempt to recruit while healing (if heal_party is available between attempts)
-    //   - Or simply spam attempts on a near-dead wild knowing each failure just advances the turn.
-    //
-    // The wild can faint the player's monsters, but a max-HP team vs a 1-HP wild
-    // is essentially free retries.
-    //
+    // `recruit_chance` is a pure per-mille formula over the wild's max HP and current HP,
+    // its base rate and the bait bonus. It takes no attempt count, so the same inputs give
+    // the same chance on every attempt: a near-dead wild keeps its high chance however many
+    // attempts have failed.
     // ---------------------------------------------------------------------------
 
-    /// FINDING 7: A 1-HP wild can be attempt_recruited indefinitely if the player
-    /// is tanky. The recruit chance at 1/max_hp approaches MISSING_HP_FACTOR.
+    /// FINDING 7: a wild at 1 of 100 max HP, with no base rate and no bait, has a recruit
+    /// chance of 495 per mille, just under MISSING_HP_FACTOR.
     #[test]
     fn near_dead_wild_recruit_chance_is_near_max_factor() {
         // Wild at 1 HP out of 100 max:
@@ -1432,10 +1421,9 @@ pub mod recruit_hardening {
          with ~50% chance each attempt, expected ~2 tries to succeed; \
          but there's NO attempt limit — a player can spam recruit_attempt until it lands"
         );
-        // INVARIANT (grinding residual): there is NO per-battle
-        // attempt cap. At MISSING_HP_FACTOR=500 a 0-HP wild sits at 50% + base + bait,
-        // so even ~50% per attempt means a tanky party vs a 1-HP wild WILL eventually
-        // recruit (each failed attempt just advances the turn).
+        // INVARIANT (grinding residual): the formula carries no attempt cap. At
+        // MISSING_HP_FACTOR = 500 a 0-HP wild sits at 50% plus base rate plus bait,
+        // up to 100%.
     }
 
     // NOTE: FINDING 8 (battle_wild orphan rows on non-recruit battle end) was CUT:
