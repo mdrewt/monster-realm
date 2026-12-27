@@ -1254,9 +1254,9 @@ the revision and clears both confirms. A confirm is refused when either offer is
 the side would own no monster afterwards, and no other soft-lock check exists. A player in an
 ongoing battle can neither open nor confirm a trade, and no trade completes while either side is in
 one; editing and cancelling stay allowed. The other side's battle is never told: an open with a
-player in a battle succeeds, and a confirm it holds up only clears that side's confirm. A received
-monster takes the receiver's lowest free party slot, else Storage; the receiver's party size never
-refuses a trade.
+player in a battle succeeds, and so does a confirm it holds up, which records the caller's side and
+clears the other's. A received monster takes the receiver's lowest free party slot, else Storage;
+the receiver's party size never refuses a trade.
 
 **Why.** The operator's trade-scope ruling (monster-realm #585): all three asset classes,
 face-to-face initiation, one active trade per pair, no one-sided gifts, simple soft-lock guards
@@ -1336,8 +1336,9 @@ changes the worksheet and this entry together.
 
 **Decision.** The battle table is private; participants read it through an owner-scoped
 view. Everything a battle must block checks both battle roles through the shared guards: a
-per-player predicate (movement, guest claims and the other player actions), or, for evolution
-and a trade side, a per-monster one. A battle start keeps what each battler has accepted, in its
+per-player predicate (movement, guest claims, opening and confirming a trade, and the other player
+actions), or, for evolution, a per-monster one; a trade side's offered monsters are asked that one
+too. A battle start keeps what each battler has accepted, in its
 private walk state and sequence guard, and sets a lock allowance of `MAX_INPUTS_IN_FLIGHT` minus
 the moves the battler has accepted that begin after the start, never below 0
 (`game_core::lock_allowance`). During the battle `enqueue_move` admits that many more inputs, each
