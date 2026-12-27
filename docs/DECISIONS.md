@@ -3103,10 +3103,9 @@ registered in that page's part. A handler nothing else reads is built directly a
 `ipcMain.handle` line, and the line names the arguments it passes on and asks its own page's caller
 check. A handler two pages share, or one an app event reads, is built in `main` and handed to each
 part that uses it, as the worlds handlers are; each page still has a channel and a line of its own,
-and the handler is told whether its caller is its page. The other layers a function is written in
-(`bridge.ts`, `channels.ts`, the two preloads, `bridgeHandlers.ts`, the client's `shellHost.ts`) and
-the Tauri app's commands keep their shape. `docs/refactors/desktop-bridge.md` lists the slice that
-brings the code to this shape.
+and the handler is told whether its caller is its page. The other layers a function is written
+in, and the Tauri app's commands, keep their shape. `docs/refactors/desktop-bridge.md` lists the
+slice that brings the code to this shape.
 
 **Why.** The registrations are where the shell decides which page may ask its main process for
 what: a link to open, a file to write, an account token, a world's ticket, a world to create or
@@ -3121,12 +3120,14 @@ listener's behalf: with the check taken out a listener only renames its argument
 author passes the handler itself. A registration that answers two pages on one channel, or a
 handler that asks `senderIs` itself in place of being told. A record of channels for each bridge
 type, with `main` registering from an object checked against it: a loop and a mapped type in place
-of statements that read at sight, to refuse a slip the compiler mostly refuses already (a channel
-imported and never registered). A list of the places in a document as the remedy: nothing holds the
-next author to it. Functions for the opening statements or the app events, the page parts in a
-module of their own, and the account session or a handler as a module-level binding: none brings a
-function's lines together, and the last two change what owns state. A type that ties `ShellHost` to
-`ShellBridge`: the two differ on purpose in what a member answers.
+of statements that read at sight, to refuse a channel with no registration. The compiler refuses
+that already where `main.ts` imports the channel; where only a preload does, the function fails at
+its first call. A list of the places in a document as the remedy: nothing holds the next author to
+it. Functions for the opening statements or the app events: they bring no function's lines
+together. The page parts in a module of their own: a move, which would have to be handed, or
+export, the module-level bindings they read. The account session or a handler as a module-level
+binding: it changes what owns state. A type that ties `ShellHost` to `ShellBridge`: the two differ
+on purpose in what a member answers.
 
 It amends no recorded decision. "Code leaves `client/src/main.ts` into owner modules under
 `client/src/shell/`; `main.ts` stays the composition root" is the client's, and is not extended to

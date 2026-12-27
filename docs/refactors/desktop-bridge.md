@@ -24,7 +24,7 @@ layer above has a verb and this one does not.
 | `desktop/electron/src/channels.ts` | Seventeen exported string constants, one for each function. | None. A constant no file imports is no error. |
 | `launcherPreload.ts`, `gamePreload.ts` | One line for each function: `ipcRenderer.invoke` of its channel with the arguments the line names. `gamePreload.ts` writes `worldTicket` only where the build constant `__MR_WORLD_TICKETS__` is true, and it also hands the page its shell document. | The object is annotated with its bridge type: the compiler refuses a required member left out, a member the type lacks that is written in the literal itself, and a parameter of a conflicting type. It accepts an optional member left out (`worlds`, `official`, `telemetry`, `friends`, `accountToken`, `worldTicket`), a member written through a spread, as `worldTicket` is, under any name, and a line that names fewer arguments than its type (each tried on a scratch copy). |
 | `bridgeHandlers.ts` | `senderIs`, and a factory for each handler or group of handlers: `openExternalHandler`, `saveFileHandler`, `openWorldHandler`, `officialHandlers` (two verbs), `accountTokenHandler`, `worldTicketHandler` (with `worldTicketName` and `namingReady`), `worldsHandlers` (ten verbs, and `working` and `idle`, which the quit reads). A handler takes `trusted: boolean` first and each value the page sent as `unknown`. | None to the channel. Each factory has a `describe` of its own in `bridgeHandlers.test.ts`, which calls the handler directly. |
-| `main` in `main.ts` | Each handler's construction from a literal of its dependencies, and one `ipcMain.handle` line for each channel (1.2). | The compiler checks the line's call of the handler against the handler's parameters, and it refuses a channel that `main.ts` imports and never reads (`noUnusedLocals`), so a line removed fails `just desktop-test` (tried). Nothing checks that a channel no file imports has a line, that a line calls its own channel's handler, or that it asks `fromGame` or `fromLauncher` (1.4). |
+| `main` in `main.ts` | Each handler's construction from a literal of its dependencies, and one `ipcMain.handle` line for each channel (1.2). | The compiler checks the line's call of the handler against the handler's parameters, and it refuses a channel that `main.ts` imports and never reads (`noUnusedLocals`), so a line removed fails `just desktop-test` (tried). Nothing checks that a channel `main.ts` does not import has a line, even where a preload invokes it (tried), that a line calls its own channel's handler, or that it asks `fromGame` or `fromLauncher` (1.4). |
 | `client/src/platform/shellHost.ts` (a game-page verb only) | `ShellHost`: the four verbs as optional functions that answer `unknown`. `VERBS`: the four names. `readShellHost`: copies from the page global each name of `VERBS` that is an own function there. | None to `ShellBridge`: the two interfaces are in two packages and nothing compares their members. A name in `VERBS` that `ShellHost` lacks does not compile; a member of `ShellHost` that `VERBS` lacks compiles and is never read. `shellHost.test.ts` asserts the four names as literal lists. |
 
 A verb is written in four more places that the spec section does not count as layers:
@@ -38,10 +38,10 @@ A verb is written in four more places that the spec section does not count as la
   `__MR_WORLDS__` into the main process and `__MR_WORLD_TICKETS__` into the game preload.
 - **The key lists four end-to-end assertions hold.** `desktop/e2e/shell.spec.ts` reads
   `Object.keys(__MR_SHELL_HOST__)` as `['accountToken', 'openExternal', 'saveFile']` once and
-  `Object.keys(__MR_LAUNCHER__)` as `['openWorld', 'worlds', 'official']` twice under Electron,
-  and `desktop/e2e/steam.spec.ts` reads the game page's as those three and `worldTicket` in a
-  build with world tickets. A member added at the top level of either bridge changes at least
-  one, and a game-page verb changes one in each file. A member of `worlds`, `friends` or
+  `Object.keys(__MR_LAUNCHER__)` as `['openWorld', 'worlds', 'official']` twice under Electron, and
+  `desktop/e2e/steam.spec.ts` reads the game page's as those three and `worldTicket` in a build with
+  world tickets. A member added at the top level of either bridge changes at least one, and a
+  game-page verb every build has changes one in each file. A member of `worlds`, `friends` or
   `official` changes none.
 - **`docs/refactors/desktop-shells.md`**, whose sections 3.2 and 4 list the launcher's bridge as
   `openWorld` and the game page's as `openExternal` and `saveFile`: three of the seventeen.
@@ -444,14 +444,13 @@ other verbs' constructions between them. The two halves were compiled apart, not
 
 ## 3. The two commits and the keyboard verb, sketched twice
 
-Each change to the chain as it landed, then as it would land on each shape of section 2. "Sites"
-are separate places in production code under `desktop/`, and in `client/src/platform/shellHost.ts`,
-that the verb itself is written in. What the feature behind the verb needs elsewhere (the account
+Each change to the chain as it landed, then as it would land on each shape of section 2. "Sites" are
+separate places in production code under `desktop/`, and in `client/src/platform/shellHost.ts`, that
+the verb itself is written in. What the feature behind the verb needs elsewhere (the account
 session, a world's certificate, a stored setting) lands as it landed in every shape, and is not
-counted. One
-file's edits to one thing count once: the three places `worldsHandlers` names a verb are one site.
-Each verb also adds its channel's name to the import list of `main.ts` and of one preload; under
-(c) those two edits go, because the files import the record.
+counted. One file's edits to one thing count once: the three places `worldsHandlers` names a verb
+are one site. Each verb also adds its channel's name to the import list of `main.ts` and of one
+preload; under (c) those two edits go, because the files import the record.
 
 ### 3.1 rb-176 (`5095cebd`): the game page's `worldTicket`
 
@@ -658,12 +657,13 @@ counted, which favours (c) slightly (section 3); and the count is generous to
 **Corrections made after the scores, by review.** The judge read sections 1 to 3 without them. The
 compiler refuses a channel that `main.ts` imports and does not register, so a line removed is caught
 without a test (1.1, 1.3, 3.1): the tie remedy (c) adds is narrower than the judge was told, which
-bears against (c). A preload's line may name fewer arguments than its type, and a member written
-through a spread is not checked (1.1): no remedy changes either. Only a member at a bridge's top
-level changes a key list (1.1, 2.1). The gate's secret scan reads these files (1.3). One order
-inside `main` would be caught by the specs, though none names it (1.4). Under (b) a line that asks
-the other page's caller check does not compile, which 2.2 as the judge read it did not say: that
-favours (b). None of these favours a remedy that scored below (b), and nothing was scored again.
+bears against (c). A new channel that `main.ts` never imports is still caught only by (c). A
+preload's line may name fewer arguments than its type, and a member written through a spread is not
+checked (1.1): no remedy changes either. Only a member at a bridge's top level changes a key list
+(1.1, 2.1). The gate's secret scan reads these files (1.3). One order inside `main` would be caught
+by the specs, though none names it (1.4). Under (b) a line that asks the other page's caller check
+does not compile, which 2.2 as the judge read it did not say: that favours (b). None of these
+favours a remedy that scored below (b), and nothing was scored again.
 
 **One part dropped after the scores.** The sketch the judge scored (2.2) has a fifth part,
 `holdQuit`, with the quit's two flags as its locals. `stopping` and `stopped` are the only `let`
@@ -720,7 +720,7 @@ owner, of the module's or of `main`'s.
 | --- | --- |
 | `main` | **Slice 1** reshapes it into the outline of 2.2. Its three opening runs and its three app events are left alone as statements (section 4). |
 | `bridge.ts` | Left alone. It is the first layer and the contract between a page and a shell; an optional member is how a shell that lacks a verb is typed. |
-| `channels.ts` | Left alone: seventeen constants, one for each function. The record that would tie a channel to its registration is remedy (c), which scored last. What checks that a channel has a registration stays the compiler's error for an import never read, and the end-to-end test that calls the verb. |
+| `channels.ts` | Left alone: seventeen constants, one for each function. The record that would tie a channel to its registration is remedy (c), which scored last. What checks that a channel has a registration stays the compiler's error for an import `main.ts` never reads, and the end-to-end test that calls the verb. |
 | `launcherPreload.ts`, `gamePreload.ts` | Left alone: each line passes on the arguments it names and nothing else, which is the boundary. What the compiler does not hold a line to (1.1) is a finding (section 9), and no remedy scored here changes it. |
 | `bridgeHandlers.ts` | Left alone: each factory already has one member for each verb, and a handler's checks are the boundary. `worldsHandlers` and its sibling factories are not lifted apart: their methods share closures (`inFlight`, `listed`, `closed`, `act`) that would then pass through every one. |
 | `shellHost.ts`: `ShellHost`, `VERBS` | Left alone (section 7 says why no type ties them to `ShellBridge`). |
@@ -757,7 +757,7 @@ owner, of the module's or of `main`'s.
 
 | The change | Where it is written |
 | --- | --- |
-| A verb of one page, whose handler nothing else reads | Its type in `bridge.ts`; for the game page also `ShellHost`, `VERBS` and the port that calls it. Its channel in `channels.ts`. Its line in that page's preload. Its handler's factory in `bridgeHandlers.ts`, or in a module of its own where it holds something of another module's (the Steam keyboard), told `trusted` first either way. In `gameBridge` or `launcherBridge`: its construction, and directly under it its `ipcMain.handle` line, which names what it passes on and asks that page's caller check. For a member at the bridge's top level, the key lists in `desktop/e2e/shell.spec.ts` and, for the game page, `desktop/e2e/steam.spec.ts`. |
+| A verb of one page, whose handler nothing else reads | Its type in `bridge.ts`; for the game page also `ShellHost`, `VERBS` and the port that calls it. Its channel in `channels.ts`. Its line in that page's preload. Its handler's factory in `bridgeHandlers.ts`, or in a module of its own where it holds something of another module's (the Steam keyboard), told `trusted` first either way. In `gameBridge` or `launcherBridge`: its construction, and directly under it its `ipcMain.handle` line, which names what it passes on and asks that page's caller check. For a member at the bridge's top level, the key lists in `desktop/e2e/shell.spec.ts` and, for the game page, `desktop/e2e/steam.spec.ts` (that one alone for a verb only a build with world tickets has). |
 | A verb whose handler two pages share, or an app event reads | The handler is built in `main`'s outline and handed to each part that registers it, as `worlds` is. Each page has a channel and a line of its own. The same holds for a closure a second part comes to need, such as `worldBusy`. |
 | A verb of `worlds` | Its member in `worldsHandlers`, its dependencies in `listedWorlds`, its line in `launcherBridge`. |
 | A verb a preload answers itself (the overlay's state) | No line in either page's part. Its state is wired where the main process produces it (for the overlay, the Steam run of `main`) and where a window is created (`openGame`, `openLauncher`). |
@@ -841,10 +841,10 @@ slice it names is built.
   none of the five slices that added a verb edited `desktop-shells.md`, which still lists three
   functions of seventeen. (That was found after the scoring; it counts against (a), so it does not
   change the order.) The game page's list is corrected by the overlay slice, which is told to.
-- **Remedy (c), the records, alone or with (b).** The tie is real and narrow: the compiler
-  already refuses a channel imported and not registered. Its cost is a loop and a mapped type in
-  a file no unit test imports, in place of seventeen statements that read at sight, with an
-  exception to write for the first verb a preload answers itself.
+- **Remedy (c), the records, alone or with (b).** The tie is real: the compiler already refuses a
+  channel `main.ts` imports and does not register, and not one that only a preload imports. Its cost
+  is a loop and a mapped type in a file no unit test imports, in place of seventeen statements that
+  read at sight, with an exception to write for the first verb a preload answers itself.
 - **A helper that hands a handler whatever the page sent**, or one that asks the caller check on
   every listener's behalf and hands on `trusted`. With the check taken out, a listener would only
   rename its arguments and the next author would pass the handler itself. The section fixes both.
