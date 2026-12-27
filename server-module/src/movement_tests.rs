@@ -573,6 +573,7 @@ mod nh {
             run_open: false,
             event_debt: 0,
             event_debt_at_ms: 0,
+            tile_slot_start_ms: 0,
         }
     }
 
@@ -5317,6 +5318,7 @@ mod nh {
             tile_y: y,
             facing,
             ready_at_ms: 0,
+            tile_slot_start_ms: 0,
         }
     }
 
@@ -10402,6 +10404,7 @@ mod nh {
             fx.run_as_at(a(), at(T0 + 100), |ctx| save_last_position(ctx, a(), 1));
             let want = crate::schema::LastPosition {
                 ready_at_ms: T0 + 600,
+                tile_slot_start_ms: T0 + 400,
                 ..sr11_saved(a(), zone, warp.from.x, warp.from.y, dir)
             };
             assert!(
@@ -10681,6 +10684,7 @@ mod nh {
                 run_open: false,
                 event_debt: 0,
                 event_debt_at_ms: 0,
+                tile_slot_start_ms: slot_start,
                 ..intent(eid, 0)
             });
             q.conv.seed(&qf5_conversation(CONV_OWNER, CONV_NPC));
@@ -10753,6 +10757,616 @@ mod nh {
                     start,
                     "tick at {now}: pinned"
                 );
+            }
+        }
+
+        // --- the start of the latest slot that changed the tile -----------------------
+
+        mod tile_slot {
+            use super::*;
+
+            /// The tile time the walkers are seeded with: equal to no other seeded time.
+            const TILE_AT: i64 = T0 - 777;
+
+            /// [`walker`] on `p` of zone 0 facing `d`, its tile last changed at [`TILE_AT`] and
+            /// its latest slot a turn that ends at T0 + 30.
+            fn turned_walker(w: &World<'_>, p: TilePos, d: Direction) {
+                walker(w, 0, p, d, idle());
+                w.set_intent(MoveIntent {
+                    tile_slot_start_ms: TILE_AT,
+                    ..seeded(
+                        0,
+                        p,
+                        d,
+                        (T0 - 120, game_core::TURN_MS, Some(MoveKind::Turn(d))),
+                    )
+                });
+            }
+
+            /// `input` accepted at T0 from [`turned_walker`] on `p` facing `d`: the written row,
+            /// its slot checked to start at T0 + 30.
+            fn after(p: TilePos, d: Direction, input: MoveInput) -> MoveIntent {
+                let fx = fixture();
+                let w = world(&fx);
+                turned_walker(&w, p, d);
+                let r = accepted(&fx, &w, input);
+                assert_eq!(
+                    r.slot_start_ms,
+                    T0 + 30,
+                    "PRECONDITION: {input:?} starts at the end of the turn before it"
+                );
+                r
+            }
+
+            /// Every step records its own slot's start: the first at the accept, the held one
+            /// after it 200 ms later.
+            #[test]
+            fn each_step_records_its_slot_start_as_the_tile_time_rb171_c2_1() {
+                let (p, d) = plain_run(2);
+                let fx = fixture();
+                let w = world(&fx);
+                walker(&w, 0, p, d, idle());
+                assert_eq!(step(&fx, MoveInput::Step(d), 1, T0), Ok(()));
+                assert_eq!(row(&w).tile_slot_start_ms, T0, "the first step");
+                assert_eq!(step(&fx, MoveInput::Step(d), 2, T0), Ok(()));
+                assert_eq!(row(&w).tile_slot_start_ms, T0 + 200, "the held step");
+            }
+
+            /// A press of the faced direction that steps records its slot's start.
+            #[test]
+            fn a_press_that_steps_records_its_slot_start_as_the_tile_time_rb171_c2_1() {
+                let (p, d) = plain_run(1);
+                let r = after(p, d, MoveInput::Face(d));
+                assert_eq!(
+                    (r.pos, r.tile_slot_start_ms),
+                    (Some(p.step(d)), T0 + 30),
+                    "one tile on, dated at the slot start"
+                );
+            }
+
+            /// A jump onto the next tile records its slot's start.
+            #[test]
+            fn a_jump_onto_the_next_tile_records_its_slot_start_rb171_c2_1() {
+                let (p, d) = plain_run(1);
+                let r = after(p, d, MoveInput::Jump);
+                assert_eq!(
+                    (r.pos, r.tile_slot_start_ms),
+                    (Some(p.step(d)), T0 + 30),
+                    "one tile on, dated at the slot start"
+                );
+            }
+
+            /// A turn leaves the tile time as it was.
+            #[test]
+            fn a_turn_leaves_the_tile_time_rb171_c2_1() {
+                let (p, d) = plain_run(1);
+                let r = after(p, d, MoveInput::Face(opposite(d)));
+                assert_eq!((r.pos, r.tile_slot_start_ms), (Some(p), TILE_AT));
+            }
+
+            /// A step into a wall and a press into a wall leave the tile time as it was.
+            #[test]
+            fn a_bump_leaves_the_tile_time_rb171_c2_1() {
+                let (p, d) = bump_spot();
+                for input in [MoveInput::Step(d), MoveInput::Face(d)] {
+                    let r = after(p, d, input);
+                    assert_eq!(
+                        (r.pos, r.prev_kind, r.tile_slot_start_ms),
+                        (Some(p), Some(MoveKind::Bump(d)), TILE_AT),
+                        "{input:?}"
+                    );
+                }
+            }
+
+            /// A jump that a wall keeps in place leaves the tile time as it was.
+            #[test]
+            fn a_jump_in_place_leaves_the_tile_time_rb171_c2_1() {
+                let (p, d) = bump_spot();
+                let r = after(p, d, MoveInput::Jump);
+                assert_eq!(
+                    (r.pos, r.prev_kind, r.tile_slot_start_ms),
+                    (Some(p), Some(MoveKind::Jump), TILE_AT)
+                );
+            }
+
+            /// Two steps and two turns accepted at T0 keep the second step's start as the tile
+            /// time while the latest slot is the second turn's.
+            #[test]
+            fn a_step_step_turn_turn_chain_keeps_the_second_steps_start_rb171_c2_1() {
+                let (p, d) = plain_run(2);
+                let fx = fixture();
+                let w = world(&fx);
+                walker(&w, 0, p, d, idle());
+                let chain = [
+                    MoveInput::Step(d),
+                    MoveInput::Step(d),
+                    MoveInput::Face(opposite(d)),
+                    MoveInput::Face(d),
+                ];
+                for (input, seq) in chain.into_iter().zip(1u64..) {
+                    assert_eq!(step(&fx, input, seq, T0), Ok(()), "input {seq}");
+                }
+                let r = row(&w);
+                assert_eq!(
+                    (r.pos, r.tile_slot_start_ms, r.slot_start_ms, r.prev_kind),
+                    (
+                        Some(ahead(p, d, 2)),
+                        T0 + 200,
+                        T0 + 550,
+                        Some(MoveKind::Turn(d))
+                    )
+                );
+            }
+
+            /// Four turns at once and then one every 150 ms keep the latest slot 450 ms ahead of
+            /// every accept, and the tile time at the step before them.
+            #[test]
+            fn turning_every_150_ms_never_moves_the_tile_time_rb171_c2_1() {
+                let (p, d) = plain_run(1);
+                let fx = fixture();
+                let w = world(&fx);
+                walker(&w, 0, p, d, idle());
+                assert_eq!(step(&fx, MoveInput::Step(d), 1, T0), Ok(()));
+                let from = T0 + 5_000;
+                let mut seq = 1u64;
+                let mut turn = |now: i64| {
+                    seq += 1;
+                    let to = if seq % 2 == 0 { opposite(d) } else { d };
+                    assert_eq!(step(&fx, MoveInput::Face(to), seq, now), Ok(()), "{seq}");
+                };
+                for _ in 0..3 {
+                    turn(from);
+                }
+                for k in 0..=20 {
+                    let now = from + k * game_core::TURN_MS;
+                    turn(now);
+                    let r = row(&w);
+                    assert_eq!(
+                        (r.pos, r.tile_slot_start_ms, r.slot_start_ms),
+                        (Some(p.step(d)), T0, now + 450),
+                        "turn {k} of the stream"
+                    );
+                }
+            }
+
+            /// The first input on a row with no walk state starts from the `character` row's
+            /// move start: a turn keeps that time as the tile time, a step records its own.
+            #[test]
+            fn the_first_input_takes_the_tile_time_from_the_character_row_rb171_c2_1() {
+                const PUBLISHED_AT: i64 = T0 - 4_000;
+                let (p, d) = plain_run(1);
+                for (input, want) in [
+                    (MoveInput::Face(opposite(d)), PUBLISHED_AT),
+                    (MoveInput::Step(d), T0),
+                ] {
+                    let fx = fixture();
+                    let w = world(&fx);
+                    w.join(
+                        a(),
+                        1,
+                        Character {
+                            tile_x: p.x,
+                            tile_y: p.y,
+                            facing: d,
+                            move_started_at_ms: PUBLISHED_AT,
+                            ..character(1, ActionState::Idle)
+                        },
+                    );
+                    assert_eq!(row(&w).pos, None, "PRECONDITION: no walk state");
+                    let r = accepted(&fx, &w, input);
+                    assert_eq!(
+                        (r.slot_start_ms, r.tile_slot_start_ms),
+                        (T0, want),
+                        "{input:?}"
+                    );
+                }
+            }
+
+            /// A warp taken in the call of its step leaves that step's slot start as the tile
+            /// time in the zone arrived in.
+            #[test]
+            fn a_warp_arrival_in_the_call_keeps_the_warp_steps_start_rb171_c2_1() {
+                let (zone, warp, start, dir) = sr10_warp();
+                let fx = fixture();
+                let w = world(&fx);
+                // The previous step in the same direction ends at T0 + 150.
+                walker(
+                    &w,
+                    zone,
+                    start,
+                    dir,
+                    (T0 - 50, 200, Some(MoveKind::Step(dir))),
+                );
+                assert_eq!(step(&fx, MoveInput::Step(dir), 1, T0), Ok(()));
+                let r = row(&w);
+                assert_eq!(
+                    (r.pos, r.zone_id, r.tile_slot_start_ms),
+                    (Some(warp.to_tile), warp.to_zone, T0 + 150)
+                );
+            }
+
+            /// A pending warp taken by the tick leaves its step's slot start as the tile time in
+            /// the zone arrived in.
+            #[test]
+            fn a_warp_arrival_by_the_tick_keeps_the_warp_steps_start_rb171_c2_1() {
+                let fx = fixture();
+                let w = world(&fx);
+                let (zone, warp, _) = deferred_warp(&fx, &w);
+                tick(&fx, zone, T0 + 250);
+                let r = row(&w);
+                assert_eq!(
+                    (r.pos, r.zone_id, r.tile_slot_start_ms),
+                    (Some(warp.to_tile), warp.to_zone, T0 + 400)
+                );
+            }
+
+            /// The tick that applies a relocation pulls a tile time ahead of it back to its own
+            /// time and leaves a past one.
+            #[test]
+            fn a_relocation_leaves_no_tile_time_ahead_of_the_tick_rb171_c2_1() {
+                let (p, d) = plain_run(1);
+                for (tile_at, want) in [(T0 + 400, T0), (T0 - 100, T0 - 100)] {
+                    let fx = fixture();
+                    let w = world(&fx);
+                    walker(&w, 0, p, d, idle());
+                    w.set_intent(MoveIntent {
+                        slot_start_ms: T0 + 400,
+                        slot_dur_ms: 200,
+                        prev_kind: Some(MoveKind::Step(d)),
+                        tile_slot_start_ms: tile_at,
+                        pending_relocation: wo_request(),
+                        ..seeded(0, p, d, idle())
+                    });
+                    tick(&fx, 0, T0);
+                    let r = row(&w);
+                    assert_eq!(
+                        (r.pending_relocation, r.pos),
+                        (None, Some(TilePos { x: 8, y: 3 })),
+                        "PRECONDITION: the tick applied the relocation"
+                    );
+                    assert_eq!(r.tile_slot_start_ms, want, "tile time {tile_at}");
+                }
+            }
+
+            /// The saved position carries the tile time beside the end of the latest slot; a
+            /// pending relocation changes only the saved tile.
+            #[test]
+            fn the_saved_position_carries_the_tile_time_rb171_c2_1() {
+                let (p, d) = plain_run(1);
+                for (request, (x, y)) in [(None, (p.x, p.y)), (wo_request(), (8, 3))] {
+                    let fx = fixture();
+                    let (w, saved) = sr11_world(&fx);
+                    walker(&w, 0, p, d, idle());
+                    w.set_intent(MoveIntent {
+                        tile_slot_start_ms: T0 + 200,
+                        pending_relocation: request,
+                        ..seeded(
+                            0,
+                            p,
+                            d,
+                            (T0 + 550, game_core::TURN_MS, Some(MoveKind::Turn(d))),
+                        )
+                    });
+                    fx.run_as_at(a(), at(T0), |ctx| save_last_position(ctx, a(), 1));
+                    let want = LastPosition {
+                        ready_at_ms: T0 + 700,
+                        tile_slot_start_ms: T0 + 200,
+                        ..sr11_saved(a(), 0, x, y, d)
+                    };
+                    assert!(
+                        to_vec(&saved.rows()).unwrap() == to_vec(&vec![want]).unwrap(),
+                        "relocation {request:?}: one saved position, ready at the turn's end, its tile time the step's"
+                    );
+                }
+            }
+
+            /// The `character` and `move_intent` rows `a()` gets from `join_game` at T0 with
+            /// `saved_row` on record.
+            fn joined(saved_row: Option<LastPosition>) -> (Character, MoveIntent) {
+                let fx = fixture();
+                let (w, saved) = sr11_world(&fx);
+                if let Some(saved_row) = &saved_row {
+                    saved.seed(saved_row);
+                }
+                assert_eq!(sr11_join(&fx, a()), Ok(()));
+                let entity = w
+                    .players
+                    .rows()
+                    .into_iter()
+                    .find(|p| p.identity == a())
+                    .expect("joined")
+                    .entity_id;
+                (w.character(entity), wo_intent_row(&w, entity))
+            }
+
+            /// A saved position on a tile the content allows, with its two times.
+            fn saved_at(ready_at_ms: i64, tile_slot_start_ms: i64) -> LastPosition {
+                LastPosition {
+                    ready_at_ms,
+                    tile_slot_start_ms,
+                    ..sr11_saved(a(), 1, 2, 4, Direction::West)
+                }
+            }
+
+            /// A player who left in a step it had not reached joins with that step's start: its
+            /// tile is still early.
+            #[test]
+            fn a_rejoin_in_an_unarrived_step_keeps_the_tile_early_rb171_c2_1() {
+                let (ch, r) = joined(Some(saved_at(T0 + 400, T0 + 200)));
+                assert_eq!(r.tile_slot_start_ms, T0 + 200);
+                assert!(crate::guards::standing(&ch, Some(&r)).tile_is_early(T0));
+            }
+
+            /// A player who left at the end of a turn chain joins with the old tile time: its
+            /// tile is not early though it is not yet free to move.
+            #[test]
+            fn a_rejoin_after_a_turn_chain_is_not_early_rb171_c2_1() {
+                let (ch, r) = joined(Some(saved_at(T0 + 300, T0 - 60_000)));
+                assert_eq!(
+                    (ch.move_started_at_ms, r.tile_slot_start_ms),
+                    (T0 + 300, T0 - 60_000)
+                );
+                let stands = crate::guards::standing(&ch, Some(&r));
+                assert!(
+                    stands.is_moving(T0),
+                    "PRECONDITION: the latest slot is still ahead"
+                );
+                assert!(!stands.tile_is_early(T0));
+            }
+
+            /// A saved tile time later than the time the joined character is free to move is cut
+            /// to that time: 750 ms after the join at most, the join itself with no walk left.
+            #[test]
+            fn a_rejoin_cuts_the_tile_time_to_the_time_the_character_is_free_rb171_c2_1() {
+                for (ready_at, tile_at, want) in [
+                    (T0 + 10_000, T0 + 5_000, T0 + 750),
+                    (T0 - 300, T0 + 100, T0),
+                ] {
+                    let (ch, r) = joined(Some(saved_at(ready_at, tile_at)));
+                    assert_eq!(
+                        (ch.move_started_at_ms, r.tile_slot_start_ms),
+                        (want, want),
+                        "saved ready {ready_at}, tile {tile_at}"
+                    );
+                }
+            }
+
+            /// A join that resumes nowhere (no saved position, or one on a tile that blocks)
+            /// starts with a tile time of 0.
+            #[test]
+            fn a_join_on_the_spawn_has_a_tile_time_of_0_rb171_c2_1() {
+                let blocked = LastPosition {
+                    tile_x: 0,
+                    tile_y: 0,
+                    ..saved_at(T0 + 400, T0 + 200)
+                };
+                for (label, saved_row) in [("no saved row", None), ("a wall", Some(blocked))] {
+                    let (ch, r) = joined(saved_row);
+                    let spawn = game_core::spawn();
+                    assert_eq!(
+                        (ch.zone_id, ch.tile_x, ch.tile_y),
+                        (crate::ZONE_0, spawn.x, spawn.y),
+                        "PRECONDITION: {label}: joined on the spawn"
+                    );
+                    assert_eq!(r.tile_slot_start_ms, 0, "{label}");
+                }
+            }
+
+            // --- a conversation's owner, judged on its tile time --------------------------
+
+            /// A conversation's owner whose latest slot is a turn: where its private walk state
+            /// stands, when its tile last changed, when the turn starts.
+            #[derive(Clone, Copy)]
+            struct ConvOwner {
+                zone: u32,
+                pos: TilePos,
+                tile_slot_start_ms: i64,
+                turn_starts_ms: i64,
+            }
+
+            /// One zone-0 tick at `now` over NPC [`CONV_NPC`] at `home`, in a conversation with
+            /// `owner`. Returns the NPC's `(x, y, facing)` after the tick.
+            fn owner_tick(home: TilePos, owner: ConvOwner, now: i64) -> (i32, i32, Direction) {
+                assert!(
+                    owner.turn_starts_ms > now + 150,
+                    "PRECONDITION: the owner's latest slot is ahead of the tick at {now}"
+                );
+                let fx = fixture();
+                let q = qf5_world(&fx);
+                q.npcs.seed(&qf5_npc_row(CONV_NPC, home));
+                q.w.chars.seed(&qf5_char(CONV_NPC, home));
+                let eid = qf5_owner_entity(CONV_OWNER);
+                q.w.join(
+                    Identity::from_byte_array([CONV_OWNER; 32]),
+                    eid,
+                    Character {
+                        zone_id: owner.zone,
+                        tile_x: owner.pos.x,
+                        tile_y: owner.pos.y,
+                        ..character(eid, ActionState::Idle)
+                    },
+                );
+                q.w.set_intent(MoveIntent {
+                    entity_id: eid,
+                    tile_slot_start_ms: owner.tile_slot_start_ms,
+                    ..seeded(
+                        owner.zone,
+                        owner.pos,
+                        Direction::East,
+                        (
+                            owner.turn_starts_ms,
+                            game_core::TURN_MS,
+                            Some(MoveKind::Turn(Direction::East)),
+                        ),
+                    )
+                });
+                q.conv.seed(&qf5_conversation(CONV_OWNER, CONV_NPC));
+                q.w.bystander(QF5_ZONE);
+                qf5_tick(&fx, now);
+                qf5_pos(&q.w.character(CONV_NPC))
+            }
+
+            /// The NPC at `home` wanders per the cadence rule on every tick of [`conv_nows`],
+            /// and moves on some, while its conversation's owner stands as `owner_at` says.
+            fn assert_wanders(home: TilePos, owner_at: impl Fn(i64) -> ConvOwner) {
+                let start = qf5_pos(&qf5_char(CONV_NPC, home));
+                let mut moves = 0usize;
+                for now in conv_nows(home) {
+                    let got = owner_tick(home, owner_at(now), now);
+                    assert_eq!(
+                        got,
+                        qf5_expected(home, Direction::South, CONV_NPC, home, now),
+                        "tick at {now}: the NPC wanders per the cadence rule"
+                    );
+                    if got != start {
+                        moves += 1;
+                    }
+                }
+                assert!(moves > 0, "the NPC wanders on some tick");
+            }
+
+            /// The NPC at `home` keeps its tile and facing on every tick of [`conv_nows`].
+            fn assert_pinned(home: TilePos, owner_at: impl Fn(i64) -> ConvOwner) {
+                let start = qf5_pos(&qf5_char(CONV_NPC, home));
+                for now in conv_nows(home) {
+                    assert_eq!(
+                        owner_tick(home, owner_at(now), now),
+                        start,
+                        "tick at {now}: pinned"
+                    );
+                }
+            }
+
+            /// The row a player who turns every 150 ms leaves: its tile changed long ago and its
+            /// latest turn starts 450 ms after `now`.
+            fn turning(zone: u32, pos: TilePos, now: i64) -> ConvOwner {
+                ConvOwner {
+                    zone,
+                    pos,
+                    tile_slot_start_ms: T0 - 60_000,
+                    turn_starts_ms: now + 450,
+                }
+            }
+
+            /// An owner turning on one tile of another zone leaves its NPC free, though that
+            /// tile's coordinates are in talk range.
+            #[test]
+            fn an_owner_turning_in_another_zone_leaves_the_npc_free_rb171_c2_1() {
+                let (home, _) = qf5_homes();
+                let near = qf5_tile_near(home, 1);
+                assert_wanders(home, |now| turning(QF5_ZONE + 1, near, now));
+            }
+
+            /// An owner turning 3 tiles away in the NPC's zone leaves it free.
+            #[test]
+            fn an_owner_turning_out_of_talk_range_leaves_the_npc_free_rb171_c2_1() {
+                let (home, _) = qf5_homes();
+                let far = qf5_tile_near(home, 3);
+                assert_wanders(home, |now| turning(QF5_ZONE, far, now));
+            }
+
+            /// An owner turning 1 tile away in the NPC's zone keeps it pinned.
+            #[test]
+            fn an_owner_turning_in_talk_range_pins_the_npc_rb171_c2_1() {
+                let (home, _) = qf5_homes();
+                let near = qf5_tile_near(home, 1);
+                assert_pinned(home, |now| turning(QF5_ZONE, near, now));
+            }
+
+            /// An owner 3 tiles away whose step starts `lead` ms after `now`, a turn behind it.
+            fn stepping_then_turning(far: TilePos, now: i64, lead: i64) -> ConvOwner {
+                ConvOwner {
+                    zone: QF5_ZONE,
+                    pos: far,
+                    tile_slot_start_ms: now + lead,
+                    turn_starts_ms: now + lead + game_core::STEP_MS,
+                }
+            }
+
+            /// An owner whose step starts 151 ms after the tick, a turn accepted behind it, keeps
+            /// its NPC pinned from 3 tiles away.
+            #[test]
+            fn an_owner_turning_after_an_unarrived_step_pins_the_npc_rb171_c2_1() {
+                let (home, _) = qf5_homes();
+                let far = qf5_tile_near(home, 3);
+                assert_pinned(home, |now| stepping_then_turning(far, now, 151));
+            }
+
+            /// An owner whose step starts exactly 150 ms after the tick, a turn accepted behind
+            /// it, is judged on its tile 3 away: the NPC is free.
+            #[test]
+            fn an_owner_whose_step_is_within_the_lead_leaves_the_npc_free_rb171_c2_1() {
+                let (home, _) = qf5_homes();
+                let far = qf5_tile_near(home, 3);
+                assert_wanders(home, |now| stepping_then_turning(far, now, 150));
+            }
+
+            /// A joined owner in zone 1 that sends four turns and then one every 150 ms through
+            /// `enqueue_move` leaves its zone-0 NPC free at every tick between them.
+            #[test]
+            fn turns_sent_every_150_ms_from_another_zone_leave_the_npc_free_rb171_c2_1() {
+                let (home, _) = qf5_homes();
+                let zone1 = crate::content_cache::cached_zone_tile_map(1).expect("zone 1 map");
+                let on = (0..zone1.height)
+                    .flat_map(|y| (0..zone1.width).map(move |x| TilePos { x, y }))
+                    .find(|&p| {
+                        zone1.is_walkable(p) && !zone1.is_grass(p) && zone1.warp_at(p).is_none()
+                    })
+                    .expect("zone 1 has a plain tile");
+                let fx = fixture();
+                let q = qf5_world(&fx);
+                q.npcs.seed(&qf5_npc_row(CONV_NPC, home));
+                q.w.chars.seed(&qf5_char(CONV_NPC, home));
+                walker(&q.w, 1, on, Direction::East, idle());
+                q.conv.seed(&crate::schema::PlayerConversation {
+                    owner_identity: a(),
+                    ..qf5_conversation(CONV_OWNER, CONV_NPC)
+                });
+                q.w.bystander(QF5_ZONE);
+
+                let mut seq = 0u64;
+                let mut turn = |now: i64| {
+                    seq += 1;
+                    let to = if seq % 2 == 1 {
+                        Direction::West
+                    } else {
+                        Direction::East
+                    };
+                    assert_eq!(step(&fx, MoveInput::Face(to), seq, now), Ok(()), "{seq}");
+                };
+                for _ in 0..3 {
+                    turn(T0);
+                }
+                let mut moves = 0usize;
+                for k in 0..=80 {
+                    let now = T0 + k * game_core::TURN_MS;
+                    turn(now);
+                    // Every second turn: 300 ms apart, so no two ticks share the NPC's slot.
+                    if k % 2 != 0 {
+                        continue;
+                    }
+                    assert_eq!(
+                        row(&q.w).slot_start_ms,
+                        now + 450,
+                        "PRECONDITION: the owner's latest slot is ahead of the tick"
+                    );
+                    let npc = q.w.character(CONV_NPC);
+                    let from = TilePos {
+                        x: npc.tile_x,
+                        y: npc.tile_y,
+                    };
+                    qf5_tick(&fx, now);
+                    let got = qf5_pos(&q.w.character(CONV_NPC));
+                    assert_eq!(
+                        got,
+                        qf5_expected(from, npc.facing, CONV_NPC, home, now),
+                        "tick at {now}: the NPC wanders per the cadence rule"
+                    );
+                    if got != qf5_pos(&npc) {
+                        moves += 1;
+                    }
+                }
+                assert!(moves > 0, "the NPC wanders on some tick");
             }
         }
 

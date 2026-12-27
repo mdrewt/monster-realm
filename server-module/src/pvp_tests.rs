@@ -2530,10 +2530,11 @@ fn ts5_challenge_range_judges_the_stored_tile_of_a_walking_or_jumping_character(
 }
 
 // ===========================================================================
-// The challenge range rule over the private walk. A party whose latest slot starts more than
-// `EFFECT_LEAD_MS` after now, or whose intent row holds a pending effect, is moving and the
-// challenge is refused "moving"; otherwise range is judged on each party's private tile (the
-// `character` row for a party with no private walk). Every challenge is sent at `PV_T0`.
+// The challenge range rule over the private walk. Range is judged first, on each party's private
+// tile (the `character` row for a party with no private walk). In range, the challenge is
+// refused "moving" while either party's tile is early: the slot of its latest tile change starts
+// more than `EFFECT_LEAD_MS` after now, or its intent row holds a pending effect. Every
+// challenge is sent at `PV_T0`.
 // ===========================================================================
 
 /// The refusal for a challenge while either party is moving.
@@ -2563,6 +2564,30 @@ fn pv_walk(who: PvId, tile: PvTile, slot_start_ms: i64) -> crate::schema::MoveIn
         run_open: false,
         event_debt: 0,
         event_debt_at_ms: 0,
+        tile_slot_start_ms: slot_start_ms,
+    }
+}
+
+/// The row a chain of turns, bumps or jumps in place leaves on `PV_HERE`: the latest tile change
+/// at `tile_slot_start_ms`, the latest slot, of `kind`, at `slot_start_ms`. That latest slot
+/// must start past the effect lead, so only the tile's slot can make the character standing.
+fn pv_chain(
+    who: PvId,
+    tile_slot_start_ms: i64,
+    slot_start_ms: i64,
+    kind: game_core::MoveKind,
+) -> crate::schema::MoveIntent {
+    assert!(
+        slot_start_ms > PV_T0 + game_core::EFFECT_LEAD_MS,
+        "PRECONDITION: the latest slot starts past the effect lead"
+    );
+    crate::schema::MoveIntent {
+        action: game_core::ActionState::Idle,
+        slot_dur_ms: kind.dur_ms(),
+        prev_kind: Some(kind),
+        prev_slot_start_ms: slot_start_ms - kind.dur_ms(),
+        tile_slot_start_ms,
+        ..pv_walk(who, PV_HERE, slot_start_ms)
     }
 }
 
@@ -2750,4 +2775,187 @@ fn a_caller_with_no_intent_row_is_judged_on_its_character_row_wr261204_x16() {
         Err(PV_OUT_OF_RANGE.to_string()),
         "the caller's character row far"
     );
+}
+
+/// The slot start of a tile change that ended long before `PV_T0`.
+const PV_LONG_PAST: i64 = PV_T0 - 5_000;
+const PV_TURN: game_core::MoveKind = game_core::MoveKind::Turn(game_core::Direction::South);
+
+/// A challenges B with `who` (A or B) as `party` and the other at rest on `PV_HERE`.
+fn pv_beside_rest(who: PvId, party: PvParty) -> Result<(), String> {
+    if who == pv_a() {
+        pv_walk_case(party, (PV_HERE, Some(pv_rest(pv_b(), PV_HERE))))
+    } else {
+        pv_walk_case((PV_HERE, Some(pv_rest(pv_a(), PV_HERE))), party)
+    }
+}
+
+/// [`pv_beside_rest`] with `who`'s row a [`pv_chain`].
+fn pv_chain_case(
+    who: PvId,
+    tile_slot_start_ms: i64,
+    slot_start_ms: i64,
+    kind: game_core::MoveKind,
+) -> Result<(), String> {
+    let row = pv_chain(who, tile_slot_start_ms, slot_start_ms, kind);
+    pv_beside_rest(who, (PV_HERE, Some(row)))
+}
+
+/// [`pv_beside_rest`] with `who`'s latest slot a step starting 400 ms after `PV_T0`, its
+/// `character` row on `published` and its private tile `private`.
+fn pv_early_step_case(who: PvId, published: PvTile, private: PvTile) -> Result<(), String> {
+    pv_beside_rest(who, (published, Some(pv_walk(who, private, PV_T0 + 400))))
+}
+
+/// The tile `dx` east of `PV_HERE`.
+fn pv_east(dx: i32) -> PvTile {
+    let (zone, x, y) = PV_HERE;
+    (zone, x + dx, y)
+}
+
+/// A target that keeps turning on one tile is standing: the challenge is accepted however far
+/// ahead its latest turn starts.
+#[test]
+fn a_challenge_to_a_target_that_keeps_turning_is_accepted_rb171_c2_1() {
+    for lead in [151, 300, 450, 550] {
+        assert_eq!(
+            pv_chain_case(pv_b(), PV_LONG_PAST, PV_T0 + lead, PV_TURN),
+            pv_guest_verdict(),
+            "the latest turn starts {lead} ms ahead"
+        );
+    }
+}
+
+/// A caller that keeps turning on one tile is standing: its challenge is accepted however far
+/// ahead its latest turn starts.
+#[test]
+fn a_challenge_by_a_caller_that_keeps_turning_is_accepted_rb171_c2_1() {
+    for lead in [151, 300, 450, 550] {
+        assert_eq!(
+            pv_chain_case(pv_a(), PV_LONG_PAST, PV_T0 + lead, PV_TURN),
+            pv_guest_verdict(),
+            "the latest turn starts {lead} ms ahead"
+        );
+    }
+}
+
+/// Either party bumping a wall is standing: the challenge is accepted.
+#[test]
+fn a_challenge_with_either_party_bumping_a_wall_is_accepted_rb171_c2_1() {
+    let bump = game_core::MoveKind::Bump(game_core::Direction::South);
+    for (label, who) in [("the caller", pv_a()), ("the target", pv_b())] {
+        assert_eq!(
+            pv_chain_case(who, PV_LONG_PAST, PV_T0 + 400, bump),
+            pv_guest_verdict(),
+            "{label} bumps"
+        );
+    }
+}
+
+/// Either party jumping in place is standing: the challenge is accepted.
+#[test]
+fn a_challenge_with_either_party_jumping_in_place_is_accepted_rb171_c2_1() {
+    for (label, who) in [("the caller", pv_a()), ("the target", pv_b())] {
+        assert_eq!(
+            pv_chain_case(who, PV_LONG_PAST, PV_T0 + 400, game_core::MoveKind::Jump),
+            pv_guest_verdict(),
+            "{label} jumps in place"
+        );
+    }
+}
+
+/// A row holding the column's default, 0, and a latest turn ahead is standing, on either side.
+#[test]
+fn a_challenge_over_a_default_tile_slot_is_accepted_rb171_c2_1() {
+    for (label, who) in [("the caller", pv_a()), ("the target", pv_b())] {
+        assert_eq!(
+            pv_chain_case(who, 0, PV_T0 + 450, PV_TURN),
+            pv_guest_verdict(),
+            "{label}'s row holds the default"
+        );
+    }
+}
+
+/// Two steps then two turns, all accepted at `PV_T0`: the second step's slot starts 200 ms ahead,
+/// so the challenge is refused "moving" whichever party sent them.
+#[test]
+fn a_challenge_over_an_unarrived_step_behind_two_turns_is_refused_moving_rb171_c2_1() {
+    for (label, who) in [("the caller", pv_a()), ("the target", pv_b())] {
+        assert_eq!(
+            pv_chain_case(who, PV_T0 + 200, PV_T0 + 550, PV_TURN),
+            Err(PV_MOVING.to_string()),
+            "{label}'s step"
+        );
+    }
+}
+
+/// With the latest turn 550 ms ahead, a tile change starting 151 ms ahead refuses the challenge
+/// "moving" and one starting exactly at the effect lead, 150 ms, does not.
+#[test]
+fn a_challenge_is_refused_moving_only_past_the_effect_lead_of_the_tile_slot_rb171_c2_1() {
+    let edge = PV_T0 + game_core::EFFECT_LEAD_MS;
+    for (label, who) in [("the caller", pv_a()), ("the target", pv_b())] {
+        assert_eq!(
+            pv_chain_case(who, edge + 1, PV_T0 + 550, PV_TURN),
+            Err(PV_MOVING.to_string()),
+            "{label}'s tile slot 1 ms past the lead"
+        );
+        assert_eq!(
+            pv_chain_case(who, edge, PV_T0 + 550, PV_TURN),
+            pv_guest_verdict(),
+            "{label}'s tile slot at the lead"
+        );
+    }
+}
+
+/// Either party mid-step and 8 tiles away on both its rows: the refusal is the range one.
+#[test]
+fn a_challenge_with_a_far_moving_party_is_refused_out_of_range_rb171_c2_1() {
+    for (label, who) in [("the caller", pv_a()), ("the target", pv_b())] {
+        assert_eq!(
+            pv_early_step_case(who, pv_east(8), pv_east(8)),
+            Err(PV_OUT_OF_RANGE.to_string()),
+            "{label} is far and moving"
+        );
+    }
+}
+
+/// Either party mid-step onto a private tile 3 tiles away, its `character` row on the other's
+/// tile: range is judged first, on the private tile, so the refusal is the range one.
+#[test]
+fn a_challenge_is_judged_on_range_before_moving_on_the_private_tile_rb171_c2_1() {
+    for (label, who) in [("the caller", pv_a()), ("the target", pv_b())] {
+        assert_eq!(
+            pv_early_step_case(who, PV_HERE, pv_east(3)),
+            Err(PV_OUT_OF_RANGE.to_string()),
+            "{label}'s private tile is out of range"
+        );
+    }
+}
+
+/// Either party mid-step onto a private tile 2 tiles away, its `character` row 8 away: in range
+/// on the private tile, so the refusal is "moving".
+#[test]
+fn a_challenge_in_range_on_the_private_tile_of_a_moving_party_is_refused_moving_rb171_c2_1() {
+    for (label, who) in [("the caller", pv_a()), ("the target", pv_b())] {
+        assert_eq!(
+            pv_early_step_case(who, pv_east(8), pv_east(2)),
+            Err(PV_MOVING.to_string()),
+            "{label}'s private tile is in range"
+        );
+    }
+}
+
+/// Either party mid-step in another zone, at the same coordinates: the refusal is the range one.
+#[test]
+fn a_challenge_with_a_moving_party_in_another_zone_is_refused_out_of_range_rb171_c2_1() {
+    let (zone, x, y) = PV_HERE;
+    let elsewhere: PvTile = (zone + 1, x, y);
+    for (label, who) in [("the caller", pv_a()), ("the target", pv_b())] {
+        assert_eq!(
+            pv_early_step_case(who, elsewhere, elsewhere),
+            Err(PV_OUT_OF_RANGE.to_string()),
+            "{label} is in another zone"
+        );
+    }
 }
