@@ -393,7 +393,7 @@ every key and click was synthesized with `SendInput`.
 | --- | --- | --- | --- |
 | Published | `steamworks.js` 0.4.0 from npm, the one the app ships | `steam_api64.dll` 08.97.99.70 | Not built: the package's own binary (1,754,112 bytes) |
 | Patched | The same source at `fa6c6af` with `GameOverlayActivated` added to its list of callbacks: four lines in `src/api/callback.rs`. It keeps that source's pin of `steamworks-rs` at `fbb79635` | The same file | 33 s on the Windows host, downloads included (rustc 1.99.0); 17 s on Linux with the sources already there (36 crates, rustc 1.96.0); 1,691,648 bytes on Windows |
-| Hardened | The Patched source with two more edits: the closure that reports the floating keyboard's dismissal no longer unwraps its send (`src/api/utils.rs`), and `run_callbacks` does nothing while there is no client (`src/lib.rs`) | The same file | 19 s on the Windows host with the sources already there (40 crates); 1,691,648 bytes. It ran in two starts only, i03 and f01 |
+| Hardened | The Patched source with two more edits: the closure that reports the floating keyboard's dismissal no longer unwraps its send (`src/api/utils.rs`), and `run_callbacks` does nothing while there is no client (`src/lib.rs`) | The same file | 19 s on the Windows host with the sources already there (40 crates); 1,691,648 bytes. It ran in two starts only, i03 and f01, neither of which shows a keyboard: its keyboard edit was never exercised |
 | Own | A native module of 176 lines of Rust over the `steamworks` crate 0.13.1 (`steamworks-sys` 0.13.0), the version the Tauri app pins, through `napi` 2.16.17. It starts Steam and starts it again, runs its callbacks 30 times a second, asks for a Web API ticket and reports its length, reports the overlay's callback, and shows and dismisses the floating keyboard | `steam_api64.dll` 10.51.08.25 | With the sources already there: 9.4 s on the Windows host (36 crates), 8.0 s on Linux (33 crates); 351,232 bytes on Windows |
 
 The build times are not like for like: only the Patched build on Windows includes its downloads.
@@ -417,7 +417,7 @@ difference per colour channel, as above) and the capture after each closing 0.46
 | Electron's own events on the window and its `webContents` (`focus`, `blur`, `show`, `hide`, `minimize`, `restore`, `unresponsive`, `responsive` and the app's window-focus events), and what `isFocused()`, `isVisible()` and `isMinimized()` answer every 50 ms | None | No | No | Nothing changes |
 | The page's events (`blur`, `focus`, `visibilitychange`, `pagehide`) and `document.hasFocus()` | None | No | No | Nothing arrives; `document.hasFocus()` stays true |
 | `BOverlayNeedsPresent`, read every 50 ms (Own binding) | A native call | No | No | True for 2,213 of the 10,481 ms the overlay was open and for 578 of the 25,234 ms it was closed |
-| Window messages at the window, through Electron's `hookWindowMessage` | None | Yes, as a pair of messages | Yes, as the same pair | Yes, by a third message: in every change recorded a closing has `WM_CAPTURECHANGED` just before the pair and an opening has not |
+| Window messages at the window, through Electron's `hookWindowMessage` | None | Yes, as a pair of messages | Yes, as the same pair | Yes, by a third message: in every change that came with a pair, a closing has `WM_CAPTURECHANGED` just before the pair and an opening has not |
 | `GameOverlayActivated` from the Patched binding | A build of the binding with four more lines | Yes, `active: true` | Yes, `active: false` | Yes |
 | `GameOverlayActivated` from the Own binding | The module | Yes, `active: true` | Yes, `active: false` | Yes |
 | The Published binding | None | No | No | It has no such callback: its `SteamCallback` lists ten, read in the package and counted in the running app |
@@ -450,8 +450,9 @@ messages was run. `hookWindowMessage` exists on Windows only.
 and false in turn, 30 to 119 ms after the key, click or API call that caused them. Both also report
 `active: true` when Steam's floating keyboard is shown and `active: false` when it goes (below).
 Over every start with a callback no value arrived twice in a row. The Patched binding's callback
-has 16 changes behind it, the Hardened build's four and the Own module's 676; 650 of the 676
-are keyboards shown and dismissed in the placement searches.
+has 16 changes behind it, the Hardened build's four and the Own module's 676. Most of those are
+keyboards: 650 of the 676 are from the placement searches, and the overlay proper accounts for 12
+of the Own module's changes, 14 of the Patched binding's and the Hardened build's four.
 
 **Starting Steam again, with Steam running** (i01 to i03). The app starts Steam again when a ticket
 fails, with a second `init`. In the Own module, with its callback handles and its client dropped
@@ -470,19 +471,23 @@ with a ticket after each. The Hardened build does as the Patched one in every st
 native binding a start made again needs its callbacks registered again; in these starts nothing
 reported that a callback had stopped.
 
-**Starting Steam again after Steam has gone** (f01). Run under Node 24.22.3 on the Windows host
-with no window: the binding starts Steam, Steam is shut down, and the start is made again, in the
-order the app's sign-in makes it (`desktop/electron/src/steam.ts`: a ticket call that fails drops
-the client and the next call starts Steam again, and a start that throws is taken as no Steam).
-With the Published binding the second `init` throws ("Cannot create IPC pipe to Steam client
-process"), and the process then **aborts** on a Rust panic (`Option::unwrap()` on a `None` value)
-before two seconds have passed: the binding's `init` drops its client before it starts Steam, and
-its 30-per-second timer, which only a successful `init` replaces, runs the callbacks with no
-client. The Patched build aborts the same way. The Hardened build's process is alive two seconds
-later. The Own module's restart throws, its callback pump then throws an ordinary JavaScript error
-at each call, and the process is alive two seconds later. One run each. This was not run in the
-Electron app itself, where the same binding and the same order of calls are in the main process;
-whether a ticket call fails or waits out its 20 s once Steam has gone was not measured either.
+**Starting Steam again after Steam has gone** (f01). A script under Node 24.22.3 on the Windows
+host, with no window and no ticket call: it starts Steam through the binding, Steam is shut down,
+and it calls the start again. The app's sign-in makes the same two calls in that order
+(`desktop/electron/src/steam.ts`: a ticket call that fails drops the client and the next call
+starts Steam again, and a start that throws is taken as no Steam). With the Published binding the
+second `init` throws ("Cannot create IPC pipe to Steam client process"), and the process then
+**aborts** on a Rust panic (`Option::unwrap()` on a `None` value) before two seconds have passed:
+the binding's `init` drops its client before it starts Steam, and its 30-per-second timer, which
+only a successful `init` replaces, runs the callbacks with no client. The Patched build aborts the
+same way. The Hardened build's process is alive two seconds later. The Own module's restart throws,
+its callback pump then throws an ordinary JavaScript error at each call, and the process is alive
+two seconds later. One run each. Whether a ticket call fails or waits out its 20 s once Steam has
+gone was not measured. In the Electron probe the case did not arise (i04, one start each with the
+Published, the Hardened and the Own binding): 0.8 s after Steam was told to shut down, the page got
+`pagehide` and the app quit with exit code 0, before any second start could be made. So an orderly
+shutdown of Steam closes the app's window, and the abort above needs Steam to go without doing
+that, which was not tried: it would mean ending Steam by force.
 
 **What the page gets** is what the earlier record says, with two additions. Shift+Tab reaches the
 page as `keydown` for Shift and a `keypress` for Tab with no `keydown`: Steam takes the Tab key and
@@ -523,7 +528,7 @@ only (k02).
 | When does the promise of the Published binding's code settle, and does it always | It had not settled 10.2 s after the call, when Steam was told to leave Big Picture mode, and settled `true` 0.9 s after that: the one closing seen with that code. An Escape key from `SendInput` does not close the keyboard (capture difference 20.83 afterwards). Asked to minimise through Electron's `minimize()` while the keyboard was up, the window did not minimise (no `minimize` event, `isMinimized()` false), so what minimising does was not measured. **Whether it always settles is not established**: a second call rejects the first (next row), and what a closing by the player reports was not measured | k06 |
 | A second call while it is shown | The Own module's raw call answers `true` again, one keyboard stays, and no second callback comes. With the Published binding's code the first call's promise **rejects** with `Error: Panic in async function` as the second call is made; the app keeps running, and the second promise settles as above | k05, k06 |
 | Can the app close it | The Published binding has no call for it. `DismissFloatingGamepadTextInput`, called raw from the Own module, answers `true` and the capture is the page's again (difference 0). `GameOverlayActivated { active: false }` followed each of 330 such calls, 3 to 66 ms later, and `FloatingGamepadTextInputDismissed` followed 328 of them, within 50 ms; the two without it are the crate's fault below. With no keyboard shown the call answers `false` | k05, k01, r01 to r06 |
-| What a dismissal does after a declined call | **Not reproduced.** With the Published binding a declined call, an overlay opened and closed, a second declined call and a key press left the app running. The binding's `tx.send(true).unwrap()` is reached only by a keyboard that Steam itself opens after a declined call, since a new call from the app replaces the stale callback; that needs a hand on a pad | k02 |
+| What a dismissal does after a declined call | **Not reproduced.** With the Published binding a declined call, an overlay opened and closed, a second declined call and a key press left the app running. Read in the binding's source, its `tx.send(true).unwrap()` is reached only by a keyboard that Steam itself opens after a declined call, since a new call from the app replaces the stale callback; that needs a hand on a pad | k02 |
 | Does the overlay's signal fire for it | **Yes.** `GameOverlayActivated { active: true }` arrived 4 to 79 ms after each of the 335 calls that showed a keyboard (334 through the Own module, one through the Patched build), and `active: false` after each dismissal; the window gets the message pair at both, but for the closing in k06 above. The overlay's state therefore reads open for as long as the keyboard is up, while the page still gets keys and presses | Every start that showed it |
 | Which pixels the rectangle means | **Vertically, physical pixels of the window's drawn area from its top edge, with Windows at 100%**: the same unscaled numbers gave the same rows at Chromium device scale factors 1 and 1.5 (below), so the page's CSS pixels are to be multiplied by its `devicePixelRatio`. **Not measured:** Windows' own display scaling at 150%, a display setting of the operator's, under which Steam may apply the display's scale itself; and the horizontal axis, whose unit and origin nothing here shows, because `x` and the width changed nothing | r05, r06 |
 
@@ -578,6 +583,91 @@ with the app fullscreen or minimised; a physical keyboard or mouse; Linux, the S
 macOS. Valve's SDK notes say of the floating keyboard "Currently this is only implemented in the
 Steam Deck UI", which fits what was seen, and no page read says whether a library start in desktop
 mode differs.
+
+### The overlay's state: five designs scored
+
+Scored on 2026-12-26 from the two records above, by a judge that wrote none of the five, against a
+rule written after the measurements and before any scoring. The names in brackets are the builds
+the records ran.
+
+| Design | What tells the app | Native code of the project's | What was run |
+| --- | --- | --- | --- |
+| A | The window messages, read through `hookWindowMessage`, with the Published binding for everything else | None | The messages were recorded; no reader of them was written |
+| B | `GameOverlayActivated` from a build of `steamworks.js` with that callback added [Patched] | A patch of four lines | The overlay, the keyboard, a second start |
+| C | The same callback from a native module of the project's own over the `steamworks` crate the Tauri app pins, in place of `steamworks.js` [Own] | The whole module, and the sign-in's ticket path written again for it | The overlay, the keyboard, a second start; the probe's module reports a ticket's length only |
+| D | B, with the patch grown to call the keyboard's dismissal, to report a dismissal without a panic and to refuse a second call | A larger patch | Nothing: it is not written |
+| E | B, with two more edits: the callback pump does nothing while there is no client, and the keyboard's dismissal closure ignores a receiver that has gone [Hardened] | A patch of eight added lines | The overlay and a second start; its keyboard edit was never exercised |
+
+The rule: each criterion is scored 0 to 5 and the total is the sum of weight times score, out of
+105. A design that scores 0 or 1 on the first or the second criterion cannot be chosen. A tie goes
+to the higher score on the first criterion, then the second, then the fifth.
+
+| Criterion | Weight |
+| --- | --- |
+| Truth: over a session it tells the main process whether the overlay is open, for every way the overlay was seen to open and close | 5 |
+| Safety of the main process, which also hosts the player's world, across the calls the Steamworks work makes | 4 |
+| Cost to build and to keep: what CI builds for Windows and Linux, who updates it, how much code is the project's, where the shipped binary comes from | 4 |
+| Reach: what it leaves possible on Linux, the Steam Deck and macOS, where nothing was measured | 3 |
+| Rests on what Valve documents | 3 |
+| Can be exercised in the hosted end-to-end run and in unit tests | 2 |
+
+With the floating keyboard among the calls:
+
+| Design | Truth | Safety | Cost | Reach | Documented | Testable | Total |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A | 2 | 2 | 4 | 1 | 0 | 2 | 41 |
+| B | 5 | 2 | 3 | 3 | 5 | 4 | 77 |
+| C | 5 | 4 | 2 | 3 | 5 | 4 | 81 |
+| D | 5 | 3 | 2 | 3 | 5 | 4 | 77 |
+| E | 5 | 4 | 3 | 3 | 5 | 4 | 85 |
+
+With the overlay's state as the only call, which is the case if the keyboard is dropped:
+
+| Design | Truth | Safety | Cost | Reach | Documented | Testable | Total |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A | 3 | 4 | 4 | 1 | 0 | 2 | 54 |
+| B | 5 | 3 | 3 | 3 | 5 | 4 | 81 |
+| C | 5 | 4 | 2 | 3 | 5 | 4 | 81 |
+| D | 5 | 3 | 3 | 3 | 5 | 4 | 81 |
+| E | 5 | 4 | 3 | 3 | 5 | 4 | 85 |
+
+**E is first in both.** Its lead over C is four points, one step on one criterion of weight 4, so
+the result is narrow. What the scores rest on:
+
+- _Truth._ The callback reported every change seen, with three builds. The messages missed one
+  closing and would have said open for 20 s; no reader of them was run, and they exist on Windows
+  only.
+- _Safety._ The Published and the Patched build abort the process when Steam is started again
+  after Steam has gone; the Hardened build and the Own module do not. The Own module's second
+  start made over its first ended the app, and its keyboard calls are the project's own `unsafe`
+  code. A second keyboard call still rejects the first in B and E, and neither can close a keyboard.
+- _Cost._ B and E are a few lines carried on a binding whose newest release is 0.4.0, built for two
+  systems, with a second Steamworks version beside the Tauri app's. C is the same two builds with
+  all of the native code the project's, and the sign-in's ticket path (the ticket's bytes, its
+  `cancel()`, its time limit) written again.
+- _Reach, documented, testable._ B to E are level: each built or can build for Linux, none ran
+  beside Steam there, each uses Steam's own callback, and the Steam stand-in of the desktop
+  end-to-end run can fire that callback for each.
+
+The same rule applied to A to D alone, by another judge and before the Hardened build existed, put
+C first with the keyboard (81 to B's 77) and B first without it (85 to C's 81).
+
+**What would change the order.**
+
+- With the keyboard: whether Steam's keyboard closes, and reports it, when the player presses
+  Enter or closes it with the pad. If the app has to close it, E needs a dismissal call, which is
+  D's unwritten patch; E's cost then falls level with C's at 81, and its safety would rest on code
+  nobody has run against the Own module's 330 measured dismissals. This needs a hand on a pad
+  (`C:\dev\mr-sws1\tools\operator-pad.ps1`).
+- Without it: the Hardened build aborting in the Electron app where the Own module does not, when
+  Steam goes without closing the app. Only the Node script ran that case.
+- A finished module of the project's own that costs no more to keep than the patch; a callback that
+  works beside Steam on Linux or the Steam Deck with one crate version and not the other; a
+  release of `steamworks.js` with the callback and both fixes, which ends the need for a build of
+  the project's own.
+
+The choice and what it rules out: `docs/DECISIONS.md`, "The Steam overlay's state comes from
+Steam's callback, through the project's own build of the binding".
 
 ### The pad in the launcher, and the window in front
 
@@ -4167,7 +4257,7 @@ running.
 (Windows 11 Pro build 26300, the same GPU and display at 100% scaling, Node 24.22.3, rustc 1.99.0),
 driven from WSL2. The Steam client (`steam.exe` 11.36.18.21, package 1797911173, no beta) was
 started with `steam.exe -silent`, signed in from its saved login, and was shut down afterwards. The
-probe, its three bindings, the scripts and every start's files are in `C:\dev\mr-sws1` on that
+probe, its four bindings, the scripts and every start's files are in `C:\dev\mr-sws1` on that
 host; none of them is in this repository.
 
 _The bundle and the server._ `vite build` of `client/` at commit `7fea7caf`, copied unchanged. The
@@ -4206,9 +4296,10 @@ clicks its keys, k05 sends keys, calls twice and dismisses, k06 runs the Publish
 code); p01 and p02 (a synthesized pad and synthesized touches); r05 and r06 (where the keyboard
 goes at device scale factors 1 and 1.5); i01 (Steam started again in the Own module), i02 with the
 Patched and the Published binding and i03 with the Hardened build (a second and a third `init`),
-all four with no server to join; and f01 with each binding, a Node script with no window that
-starts Steam's API, waits while Steam is shut down, starts again and writes two seconds later that
-it is still running. Four more starts, r01 to r04, searched for the keyboard's place without resetting
+all four with no server to join; f01 with each binding, a Node script with no window that starts
+Steam's API, waits while Steam is shut down, starts again and writes two seconds later that it is
+still running; and i04 with three bindings, the probe with Steam shut down under it (`steam.exe
+-shutdown`) and no key or click sent. Four more starts, r01 to r04, searched for the keyboard's place without resetting
 it first. Their edges are not used, because the keyboard keeps its place; their calls and
 dismissals are counted with the others, their trials were checked against the rule for the
 keyboard's place, and r01 and r02 give the comparison of two `x` values. Of three starts that tried
