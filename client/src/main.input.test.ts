@@ -41,6 +41,7 @@ import {
   telemetryMock,
 } from '../test-util/mainBootHarness';
 import type { Connection, ConnectionOptions } from './net/connection';
+import { SHELL_CONFIG_GLOBAL, type ShellDocument } from './net/shellDocument';
 import type {
   StoreBattle,
   StoreBattleMonster,
@@ -5647,6 +5648,49 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     hold(PADI.Up);
     frame(1700);
     expect(dirs(), 'a fresh press sends one Face').toEqual(['Face:North']);
+  });
+
+  // --- the window gains the focus ---------------------------------------------------------------
+
+  const BROWSER_DOCUMENT: ShellDocument = {
+    connection: { uri: 'ws://127.0.0.1:3000', db: 'realm-focus', kind: 'local' },
+  };
+  const DESKTOP_DOCUMENT: ShellDocument = { ...BROWSER_DOCUMENT, host: 'desktop' };
+
+  /** Boot under `doc` in a focused window, then press D-pad Up between two frames and dispatch the
+   *  window's `focus` with it held. */
+  async function gainFocusWithUpHeld(doc: ShellDocument): Promise<void> {
+    restorers.push(() => {
+      delete (globalThis as Record<string, unknown>)[SHELL_CONFIG_GLOBAL];
+    });
+    (globalThis as Record<string, unknown>)[SHELL_CONFIG_GLOBAL] = doc;
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    await bootReady();
+    expect(opts.db, 'precondition: the boot took the document').toBe(doc.connection.db);
+    expect(opts.desktop, 'precondition: and its host').toBe(doc.host === 'desktop');
+    usePad();
+    server(1000, { x: 2, y: 7, ack: 0, facing: 'North' });
+    frame(1000);
+    hold(PADI.Up);
+    window.dispatchEvent(new Event('focus'));
+  }
+
+  it('in the desktop shell a D-pad Up held as the window gains the focus sends nothing on the frames after, nor on its release; pressed again it sends one Face [sws-5.4]', async () => {
+    await gainFocusWithUpHeld(DESKTOP_DOCUMENT);
+    for (const t of [1100, 1300, 1500]) frame(t);
+    expect(dirs(), 'still held: nothing').toEqual([]);
+    lift(PADI.Up);
+    frame(1600);
+    expect(dirs(), 'its release: nothing').toEqual([]);
+    hold(PADI.Up);
+    frame(1700);
+    expect(dirs()).toEqual(['Face:North']);
+  });
+
+  it('in a browser a D-pad Up held as the window gains the focus sends its Face on the next frame [sws-5.5]', async () => {
+    await gainFocusWithUpHeld(BROWSER_DOCUMENT);
+    frame(1100);
+    expect(dirs()).toEqual(['Face:North']);
   });
 
   // --- accelerators -----------------------------------------------------------------------------
