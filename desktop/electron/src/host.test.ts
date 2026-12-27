@@ -698,6 +698,8 @@ interface Script {
   readonly processes: Map<number, ProcessIdentity>;
   /** The other programs of this computer, by port. */
   readonly programs: Map<number, Program>;
+  /** What the children give as `started`; absent when `undefined`. */
+  started: Promise<void> | undefined;
   /** Whether the spawned host writes its key files. */
   writesKey: boolean;
   startGate: () => Promise<void>;
@@ -712,6 +714,9 @@ interface Script {
   onChildSignal: (signal: string, child: FakeChild) => void;
   onKill: (pid: number, signal: string) => void;
   onSleep: () => void;
+  /** What each `sleep` waits for beyond its one turn of the event loop; a test that holds it
+   *  decides when polls pass. */
+  slept: () => Promise<void>;
 }
 
 interface Rig {
@@ -749,6 +754,7 @@ function rig(worldText: string | undefined = JSON.stringify(WORLD)): Rig {
     childPid: CHILD_PID,
     processes: new Map([0, 1, 2, 3].map((n) => [CHILD_PID + n, childIdentity(n)])),
     programs: new Map(),
+    started: undefined,
     writesKey: true,
     startGate: async () => undefined,
     portFree: async (port) =>
@@ -767,6 +773,7 @@ function rig(worldText: string | undefined = JSON.stringify(WORLD)): Rig {
     onChildSignal: (signal, child) => child.exit(`stopped by ${signal}`),
     onKill: () => undefined,
     onSleep: () => undefined,
+    slept: async () => undefined,
   };
   const newChild = (args: readonly string[]): FakeChild => {
     const [address = '', port] = (args[args.indexOf('--listen-addr') + 1] ?? '').split(':');
@@ -776,6 +783,7 @@ function rig(worldText: string | undefined = JSON.stringify(WORLD)): Rig {
     const child: FakeChild = {
       pid,
       at: { address, port: Number(port) },
+      ...(script.started === undefined ? {} : { started: script.started }),
       exited: new Promise<string>((resolve) => {
         settle = resolve;
       }),
@@ -870,6 +878,7 @@ function rig(worldText: string | undefined = JSON.stringify(WORLD)): Rig {
       await new Promise((resolve) => {
         setImmediate(resolve);
       });
+      await script.slept();
     },
   };
   const recordPath = join(dir, 'host.json');
@@ -1101,6 +1110,80 @@ describe('openWorld, opening', () => {
     expect(r.calls('gate.close')).toHaveLength(1);
     expect(r.calls('identify')).toEqual([]);
     expect(r.record()).toBeUndefined();
+  });
+});
+
+describe('openWorld, a child that does not run the host program yet', () => {
+  /** Open with a child whose `started` is pending, until the opening has waited 5 polls on it.
+   *  Every later poll is held until `release`. */
+  async function openPending(
+    r: Rig,
+  ): Promise<{ opening: OpeningWorld; start: () => void; release: () => void }> {
+    let start: () => void = () => undefined;
+    r.script.started = new Promise((resolve) => {
+      start = resolve;
+    });
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    r.script.slept = async () => {
+      if (r.sleeps.length > 5) await held;
+    };
+    const opening = open(r);
+    await soon(() => {
+      expect(r.calls('spawn')).toHaveLength(1);
+      expect(r.sleeps).toHaveLength(6);
+    });
+    expect(r.calls('identify')).toEqual([]);
+    expect(r.record()).toBeUndefined();
+    return { opening, start, release };
+  }
+
+  it('records the identity the child has once it runs the host program [rb-178.1]', async () => {
+    const r = rig();
+    r.script.processes.set(CHILD_PID, { ...CHILD, executable: '/opt/game/electron' });
+    const { opening, start } = await openPending(r);
+    r.script.processes.set(CHILD_PID, CHILD);
+    start();
+    await opening.opened;
+    expect(parseHostRecord(r.record() ?? '')).toEqual({ pid: CHILD_PID, ...CHILD });
+  });
+
+  it('close() before the child runs the host program ends the opening and stops it [rb-178.1]', async () => {
+    const r = rig();
+    const { opening } = await openPending(r);
+    const closing = opening.close();
+    expect(await refusalMessage(opening)).toBe('the world was closed while it was opening');
+    await closing;
+    await expectStopped(r, opening);
+  });
+
+  it('refuses with the exit text of a child that never ran the host program [rb-178.1]', async () => {
+    const r = rig();
+    const { opening } = await openPending(r);
+    r.child.exit('exit code 1: gone early');
+    expect(await refusalMessage(opening)).toContain('exit code 1: gone early');
+    await opening.ended;
+    expect(r.record()).toBeUndefined();
+  });
+
+  it('refuses and stops a child that never runs the host program [rb-178.1]', async () => {
+    const r = rig();
+    const { opening, release } = await openPending(r);
+    let recorded = false;
+    let polls = 0;
+    r.script.onChildSignal = (signal, child) => {
+      recorded = r.record() !== undefined;
+      polls = r.sleeps.length;
+      child.exit(`stopped by ${signal}`);
+    };
+    release();
+    expect(await refusalMessage(opening)).toBe(NO_ANSWER);
+    await expectStopped(r, opening);
+    expect(r.calls('identify')).toEqual([]);
+    expect(recorded).toBe(false);
+    expect(polls).toBe(1500);
   });
 });
 
@@ -1960,6 +2043,17 @@ describe.skipIf(!LINUX)('nodeHostDeps on this system', () => {
     expect(await child.exited).toContain('SIGTERM');
   });
 
+  it('kill() ends a child that runs its program, and the exit is told with its signal [rb-178.1]', async () => {
+    const child = nodeHostDeps().spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+    cleanups.push(() => {
+      child.kill('SIGKILL');
+    });
+    expect(child.started).toBeInstanceOf(Promise);
+    await child.started;
+    child.kill('SIGTERM');
+    expect(await child.exited).toContain('SIGTERM');
+  });
+
   it('[lpw-50.2] portFree() says whether a port of 127.0.0.1 can be listened on', async () => {
     const { portFree } = nodeHostDeps();
     const holder = net.createServer();
@@ -2037,6 +2131,91 @@ describe.skipIf(!LINUX)('nodeHostDeps on this system', () => {
     await stop(server);
     const asked = nodeHostDeps().exchange({ address: '127.0.0.1', port }, 'a.b.c');
     await expect(asked).rejects.toThrow();
+  });
+});
+
+describe.skipIf(!LINUX)('nodeHostDeps on this system, the program it starts', () => {
+  const SHELL = '/bin/sh';
+
+  /** Start `binary`; the child is ended with the test. */
+  function spawned(binary: string, args: readonly string[]): HostChild {
+    const child = nodeHostDeps().spawn(binary, args);
+    cleanups.push(async () => {
+      child.kill('SIGKILL');
+      await child.exited;
+    });
+    return child;
+  }
+
+  /** Wait until `child` runs its own program; fails when it does not say so. */
+  async function untilStarted(child: HostChild): Promise<void> {
+    expect(child.started, 'the child says when it runs its program').toBeInstanceOf(Promise);
+    await child.started;
+  }
+
+  it('the pid runs the program itself once started, with exactly its arguments [rb-178.1]', async () => {
+    // The shell stops itself, so it stays without a child of its own.
+    const args = ['-c', 'kill -STOP $$', 'name', '--data-dir', '/x y', '--version', '-e', '--', ''];
+    const child = spawned(SHELL, args);
+    const { pid } = child;
+    if (pid === undefined) throw new Error('the shell did not start');
+    await untilStarted(child);
+    expect(child.pid).toBe(pid);
+    expect((await identifyProcess(pid))?.executable).toBe(realpathSync(SHELL));
+    // A stopped shell has its arguments in place.
+    await soon(() => {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      expect(stat.charAt(stat.lastIndexOf(') ') + 2)).toBe('T');
+    });
+    // Each argument ends in a NUL.
+    const line = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').slice(0, -1);
+    expect(line).toEqual([SHELL, ...args]);
+  });
+
+  it("the program has the caller's environment without what makes Electron run as Node [rb-178.1]", async () => {
+    cleanups.push(() => {
+      vi.unstubAllEnvs();
+    });
+    vi.stubEnv('ELECTRON_RUN_AS_NODE', '1');
+    vi.stubEnv('NODE_OPTIONS', '--no-warnings');
+    vi.stubEnv('MR_HOST_TEST', 'kept');
+    const shown = ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'MR_HOST_TEST'].map(
+      (name) => `\${${name}-unset}`,
+    );
+    const child = spawned(SHELL, ['-c', `echo "${shown.join(' ')}" >&2`]);
+    expect(await child.exited).toBe('exit code 0: unset unset kept');
+  });
+
+  it('an exit tells nothing but what the program wrote [rb-178.1]', async () => {
+    const child = spawned(SHELL, ['-c', 'printf boom >&2; exit 3']);
+    expect(await child.exited).toBe('exit code 3: boom');
+  });
+
+  it('a program that exits at once has started all the same [rb-178.1]', async () => {
+    const child = spawned(SHELL, ['-c', 'exit 0']);
+    await untilStarted(child);
+    expect(await child.exited).toBe('exit code 0');
+  });
+
+  it.each([
+    { label: 'missing', make: () => undefined },
+    {
+      label: 'not executable',
+      make: (path: string) => {
+        copyFileSync(realpathSync(SHELL), path);
+        chmodSync(path, 0o644);
+      },
+    },
+    { label: 'a directory', make: (path: string) => mkdirSync(path) },
+  ])('a binary that is $label has no pid and is told as not started [rb-178.1]', async ({
+    make,
+  }) => {
+    const binary = join(temporaryDirectory(), 'host');
+    make(binary);
+    const child = spawned(binary, []);
+    expect(child.pid).toBeUndefined();
+    await child.started;
+    expect(await child.exited).toContain('could not be started');
   });
 });
 
