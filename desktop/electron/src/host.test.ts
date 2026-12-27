@@ -2162,6 +2162,11 @@ describe.skipIf(!LINUX)('nodeHostDeps on this system, the program it starts', ()
     await untilStarted(child);
     expect(child.pid).toBe(pid);
     expect((await identifyProcess(pid))?.executable).toBe(realpathSync(SHELL));
+    // A stopped shell has its arguments in place.
+    await soon(() => {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      expect(stat.charAt(stat.lastIndexOf(') ') + 2)).toBe('T');
+    });
     // Each argument ends in a NUL.
     const line = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').slice(0, -1);
     expect(line).toEqual([SHELL, ...args]);
