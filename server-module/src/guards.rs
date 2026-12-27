@@ -289,9 +289,9 @@ impl Standing {
     /// changed its tile starts more than `EFFECT_LEAD_MS` after `now`, or its latest step owes
     /// an effect. Turns, bumps and jumps in place after that move do not count, however far
     /// ahead their slots run. Another player's action on the character is refused `"moving"`
-    /// then (`either_tile_is_early`), and the tick keeps its conversation
-    /// (`movement::conversation_is_live`), so nothing acts on a tile further ahead than a door
-    /// may.
+    /// then (`either_tile_is_early`), and the tick keeps its conversation with an NPC of its
+    /// zone (`movement::conversation_is_live`), so nothing acts on a tile further ahead than a
+    /// door may.
     pub(crate) fn tile_is_early(&self, now: i64) -> bool {
         self.effect_pending || effect_is_early(self.tile_slot_start_ms, now)
     }

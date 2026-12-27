@@ -463,8 +463,9 @@ const ERR_OUT_OF_RANGE: &str = "that player is not close enough to challenge";
 /// 2. Cannot challenge self.
 /// 3. Target must be joined and online.
 ///    3a. Both characters stand within interact range (one refusal for another zone, too
-///    far and a missing character). Sending only: accepting, declining and cancelling a
-///    challenge have no range rule.
+///    far and a missing character), and then neither character's tile is ahead of the
+///    present (`guards::either_tile_is_early`, refused `"moving"`). Sending only: accepting,
+///    declining and cancelling a challenge have no range rule.
 ///    3b. Both parties hold a full account (ranked-only, issue #307).
 /// 4. Party size within bounds (1..=MAX_PARTY_SIZE).
 /// 5. Caller not already in an ongoing battle (either role).

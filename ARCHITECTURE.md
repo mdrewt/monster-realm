@@ -437,8 +437,9 @@ in range it is refused `"moving"` while either character's tile is ahead of the 
 of the latest move that changed its tile (`move_intent.tile_slot_start_ms`) starts more than
 `EFFECT_LEAD_MS` ahead, or it owes a warp or a countdown (`guards::either_tile_is_early`). Turns,
 bumps and jumps in place leave that column alone, so they never make a standing character moving
-to another player; the tick's live-conversation check keeps an owner's conversation on the same
-test and otherwise judges it by zone and talk range. `last_position.ready_at_ms` carries the
+to another player. The tick's live-conversation check (`movement::conversation_is_live`) keeps a
+conversation only for an owner in the NPC's zone, and there while the owner's tile is ahead of
+the present on the same test or the owner stands in talk range. `last_position.ready_at_ms` carries the
 latest slot's end into the next join, whose first move is dated no earlier, and
 `last_position.tile_slot_start_ms` carries the tile time, so a rejoin neither clears an unarrived
 step nor turns a chain of turns into one. The measurements: `docs/remote-timeline.md`, "Applied at accept: measured,

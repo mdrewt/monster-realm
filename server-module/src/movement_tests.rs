@@ -11009,14 +11009,17 @@ mod nh {
             #[test]
             fn a_relocation_leaves_no_tile_time_ahead_of_the_tick_rb171_c2_1() {
                 let (p, d) = plain_run(1);
-                for (tile_at, want) in [(T0 + 400, T0), (T0 - 100, T0 - 100)] {
+                for (tile_at, kind, want) in [
+                    (T0 + 400, MoveKind::Step(d), T0),
+                    (T0 - 100, MoveKind::Turn(d), T0 - 100),
+                ] {
                     let fx = fixture();
                     let w = world(&fx);
                     walker(&w, 0, p, d, idle());
                     w.set_intent(MoveIntent {
                         slot_start_ms: T0 + 400,
-                        slot_dur_ms: 200,
-                        prev_kind: Some(MoveKind::Step(d)),
+                        slot_dur_ms: kind.dur_ms(),
+                        prev_kind: Some(kind),
                         tile_slot_start_ms: tile_at,
                         pending_relocation: wo_request(),
                         ..seeded(0, p, d, idle())
@@ -11030,6 +11033,83 @@ mod nh {
                     );
                     assert_eq!(r.tile_slot_start_ms, want, "tile time {tile_at}");
                 }
+            }
+
+            /// The tick that relocates a character into another zone pulls a tile time ahead of
+            /// it back to its own time.
+            #[test]
+            fn a_relocation_into_another_zone_leaves_no_tile_time_ahead_rb171_c2_1() {
+                let (p, d) = plain_run(1);
+                let fx = fixture();
+                let w = world(&fx);
+                walker(&w, 0, p, d, idle());
+                w.set_intent(MoveIntent {
+                    tile_slot_start_ms: T0 + 400,
+                    pending_relocation: Some(crate::schema::Relocation {
+                        zone_id: 1,
+                        tile_x: 2,
+                        tile_y: 4,
+                    }),
+                    ..seeded(
+                        0,
+                        p,
+                        d,
+                        (T0 + 400, game_core::STEP_MS, Some(MoveKind::Step(d))),
+                    )
+                });
+                tick(&fx, 0, T0);
+                let r = row(&w);
+                assert_eq!(
+                    (r.pending_relocation, r.zone_id, r.pos),
+                    (None, 1, Some(TilePos { x: 2, y: 4 })),
+                    "PRECONDITION: the tick applied the relocation"
+                );
+                assert_eq!(r.tile_slot_start_ms, T0);
+            }
+
+            /// A step admitted during a battle on the lock allowance records its slot's start.
+            #[test]
+            fn a_step_admitted_in_battle_records_its_slot_start_rb171_c2_1() {
+                let (p, d) = plain_run(1);
+                let fx = fixture();
+                let w = world(&fx);
+                walker(&w, 0, p, d, idle());
+                w.battles.seed(&battle(1, a(), b(), BattleOutcome::Ongoing));
+                w.set_intent(MoveIntent {
+                    lock_allowance: 1,
+                    tile_slot_start_ms: TILE_AT,
+                    ..seeded(0, p, d, idle())
+                });
+                assert_eq!(step(&fx, MoveInput::Step(d), 1, T0), Ok(()));
+                let r = row(&w);
+                assert_eq!(
+                    (r.pos, r.lock_allowance),
+                    (Some(p.step(d)), 0),
+                    "PRECONDITION: the step is applied and spends the allowance"
+                );
+                assert_eq!(r.tile_slot_start_ms, T0);
+            }
+
+            /// A saved position handed to another identity keeps its tile time and every other
+            /// column, and the identity it came from has none.
+            #[test]
+            fn a_rekeyed_saved_position_keeps_its_tile_time_rb171_c2_1() {
+                // The end of a step whose slot starts at T0 + 123.
+                let saved_for = |who: Identity| LastPosition {
+                    ready_at_ms: T0 + 123 + game_core::STEP_MS,
+                    tile_slot_start_ms: T0 + 123,
+                    ..sr11_saved(who, 1, 2, 4, Direction::West)
+                };
+                let fx = fixture();
+                let (_w, saved) = sr11_world(&fx);
+                saved.seed(&saved_for(a()));
+                fx.run_as_at(a(), at(T0), |ctx| {
+                    crate::movement::rekey_last_position(ctx, a(), b())
+                });
+                assert!(
+                    to_vec(&saved.rows()).unwrap() == to_vec(&vec![saved_for(b())]).unwrap(),
+                    "one saved position, the receiver's, equal in every other column"
+                );
             }
 
             /// The saved position carries the tile time beside the end of the latest slot; a
@@ -11303,6 +11383,66 @@ mod nh {
                 let (home, _) = qf5_homes();
                 let far = qf5_tile_near(home, 3);
                 assert_wanders(home, |now| stepping_then_turning(far, now, 150));
+            }
+
+            /// An owner in another zone whose step starts 151 ms after the tick, a turn accepted
+            /// behind it, leaves its NPC free: an owner in another zone is never talking.
+            #[test]
+            fn an_owner_with_an_unarrived_step_in_another_zone_leaves_the_npc_free_rb171_c2_1() {
+                let (home, _) = qf5_homes();
+                let near = qf5_tile_near(home, 1);
+                assert_wanders(home, |now| ConvOwner {
+                    zone: QF5_ZONE + 1,
+                    ..stepping_then_turning(near, now, 151)
+                });
+            }
+
+            /// An owner in another zone that owes a warp its own zone's tick has yet to take
+            /// leaves its NPC free.
+            #[test]
+            fn an_owner_owing_a_warp_in_another_zone_leaves_the_npc_free_rb171_c2_1() {
+                let (home, _) = qf5_homes();
+                let near = qf5_tile_near(home, 1);
+                let start = qf5_pos(&qf5_char(CONV_NPC, home));
+                let mut moves = 0usize;
+                for now in conv_nows(home) {
+                    let slot = now + 100;
+                    let last = (
+                        slot,
+                        game_core::STEP_MS,
+                        Some(MoveKind::Step(Direction::East)),
+                    );
+                    let fx = fixture();
+                    let q = qf5_world(&fx);
+                    q.npcs.seed(&qf5_npc_row(CONV_NPC, home));
+                    q.w.chars.seed(&qf5_char(CONV_NPC, home));
+                    walker(&q.w, QF5_ZONE + 1, near, Direction::East, last);
+                    q.w.set_intent(MoveIntent {
+                        tile_slot_start_ms: slot,
+                        pending_effect: Some(PendingEffect {
+                            kind: EffectKind::Warp,
+                            due_ms: slot - game_core::EFFECT_LEAD_MS,
+                            slot_ms: slot,
+                        }),
+                        ..seeded(QF5_ZONE + 1, near, Direction::East, last)
+                    });
+                    q.conv.seed(&crate::schema::PlayerConversation {
+                        owner_identity: a(),
+                        ..qf5_conversation(CONV_OWNER, CONV_NPC)
+                    });
+                    q.w.bystander(QF5_ZONE);
+                    qf5_tick(&fx, now);
+                    let got = qf5_pos(&q.w.character(CONV_NPC));
+                    assert_eq!(
+                        got,
+                        qf5_expected(home, Direction::South, CONV_NPC, home, now),
+                        "tick at {now}: the NPC wanders per the cadence rule"
+                    );
+                    if got != start {
+                        moves += 1;
+                    }
+                }
+                assert!(moves > 0, "the NPC wanders on some tick");
             }
 
             /// A joined owner in zone 1 that sends four turns and then one every 150 ms through
@@ -14922,6 +15062,74 @@ mod nh {
                     "{label}: the lock allowance is as before"
                 );
             }
+        }
+
+        /// The walker's `move_intent` row and the position saved for it at T0 + 20, after two
+        /// grass steps of which the second's countdown waits.
+        fn left_with_a_countdown_waiting() -> (MoveIntent, LastPosition) {
+            let fx = fixture();
+            let cd = cd_world(&fx);
+            let (_, d) = deferred_walker(&cd, quiet_seed());
+            take_two(&fx, d);
+            let r = intent_row(&cd.w, WALKER);
+            assert_eq!(
+                r.pending_effect,
+                Some(PendingEffect {
+                    kind: EffectKind::Encounter,
+                    due_ms: DUE,
+                    slot_ms: SLOT,
+                }),
+                "PRECONDITION: the second step's countdown waits"
+            );
+            fx.run_as_at(a(), at(T0 + 20), |ctx| {
+                crate::movement::save_last_position(ctx, a(), WALKER)
+            });
+            let saved =
+                cd.w.last_positions
+                    .rows()
+                    .into_iter()
+                    .find(|p| p.owner_identity == a())
+                    .expect("a saved position");
+            (r, saved)
+        }
+
+        /// A step whose encounter countdown waits records its slot's start as the tile time.
+        #[test]
+        fn a_step_with_its_countdown_waiting_records_its_slot_start_rb171_c2_1() {
+            let (r, _) = left_with_a_countdown_waiting();
+            assert_eq!((r.slot_start_ms, r.tile_slot_start_ms), (SLOT, SLOT));
+        }
+
+        /// A player who leaves while a step's countdown waits and joins again has that step's
+        /// start as its tile time: early until 150 ms before the step begins.
+        #[test]
+        fn a_rejoin_with_a_countdown_waiting_keeps_the_tile_early_rb171_c2_1() {
+            let (_, saved_row) = left_with_a_countdown_waiting();
+            let fx = fixture();
+            let (w, saved) = sr11_world(&fx);
+            saved.seed(&saved_row);
+            assert_eq!(
+                fx.run_as_at(a(), at(T0 + 20), |ctx| {
+                    crate::movement::join_game(ctx, "Ada".to_string())
+                }),
+                Ok(())
+            );
+            let entity = w
+                .players
+                .rows()
+                .into_iter()
+                .find(|p| p.identity == a())
+                .expect("joined")
+                .entity_id;
+            let r = wo_intent_row(&w, entity);
+            assert_eq!(
+                (r.pending_effect, r.tile_slot_start_ms),
+                (None, SLOT),
+                "the joined row owes nothing and has the step's start"
+            );
+            let stands = crate::guards::standing(&w.character(entity), Some(&r));
+            assert!(stands.tile_is_early(DUE - 1), "before the lead");
+            assert!(!stands.tile_is_early(DUE), "at the lead");
         }
 
         /// Before due, firing or not: `enqueue_move` is refused "effect pending"

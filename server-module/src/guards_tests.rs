@@ -3521,7 +3521,8 @@ fn either_tile_is_early_reads_both_players_tile_times_rb171_c2_1() {
     let (a_entity, b_entity) = (71u64, 72u64);
     let set_tile_time = |entity_id: u64, tile_at: i64| {
         intents.remove(entity_id);
-        intents.seed(&tile_intent(entity_id, tile_at, TILE_NOW + 450, TILE_TURN));
+        // The second turn behind a step that starts 151 ms ahead.
+        intents.seed(&tile_intent(entity_id, tile_at, TILE_NOW + 501, TILE_TURN));
     };
     for (who, entity_id) in [(a, a_entity), (b, b_entity)] {
         players.seed(&ts6b2_player(who, entity_id));
@@ -3561,6 +3562,42 @@ fn either_tile_is_early_reads_both_players_tile_times_rb171_c2_1() {
         !either_tile_is_early(&ctx, a, b),
         "b has no player row: not early"
     );
+}
+
+/// A caller's own reach is judged on its latest slot: a turn that starts more than 150 ms ahead
+/// refuses it "moving" though its tile changed long ago, and one 150 ms ahead does not.
+#[test]
+fn a_callers_own_reach_is_judged_on_its_latest_slot_rb171_c2_1() {
+    use crate::guards::{standing_for_reach, ERR_MOVING};
+    use crate::schema::{Character, MoveIntent, Player};
+    let fx = crate::native_host_tests::fixture();
+    let players = fx.table::<Player>("player", "identity", |r| r.identity);
+    let chars = fx.table_keyed::<Character, u64>("character", "entity_id", |r| r.entity_id);
+    let intents = fx.table_keyed::<MoveIntent, u64>("move_intent", "entity_id", |r| r.entity_id);
+    let (who, entity_id) = (ts0b_id(0x73), 73u64);
+    players.seed(&ts6b2_player(who, entity_id));
+    chars.seed(&ts6b2_character(entity_id, 0, 2, 1));
+    let ctx = fx.ctx_at(spacetimedb::Timestamp::from_micros_since_unix_epoch(
+        TILE_NOW * 1_000,
+    ));
+    for (lead, want) in [
+        (150, Ok(true)),
+        (151, Err(ERR_MOVING.to_string())),
+        (450, Err(ERR_MOVING.to_string())),
+    ] {
+        intents.remove(entity_id);
+        intents.seed(&tile_intent(
+            entity_id,
+            TILE_NOW - 60_000,
+            TILE_NOW + lead,
+            TILE_TURN,
+        ));
+        assert_eq!(
+            standing_for_reach(&ctx, "buy", who).map(|stands| stands.is_some()),
+            want,
+            "the latest turn starts {lead} ms ahead"
+        );
+    }
 }
 
 /// `release_move` refuses a deletion-gated caller (the positive control is Ok: no player row).

@@ -268,7 +268,8 @@ fn stand_walk(row: &mut Character, intent: &mut MoveIntent) {
 
 /// Start `intent`'s private walk state from what the character row `ch` publishes: its zone,
 /// tile and facing, Idle, with no move behind it and free to move from the row's stamp on,
-/// which is also when it counts as having reached its tile.
+/// which is also when it counts as having reached its tile (a join then gives it the saved
+/// tile time instead, `join_with_kit`).
 fn seed_walk(intent: &mut MoveIntent, ch: &Character) {
     intent.pos = Some(TilePos {
         x: ch.tile_x,
@@ -387,6 +388,16 @@ fn end_hold(intent: &mut MoveIntent, kind: MoveEventKind, now: i64) -> Option<Mo
     })
 }
 
+/// Where a new character starts (`take_start`), with the two times it takes from the walk the
+/// last character left: that walk's end and the start of the slot of its last tile change.
+struct Start {
+    zone_id: u32,
+    pos: TilePos,
+    facing: Direction,
+    ready_at_ms: i64,
+    tile_slot_start_ms: i64,
+}
+
 /// Where `owner`'s new character starts, consuming the saved position: the
 /// saved zone, tile and facing, with the saved `ready_at_ms` and `tile_slot_start_ms`, when
 /// that zone still has a map and the tile is
@@ -395,7 +406,7 @@ fn end_hold(intent: &mut MoveIntent, kind: MoveEventKind, now: i64) -> Option<Mo
 /// The spawn is the one tile content guarantees walkable and connected to the
 /// rest of the world, so a position that content has since invalidated never
 /// leaves the character somewhere it cannot walk out of.
-fn take_start(ctx: &ReducerContext, owner: Identity) -> (u32, TilePos, Direction, i64, i64) {
+fn take_start(ctx: &ReducerContext, owner: Identity) -> Start {
     if let Some(saved) = ctx.db.last_position().owner_identity().find(owner) {
         ctx.db.last_position().owner_identity().delete(owner);
         let pos = TilePos {
@@ -405,16 +416,22 @@ fn take_start(ctx: &ReducerContext, owner: Identity) -> (u32, TilePos, Direction
         let resumes = crate::content_cache::cached_zone_tile_map(saved.zone_id)
             .is_ok_and(|map| can_resume_at(map, pos));
         if resumes {
-            return (
-                saved.zone_id,
+            return Start {
+                zone_id: saved.zone_id,
                 pos,
-                saved.facing,
-                saved.ready_at_ms,
-                saved.tile_slot_start_ms,
-            );
+                facing: saved.facing,
+                ready_at_ms: saved.ready_at_ms,
+                tile_slot_start_ms: saved.tile_slot_start_ms,
+            };
         }
     }
-    (ZONE_0, spawn(), Direction::South, 0, 0)
+    Start {
+        zone_id: ZONE_0,
+        pos: spawn(),
+        facing: Direction::South,
+        ready_at_ms: 0,
+        tile_slot_start_ms: 0,
+    }
 }
 
 /// True if `owner` has a saved position (a REKEY-policy table, so it counts as
@@ -543,7 +560,13 @@ pub(crate) fn join_with_kit(
     // presence row. The mint, when there is one, is the join's first write.
     let discriminator = crate::onboarding::ensure_handle(ctx, me)
         .inspect_err(|e| log_reject("join_game", me, e))?;
-    let (zone_id, pos, facing, ready_at_ms, tile_slot_start_ms) = take_start(ctx, me);
+    let Start {
+        zone_id,
+        pos,
+        facing,
+        ready_at_ms,
+        tile_slot_start_ms,
+    } = take_start(ctx, me);
     let now = now_ms(ctx);
     // The walk the last character left unfinished still occupies this one: its first move is
     // dated no earlier than that walk's end, so leaving and joining again gains no time.
@@ -570,8 +593,10 @@ pub(crate) fn join_with_kit(
     // Created here so a move reducer finds the row and never takes its seeding branch.
     let mut intent = seed_intent(&ch);
     seed_walk(&mut intent, &ch);
-    // The tile is the one the last character's walk put it on, reached when that walk's last
-    // tile change was: turns and bumps after it are part of `free_at_ms` and of nothing here.
+    // The tile counts as reached when the last character's walk last changed tile: the turns
+    // and bumps after that are part of `free_at_ms` and of nothing here. A saved relocation
+    // tile carries that walk's time too. No walk leaves a tile time later than its end, so the
+    // cut binds only for a time a clock that ran ahead wrote, as the cut of `free_at_ms` does.
     intent.tile_slot_start_ms = tile_slot_start_ms.min(free_at_ms);
     ctx.db.move_intent().insert(intent);
     let name = crate::npc::kept_name(ctx, me)
@@ -1747,9 +1772,10 @@ fn count_down(
 /// A conversation pins its NPC only while the owner's character is in `zone` and
 /// within talk range of the NPC, judged on where the owner stands for the server
 /// (`guards::standing`): a row left behind by a player who walked off (or idles
-/// elsewhere) must not freeze the NPC for everyone. An owner whose tile is ahead of the
-/// present (`Standing::tile_is_early`) keeps the conversation: range is not judged on a tile
-/// the walk has not reached. Turns, bumps and jumps in place do not make it so.
+/// elsewhere) must not freeze the NPC for everyone. In `zone`, an owner whose tile is ahead
+/// of the present (`Standing::tile_is_early`) keeps the conversation: range is not judged on
+/// a tile the walk has not reached. Turns, bumps and jumps in place do not make it so, and an
+/// owner in another zone never keeps it: a walk changes zone only by arriving.
 fn conversation_is_live(
     ctx: &ReducerContext,
     conv: &PlayerConversation,
@@ -1765,7 +1791,7 @@ fn conversation_is_live(
     ) else {
         return false;
     };
-    me.tile_is_early(now) || (me.zone_id == zone && in_talk_range(me.pos, npc.pos))
+    me.zone_id == zone && (me.tile_is_early(now) || in_talk_range(me.pos, npc.pos))
 }
 
 /// LOAD TEST (`load_dev::dev_place_in_load_zone`): put character `entity_id` on `pos` of

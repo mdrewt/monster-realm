@@ -5375,19 +5375,21 @@ fn an_open_over_an_unarrived_step_behind_two_turns_is_refused_moving_rb171_c2_1(
     }
 }
 
-/// With the latest turn 550 ms ahead, a tile change starting 151 ms ahead refuses the open
-/// "moving" and one starting exactly at the effect lead, 150 ms, does not.
+/// With two turns behind it, a tile change starting 151 ms ahead refuses the open "moving" and
+/// one starting exactly at the effect lead, 150 ms, does not.
 #[test]
 fn an_open_is_refused_moving_only_past_the_effect_lead_of_the_tile_slot_rb171_c2_1() {
     let edge = T0 + game_core::EFFECT_LEAD_MS;
+    // From a step's start to the start of the second turn behind it.
+    let behind = game_core::STEP_MS + game_core::TURN_MS;
     for (label, who) in [("the opener", alice()), ("the partner", bob())] {
         assert_eq!(
-            s2_chain_open(who, edge + 1, T0 + 550, S2_TURN),
+            s2_chain_open(who, edge + 1, edge + 1 + behind, S2_TURN),
             Err(S2_MOVING.to_string()),
             "{label}'s tile slot 1 ms past the lead"
         );
         assert_eq!(
-            s2_chain_open(who, edge, T0 + 550, S2_TURN),
+            s2_chain_open(who, edge, edge + behind, S2_TURN),
             Ok(()),
             "{label}'s tile slot at the lead"
         );

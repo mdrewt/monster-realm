@@ -2889,19 +2889,21 @@ fn a_challenge_over_an_unarrived_step_behind_two_turns_is_refused_moving_rb171_c
     }
 }
 
-/// With the latest turn 550 ms ahead, a tile change starting 151 ms ahead refuses the challenge
-/// "moving" and one starting exactly at the effect lead, 150 ms, does not.
+/// With two turns behind it, a tile change starting 151 ms ahead refuses the challenge "moving"
+/// and one starting exactly at the effect lead, 150 ms, does not.
 #[test]
 fn a_challenge_is_refused_moving_only_past_the_effect_lead_of_the_tile_slot_rb171_c2_1() {
     let edge = PV_T0 + game_core::EFFECT_LEAD_MS;
+    // From a step's start to the start of the second turn behind it.
+    let behind = game_core::STEP_MS + game_core::TURN_MS;
     for (label, who) in [("the caller", pv_a()), ("the target", pv_b())] {
         assert_eq!(
-            pv_chain_case(who, edge + 1, PV_T0 + 550, PV_TURN),
+            pv_chain_case(who, edge + 1, edge + 1 + behind, PV_TURN),
             Err(PV_MOVING.to_string()),
             "{label}'s tile slot 1 ms past the lead"
         );
         assert_eq!(
-            pv_chain_case(who, edge, PV_T0 + 550, PV_TURN),
+            pv_chain_case(who, edge, edge + behind, PV_TURN),
             pv_guest_verdict(),
             "{label}'s tile slot at the lead"
         );

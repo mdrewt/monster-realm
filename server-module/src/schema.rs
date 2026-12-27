@@ -153,11 +153,14 @@ pub struct PlayerHandle {
 /// after an arrival through a warp or a relocation, which no step continues). `prev_slot_start_ms`
 /// is the start of the slot before that one. `tile_slot_start_ms` is the start of the slot of
 /// the latest move that changed the tile (a step, or a jump onto the next tile): a turn, a
-/// bump and a jump in place leave it, an arrival through a warp keeps the warp step's, a
-/// relocation leaves it no later than the tick that applies it, and a row seeded from the
-/// `character` row takes that row's `move_started_at_ms`. Another player's action on the
-/// character reads it (`guards::Standing::tile_is_early`); a row stored before the column
-/// existed reads 0, a tile reached long ago. `pos` is `None` while the row holds
+/// bump and a jump in place leave it, an arrival through a warp keeps the warp step's, and a
+/// relocation leaves it no later than the tick that applies it. A join gives the row the time
+/// its `last_position` row saved (`LastPosition::tile_slot_start_ms`; 0 on the spawn); a row
+/// that takes its walk state from the `character` row any other way (its first input, a
+/// relocation or a load-test placement of a row never seeded) takes that row's
+/// `move_started_at_ms`. Another player's action on the
+/// character reads it (`guards::Standing::tile_is_early`); a row stored with no such column
+/// reads 0, a tile reached long ago. `pos` is `None` while the row holds
 /// no walk state and the `character` row is the position: a row never seeded.
 /// `pending_effect` is a warp or an encounter countdown the latest step
 /// owes and has not taken, because its slot starts more than
@@ -304,7 +307,7 @@ pub struct Relocation {
 /// first move is not dated (0 when the position came from the `character` row), and
 /// `tile_slot_start_ms`, the start of the slot of that walk's last tile change, which the
 /// next character's `move_intent` row takes, no later than the time it is free to move
-/// (`MoveIntent::tile_slot_start_ms`; 0 on a row stored before the column existed).
+/// (`MoveIntent::tile_slot_start_ms`; 0 on a row stored with no such column).
 /// PRIVATE with no view: it is the owner's own location while offline and no
 /// client reads it. A row exists only while the account has no character:
 /// `on_disconnect` writes it as it deletes the character and `join_game` deletes
