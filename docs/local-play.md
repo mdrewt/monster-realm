@@ -397,7 +397,7 @@ every key and click was synthesized with `SendInput`.
 | Published | `steamworks.js` 0.4.0 from npm, the one the app ships | `steam_api64.dll` 08.97.99.70 | Not built: the package's own binary (1,754,112 bytes) |
 | Patched | The same source at `fa6c6af` with `GameOverlayActivated` added to its list of callbacks: four lines in `src/api/callback.rs`. It keeps that source's pin of `steamworks-rs` at `fbb79635` | The same file | 33 s on the Windows host, downloads included (rustc 1.99.0); 17 s on Linux with the sources already there (36 crates, rustc 1.96.0); 1,691,648 bytes on Windows |
 | Hardened | The Patched source with two more edits: the closure that reports the floating keyboard's dismissal does not unwrap its send (`src/api/utils.rs`), and `run_callbacks` does nothing while there is no client (`src/lib.rs`) | The same file | With the sources already there: 19 s on the Windows host (39 crates), 20 s on Linux (36 crates); 1,691,648 bytes on Windows. It ran in i03, i04 and f01 only, none of which shows a keyboard: its keyboard edit was never exercised |
-| Own | A native module of 176 lines of Rust over the `steamworks` crate 0.13.1 (`steamworks-sys` 0.13.0), the version the Tauri app pins, through `napi` 2.16.17. It starts Steam and starts it again, runs its callbacks 30 times a second, asks for a Web API ticket and reports its length, reports the overlay's callback, and shows and dismisses the floating keyboard | `steam_api64.dll` 10.51.08.25 | With the sources already there: 9.4 s on the Windows host (35 crates), 8.0 s on Linux (33 crates); 351,232 bytes on Windows |
+| Own | A native module of 176 lines of Rust over the `steamworks` crate 0.13.1 (`steamworks-sys` 0.13.0), the version the Tauri app pins, through `napi` 2.16.17. It starts Steam and starts it again, runs its callbacks 30 times a second, asks for a Web API ticket and reports its length, reports the overlay's callback, and shows and dismisses the floating keyboard | `steam_api64.dll` 10.51.08.25 | With the sources already there: 9.4 s on the Windows host (35 crates), 8.0 s on Linux (33 crates); 351,232 bytes on Windows. The build times, the Linux load and every start before i01 are of the same module without its start-again call (164 lines; 347,648 bytes on Windows) |
 
 The build times are not like for like: only the Patched build on Windows includes its downloads.
 With each binding the overlay drew and the app got a Web API ticket of 234 bytes. All four were
@@ -667,8 +667,10 @@ the result is narrow. What the scores rest on:
   stand-in of the desktop end-to-end run can fire that callback for each.
 
 The same rule applied to A to D alone, by another judge and before the Hardened build existed, put
-C first with the keyboard (81 to B's 77) and B first without it (85 to C's 81). E was built and run
-after that round.
+C first with the keyboard (81 to B's 77) and B first without it (85 to C's 81). A third judge,
+scoring A to D, proposed E itself and put it first (86 to C's 84 with the keyboard, 94 to B's 90
+without it). A judge does not score a design it wrote: E was then built and run, and the five were
+scored by a judge that wrote none of them, which gives the tables above.
 
 Measured after the scoring, and so not weighed in it: the Hardened build made and loaded on Linux,
 where the pump's fault shows in the Published and the Patched build and not in the Hardened one;
@@ -4333,8 +4335,8 @@ values. Of three starts that tried the scripts, x01 to x03, x01 gives one of the
 of the foreground. Whether a pad synthesized with Windows' input injection shows to XInput was read
 by a script of its own, outside any start. The Linux loads are one Node 24.22.3 process per build in
 WSL2, with Steam's library beside the binary and no Steam client: the script reads the callback
-list, calls `init`, calls the callback pump once, and writes half a second later that it is still
-running.
+list (for the Own module, a second script counts its exports), calls `init`, calls the callback
+pump once, and writes half a second later that it is still running.
 
 **Backend and policy probes (section 2).** _The backend._ A second main script beside the Electron
 probe's (`electron\backend.js`, started by `tools\backend.ps1`) serves the same bundle from the
