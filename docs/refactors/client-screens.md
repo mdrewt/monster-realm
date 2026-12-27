@@ -808,13 +808,13 @@ revalidation among it.
 
 Two things ride with later slices. They are not part of (a), and neither is a slice of its own:
 
-- **(t)'s lines.** Six places in the shell need a new mode or a new root row written in and
-  give no compiler error without it: `#chooseRoot`, `#confirmAim`, `#pointToInner`, and in `#frame` the revalidation, the
-  overlays and the forecast panel. The judge ranked (t) level with (a) and the tie-break put (a)
-  first, so nothing ties them now. The slice that adds the next mode writes a block in the three
-  chains whatever is chosen here; this plan asks it to write each as a block of its own that
-  ends in `return`, and to leave each chain stating what is left with (t)'s line, so that the
-  mode after it is asked for.
+- **(t)'s lines.** Six places in the shell need a new mode or a new root row written in and give no
+  compiler error without it: `#chooseRoot`, `#confirmAim`, `#pointToInner`, and in `#frame` the
+  revalidation, the overlays and the forecast panel. The judge ranked (t) level with (a) and the
+  tie-break put (a) first, so nothing ties them now. The slice that adds the next mode writes a
+  block in the three chains whatever is chosen here; this plan asks it to write each as a block of
+  its own that ends in `return`, and to leave each chain stating what is left with (t)'s line, so
+  that the mode after it is asked for.
 - **A total `#chooseRoot`.** The slice that first offers a root row with no case writes that
   case. This plan asks it to make the switch total over `MenuRowId` then. (k) as sketched scored
   7 and is not asked for; the judge's smaller form has no score; the form is that slice's to
@@ -870,11 +870,12 @@ No row reshapes any of them. "The next" is what the rule asks of the slice that 
 
 ### 5.4 What the plan decides
 
-1. **Do the screens and the shell take the same answer?** Yes for where the next body goes: (a)
-   for both. They differ in what a later slice is asked to add. The shell has six places that
-   need a new member written in and take it silently, so its next mode's slice ties the chains it writes in. Monsters'
-   `onButton` is total already. Social's one line waits for a slice that adds a Social phase.
-   The judge said the same: the placement rule fits both, and the shell alone can justify ties.
+1. **Do the screens and the shell take the same answer?** Yes for where the next body goes: (a) for
+   both. They differ in what a later slice is asked to add. The shell has six places that need a new
+   member written in and take it silently, so its next mode's slice ties the chains it writes in.
+   Monsters' `onButton` is total already. Social's one line waits for a slice that adds a Social
+   phase. The judge said the same: the placement rule fits both, and the shell alone can justify
+   ties.
 2. **For each arm, the test that asserts its outcome, or that none does.** Appendix A, summed in
    1.4: 210 of 264 breaks fail a test and 54 fail none, of which ten are code no input reaches and
    six more are likely so. Appendix A lists what was broken; a guard or a write it does not list was
@@ -940,7 +941,8 @@ if a stale press must be dropped. If the hint bar should name it: 5.4, item 6.
 **A mode of the shell** (the Item row's target):
 
 1. The member of `Mode`, and the press that opens it: the arm of `#chooseRow` for the level
-   that leads to it. The compiler asks for the level's arm, not that it opens the mode.
+   that leads to it, or a case of `#chooseRoot` where a root row opens it, as Move does. Nothing
+   asks that either opens the mode.
 2. Its arms in `#move`, `#back` and `#activate` (the compiler asks), and `#stepAim`'s parameter
    if the aim is stepped.
 3. In `#confirmAim`, a block of its own that calls a method named for the input and the mode;
@@ -988,11 +990,11 @@ change that does.
 - **A move as the remedy**: no file for each phase, no `monstersSteps.ts` beside the screen. A
   phase's answers read the screen's state type, its lookups and its row functions.
 - **A frame, an overlay or a sheet root for a phase**, which the section fixes.
-- **`yesNoArrow`, or any shared Yes / No step** ((d), the smaller form). It returns a boolean
-  each caller still branches on, as row D17 of `docs/refactors/client-platform.md` found of a
-  Start, Select and B helper. Social's and the trade's agree in every column of 1.6 but the state's; the others
-  differ in the default, in B or in what another button answers, and those would stay with each
-  screen.
+- **`yesNoArrow`, or any shared Yes / No step** ((d), the smaller form). It returns a boolean each
+  caller still branches on, as row D17 of `docs/refactors/client-platform.md` found of a Start,
+  Select and B helper. Social's and the trade's agree in every column of 1.6 but the state's; the
+  others differ in the default, in B or in what another button answers, and those would stay with
+  each screen.
 - **A pure model for a built sub-list** ((d), the larger form). Applied to the Evolve list it
   changes the exported phase and edits assertions. For a sub-list not yet built it is not ruled
   out: a slice whose list has a state, a step and a fallback of its own that a second screen
