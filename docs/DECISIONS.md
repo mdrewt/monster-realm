@@ -2320,8 +2320,8 @@ phase, as "The Monsters action sheet is one corner-anchored ContextSheet; Summar
 frame" and "Context stack ownership" already rule.
 
 It amends "Client UI: virtual buttons, one context stack, one overlay frame", whose rule that a view
-keeps its state in a pure model now excepts the views of the battle. Scores and measurements:
-`docs/refactors/client-screens.md`.
+keeps its state in a pure model now excepts the views of the battle. Scores and measurements: the
+plan `client-screens.md` under `docs/refactors/`, kept in history at `25772808`.
 
 ## The battle frame has one owner per tactical phase
 
