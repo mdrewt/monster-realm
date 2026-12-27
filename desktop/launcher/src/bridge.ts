@@ -100,8 +100,8 @@ export interface LauncherBridge {
   /** Present only in a shell whose build can name an official server. */
   readonly official?: OfficialBridge;
   /** Whether Steam's overlay is open, as the shell last told this window; a key or pointer press
-   *  the page gets makes it closed until the shell next says it opened. Present only in a shell
-   *  that hears of the overlay. */
+   *  the page gets makes it closed until the shell next says it opened. The preload answers it
+   *  itself. Present only in the Electron app, where it says closed while Steam reports nothing. */
   overlayOpen?(): boolean;
 }
 
@@ -130,9 +130,7 @@ export interface ShellBridge {
    *  account with. It takes no argument: the shell names the world itself. Present only in a
    *  shell whose build names an account service for worlds. */
   worldTicket?(): Promise<WorldTicketResult>;
-  /** Whether Steam's overlay is open, as the shell last told this window; a key or pointer press
-   *  the page gets makes it closed until the shell next says it opened. Present only in a shell
-   *  that hears of the overlay. */
+  /** Steam's overlay over this window: `LauncherBridge.overlayOpen`, for the game page. */
   overlayOpen?(): boolean;
 }
 

@@ -178,7 +178,7 @@ export function mountPadKeys(win: Window, overlayOpen?: () => boolean): void {
   const keys = createPadKeys({
     doc: win.document,
     getPads: () => win.navigator.getGamepads?.() ?? [],
-    ...(overlayOpen === undefined ? {} : { overlayOpen }),
+    overlayOpen,
   });
   win.addEventListener('focus', () => keys.windowFocused());
   const frame = (): void => {

@@ -24,7 +24,8 @@ export interface OverlaySignal {
    *  be told is passed over; this never throws. */
   report(open: boolean): void;
   /** Join a window at the state of this moment, which is the one its arguments were given in the
-   *  same turn; `tell` sends the window a state. Joining tells nothing. */
+   *  same turn; `tell` sends the window a state, and each window brings a function of its own.
+   *  Joining tells nothing. */
   join(tell: (open: boolean) => void): OverlaySeat;
 }
 
@@ -43,19 +44,17 @@ export function createOverlaySignal(): OverlaySignal {
     open: () => open,
     report: (reported) => {
       open = reported;
-      for (const tell of [...seats]) telling(tell);
+      for (const tell of seats) telling(tell);
     },
     join: (tell) => {
       const joinedAt = open;
-      // A seat of its own, so two windows given one function are still two.
-      const seat = (state: boolean): void => tell(state);
-      seats.add(seat);
+      seats.add(tell);
       return {
         loaded: () => {
-          if (seats.has(seat) && open !== joinedAt) telling(seat);
+          if (seats.has(tell) && open !== joinedAt) telling(tell);
         },
         leave: () => {
-          seats.delete(seat);
+          seats.delete(tell);
         },
       };
     },

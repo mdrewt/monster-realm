@@ -45,7 +45,8 @@ function saysOpen(payload: unknown): boolean {
  * all answer `undefined`, and the overlay is enabled only after an initialisation that succeeded.
  *
  * `onOverlay` hears whether Steam's overlay is open. Every call says closed first: an `init` ends
- * whatever an earlier one registered, and with no client the overlay is closed. A call that got a
+ * whatever an earlier one registered, and with no client the overlay is closed. So an overlay that
+ * is open while a later call runs reads closed until Steam next reports it. A call that got a
  * client then registers for the overlay's callback on it, as its last step, so each opening and
  * closing Steam reports is told until the next call. Where the binding lists no such callback or
  * the registration fails the client is answered all the same and nothing more is told. A throw of
