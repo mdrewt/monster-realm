@@ -192,9 +192,14 @@ exports against that build, which is also the test of Electron's binding (`answe
   origin's `localStorage` and offers them again, so "the same entry" after a restart is one of
   those; the shell's process stores no world in this plan. The world list and world settings of
   later work are pages of this package.
-- **`bridge.ts`** declares the two page globals a shell sets and the types of their functions: the
-  launcher's (`openWorld`) and the game page's shell bridge (`openExternal(url)`,
-  `saveFile(file)`). Functions and plain data only.
+- **`bridge.ts`** declares the two page globals a shell sets and the types of their functions.
+  The launcher's: `openWorld(entry, password)`; in the Electron app also `worlds` (`list`,
+  `create`, `open`, `remove`, `telemetry`, and under `friends`: `hosted`, `status`, `open`,
+  `close`, `copyInvite`), `official` (`offered`, `open`) and `overlayOpen()`. The game page's
+  shell bridge: `openExternal(url)` and `saveFile(file)`; in the Electron app also
+  `accountToken()`, `overlayOpen()` and, in a build that names an account service for worlds,
+  `worldTicket()`. `overlayOpen()` is the one function a preload answers itself, from what the
+  main process told its window. Functions and plain data only.
 
 **Where the resolver runs.** In Electron: in the launcher page, again in the main process before
 the window opens, and again in the client page when it boots. In Tauri: in the launcher page and
@@ -224,7 +229,7 @@ Both shells open two kinds of window and never load one kind's page in the other
 |---|---|---|
 | Scheme | `mr-shell` | `mr` |
 | Page | `desktop/launcher/dist` | `client/dist` |
-| Page global | the launcher bridge (`openWorld`) | the shell document and the shell bridge |
+| Page global | the launcher bridge (`openWorld`; in the Electron app also `worlds`, `official` and `overlayOpen`) | the shell document and the shell bridge |
 | Created | at start, and again when the game window closes; it is closed while a world is open, so its process costs a weaker machine nothing during play | when a world is opened, with that world's document and policy fixed for the window's life |
 
 The two schemes are two origins, so the launcher's storage and the game page's (which holds the
@@ -255,10 +260,10 @@ How each shell meets what the Electron app's spec asks for, by the same names:
 | The same player after a restart | the user-data directory is kept; both schemes are registered standard and secure, as the overlay probe's was, with the Fetch API and streaming; the restart case asserts that `localStorage` persists | the webview's data directory is kept (the app's local data directory, or the one `--user-data-dir=<path>` names; one instance per directory, a lock on `instance.lock`); `localStorage` persists under both schemes on Linux (the restart case) and on Windows (ten launches on one directory, one identity at the server); not measured on macOS (section 9 says what follows if it does not) |
 
 **The bridge adapter.** Electron: the game preload exposes the bridge global with `contextBridge`;
-each function is an `ipcRenderer.invoke` to a handler in the main process that calls the check in
-`shell-core` and then acts. Tauri: an initialization script defines the bridge global as a frozen,
-non-writable own property whose functions call Tauri's `invoke`; each command calls the same check
-and then acts. On Linux the calls go through while `connect-src` holds only `'self'` and the
+each function but `overlayOpen` is an `ipcRenderer.invoke` to a handler in the main process that
+calls the check in `shell-core` and then acts. Tauri: an initialization script defines the bridge
+global as a frozen, non-writable own property whose functions call Tauri's `invoke`; each command
+calls the same check and then acts. On Linux the calls go through while `connect-src` holds only `'self'` and the
 world's two origins: `invoke` is a script message there, not a request (measured,
 `docs/local-play.md` section 2, "The Tauri app on its own schemes"). On Windows they are answered
 under the same policy, which names no origin of Tauri's (measured, the same section, "The Tauri
@@ -279,8 +284,9 @@ without it when Steam is not there (the end-to-end runs have no Steam), and call
 the same start on Windows (the `steamworks` crate, under the app id of `steam_appid.txt`, which
 the build reads), keeps the overlay surface of section 6 over the game window and opens the
 overlay itself when the page reports Shift+Tab. On Linux and macOS it links no Steam binding, so
-Steam counts as absent there. Steam Input, the overlay-opened signal and achievements belong to
-the Steamworks work that follows.
+Steam counts as absent there. The Electron app tells its pages whether the overlay is open (the
+bridge's `overlayOpen()`); the Tauri app's bridge has no such function. Steam Input and
+achievements belong to the Steamworks work that follows.
 
 ## 5. The end-to-end driver per shell
 

@@ -57,6 +57,7 @@ import {
   OFFICIAL_OPEN_CHANNEL,
   OPEN_EXTERNAL_CHANNEL,
   OPEN_WORLD_CHANNEL,
+  OVERLAY_CHANNEL,
   SAVE_FILE_CHANNEL,
   WORLD_TICKET_CHANNEL,
   WORLDS_CREATE_CHANNEL,
@@ -93,6 +94,7 @@ import {
   openRefusal,
 } from './openToFriends';
 import { APP_HOST } from './origin';
+import { createOverlaySignal } from './overlaySignal';
 import { isTokenShaped, nodeConnect, openOwnerSession } from './publish';
 import { initSteam, type SteamBinding, type SteamClient, steamTickets } from './steam';
 import {
@@ -241,6 +243,8 @@ let playing:
   | undefined;
 /** The worker that hashes world passwords, started at the first one. */
 const hasher = passwordHasher();
+/** Whether Steam's overlay is open, for every window: Steam's callback reports to it. */
+const overlay = createOverlaySignal();
 let quitting = false;
 /** The scheme of the window being constructed, for the hardening its contents get at creation. */
 let creating: string | undefined;
@@ -257,6 +261,15 @@ function createWindow(
   } finally {
     creating = undefined;
   }
+}
+
+/** Join `win` to the overlay's signal in the turn its options were made, which hold the state of
+ *  this moment: every report after it reaches the window's page as a message, a load of the page
+ *  is told a state its arguments do not hold, and nothing is told once the window has closed. */
+function joinOverlay(win: BrowserWindow): void {
+  const seat = overlay.join((open) => win.webContents.send(OVERLAY_CHANNEL, open));
+  win.webContents.on('did-finish-load', seat.loaded);
+  win.on('closed', seat.leave);
 }
 
 function readAppId(): string | undefined {
@@ -303,7 +316,11 @@ function openLauncher(): void {
     launcherWindow.focus();
     return;
   }
-  const win = createWindow(LAUNCHER, launcherWindowOptions(join(__dirname, 'launcherPreload.cjs')));
+  const win = createWindow(
+    LAUNCHER,
+    launcherWindowOptions(join(__dirname, 'launcherPreload.cjs'), overlay.open()),
+  );
+  joinOverlay(win);
   launcherWindow = win;
   // The launcher that stays beside a world is its friends window: without it nobody could close
   // the world to friends again, so the world closes to them with it.
@@ -376,8 +393,10 @@ function openGame(opened: OpenedAddress, keepLauncher = false): BrowserWindow {
       preload,
       opened.documentJson,
       opened.pin === undefined ? undefined : pinPartition(opened.pin),
+      overlay.open(),
     ),
   );
+  joinOverlay(win);
   gameWindow = win;
   world = opened;
   if (pinned !== undefined) void checkPin(win, pinned, opened.uri);
@@ -430,8 +449,9 @@ function officialAddress(): OpenedAddress | undefined {
 /** The session that signs the player in through Steam at the account service this build names,
  *  for the official server and for worlds alike, or `undefined` in a build that names none.
  *  `steam` is the client of the app's start, if Steam was running then. A Steam that was started
- *  after the app is connected to at the next sign-in, without the overlay, which only a start can
- *  hook. */
+ *  after the app is connected to at the next sign-in, without the overlay's drawing, which only a
+ *  start can hook. Every such connection registers for the overlay's state again: the one before
+ *  it reports nothing from then on. */
 function accountSession(
   steam: SteamClient | undefined,
   loadSteam: () => SteamBinding,
@@ -442,7 +462,13 @@ function accountSession(
   return createAccountSession({
     steamTicket: steamTickets({
       client: steam,
-      connect: () => initSteam({ appIdText: readAppId(), load: loadSteam, overlay: false }),
+      connect: () =>
+        initSteam({
+          appIdText: readAppId(),
+          load: loadSteam,
+          overlay: false,
+          onOverlay: overlay.report,
+        }),
     }),
     exchange: (ticketHex) =>
       exchangeTicket(
@@ -868,7 +894,10 @@ function main(): void {
   }
   // Steam before any window: the overlay hooks the process that presents the frames.
   const loadSteam = (): SteamBinding => require('steamworks.js') as SteamBinding;
-  const account = accountSession(initSteam({ appIdText: readAppId(), load: loadSteam }), loadSteam);
+  const account = accountSession(
+    initSteam({ appIdText: readAppId(), load: loadSteam, onOverlay: overlay.report }),
+    loadSteam,
+  );
 
   // Standard and secure, so each scheme is an origin with storage that persists.
   const privileges = { standard: true, secure: true, supportFetchAPI: true, stream: true };

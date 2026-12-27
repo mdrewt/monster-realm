@@ -30,10 +30,12 @@ export interface SteamRig {
   /** The official server the e2e build names. */
   readonly uri: string;
   readonly db: string;
-  /** Write a new control file for the stand-in Steam client and answer its path. */
-  steamFile(state: SteamState): string;
-  /** Rewrite a control file in place: the running app sees the new state at its next call. */
-  setSteam(file: string, state: SteamState): void;
+  /** Write a new control file for the stand-in Steam client and answer its path. `overlay`:
+   *  whether Steam's overlay is open; closed when omitted. */
+  steamFile(state: SteamState, overlay?: boolean): string;
+  /** Rewrite a control file in place: the running app sees the new state at its next call, and is
+   *  told of a change of the overlay. */
+  setSteam(file: string, state: SteamState, overlay?: boolean): void;
   /** The official database's `player` identities, lowercase hex without a `0x`. */
   players(label: string): string[];
   /** How many AuthenticateUserTicket requests the Steam fake has received. */
@@ -45,6 +47,21 @@ export interface SteamRig {
    *  Either way the ticket is spent. An error names the status and never the ticket. */
   redeem(ticket: string, names: readonly string[]): Promise<string | undefined>;
   stop(): Promise<void>;
+}
+
+/** What a control file of the stand-in Steam client (./steamFake.cjs) says. */
+export interface SteamControl {
+  readonly running: boolean;
+  readonly overlay: boolean;
+  /** Where a ticket is fetched; without it the client gives none. */
+  readonly tickets?: string;
+}
+
+/** Write the control file `file`, renamed into place: the app never reads half a file. */
+export function writeSteamControl(file: string, control: SteamControl): void {
+  const next = `${file}.next`;
+  writeFileSync(next, JSON.stringify(control));
+  renameSync(next, file);
 }
 
 const REPO = fileURLToPath(new URL('../../', import.meta.url));
@@ -362,19 +379,14 @@ export async function startSteamRig(): Promise<SteamRig> {
         }),
         label,
       ).map((row) => bareHex(row.identity ?? ''));
-    const control = (state: SteamState): string =>
-      JSON.stringify(
-        state === 'not-running'
-          ? { running: false }
-          : { running: true, tickets: `${ready.control}/ticket/${state}` },
-      );
     let files = 0;
-    const setSteam = (file: string, state: SteamState): void => {
-      // Renamed into place: the app never reads half a file.
-      const next = `${file}.next`;
-      writeFileSync(next, control(state));
-      renameSync(next, file);
-    };
+    const setSteam = (file: string, state: SteamState, overlay = false): void =>
+      writeSteamControl(
+        file,
+        state === 'not-running'
+          ? { running: false, overlay }
+          : { running: true, overlay, tickets: `${ready.control}/ticket/${state}` },
+      );
     const counted = async (path: string, what: string): Promise<number> => {
       const answer = await fetch(`${ready.control}${path}`);
       const count = Number(await answer.text());
@@ -407,10 +419,10 @@ export async function startSteamRig(): Promise<SteamRig> {
         }
         return name;
       },
-      steamFile: (state) => {
+      steamFile: (state, overlay) => {
         files += 1;
         const file = join(root, `steam-${files}.json`);
-        setSteam(file, state);
+        setSteam(file, state, overlay);
         return file;
       },
       setSteam,

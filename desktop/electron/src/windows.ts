@@ -5,6 +5,9 @@ import { isOwnUrl } from './origin';
 
 /** The process argument that carries the shell document to the game window's preload. */
 export const SHELL_DOC_ARG = '--mr-shell-doc=';
+/** The process argument a window's preload finds when the window was created while Steam's
+ *  overlay was open (./overlaySignal); a window created while it was closed has none. */
+export const OVERLAY_OPEN_ARG = '--mr-overlay-open';
 
 type WindowOptions = { webPreferences: Record<string, unknown> } & Record<string, unknown>;
 
@@ -35,21 +38,31 @@ function windowOptions(
 /** The game window: hardened, with the world's document handed to its preload as one argument
  *  (percent-encoded, so no character of an address is read as a switch or splits the argument).
  *  `partition` names the session the window's page runs in when it is not the default one: a
- *  pinned world's (./tlsPin). */
+ *  pinned world's (./tlsPin). `overlayOpen` is Steam's overlay at this moment: its argument
+ *  follows the document's when it is open. */
 export function gameWindowOptions(
   preload: string,
   documentJson: string,
   partition?: string,
+  overlayOpen = false,
 ): WindowOptions {
   return windowOptions(preload, 'Monster Realm', {
-    additionalArguments: [SHELL_DOC_ARG + encodeURIComponent(documentJson)],
+    additionalArguments: [
+      SHELL_DOC_ARG + encodeURIComponent(documentJson),
+      ...(overlayOpen ? [OVERLAY_OPEN_ARG] : []),
+    ],
     ...(partition === undefined ? {} : { partition }),
   });
 }
 
-/** The launcher window: hardened the same way; it is handed no document. */
-export function launcherWindowOptions(preload: string): WindowOptions {
-  return windowOptions(preload, 'Monster Realm', {});
+/** The launcher window: hardened the same way; it is handed no document, and the overlay's
+ *  argument alone when Steam's overlay is open at this moment. */
+export function launcherWindowOptions(preload: string, overlayOpen = false): WindowOptions {
+  return windowOptions(
+    preload,
+    'Monster Realm',
+    overlayOpen ? { additionalArguments: [OVERLAY_OPEN_ARG] } : {},
+  );
 }
 
 export interface HardenableContents {

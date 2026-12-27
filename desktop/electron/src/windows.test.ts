@@ -7,6 +7,7 @@ import {
   hardenContents,
   hardenSession,
   launcherWindowOptions,
+  OVERLAY_OPEN_ARG,
   SHELL_DOC_ARG,
 } from './windows';
 
@@ -118,6 +119,37 @@ describe('window options', () => {
 
   it('[lpw-18.3] the launcher window names no partition', () => {
     expect(launcherWindowOptions(PRELOAD).webPreferences).not.toHaveProperty('partition');
+  });
+
+  it('a game window created while the overlay is open says so beside its document [sws-6.5]', () => {
+    const args = gameWindowOptions(PRELOAD, DOC, undefined, true).webPreferences
+      .additionalArguments as string[];
+    expect(OVERLAY_OPEN_ARG).toBe('--mr-overlay-open');
+    expect([...args].sort()).toEqual(
+      [OVERLAY_OPEN_ARG, SHELL_DOC_ARG + encodeURIComponent(DOC)].sort(),
+    );
+  });
+
+  it('a pinned world`s game window created while the overlay is open keeps its partition [sws-6.5]', () => {
+    const { webPreferences } = gameWindowOptions(PRELOAD, DOC, 'persist:mr-pin-a1', true);
+    expect(webPreferences.partition).toBe('persist:mr-pin-a1');
+    expect(webPreferences.additionalArguments).toContain('--mr-overlay-open');
+  });
+
+  it('a game window created while the overlay is closed is handed its document alone [sws-6.5]', () => {
+    const { webPreferences } = gameWindowOptions(PRELOAD, DOC, undefined, false);
+    expect(webPreferences.additionalArguments).toEqual([SHELL_DOC_ARG + encodeURIComponent(DOC)]);
+  });
+
+  it('a launcher window created while the overlay is open says so, hardened as ever [sws-6.5]', () => {
+    const { webPreferences } = launcherWindowOptions(PRELOAD, true);
+    expect(webPreferences.additionalArguments).toEqual(['--mr-overlay-open']);
+    expect(webPreferences).toMatchObject({ ...SECURE_PREFERENCES, preload: PRELOAD });
+  });
+
+  it('a launcher window created while the overlay is closed is handed no argument [sws-6.5]', () => {
+    expect(launcherWindowOptions(PRELOAD, false)).toStrictEqual(launcherWindowOptions(PRELOAD));
+    expect(launcherWindowOptions(PRELOAD).webPreferences).not.toHaveProperty('additionalArguments');
   });
 });
 

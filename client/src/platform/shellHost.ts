@@ -19,9 +19,12 @@ export interface ShellHost {
   /** A one-use ticket for the world this page shows; what it answers is read by
    *  `net/worldTicket.ts` `createShellTicketSource`. */
   readonly worldTicket?: () => unknown;
+  /** Whether the shell's overlay is over this window; what it answers is read by
+   *  `platform/overlay.ts` `overlayReason`. */
+  readonly overlayOpen?: () => unknown;
 }
 
-const VERBS = ['openExternal', 'saveFile', 'accountToken', 'worldTicket'] as const;
+const VERBS = ['openExternal', 'saveFile', 'accountToken', 'worldTicket', 'overlayOpen'] as const;
 
 /**
  * The bridge of `host`: its own `__MR_SHELL_HOST__` property, read once. `{}` when `host` has

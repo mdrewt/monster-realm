@@ -1,5 +1,6 @@
-// The Steamworks binding: initialise Steam, enable its overlay, and ask Steam for the ticket the
-// account service exchanges. The app runs without Steam when it is absent.
+// The Steamworks binding: initialise Steam, enable its overlay, hear when the overlay opens and
+// closes, and ask Steam for the ticket the account service exchanges. The app runs without Steam
+// when it is absent.
 
 /** A Steam ticket for a web API: its bytes, and the call that ends it. */
 export interface SteamTicket {
@@ -12,35 +13,84 @@ export interface SteamClient {
   readonly auth: {
     getAuthTicketForWebApi(identity: string, timeoutSeconds?: number): Promise<SteamTicket>;
   };
+  /** Steam's callbacks. A registration reports until the binding's next `init`. */
+  readonly callback: {
+    register(callback: number, handler: (payload: unknown) => void): unknown;
+  };
 }
 
 /** The part of `steamworks.js` the shell calls. */
 export interface SteamBinding {
   init(appId: number): SteamClient;
   electronEnableSteamOverlay(): void;
+  /** The callbacks this build of the binding lists. The published build lists none for the
+   *  overlay; the project's own build does (../steamworks). */
+  readonly SteamCallback: { readonly GameOverlayActivated?: number };
+}
+
+/** Whether `payload`, as the overlay's callback gives it (`{ active }`), says the overlay opened. */
+function saysOpen(payload: unknown): boolean {
+  return (
+    typeof payload === 'object' &&
+    payload !== null &&
+    Object.hasOwn(payload, 'active') &&
+    (payload as { active: unknown }).active === true
+  );
 }
 
 /**
  * Initialise Steam under the app id in `appIdText` (the content of `steam_appid.txt`) and, unless
- * `overlay` is `false`, enable the overlay; the client when every step asked for ran. A missing
- * or malformed id, a binding that does not load and a Steam client that is not running all
- * answer `undefined`, and the overlay is enabled only after an initialisation that succeeded.
+ * `overlay` is `false`, enable the overlay's drawing; the client when every step asked for ran. A
+ * missing or malformed id, a binding that does not load and a Steam client that is not running
+ * all answer `undefined`, and the overlay is enabled only after an initialisation that succeeded.
+ *
+ * `onOverlay` hears whether Steam's overlay is open. Every call says closed first: an `init` ends
+ * whatever an earlier one registered, and with no client the overlay is closed. So an overlay that
+ * is open while a later call runs reads closed until Steam next reports it. A call that got a
+ * client then registers for the overlay's callback on it, as its last step, so each opening and
+ * closing Steam reports is told until the next call. Where the binding lists no such callback or
+ * the registration fails the client is answered all the same and nothing more is told. A throw of
+ * `onOverlay` reaches neither the answer nor Steam's callback.
  */
 export function initSteam(deps: {
   readonly appIdText: string | undefined;
   load(): SteamBinding;
   readonly overlay?: boolean;
+  readonly onOverlay?: (open: boolean) => void;
 }): SteamClient | undefined {
+  const { onOverlay } = deps;
+  const tell = (open: boolean): void => {
+    try {
+      onOverlay?.(open);
+    } catch {
+      // The listener's fault is not Steam's.
+    }
+  };
+  tell(false);
   const appId = deps.appIdText?.trim() ?? '';
   if (!/^[0-9]{1,10}$/.test(appId)) return undefined;
+  let steam: SteamBinding;
+  let client: SteamClient;
   try {
-    const steam = deps.load();
-    const client = steam.init(Number(appId));
+    steam = deps.load();
+    client = steam.init(Number(appId));
     if (deps.overlay !== false) steam.electronEnableSteamOverlay();
-    return client;
   } catch {
     return undefined;
   }
+  if (onOverlay !== undefined) {
+    try {
+      const overlayActivated = steam.SteamCallback.GameOverlayActivated;
+      // The handle is not kept: in this build a registration lasts until the next `init` whether
+      // or not anything holds its handle.
+      if (overlayActivated !== undefined) {
+        client.callback.register(overlayActivated, (payload) => tell(saysOpen(payload)));
+      }
+    } catch {
+      // No overlay state from this client: Steam's other answers do not depend on it.
+    }
+  }
+  return client;
 }
 
 /** The service a ticket is made for; the account service asks Steam for the same identity. */

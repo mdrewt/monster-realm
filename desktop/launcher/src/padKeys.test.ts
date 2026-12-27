@@ -254,15 +254,17 @@ interface RigOptions {
   readonly reads?: number;
   /** The first of those reads at which the browser lists the pad. */
   readonly listedFrom?: number;
+  /** Whether the overlay is open, as the launcher's bridge says; left out, there is no verb. */
+  readonly overlayOpen?: () => boolean;
 }
 
 /** Pad keys over one pad, past their settling reads; each change is followed by one frame. */
 function padRig(
   pad: FakePad = fakePad(),
-  { reads = SETTLING_READS, listedFrom = 1 }: RigOptions = {},
+  { reads = SETTLING_READS, listedFrom = 1, overlayOpen }: RigOptions = {},
 ) {
   let pads: readonly (PadLike | null)[] = [];
-  const keys = createPadKeys({ doc: document, getPads: () => pads });
+  const keys = createPadKeys({ doc: document, getPads: () => pads, overlayOpen });
   for (let read = 1; read <= reads; read += 1) {
     if (read === listedFrom) pads = [pad];
     keys.poll();
@@ -951,6 +953,121 @@ describe('pad keys: a window without the focus', () => {
   });
 });
 
+describe('pad keys: while the overlay is open', () => {
+  /** What Right does on the first world, beside the presses of the other kinds. */
+  const RIGHT: (typeof PRESSES)[number] = {
+    button: 'Right',
+    acted: () => (focused() === 'fernDelete' ? 1 : 0),
+  };
+
+  it.each([
+    ...PRESSES,
+    RIGHT,
+  ])('$button does nothing, and acts once the overlay is closed [sws-6.2]', async ({
+    button,
+    acted,
+  }) => {
+    const page = await launcherPage();
+    let open = false;
+    const { press } = padRig(fakePad(), { overlayOpen: () => open });
+    open = true;
+    press(button);
+    expect(focused()).toBe('fern');
+    expect(acted(page)).toBe(0);
+    open = false;
+    press(button);
+    expect(acted(page)).toBe(1);
+  });
+
+  it.each([
+    ...PRESSES,
+    RIGHT,
+  ])('$button first pressed on a later read of the open overlay does nothing [sws-6.2]', async ({
+    button,
+    acted,
+  }) => {
+    const page = await launcherPage();
+    let open = false;
+    const { keys, press } = padRig(fakePad(), { overlayOpen: () => open });
+    open = true;
+    keys.poll();
+    keys.poll();
+    press(button);
+    expect(focused()).toBe('fern');
+    expect(acted(page)).toBe(0);
+    open = false;
+    press(button);
+    expect(acted(page), 'control: closed').toBe(1);
+  });
+
+  it.each(
+    PRESSES,
+  )('$button held as the overlay closes acts only once released and pressed again [sws-6.2]', async ({
+    button,
+    acted,
+  }) => {
+    const page = await launcherPage();
+    let open = true;
+    const { keys, hold, letGo, press } = padRig(fakePad(), { overlayOpen: () => open });
+    hold(button);
+    open = false;
+    keys.poll();
+    expect(acted(page)).toBe(0);
+    letGo(button);
+    expect(acted(page), 'its release').toBe(0);
+    press(button);
+    expect(acted(page)).toBe(1);
+  });
+
+  it('A held from before the overlay opened opens nothing when it is let go after the close [sws-6.2]', async () => {
+    const { open: openWorld } = await launcherPage();
+    let open = false;
+    const { keys, hold, letGo, press } = padRig(fakePad(), { overlayOpen: () => open });
+    hold('A');
+    open = true;
+    keys.poll();
+    open = false;
+    keys.poll();
+    letGo('A');
+    expect(openWorld).not.toHaveBeenCalled();
+    press('A');
+    expect(openWorld.mock.calls, 'pressed again').toEqual([[FERN.id]]);
+  });
+
+  it('reads made while it is open count among the first 30: a press on read 31 acts [sws-6.2]', async () => {
+    await launcherPage();
+    let open = true;
+    const { press } = padRig(fakePad(), { reads: 30, overlayOpen: () => open });
+    open = false;
+    press('Down');
+    expect(focused()).toBe('moss');
+  });
+
+  it.each<{ label: string; member: unknown }>([
+    { label: 'missing', member: undefined },
+    {
+      label: 'one that throws',
+      member: () => {
+        throw new Error('refused (test)');
+      },
+    },
+    { label: 'one that answers 1', member: () => 1 },
+    { label: 'one that answers a Promise of true', member: () => Promise.resolve(true) },
+  ])('with a member that is $label the pad acts; with one that answers true it does not [sws-6.3]', async ({
+    member,
+  }) => {
+    const { overlayReason } = await import('../../../client/src/platform/overlay');
+    await launcherPage();
+    let verb = member;
+    const { press } = padRig(fakePad(), { overlayOpen: overlayReason(() => verb) });
+    press('Down');
+    expect(focused()).toBe('moss');
+    verb = () => true;
+    press('Up');
+    expect(focused(), 'control: open').toBe('moss');
+  });
+});
+
 describe('pad keys: what the console is told', () => {
   it('pads that cannot be read on any read are reported once, and no read throws', () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -1151,5 +1268,18 @@ describe('pad keys: mounted on a window', () => {
     at('moss').focus();
     set('B', false);
     expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('acts on no press while the overlay it was given is open, and acts once it is closed [sws-6.2]', async () => {
+    await launcherPage();
+    const { win, frame, press } = standInWindow();
+    let open = true;
+    mountPadKeys(win, () => open);
+    settlingReads(frame);
+    press('Down');
+    expect(focused()).toBe('fern');
+    open = false;
+    press('Down');
+    expect(focused()).toBe('moss');
   });
 });
