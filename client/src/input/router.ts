@@ -90,6 +90,25 @@ const TEXT_INPUT_TYPES: ReadonlySet<string> = new Set([
   'number',
 ]);
 
+/** Whether `target` is a text field a player can type in: an INPUT of a type that takes typed
+ *  text or a TEXTAREA, neither read-only nor disabled. Read by duck-typing, as `typingKey` reads
+ *  its target. */
+export function isEditableTextField(target: unknown): boolean {
+  if (typeof target !== 'object' || target === null) return false;
+  const { tagName, type, readOnly, disabled } = target as {
+    tagName?: unknown;
+    type?: unknown;
+    readOnly?: unknown;
+    disabled?: unknown;
+  };
+  if (readOnly === true || disabled === true) return false;
+  const tag = typeof tagName === 'string' ? tagName.toUpperCase() : '';
+  return (
+    tag === 'TEXTAREA' ||
+    (tag === 'INPUT' && TEXT_INPUT_TYPES.has(typeof type === 'string' ? type : ''))
+  );
+}
+
 /** Typing mode (CTL6B.5, design §3): the two keys a focused field releases keep their meaning
  *  whatever the binding table says, so a remap can never take them from the field. Escape in a
  *  text field stops typing (the shell moves focus out of the field and keeps its text) instead of

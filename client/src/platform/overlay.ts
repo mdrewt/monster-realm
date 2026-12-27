@@ -17,6 +17,9 @@ export interface OverlayWatchDeps {
   readonly told: (listener: (open: unknown) => void) => void;
   /** Where the page's presses are heard: a preload passes `window`. */
   readonly presses: Pick<EventTarget, 'addEventListener'>;
+  /** Whether a keyboard request of this window is with the shell (`platform/keyboard.ts`
+   *  `keyboardRequests`), asked at each key press. Absent: never. */
+  readonly typing?: () => boolean;
 }
 
 /**
@@ -29,8 +32,18 @@ export interface OverlayWatchDeps {
  * key held since before the overlay opened may still repeat), and neither is a `keypress`: the
  * Shift+Tab that opens Steam's overlay reaches the page as one for Tab. Both listeners are
  * registered for the capture phase, so no listener of the page's can hide a press.
+ *
+ * While `typing()` holds, a key press closes nothing: Steam reports its on-screen keyboard as an
+ * open overlay, and what that keyboard types reaches the page as key presses. A pointer press
+ * closes it then too: a click on that keyboard's keys goes to the page and takes the focus from
+ * the field.
  */
-export function watchOverlay({ open: created, told, presses }: OverlayWatchDeps): () => boolean {
+export function watchOverlay({
+  open: created,
+  told,
+  presses,
+  typing,
+}: OverlayWatchDeps): () => boolean {
   let open = created;
   told((message) => {
     open = message === true;
@@ -41,7 +54,7 @@ export function watchOverlay({ open: created, told, presses }: OverlayWatchDeps)
   presses.addEventListener(
     'keydown',
     (event) => {
-      if (!(event as KeyboardEvent).repeat) pressed();
+      if (!(event as KeyboardEvent).repeat && typing?.() !== true) pressed();
     },
     true,
   );

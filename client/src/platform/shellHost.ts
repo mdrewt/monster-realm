@@ -5,6 +5,7 @@
 // PURE and free of `import.meta`: the desktop shells import the global's name from here.
 
 import type { SavedFile } from './handoff';
+import type { FieldRect } from './keyboard';
 
 /** The page global holding the bridge: an own property of `globalThis`. */
 export const SHELL_HOST_GLOBAL = '__MR_SHELL_HOST__';
@@ -22,9 +23,19 @@ export interface ShellHost {
   /** Whether the shell's overlay is over this window; what it answers is read by
    *  `platform/overlay.ts` `overlayReason`. */
   readonly overlayOpen?: () => unknown;
+  /** Ask the shell for its on-screen keyboard over a field; what it answers is read by
+   *  `platform/keyboard.ts` `showKeyboard`. */
+  readonly showKeyboard?: (field: FieldRect) => unknown;
 }
 
-const VERBS = ['openExternal', 'saveFile', 'accountToken', 'worldTicket', 'overlayOpen'] as const;
+const VERBS = [
+  'openExternal',
+  'saveFile',
+  'accountToken',
+  'worldTicket',
+  'overlayOpen',
+  'showKeyboard',
+] as const;
 
 /**
  * The bridge of `host`: its own `__MR_SHELL_HOST__` property, read once. `{}` when `host` has

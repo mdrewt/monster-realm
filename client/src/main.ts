@@ -186,6 +186,7 @@ import {
   noticeInput,
   requestLine,
 } from './shell/notices';
+import { askForKeyboard } from './shell/padTyping';
 import { screenCtx, unbindForReconnect } from './shell/screenContext';
 import {
   acknowledgeQuest,
@@ -600,6 +601,7 @@ async function main(): Promise<void> {
       boxView: new BoxViewClass(mount, {
         onSetNickname: (monsterId, nickname) =>
           dispatch({ kind: 'setNickname', monsterId, nickname }),
+        onNicknameOpened: askForKeyboard,
         onSetPartySlot: (monsterId, slot) => dispatch({ kind: 'setPartySlot', monsterId, slot }),
         partySlotNone: PARTY_SLOT_NONE,
       }),
