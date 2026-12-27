@@ -570,7 +570,8 @@ changes about every 200 ms (186 to 231 ms over fifteen steps).
 | The arrow let go and pressed again | The character walks: tile 4 |
 | Back at tile 1, the right arrow down, Shift+Tab again | `overlayOpen()` answered `true` 131 ms after the Shift. The character stopped at tile 2 and stayed there through ten repeats with the overlay open (none reached the page), the closing Shift+Tab (`false` 106 ms after its first event) and fifteen repeats after it (all reached the page). Let go and pressed again, it walked to tile 3. Captures: 62.99 open, 0.24 closed |
 
-The start before it (a03) made the same steps and read the same: stopped at tile 3, then at tile 2.
+The start before it (a03) made the same steps of this part and read the same: stopped at tile 3,
+then at tile 2. Its script then stopped on a fault of its own, before any second window.
 How many animation frames pass between `overlayOpen()` turning `true` and the release cannot be
 read from outside the page; the unit tests and the hosted e2e show that. `GameOverlayRenderer64.dll`
 was loaded in the app's main process and in two of its other processes, `steam_api64.dll` in the
@@ -594,20 +595,20 @@ and, asked through the debugging port, in the covered game's page of the other s
 Shift+Tab made both answer `false`. With the game in front it was the same. Both starts are app
 480 to Steam, which reported to both.
 
-**No pad was connected.** `navigator.getGamepads()` listed three controllers in every page, two
-flight sticks and rudder pedals, none with the `standard` mapping. Whether the first
+**No pad was connected.** `navigator.getGamepads()` listed three controllers in every page, none
+with the `standard` mapping: two flight sticks and rudder pedals, by the names a start made to
+list them gave (p02). Whether the first
 `navigator.getGamepads()` after a covered window is shown again holds a pad's state of that moment
 was therefore not read.
 
 **Steam shut down with a game open, and started again** (g02; one start). Steam was asked to shut
-down (`steam.exe -shutdown`) with the game's window in front. The game's page was gone 0.4 s after
-the script that asks was started: its debugging socket closed, and the browser had reported no
-crash of it. By the next reading,
-0.6 s on, the app showed its launcher where the game's window had been and the world's host had
-stopped, as after any closing of a game window. Steam was gone 12 s after it was asked. The app's
-main process ran on throughout: its debugging port answered at every reading. What closes the
-window was not learned; the one-window probe of the section above quit at the same point because
-its only window closed.
+down (`steam.exe -shutdown`) with the game's window in front. The game's page was gone within a
+second of the script that asks being started: its debugging socket closed, and the browser had
+reported no crash of it. By the next reading, 0.6 s on, the app showed its launcher where the game's
+window had been and the world's host had stopped, as after any closing of a game window. Steam was
+gone 12 s after it was asked. The app's main process ran on throughout: its debugging port answered
+at every reading. What closes the window was not learned; the one-window probe of the section above
+quit at the same point because its only window closed.
 
 - _With Steam gone._ The launcher listed the world, and opened it again. The right arrow walked.
   Shift+Tab drew nothing, `overlayOpen()` stayed `false`, and the character walked on to the end

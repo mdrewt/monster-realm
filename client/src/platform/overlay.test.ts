@@ -74,6 +74,27 @@ describe('watchOverlay: the page`s own presses', () => {
     expect(answer(), 'told again').toBe(true);
   });
 
+  it.each([
+    { name: 'a key press', event: () => keydown(), other: pointerdown },
+    { name: 'a pointer press', event: pointerdown, other: () => keydown() },
+  ])('$name closes it each time it opens, and so does the other kind after it [sws-6.4]', ({
+    event,
+    other,
+  }) => {
+    const { answer, tell } = watch(false);
+    tell(true);
+    window.dispatchEvent(event());
+    expect(answer(), 'first press').toBe(false);
+    tell(true);
+    expect(answer(), 'told a second time').toBe(true);
+    window.dispatchEvent(event());
+    expect(answer(), 'the same kind again').toBe(false);
+    tell(true);
+    expect(answer(), 'told a third time').toBe(true);
+    window.dispatchEvent(other());
+    expect(answer(), 'the other kind').toBe(false);
+  });
+
   it('a press closes the state the window was created with [sws-6.4]', () => {
     const { answer } = watch(true);
     window.dispatchEvent(keydown());
