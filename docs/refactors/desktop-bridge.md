@@ -24,7 +24,7 @@ layer above has a verb and this one does not.
 | `desktop/electron/src/channels.ts` | Seventeen exported string constants, one for each function. | None. A constant no file imports is no error. |
 | `launcherPreload.ts`, `gamePreload.ts` | One line for each function: `ipcRenderer.invoke` of its channel with the arguments the line names. `gamePreload.ts` writes `worldTicket` only where the build constant `__MR_WORLD_TICKETS__` is true, and it also hands the page its shell document. | The object is annotated with its bridge type: the compiler refuses a required member left out, a member the type lacks that is written in the literal itself, and a parameter of a conflicting type. It accepts an optional member left out (`worlds`, `official`, `telemetry`, `friends`, `accountToken`, `worldTicket`), a member written through a spread, as `worldTicket` is, under any name, and a line that names fewer arguments than its type (each tried on a scratch copy). |
 | `bridgeHandlers.ts` | `senderIs`, and a factory for each handler or group of handlers: `openExternalHandler`, `saveFileHandler`, `openWorldHandler`, `officialHandlers` (two verbs), `accountTokenHandler`, `worldTicketHandler` (with `worldTicketName` and `namingReady`), `worldsHandlers` (ten verbs, and `working` and `idle`, which the quit reads). A handler takes `trusted: boolean` first and each value the page sent as `unknown`. | None to the channel. Each factory has a `describe` of its own in `bridgeHandlers.test.ts`, which calls the handler directly. |
-| `main` in `main.ts` | Each handler's construction from a literal of its dependencies, and one `ipcMain.handle` line for each channel (1.2). | The compiler checks the line's call of the handler against the handler's parameters, and it refuses a channel that `main.ts` imports and never reads (`noUnusedLocals`), so a line removed fails `just desktop-test` (tried). Nothing checks that a channel `main.ts` does not import has a line, even where a preload invokes it (tried), that a line calls its own channel's handler, or that it asks `fromGame` or `fromLauncher` (1.4). |
+| `main` in `main.ts` | Each handler's construction from a literal of its dependencies, and one `ipcMain.handle` line for each channel (1.2). | The compiler checks the line's call of the handler against the handler's parameters, and it refuses a channel that `main.ts` imports and never reads (`noUnusedLocals`), so a line removed fails `just desktop-test` (tried). Neither the compiler nor a unit test checks that a channel `main.ts` does not import has a line, even where a preload invokes it (tried), that a line calls its own channel's handler, or that it asks `fromGame` or `fromLauncher` (1.4). |
 | `client/src/platform/shellHost.ts` (a game-page verb only) | `ShellHost`: the four verbs as optional functions that answer `unknown`. `VERBS`: the four names. `readShellHost`: copies from the page global each name of `VERBS` that is an own function there. | None to `ShellBridge`: the two interfaces are in two packages and nothing compares their members. A name in `VERBS` that `ShellHost` lacks does not compile; a member of `ShellHost` that `VERBS` lacks compiles and is never read. `shellHost.test.ts` asserts the four names as literal lists. |
 
 A verb is written in four more places that the spec section does not count as layers:
@@ -80,12 +80,12 @@ registrations, 120 or more lines below.
 
 Each claim of the spec section holds at `2a8127b2`, with these differences and additions.
 
-- **`just ci` compiles and runs none of this.** Its `lint` step formats and lints
-  `desktop/**/*.ts`, its `security` step scans the files for secrets, and nothing of the gate
-  compiles or runs them. `just
-  desktop-test` runs the TypeScript compiler over `desktop/electron/src`, `desktop/launcher/src`
-  and `desktop/e2e`, then the unit tests; `just desktop-e2e electron` starts the built app. The
-  hosted `desktop` job runs both. So "the compiler checks" in this plan means `just desktop-test`.
+- **`just ci` compiles and runs none of this.** Its `lint` step formats and lints `desktop/**/*.ts`,
+  its `security` step scans the files for secrets, and nothing of the gate compiles or runs them.
+  `just desktop-test` runs the TypeScript compiler over `desktop/electron/src`,
+  `desktop/launcher/src` and `desktop/e2e`, then the unit tests; `just desktop-e2e electron` starts
+  the built app. The hosted `desktop` job runs both. So "the compiler checks" in this plan means
+  `just desktop-test`.
 - **Two of the seventeen registrations have no end-to-end test** (1.4): the section says the spec
   that calls a verb checks its registration, and for `worlds.friends.hosted` and
   `worlds.friends.copyInvite` no spec was found that does. The compiler refuses either line
@@ -657,12 +657,12 @@ counted, which favours (c) slightly (section 3); and the count is generous to
 **Corrections made after the scores, by review.** The judge read sections 1 to 3 without them. The
 compiler refuses a channel that `main.ts` imports and does not register, so a line removed is caught
 without a test (1.1, 1.3, 3.1): the tie remedy (c) adds is narrower than the judge was told, which
-bears against (c). A new channel that `main.ts` never imports is still caught only by (c). A
-preload's line may name fewer arguments than its type, and a member written through a spread is not
-checked (1.1): no remedy changes either. Only a member at a bridge's top level changes a key list
-(1.1, 2.1). The gate's secret scan reads these files (1.3). One order inside `main` would be caught
-by the specs, though none names it (1.4). Under (b) a line that asks the other page's caller check
-does not compile, which 2.2 as the judge read it did not say: that favours (b). None of these
+bears against (c). A new channel that `main.ts` never imports is still caught at build only by (c).
+A preload's line may name fewer arguments than its type, and a member written through a spread is
+not checked (1.1): no remedy changes either. Only a member at a bridge's top level changes a key
+list (1.1, 2.1). The gate's secret scan reads these files (1.3). One order inside `main` would be
+caught by the specs, though none names it (1.4). Under (b) a line that asks the other page's caller
+check does not compile, which 2.2 as the judge read it did not say: that favours (b). None of these
 favours a remedy that scored below (b), and nothing was scored again.
 
 **One part dropped after the scores.** The sketch the judge scored (2.2) has a fifth part,
@@ -886,18 +886,17 @@ slice it names is built.
 
 ## 8. Earlier plans
 
-- **`docs/refactors/client-join.md`**, the join gate's plan, made under the same rules
-  (decision "A connection's join decision is a pure function in `net/joinGate.ts`; the connection
-  reads the facts and carries the answer out"). Followed: the rubric, its tie-break and the
-  scoring before the choice; a fourth sketch for two remedies together; one slice; the row
-  deletes the file. Different: that plan's slice adds tests and this one adds none, since it
-  rewrites no control flow. There the outline scored last and was
-  called cosmetic splitting, because a part of the snapshot handler that takes what it reads
-  takes most of the gate's bindings. Here the parts take two of fifteen locals between them, and
-  the outline scored first. There the remedy pulled a decision out into a pure function with its
-  own test; `main` decides nothing a function could return, because it builds and registers.
-  That plan's remedy carries a compiler's tie (`satisfies never` after a switch); here the
-  compiler's tie is remedy (c), and it scored last because nothing but the end-to-end specs can
+- **`docs/refactors/client-join.md`**, the join gate's plan, made under the same rules (decision "A
+  connection's join decision is a pure function in `net/joinGate.ts`; the connection reads the facts
+  and carries the answer out"). Followed: the rubric, its tie-break and the scoring before the
+  choice; a fourth sketch for two remedies together; one slice; the row deletes the file. Different:
+  that plan's slice adds tests and this one adds none, since it rewrites no control flow. There the
+  outline scored last and was called cosmetic splitting, because a part of the snapshot handler that
+  takes what it reads takes most of the gate's bindings. Here the parts take two of fifteen locals
+  between them, and the outline scored first. There the remedy pulled a decision out into a pure
+  function with its own test; `main` decides nothing a function could return, because it builds and
+  registers. That plan's remedy carries a compiler's tie (`satisfies never` after a switch); here
+  the compiler's tie is remedy (c), and it scored last because nothing but the end-to-end specs can
   run what it rewrites.
 - **`docs/refactors/desktop-shells.md`.** Followed: each shell keeps its bridge adapter and its
   process wiring, and nothing of the chain moves into `shell-core`. Its section 2 row and its
@@ -916,11 +915,10 @@ slice it names is built.
 
 ## 9. Not measured, and findings
 
-- Nothing of the chosen design was run. It and sketch (b) as scored were each written out whole
-  on a scratch copy and compiled with `desktop/`'s compiler settings; neither was linted, built
-  or started. Sketch (c)
-  was compiled the same way, with four edits that it is meant to refuse. (b) and (c) together
-  was not compiled.
+- Nothing of the chosen design was run. It and sketch (b) as scored were each written out whole on a
+  scratch copy and compiled with `desktop/`'s compiler settings; neither was linted, built or
+  started. Sketch (c) was compiled the same way, with four edits that it is meant to refuse. (b) and
+  (c) together was not compiled.
 - "None found" for a test of `worlds.friends.hosted` and `worlds.friends.copyInvite` is a search
   of `desktop/e2e/`, not a run with the line removed.
 - Three things are Electron's documented behaviour and were not run here: it refuses
