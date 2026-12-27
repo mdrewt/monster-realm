@@ -195,7 +195,7 @@ onto the row it describes.
 
 ## client-wasm: the prediction boundary
 
-`client-wasm/src/lib.rs` exports six families. Movement prediction: `apply_move`,
+`client-wasm/src/lib.rs` exports these families. Movement prediction: `apply_move`,
 `predict_move`, `predict_tick`. Zone maps: `set_active_zone`, `zone_map`, `terrain_kinds`.
 Rule lookups the screens read: `evolution_eligibility`, `interact_candidates_coded`,
 `care_remaining_ms`. The tactical battle rules, wrapped for the client by
@@ -208,7 +208,11 @@ tests call directly: `tactics_golden`. Constant accessors: `step_ms`,
 `party_size`, `party_slot_none`, `talk_range`, `max_trade_monsters_per_side`,
 `protocol_version`, `min_client_protocol`, `content_version`, `leaderboard_top_k`, `deletion_grace_ms_default` (returned as a JS `BigInt`). The ladder order: `ladder_sorted` (the indices of the client's profile rows in `game_core::ladder_order`). The dated move rule: `apply_move_dated` (a move applied and dated after the
 character's previous slot, `game_core::apply_move_dated`; it throws `"too early"`), with
-`next_slot`, `next_held_slot` and the timings `turn_ms`, `allow_ms`, `too_early_ms`. Values cross the boundary as
+`next_slot`, `next_held_slot` and the timings `turn_ms`, `allow_ms`, `too_early_ms`, `held_ttl_ms`. The encounter
+countdown as a client reads it: `predicted_stop` (where a wild battle starts if the server accepts
+the pending inputs), `stop_owed` (whether the battle of the step that reached the row's tile is
+still to start), `stop_bound` (the tile a watcher draws no continued step from) and the constant
+`encounter_horizon`. Values cross the boundary as
 serde values (`serde-wasm-bindgen`). The
 module parses zone maps once per instance and caches the active zone's tile map
 until `set_active_zone` changes it. The parity evals (`prediction-parity`,
@@ -424,10 +428,20 @@ its slot runs and `Idle` from its end, and the slot's start as `move_started_at_
 start counts the moves that start after it (`game_core::future_slots`). The range and reach
 checks and the position a disconnect saves read the
 private tile (`guards::standing`; a row that holds no walk state yet, as one seeded by
-`seed_intent`, reads as the `character` row); a range-gated action is refused `"moving"` while a party's
-latest slot starts more than `EFFECT_LEAD_MS` ahead or it owes a warp or an encounter countdown; and
-`last_position.ready_at_ms` carries the latest slot's end into the next join, whose first move
-is dated no earlier. The measurements: `docs/remote-timeline.md`, "Applied at accept: measured,
+`seed_intent`, reads as the `character` row). A character's own reach (a shop, a heal location, an
+NPC talk and its steps) is refused `"moving"` while its latest slot, of any kind, starts more than
+`EFFECT_LEAD_MS` ahead or it owes a warp or an encounter countdown (`guards::standing_for_reach`).
+An action one player aims at another (a PvP challenge, a trade session) judges range first, on
+both private tiles, so a caller out of range gets the range refusal whatever either walk is doing;
+in range it is refused `"moving"` while either character's tile is ahead of the present: the slot
+of the latest move that changed its tile (`move_intent.tile_slot_start_ms`) starts more than
+`EFFECT_LEAD_MS` ahead, or it owes a warp or a countdown (`guards::either_tile_is_early`). Turns,
+bumps and jumps in place leave that column alone, so they never make a standing character moving
+to another player; the tick's live-conversation check keeps an owner's conversation on the same
+test and otherwise judges it by zone and talk range. `last_position.ready_at_ms` carries the
+latest slot's end into the next join, whose first move is dated no earlier, and
+`last_position.tile_slot_start_ms` carries the tile time, so a rejoin neither clears an unarrived
+step nor turns a chain of turns into one. The measurements: `docs/remote-timeline.md`, "Applied at accept: measured,
 in use" and "The cadence sender: measured, in use".
 
 A change in a character's input is also published when it is accepted, as one
