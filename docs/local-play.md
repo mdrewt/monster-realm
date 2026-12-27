@@ -802,9 +802,10 @@ In the next table a press is one going-down of the control that went down most o
 step, and its _gap_ is the time between that down event and the down event of another device
 that reported the same press, before or after it: another pad, a key or the mouse. Where several
 other devices reported it, the gap is the largest of theirs, and the summary also prints the gap
-to another pad alone: the deciding table (below) takes that one where one press reaches the page
-as two pads. The gap is 0 when one device alone reports the press. Another control of the same
-pad that moves with a press is named in the summary and is not a gap.
+to another pad alone: the table that decides, in the milestone's spec ("The outcome row",
+below), takes that one where one press reaches the page as two pads. The gap is 0 when one
+device alone reports the press. Another control of the same pad that moves with a press is named
+in the summary and is not a gap.
 
 | Start | Ten presses of | Pad edges, by pad | Key events | Mouse events | Largest gap in one press |
 | --- | --- | --- | --- | --- | --- |
@@ -4616,9 +4617,10 @@ through its input; two batches of short starts for the window that opens covered
 start's log was kept, and two earlier starts that stayed covered; two starts with a minimized
 window; one with the cursor moved; one that no script had named; and, on Linux, one start for
 each of the mock's eight scenarios and three more with the operator's time limits. The probe
-changed between these starts. The start with the cursor moved, the two with a minimized window
-and the one that stayed covered for ten minutes ran on builds that set the app's two switches
-only when Steam's API started, and it did not start in them, so they had neither. The start that
+changed between these starts. Its earlier builds set the app's two switches only when Steam's
+API started, so a start of those builds in which it did not start had neither. Of the starts
+named here those are the one with the cursor moved, the two with a minimized window, the two
+that stayed covered, and the first of the two runs with its questions answered. The start that
 gives section 2 its figures had both, and its log was read again with the summary script as it
 now is.
 
