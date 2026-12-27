@@ -3090,11 +3090,11 @@ The call sites, the plan and the judge's scores: `docs/refactors/client-platform
 
 ## `main` of the Electron shell is an outline of named parts; a page's verbs are built and registered in that page's part
 
-**Decision.** `main` in `desktop/electron/src/main.ts` holds, as its own opening statements, what
-must happen before the app is ready (the Chromium switches, Steam and the account session, the two
-schemes), and calls a function of the same file for each of its other jobs: `listedWorlds`,
-`holdQuit`, `gameBridge`, `launcherBridge` and `openFirstWindow`. A function a page may call is
-built and registered in its page's part: in `gameBridge` or `launcherBridge` the handler's
+**Decision.** `main` in `desktop/electron/src/main.ts` holds, as its own statements, what must
+happen before the app is ready (the Chromium switches, Steam and the account session, the two
+schemes) and its three app events, and calls a function of the same file for each of its other
+jobs: `listedWorlds`, `gameBridge`, `launcherBridge` and `openFirstWindow`. A function a page may
+call is built and registered in its page's part: in `gameBridge` or `launcherBridge` the handler's
 construction stands directly above its `ipcMain.handle` line, and that line names the arguments it
 passes on and asks its own page's caller check. A handler two pages share, or one an app event
 reads, is built in `main` and handed to each part that uses it, as the worlds handlers are; each
@@ -3121,7 +3121,8 @@ time, by a loop that replaces seventeen statements in a file only the end-to-end
 of them untested. One nested record for a page: its walk needs casts. A list in a document as the
 remedy: the bridge's lists in `docs/refactors/desktop-shells.md` name three of the seventeen
 functions after five slices that added one. Functions for the three opening runs or the two short
-app events: each would exist to shorten `main`. The worlds handlers built in the launcher's part:
+app events: each would exist to shorten `main`. A function for the quit's wiring: its two flags
+are mutable bindings of `main`, and reshaping a function changes no such binding's owner. The worlds handlers built in the launcher's part:
 the quit reads them and is wired first. One block around the world ticket's construction and its
 registration: it rewrites control flow no test asserts in a build with no account service for
 worlds. The page parts in a module of their own, or the account session or a handler as a

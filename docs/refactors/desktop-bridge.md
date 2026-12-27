@@ -641,6 +641,14 @@ game page's verb is back at eight sites under (b) (3.3); a verb's two import-lis
 counted, which favours (c) slightly (section 3); and the count is generous to
 `bridgeHandlers.ts`, the same for every remedy (section 3).
 
+**One part dropped after the scores.** The sketch the judge scored (2.2) has a fifth part,
+`holdQuit`, with the quit's two flags as its locals. `stopping` and `stopped` are the only `let`
+bindings of `main`, and a restructure changes no owner of a mutable binding
+(`standards/spec-driven.md`, "Refactor slices"). So the chosen design leaves the quit's wiring a
+statement of `main` (section 5). No reason the judge gave rests on that part: question 1 is about
+the two page parts, and on question 4 fewer statements move. The design without it was compiled
+the same way as the sketch; it was not scored again.
+
 **Two questions asked apart from the scores.** Whether the three opening runs of `main` and its
 two short app events should be parts too: they stay statements. They are a few lines each, their
 point is that they come first, and a function for one would only make sense called in sequence
@@ -652,11 +660,12 @@ handler can still hold the single pending request.
 
 ## 5. The chosen design: (b)
 
-`main` is an outline. What must happen before the app is ready stays as its opening statements;
-the rest is five functions of `main.ts`, each taking what it reads: `listedWorlds`, `holdQuit`,
-`gameBridge`, `launcherBridge` and `openFirstWindow`. A verb is built and registered in its page's
-part, the registration directly under the construction. The contract is the sketch of 2.2, with
-those names and shapes.
+`main` is an outline. What must happen before the app is ready stays as its opening statements,
+and its three app events stay statements; the rest is four functions of `main.ts`, each taking
+what it reads: `listedWorlds`, `gameBridge`, `launcherBridge` and `openFirstWindow`. A verb is
+built and registered in its page's part, the registration directly under the construction. The
+contract is the sketch of 2.2 with those names and shapes, and with the body of `holdQuit` where
+that sketch calls it (section 4). `main` is then 62 lines.
 
 ### 5.1 Module map
 
@@ -672,19 +681,20 @@ No module-level binding of `main.ts` changes owner (`world`, `naming`, `clientFi
 | Local of `main` today | After slice 1 |
 | --- | --- |
 | `loadSteam`, `account`, `privileges` | locals of `main` |
-| `worlds` | a local of `main`, built by `listedWorlds()` and handed to `holdQuit` and `launcherBridge` |
-| `stopping`, `stopped` | locals of `holdQuit`, which alone reads and writes them |
+| `worlds` | a local of `main`, built by `listedWorlds()`, read by the quit and handed to `launcherBridge` |
+| `stopping`, `stopped` | locals of `main`, as today: the two `let` bindings, which the quit alone reads and writes |
 | `fromGame`, `openExternal`, `saveFile`, `accountToken`, `worldTicket` | locals of `gameBridge` |
 | `fromLauncher`, `worldBusy`, `openPrivateWorld`, `officialServer` | locals of `launcherBridge` |
 
-A local moves with the one part that uses it. The two that more than one part reads, `account`
-and `worlds`, stay `main`'s.
+A `const` moves with the one part that uses it. `account`, which both page parts read, and
+`worlds`, which the quit and the launcher's part read, stay `main`'s. No mutable binding changes
+owner, of the module's or of `main`'s.
 
 ### 5.3 `main` and each layer: the row that reshapes it, or why it is left alone
 
 | Layer or function | Ruling |
 | --- | --- |
-| `main` | **Slice 1** reshapes it into the outline of 2.2. Its three opening runs and its two short app events are left alone as statements (section 4). |
+| `main` | **Slice 1** reshapes it into the outline of 2.2. Its three opening runs and its three app events are left alone as statements (section 4). |
 | `bridge.ts` | Left alone. It is the first layer and the contract between a page and a shell; an optional member is how a shell that lacks a verb is typed. |
 | `channels.ts` | Left alone: seventeen constants, one for each function. The record that would tie a channel to its registration is remedy (c), which scored last. What checks that a channel has a registration stays the end-to-end test that calls the verb. |
 | `launcherPreload.ts`, `gamePreload.ts` | Left alone: each line passes on the arguments it names and nothing else, which is the boundary. |
@@ -704,12 +714,13 @@ and `worlds`, stay `main`'s.
   called.
 - **Whether the parts of (b) can take `main`'s local bindings without becoming cosmetic
   splitting.** Yes, as they are cut here. The parts take two of `main`'s locals between them:
-  `account` (both page parts) and `worlds` (`holdQuit` and `launcherBridge`). Each of the two is
-  read by more than one part, so it cannot be a local of either. Every other local of `main`
+  `account` (both page parts) and `worlds` (`launcherBridge`). Each is read in more than one
+  place, so it cannot be a local of one part. Every handler, each caller check and `worldBusy`
   becomes a local of the one part that uses it, and is not passed. That a part can already read
   the module-level bindings is why this works: `listedWorlds` and `openFirstWindow` take nothing.
-  The cut would be cosmetic splitting if a part were handed a handler only it registers, or a
-  module-level binding as a parameter, or if the three opening runs became functions.
+  A part cannot take a `let`, so the quit, which owns two, is not a part. The cut would be
+  cosmetic splitting if a part were handed a handler only it registers, or a module-level binding
+  as a parameter, or if the three opening runs became functions.
 - **Whether the Tauri shell's four commands take the same answer or stay as they are.** They stay.
   A command there has no construction apart from its registration: it is one function in
   `src-tauri/src/main.rs` that asks `from_window` itself and reads the app's one `Shell` state,
@@ -728,7 +739,7 @@ and `worlds`, stay `main`'s.
 | A verb some builds lack | As its spec says. The three specced verbs are present in every build and answer `false` or `unavailable`; the world ticket's channel stays unregistered where the build names no account service for worlds. |
 | Something that must happen before the app is ready | A statement of `main` above `listedWorlds()`, under a comment that says why it comes first. |
 | Something done once the app is ready | `openFirstWindow`. |
-| Something a quit waits for | `holdQuit`. |
+| Something a quit waits for | The `before-quit` statement of `main`. |
 | A third kind of window | A part of its own beside the two. |
 
 ## 6. Slices, in order
@@ -743,15 +754,15 @@ met on the way is reported, never fixed in the slice. It deletes its row, and wi
 
 1. **`main` in `desktop/electron/src/main.ts` is an outline of its named parts.** Restructure.
    - Symbols: `main`, reshaped where it stands. New private functions of the same file:
-     `listedWorlds`, `holdQuit`, `gameBridge`, `launcherBridge` and `openFirstWindow`, and the
-     type alias `ListedWorlds`.
-   - The shape it leaves: the sketch of 2.2 and the owners of 5.2. `main` holds its three opening
-     runs as statements, then `const worlds = listedWorlds();`, `holdQuit(worlds);`, the
-     `window-all-closed` and `web-contents-created` statements, `gameBridge(account);`,
+     `listedWorlds`, `gameBridge`, `launcherBridge` and `openFirstWindow`, and the type alias
+     `ListedWorlds`.
+   - The shape it leaves: the outline of section 5 and the owners of 5.2. `main` holds its three
+     opening runs as statements, then `const worlds = listedWorlds();`, the three app events as
+     they are (the quit with its two flags), `gameBridge(account);`,
      `launcherBridge(account, worlds);` and `app.whenReady().then(openFirstWindow)` with today's
      `catch`. In each page's part a handler's construction stands directly above its
      registration, and the registrations are in today's order. The world ticket's two statements
-     stay two. Every statement is lifted as it is. Confirm at merge: each of the five parts is a
+     stay two. Every statement is lifted as it is. Confirm at merge: each of the four parts is a
      function in `main.ts` that `main` calls; `main` takes and returns nothing as at the base;
      the file exports nothing as at the base; no other production file is in the diff.
    - Tests. No control flow is rewritten, so no part needs a test shown failing. A tester works
@@ -788,6 +799,8 @@ met on the way is reported, never fixed in the slice. It deletes its row, and wi
   rename its arguments and the next author would pass the handler itself. The section fixes both.
 - **One nested record of channels for each page.** Its walk needs two casts (2.3).
 - **Functions for the opening runs or the two short app events** (section 4).
+- **A function for the quit** (`holdQuit` of 2.2). Its two flags would change owner, which a
+  restructure may not do, and a part cannot be handed a `let` (section 4).
 - **The worlds handlers built inside the launcher's part.** The quit reads them and is wired
   before any channel; either the quit would move below the registrations or the part would hand
   them back for it. Both change an order of side effects or make the part do two jobs.
@@ -825,9 +838,9 @@ met on the way is reported, never fixed in the slice. It deletes its row, and wi
   takes most of the gate's bindings. Here the parts take two of fifteen locals between them, and
   the outline scored first. There the remedy pulled a decision out into a pure function with its
   own test; `main` decides nothing a function could return, because it builds and registers.
-  There the compiler's tie was added (`satisfies never` after a switch); here the compiler's tie
-  is remedy (c), and it scored last because nothing but the end-to-end specs can run what it
-  rewrites.
+  That plan's remedy carries a compiler's tie (`satisfies never` after a switch); here the
+  compiler's tie is remedy (c), and it scored last because nothing but the end-to-end specs can
+  run what it rewrites.
 - **`docs/refactors/desktop-shells.md`.** Followed: each shell keeps its bridge adapter and its
   process wiring, and nothing of the chain moves into `shell-core`. Its section 2 row and its
   lists of the bridge are not edited by this plan's slice (section 7).
