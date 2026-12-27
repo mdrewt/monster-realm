@@ -645,9 +645,9 @@ pub mod resolver_attacks {
     // ===========================================================================
     // FINDING M7b-8 (MEDIUM): `calc_damage` does not validate its damage roll.
     //
-    // The valid range is 85..=100. A roll below it deals less than the minimum
-    // damage and a roll above it deals more than the maximum, so the caller must
-    // draw the roll in range. `tactics::resolve::draw_rolls` does:
+    // The valid range is 85..=100. A roll below it can deal less than the minimum
+    // damage and a roll above it can deal more than the maximum, so the caller
+    // must draw the roll in range. `tactics::resolve::draw_rolls` does:
     // `85 + draw % 16`.
     // ===========================================================================
 

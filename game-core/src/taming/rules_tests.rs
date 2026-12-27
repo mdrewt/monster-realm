@@ -1421,10 +1421,9 @@ pub mod recruit_hardening {
          with ~50% chance each attempt, expected ~2 tries to succeed; \
          but there's NO attempt limit — a player can spam recruit_attempt until it lands"
         );
-        // INVARIANT (grinding residual): there is NO per-battle
-        // attempt cap. At MISSING_HP_FACTOR=500 a 0-HP wild sits at 50% + base + bait,
-        // so even ~50% per attempt means a tanky party vs a 1-HP wild WILL eventually
-        // recruit (each failed attempt just advances the turn).
+        // INVARIANT (grinding residual): the formula carries no attempt cap. At
+        // MISSING_HP_FACTOR = 500 a 0-HP wild sits at 50% plus base rate plus bait,
+        // up to 100%.
     }
 
     // NOTE: FINDING 8 (battle_wild orphan rows on non-recruit battle end) was CUT:

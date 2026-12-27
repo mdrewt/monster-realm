@@ -253,14 +253,15 @@ The Poison and Burn numbers are `apply_post_turn_effects`' own output at `485e8b
 |---|---|---|
 | `.cargo/mutants.toml` | Entry 2 and its `exclude_re` row, pinned to `ability.rs:170:60` in `apply_entry_ability`. A line that changes the line count of `ability.rs` above line 170 re-pins it in the same slice | 6 removes it |
 | `game-core/src/content.rs` (test module) | `include_str!("combat/ability.rs")` and `include_str!("combat/types.rs")`: a ban on `serde(skip)` in the files that define `StatusKind` and `StatusEffect` | Stays valid: both files stay and keep those types (rule 5) |
-| `ARCHITECTURE.md` | The `combat` row of the module table (turn resolution, abilities, weather) and the sentence that names `StatusVariance` among the pre-rolled values | each line corrects the row; 7 corrects the sentence |
+| `ARCHITECTURE.md` | The `combat` row of the module table (pre-turn and post-turn status effects, abilities, weather) and the sentence that names `StatusVariance` among the pre-rolled values | each line corrects the row; 7 corrects the sentence |
 | `docs/DECISIONS.md` ("Reject, don't clamp") | `BattleSide::set_active` and `SwapError` as an example in code | 6 |
-| Module and item docs in `combat/mod.rs`, `pvp.rs`, `ability.rs`, `status.rs`, `damage.rs`, `tactics/upkeep.rs`, `tactics/queue.rs`, `tactics/resolve.rs`, and comments at `game-core/src/content.rs` (the doc of `status_token_key` names `StatusKind::matches`), `game-core/src/world.rs` (`SwapError`), `client-wasm/src/tactics_tests.rs` | Text that names a removed item | The line that removes the item |
+| Module and item docs in `combat/mod.rs`, `ability.rs`, `status.rs`, `tactics/upkeep.rs`, `tactics/queue.rs`, and comments at `game-core/src/content.rs` (the doc of `status_token_key` names `StatusKind::matches`) and `game-core/src/world.rs` (`SwapError`) | Text that names a removed item | The line that removes the item |
 
 The mutation gate does not block any line. With every test that reaches an item of line 5, or
-the turn driver, the swap, failed-recruit and enemy-turn resolvers and the enemy skill picker
-that `485e8bca` holds, filtered out (125 tests), `cargo mutants` over the eight `combat/` files
-that stay tests 216 mutants: 141 caught, 27 unviable, 48 missed, and all 48 are in
+the turn driver with its variance constructors and `has_conscious_member`, the swap,
+failed-recruit and enemy-turn resolvers and the enemy skill picker that `485e8bca` holds,
+filtered out (125 tests), `cargo mutants` over the eight `combat/` files that stay tests 216
+mutants: 141 caught, 27 unviable, 48 missed, and all 48 are in
 `TurnVariance::from_ctx_random`, `StatusVariance::from_ctx_random` and
 `BattleSide::has_conscious_member`, which `485e8bca` holds and this tree does not.
 With the tests of line 6 filtered out as well, all but the nine that name only
