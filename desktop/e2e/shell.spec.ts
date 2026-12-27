@@ -410,7 +410,7 @@ test("[lpw-11.3] the game page is served under the world's policy and sees only 
       expect(host).toEqual(
         shellDriver().shell === 'electron'
           ? {
-              keys: ['accountToken', 'openExternal', 'overlayOpen', 'saveFile'],
+              keys: ['accountToken', 'openExternal', 'overlayOpen', 'saveFile', 'showKeyboard'],
               types: ['function', 'function', 'function'],
               writable: false,
             }

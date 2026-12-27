@@ -188,3 +188,28 @@ describe('readShellHost', () => {
     expect(Reflect.ownKeys(readShellHost(hostWith(value)))).toEqual(['saveFile']);
   });
 });
+
+describe('readShellHost: the keyboard verb', () => {
+  const showKeyboard = (): unknown => 'closed';
+
+  it('answers the showKeyboard verb as the same function, alone and beside another [sws-7.1]', () => {
+    const alone = readShellHost(hostWith({ showKeyboard }));
+    expect(Reflect.ownKeys(alone)).toEqual(['showKeyboard']);
+    expect(alone.showKeyboard).toBe(showKeyboard);
+    const both = readShellHost(hostWith({ saveFile, showKeyboard }));
+    expect(Reflect.ownKeys(both).sort()).toEqual(['saveFile', 'showKeyboard']);
+    expect(both.showKeyboard).toBe(showKeyboard);
+  });
+
+  it.each([
+    { label: 'is not a function', value: { saveFile, showKeyboard: 'closed' } },
+    {
+      label: 'is only inherited',
+      value: Object.assign(Object.create({ showKeyboard }) as object, { saveFile }),
+    },
+  ])('leaves out a showKeyboard that $label, and keeps the verb beside it [sws-7.5]', ({
+    value,
+  }) => {
+    expect(Reflect.ownKeys(readShellHost(hostWith(value)))).toEqual(['saveFile']);
+  });
+});

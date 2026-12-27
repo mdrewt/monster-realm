@@ -1,0 +1,448 @@
+// showKeyboardHandler: which requests reach Steam's on-screen keyboard, what Steam is asked, and
+// how the one pending request ends.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SteamClient } from './steam';
+import { KEYBOARD_BOUND_MS, showKeyboardHandler } from './steamKeyboard';
+
+type SteamUtils = SteamClient['utils'];
+type Rect = readonly [x: unknown, y: unknown, width: unknown, height: unknown];
+
+const FIELD: Rect = [26, 133, 177, 21];
+const POSITIONS = ['x', 'y', 'width', 'height'].map((name, index) => ({ name, index }));
+
+/** What a caller hears while an earlier request is pending. */
+const ANSWER_WHILE_PENDING = 'unavailable';
+
+/** `rect` with the member at `index` replaced by `value`. */
+function replaced(rect: Rect, index: number, value: unknown): Rect {
+  return rect.map((member, at) => (at === index ? value : member)) as unknown as Rect;
+}
+
+const boom = (): never => {
+  throw new Error('gone (test)');
+};
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+/** Let every promise already settled reach its callers. */
+const settled = () => pass(0);
+
+interface Caller {
+  /** What the caller was answered; `undefined` while it waits. */
+  answer: string | undefined;
+}
+
+/** One call of Steam's keyboard, settled by hand. */
+interface SteamCall {
+  resolve(value: boolean): void;
+  reject(reason: unknown): void;
+}
+
+/** The handler over a Steam whose calls the test settles, at one device pixel per CSS pixel. */
+function rig() {
+  const steamCalls: SteamCall[] = [];
+  const show = vi.fn(
+    (_mode: number, _x: number, _y: number, _width: number, _height: number): Promise<boolean> =>
+      new Promise<boolean>((resolve, reject) => {
+        steamCalls.push({ resolve, reject });
+      }),
+  );
+  const steam = vi.fn((): SteamUtils | undefined => ({ showFloatingGamepadTextInput: show }));
+  const scale = vi.fn((): number => 1);
+  const dismissed = vi.fn((): void => undefined);
+  let listener: ((open: boolean) => void) | undefined;
+  const overlay = vi.fn((joined: (open: boolean) => void): void => {
+    listener = joined;
+  });
+  const handler = showKeyboardHandler({ steam, scale, overlay, dismissed });
+  return {
+    show,
+    steam,
+    scale,
+    overlay,
+    dismissed,
+    ask(rect: Rect = FIELD, trusted = true): Caller {
+      const caller: Caller = { answer: undefined };
+      const [x, y, width, height] = rect;
+      void handler(trusted, x, y, width, height).then(
+        (answer) => {
+          caller.answer = answer;
+        },
+        () => {
+          caller.answer = 'rejected';
+        },
+      );
+      return caller;
+    },
+    /** Steam's call number `nth`, from 0. */
+    steamCall(nth: number): SteamCall {
+      const call = steamCalls[nth];
+      if (call === undefined) throw new Error(`Steam was not called ${nth + 1} times (test)`);
+      return call;
+    },
+    /** Steam reports its overlay open or closed. */
+    report(open: boolean): void {
+      if (listener === undefined) throw new Error('no listener joined the overlay (test)');
+      listener(open);
+    },
+  };
+}
+
+type Rig = ReturnType<typeof rig>;
+
+/** Ask once more: Steam is called `times` times in all, and the new request is pending. */
+async function expectAcceptsNext(r: Rig, times: number): Promise<Caller> {
+  const next = r.ask();
+  await settled();
+  expect(r.show).toHaveBeenCalledTimes(times);
+  expect(next.answer).toBeUndefined();
+  return next;
+}
+
+describe('steam keyboard: requests refused', () => {
+  it('refuses an untrusted caller, and takes the same request from a trusted one [sws-7.4]', async () => {
+    const r = rig();
+    const untrusted = r.ask(FIELD, false);
+    await settled();
+    expect(untrusted.answer).toBe('unavailable');
+    expect(r.show).not.toHaveBeenCalled();
+    await expectAcceptsNext(r, 1);
+  });
+
+  const refusedValues: { label: string; value: unknown }[] = [
+    { label: 'a numeric string', value: '26' },
+    { label: 'null', value: null },
+    { label: 'undefined', value: undefined },
+    { label: 'NaN', value: Number.NaN },
+    { label: 'Infinity', value: Number.POSITIVE_INFINITY },
+    { label: '-Infinity', value: Number.NEGATIVE_INFINITY },
+    { label: '-1', value: -1 },
+    { label: '-0.001', value: -0.001 },
+    { label: '100000.001', value: 100000.001 },
+    { label: 'a Number object', value: Object(26) },
+    { label: 'an object', value: {} },
+    { label: 'a bigint', value: 26n },
+  ];
+
+  it.each(
+    refusedValues.flatMap(({ label, value }) =>
+      POSITIONS.map(({ name, index }) => ({ label, value, name, index })),
+    ),
+  )('refuses $label as $name, and takes the next good request [sws-7.4]', async ({
+    value,
+    index,
+  }) => {
+    const r = rig();
+    const refused = r.ask(replaced(FIELD, index, value));
+    await settled();
+    expect(refused.answer).toBe('unavailable');
+    expect(r.show).not.toHaveBeenCalled();
+    await expectAcceptsNext(r, 1);
+  });
+
+  it.each([0, 100000])('takes four numbers at the end of the range, %d [sws-7.4]', async (end) => {
+    const r = rig();
+    const caller = r.ask([end, end, end, end]);
+    await settled();
+    expect(r.show.mock.calls).toEqual([[0, end, end, end, end]]);
+    expect(caller.answer).toBeUndefined();
+  });
+
+  it('refuses a second request while the first is pending [sws-7.4]', async () => {
+    const r = rig();
+    const first = r.ask();
+    const second = r.ask();
+    await settled();
+    expect(second.answer).toBe(ANSWER_WHILE_PENDING);
+    expect(first.answer).toBeUndefined();
+    expect(r.show).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a second request after the first one`s promise rejected [sws-7.4]', async () => {
+    const r = rig();
+    const first = r.ask();
+    r.steamCall(0).reject(new Error('replaced (test)'));
+    await settled();
+    const second = r.ask();
+    await settled();
+    expect(second.answer).toBe(ANSWER_WHILE_PENDING);
+    expect(first.answer).toBeUndefined();
+    expect(r.show).toHaveBeenCalledTimes(1);
+  });
+
+  it('listens to the overlay once, as it is built [sws-7.4]', async () => {
+    const r = rig();
+    expect(r.overlay).toHaveBeenCalledTimes(1);
+    r.ask();
+    r.report(false);
+    await settled();
+    await expectAcceptsNext(r, 2);
+    expect(r.overlay).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('steam keyboard: Steam absent or unwilling', () => {
+  it.each<{ label: string; answer: () => undefined }>([
+    { label: 'there is no Steam client', answer: () => undefined },
+    { label: 'asking for the client throws', answer: boom },
+  ])('answers unavailable when $label, and asks for it again next time [sws-7.5]', async ({
+    answer,
+  }) => {
+    const r = rig();
+    r.steam.mockImplementationOnce(answer);
+    const caller = r.ask();
+    await settled();
+    expect(caller.answer).toBe('unavailable');
+    expect(r.show).not.toHaveBeenCalled();
+    await expectAcceptsNext(r, 1);
+  });
+
+  it('answers unavailable when Steam`s call throws, and leaves nothing pending [sws-7.5]', async () => {
+    const r = rig();
+    r.show.mockImplementationOnce(boom);
+    const caller = r.ask();
+    await settled();
+    expect(caller.answer).toBe('unavailable');
+    expect(r.dismissed).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    await expectAcceptsNext(r, 2);
+  });
+
+  it.each([
+    false,
+    undefined,
+    1,
+  ])('answers unavailable when Steam answers %s, and leaves nothing pending [sws-7.5]', async (value) => {
+    const r = rig();
+    const caller = r.ask();
+    r.steamCall(0).resolve(value as unknown as boolean);
+    await settled();
+    expect(caller.answer).toBe('unavailable');
+    expect(r.dismissed).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    await expectAcceptsNext(r, 2);
+  });
+
+  it.each<{ label: string; answer: () => number }>([
+    { label: 'throws', answer: boom },
+    { label: 'is NaN', answer: () => Number.NaN },
+    { label: 'is 0', answer: () => 0 },
+    { label: 'is -1', answer: () => -1 },
+    { label: 'is Infinity', answer: () => Number.POSITIVE_INFINITY },
+  ])('answers unavailable without calling Steam when the scale $label [sws-7.5]', async ({
+    answer,
+  }) => {
+    const r = rig();
+    r.scale.mockImplementationOnce(answer);
+    const caller = r.ask();
+    await settled();
+    expect(caller.answer).toBe('unavailable');
+    expect(r.show).not.toHaveBeenCalled();
+    await expectAcceptsNext(r, 1);
+  });
+
+  it.each(
+    POSITIONS,
+  )('answers unavailable without calling Steam when $name leaves 32 bits once scaled [sws-7.5]', async ({
+    index,
+  }) => {
+    const r = rig();
+    r.scale.mockReturnValueOnce(30000);
+    const caller = r.ask(replaced([0, 0, 0, 0], index, 100000));
+    await settled();
+    expect(caller.answer).toBe('unavailable');
+    expect(r.show).not.toHaveBeenCalled();
+    await expectAcceptsNext(r, 1);
+  });
+
+  it('takes the largest 32-bit product, and refuses one above it [sws-7.5]', async () => {
+    const largest = 2147483647;
+    const r = rig();
+    r.scale.mockReturnValueOnce(largest + 1);
+    const above = r.ask([1, 0, 0, 0]);
+    await settled();
+    expect(above.answer).toBe('unavailable');
+    expect(r.show).not.toHaveBeenCalled();
+    r.scale.mockReturnValueOnce(largest);
+    r.ask([1, 0, 0, 0]);
+    expect(r.show.mock.calls).toEqual([[0, largest, 0, 0, 0]]);
+  });
+});
+
+describe('steam keyboard: what Steam is asked', () => {
+  it.each<{ scale: number; rect: Rect; pixels: number[] }>([
+    { scale: 1, rect: [26, 133, 177, 21], pixels: [26, 133, 177, 21] },
+    { scale: 1.5, rect: [26, 133, 177, 21], pixels: [39, 200, 266, 32] },
+    { scale: 1.25, rect: [26, 133, 177, 21], pixels: [33, 166, 221, 26] },
+    { scale: 1, rect: [26.4, 133.6, 177.4, 21.6], pixels: [26, 134, 177, 22] },
+    { scale: 0.5, rect: [26, 134, 178, 22], pixels: [13, 67, 89, 11] },
+  ])('asks once for one line over the rectangle $rect in the pixels of scale $scale [sws-7.1]', async ({
+    scale,
+    rect,
+    pixels,
+  }) => {
+    const r = rig();
+    r.scale.mockReturnValue(scale);
+    r.ask(rect);
+    await settled();
+    expect(r.show.mock.calls).toEqual([[0, ...pixels]]);
+  });
+
+  it('reads the scale at each request [sws-7.1]', async () => {
+    const r = rig();
+    r.ask([10, 20, 30, 40]);
+    r.report(false);
+    await settled();
+    r.scale.mockReturnValue(2);
+    r.ask([10, 20, 30, 40]);
+    expect(r.show.mock.calls).toEqual([
+      [0, 10, 20, 30, 40],
+      [0, 20, 40, 60, 80],
+    ]);
+  });
+});
+
+describe('steam keyboard: how a pending request ends', () => {
+  it('ends when Steam says the keyboard was shown and has gone, and says so once [sws-7.3]', async () => {
+    const r = rig();
+    const caller = r.ask();
+    await settled();
+    expect(caller.answer).toBeUndefined();
+    expect(r.dismissed).not.toHaveBeenCalled();
+    r.steamCall(0).resolve(true);
+    await settled();
+    expect(caller.answer).toBe('closed');
+    expect(r.dismissed).toHaveBeenCalledTimes(1);
+    await expectAcceptsNext(r, 2);
+  });
+
+  it('has ended before it says the keyboard has gone [sws-7.3]', async () => {
+    const r = rig();
+    const inner: Caller[] = [];
+    r.dismissed.mockImplementationOnce(() => {
+      inner.push(r.ask());
+    });
+    const caller = r.ask();
+    r.steamCall(0).resolve(true);
+    await settled();
+    expect(caller.answer).toBe('closed');
+    expect(r.show).toHaveBeenCalledTimes(2);
+    expect(inner).toEqual([{ answer: undefined }]);
+  });
+
+  it('answers closed when telling that the keyboard has gone throws [sws-7.3]', async () => {
+    const r = rig();
+    r.dismissed.mockImplementationOnce(boom);
+    const caller = r.ask();
+    r.steamCall(0).resolve(true);
+    await settled();
+    expect(caller.answer).toBe('closed');
+    await expectAcceptsNext(r, 2);
+  });
+
+  it('stays pending when the overlay opens and ends when it closes [sws-7.3]', async () => {
+    const r = rig();
+    const caller = r.ask();
+    r.report(true);
+    await settled();
+    expect(caller.answer).toBeUndefined();
+    r.report(false);
+    await settled();
+    expect(caller.answer).toBe('closed');
+    expect(r.dismissed).not.toHaveBeenCalled();
+    await expectAcceptsNext(r, 2);
+  });
+
+  it('ends at the bound and not a millisecond before [sws-7.3]', async () => {
+    const r = rig();
+    const caller = r.ask();
+    await pass(KEYBOARD_BOUND_MS - 1);
+    expect(caller.answer).toBeUndefined();
+    await pass(1);
+    expect(caller.answer).toBe('closed');
+    expect(r.dismissed).not.toHaveBeenCalled();
+    await expectAcceptsNext(r, 2);
+  });
+
+  it.each<{ label: string; end: (r: Rig) => void }>([
+    { label: 'Steam`s answer', end: (r) => r.steamCall(0).resolve(true) },
+    { label: 'the closed overlay', end: (r) => r.report(false) },
+  ])('gives the next request a bound of its own after $label [sws-7.3]', async ({ end }) => {
+    const r = rig();
+    r.ask();
+    await pass(KEYBOARD_BOUND_MS / 2);
+    end(r);
+    await settled();
+    expect(vi.getTimerCount()).toBe(0);
+    const next = await expectAcceptsNext(r, 2);
+    await pass(KEYBOARD_BOUND_MS - 1);
+    expect(next.answer).toBeUndefined();
+    await pass(1);
+    expect(next.answer).toBe('closed');
+  });
+
+  it('stays pending when Steam`s promise rejects, until the overlay closes [sws-7.3]', async () => {
+    const r = rig();
+    const caller = r.ask();
+    r.steamCall(0).reject(new Error('replaced (test)'));
+    await settled();
+    expect(caller.answer).toBeUndefined();
+    r.report(false);
+    await settled();
+    expect(caller.answer).toBe('closed');
+    expect(r.dismissed).not.toHaveBeenCalled();
+    await expectAcceptsNext(r, 2);
+  });
+
+  it('counts the bound from the call when Steam`s promise rejects later [sws-7.3]', async () => {
+    const r = rig();
+    const caller = r.ask();
+    await pass(1000);
+    r.steamCall(0).reject(new Error('replaced (test)'));
+    await pass(KEYBOARD_BOUND_MS - 1001);
+    expect(caller.answer).toBeUndefined();
+    await pass(1);
+    expect(caller.answer).toBe('closed');
+    expect(r.dismissed).not.toHaveBeenCalled();
+    await expectAcceptsNext(r, 2);
+  });
+
+  it.each<{ label: string; settle: (call: SteamCall) => void }>([
+    { label: 'resolves true', settle: (call) => call.resolve(true) },
+    { label: 'resolves false', settle: (call) => call.resolve(false) },
+    { label: 'rejects', settle: (call) => call.reject(new Error('replaced (test)')) },
+  ])('keeps the second request pending when the ended one`s promise $label [sws-7.3]', async ({
+    settle,
+  }) => {
+    const r = rig();
+    const first = r.ask();
+    r.report(false);
+    await settled();
+    const second = await expectAcceptsNext(r, 2);
+    settle(r.steamCall(0));
+    await settled();
+    expect(first.answer).toBe('closed');
+    expect(second.answer).toBeUndefined();
+    expect(r.dismissed).not.toHaveBeenCalled();
+    r.steamCall(1).resolve(true);
+    await settled();
+    expect(second.answer).toBe('closed');
+    expect(r.dismissed).toHaveBeenCalledTimes(1);
+  });
+
+  it('forgets a closed overlay reported while nothing is pending [sws-7.3]', async () => {
+    const r = rig();
+    r.report(false);
+    const caller = await expectAcceptsNext(r, 1);
+    r.report(false);
+    await settled();
+    expect(caller.answer).toBe('closed');
+  });
+});

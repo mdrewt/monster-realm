@@ -20,6 +20,7 @@ function clientGiving(give: () => Promise<SteamTicket> = async () => ticket()) {
   const client: SteamClient = {
     auth: { getAuthTicketForWebApi: ask },
     callback: { register: () => undefined },
+    utils: { showFloatingGamepadTextInput: async () => false },
   };
   return { client, ask };
 }
@@ -211,6 +212,7 @@ function overlayRig(
         return { disconnect: () => undefined };
       },
     },
+    utils: { showFloatingGamepadTextInput: async () => false },
   });
   const binding: SteamBinding = {
     init: () => {
