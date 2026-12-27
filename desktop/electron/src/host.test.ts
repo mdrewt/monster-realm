@@ -714,6 +714,9 @@ interface Script {
   onChildSignal: (signal: string, child: FakeChild) => void;
   onKill: (pid: number, signal: string) => void;
   onSleep: () => void;
+  /** What each `sleep` waits for beyond its one turn of the event loop; a test that holds it
+   *  decides when polls pass. */
+  slept: () => Promise<void>;
 }
 
 interface Rig {
@@ -770,6 +773,7 @@ function rig(worldText: string | undefined = JSON.stringify(WORLD)): Rig {
     onChildSignal: (signal, child) => child.exit(`stopped by ${signal}`),
     onKill: () => undefined,
     onSleep: () => undefined,
+    slept: async () => undefined,
   };
   const newChild = (args: readonly string[]): FakeChild => {
     const [address = '', port] = (args[args.indexOf('--listen-addr') + 1] ?? '').split(':');
@@ -874,6 +878,7 @@ function rig(worldText: string | undefined = JSON.stringify(WORLD)): Rig {
       await new Promise((resolve) => {
         setImmediate(resolve);
       });
+      await script.slept();
     },
   };
   const recordPath = join(dir, 'host.json');
@@ -1109,20 +1114,30 @@ describe('openWorld, opening', () => {
 });
 
 describe('openWorld, a child that does not run the host program yet', () => {
-  /** Open with a child whose `started` is pending, until the opening waits on it. */
-  async function openPending(r: Rig): Promise<{ opening: OpeningWorld; start: () => void }> {
+  /** Open with a child whose `started` is pending, until the opening has waited 5 polls on it.
+   *  Every later poll is held until `release`. */
+  async function openPending(
+    r: Rig,
+  ): Promise<{ opening: OpeningWorld; start: () => void; release: () => void }> {
     let start: () => void = () => undefined;
     r.script.started = new Promise((resolve) => {
       start = resolve;
     });
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    r.script.slept = async () => {
+      if (r.sleeps.length > 5) await held;
+    };
     const opening = open(r);
     await soon(() => {
       expect(r.calls('spawn')).toHaveLength(1);
+      expect(r.sleeps).toHaveLength(6);
     });
-    for (let i = 0; i < 5; i++) await r.deps.sleep(0);
     expect(r.calls('identify')).toEqual([]);
     expect(r.record()).toBeUndefined();
-    return { opening, start };
+    return { opening, start, release };
   }
 
   it('records the identity the child has once it runs the host program [rb-178.1]', async () => {
@@ -1139,7 +1154,7 @@ describe('openWorld, a child that does not run the host program yet', () => {
     const r = rig();
     const { opening } = await openPending(r);
     const closing = opening.close();
-    await refusalMessage(opening);
+    expect(await refusalMessage(opening)).toBe('the world was closed while it was opening');
     await closing;
     await expectStopped(r, opening);
   });
@@ -1155,16 +1170,20 @@ describe('openWorld, a child that does not run the host program yet', () => {
 
   it('refuses and stops a child that never runs the host program [rb-178.1]', async () => {
     const r = rig();
-    const { opening } = await openPending(r);
+    const { opening, release } = await openPending(r);
     let recorded = false;
+    let polls = 0;
     r.script.onChildSignal = (signal, child) => {
       recorded = r.record() !== undefined;
+      polls = r.sleeps.length;
       child.exit(`stopped by ${signal}`);
     };
+    release();
     expect(await refusalMessage(opening)).toBe(NO_ANSWER);
     await expectStopped(r, opening);
     expect(r.calls('identify')).toEqual([]);
     expect(recorded).toBe(false);
+    expect(polls).toBe(1500);
   });
 });
 
