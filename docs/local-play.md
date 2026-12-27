@@ -904,10 +904,11 @@ launcher stands in front of the game, and in a Tauri window that nobody has clic
 
 Measured on 2026-12-27 on the same Windows host by the operator, in one sitting with a hand on a
 pad (monster-realm#1131; run `op-20261227T162938`, whose summary and three logs are in
-`C:\dev\mr-sws2\out` on that host). The pad was an Amazon Luna pad on a cable, the only game
-controller attached: Windows listed it as a raw game controller of vendor 0x1949 and product
-0x041a, with 14 buttons and 6 axes, and the operator read the layout Steam names for the library entry as
-"Xbox Controller". Steam (`steam.exe` 11.36.18.21) was running in its ordinary window, signed in. The
+`C:\dev\mr-sws2\out` on that host). The pad was an Amazon Luna pad, by the operator's word,
+and the only game controller attached: Windows listed it as a raw game controller of vendor
+0x1949 and product 0x041a, not wireless, with 14 buttons and 6 axes, and the operator read the
+layout Steam names for the library entry as "Xbox Controller". Steam (`steam.exe` 11.36.18.21)
+was running and signed in; the script asks for its ordinary window, not Big Picture mode. The
 probe is the one of section 7 ("Pad probe"): it starts Steam's API as app 480 as the app does,
 never calls the binding's `input` API, reads `navigator.getGamepads()` once per animation frame
 (a _read_ below; 144 a second on every page) and runs the client's `GamepadSource` over each pad.
@@ -1033,8 +1034,8 @@ start with Steam Input on, the one start that listed a pad.
   Switched on again, the pad was listed 5.8 s after it left, with `gamepadconnected`, the same
   `id` and mapping, nothing held and no press made; one press of A then gave one down and one up
   edge. As that start ended Windows listed the raw controller as vendor 0x0171 and product
-  0x0419, wireless, where it had listed 0x1949 and 0x041a on a cable as the start began. The pad
-  left the list a third time 3.7 s after the last step ended and 0.8 s before the page was
+  0x0419, wireless, where it had listed 0x1949 and 0x041a, not wireless, as the start began. The
+  pad left the list a third time 3.7 s after the last step ended and 0.8 s before the page was
   hidden; the log does not say why.
 - _The right stick and the triggers, moved for 8 s._ Buttons 6, 7 and 11 and axes 2 and 3 of pad 0
   changed. `GamepadSource` made no edge of them with the default table, the page got no key and
@@ -4850,8 +4851,8 @@ counts nothing. A step of ten ends when ten are counted and that control has bee
 when the hold's time limit passes with nothing held, and that page asks for the release after
 2.5 s. In the operator's run a single press has 30 s, a step of ten 90 s, a hold 30 s, a page
 opened under a hold 15 s, the switching off 60 s and the press after it 90 s; F8 skips a step
-and F9 ends the start. Of the three pages opened under a hold, the first replaces the page before it, the second
-opens beside the first, and the third closes both. The overlay step ends when the binding's
+and F9 ends the start. Of the three pages opened under a hold, the first replaces the page before
+it, the second opens beside the first, and the third closes both. The overlay step ends when the binding's
 callback has reported the overlay open and then closed. The step that switches the pad off ends
 when a pad has left the page's list. A start that no file of the operator's script names, no
 variable labels and no mock plays walks no step: its window says that the script is not waiting.
