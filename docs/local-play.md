@@ -359,7 +359,8 @@ page receives `visibilitychange` or `pagehide` while the overlay is open, and ne
 arrow's `keyup`. An overlay opened through the API was not measured this way.
 
 - Electron (e06 and e07, again in e13 and e14): the page receives `keydown` for the arrow and for
-  Shift and then nothing while the overlay is open: no `blur`, and the next events it receives
+  Shift (and a `keypress` for Tab, recorded on 2026-12-26: "What tells the Electron app that the
+  overlay opened") and then nothing while the overlay is open: no `blur`, and the next events it receives
   report `document.hasFocus()` true. Closed with Shift+Tab, the page then receives the `keyup` of
   that second Tab and Shift; closed with a click, it receives nothing until the window itself
   closes, and is left with the arrow and Shift held. `steamworks.js` 0.4.0 has no callback for the
@@ -391,16 +392,17 @@ every key and click was synthesized with `SendInput`.
 | Binding | What it is | Steam's library beside it | Built with `cargo build --release --locked` |
 | --- | --- | --- | --- |
 | Published | `steamworks.js` 0.4.0 from npm, the one the app ships | `steam_api64.dll` 08.97.99.70 | Not built: the package's own binary (1,754,112 bytes) |
-| Patched | The same source at `fa6c6af` with `GameOverlayActivated` added to its list of callbacks: four lines in `src/api/callback.rs`. It keeps that source's pin of `steamworks-rs` at `fbb79635` | The same file | 33 s on the Windows host with its downloads (rustc 1.99.0); 17 s on Linux with the sources already there (36 crates, rustc 1.96.0); 1,691,648 bytes on Windows |
-| Own | A native module of 164 lines of Rust over the `steamworks` crate 0.13.1 (`steamworks-sys` 0.13.0), the version the Tauri app pins, through `napi` 2.16.17. It starts Steam, runs its callbacks 30 times a second, gets a Web API ticket, reports the overlay's callback, and shows and dismisses the floating keyboard | `steam_api64.dll` 10.51.08.25 | With the sources already there: 9.5 s on the Windows host (36 crates), 8.1 s on Linux (33 crates); 347,648 bytes on Windows, 710,024 on Linux |
+| Patched | The same source at `fa6c6af` with `GameOverlayActivated` added to its list of callbacks: four lines in `src/api/callback.rs`. It keeps that source's pin of `steamworks-rs` at `fbb79635` | The same file | 33 s on the Windows host, downloads included (rustc 1.99.0); 17 s on Linux with the sources already there (36 crates, rustc 1.96.0); 1,691,648 bytes on Windows |
+| Own | A native module of 176 lines of Rust over the `steamworks` crate 0.13.1 (`steamworks-sys` 0.13.0), the version the Tauri app pins, through `napi` 2.16.17. It starts Steam and starts it again, runs its callbacks 30 times a second, asks for a Web API ticket and reports its length, reports the overlay's callback, and shows and dismisses the floating keyboard | `steam_api64.dll` 10.51.08.25 | With the sources already there: 9.4 s on the Windows host (36 crates), 8.0 s on Linux (33 crates); 351,232 bytes on Windows |
 
-With each binding the page joined the server, the overlay drew, and the app got a Web API ticket of
-234 bytes. The Patched and Own bindings were also built and loaded on Linux (WSL2), where no Steam
-client runs: the Patched build lists the eleventh callback, and the Own module's start throws
-("Some other failure") and leaves the Node process running, with `libsteam_api.so` beside the
-module. The Own module does not offer `electronEnableSteamOverlay()`: the probe appends the two
-Chromium switches itself and invalidates each window that is not painting 60 times a second, and
-the overlay opened and closed as it does with the call.
+The build times are not like for like: only the Patched build on Windows includes its downloads.
+With each binding the overlay drew and the app got a Web API ticket of 234 bytes. The Patched and
+Own bindings were also built and loaded on Linux (WSL2), where no Steam client runs: the Patched
+build lists the eleventh callback, and the Own module's start throws ("Some other failure") and
+leaves the Node process running, with `libsteam_api.so` beside the module. The Own module does not
+offer `electronEnableSteamOverlay()`: the probe appends the two Chromium switches itself and
+invalidates each window that is not painting 60 times a second, and the overlay opened and closed
+in the three Own-binding starts that asked for it (o01, k01, i01).
 
 **One start per binding** (o01). After a click in the page and one letter, the right arrow is
 pressed and held; Shift+Tab opens the overlay; the arrow is released while it is open; Shift+Tab
@@ -414,30 +416,47 @@ difference per colour channel, as above) and the capture after each closing 0.46
 | Electron's own events on the window and its `webContents` (`focus`, `blur`, `show`, `hide`, `minimize`, `restore`, `unresponsive`, `responsive` and the app's window-focus events), and what `isFocused()`, `isVisible()` and `isMinimized()` answer every 50 ms | None | No | No | Nothing changes |
 | The page's events (`blur`, `focus`, `visibilitychange`, `pagehide`) and `document.hasFocus()` | None | No | No | Nothing arrives; `document.hasFocus()` stays true |
 | `BOverlayNeedsPresent`, read every 50 ms (Own binding) | A native call | No | No | True for 2,213 of the 10,481 ms the overlay was open and for 578 of the 25,234 ms it was closed |
-| Window messages at the window, through Electron's `hookWindowMessage` | None | Yes, as a pair of messages | Yes, as the same pair | No: the pair is the same at an opening and a closing |
+| Window messages at the window, through Electron's `hookWindowMessage` | None | Yes, as a pair of messages | Yes, as the same pair | Yes, by a third message: in every change recorded a closing has `WM_CAPTURECHANGED` just before the pair and an opening has not |
 | `GameOverlayActivated` from the Patched binding | A build of the binding with four more lines | Yes, `active: true` | Yes, `active: false` | Yes |
 | `GameOverlayActivated` from the Own binding | The module | Yes, `active: true` | Yes, `active: false` | Yes |
 | The Published binding | None | No | No | It has no such callback: its `SteamCallback` lists ten, read in the package and counted in the running app |
 
-**The window messages.** All 65,536 message ids were hooked. At every opening the window gets
-`WM_IME_SETCONTEXT` (0x281) with `wParam` 0 and then with `wParam` 1, at most 1 ms apart. At every
-closing it gets `WM_CAPTURECHANGED` (0x215) and then the same pair. The pattern is the same in the
-three starts, whichever binding is loaded, and for the key, the click and the API. No other message
-marks either change. While the overlay is open, every input message it takes reaches the window as
-`WM_NULL` (0), 40 to 42 of them a start, and none arrives while it is closed. The pair comes 5 to
-32 ms before the binding's callback in 10 of 12 changes, and 4 and 77 ms after it in the other two.
-When the window loses and regains the foreground in the ordinary way the same two messages arrive,
-1.3 s apart in the one case seen, and an ordinary click also sends `WM_CAPTURECHANGED`; so only the
-pair inside a millisecond or two tells the overlay from the desktop. One recorded closing has no
-pair: when Steam left Big Picture mode with its floating keyboard shown (below), the binding
-reported `active: false`, the window lost the foreground in the same moment, and the two messages
-arrived 194 ms apart. A count of pairs is then one behind, and reads the next opening as a closing.
-`hookWindowMessage` exists on Windows only.
+**The window messages.** All 65,536 message ids were hooked, in ten starts (o01 with each binding,
+k01 to k06, x01). At every opening the window gets `WM_IME_SETCONTEXT` (0x281) with `wParam` 0 and
+then with `wParam` 1, at most 1 ms apart, both with `lParam` 0xC000000F. At every closing it gets
+`WM_CAPTURECHANGED` (0x215) 1 to 3 ms earlier and then the same pair, bit for bit. Over the ten
+starts 41 changes came with a pair: none of the 22 openings has `WM_CAPTURECHANGED` in the 5 ms
+before it and all 19 closings have, whichever binding is loaded, for the key, the click, the API and
+the floating keyboard (below). An ordinary click in the page sends `WM_CAPTURECHANGED` too, with no
+pair after it; a click that lands in the few milliseconds before an opening was not tried. While
+the overlay is open the window gets `WM_NULL` (0) messages, 40 to 42 a start, and none while it is
+closed: about a dozen carry the parameters of an input message Steam took, and the rest are Steam's
+own, one of them about every 1.1 s. One of those, with `wParam` 0x198239AC, comes with `lParam` 0
+as Shift+Tab opens the overlay and 1 as Shift+Tab closes it. It does not come when a click or the
+API changes the state, and it comes with no change of state when Shift+Tab is pressed while the
+floating keyboard is up, so it marks the key and not the state. The pair comes 5 to 32 ms before
+the binding's callback in 10 of 12 changes, and 4 and 77 ms after it in the other two. When the
+window loses and regains the foreground in the ordinary way the same two messages arrive apart, by
+1.3 s and by 11.9 s in the two cases seen (x01, k06); so only the pair inside a millisecond or two
+is the overlay's. **One recorded closing has no pair**: when Steam left Big Picture mode with its
+floating keyboard shown (k06), the binding reported `active: false`, the window lost the foreground
+in the same moment, and the two messages arrived 194 ms apart. Read by the rule above, the messages
+of that start miss the closing and say open for the next 20 s, through the next opening, until the
+closing after it; no reader of the messages was run. `hookWindowMessage` exists on Windows only.
 
 **The callback.** The Patched and the Own binding each reported six changes in their start, true
-and false in turn, 30 to 119 ms after the key, click or API call that caused them. Both also
-report `active: true` when Steam's floating keyboard is shown and `active: false` when it goes
-(below), and so does the pair of messages.
+and false in turn, 30 to 119 ms after the key, click or API call that caused them. Both also report
+`active: true` when Steam's floating keyboard is shown and `active: false` when it goes (below).
+Over every start with a callback, each value arrived once per change and never twice in a row.
+
+**Starting Steam again in the Own module** (i01). The app starts Steam again when a ticket fails.
+With the module's callback handles and its client dropped first and Steam then started anew, the
+next ticket came (234 bytes), twice; the overlay still opened on Shift+Tab; the callbacks
+registered before the restart went with the old client and reported nothing, and callbacks
+registered after it reported the opening and the closing. A second start made over the first, without dropping the first, ended the app: the process
+was gone within 1.5 s and wrote no exit line. In `steamworks` 0.13.1 dropping the last copy of a
+client shuts Steam's API down, which that order does after the new start. What `steamworks.js` does
+on a second `init` was not run.
 
 **What the page gets** is what the earlier record says, with two additions. Shift+Tab reaches the
 page as `keydown` for Shift and a `keypress` for Tab with no `keydown`: Steam takes the Tab key and
@@ -447,43 +466,49 @@ into the field (seen with Profile's Name field focused, in three starts). And a 
 the probe sends the virtual key without the extended-key flag.
 
 **Not measured.** Linux, the Steam Deck and macOS, for every candidate: neither native binding ran
-beside a Steam client outside Windows. A start from the Steam library, and a packaged build. An
-overlay opened by a notification, by a pad's guide button, or while the window is minimised or
-behind another. Whether the callback still arrives when the app's main process is busy for longer
-than a frame. Whether the message pair survives another Steam client version: it is nothing Valve
-documents. Each row is one start per binding, with three openings and three closings in it.
+beside a Steam client outside Windows. A start from the Steam library, and a packaged build. The
+app with two windows, the launcher beside a game: which window the overlay draws over and which
+gets the messages. An overlay opened by a notification, by a pad's guide button, or while the
+window is minimised or behind another. Steam closing while the overlay is open. Whether the
+callback still arrives when the app's main process is busy for longer than a frame. Whether the
+messages survive another Steam client version: they are nothing Valve documents. A physical
+keyboard or mouse. Each row of the table is one start per binding, with three openings and three
+closings in it.
 
 ### Steam's floating keyboard over the game's page
 
 Measured in the same session with the same probe. The page is the client's own: Escape opens the
 menu, Profile is opened from it, and its Name field (`#rename-input`) holds the focus, at 26, 133
 and 177 by 21 CSS pixels in a window of 1280 by 720. The shell then asks Steam for the floating
-keyboard (`ShowFloatingGamepadTextInput`) with that rectangle. No pad was held: the page's
-`navigator.getGamepads()` listed three flight controls and no gamepad, and nothing but `SendInput`
-and synthesized touches reached the keyboard.
+keyboard (`ShowFloatingGamepadTextInput`) with that rectangle. No pad was held, and the page's
+`navigator.getGamepads()` listed no gamepad; nothing but `SendInput` and synthesized touches
+reached the keyboard. "The Published binding's code" below is the Patched build, whose keyboard
+code is the Published binding's unchanged; the npm binary itself was run with Steam in desktop mode
+only (k02).
 
 | Question | Answer | Starts |
 | --- | --- | --- |
-| Does it draw with Steam in desktop mode, in a start outside Steam | **No.** Steam declines: the call answers `false` in each of the four keyboard modes, before and after the overlay has been opened and closed once, and nothing is drawn (capture difference 0). The Published binding's promise settles `false` after 0 to 1 ms. `ShowGamepadTextInput`, the full-screen dialog, answers `null` after 1 ms and draws nothing either | k01 (Own), k02 (Published) |
-| Does it draw with Steam in Big Picture mode, in a start outside Steam, without a pad | **Yes.** The call answers `true` and the keyboard is drawn over the page (capture difference 20.72): the window's full width and about 517 physical pixels high, at the bottom of the window. Its keys carry pad glyphs. `IsSteamInBigPictureMode()` answers `false` in this start, so that call does not tell the app whether the keyboard will come | k03, k05 (Own), k06 (Patched) |
+| Does it draw with Steam in desktop mode, in a start outside Steam | **No.** Steam declines. The Own module's call answers `false` in each of the four keyboard modes, and again in the single-line mode after the overlay has been opened and closed once, raw and through the crate's wrapper; nothing is drawn (capture difference 0). The Published binding's promise, asked in the single-line mode before and after an overlay, settles `false` after 0 to 1 ms. `ShowGamepadTextInput`, the full-screen dialog, answers `null` after 1 ms and draws nothing either | k01 (Own), k02 (Published) |
+| Does it draw with Steam in Big Picture mode, in a start outside Steam, without a pad | **Yes.** The call answers `true` and the keyboard is drawn over the page (capture difference 20.72): the window's full width and about 517 physical pixels high, at the bottom of the window. Its keys carry pad glyphs. `IsSteamInBigPictureMode()` answers `false` in this start, so that call does not tell the app whether the keyboard will come; no other call was tried for it | k03, k05 (Own), k06 (Patched) |
 | Does it take the focus | No. `document.activeElement` stays the field, `document.hasFocus()` and the window's `isFocused()` stay true, and the window in front stays the app's | k03, k05 |
-| Does a key of the keyboard typed with the mouse or a touch reach the field | **No, and the press goes to the page instead.** A click, a long press and a synthesized touch on a key give the page `pointerdown`, `mousedown` and `click` (`pointerType: "touch"` for the touch) on its own element under that key. The field loses the focus, nothing is typed, and the keyboard stays up, also after a click beside it | k04, p02 |
-| What a physical key does while it is shown | It reaches the page as it does without the keyboard: `keydown` (`key: "x"`, `code: "KeyX"`), `beforeinput` and `input` (`insertText`), `keyup`; Backspace gives `deleteContentBackward`. Shift+Tab opens no overlay while the keyboard is shown | k05 |
+| Does a key of the keyboard pressed with the mouse or a touch type into the field | **No, and the press goes to the page instead.** A mouse click and a long press on a key give the page `pointerdown`, `mousedown` and `click` on its own element under that key, and the field loses the focus. A synthesized touch gives `pointerdown`, `pointerup` and `click` with `pointerType: "touch"` on that element, and the field keeps the focus. Nothing is typed either way, and the keyboard stays up, also after a click beside it | k04 (mouse), p02 (touch) |
+| What a key from `SendInput` does while it is shown | A letter and Backspace reach the page as they do without the keyboard: `keydown` (`key: "x"`, `code: "KeyX"`), `beforeinput` and `input` (`insertText`), `keyup`; Backspace gives `deleteContentBackward`. Shift+Tab gives the page `keydown` for Shift and `keyup` for Tab and Shift; no overlay panel is drawn (no pixel of the capture changes) and no callback arrives | k05 |
 | The events for a letter, an accented letter, Backspace and Enter typed on the keyboard, their `code`, and whether Enter closes it | **Not measured**: they need a hand on a pad | |
-| When does the Published binding's promise settle | Not in the 10.2 s the keyboard stayed up after the call. Minimising and restoring the window does not close the keyboard (capture difference 20.72 afterwards) and a physical Escape does not (20.83). It settled `true` 0.9 s after Steam was told to leave Big Picture mode, the one closing seen with that binding. What a closing by the player reports was **not measured** | k06 |
-| A second call while it is shown | The Own module's raw call answers `true` again and one keyboard stays. With the Published binding's code the first call's promise **rejects** with `Error: Panic in async function` as the second call is made; the app keeps running, and the second promise settles as above | k05, k06 |
-| Can the app close it | The Published binding has no call for it. `DismissFloatingGamepadTextInput`, called raw from the Own module, answers `true`; `GameOverlayActivated { active: false }` and `FloatingGamepadTextInputDismissed` follow (within 66 and 50 ms over 330 dismissals) and the capture is the page's again (difference 0). With no keyboard shown the call answers `false` | k05, k01 |
-| What a dismissal does after a declined call | **Not reproduced.** With the Published binding a declined call, an overlay opened and closed, a second declined call and a key press left the app running. No keyboard could be shown and closed after a declined call without a hand on a pad, so the binding's `tx.send(true).unwrap()` was not reached | k02 |
-| Does the overlay's signal fire for it | **Yes.** `GameOverlayActivated { active: true }` arrived 4 to 79 ms after each of 335 calls that showed it, and `active: false` 3 to 66 ms after each of 330 dismissals by the app; the window gets the message pair at both. The overlay's state therefore reads open for as long as the keyboard is up, while the page still gets physical keys | Every start that showed it |
-| Which pixels the rectangle means | **Physical pixels of the window's drawn area, from its top left corner**: the page's CSS pixels times its `devicePixelRatio`. Measured at device scale factors 1 and 1.5 (below). Windows' own display scaling at 150% was **not measured**: it is a display setting of the operator's | r05, r06 |
+| When does the promise of the Published binding's code settle, and does it always | It had not settled 10.2 s after the call, when Steam was told to leave Big Picture mode, and settled `true` 0.9 s after that: the one closing seen with that code. An Escape key from `SendInput` does not close the keyboard (capture difference 20.83 afterwards). Asked to minimise through Electron's `minimize()` while the keyboard was up, the window did not minimise (no `minimize` event, `isMinimized()` false), so what minimising does was not measured. **Whether it always settles is not established**: a second call rejects the first (next row), and what a closing by the player reports was not measured | k06 |
+| A second call while it is shown | The Own module's raw call answers `true` again, one keyboard stays, and no second callback comes. With the Published binding's code the first call's promise **rejects** with `Error: Panic in async function` as the second call is made; the app keeps running, and the second promise settles as above | k05, k06 |
+| Can the app close it | The Published binding has no call for it. `DismissFloatingGamepadTextInput`, called raw from the Own module, answers `true` and the capture is the page's again (difference 0). `GameOverlayActivated { active: false }` followed each of 330 such calls, 3 to 66 ms later, and `FloatingGamepadTextInputDismissed` followed 328 of them, within 50 ms; the two without it are the crate's fault below. With no keyboard shown the call answers `false` | k05, k01, r01 to r06 |
+| What a dismissal does after a declined call | **Not reproduced.** With the Published binding a declined call, an overlay opened and closed, a second declined call and a key press left the app running. The binding's `tx.send(true).unwrap()` is reached only by a keyboard that Steam itself opens after a declined call, since a new call from the app replaces the stale callback; that needs a hand on a pad | k02 |
+| Does the overlay's signal fire for it | **Yes.** `GameOverlayActivated { active: true }` arrived 4 to 79 ms after each of the 334 calls that showed a keyboard, and `active: false` after each dismissal; the window gets the message pair at both, but for the closing in k06 above. The overlay's state therefore reads open for as long as the keyboard is up, while the page still gets keys and presses | Every start that showed it |
+| Which pixels the rectangle means | **Vertically, physical pixels of the window's drawn area from its top edge, with Windows at 100%**: the same unscaled numbers gave the same rows at Chromium device scale factors 1 and 1.5 (below), so the page's CSS pixels are to be multiplied by its `devicePixelRatio`. **Not measured:** Windows' own display scaling at 150%, a display setting of the operator's, under which Steam may apply the display's scale itself; and the horizontal axis, whose unit and origin nothing here shows, because `x` and the width changed nothing | r05, r06 |
 
 **Where the keyboard goes.** It has two places, the bottom of the window and the top, and it keeps
 the place it last had in that start. Its drawn body is 517 to 519 rows of physical pixels at both
 window sizes tried: rows 0 to 518 at the top, and rows 203 to 719 of 720 and 566 to 1082 of 1083 at
 the bottom. It changes place only when the field's rectangle is covered where the keyboard is and
-clear of it at the other place; the rectangle's `x` and width change nothing. Each row below is a
-search in which every trial first puts the keyboard at a known place with a one-pixel field at the
-far edge, and the place is read from a capture.
+clear of it at the other place. A field at `x` 900 and 300 wide gave the same edge as one at `x` 26
+and 177 wide (174 and 175, in two searches that did not reset the keyboard first). Each row below
+is a search in which every trial first puts the keyboard at a known place with a one-pixel field at
+the far edge, and the place is read from a capture.
 
 | Device scale factor, window | Keyboard starts at | Field height sent | It stays for a field top of | It moves for a field top of |
 | --- | --- | --- | --- | --- |
@@ -493,34 +518,39 @@ far edge, and the place is read from a capture.
 | 1.5, 1919 by 1083 | Bottom | 20 | 537 and less | 538 and more |
 | 1.5, 1919 by 1083 | Top | 30 | 526 and more | 525 and less |
 
-One rule gives all five rows: Steam takes the first 526 rows of the window as the top keyboard's
-and the last 526 as the bottom keyboard's, a field is covered when one of its rows is among them,
-and the keyboard moves when the field is covered where it is and not at the other place. The
-numbers sent are the ones in the table, unscaled, and the 526 rows are the same at both scale
-factors, where the page's `devicePixelRatio` read 1 and 1.5; so the rectangle is in physical
-pixels. A field that is clear at neither place stays covered: in a window 720 pixels high that is
-every field with a row between 194 and 525, and every window up to 1,051 physical pixels high has
-such a band. Profile's Name field, at rows 133 to 154, is clear of the keyboard at the bottom.
+One rule fits all five rows, and every trial of the four earlier searches as well (a field of
+height 0 read as its one row): Steam takes the
+first 526 rows of the window as the top keyboard's and the last 526 as the bottom keyboard's, a
+field is covered when one of its rows is among them, and the keyboard moves when the field is
+covered where it is and not at the other place. The numbers sent are the ones in the table,
+unscaled, and the 526 rows are the same at both scale factors, where the page's `devicePixelRatio`
+read 1 and 1.5. A field with rows in both zones does not move the keyboard, and lies under its
+drawn body unless it is wholly within the few rows between the body and the zone's edge. In a
+window 720 pixels high that is a field with any row from 194 to 525. By the rule, every window up
+to 1,051 physical pixels high has such a band; only the two heights were tried. Profile's Name
+field, at rows 133 to 154, is clear of the keyboard at the bottom.
 
 **A fault in the crate the Own module is built on.** In `steamworks` 0.13.1 a callback is removed
 when its handle is dropped, and the crate's own `show_floating_gamepad_text_input` drops the handle
-as it returns. Called through that wrapper, the keyboard shows and its dismissal closure never
-runs; the wrapper also removes a dismissal callback the module had registered itself, so the next
-keyboard's dismissal is not reported either (k05). The module's raw call, with handles it keeps,
-reported every dismissal. The revision the Published binding pins has no such removal, which is
-why its promise can settle at all.
+as it returns. Called through that wrapper once (k05), the keyboard showed and its dismissal closure
+never ran; and the dismissal callback the module had registered itself reported neither that
+dismissal nor the next keyboard's, the last two of the start. In every other dismissal, 328 over
+the starts, the module's raw call with handles it keeps was followed by the callback. The revision
+the Published binding pins has no such removal (read in its source).
 
 **Not measured.** Everything a hand on a pad decides: the events and `code` of a letter, an
 accented letter, Backspace and Enter typed on the keyboard, whether Enter closes it, what a closing
 by the player reports, and a keyboard closed after a declined call. A pad synthesized with Windows'
-input injection appeared as an "Xbox Virtual Game Controller" device, in no XInput slot and not in
-the page's `navigator.getGamepads()`, and the keyboard did not react to it. A script on the host
-(`C:\dev\mr-sws1\tools\operator-pad.ps1`) runs these with a pad and prints what the page got. Also
-not measured: a start from the Steam library, in either mode; Windows' display scaling at 150%;
-the nickname row on Monsters; the launcher's fields; the keyboard with the app fullscreen; Linux,
-the Steam Deck and macOS. Valve's SDK notes say of the floating keyboard "Currently this is only
-implemented in the Steam Deck UI", which fits what was seen, and no page read says whether a
-library start in desktop mode differs.
+input injection showed in none of the four XInput slots while it was created, pressed and released,
+the page's `navigator.getGamepads()` did not list it, and no pixel of the keyboard's picture
+changed. A script on the host (`C:\dev\mr-sws1\tools\operator-pad.ps1`) runs these with a pad and
+prints what the page got. Also not measured: a start from the Steam library, in either mode;
+Windows' display scaling at 150%; the horizontal axis of the rectangle; the nickname row on
+Monsters; the launcher's fields, and the keyboard with two windows of the app open; the keyboard
+with the app fullscreen or minimised; a physical keyboard or mouse; Linux, the Steam Deck and
+macOS. Valve's SDK notes say of the floating keyboard "Currently this is only implemented in the
+Steam Deck UI", which fits what was seen, and no page read says whether a library start in desktop
+mode differs.
 
 ### The pad in the launcher, and the window in front
 
@@ -4123,8 +4153,8 @@ Own binding it appends `--in-process-gpu` and `--disable-direct-composition` its
 each window that is not painting 60 times a second; it can hook every window message id with
 `hookWindowMessage` and write each message's time, id, `wParam` and `lParam`; and it serves a
 control port on the loopback through which a script asks for a mark in the log, the keyboard with
-four numbers, its dismissal, the overlay through the API, a ticket, or the window minimised and
-restored. A script the main process runs in the page records every key, input, composition, focus
+four numbers, its dismissal, the overlay through the API, a ticket, Steam started again, or the
+window minimised and restored. A script the main process runs in the page records every key, input, composition, focus
 and pointer event with `key`, `code`, `inputType`, `data`, the focused element and
 `document.hasFocus()`.
 
@@ -4134,8 +4164,8 @@ the window to the front, clicks in the page, and runs a list of steps: keys and 
 of the window's client area (`Graphics.CopyFromScreen`, unscaled), and calls to the control port.
 Before a start it reads the cursor and the window in front for three seconds and waits while they
 change; before each key or click it checks that the window in front is the probe's and that the
-cursor is where the start last put it, and stops the start otherwise. No start recorded here was
-stopped. A capture's difference from another is the mean absolute difference per colour channel
+cursor is where the start last put it, and stops the start otherwise. That check stopped one start,
+i01, at its last step, after the app had ended itself. A capture's difference from another is the mean absolute difference per colour channel
 after both are scaled to 96 by 54 pixels, as for the overlay probes. The keyboard's rows are the
 rows of an unscaled capture in which more than half the pixels differ from the capture before it
 was shown. Big Picture mode is entered and left with `steam://open/bigpicture` and
@@ -4145,11 +4175,16 @@ Windows' own scaling left at 100%.
 
 _The starts._ o01 with each binding (the overlay's state, messages hooked); k01 and k02 (the
 keyboard with Steam in desktop mode); k03 to k06 (the keyboard with Steam in Big Picture mode: k04
-clicks its keys, k05 types physical keys, calls twice and dismisses, k06 runs the Published
-binding's code); p01 and p02 (a synthesized pad and synthesized touches); r05 and r06 (where the
-keyboard goes at device scale factors 1 and 1.5). Four more starts, r01 to r04, searched for the
-keyboard's place without resetting it first; they are not used, because the keyboard keeps its
-place. Three starts, x01 to x03, tried the scripts.
+clicks its keys, k05 sends keys, calls twice and dismisses, k06 runs the Published binding's
+code); p01 and p02 (a synthesized pad and synthesized touches); r05 and r06 (where the keyboard
+goes at device scale factors 1 and 1.5); i01 (Steam started again in the Own module, with no
+server to join). Four more starts, r01 to r04, searched for the keyboard's place without resetting
+it first. Their edges are not used, because the keyboard keeps its place; their calls and
+dismissals are counted with the others, their trials were checked against the rule for the
+keyboard's place, and r01 and r02 give the comparison of two `x` values. Of three starts that tried
+the scripts, x01 to x03, x01 gives one of the two ordinary losses of the foreground. Whether a pad
+synthesized with Windows' input injection shows to XInput was read by a script of its own, outside
+any start.
 
 **Backend and policy probes (section 2).** _The backend._ A second main script beside the Electron
 probe's (`electron\backend.js`, started by `tools\backend.ps1`) serves the same bundle from the
