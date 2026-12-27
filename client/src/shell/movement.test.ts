@@ -3867,27 +3867,23 @@ describe('shell/movement', () => {
         expect(firstFrameIn(walk, 1)).toBeUndefined();
       });
 
-      // The content has two zones, so the second zone asked for is one it lacks: the switch to it
-      // fails and names it.
       // kills: a held switch that keeps the zone it was first asked for
-      it('a second zone asked for while a switch is held replaces the first: the second is the one tried and the first is never entered [rb-179.3]', async () => {
+      it('a second zone asked for while a switch is held is the one entered, and the first is never tried [rb-179.3]', async () => {
         const m = await fresh();
         const r = fakeRenderer();
         m.mv.adoptRenderer(r.renderer);
         const { link, s } = await slideStarted(m);
         clock.t = T0 + 52;
-        m.mv.switchZone(1);
+        m.mv.switchZone(999); // no such zone: trying to enter it logs an error
         clock.t = T0 + 60;
-        m.mv.switchZone(999);
+        m.mv.switchZone(1);
         expect(m.mv.zoneSwapHeld(), 'fixture: the switch is held').toBe(true);
-        const walk = await walkFrames(m, link, s, 4, 30, true);
+        await walkFrames(m, link, s, 4, 30, true);
         expect(m.mv.zoneSwapHeld(), 'fixture: the switch is no longer held').toBe(false);
-        expect(firstFrameIn(walk, 1), 'the first zone is never the drawn one').toBeUndefined();
-        expect(r.setMaps, 'nor is its map drawn').toEqual([]);
-        expect(zoneChanges(m)).toEqual([]);
-        const log = vi.mocked(console.error).mock.calls;
-        const tried = log.filter((c) => String(c[0]).startsWith('[zone-sync]')).map((c) => c[1]);
-        expect(tried, 'the zone the switch tried').toEqual([999]);
+        expect(m.mv.rawMap.zone_id, 'the second zone is entered').toBe(1);
+        expect(r.setMaps.map((z) => z.zone_id)).toEqual([1]);
+        expect(zoneChanges(m)).toHaveLength(1);
+        expect(console.error, 'the first zone is never tried').not.toHaveBeenCalled();
       });
 
       // kills: the battle-frame reset removed from the immediate switch alone
