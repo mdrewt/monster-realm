@@ -699,11 +699,12 @@ handler pass it and the clause read it; nothing makes the event write it. A test
 - **For each outcome of the gate, the test that asserts it, or that none does.** The table of 1.4.
   Every outcome has a test through `connect()`, so every arm slice 1 rewrites has one. What the
   table lists as asserted by no test is, for the rewritten arms, an order against `onReady`, a
-  first unknown snapshot that is a reconnect's, a ticket not asked for, and the dev logger: the
-  snapshot's join passing it, the gate's claim send not passing it. Slice 1's tester adds the two
-  logger tests before the production edit: `runJoinStep` rewrites the statement that picks which
-  connection object each send goes through, and a claim code that reached the logger would be a
-  leaked secret. The unasserted parts of outcomes 6 and 7 are inside the claim arm, which
+  first unknown snapshot that is a reconnect's, a ticket not asked for, no join beside the gate's
+  claim send, and the dev logger: the snapshot's join passing it, the gate's claim send not
+  passing it. Slice 1's tester adds two tests before the production edit that assert the last
+  three: `runJoinStep` rewrites the statement that picks which calls an answer makes and which
+  connection object each goes through, and a claim code that reached the logger would be a
+  leaked secret. The other unasserted parts of outcomes 6 and 7 are inside the claim arm, which
   `claimAtGate` keeps statement for statement.
 - **Whether `join` reads the gate's answer or keeps its own clause.** It keeps its own question and
   shares one rule. `join()` is the claim flow's join on a link that already applied, and it reads
@@ -785,9 +786,10 @@ and with it this file.
      join). It fails until the module exists. In `client/src/net/connection.runtime.test.ts`, two
      tests that pass at the base: the snapshot's join reaches the `onSend` logger once; and the
      gate's claim send does not reach it, in a test whose own account row is in the cache before
-     the snapshot, that sees `completeGuestClaim` called once, and that sends one other reducer
-     through `handle.live()` and sees that one reach `onSend`. The tester sees each of the two
-     fail once against a local edit of the handler that is never committed. The suites that already reach the gate stay as they are: `connection.test.ts`,
+     the snapshot, that sees `completeGuestClaim` called once and `joinGame` not at all, and that
+     sends one other reducer through `handle.live()` and sees that one reach `onSend`. The tester
+     sees each of the two fail once against a local edit of the handler that is never committed.
+     The suites that already reach the gate stay as they are: `connection.test.ts`,
      `connection.runtime.test.ts`, `connection.conversationCoalesce.test.ts`,
      `main.protocolCheck.test.ts` and `main.targetKindGate.test.ts`; through a page,
      `client/e2e/signin-gate.spec.ts`, `client/e2e/local-identity.spec.ts` and the desktop specs
@@ -870,8 +872,7 @@ and with it this file.
   others it touches there. The entry of `docs/DECISIONS.md` that records the rule ("The client
   learns that a server needs an account from its kind or from the first refusal; the menu frame
   is the sign-in screen") said the same, and says what the code does as of this plan.
-- Tests the gate lacks, none of them needed by the slice: no `joinGame` on the gate's claim send;
-  the claim's fall back to a wait when the send answers no code; that an unchecked re-join asks
-  the source for no ticket; and, in `attemptJoin`, a refusal toward a world that does not know
-  the identity when a ticket source was given, and one that settles while no connection is
-  current.
+- Tests the gate lacks, none of them needed by the slice: the claim's fall back to a wait when
+  the send answers no code; that an unchecked re-join asks the source for no ticket; and, in
+  `attemptJoin`, a refusal toward a world that does not know the identity when a ticket source
+  was given, and one that settles while no connection is current.
