@@ -28,6 +28,7 @@ import type {
 import { NEXT_FREE_PARTY_SLOT } from '../ui/boxModel';
 import type { OutcomeLine } from '../ui/boxView';
 import type { FrameId, Stack } from '../ui/contextStack';
+import { buildNotices } from '../ui/noticeModel';
 import type { Command } from '../ui/screens/types';
 import { createToast, type ToastChrome } from '../ui/toast';
 import type { ViewHandles } from './views';
@@ -736,6 +737,24 @@ describe('shell/commands: the dispatcher, the stack move and the care guard, rea
     await m.cmd.dispatch({ kind: 'acceptChallenge', challengeId: 9n });
     expect(m.link.calls).toEqual([]);
     expect(pendingKeys(m)).toEqual(['challenge-9']);
+  });
+
+  // KILLS: the trade request marked answered before the battle refusal
+  it('a Decline of a trade request refused over a battle keeps the request in the notices [rb-179.7]', async () => {
+    const m = await fresh();
+    const noticeKeys = (): string[] => buildNotices(m.notices.noticeInput()).map((n) => n.key);
+    m.session.store.reconcileTradeSessionsFromView([incomingSession(5n)]);
+    expect(noticeKeys(), 'precondition: the request shows').toEqual(['session-5']);
+    await m.cmd.dispatch({ kind: 'cancelTradeSession', sessionId: 5n });
+    expect(noticeKeys(), 'precondition: a Decline in the world takes it out').toEqual([]);
+
+    m.link.calls.length = 0;
+    m.session.store.reconcileTradeSessionsFromView([incomingSession(6n)]);
+    battleBase(m, 91n);
+    expect(noticeKeys(), 'precondition: the next request shows').toEqual(['session-6']);
+    await m.cmd.dispatch({ kind: 'cancelTradeSession', sessionId: 6n });
+    expect(m.link.calls, 'the refused Decline sends nothing').toEqual([]);
+    expect(noticeKeys(), 'the request still waits').toEqual(['session-6']);
   });
 
   // --- 4. dispatch: the shop quantity refusal --------------------------------------------------

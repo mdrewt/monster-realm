@@ -1031,6 +1031,44 @@ describe('shell/account: the account screens, reached through the module', () =>
     expect(leaked, 'no console line carries the artifact').toBe(false);
   });
 
+  // kills: the export dropped once a save was tried, so a retry has nothing to save
+  it('a data export whose save did not start is kept, and a second try saves the same file in full [rb-179.5]', async () => {
+    const m = await fresh();
+    m.session.adoptIdentity(ME);
+    const blobs: Blob[] = [];
+    const create = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj) => {
+      blobs.push(obj as Blob);
+      return 'blob:account-test';
+    });
+    create.mockImplementationOnce(() => {
+      throw new Error('object URLs are blocked by policy');
+    });
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const names: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      names.push(this.download);
+    });
+    const mine = chunks(42n, 2, 2);
+    m.session.store.reconcileExportChunksFromView(mine);
+    m.acc.recomputeExportAssembly();
+    m.acc.downloadExportBundle();
+    const line = m.i18n.t('chrome.status.exportBlocked');
+    expect(reducerErrors(m), 'fixture: the first save was blocked').toEqual([
+      { source: 'reducer', message: line },
+    ]);
+    expect(names, 'fixture: the first try saved no file').toEqual([]);
+
+    m.acc.downloadExportBundle();
+    expect(names, 'the second try saves the file').toEqual(['mr-export-42-1700000000000.json']);
+    expect(blobs).toHaveLength(1);
+    // Compared as a boolean: a failure must not print the export.
+    const whole = (await blobs[0].text()) === assembleExportBundle(mine, ME).artifact;
+    expect(whole, 'the saved file holds the whole export').toBe(true);
+  });
+
   // kills: an announcement on the first assembly, on the same request again, or never (E2, E3, E5)
   it('a complete export is announced once per new request, never for the first assembly or the same request again', async () => {
     const m = await fresh();

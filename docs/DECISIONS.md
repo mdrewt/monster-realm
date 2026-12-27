@@ -3093,6 +3093,49 @@ web APIs itself.
 
 The call sites, the plan and the judge's scores: `docs/refactors/client-platform.md`.
 
+## `main` of the Electron shell is an outline of named parts; a page's verbs are built and registered in that page's part
+
+**Decision.** `main` in `desktop/electron/src/main.ts` holds as statements what must happen before
+the app is ready (the Chromium switches, Steam and the account session, the two schemes) and its
+app events, and calls a function of the same file for each other job: `listedWorlds`, `gameBridge`,
+`launcherBridge` and `openFirstWindow`. A function the main process answers for a page is built and
+registered in that page's part. A handler nothing else reads is built directly above its
+`ipcMain.handle` line, and the line names the arguments it passes on and asks its own page's caller
+check. A handler two pages share, or one an app event reads, is built in `main` and handed to each
+part that uses it, as the worlds handlers are; each page still has a channel and a line of its own,
+and the handler is told whether its caller is its page. The other layers a function is written
+in, and the Tauri app's commands, keep their shape. `docs/refactors/desktop-bridge.md` lists the
+slice that brings the code to this shape.
+
+**Why.** The registrations are where the shell decides which page may ask its main process for
+what: a link to open, a file to write, an account token, a world's ticket, a world to create or
+delete. In one function that wires both pages, a line that asks the other page's check compiles,
+and a handler's construction and its line stand in two runs with other functions' lines between
+them. A part for each page declares that page's caller check alone, so a line that asks the
+other's does not compile, and it puts a handler beside its line where only that page uses it. A
+function of the worlds list and a shared handler have two named places.
+
+**Rules out.** A helper that forwards whatever a page sent, or one that asks the caller check on a
+listener's behalf: with the check taken out a listener only renames its arguments, and the next
+author passes the handler itself. A registration that answers two pages on one channel, or a
+handler that asks `senderIs` itself in place of being told. A record of channels for each bridge
+type, with `main` registering from an object checked against it: a loop and a mapped type in place
+of statements that read at sight, to refuse a channel with no registration. The compiler refuses
+that already where `main.ts` imports the channel; where only a preload does, the function fails at
+its first call. A list of the places in a document as the remedy: nothing holds the next author to
+it. Functions for the opening statements or the app events: they bring no function's lines
+together. The page parts in a module of their own: a move, which would have to be handed, or
+export, the module-level bindings they read. The account session or a handler as a module-level
+binding: it changes what owns state. A type that ties `ShellHost` to `ShellBridge`: the two differ
+on purpose in what a member answers.
+
+It amends no recorded decision. "Code leaves `client/src/main.ts` into owner modules under
+`client/src/shell/`; `main.ts` stays the composition root" is the client's, and is not extended to
+the shell's `main.ts`: no module-level binding there changes owner.
+
+The facts, the four remedies with a judge's scores, and the slice:
+`docs/refactors/desktop-bridge.md`.
+
 ## Local-play budgets are measured medians with stated headroom, on one machine profile
 
 **Decision.** A single-player world and a friends server hold these budgets, each about one and a
