@@ -18,6 +18,7 @@ import type { PointerSource, PointerTop } from '../input/pointerSource';
 import type { RouteContext, RouterEffect } from '../input/router';
 import { SHELL_CONFIG_GLOBAL, type ShellDocument } from '../net/shellDocument';
 import type { StoreBattle, StoreBattleMonster } from '../net/store';
+import { SHELL_HOST_GLOBAL } from '../platform/shellHost';
 import type { CaptureTarget } from '../ui/controlsModel';
 import { sessionPadOp } from '../ui/sessionModel';
 import { createToast, type ToastChrome } from '../ui/toast';
@@ -1849,5 +1850,285 @@ describe('shell/input: the pad in a browser page without the focus', () => {
     setPad(padIndex('Start'), true);
     m.input.pollPad();
     expect(m.frames.upperIds()).toEqual(['menuView']);
+  });
+});
+
+// --- the pad and the shell's overlay -------------------------------------------------------------
+
+/** Puts `bridge` on the page as the shell's, until the test ends. */
+function setBridge(bridge: object): void {
+  cleanups.push(() => {
+    delete (globalThis as Record<string, unknown>)[SHELL_HOST_GLOBAL];
+  });
+  (globalThis as Record<string, unknown>)[SHELL_HOST_GLOBAL] = bridge;
+}
+
+/** A bridge whose `overlayOpen()` answers what `open` holds from here on. */
+function overlay(open: boolean): { open: boolean } {
+  const state = { open };
+  setBridge({ overlayOpen: () => state.open });
+  return state;
+}
+
+/** The two pages the game runs in, each with the focus. */
+const PAGES = [
+  { page: 'a desktop window', doc: DESKTOP_DOCUMENT },
+  { page: 'a browser page', doc: BROWSER_DOCUMENT },
+];
+
+describe('shell/input: the overlay opens', () => {
+  it.each(
+    PAGES,
+  )('in $page a direction held on the keyboard is let go, and its release sent once, on the first frame of the open overlay [sws-6.1]', async ({
+    doc,
+  }) => {
+    const m = await freshUnder(doc);
+    windowFocus(true);
+    const state = overlay(false);
+    press('ArrowRight');
+    m.input.pollPad();
+    expect(m.inputState.held.isHeld(EAST), 'precondition: held while closed').toBe(true);
+    expect(releases(m), 'precondition: nothing released').toEqual([]);
+    state.open = true;
+    m.input.pollPad();
+    expect(m.inputState.held.isHeld(EAST)).toBe(false);
+    expect(releases(m)).toEqual([{}]);
+    m.input.pollPad();
+    release('ArrowRight');
+    expect(releases(m), 'neither a later frame nor the keyup sends a second release').toEqual([{}]);
+  });
+
+  it.each(
+    PAGES,
+  )('in $page a direction held on the pad is let go, and its release sent once, on the first frame of the open overlay [sws-6.1]', async ({
+    doc,
+  }) => {
+    const m = await freshUnder(doc);
+    windowFocus(true);
+    const state = overlay(false);
+    setPad(padIndex('Up'), true);
+    m.input.pollPad();
+    m.input.pollPad();
+    expect(m.inputState.held.isHeld(NORTH), 'precondition: held while closed').toBe(true);
+    state.open = true;
+    m.input.pollPad();
+    expect(m.inputState.held.isHeld(NORTH)).toBe(false);
+    expect(releases(m)).toEqual([{}]);
+    setPad(padIndex('Up'), false);
+    m.input.pollPad();
+    expect(releases(m), 'letting the button go sends no second release').toEqual([{}]);
+  });
+});
+
+describe('shell/input: while the overlay is open', () => {
+  it.each([
+    {
+      name: 'the D-pad Up',
+      index: padIndex('Up'),
+      doc: DESKTOP_DOCUMENT,
+      sent: [FACE_NORTH],
+      opened: [],
+    },
+    {
+      name: 'the D-pad Up, in a browser page,',
+      index: padIndex('Up'),
+      doc: BROWSER_DOCUMENT,
+      sent: [FACE_NORTH],
+      opened: [],
+    },
+    { name: 'A', index: padIndex('A'), doc: DESKTOP_DOCUMENT, sent: [], opened: [] },
+    {
+      name: 'Start',
+      index: padIndex('Start'),
+      doc: DESKTOP_DOCUMENT,
+      sent: [],
+      opened: ['menuView'],
+    },
+    {
+      name: 'an accelerator',
+      index: FREE_INDEX,
+      doc: DESKTOP_DOCUMENT,
+      sent: [],
+      opened: ['menuView', 'controlsView'],
+    },
+  ])('a press of $name does nothing and leaves the keycaps` source; once it is closed it acts [sws-6.2]', async ({
+    index,
+    doc,
+    sent,
+    opened,
+  }) => {
+    const m = await freshUnder(doc);
+    windowFocus(true);
+    const state = overlay(true);
+    mountMenuAndControls(m);
+    m.input.pollPad();
+    setPad(index, true);
+    m.input.pollPad();
+    m.input.pollPad();
+    setPad(index, false);
+    m.input.pollPad();
+    expect(moves(m)).toEqual([]);
+    expect(m.frames.upperIds()).toEqual([]);
+    expect(m.inputState.lastSource).toBe('keys');
+
+    state.open = false;
+    m.input.pollPad();
+    setPad(index, true);
+    m.input.pollPad();
+    expect(moves(m), 'control: closed').toEqual(sent);
+    expect(m.frames.upperIds(), 'control: closed').toEqual(opened);
+    expect(m.inputState.lastSource, 'control: closed').toBe('pad');
+  });
+
+  it('a pad press does not work the session terminal; once the overlay is closed it does [sws-6.2]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const state = overlay(false);
+    const rows = { applyRowOp: vi.fn() };
+    m.views.mountViews({ sessionView: rows as unknown as ViewHandles['sessionView'] });
+    m.link.state = 'expired';
+    m.input.pollPad();
+    state.open = true;
+    m.input.pollPad();
+    setPad(padIndex('A'), true);
+    m.input.pollPad();
+    setPad(padIndex('A'), false);
+    m.input.pollPad();
+    expect(rows.applyRowOp).not.toHaveBeenCalled();
+    state.open = false;
+    m.input.pollPad();
+    setPad(padIndex('A'), true);
+    m.input.pollPad();
+    expect(rows.applyRowOp.mock.calls, 'control: closed').toEqual([[sessionPadOp('A')]]);
+  });
+
+  it('a pad press is not taken by a waiting Pad cell of Controls; once the overlay is closed it is [sws-6.2]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const state = overlay(true);
+    const controls = openControls(m);
+    controls.capturing = PAD_CELL;
+    m.input.pollPad();
+    setPad(padIndex('A'), true);
+    m.input.pollPad();
+    setPad(padIndex('A'), false);
+    m.input.pollPad();
+    expect(m.inputState.padBindings.buttons.Up).toEqual(PAD_DEFAULT_BINDINGS.buttons.Up);
+    expect(m.input.controlsCapture(), 'the cell still waits').toEqual(PAD_CELL);
+    expect(m.inputState.lastSource).toBe('keys');
+    state.open = false;
+    m.input.pollPad();
+    setPad(padIndex('A'), true);
+    m.input.pollPad();
+    expect(m.inputState.padBindings.buttons.Up, 'control: closed').toEqual(
+      PAD_DEFAULT_BINDINGS.buttons.A,
+    );
+  });
+});
+
+describe('shell/input: the overlay closes', () => {
+  it('a button still held acts only once released and pressed again [sws-6.2]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const state = overlay(true);
+    m.input.pollPad();
+    setPad(padIndex('Up'), true);
+    m.input.pollPad();
+    state.open = false;
+    m.input.pollPad();
+    m.input.pollPad();
+    expect(moves(m), 'still held: nothing').toEqual([]);
+    setPad(padIndex('Up'), false);
+    m.input.pollPad();
+    expect(moves(m), 'its release: nothing').toEqual([]);
+    setPad(padIndex('Up'), true);
+    m.input.pollPad();
+    expect(moves(m)).toEqual([FACE_NORTH]);
+  });
+
+  it('a stick still pushed acts only once centred and pushed again [sws-6.2]', async () => {
+    const axes = [0, 0];
+    Object.defineProperty(navigator, 'getGamepads', {
+      configurable: true,
+      value: () => [
+        {
+          index: 0,
+          id: 'fake-pad',
+          connected: true,
+          mapping: 'standard',
+          buttons: padButtons,
+          axes,
+        },
+      ],
+    });
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const state = overlay(true);
+    m.input.pollPad();
+    axes[1] = -1;
+    m.input.pollPad();
+    state.open = false;
+    m.input.pollPad();
+    m.input.pollPad();
+    expect(moves(m), 'still pushed: nothing').toEqual([]);
+    axes[1] = 0;
+    m.input.pollPad();
+    axes[1] = -1;
+    m.input.pollPad();
+    expect(moves(m)).toEqual([FACE_NORTH]);
+  });
+
+  it('a key still held does not walk, nor does an OS repeat of it; let go and pressed again it walks [sws-6.2]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const state = overlay(false);
+    press('ArrowRight');
+    m.input.pollPad();
+    expect(moves(m), 'precondition: the key press sent a move').toHaveLength(1);
+    state.open = true;
+    m.input.pollPad();
+    state.open = false;
+    m.input.pollPad();
+    press('ArrowRight', el('world'), { repeat: true });
+    m.input.pollPad();
+    expect(m.inputState.held.isHeld(EAST), 'still held: nothing').toBe(false);
+    expect(moves(m), 'still held: nothing').toHaveLength(1);
+    release('ArrowRight');
+    press('ArrowRight');
+    m.input.pollPad();
+    expect(m.inputState.held.isHeld(EAST)).toBe(true);
+    expect(moves(m)).toHaveLength(2);
+  });
+});
+
+describe('shell/input: a bridge that does not say the overlay is open', () => {
+  it.each<{ label: string; bridge: object }>([
+    { label: 'has no overlayOpen', bridge: {} },
+    {
+      label: 'throws',
+      bridge: {
+        overlayOpen: () => {
+          throw new Error('refused (test)');
+        },
+      },
+    },
+    { label: 'answers 1', bridge: { overlayOpen: () => 1 } },
+    { label: "answers 'true'", bridge: { overlayOpen: () => 'true' } },
+    { label: 'answers a Promise of true', bridge: { overlayOpen: () => Promise.resolve(true) } },
+  ])('a bridge that $label leaves the pad playing; one that answers true stops it [sws-6.3]', async ({
+    bridge,
+  }) => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    setBridge(bridge);
+    setPad(padIndex('Up'), true);
+    m.input.pollPad();
+    m.input.pollPad();
+    expect(moves(m), 'the press acts').toEqual([FACE_NORTH]);
+    expect(m.inputState.held.isHeld(NORTH), 'the direction stays held').toBe(true);
+    expect(releases(m)).toEqual([]);
+    overlay(true);
+    m.input.pollPad();
+    expect(m.inputState.held.isHeld(NORTH), 'control: open').toBe(false);
   });
 });

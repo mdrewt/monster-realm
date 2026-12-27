@@ -1,6 +1,6 @@
 // The shell bridge as the client reads it: only the host's own `__MR_SHELL_HOST__`, read once,
-// and only its own `openExternal`, `saveFile`, `accountToken` and `worldTicket` functions; anything
-// else on it is left out.
+// and only its own `openExternal`, `saveFile`, `accountToken`, `worldTicket` and `overlayOpen`
+// functions; anything else on it is left out.
 import { describe, expect, it } from 'vitest';
 import { readShellHost, SHELL_HOST_GLOBAL } from './shellHost';
 
@@ -161,6 +161,28 @@ describe('readShellHost', () => {
       value: Object.assign(Object.create({ worldTicket }) as object, { saveFile }),
     },
   ])('[rb-176.2] leaves out a worldTicket that $label, and keeps the verb beside it', ({
+    value,
+  }) => {
+    expect(Reflect.ownKeys(readShellHost(hostWith(value)))).toEqual(['saveFile']);
+  });
+
+  const overlayOpen = (): unknown => true;
+
+  it('answers the overlayOpen verb as the same function, alone and beside another [sws-6.3]', () => {
+    const alone = readShellHost(hostWith({ overlayOpen }));
+    expect(Reflect.ownKeys(alone)).toEqual(['overlayOpen']);
+    expect(alone.overlayOpen).toBe(overlayOpen);
+    const both = readShellHost(hostWith({ saveFile, overlayOpen }));
+    expect(Reflect.ownKeys(both).sort()).toEqual(['overlayOpen', 'saveFile']);
+  });
+
+  it.each([
+    { label: 'is not a function', value: { saveFile, overlayOpen: true } },
+    {
+      label: 'is only inherited',
+      value: Object.assign(Object.create({ overlayOpen }) as object, { saveFile }),
+    },
+  ])('leaves out an overlayOpen that $label, and keeps the verb beside it [sws-6.3]', ({
     value,
   }) => {
     expect(Reflect.ownKeys(readShellHost(hostWith(value)))).toEqual(['saveFile']);
