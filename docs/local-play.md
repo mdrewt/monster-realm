@@ -394,9 +394,9 @@ every key and click was synthesized with `SendInput`.
 
 | Binding | What it is | Steam's library beside it | Built with `cargo build --release --locked` |
 | --- | --- | --- | --- |
-| Published | `steamworks.js` 0.4.0 from npm, the one the app ships | `steam_api64.dll` 08.97.99.70 | Not built: the package's own binary (1,754,112 bytes) |
+| Published | `steamworks.js` 0.4.0 from npm: the binary the app loaded when this was measured, and the one it keeps on macOS | `steam_api64.dll` 08.97.99.70 | Not built: the package's own binary (1,754,112 bytes) |
 | Patched | The same source at `fa6c6af` with `GameOverlayActivated` added to its list of callbacks: four lines in `src/api/callback.rs`. It keeps that source's pin of `steamworks-rs` at `fbb79635` | The same file | 33 s on the Windows host, downloads included (rustc 1.99.0); 17 s on Linux with the sources already there (36 crates, rustc 1.96.0); 1,691,648 bytes on Windows |
-| Hardened | The Patched source with two more edits: the closure that reports the floating keyboard's dismissal does not unwrap its send (`src/api/utils.rs`), and `run_callbacks` does nothing while there is no client (`src/lib.rs`) | The same file | With the sources already there: 19 s on the Windows host (39 crates), 20 s on Linux (36 crates); 1,691,648 bytes on Windows. It ran in i03, i04 and f01 only, none of which shows a keyboard: its keyboard edit was never exercised |
+| Hardened | The Patched source with two more edits: the closure that reports the floating keyboard's dismissal does not unwrap its send (`src/api/utils.rs`), and `run_callbacks` does nothing while there is no client (`src/lib.rs`) | The same file | With the sources already there: 19 s on the Windows host (39 crates), 20 s on Linux (36 crates); 1,691,648 bytes on Windows. It ran in i03, i04 and f01 only, none of which shows a keyboard: its keyboard edit was never exercised. Its three edits are `desktop/electron/steamworks/binding.patch`, and the app loads this build on Linux and Windows (below) |
 | Own | A native module of 176 lines of Rust over the `steamworks` crate 0.13.1 (`steamworks-sys` 0.13.0), the version the Tauri app pins, through `napi` 2.16.17. It starts Steam and starts it again, runs its callbacks 30 times a second, asks for a Web API ticket and reports its length, reports the overlay's callback, and shows and dismisses the floating keyboard | `steam_api64.dll` 10.51.08.25 | With the sources already there: 9.4 s on the Windows host (35 crates), 8.0 s on Linux (33 crates); 351,232 bytes on Windows. The build times, the Linux load and every start before i01 are of the same module without its start-again call (164 lines; 347,648 bytes on Windows) |
 
 The build times are not like for like: only the Patched build on Windows includes its downloads.
@@ -411,6 +411,23 @@ is alive half a second later, with `libsteam_api.so` beside the module. The Own 
 offer `electronEnableSteamOverlay()`: the probe appends the two Chromium switches itself and
 invalidates each window that is not painting 60 times a second, and the overlay opened and closed
 in the three Own-binding starts that asked for it (o01, k01, i01).
+
+**The build the app loads** (2026-12-27, Linux under WSL2, no Steam client).
+`just desktop-steamworks` fetches the binding's source at
+`fa6c6af2a40dc3923f88d41c2912aa041dfffc6f`, applies the one patch (the Hardened build's three edits:
+8 lines added, 2 removed), builds it with `cargo build --release --locked` and puts the library over
+the npm package's binary: 19.5 s with the crates already fetched (rustc 1.99.0), 1,885,200 bytes
+against the published 1,913,872. The patch applied to that commit gives the three files of the
+Hardened source on the Windows host, compared with carriage returns removed.
+`just desktop-steamworks-check` then loads the binding as the built app's main process does
+(`require('steamworks.js')` from `desktop/electron/dist/`) under Node 24.22.3: eleven callbacks with
+`GameOverlayActivated`, `init(480)` throws, the pump called once returns, and the process is alive
+half a second later. The published binary, put in a copy of the package and loaded the same way,
+lists ten, `init` throws, and the process dies of `SIGABRT` inside the pump.
+`just desktop-e2e electron` then passed with this build in the package (181 tests, no Steam client).
+No test in that run looks at whether the binding loaded: the app starts without Steam when it does
+not, and one spec starts it with a stand-in. Nothing registers the callback yet. On Windows the
+build and the same load run in CI (`steam-binding`); this build was not run on the Windows host.
 
 **One start per binding** (o01). After a click in the page and one letter, the right arrow is
 pressed and held; Shift+Tab opens the overlay; the arrow is released while it is open; Shift+Tab

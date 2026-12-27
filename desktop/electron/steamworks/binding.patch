@@ -1,0 +1,50 @@
+diff --git a/src/api/callback.rs b/src/api/callback.rs
+index 3978088..1c8a8da 100644
+--- a/src/api/callback.rs
++++ b/src/api/callback.rs
+@@ -34,6 +34,7 @@ pub mod callback {
+         P2PSessionConnectFail,
+         GameLobbyJoinRequested,
+         MicroTxnAuthorizationResponse,
++        GameOverlayActivated,
+     }
+ 
+     #[napi(ts_generic_types = "C extends keyof import('./callbacks').CallbackReturns")]
+@@ -77,6 +78,9 @@ pub mod callback {
+             SteamCallback::MicroTxnAuthorizationResponse => {
+                 register_callback::<steamworks::MicroTxnAuthorizationResponse>(threadsafe_handler)
+             }
++            SteamCallback::GameOverlayActivated => {
++                register_callback::<steamworks::GameOverlayActivated>(threadsafe_handler)
++            }
+         };
+ 
+         Handle {
+diff --git a/src/api/utils.rs b/src/api/utils.rs
+index 3dcc9fc..d505c9b 100644
+--- a/src/api/utils.rs
++++ b/src/api/utils.rs
+@@ -119,7 +119,7 @@ pub mod utils {
+             height,
+             move || {
+                 if let Some(tx) = tx.take() {
+-                    tx.send(true).unwrap();
++                    let _ = tx.send(true);
+                 }
+             },
+         );
+diff --git a/src/lib.rs b/src/lib.rs
+index f637028..2898053 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -37,7 +37,9 @@ pub fn restart_app_if_necessary(app_id: u32) -> bool {
+ 
+ #[napi]
+ pub fn run_callbacks() {
+-    client::get_client().run_callbacks();
++    if client::has_client() {
++        client::get_client().run_callbacks();
++    }
+ }
+ 
+ pub mod api;

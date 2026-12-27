@@ -170,6 +170,9 @@ jobs:
       # What both apps serve. Uploaded before either end-to-end run, for the `tauri-package` job:
       # its runners have no pinned wasm-pack to build the client with.
       - run: just desktop-build
+      # The Steam binding of the app just built, loaded as its main process loads it: the
+      # end-to-end runs below pass whether or not this binary loads.
+      - run: just desktop-steamworks-check
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: desktop-bundles
@@ -199,6 +202,59 @@ jobs:
       - run: just desktop-tauri-lint
       - run: just desktop-tauri-test
       - run: just desktop-e2e tauri
+
+  # The Steam binding the Electron app ships on Linux and Windows: the project's own build of
+  # steamworks.js (desktop/electron/steamworks, `just desktop-steamworks`). Each run builds it from
+  # the pinned commit with the patch and the source's lock file, puts it where the app's main
+  # process loads it, and loads it there with no Steam client, which a runner has none of: the
+  # callback pump of the published binary aborts the process in that case, and the Linux run shows
+  # the same check failing on it. The Linux run also audits the lock file the build used.
+  #
+  # The tools action's pins are Linux archives, and the install action's script unpacks a .zip with
+  # `unzip`, which the Windows runner's bash does not have. So the Windows runner fetches `just`
+  # itself, at the version scripts/ci-tools.sh pins and held to the archive's SHA-256. Its recipes
+  # here are single `node` commands: the justfile runs a recipe through cmd.exe there.
+  steam-binding:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v6 # v6
+      - uses: dtolnay/rust-toolchain@stable # stable
+      - uses: actions/setup-node@v7 # v7
+        with:
+          node-version: '24.22.3'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: ./.github/actions/tools
+        if: runner.os == 'Linux'
+      - name: just 1.58.0
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'just.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'just'
+          Invoke-WebRequest -Uri 'https://github.com/casey/just/releases/download/1.58.0/just-1.58.0-x86_64-pc-windows-msvc.zip' -OutFile $zip
+          $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne '759f16fb7aa17c5c8b9594b6d4a8c1a6630dfd042cf2b3ff84841454d3d188dc') { throw "just: the archive's SHA-256 is $hash, which is not the pinned one" }
+          Expand-Archive -Path $zip -DestinationPath $dir
+          Add-Content -Path $env:GITHUB_PATH -Value $dir
+      # The published package, as `just desktop-install` leaves it but for the Electron binary,
+      # which nothing here starts. No install script runs.
+      - run: cd desktop && npm ci --ignore-scripts
+      - run: just desktop-steamworks
+      - run: just desktop-steamworks-check
+      # The binding is a Cargo package of its own, so its lock file is audited by itself.
+      - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
+        if: runner.os == 'Linux'
+        with: { tool: cargo-audit@0.22.2 }
+      - name: SCA (cargo audit, the Steam binding)
+        if: runner.os == 'Linux'
+        run: just desktop-steamworks-audit
 
   # The Tauri app's installable package on Linux and Windows: a .deb and an .rpm, an NSIS
   # installer. Each run installs what it built and looks for the app's binary there. On Windows it

@@ -23,9 +23,10 @@ lint:
 typecheck:
     cargo check --workspace --all-targets
 
-# Rust tests, then four fail-closed node:test doors (ops observability suites, scripts/ tooling,
-# the net-experiment suites, the justfile's own recipes), then the tester guards' own fixture
-# batteries (.claude/hooks), each held to a fixture floor.
+# Rust tests, then five fail-closed node:test doors (ops observability suites, scripts/ tooling,
+# the net-experiment suites, the justfile's own recipes, the Steam binding's build, whose floor
+# is its count on Linux x64, where its builds run), then the tester guards' own fixture batteries
+# (.claude/hooks), each held to a fixture floor.
 # `node --test` exits 0 on a zero-test file, an all-skip file, or a failure followed by
 # process.exit(0), so each door also requires at least one file (with nullglob an empty glob would
 # leave a bare `node --test` to discover files by its own patterns), parses the summary (unparsed =
@@ -77,6 +78,7 @@ test:
     door "scripts node suites" 531 scripts/*.test.mjs
     door "net-experiment node suites" 217 scripts/net-experiment/*.test.mjs
     door "justfile node suite" 90 justfile.test.mjs
+    door "steam binding node suite" 46 desktop/electron/steamworks/binding.test.mjs
     guard() {
         local hook=$1 ok=$2 floor=$3 out n
         out="$(CLAUDE_PROJECT_DIR="$PWD" node "$hook" --selftest 2>&1)" || { echo "$out" >&2; exit 1; }
@@ -164,6 +166,47 @@ desktop-install:
         node node_modules/electron/install.js
     fi
 
+# Make the project's own build of the Steam binding the binary the Electron app loads on Linux x64
+# and Windows x64: steamworks.js at the commit desktop/electron/steamworks/binding.mjs pins, with
+# binding.patch beside it, built with `cargo build --release --locked` and put over the binary of
+# the npm package (docs/DECISIONS.md, "The Steam overlay's state comes from Steam's callback,
+# through the project's own build of the binding"). Other platforms keep the published binary.
+# It does nothing while the installed binary is this checkout's build, and needs the package
+# installed (`desktop-install`) in this checkout itself: a desktop/node_modules that is a link to
+# another checkout's, which `desktop-install` leaves alone, is refused, because the binary
+# replaced would be that checkout's. A finished build is kept in ~/.cache/mr-steamworks; the first
+# one for a commit and patch fetches from GitHub and crates.io, which every recipe that runs
+# `desktop-build` then needs too.
+#
+# The binary that is there goes before anything is fetched or built, so a run that fails to
+# fetch, patch or build leaves the app with no Steam binding, and it starts without Steam, until
+# a run succeeds: the published binary never stands in for ours. `npm ci` brings the published
+# binary back, so after `desktop-install` or `desktop-test` has installed the packages again, an
+# app built earlier loads it until this recipe or `desktop-build` has run.
+desktop-steamworks:
+    node desktop/electron/steamworks/install.mjs
+
+# Load the installed Steam binding as the app's main process does, with no Steam client running:
+# it must list `GameOverlayActivated`, throw from `init`, and be alive half a second after its
+# callback pump ran once. Then the tests of what `desktop-steamworks` left, among them the same
+# check failing on the published binary (Linux). It fails while a Steam client is running.
+desktop-steamworks-check:
+    node desktop/electron/steamworks/check.mjs
+    node --test desktop/electron/steamworks/built.test.mjs
+
+# `cargo audit` over the lock file the Steam binding was built from, which `desktop-steamworks`
+# keeps beside the finished build: run it after a build (a cache that was emptied since holds
+# none, and cargo says so). Both advisories ignored are in `serde_json` 1.0.122, which that lock
+# file pins, and both need JSON text to be parsed: RUSTSEC-2026-0650 overflows the stack while a
+# `Value` is parsed from text, RUSTSEC-2026-0659 is undefined behaviour while text is read into a
+# map keyed by `bool`. The binding parses no JSON text: it makes a `Value` from a Steam callback's
+# fields (`serde_json::to_value`), and napi turns that into a JavaScript object.
+desktop-steamworks-audit:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    lock="$(node desktop/electron/steamworks/install.mjs --lock)"
+    cargo audit --ignore RUSTSEC-2026-0650 --ignore RUSTSEC-2026-0659 --file "$lock"
+
 # The wasm build of the shells' rules, for Node: Electron's main process and the desktop tests
 # load it from desktop/shell-core-wasm/pkg (gitignored).
 desktop-wasm:
@@ -183,7 +226,8 @@ _desktop-unembed:
 
 # Build what a desktop app serves and runs: the client's production bundle (with no shell
 # document: the shell supplies it), the launcher page, and the Electron app's main process and
-# preloads. The Tauri app's build embeds the first two.
+# preloads. The Tauri app's build embeds the first two. The Electron app loads the Steam binding
+# from desktop/node_modules, where `desktop-steamworks` puts the project's build of it first.
 #
 # `module` names the server module the Electron app embeds, which is what it creates a world with
 # and upgrades one to. Nothing is embedded unless it is named, and one never stands in for
@@ -198,7 +242,7 @@ _desktop-unembed:
 # `VITE_MR_OTLP_ENDPOINT`, from the environment or client/.env*, is the telemetry endpoint of the
 # client bundle and of the Electron app alike (README.md, "Where the client connects"); with none,
 # the app sends none.
-desktop-build module="": _desktop-unembed wasm desktop-install desktop-wasm
+desktop-build module="": _desktop-unembed wasm desktop-install desktop-steamworks desktop-wasm
     #!/usr/bin/env bash
     set -euo pipefail
     module={{quote(module)}}
