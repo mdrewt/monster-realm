@@ -385,7 +385,7 @@ Measured on 2026-12-26 on the same Windows host, under a signed-in Steam client 
 1797911173, `GameOverlayRenderer64.dll` 11.36.18.21), with app id 480 in `steam_appid.txt` and
 every start made outside Steam. The probe is an Electron 45.8.2 main script that serves the client
 bundle built at `7fea7caf` from the `mr` scheme, in a window with the shell's flags and no
-application menu, and joins a live server. Its main process loads one of three Steamworks bindings.
+application menu, and joins a live server. Its main process loads one of four Steamworks bindings.
 The method is in section 7 ("Overlay-state and keyboard probes"). Everything here is Windows, and
 every key and click was synthesized with `SendInput`.
 
@@ -393,6 +393,7 @@ every key and click was synthesized with `SendInput`.
 | --- | --- | --- | --- |
 | Published | `steamworks.js` 0.4.0 from npm, the one the app ships | `steam_api64.dll` 08.97.99.70 | Not built: the package's own binary (1,754,112 bytes) |
 | Patched | The same source at `fa6c6af` with `GameOverlayActivated` added to its list of callbacks: four lines in `src/api/callback.rs`. It keeps that source's pin of `steamworks-rs` at `fbb79635` | The same file | 33 s on the Windows host, downloads included (rustc 1.99.0); 17 s on Linux with the sources already there (36 crates, rustc 1.96.0); 1,691,648 bytes on Windows |
+| Hardened | The Patched source with two more edits: the closure that reports the floating keyboard's dismissal no longer unwraps its send (`src/api/utils.rs`), and `run_callbacks` does nothing while there is no client (`src/lib.rs`) | The same file | 19 s on the Windows host with the sources already there (40 crates); 1,691,648 bytes. It ran in two starts only, i03 and f01 |
 | Own | A native module of 176 lines of Rust over the `steamworks` crate 0.13.1 (`steamworks-sys` 0.13.0), the version the Tauri app pins, through `napi` 2.16.17. It starts Steam and starts it again, runs its callbacks 30 times a second, asks for a Web API ticket and reports its length, reports the overlay's callback, and shows and dismisses the floating keyboard | `steam_api64.dll` 10.51.08.25 | With the sources already there: 9.4 s on the Windows host (36 crates), 8.0 s on Linux (33 crates); 351,232 bytes on Windows |
 
 The build times are not like for like: only the Patched build on Windows includes its downloads.
@@ -449,23 +450,39 @@ messages was run. `hookWindowMessage` exists on Windows only.
 and false in turn, 30 to 119 ms after the key, click or API call that caused them. Both also report
 `active: true` when Steam's floating keyboard is shown and `active: false` when it goes (below).
 Over every start with a callback no value arrived twice in a row. The Patched binding's callback
-has 16 changes behind it and the Own module's 676.
+has 16 changes behind it, the Hardened build's four and the Own module's 676; 650 of the 676
+are keyboards shown and dismissed in the placement searches.
 
-**Starting Steam again** (i01, i02). The app starts Steam again when a ticket fails, with a second
-`init`. In the Own module, with its callback handles and its client dropped first and Steam then
-started anew, the next ticket came (234 bytes), twice; the overlay still opened on Shift+Tab; the
-callbacks registered before the restart went with the old client and reported nothing, and
-callbacks registered after it reported the opening and the closing. A second start made over the
-first, without dropping the first, ended the app, in the one start that tried it: the process was
-gone within 1.5 s and wrote no exit line. Read in the source of `steamworks` 0.13.1, dropping the
-last copy of a client shuts Steam's API down, which in that order comes after the new start; that
-this is the cause was not isolated. With the Patched binding a second `init` leaves the app running
-and the next ticket comes; the overlay still opens (capture difference 62.99), and the callback
-registered on the first client reports neither that opening nor the closing after it. After a third
-`init` and a registration on the client it returns, the callback reports both again. The Published
-binding stays up through a second and a third `init` as well, with a ticket after each. So with
-either native binding a start made again needs its callbacks registered again; in these starts
-nothing reported that a callback had stopped.
+**Starting Steam again, with Steam running** (i01 to i03). The app starts Steam again when a ticket
+fails, with a second `init`. In the Own module, with its callback handles and its client dropped
+first and Steam then started anew, the next ticket came (234 bytes), twice; the overlay still
+opened on Shift+Tab; the callbacks registered before the restart went with the old client and
+reported nothing, and callbacks registered after it reported the opening and the closing. A second
+start made over the first, without dropping the first, ended the app, in the one start that tried
+it: the process was gone within 1.5 s and wrote no exit line. Read in the source of `steamworks`
+0.13.1, dropping the last copy of a client shuts Steam's API down, which in that order comes after
+the new start; that this is the cause was not isolated. With the Patched binding a second `init`
+leaves the app running and the next ticket comes; the overlay still opens (capture difference
+62.99), and the callback registered on the first client reports neither that opening nor the
+closing after it. After a third `init` and a registration on the client it returns, the callback
+reports both again. The Published binding stays up through a second and a third `init` as well,
+with a ticket after each. The Hardened build does as the Patched one in every step. So with either
+native binding a start made again needs its callbacks registered again; in these starts nothing
+reported that a callback had stopped.
+
+**Starting Steam again after Steam has gone** (f01). Run under Node 24.22.3 on the Windows host
+with no window: the binding starts Steam, Steam is shut down, and the start is made again, in the
+order the app's sign-in makes it (`desktop/electron/src/steam.ts`: a ticket call that fails drops
+the client and the next call starts Steam again, and a start that throws is taken as no Steam).
+With the Published binding the second `init` throws ("Cannot create IPC pipe to Steam client
+process"), and the process then **aborts** on a Rust panic (`Option::unwrap()` on a `None` value)
+before two seconds have passed: the binding's `init` drops its client before it starts Steam, and
+its 30-per-second timer, which only a successful `init` replaces, runs the callbacks with no
+client. The Patched build aborts the same way. The Hardened build's process is alive two seconds
+later. The Own module's restart throws, its callback pump then throws an ordinary JavaScript error
+at each call, and the process is alive two seconds later. One run each. This was not run in the
+Electron app itself, where the same binding and the same order of calls are in the main process;
+whether a ticket call fails or waits out its 20 s once Steam has gone was not measured either.
 
 **What the page gets** is what the earlier record says, with two additions. Shift+Tab reaches the
 page as `keydown` for Shift and a `keypress` for Tab with no `keydown`: Steam takes the Tab key and
@@ -4187,9 +4204,11 @@ _The starts._ o01 with each binding (the overlay's state, messages hooked); k01 
 keyboard with Steam in desktop mode); k03 to k06 (the keyboard with Steam in Big Picture mode: k04
 clicks its keys, k05 sends keys, calls twice and dismisses, k06 runs the Published binding's
 code); p01 and p02 (a synthesized pad and synthesized touches); r05 and r06 (where the keyboard
-goes at device scale factors 1 and 1.5); i01 (Steam started again in the Own module) and i02 with
-the Patched and the Published binding (a second and a third `init`), all three with no server to
-join. Four more starts, r01 to r04, searched for the keyboard's place without resetting
+goes at device scale factors 1 and 1.5); i01 (Steam started again in the Own module), i02 with the
+Patched and the Published binding and i03 with the Hardened build (a second and a third `init`),
+all four with no server to join; and f01 with each binding, a Node script with no window that
+starts Steam's API, waits while Steam is shut down, starts again and writes two seconds later that
+it is still running. Four more starts, r01 to r04, searched for the keyboard's place without resetting
 it first. Their edges are not used, because the keyboard keeps its place; their calls and
 dismissals are counted with the others, their trials were checked against the rule for the
 keyboard's place, and r01 and r02 give the comparison of two `x` values. Of three starts that tried
