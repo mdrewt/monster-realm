@@ -8,6 +8,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -287,14 +288,58 @@ function commandLine(pid: number): string[] {
   }
 }
 
-/** Every process whose command line holds the world's data directory. */
-function worldHosts(): number[] {
-  const { data } = world();
+function allPids(): number[] {
   return readdirSync('/proc')
     .filter((name) => /^\d+$/.test(name))
-    .map(Number)
-    .filter((pid) => commandLine(pid).some((arg) => arg.includes(data)));
+    .map(Number);
 }
+
+/** Every process whose command line holds `text`. */
+function processesHolding(text: string): number[] {
+  return allPids().filter((pid) => commandLine(pid).some((arg) => arg.includes(text)));
+}
+
+/** Every process whose command line holds the world's data directory. */
+function worldHosts(): number[] {
+  return processesHolding(world().data);
+}
+
+/** `top` and every process it started, directly or not, that runs now. */
+function processTree(top: number): number[] {
+  const parents = allPids().map((pid) => ({ pid, parent: procState(pid)?.parent }));
+  const tree = [top];
+  // The walk also visits what it adds.
+  for (const at of tree) {
+    tree.push(...parents.filter(({ parent }) => parent === at).map(({ pid }) => pid));
+  }
+  return tree;
+}
+
+/** What `pid` has open, as its descriptors' link texts; `undefined` when this user may not look. */
+function openFiles(pid: number): string[] | undefined {
+  const at = `/proc/${pid}/fd`;
+  let descriptors: string[];
+  try {
+    descriptors = readdirSync(at);
+  } catch {
+    return undefined;
+  }
+  return descriptors.flatMap((descriptor) => {
+    try {
+      return [readlinkSync(join(at, descriptor))];
+    } catch {
+      // Closed since the listing.
+      return [];
+    }
+  });
+}
+
+/** The sockets and pipes `pid` holds; none when this user may not look. */
+const channelsOf = (pid: number): string[] =>
+  (openFiles(pid) ?? []).filter((link) => /^(?:socket|pipe):\[\d+\]$/.test(link));
+
+/** A process as a failure shows it. */
+const described = (pid: number): string => `${pid} ${commandLine(pid).join(' ').trim()}`;
 
 /** The pid the shell recorded for the open world's host. */
 function recordedPid(): number {
@@ -667,6 +712,51 @@ test('[lpw-12.5] [lpw-50.5] a host a killed shell left behind is stopped at the 
     }
   } finally {
     removeDir(firstDir);
+  }
+});
+
+test("an app ended by force leaves its world's host alone, which holds none of the app's files [rb-178.1]", async () => {
+  test.setTimeout(150_000);
+  const userDataDir = freshUserDataDir();
+  try {
+    const running = await startApp(userDataDir);
+    try {
+      const page = await gameWindow(running);
+      await page.waitForLoadState('load');
+      const main = pidOf(running.main);
+      const host = recordedPid();
+      const hostLine = described(host);
+      const tree = processTree(main);
+      const appPids = tree.filter((pid) => pid !== host);
+      expect(tree, 'PRECONDITION: the host is one of the processes').toContain(host);
+      expect(
+        appPids.map(described).join('\n'),
+        'PRECONDITION: the app has a renderer or a network process',
+      ).toMatch(/--type=renderer|network\.mojom\.NetworkService/);
+      expect(channelsOf(main), 'PRECONDITION: the app holds sockets or pipes').not.toEqual([]);
+      const channels = new Set(appPids.flatMap(channelsOf));
+
+      /** What the host has open that is the app's. */
+      const appFilesInHost = (): string[] => {
+        const files = openFiles(host);
+        if (files === undefined) throw new Error(`the open files of host ${host} cannot be read`);
+        return files.filter((link) => channels.has(link) || link.startsWith(`${userDataDir}/`));
+      };
+      expect(appFilesInHost(), "the app's files the host holds while the app runs").toEqual([]);
+
+      running.main.kill('SIGKILL');
+      const left = (): string[] =>
+        [...new Set([...tree, ...processesHolding(userDataDir)])].filter(isAlive).map(described);
+      await expect
+        .poll(left, { message: 'the host alone is left of the app', timeout: GONE_MS })
+        .toEqual([hostLine]);
+      expect(appFilesInHost(), "the app's files the host holds after the app").toEqual([]);
+    } finally {
+      await quitApp(running);
+      await endWorldHosts();
+    }
+  } finally {
+    removeDir(userDataDir);
   }
 });
 
