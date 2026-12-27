@@ -28,6 +28,7 @@ import type {
   StoreTacticalBattle,
 } from '../net/store';
 import type { ClientTelemetry } from '../observability/telemetry';
+import { HOLD_COMMIT_MS } from '../prediction/heldKeys';
 import type { DatedPredictor } from '../prediction/predictor';
 import type { RawTileMap, RawWarpDef } from '../render/map';
 import type { RenderEntity, WorldRenderer } from '../render/world';
@@ -927,6 +928,77 @@ describe('shell/movement', () => {
       );
       m.mv.stepWorldFrame(T0 + 116);
       expect(entity(m.mv.lastRendered, OWN)?.x, 'fixture: drawn half way').toBe(1.5);
+      expect(m.mv.sawFractionalOwnMotion).toBe(true);
+    });
+
+    // kills: a held direction whose commit is read on performance.now() instead of the frame clock
+    it('sends the Step of a held direction once the frame clock passed in has reached the commit threshold, though the performance clock stands at the press [rb-179.1]', async () => {
+      const m = await fresh();
+      const link = join(m);
+      // The own avatar is drawn: from the next frame a committed hold may step.
+      m.mv.stepWorldFrame(T0);
+      m.inputState.held.press('East', T0);
+      m.mv.stepWorldFrame(T0 + HOLD_COMMIT_MS - 1);
+      expect(link.calls, 'fixture: not committed one ms before the threshold').toEqual([]);
+      m.mv.stepWorldFrame(T0 + HOLD_COMMIT_MS);
+      expect(performance.now(), 'fixture: the performance clock stands at the press').toBe(T0);
+      expect(link.calls.map((c) => c.input)).toEqual([moveInputToSdk({ Step: 'East' })]);
+    });
+
+    // kills: a snap of the drain that never reaches the resolver, so the step slides after the gap
+    it('a one-tile step that begins on the first frame after a long gap is drawn on its tile, with no slide [rb-179.1]', async () => {
+      const m = await fresh();
+      join(m);
+      const drawn = (): (number | undefined)[] => {
+        const own = entity(m.mv.lastRendered, OWN);
+        return [own?.x, own?.y];
+      };
+      m.mv.stepWorldFrame(T0);
+      expect(drawn(), 'fixture: drawn on the tile it leaves').toEqual([1, 1]);
+      // Five steps without a frame: past the gap the predictor snaps on.
+      const late = T0 + 5 * m.config.STEP_MS;
+      clock.t = late;
+      m.mv.step('East');
+      m.mv.stepWorldFrame(late);
+      expect(m.mv.predictor.predicted?.pos, 'fixture: the step begins in that frame').toEqual({
+        x: 2,
+        y: 1,
+      });
+      expect(drawn(), 'the frame after the gap').toEqual([2, 1]);
+      m.mv.stepWorldFrame(late + m.config.STEP_MS / 2);
+      expect(drawn(), 'half a step later').toEqual([2, 1]);
+    });
+
+    // kills: a fractional-motion latch that reads x alone
+    it('latches fractional own motion on a slide along y, x staying whole [rb-179.1]', async () => {
+      const m = await fresh();
+      const map = m.wasm.zone_map(0) as RawTileMap;
+      const floor = (x: number, y: number): boolean => openTile(map, x, y) && !isWarp(map, x, y);
+      const from = map.walkable
+        .map((_, i) => ({ x: i % map.width, y: Math.floor(i / map.width) }))
+        .find((t) => floor(t.x, t.y) && floor(t.x, t.y + 1));
+      if (from === undefined) throw new Error('fixture: zone 0 has no floor tile south of another');
+      join(m, { tileX: from.x, tileY: from.y });
+      m.mv.stepWorldFrame(T0);
+      m.mv.step('South');
+      m.mv.stepWorldFrame(T0 + 16);
+      expect(m.mv.sawFractionalOwnMotion, 'fixture: not latched on a whole tile').toBe(false);
+      m.mv.stepWorldFrame(T0 + 116);
+      const own = entity(m.mv.lastRendered, OWN);
+      expect([own?.x, own?.y], 'fixture: drawn half way along y').toEqual([from.x, from.y + 0.5]);
+      expect(m.mv.sawFractionalOwnMotion).toBe(true);
+    });
+
+    // kills: a fractional-motion latch that follows the last frame drawn
+    it('fractional own motion stays latched on the frames that draw the own entity on a whole tile after the slide [rb-179.1]', async () => {
+      const m = await fresh();
+      join(m);
+      slideHalfTile(m);
+      expect(m.mv.sawFractionalOwnMotion, 'fixture: the slide latched').toBe(true);
+      m.mv.stepWorldFrame(T0 + 216);
+      m.mv.stepWorldFrame(T0 + 232);
+      const own = entity(m.mv.lastRendered, OWN);
+      expect([own?.x, own?.y], 'fixture: the slide has ended on its tile').toEqual([2, 1]);
       expect(m.mv.sawFractionalOwnMotion).toBe(true);
     });
 
@@ -2007,6 +2079,19 @@ describe('shell/movement', () => {
       });
     });
 
+    // kills: a reconcile that logs a fault and throws it on, or swallows it with no log
+    it('logs a fault thrown inside the reconcile and does not throw it [rb-179.1]', async () => {
+      const m = await fresh();
+      join(m);
+      const fault = new Error('reconcile fault');
+      const reconcile = vi.spyOn(m.mv.predictor, 'reconcile').mockImplementation(() => {
+        throw fault;
+      });
+      expect(() => m.mv.reconcileFromStore()).not.toThrow();
+      expect(reconcile, 'fixture: the fault was thrown').toHaveBeenCalledTimes(1);
+      expect(vi.mocked(console.error).mock.calls.flat()).toContain(fault);
+    });
+
     // kills: a reconcile that reads an own character without the own player row
     it('does nothing for an own character row with no player row', async () => {
       const m = await fresh();
@@ -2913,6 +2998,34 @@ describe('shell/movement', () => {
         expect(walk.tiles.get(20)).toEqual(ahead(run.from, run.dir, 2));
       });
 
+      // kills: a second drain that runs after a first one that began a move
+      it('a held Step sent on a late frame that already began the press begins on the next frame, one tile per frame [rb-179.2]', async () => {
+        const m = await fresh();
+        const run = floorRun(zoneOf(m, 0), 2);
+        const link = seed(m, run.from, run.dir);
+        m.mv.stepWorldFrame(T0);
+        // The press steps along the run, [T0+3, T0+203]; the next frame comes after that slot.
+        pressAt(m, run.dir, T0 + 3);
+        clock.t = T0 + 400;
+        m.mv.stepWorldFrame(clock.t);
+        expect(inputs(link), 'fixture: that frame sends the held Step').toEqual([
+          moveInputToSdk({ Face: run.dir }),
+          moveInputToSdk({ Step: run.dir }),
+        ]);
+        expect(
+          m.mv.predictor.chainEndMs - m.config.STEP_MS,
+          'fixture: the slot of the held Step has started by that frame',
+        ).toBeLessThanOrEqual(clock.t);
+        expect(m.mv.predictor.predicted?.pos, 'the frame that sent it').toEqual(
+          ahead(run.from, run.dir, 1),
+        );
+        clock.t += P16;
+        m.mv.stepWorldFrame(clock.t);
+        expect(m.mv.predictor.predicted?.pos, 'the frame after').toEqual(
+          ahead(run.from, run.dir, 2),
+        );
+      });
+
       it('a held Step the unsettled cap holds until 101 ms after the own chain end is dated 50 ms before it is sent, the next goes on the first frame at or after that new end, and the own avatar slides onto each tile [wr261204-y6.5]', async () => {
         const m = await fresh();
         const run = floorRun(zoneOf(m, 0), 6);
@@ -3752,6 +3865,25 @@ describe('shell/movement', () => {
         expect(m.mv.zoneSwapHeld()).toBe(false);
         const walk = await walkFrames(m, link, s, 4, 30, true);
         expect(firstFrameIn(walk, 1)).toBeUndefined();
+      });
+
+      // kills: a held switch that keeps the zone it was first asked for
+      it('a second zone asked for while a switch is held is the one entered, and the first is never tried [rb-179.3]', async () => {
+        const m = await fresh();
+        const r = fakeRenderer();
+        m.mv.adoptRenderer(r.renderer);
+        const { link, s } = await slideStarted(m);
+        clock.t = T0 + 52;
+        m.mv.switchZone(999); // no such zone: trying to enter it logs an error
+        clock.t = T0 + 60;
+        m.mv.switchZone(1);
+        expect(m.mv.zoneSwapHeld(), 'fixture: the switch is held').toBe(true);
+        await walkFrames(m, link, s, 4, 30, true);
+        expect(m.mv.zoneSwapHeld(), 'fixture: the switch is no longer held').toBe(false);
+        expect(m.mv.rawMap.zone_id, 'the second zone is entered').toBe(1);
+        expect(r.setMaps.map((z) => z.zone_id)).toEqual([1]);
+        expect(zoneChanges(m)).toHaveLength(1);
+        expect(console.error, 'the first zone is never tried').not.toHaveBeenCalled();
       });
 
       // kills: the battle-frame reset removed from the immediate switch alone

@@ -647,6 +647,20 @@ describe('shell/menu: the menu and the account gates, reached through the module
     expect(m.dispatched).toEqual([]);
   });
 
+  // KILLS: the store row opening nothing while a world gate is up
+  it('the store row of a world gate opens the Steam store in a new tab with no opener [rb-179.5]', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const m = await fresh({ host: EN_WORLD });
+    expect(m.menu.signInGateView(), 'fixture: no gate is up at first').toBeUndefined();
+    m.menu.applyWorldGate({ kind: 'not-entitled' });
+    expect(
+      m.menu.menuState.gate?.rows.map((row) => row.key),
+      'fixture: the world gate is up with its store row',
+    ).toEqual(['signIn', 'store']);
+    pick(m, 'store');
+    expect(open.mock.calls).toEqual([[STORE_URL, '_blank', 'noopener']]);
+  });
+
   // KILLS: applyMenuStep's announce-once dropped (said on every step) or never said
   it('a step announces the menu`s line once per change of the line', async () => {
     const m = await fresh();
