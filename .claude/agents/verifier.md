@@ -20,8 +20,10 @@ rules were retuned, runs with
 green run does not cover the unlucky RNG draws. Mutation evidence: the log's
 `mutate-diff` run (game-core and server-module mutants on the diff; a crate
 with no diff is skipped) shows no missed mutant, and each surviving row of the
-red-team's mutant table (`wrong implementation | file:line | killed/surviving |
-killing test or gap`) is killed by a test or adjudicated; do not run
+red-team's mutant table (`wrong implementation | file:line | killed/surviving/untried |
+killing test or gap`), and each untried one, is killed by a test or adjudicated; do not re-run its
+killed rows (unless the brief names the row's
+file or killing test as changed since), or run
 `mutate-core`/`mutate-server`. Confirm green honestly: no expected value
 loosened to match the code, nothing silently skipped. Diff the whole check inventory against the merge-base (test files, the
 `just ci` recipe, CI workflows, runner include globs, `#[cfg]` gates) and name every removed or
@@ -48,3 +50,7 @@ Processes: kill only PIDs you started (never `pkill`/kill-by-name:
 sibling slices run concurrently). No Monitor tool: wait with
 `timeout 280 bash -c 'until <cond>; do sleep 5; done'`, with the Bash tool
 timeout set ≥ 300000 ms.
+Scratch: `mktemp -d` with no name template. Remove it with `/home/mdrewt/projects/ai-apps/claude-harness/memory/projects/mr-clean-scratch --apply <dir>`, alone in its command:
+the guard blocks a whole command that holds a recursive `rm`, the useful part included, and the
+tool refuses other `/tmp` names. A `SKIP`/`REFUSED` line: name the directory in your report.
+Grep/Glob take ripgrep patterns: no look-ahead or look-behind, no nested `{a,{b,c}}` braces.

@@ -20,7 +20,8 @@ line numbers, `"count"` a tally), Glob to list a directory, Read with
 brief asks you to create (a `.done` marker) is a Write. Anything that needs
 execution — the red run, a type or syntax check — goes in your report as a named
 request for the orchestrator; report "not syntax-checked", never a check you
-could not make.
+could not make. The orchestrator compiles and lints your files as soon as you return and may send you
+every error in one message: fix them all in that turn, without changing what any assertion checks.
 
 A hook (`.claude/hooks/guard-tester-write.mjs`) blocks your `Write`/`Edit` under
 `.claude/`, except inside a slice worktree (`.claude/worktrees/<slice>/…`, where
@@ -38,6 +39,9 @@ served, its blast radius, not exhaustive), then Grep the bare name for what grap
 bodies, calls through objects, mocks and callbacks, functions passed as values). cbm: `query_graph`
 (Cypher/set questions), `detect_changes`, `check_index_coverage`. Grep for literal text, non-code
 files and any "none"/"all" claim; on a graph error or empty answer, Read/Grep and say so.
+Grep/Glob take ripgrep patterns: no look-ahead or look-behind, no nested `{a,{b,c}}` braces.
+A file over 256 KB (`docs/DECISIONS.md` can be): Grep its `^## ` headings, then Read with both
+`offset` and `limit`; without `limit` the Read fails.
 
 ## How to take the handoff (what makes the split actually work)
 
