@@ -2704,14 +2704,18 @@ The rule, the scores, the measurements and their conditions: `docs/local-play.md
 
 **Decision.** The Electron app is to learn that Steam's overlay opened or closed from Steam's own callback,
 `GameOverlayActivated`, through a build of `steamworks.js` the project makes itself: the binding's source at
-commit `fa6c6af` (its release 0.4.0) with one patch kept in this repository. None of it is built yet: the app
-ships the published binary and reads no overlay state. The patch adds that callback to the binding's list and
-makes two faults harmless: the callback pump does nothing while the binding holds no Steam client, and the
+commit `fa6c6af` (its release 0.4.0) with one patch kept in this repository (`desktop/electron/steamworks/`).
+That build is the binary the app loads on Linux and Windows (`just desktop-steamworks`, which
+`just desktop-build` runs); the app registers no callback yet and reads no overlay state. The patch adds that
+callback to the binding's list and makes two faults harmless: the callback pump does nothing while the binding holds no Steam client, and the
 closure that reports the floating keyboard's dismissal ignores a receiver that has gone. The app registers the
 callback after every successful start of Steam, the one its sign-in makes after a failed ticket included, and
-takes the overlay as closed whenever it has no callback or no Steam. CI builds the binding with cargo and napi
-on a Windows runner and a Linux runner, from the pinned source and the binding's own lock file, which joins the
-`cargo audit` step; on those two systems the published npm binary is then not the one that ships.
+takes the overlay as closed whenever it has no callback or no Steam. CI builds the binding with cargo on a
+Windows runner and a Linux runner, from the pinned source and the binding's own lock file, and loads each build
+with no Steam client running, as the app's main process would. `cargo audit` checks that lock file with two
+`serde_json` advisories ignored: both need JSON text to be parsed, and the binding parses none. On those two
+systems the published npm binary is not the one that ships, and a build that fails leaves the app with no Steam
+binding, never with the published one; macOS keeps the published binary.
 The project updates it: the patch is rebased when the binding releases, and dropped for the published binary
 once a release carries the callback and both fixes. The Steam stand-in of the desktop end-to-end run keeps the
 binding's shape and gains the callback's registration, which it forgets at each `init`, as the binding does.
