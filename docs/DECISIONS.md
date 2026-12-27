@@ -2064,9 +2064,10 @@ on the pad the D-pad or the stick moves and A presses, while B and Start do noth
 while the terminal opens, closes, arms or disarms its confirm step acts only once released and
 pressed again. Escape is routed ahead of every view, so no view can trap it (an Escape that ends an
 IME composition is the IME's); text-entry views shield their fields from the other keys'
-accelerators. Each view keeps its state in a pure model with a thin DOM view; the tactical shell is
-an exception, `TacticsBattle` holding its mode, cursor, selection and drafts beside pure models
-for its rows and targets. Accessibility metadata for every overlay is one total record.
+accelerators. Each view keeps its state in a pure model with a thin DOM view; the views of the
+battle are exceptions, `TacticsBattle` and `DeployPanel` each holding its mode and cursor itself,
+`TacticsBattle` beside pure models for its rows and targets. Accessibility metadata for every
+overlay is one total record.
 A status condition is named by text, never by colour alone.
 All UI strings come from a total typed catalog (`en` and `fr`): a lookup throws on a missing key,
 and switching to an unregistered locale throws. One whole-tree scan holds that no non-test client
@@ -2293,33 +2294,33 @@ authority", Battles, trades and the rest (Reach).
 
 ## A new state of a screen or of the tactical shell answers a button in a function named for it; the arms already built are not reshaped
 
-**Decision.** A phase a client screen gains answers its buttons in a function of the screen's
-file, named for the phase and returning what `act` returns; its arm in `onButton` is the one line
-that calls it. A screen whose states are optional fields takes the field, a step function and one
-line ahead of the rest, as `gateStep` is. In `TacticsBattle` a new mode's answer to an input,
-where it is more than an assignment, is a private method named for the input and the mode, as
-`#confirmMove` is. Six places there take a new mode or root row with no compiler error:
-`#chooseRoot`, `#confirmAim`, `#pointToInner`, and the revalidation, overlays and panel of
-`#frame`. A slice that adds one writes its own block in each it needs, and leaves `#chooseRoot`
-total over `MenuRowId` and the three chains stating what is left (`mode.kind satisfies …`). The
-arms already built stay as they are.
+**Decision.** A phase a client screen gains answers its buttons in a function of the screen's file,
+named for the phase and returning what `act` returns; its arm in `onButton` is the one line that
+calls it. A screen whose states are optional fields takes the field, a step function and one line
+ahead of the rest, as `gateStep` is. In `TacticsBattle` a new mode's answer to an input, where it is
+more than an assignment, is a private method named for the input and the mode, as `#confirmMove` is.
+The compiler asks for nothing in six places there (`#chooseRoot`; `#confirmAim`, `#pointToInner` and
+the revalidation of `#frame`; its overlays and panel) nor in the last block of
+`socialScreen.onButton`. A slice that adds a mode writes its own block in each chain and leaves the
+three stating what is left (`mode.kind satisfies …`); one that offers a root row with no case leaves
+`#chooseRoot` total over `MenuRowId`; one that adds a Social phase states `phase.kind satisfies
+'sheet'`. The arms already built stay as they are.
 
-**Why.** A press here spends what a player cannot take back: an evolution, a forfeit, a plan
-sent, every binding reset. The handlers answer those presses rightly today, and with a function
-for each built arm they would be no easier to add to: every state they gained would have touched
-the same places. The next state needs a place a reader finds and a compiler that names each
-answer it lacks: a function written with the state, and a line in each silent place.
+**Why.** A press here spends what a player cannot take back: an evolution, a forfeit, a live plan
+sent. The handlers answer those presses rightly, and a function for each built arm would make them
+no easier to add to. The next state needs a place a reader finds and a compiler that names what it
+lacks: a function written with the state, and a line where a chain would take it silently.
 
 **Rules out.** A function for each built arm. A record keyed by phase or mode: it needs a cast at
-the call, or the exported phase type rewritten around it. A shared Yes / No step: it returns an
-answer each prompt still branches on. A pure model of the shell's mode, or of a sub-list one
-screen shows: a second description of branches with one caller. A switch in place of the shell's
-three chains as a reshape of its own: a wrong branch there sends a plan or drops a target. A frame
-or an overlay for a phase, as "The Monsters action sheet is one corner-anchored ContextSheet;
-Summary is a page in the frame" and "Context stack ownership" already rule.
+the call. A shared Yes / No step: each prompt still branches on its answer. A pure model of the
+shell's mode, or of a sub-list one screen shows: a second description of branches with one caller. A
+switch in place of the shell's three chains as a reshape of its own: a wrong branch there sends a
+plan or drops a target. A frame or an overlay for a phase, as "The Monsters action sheet is one
+corner-anchored ContextSheet; Summary is a page in the frame" and "Context stack ownership" already
+rule.
 
-It amends "Client UI: virtual buttons, one context stack, one overlay frame", whose rule that a
-view keeps its state in a pure model now excepts the tactical shell. Scores and measurements:
+It amends "Client UI: virtual buttons, one context stack, one overlay frame", whose rule that a view
+keeps its state in a pure model now excepts the views of the battle. Scores and measurements:
 `docs/refactors/client-screens.md`.
 
 ## The battle frame has one owner per tactical phase

@@ -4,14 +4,14 @@ A screen of the client and the battle's tactical shell each hold a state (a phas
 answer a button by that state. This plan says where the answer of the next state is written, and
 what the functions that hold today's answers look like afterwards. It answers section `st-60` of the
 harness's structure spec (`specs/monster-realm-v2/structure.spec.md`), called "the section" below:
-that section names the functions, lists five remedies to score, fixes what no remedy may change,
-and asks seven questions for the plan to decide. "The header" is that spec's bullet for `st-58`
-to `st-60`, which sets the four questions a judge scores and what no plan may offer. The decision
-and what it rules out are in `docs/DECISIONS.md` ("A new state of a screen or of the tactical shell answers a button in a
-function named for it; the arms already built are not reshaped"), which amends one recorded
-decision (section 7). It is measured at commit `9d172b21`; every line number below is that
-commit's. Work is named by its id in the harness's specs (`ts-6b-5`, `bt-15`),
-as the commits' subjects name it.
+that section names the functions, lists five remedies to score, fixes what no remedy may change, and
+asks seven questions for the plan to decide. "The header" is that spec's bullet for `st-58` to
+`st-60`, which sets the four questions a judge scores and what no plan may offer. The decision and
+what it rules out are in `docs/DECISIONS.md` ("A new state of a screen or of the tactical shell
+answers a button in a function named for it; the arms already built are not reshaped"), which amends
+one recorded decision (section 7). It is measured at commit `9d172b21`; every line number below is
+that commit's. Work is named by its id in the harness's specs (`ts-6b-5`, `bt-15`), as the commits'
+subjects name it.
 
 ## 1. What exists
 
@@ -37,10 +37,10 @@ The section leaves seven more `onButton`s alone. What each holds:
 | Function | Lines | What it holds |
 | --- | --- | --- |
 | `shopScreen.onButton` (`ui/screens/shopScreen.ts`) | 196 to 306 | Monsters' shape in small: an opening (`settle`, Start, Select), then a switch over three phases (`browse`, `qty`, `confirm`), each a switch over the button. Total over the phase. |
-| `bagScreen.onButton` (`ui/screens/bagScreen.ts`) | 165 to 252 | Monsters' opening line for line (`settle`, `base`, `finish`, `done`, `to`, Start, Select, the guard on a stale A), then a switch over four phases (`list`, `sheet`, `info`, `picker`), each stepped through `navStep`. Total over the phase. |
-| `tradeSessionScreen.onButton` (`ui/screens/tradeSessionScreen.ts`) | 230 to 335 | A session that is gone pops on any press. Then `settle`, a switch for Start and Select, `if (prompt !== null)` with the Yes / No's switch, and the editor's switch over the button: the cursor, the amount with its held-arrow streak, A on a row, B. Two states behind one `if`. |
-| `journalScreen.onButton` (`ui/screens/journalScreen.ts`) | 78 to 109 | `settle`, Start, Select; `if (base.detail !== null)`, where a fresh A or B closes the detail; then B, Y, and the list's `navStep`. Two states behind one `if`. |
-| `dialogueScreen.onButton` (`ui/screens/dialogueScreen.ts`) | 125 to 166 | A switch for Start, Select and B; two early returns (in a battle, with no dialogue); a switch for the arrows and A. It branches on no state of its own. |
+| `bagScreen.onButton` (`ui/screens/bagScreen.ts`) | 165 to 252 | Monsters' opening (`settle`, `base`, `finish`, `done`, `to`, Start, a guard on a stale A) with Select answered there too, then a switch over four phases (`list`, `sheet`, `info`, `picker`), all but `info` stepped through `navStep`. Total over the phase. |
+| `tradeSessionScreen.onButton` (`ui/screens/tradeSessionScreen.ts`) | 230 to 335 | A session that is gone pops on any press. Then `settle`, a switch for Start and Select, a guard that drops an A, Left or Right aimed at what the settle just changed, `if (prompt !== null)` with the Yes / No's switch, and the editor's switch over the button: the cursor, the amount with its held-arrow streak, A on a row, B. Two states behind one `if`. |
+| `journalScreen.onButton` (`ui/screens/journalScreen.ts`) | 78 to 109 | `settle`, Start, Select; `if (base.detail !== null)`, where a fresh A or B closes the detail; then B, a guard that drops an A or Y aimed at a detail the settle just closed, Y, and the list's `navStep`. Two states behind one `if`. |
+| `dialogueScreen.onButton` (`ui/screens/dialogueScreen.ts`) | 125 to 166 | A switch for Start, Select and B; two early returns (in a battle, with no dialogue); a switch for the arrows and A. Only A branches on the screen's state: a press that re-keys the node only paints, one during the reveal finishes it, and one inside the resend window does nothing. |
 | `healScreen.onButton` (`ui/screens/healScreen.ts`) | 63 to 100 | One switch over the button: the Yes / No is the whole screen. |
 | `battleScreen.onButton` (`ui/screens/battleScreen.ts`) | 62 to 101 | A total switch over the button that returns a `BattleOp` for the view to apply. It branches on no state. |
 
@@ -90,7 +90,7 @@ copies `id` into `key`, where it meets the keys of the other levels (`skill:7`, 
 | `monstersScreen.onButton` is a switch over the phase. | So, and the compiler holds it total: the method declares its return type and the switch has no default arm, so a phase with no arm is error TS2366 (tried: 1.5). |
 | `socialScreen.onButton` is the same shape written as an if-chain. | So. The chain's last block is whatever is left, and it reads the sheet's fields: a new phase that has those fields compiles and is answered as a sheet (tried: 1.5). |
 | `#move`, `#back`, `#activate` are total over the mode and `#chooseRow` over the level. | So: each ends `default: … satisfies never`. |
-| `#pointToInner`, `#confirmAim` and the revalidation in `#frame` are if-chains; the compiler asks nothing of a new mode there. | So (tried: 1.5). With a new aim mode A does nothing in `#confirmAim`, a click is answered as a click at rest, and the mode is never revalidated. |
+| `#pointToInner`, `#confirmAim` and the revalidation in `#frame` are if-chains; the compiler asks nothing of a new mode there. | So (tried: 1.5). With a new aim mode A does nothing in `#confirmAim`, a click is answered as a click at rest, and the mode is never revalidated. `#frame` has two more such places the section does not name: its overlays and its forecast panel, each an `if` on the mode (3.4, site 11). |
 | `#chooseRoot` switches on a string with a default arm that returns. | So. `item` has no case; `menuRows` always emits the Item row disabled, and `#chooseRow` returns on a disabled row before `#chooseRoot` is called, so no press reaches the default arm today. |
 | A new menu level is an arm in `#chooseRow` and `#menuRows` and a case in `#chooseRoot`. | So. The compiler asks for the two arms and not for the case (tried: 1.5). |
 | `MenuRowId` already has `item`. | So (`commandModel.ts:23`), with a label in `tactics/strings.ts`. |
@@ -184,13 +184,16 @@ with no difference found.
 | `C.noPad` | The cell is disabled, and `navStep` activates no disabled cell. |
 | `C.undefined` | The layout is built from the same items the lookup reads. |
 | `T.chooseRow.noPlan`, `T.frame.noPlan` | With no plan nothing is selected, and `#reconcile` has made the mode idle already. |
-| `T.atomic.lastActive` | Only `#reconcile` writes it, and `#compute` restores it. |
+| `T.atomic.lastActive` | Of what an input runs, only `#reconcile` writes it, and `#compute` restores it. |
 | `T.point.aim.miss` | It repaints a state that did not change. |
 
-The three guards of `#confirmAim` are likely the same, since every paint drops an aim that has no
-plan or no target; that was read and not run. `T.menuRows.bait.spent` is reached only if the
-battle's view model lists a bait with none left, which was not checked. So between 40 and 44
-breaks are behaviour an input reaches that no unit test asserts.
+Six more are likely the same; each was read and not run. The three guards of `#confirmAim`: every
+paint drops an aim that has no plan or no target. `T.reconcile.drafts`: a unit that has fainted or
+been recruited does not become active again, and nothing reads the draft kept for it.
+`T.frame.menu.empty`: only the `skills` level can have no rows, and a unit with no skill has the
+row that opens it disabled. `T.menuRows.bait.spent`: the server deletes an inventory row that
+reaches zero, so the view model lists no bait with none left. So between 38 and 44 breaks are
+behaviour an input reaches that no unit test asserts.
 
 No end-to-end spec was run against a break (`client/e2e`, which needs a running server); section 9
 lists that under what was not measured. The repository runs no mutation tool over TypeScript, so
@@ -206,7 +209,7 @@ Each was tried on a scratch copy by adding a member to the type and running `tsc
 | A phase of `MonstersPhase` without one | `onButton`, and `monsterOf`, `shownOf` and `paint`, which read the id of every phase but the list | `settle` |
 | A phase of `SocialPhase` that has the sheet's fields (`row`, `actions`, `action`, `confirm`) | nothing | `onButton` and `settle`: the phase is answered as a sheet |
 | A phase of `SocialPhase` without them | the sheet's block of `onButton`, at each field it reads | `settle` |
-| A mode of `Mode` (`aimItem`) | `#move`, `#back`, `#activate` | `#confirmAim`, `#pointToInner`, the revalidation in `#frame` |
+| A mode of `Mode` (`aimItem`) | `#move`, `#back`, `#activate` | `#confirmAim`, `#pointToInner`, and in `#frame` the revalidation, the overlays and the forecast panel |
 | A level of `MenuLevel` | `#chooseRow`, `#menuRows` | `#chooseRoot` |
 | An id of `MenuRowId` | `menuRowLabel` in `tactics/strings.ts` | `#chooseRoot` |
 
@@ -222,8 +225,9 @@ Each was tried on a scratch copy by adding a member to the type and running `tsc
 | `controlsScreen`, Reset all | a `NavState` cursor over `confirmLayout` | No | moves (`navStep` clamps a held arrow, so a held Up reaches Yes) | fresh: the confirm closes | `consumed` |
 | `TacticsBattle`, the `clear` and `forfeit` levels | the menu's row index | Yes (Clear), No (Forfeit) | walks | back to the root menu | the menu's |
 
-In all six screens a fresh Select toggles help and Start pops to the base, from the screen's
-opening and not from the prompt.
+In all six screens Start pops to the base ahead of the prompt. Select toggles help in five: from
+the opening in the shop, Social and the trade, from heal's one switch, and from Monsters' confirm
+arm. In `controlsScreen`'s confirm it does nothing.
 
 The first five share one rule: a held arrow keeps the answer and a fresh one flips it. None
 shares code for it. Four branch on `btn.repeat` over a boolean and flip on a fresh press, each in
@@ -240,11 +244,11 @@ for the target, as Recruit has `bait` and `aimRecruit`.
 ## 2. The remedies
 
 The section lists five, (a) to (e). Two more are scored because a reader would expect them: (t),
-which asks of the if-chains what (b) asks without rewriting them, and (k), the interface change
-the section leaves to this plan. Each sketch below that replaces built code was written out whole on a scratch
-copy, compiled with the client's `tsc` and run against the suites of 1.4 with no test edited. The
-three that add a model ((d) twice, (e)) compile and were put under no caller; (c) for the shell
-was tried as one record and not written out.
+which asks of the if-chains what (b) asks without rewriting them, and (k), the interface change the
+section leaves to this plan. Each sketch below that replaces built code was written out whole on a
+scratch copy, compiled with the client's `tsc` and run against the suites of 1.4 with no test
+edited. The three that add a model ((d) twice, (e)) compile and were put under no caller; (c) for
+the shell was tried as one record and not written out.
 
 ### 2.1 (a) No slice: the next phase is a function of its own
 
@@ -351,15 +355,15 @@ recruit block and, in `#frame`, an `else` that holds the tie alone; neither chan
     phase.kind satisfies 'sheet';
 ```
 
-Social's `settle` takes one too, which splits its `else if (walkUp && gone)` into `else if
-(walkUp) { if (gone) … } else { phase.kind satisfies 'list'; }`: the one place a condition is
-rewritten, and the break `SS.walkUp` fails a test. Measured: both files compile; the shell's 256
-tests and Social's 36 pass unedited; a new mode is an error in the same six places as under (b); a
-new Social phase with the sheet's fields is an error in `settle` and in `onButton`. The client has
-47 `satisfies never` lines outside tests, others against a named or built type (`satisfies
-StatusTag` in `tactics/ticker.ts`, `satisfies Catalog` in the two catalogs) and none against a
-list of literals, so the form is new to the repository; `docs/refactors/client-join.md` plans `credential satisfies Extract<…>` in
-`net/connection.ts`, which is not built.
+Social's `settle` takes one too, which splits its `else if (walkUp && gone)` into `else if (walkUp)
+{ if (gone) … } else { phase.kind satisfies 'list'; }`: the one place a condition is rewritten, and
+the break `SS.walkUp` fails a test. Measured: both files compile; the shell's 256 tests and Social's
+36 pass unedited; a new mode is an error in the same six places as under (b); a new Social phase
+with the sheet's fields is an error in `settle` and in `onButton`. The client has 47 `satisfies
+never` lines outside tests, others against a named or built type (`satisfies StatusTag` in
+`tactics/ticker.ts`, `satisfies Catalog` in the two catalogs) and none against a list of literals,
+so the form is new to the repository; `docs/refactors/client-join.md` plans `credential satisfies
+Extract<…>` in `net/connection.ts`, which is not built.
 
 ### 2.4 (c) A total record keyed by phase or by mode
 
@@ -489,9 +493,9 @@ interface MenuRowVM<K extends string = string> { readonly key: K; /* label, reas
 
 Measured: it compiles; 256 tests pass unedited; 1905 lines to 1917. A new `MenuRowId` is then an
 error at `#chooseRoot` as well as at `menuRowLabel`. `#menuRows` for the root level then asks the
-rules for a fresh budget twice, once itself and once in `#rootRows`. `#chooseRow`'s head is rewritten: the root
-level is answered before the lookup the other four levels share, and of the two guards it copies,
-the break of the disabled row's (`T.chooseRow.disabled`) fails no test today.
+rules for a fresh budget twice, once itself and once in `#rootRows`. `#chooseRow`'s head is
+rewritten: the root level is answered before the lookup the other four levels share, and of the two
+guards it copies, the break of the disabled row's (`T.chooseRow.disabled`) fails no test today.
 
 ### 2.8 `#menuRows` once a frame
 
@@ -621,7 +625,7 @@ Five of the twelve are unasked: 3, 8, 9, 10 and 11.
 - **(c)**: as (b), with the record's cost of 2.4.
 - **(e)**: sites 2, 3, 4, 6 and the B and A halves of 7 are in `modeModel.ts`, all asked there. The
   shell keeps 5, `#move`'s arm, 8 to 12, the facts' arm and the effect's arm; 8 to 11 stay
-  unasked unless (b) or (t) is made as well.
+  unasked, and (b) or (t) made as well asks for 8 to 10.
 - **(k)**: site 3 is asked. With (b) or (t), site 11 alone is unasked.
 
 ## 4. The judge's scores
@@ -747,12 +751,13 @@ A reviewer and a red-team then read the plan against the code, and these changed
 scores:
 
 - Thirty-two breaks were added for `applyBattleOp`, `#menuRows`, `#reconcile` and for guards and
-  writes the first run left out, and ten of the breaks that fail no test were shown to be code
-  no input reaches (1.4). The judge counted three of those ten against (b): Social's unreachable
-  guard, the revalidation's no-plan reset and the repaint after a click that hits nothing. With
-  them taken out, (b) screens could gain a point on question 4 and tie (a) at 10, where the
-  tie-break still puts (a) first; (b) shell rewrites seven of ten revalidation breaks and five
-  of fifteen in `#pointToInner` that no test asserts, and its 1 stands.
+  writes the first run left out, and ten of the breaks that fail no test were shown to be code no
+  input reaches, with six more likely so (1.4). The judge counted three of those ten against (b):
+  Social's unreachable guard, the revalidation's no-plan reset and the repaint after a click that
+  hits nothing. With them taken out, (b) screens could gain a point on question 4 and tie (a) at 10,
+  where the tie-break still puts (a) first; (b) shell rewrites six or seven of ten revalidation
+  breaks and five of fifteen in `#pointToInner` that an input reaches and no test asserts, and its 1
+  stands.
 - The overlays and the forecast panel in `#frame` take a new mode silently too (3.4). They are
   not input dispatches, which is what the judge counted for question 1, and no remedy asks for
   them.
@@ -798,7 +803,8 @@ stops the handler growing. Making functions of the built arms rewrites every ret
 that are right, for no site fewer in any replay, and in the two screens each such function takes
 most of its caller's state, which the same standard calls cosmetic splitting and the section
 rules out by its own test. In the shell the built arms are not cosmetic to split, and what
-stands in the way is that most of the control flow a switch would rewrite has no test.
+stands in the way is that about half of what a switch would rewrite has no test, most of the
+revalidation among it.
 
 Two things ride with later slices. They are not part of (a), and neither is a slice of its own:
 
@@ -848,8 +854,8 @@ No row reshapes any of them. "The next" is what the rule asks of the slice that 
 | `settle` of `socialScreen` | Left alone. Every break of its blocks fails a test. The next phase's fallback is a branch of block 2. |
 | `helpScreen.onButton`, `controlsScreen.onButton` | Left alone. Their states are optional fields behind an `if`, with no union to make total; four breaks of `controlsScreen`'s that an input can reach fail no test. The next state of either is a field, a step function and one line, as `gateStep` is. |
 | `shopScreen.onButton`, `bagScreen.onButton` | Left alone. Each is Monsters' shape with three or four phases, total over the phase, and each arm shares the settled state and the closures as Monsters' do. The next phase of either is a step function and a one-line arm. |
-| `tradeSessionScreen.onButton` | Left alone. Its two states are a prompt behind one `if` and the editor; the three commits that touched it added rows to the editor, not states. The next state is a field, a step function and one line. |
-| `journalScreen.onButton`, `dialogueScreen.onButton`, `healScreen.onButton` | Left alone. One has a detail behind an `if`, and two branch on no state of their own: there is no matrix to cut. |
+| `tradeSessionScreen.onButton` | Left alone. Its two states are a prompt behind one `if` and the editor; the two commits since it was written changed seven lines of it and added no state. The next state is a field, a step function and one line. |
+| `journalScreen.onButton`, `dialogueScreen.onButton`, `healScreen.onButton` | Left alone. Journal has a detail behind an `if`; in the dialogue only A branches on the screen's state (the reveal, the resend window); heal branches on none. There is no matrix of states and buttons to cut. |
 | `battleScreen.onButton` | Left alone. A total switch over the button with no branch on state; the state's answer is the shell's. |
 | `act`, `moveOf`, `commandOf`, `questionOf` | Left alone, as the section rules: each is already the one place for what a row does. They are the precedent for the step function's result. |
 | `worldButton`, `DeployPanel.applyBattleOp`, each screen's `viewModel` and `paint` | Left alone, as the section rules: an ordered chain where the order is the behaviour, two modes behind one `if` with a total switch for each, and mappings at the screen's own boundary. |
@@ -858,7 +864,7 @@ No row reshapes any of them. "The next" is what the rule asks of the slice that 
 | `#chooseRow` | Left alone. Total over the level. The next level's arm is one call to a method named for the level. Its guard on a disabled row has no test (section 9). |
 | `#chooseRoot` | Left alone now. The next root command is a case here, which nothing asks for. The slice that first offers a root row with no case (the Item row) makes the switch total over `MenuRowId` (5.4, item 4). |
 | `#confirmAim`, `#pointToInner` | Left alone now. The next mode's answer in each is a block of its own that calls a method named for the input and the mode and returns; nothing asks for it, and the slice that writes it adds (t)'s lines to the chain. A total switch (b) waits for tests of the breaks in `#pointToInner` that an input can reach and none fails. |
-| `#frame`, the revalidation | Left alone now. Seven breaks there that an input can reach fail no test, so no control flow there is rewritten. The next mode's block is written by its slice, which nothing asks for, with (t)'s `else`. Its arms stay statements in any reshape: they write four of `#frame`'s `let` bindings. The overlays and the panel further down are the same slice's, and no line can make the compiler ask for them as they are written. |
+| `#frame`, the revalidation | Left alone now. Six or seven breaks there that an input can reach fail no test (1.4), so no control flow there is rewritten. The next mode's block is written by its slice, which nothing asks for, with (t)'s `else`. Its arms stay statements in any reshape: they write four of `#frame`'s `let` bindings. The overlays and the panel further down are the same slice's, and no line can make the compiler ask for them as they are written. |
 | `#menuRows` | Left alone. Total over the level. Its second call a frame stays (5.4). |
 | `#atomic`, `#compute`, `#reconcile`, `#commit` | Left alone, as the section fixes what they save and restore. A new field of the shell that an input writes is added to `#atomic`'s list, and to `#compute`'s if `#reconcile` writes it; nothing asks for either, and twelve of their fifteen restores have no test where an input could show one (section 9). |
 
@@ -870,14 +876,15 @@ No row reshapes any of them. "The next" is what the rule asks of the slice that 
    `onButton` is total already. Social's one line waits for a slice that adds a Social phase.
    The judge said the same: the placement rule fits both, and the shell alone can justify ties.
 2. **For each arm, the test that asserts its outcome, or that none does.** Appendix A, summed in
-   1.4: 210 of 264 breaks fail a test and 54 fail none, of which ten are code no input reaches.
-   Appendix A lists what was broken; a guard or a write it does not list was not tried.
-3. **Which blocks of each `settle` depend on the ones before them.** The two tables of 1.3. Three
-   blocks read what an earlier one wrote: in Monsters', the phase's own list reads the phase
-   after the gone-monster block and the pending Move overwrites the pending feed's `feedback`;
-   in Social's, a sheet's row is looked up under the reconciled cursor's tab. In none of the
-   three does the order change a result for a state the screen can be in, and no test asserts
-   one. Only the last block of each has to be where it is.
+   1.4: 210 of 264 breaks fail a test and 54 fail none, of which ten are code no input reaches and
+   six more are likely so. Appendix A lists what was broken; a guard or a write it does not list was
+   not tried.
+3. **Which blocks of each `settle` depend on the ones before them.** The two tables of 1.3. Besides
+   the last block of each, three blocks read what an earlier one wrote: in Monsters', the phase's
+   own list reads the phase after the gone-monster block and the pending Move overwrites the pending
+   feed's `feedback`; in Social's, a sheet's row is looked up under the reconciled cursor's tab. In
+   none of the three does the order change a result for a state the screen can be in, and no test
+   asserts one. Only the last block of each has to be where it is.
 4. **Does `#chooseRoot`'s key become the row's id type?** `MenuRowVM`'s key does not: the other
    four levels need a `string`. `#chooseRoot`'s parameter does, when a root row with no case is
    first offered, and that slice chooses the form. (k) as sketched is not it: it scored 7,
@@ -908,9 +915,14 @@ No row reshapes any of them. "The next" is what the rule asks of the slice that 
 3. One line in `onButton`'s switch. Monsters', the shop's and the bag's compilers ask for it.
    Social's asks only if the phase lacks the sheet's fields, so a slice that adds a Social phase
    also writes `phase.kind satisfies 'sheet';` ahead of the sheet's row lookup.
-4. A branch of `settle` for when a batch takes away what the phase shows. Nothing asks.
-5. The paint field, the view's element, and the strings. The compiler asks for the field's
+4. The press that opens the phase: a case of a built arm, or what a sheet row does (for the
+   Evolve confirm, A on a choice in the `evolve` arm). Nothing asks; without it no press reaches
+   the phase.
+5. A branch of `settle` for when a batch takes away what the phase shows. Nothing asks.
+6. The paint field, the view's element, and the strings. The compiler asks for the field's
    value once it is declared and for a catalog line once the message has an id.
+7. `shownOf`, if the phase paints from something its signature does not hold. Nothing asks;
+   without it a batch that changes that thing does not repaint.
 
 **A button of a built phase** (quick Move): a case of that phase's arm, and the opening's guard
 if a stale press must be dropped. If the hint bar should name it: 5.4, item 6.
@@ -921,6 +933,9 @@ if a stale press must be dropped. If the hint bar should name it: 5.4, item 6.
 2. The case of `#chooseRoot`. Nothing asks until its switch is total (5.4, item 4).
 3. The level in `MenuLevel`, and its arms in `#chooseRow` and `#menuRows` (the compiler asks):
    `#chooseRow`'s is one call to a method named for the level.
+4. The labels of the level's rows. Where an answer leaves the shell, a member of
+   `TacticsBattleDeps`, its wiring in `main.ts` (the compiler asks once the member is declared)
+   and the host's arm of `Command`.
 
 **A mode of the shell** (the Item row's target):
 
@@ -946,13 +961,13 @@ if a stale press must be dropped. If the hint bar should name it: 5.4, item 6.
 
 None.
 
-The choice changes no code, so it has nothing to build. Each remedy that would be a slice was
-scored below or level with it: (b) for the screens is cosmetic splitting; (b) for the shell
-rewrites control flow in two functions where twelve breaks that an input can reach fail no test;
-(c) needs a cast or a rewritten exported type; (d) and (e) add a second description of branches
-that have one user; (k) mixes an interface change with a restructure; (t) tied with (a) and lost
-the tie-break set beforehand. What (t) and a total `#chooseRoot` give is asked of the slice that
-first needs each, in the functions that slice edits anyway (section 5).
+The choice changes no code, so it has nothing to build. Each remedy that would be a slice was scored
+below or level with it: (b) for the screens is cosmetic splitting; (b) for the shell rewrites
+control flow in two functions where eleven or twelve breaks that an input can reach fail no test;
+(c) needs a cast or a rewritten exported type; (d) and (e) add a second description of branches that
+have one user; (k) mixes an interface change with a restructure; (t) tied with (a) and lost the
+tie-break set beforehand. What (t) and a total `#chooseRoot` give is asked of the slice that first
+needs each, in the functions that slice edits anyway (section 5).
 
 The breaks that fail no test and that an input can reach are a gap in tests, not a shape to
 change. They are reported in section 9 for a test-pin slice, which this plan does not list
@@ -986,7 +1001,7 @@ change that does.
   and gain one to carry the effect out, around a model with one caller. So `TacticsBattle` goes
   on holding its mode, cursor, selection and drafts itself. The decision "Client UI: virtual
   buttons, one context stack, one overlay frame" says each view keeps its state in a pure model;
-  this plan's entry amends it, and its sentence now names the tactical shell as an exception.
+  this plan's entry amends it, and its sentence now names the battle's views as exceptions.
 - **A total switch in place of the shell's three chains now** ((b) for the shell). Tests would
   change its score: with one failing for each break of `#pointToInner` and the revalidation that
   an input can reach, it would score above (a). Its switches would also end `default: mode
@@ -1043,7 +1058,8 @@ Not measured:
   ever lists a bait with none left (1.4).
 
 Findings, reported and not fixed. Findings 3 to 9 are behaviour an input reaches that no unit
-test asserts; a break named in 1.4 as code no input reaches is not among them.
+test asserts; a break named in 1.4 as code no input reaches is not among them, and the two that
+1.4 calls likely so are marked.
 
 1. **`controlsScreen`'s Reset all confirm moves on a held arrow.** It opens on No; a held Up
    moves the cursor to Yes, and a fresh A then resets every binding (tried: the step's `request`
@@ -1055,9 +1071,9 @@ test asserts; a break named in 1.4 as code no input reaches is not among them.
    drafted and the hint bar stops offering Undo until the next paint.
 3. **The pre-queue's Submit row has no unit test.** Removing either statement of `#chooseRoot`'s
    `submit` case fails nothing in the client's unit suite.
-4. **Seven breaks of the revalidation in `#frame` fail no test**: a menu left with no rows; an
-   index past the rows; an aimed skill that is gone, and the aim's key re-seated; a recruit
-   target that is gone, and the target re-seated; a bait that is used up.
+4. **Seven breaks of the revalidation in `#frame` fail no test**: a menu left with no rows (likely
+   reached by no input); an index past the rows; an aimed skill that is gone, and the aim's key
+   re-seated; a recruit target that is gone, and the target re-seated; a bait that is used up.
 5. **Five of `#atomic`'s restores and all seven of `#compute`'s fail no test** when removed.
 6. **A click has five breaks that fail no test** in `#pointToInner`: on a skill's aim tile; on a
    recruit target, and the target it writes, so no test clicks a recruit target at all; the
@@ -1065,7 +1081,8 @@ test asserts; a break named in 1.4 as code no input reaches is not among them.
 7. **`#chooseRow`'s guard for a disabled row, `#activate`'s guard and selection at rest, and
    `#commit`'s write of `#mode` fail no test** when removed.
 8. **Two breaks of `#reconcile` fail no test**: the mode made idle when the selection is
-   replaced, and the draft dropped for a unit that has stopped being the player's active one.
+   replaced, and the draft dropped for a unit that has stopped being the player's active one (likely
+   seen by nothing).
 9. **Eight screen breaks fail no test** (1.4): in `monstersScreen.onButton`, another button on
    the sheet, and Select in the Evolve list and in its confirm; in `socialScreen.onButton`,
    another button in the list; in `controlsScreen.onButton`, a held Start, a held Select, a held
@@ -1076,10 +1093,10 @@ test asserts; a break named in 1.4 as code no input reaches is not among them.
     leaves the confirm, where the other five screens' prompts ignore a held B (1.6).
 12. **`tradeSessionScreen.ts` has had three commits**, where the section says the screens it
     leaves alone had one or two each.
-13. **No test asserts the order of two blocks of Monsters' `settle` or of Social's** (1.3).
+13. **No test asserts any of the three orders tried in the two `settle`s** (1.3).
 14. **`ARCHITECTURE.md` says each view keeps its state in a pure model (`*Model.ts`)**, in its
-    section on the client's UI. `TacticsBattle` does not, and the sentence there is not edited:
-    the file is outside this plan's.
+    section on the client's UI. `TacticsBattle` and `DeployPanel` do not, and the sentence there is
+    not edited: the file is outside this plan's.
 
 
 ## Appendix A. Every break and the test that fails
