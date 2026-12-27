@@ -6,8 +6,8 @@ what the functions that hold today's answers look like afterwards. It answers se
 harness's structure spec (`specs/monster-realm-v2/structure.spec.md`), called "the section" below:
 that section names the functions, lists five remedies to score, fixes what no remedy may change,
 and asks seven questions for the plan to decide. "The header" is that spec's bullet for `st-58`
-to `st-60`, which sets the four questions a judge scores and what no plan may offer. The decision and what it rules out are in
-`docs/DECISIONS.md` ("A new state of a screen or of the tactical shell answers a button in a
+to `st-60`, which sets the four questions a judge scores and what no plan may offer. The decision
+and what it rules out are in `docs/DECISIONS.md` ("A new state of a screen or of the tactical shell answers a button in a
 function named for it; the arms already built are not reshaped"), which amends one recorded
 decision (section 7). It is measured at commit `9d172b21`; every line number below is that
 commit's. Work is named by its id in the harness's specs (`ts-6b-5`, `bt-15`),
@@ -165,7 +165,7 @@ none, in the near suites or in the whole suite:
 | `#confirmAim` | 5 | 3 | its three guards: no plan, no aim, no recruit target |
 | `#pointToInner` | 15 | 6 | a click on a skill's aim tile; a click on a recruit target, and the target it writes; a click that hits no target (the repaint); the cursor after a click selects another unit; a click that closes the menu |
 | `#menuRows` | 7 | 1 | a bait with none left kept off the list |
-| `#reconcile` | 9 | 2 | the mode reset when the selection is replaced; the draft of a unit that is no longer the player's active one dropped |
+| `#reconcile` | 9 | 2 | the mode reset when the selection is replaced; the draft dropped of a unit that has stopped being the player's active one |
 | `#frame`, the revalidation | 10 | 8 | every arm but the two that move the cursor to the aim |
 | `#frame`, the dock's rows | 1 | 0 | |
 | `#atomic` | 8 | 6 | every restore but `#mode` and `#clearHoldable` |
@@ -324,8 +324,8 @@ places where it is three today.
 
 Control flow is rewritten in `socialScreen.onButton`, `#confirmAim`, `#pointToInner` and the
 revalidation. Of the breaks of 1.4 inside the rewritten parts, these fail no test: Social's
-`S.list.default` and `S.sheet.rowGone`; `#pointToInner`'s four; the revalidation's eight. Monsters'
-arms move whole, with five breaks inside them that fail no test.
+`S.list.default` and `S.sheet.rowGone`; `#confirmAim`'s three; `#pointToInner`'s six; the
+revalidation's eight. Monsters' arms move whole, with five breaks inside them that fail no test.
 
 ### 2.3 (t) A tie: the if-chains stay, and a line makes the compiler ask
 
@@ -738,7 +738,7 @@ the first that the section's test lets a plan offer it for. Two or more specced 
 Evolve list's shape would raise (d). An input for which a sketch gives a different result or order
 would lower (t) or (b).
 
-**What the judge read that sections 1 to 3 no longer say.** The judge corrected twelve statements
+**What the judge read and sections 1 to 3 do not say.** The judge corrected twelve statements
 after scoring and said none moved a score; two bear on a remedy. The record's members are lambdas
 over (b)'s steps and `sheet` reads all four fields of the input (2.4), slightly against (c). No
 screen writes the Yes / No's rule as one expression (1.6), slightly against `yesNoArrow`.
@@ -891,11 +891,10 @@ No row reshapes any of them. "The next" is what the rule asks of the slice that 
    rolled back by `#compute`; over random battles the sketch painted and sent what the base
    does. It is not made: no replay gets easier and nothing was measured slow.
 6. **Where does the hint for a screen's own button live?** Where ts-6b-5 put it. There is one
-   such button, and `HintFrame` with one boolean is exactly that variation. When a second screen
-   has a chip of its own, the answer moves to the screens: an optional member of `ScreenAdapter`
-   that returns the frame's own chips from its state, asked by `ScreenHost` of the top adapter,
-   which also ends the cast in `monstersQuickMove`. That is an interface change for the slice
-   that brings the second chip.
+   such button, and `HintFrame` with one boolean is exactly that variation. A second screen with
+   a chip of its own is the point to ask again, in the slice that brings it: a second boolean
+   and a second cast in `ScreenHost`, or the chips asked of the screen's adapter, which is an
+   interface change. Nothing specced has one.
 7. **Does the answer cover `helpScreen.onButton` and `controlsScreen.onButton`?** As the rule for
    their next state, yes, in `gateStep`'s form; no slice reshapes them (5.3). The judge agreed:
    their states are optional fields, so there is nothing to make total.
@@ -1066,7 +1065,7 @@ test asserts; a break named in 1.4 as code no input reaches is not among them.
 7. **`#chooseRow`'s guard for a disabled row, `#activate`'s guard and selection at rest, and
    `#commit`'s write of `#mode` fail no test** when removed.
 8. **Two breaks of `#reconcile` fail no test**: the mode made idle when the selection is
-   replaced, and the draft dropped for a unit that is no longer the player's active one.
+   replaced, and the draft dropped for a unit that has stopped being the player's active one.
 9. **Eight screen breaks fail no test** (1.4): in `monstersScreen.onButton`, another button on
    the sheet, and Select in the Evolve list and in its confirm; in `socialScreen.onButton`,
    another button in the list; in `controlsScreen.onButton`, a held Start, a held Select, a held
