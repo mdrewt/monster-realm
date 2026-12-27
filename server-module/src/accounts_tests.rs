@@ -4494,6 +4494,7 @@ fn rb72_resolve_all_live_interactions_leaves_presence_rows() {
         run_open: false,
         event_debt: 0,
         event_debt_at_ms: 0,
+        tile_slot_start_ms: 0,
     });
 
     // --- S1 PRE: both rows visible BEFORE the call ---------------------------
@@ -5990,6 +5991,7 @@ mod acct_nh {
             run_open: false,
             event_debt: 0,
             event_debt_at_ms: 0,
+            tile_slot_start_ms: 0,
         }
     }
 
@@ -6492,6 +6494,7 @@ mod acct_nh {
             tile_y: 3,
             facing: game_core::Direction::West,
             ready_at_ms: 0,
+            tile_slot_start_ms: 0,
         }
     }
 
@@ -7021,6 +7024,7 @@ mod acct_nh {
                 tile_y: 4,
                 facing: game_core::Direction::East,
                 ready_at_ms: 0,
+                tile_slot_start_ms: 0,
             }]),
             "the saved position is the leaver's character's zone, tile and facing, and the \
              stranger still in the game has none"
@@ -9423,6 +9427,7 @@ mod acct_nh {
                 tile_y: 8,
                 facing: game_core::Direction::West,
                 ready_at_ms: 0,
+                tile_slot_start_ms: 0,
             },
             wallet: PlayerWallet {
                 owner_identity: who,

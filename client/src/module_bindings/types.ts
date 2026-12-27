@@ -747,6 +747,7 @@ export const LastPosition = __t.object("LastPosition", {
     return Direction;
   },
   readyAtMs: __t.i64(),
+  tileSlotStartMs: __t.i64(),
 });
 export type LastPosition = __Infer<typeof LastPosition>;
 
@@ -957,6 +958,7 @@ export const MoveIntent = __t.object("MoveIntent", {
   runOpen: __t.bool(),
   eventDebt: __t.u16(),
   eventDebtAtMs: __t.i64(),
+  tileSlotStartMs: __t.i64(),
 });
 export type MoveIntent = __Infer<typeof MoveIntent>;
 

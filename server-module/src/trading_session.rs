@@ -15,10 +15,10 @@
 
 use crate::economy::{grant_currency, spend_currency, wallet_balance};
 use crate::guards::{
-    characters_in_interact_range, either_is_moving, escrowed_currency_amount, escrowed_item_qty,
-    json_escape, log_reject, offers_of, reject_if_in_battle, reject_if_monster_in_trade,
-    session_lists_monster, session_locked_currency, session_locked_item_qty, sessions_of,
-    ERR_MOVING,
+    characters_in_interact_range, either_tile_is_early, escrowed_currency_amount,
+    escrowed_item_qty, json_escape, log_reject, offers_of, reject_if_in_battle,
+    reject_if_monster_in_trade, session_lists_monster, session_locked_currency,
+    session_locked_item_qty, sessions_of, ERR_MOVING,
 };
 use crate::inventory::{consume_n, grant_item, item_count};
 use crate::marshal::{now_ms, pub_from_monster};
@@ -959,7 +959,8 @@ fn read_side(
 ///
 /// In order: the caller is admitted; the caller is joined; the caller is not deletion-gated; `partner`
 /// is joined; both characters stand within interact range (one refusal for
-/// another zone, too far and a missing character); the session-open rule
+/// another zone, too far and a missing character); neither character's tile is ahead of the
+/// present (`guards::either_tile_is_early`, refused `"moving"`); the session-open rule
 /// (not oneself, no session with this player yet, fewer than
 /// `MAX_OPEN_TRADE_SESSIONS` opened by the caller). Nothing of `partner`'s
 /// account, wallet, inventory, monsters or sessions is read.
@@ -974,11 +975,11 @@ pub fn open_trade_session(ctx: &ReducerContext, partner: Identity) -> Result<(),
     if ctx.db.player().identity().find(partner).is_none() {
         return reject("open_trade_session", me, ERR_PARTNER_NOT_JOINED);
     }
-    if either_is_moving(ctx, me, partner) {
-        return reject("open_trade_session", me, ERR_MOVING);
-    }
     if !characters_in_interact_range(ctx, me, partner) {
         return reject("open_trade_session", me, ERR_OUT_OF_RANGE);
+    }
+    if either_tile_is_early(ctx, me, partner) {
+        return reject("open_trade_session", me, ERR_MOVING);
     }
     let mine: Vec<(Identity, Identity)> = sessions_of(ctx, me)
         .map(|s| (s.opener, s.partner))

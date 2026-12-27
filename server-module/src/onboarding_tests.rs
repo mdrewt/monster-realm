@@ -919,6 +919,7 @@ fn seed_saved_position(fx: &Fixture, who: Identity) -> Handle<'_, crate::schema:
         tile_y: 4,
         facing: game_core::Direction::West,
         ready_at_ms: 0,
+        tile_slot_start_ms: 0,
     });
     saved
 }

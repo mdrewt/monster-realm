@@ -10911,7 +10911,11 @@ mod nh {
                 let mut seq = 1u64;
                 let mut turn = |now: i64| {
                     seq += 1;
-                    let to = if seq % 2 == 0 { opposite(d) } else { d };
+                    let to = if seq.is_multiple_of(2) {
+                        opposite(d)
+                    } else {
+                        d
+                    };
                     assert_eq!(step(&fx, MoveInput::Face(to), seq, now), Ok(()), "{seq}");
                 };
                 for _ in 0..3 {

@@ -1715,7 +1715,8 @@
       "prev_slot_start_ms": "i64",
       "run_open": "bool",
       "event_debt": "u16",
-      "event_debt_at_ms": "i64"
+      "event_debt_at_ms": "i64",
+      "tile_slot_start_ms": "i64"
     },
     "order": [
       "entity_id",
@@ -1736,7 +1737,8 @@
       "prev_slot_start_ms",
       "run_open",
       "event_debt",
-      "event_debt_at_ms"
+      "event_debt_at_ms",
+      "tile_slot_start_ms"
     ],
     "defaults": [
       "lock_allowance",
@@ -1755,7 +1757,8 @@
       "prev_slot_start_ms",
       "run_open",
       "event_debt",
-      "event_debt_at_ms"
+      "event_debt_at_ms",
+      "tile_slot_start_ms"
     ],
     "unique": [],
     "indexes": [
@@ -1772,7 +1775,8 @@
       "tile_x": "i32",
       "tile_y": "i32",
       "facing": "Direction",
-      "ready_at_ms": "i64"
+      "ready_at_ms": "i64",
+      "tile_slot_start_ms": "i64"
     },
     "order": [
       "owner_identity",
@@ -1780,10 +1784,12 @@
       "tile_x",
       "tile_y",
       "facing",
-      "ready_at_ms"
+      "ready_at_ms",
+      "tile_slot_start_ms"
     ],
     "defaults": [
-      "ready_at_ms"
+      "ready_at_ms",
+      "tile_slot_start_ms"
     ],
     "unique": [],
     "indexes": [

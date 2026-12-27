@@ -701,6 +701,7 @@ impl World<'_> {
             run_open: false,
             event_debt: 0,
             event_debt_at_ms: 0,
+            tile_slot_start_ms: 0,
         });
     }
 
@@ -3883,6 +3884,7 @@ fn on_disconnect_replaces_a_saved_position_already_on_record_sr11() {
         tile_y: 1,
         facing: Direction::North,
         ready_at_ms: 0,
+        tile_slot_start_ms: 0,
     };
     w.last_positions.seed(&other);
     w.last_positions.seed(&crate::schema::LastPosition {
@@ -3892,6 +3894,7 @@ fn on_disconnect_replaces_a_saved_position_already_on_record_sr11() {
         tile_y: 5,
         facing: Direction::East,
         ready_at_ms: 0,
+        tile_slot_start_ms: 0,
     });
     fx.run_as_conn_at(a(), CONN_A, None, at(T0 + 5_000), crate::on_disconnect);
     let mut saved: Vec<(Identity, u32, i32, i32, Direction)> = w
@@ -9370,6 +9373,7 @@ fn npd_intent_allowing(entity_id: u64, seq: u64, lock_allowance: u8) -> crate::s
         run_open: false,
         event_debt: 0,
         event_debt_at_ms: 0,
+        tile_slot_start_ms: 0,
     }
 }
 
@@ -10499,6 +10503,7 @@ fn a_whiteout_gives_a_character_without_an_intent_row_one_that_carries_the_reque
             run_open: false,
             event_debt: 0,
             event_debt_at_ms: 0,
+            tile_slot_start_ms: 0,
         }),
         "the inserted row: acked_seq 7, no allowance, no walk state, the request"
     );
