@@ -2711,10 +2711,10 @@ closure that reports the floating keyboard's dismissal ignores a receiver that h
 callback after every successful start of Steam, the one its sign-in makes after a failed ticket included, and
 takes the overlay as closed whenever it has no callback or no Steam. CI builds the binding with cargo and napi
 on a Windows runner and a Linux runner, from the pinned source and the binding's own lock file, which joins the
-`cargo audit` step; on those two systems the published npm binary is then not the one that ships. The project
-updates it: the patch is rebased when the binding releases, and dropped for the published binary once a release
-carries the callback and both fixes. The Steam stand-in of the desktop end-to-end run keeps the binding's shape
-and gains the callback's registration, which it forgets at each `init`, as the binding does.
+`cargo audit` step; on those two systems the published npm binary is then not the one that ships.
+The project updates it: the patch is rebased when the binding releases, and dropped for the published binary
+once a release carries the callback and both fixes. The Steam stand-in of the desktop end-to-end run keeps the
+binding's shape and gains the callback's registration, which it forgets at each `init`, as the binding does.
 
 **Why.** A held direction keeps the character walking while the overlay is open: the page gets no `blur` and no
 `keyup`, and nothing Electron or the page reports changes with the overlay. While registered on the running
