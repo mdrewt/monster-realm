@@ -57,8 +57,10 @@ export const PATCH = join(HERE, 'binding.patch');
 /** Where finished builds are kept, outside every checkout. */
 export const CACHE = join(homedir(), '.cache', 'mr-steamworks');
 
+const mainOf = (root) => join(root, 'desktop', 'electron', 'dist', 'main.cjs');
+
 /** The Electron app's main-process bundle, whose `require('steamworks.js')` is the load path. */
-export const MAIN = join(ROOT, 'desktop', 'electron', 'dist', 'main.cjs');
+export const MAIN = mainOf(ROOT);
 
 const TARGETS = new Map([
   [
@@ -133,17 +135,17 @@ function place(from, to) {
   renameSync(part, to);
 }
 
+/** Whether the stamp names `ours` and the binary that is there. A missing or unreadable stamp or
+ *  binary is not current. */
 function isCurrent(binary, stamp, ours) {
-  if (!existsSync(binary) || !existsSync(stamp)) return false;
-  let said;
   try {
-    said = JSON.parse(readFileSync(stamp, 'utf8'));
+    const said = JSON.parse(readFileSync(stamp, 'utf8'));
+    return (
+      said?.commit === ours.commit && said.patch === ours.patch && said.binary === hashOf(binary)
+    );
   } catch {
     return false;
   }
-  return (
-    said?.commit === ours.commit && said.patch === ours.patch && said.binary === hashOf(binary)
-  );
 }
 
 // The variables by which git is told which repository it is in (`git rev-parse
@@ -257,7 +259,7 @@ function build({ root, source, patch, patchBytes, dir, built }) {
  */
 export function install({
   root = ROOT,
-  main = join(root, 'desktop', 'electron', 'dist', 'main.cjs'),
+  main = mainOf(root),
   source = SOURCE,
   patch = PATCH,
   cache = CACHE,
