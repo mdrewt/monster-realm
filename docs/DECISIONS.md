@@ -2212,6 +2212,47 @@ a loop over the registry, or that counts whether another test ran.
 
 `docs/refactors/test-pins.md` lists the facts whose duplicates are still to go.
 
+## A connection's join decision is a pure function in `net/joinGate.ts`; the connection reads the facts and carries the answer out
+
+**Decision.** What a connection does about joining when its snapshot applies (report that the
+character moved, have a world check the account, say the world's gate again, ask for an account,
+join, or put a guest's claim first) is decided by one pure function, `decideJoin` in
+`client/src/net/joinGate.ts`, from facts that `client/src/net/connection.ts` reads and hands it. The
+connection carries the returned step out through a switch that does not compile without a case for
+each step. The module also holds the account requirement, which the page's own `join()` shares with
+the snapshot. A new condition on joining at a snapshot is a clause there. A fact the decision has to
+remember between snapshots stays a binding of `connect`, written where its event happens.
+`docs/refactors/client-join.md` lists the slice that brings the code to this shape.
+
+**Why.** Who may join is where the client honours ownership, a private world's own account check
+and a guest's claim. Each change to it (the account requirement, the world's gate, a world with no
+check) added a clause to a chain inside the connection adapter, beside the effects each clause
+triggers and over bindings that other functions write. A wrong clause there sends a join the server
+refuses, or leaves a player who owns the game at a gate that never lowers. The rule's inputs
+multiply (the target's kind, the credential, the world's two rows, a stored claim code, what
+earlier snapshots left), and as a function of those facts it can be read whole, in its order, apart
+from what carries it out.
+
+**Rules out.** Naming the chain's parts where they stand: a part that takes what it reads takes most
+of the gate's bindings. An object that owns what the world's gate remembers, alone or beside the
+function: with the rule in the function it would hand four values back and answer nothing. The
+decision reading a binding, the store or the connection itself. Handing it the own account row, or a
+step each for sending and awaiting the claim: the send can still decline, and the row would be read
+at every snapshot. `join()` or the account row's re-join taking the snapshot's answer: each answers
+another event, and would stop sending where it sends today. Moving the re-join's rule
+(`shouldRejoinAfterAccountChange`) for tidiness: it is already a pure function beside its one
+caller. A pure route for what a refused join means: each change to it was written in one place
+already. A rule written in the handler beside the call.
+
+It amends no recorded decision. What the rules say stays as "The client learns that a server needs
+an account from its kind or from the first refusal; the menu frame is the sign-in screen", "A
+private world checks an account itself: a one-use ticket at first contact, then the account's
+handle" and "Accounts, guest identity and the claim flow" record it. "Code leaves
+`client/src/main.ts` into owner modules under `client/src/shell/`; `main.ts` stays the composition
+root" gives the bindings of `main.ts` module-level owners, and is not extended to `connect`'s.
+
+The facts, the four remedies with a judge's scores, and the slice: `docs/refactors/client-join.md`.
+
 ## Interaction target: the tile in front, then your own tile
 
 **Decision.** A (and a click on the world) acts on the candidates of one game-core rule: the entities
@@ -4157,10 +4198,11 @@ roster, the claim scanner, the artefact's profile section, the release recipe an
 answers, so the connection has two sources. The client tells it up front for an `official` target
 whose build names an issuer, or whose page runs in a desktop shell whether or not it can sign in:
 the official module always enforces, so an anonymous connection there sends no `join_game` at all.
-Toward every other target the first `join_game` the server refuses with
-`ownership required` turns the same flag on for the rest of the page, and no later anonymous
-connection of that page joins. A refusal is reported apart from the error line, whose text is shown
-as it is. While the flag is on, the sign-in begins the OIDC redirect with no claim code (the
+Toward every other target but a `local` or `private` world the first `join_game` the server refuses
+with `ownership required` turns the same flag on for the rest of the page, and no later anonymous
+connection of that page joins; a world's refusal turns nothing on. A refusal is reported apart from
+the error line, whose text is shown as it is.
+While the flag is on, the sign-in begins the OIDC redirect with no claim code (the
 connection never joined, and the claim's start refuses a caller with no player row) and leaves a
 code already in storage untouched. In the desktop shell's sign-in there is no redirect: the row asks
 the shell again, and a failure's reason is Steam not running, the exchange refused or no answer.
