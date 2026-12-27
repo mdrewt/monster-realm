@@ -2847,7 +2847,7 @@ page lists counts: there is no filter for a second pad's echo of a press, and no
 Windows host with one pad, a Luna pad that Steam lays out as an Xbox pad (2026-12-27, app 480, a non-Steam
 shortcut with Steam Input enabled by hand). The page listed one pad with the `standard` mapping; ten presses
 each of A, B and Down on the D-pad and ten pushes of the left stick gave ten down and ten up edges, all from
-that pad, and no key or mouse event. The rule that reads this was fixed before the measurement: one press
+that pad, and no key or mouse event. The rule that reads this predates the measurement: one press
 gives one press, so the browser's path is Steam Input's route and nothing more is built. The other route has
 no sound footing: read in the binding's source at the commit `desktop/electron/steamworks/` pins, it cannot
 name an action manifest and its controller list is read through a pointer to an array already out of scope.
