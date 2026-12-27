@@ -1,4 +1,5 @@
-// The IPC channels between the preloads and the main process: one per bridge function.
+// The IPC channels between the preloads and the main process: one per bridge function a page
+// calls, and one the main process sends on.
 
 export const OPEN_WORLD_CHANNEL = 'mr:open-world';
 export const OPEN_EXTERNAL_CHANNEL = 'mr:open-external';
@@ -17,3 +18,5 @@ export const OFFICIAL_OFFERED_CHANNEL = 'mr:official-offered';
 export const OFFICIAL_OPEN_CHANNEL = 'mr:official-open';
 export const ACCOUNT_TOKEN_CHANNEL = 'mr:account-token';
 export const WORLD_TICKET_CHANNEL = 'mr:world-ticket';
+/** Main process to page: Steam's overlay opened (`true`) or closed. No page calls it. */
+export const OVERLAY_CHANNEL = 'mr:overlay';

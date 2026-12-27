@@ -3,8 +3,9 @@
 // Right walk every control of the page, which is also what Up and Down do where a page leaves the
 // arrow key alone. The pad is read through the client's own pad source with the default pad table
 // (the launcher is another origin and cannot read the player's saved one), once per animation
-// frame, and only while the launcher's window is in front: the game's window can stand beside it,
-// and one press must act in one of them.
+// frame, and only while the launcher's window is in front and the shell's overlay is closed: the
+// game's window can stand beside it, and one press must act in one of them; an open overlay takes
+// the pad for itself.
 
 import type { ButtonEdge } from '../../../client/src/input/buttons';
 import { GamepadSource, type PadLike } from '../../../client/src/input/gamepadSource';
@@ -14,6 +15,9 @@ export interface PadKeysDeps {
   readonly doc: Document;
   /** The pads as `navigator.getGamepads()` answers them. */
   readonly getPads: () => readonly (PadLike | null)[];
+  /** Whether the shell's overlay is open over the window, asked at each read. A page whose shell
+   *  has no overlay gives none. */
+  readonly overlayOpen?: () => boolean;
 }
 
 export interface PadKeys {
@@ -51,17 +55,18 @@ const SETTLE_READS = 30;
  * press of a button the pad table binds. B, as it is let go, is a `keydown` of Escape at the
  * focused element.
  *
- * While the page does not have the focus no press acts. Everything held is let go on each of the
- * first `SETTLE_READS` reads, on each read without the focus and when the window gains it
- * (`windowFocused`), so a button the pad source sees down at any of those moments acts only once
- * released and pressed again, and its release does nothing. A pad that goes away with a button
- * down has let go of it: its A presses and its B is Escape.
+ * While the page does not have the focus, or the shell's overlay is open, no press acts.
+ * Everything held is let go on each of the first `SETTLE_READS` reads, on each read without the
+ * focus or with the overlay open, and when the window gains the focus (`windowFocused`), so a
+ * button the pad source sees down at any of those moments acts only once released and pressed
+ * again, and its release does nothing. A pad that goes away with a button down has let go of it:
+ * its A presses and its B is Escape.
  */
-export function createPadKeys({ doc, getPads }: PadKeysDeps): PadKeys {
+export function createPadKeys({ doc, getPads, overlayOpen = () => false }: PadKeysDeps): PadKeys {
   const source = new GamepadSource(getPads, undefined, {
     onError: (err) => console.error('[pad]', err),
   });
-  const gate = createPadGate([() => !doc.hasFocus()]);
+  const gate = createPadGate([() => !doc.hasFocus(), overlayOpen]);
   /** The control A went down on, until A is let go. */
   let armed: Control | null = null;
   /** The reads still to come that act on nothing. */
@@ -166,12 +171,14 @@ export function createPadKeys({ doc, getPads }: PadKeysDeps): PadKeys {
 }
 
 /** The pad keys of `win`: its page, the pads `win.navigator` lists at each read (none where it has
- *  no Gamepad API), a `focus` listener on `win`, and one read per animation frame. The frame is
- *  asked for again even when a read throws. */
-export function mountPadKeys(win: Window): void {
+ *  no Gamepad API), the shell's word on its overlay where it gives one (`overlayOpen`), a `focus`
+ *  listener on `win`, and one read per animation frame. The frame is asked for again even when a
+ *  read throws. */
+export function mountPadKeys(win: Window, overlayOpen?: () => boolean): void {
   const keys = createPadKeys({
     doc: win.document,
     getPads: () => win.navigator.getGamepads?.() ?? [],
+    ...(overlayOpen === undefined ? {} : { overlayOpen }),
   });
   win.addEventListener('focus', () => keys.windowFocused());
   const frame = (): void => {
