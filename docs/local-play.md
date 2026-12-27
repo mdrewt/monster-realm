@@ -423,9 +423,11 @@ app's main process does (`require('steamworks.js')` from `desktop/electron/dist/
 24.22.3: eleven callbacks with `GameOverlayActivated`, `init(480)` throws, the pump called once
 returns, and the process is alive half a second later. The published binary, put in a copy of the
 package and loaded the same way, lists ten, `init` throws, and the process dies of `SIGABRT` inside
-the pump. The Electron app was not started with this build, no Steam client ran beside it, and
-nothing registers the callback yet. On Windows the build and the same load run in CI
-(`steam-binding`); this build was not run on the Windows host.
+the pump. `just desktop-e2e electron` then passed with this build in the package (181 tests, no
+Steam client). No test in that run looks at whether the binding loaded: the app starts without
+Steam when it does not, and one spec starts it with a stand-in. Nothing registers the callback
+yet. On Windows the build and the same load run in CI (`steam-binding`); this build was not run on
+the Windows host.
 
 **One start per binding** (o01). After a click in the page and one letter, the right arrow is
 pressed and held; Shift+Tab opens the overlay; the arrow is released while it is open; Shift+Tab
