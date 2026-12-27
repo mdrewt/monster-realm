@@ -2,8 +2,10 @@
 
 A connection decides, at each applied snapshot, whether it joins the game, asks a world to check
 the account first, asks the player for an account, or completes a guest claim. This plan says where
-that decision lives and where the next rule of its kind is written. It is measured at commit
-`7fea7caf`; `client/src/net/connection.ts` is unchanged since `5095cebd`.
+that decision lives and where the next rule of its kind is written. The decision and what it rules
+out are in `docs/DECISIONS.md` ("A rule on whether a connection joins is a pure function in
+`net/joinGate.ts`; the connection reads the facts and carries the answer out"). It is measured at
+commit `7fea7caf`; `client/src/net/connection.ts` is unchanged since `5095cebd`.
 
 ## 1. What exists
 
@@ -25,9 +27,9 @@ What it reads:
 | a ticket source was given | `world !== undefined`, a constant of `connect` | nothing |
 | `joinsUnchecked` | a `let` of `connect` | `runFirstContact`, when a contact settles |
 | `firstContactSpent` | a `let` of `connect` | the gate itself |
-| `lastRaised` | a `let` of `connect` | `runFirstContact`, three writes |
+| `lastRaised` | a `let` of `connect` | `runFirstContact`: two assignments, reached at three moments (an accepted account, a raised gate, a sign-in that did not start) |
 | `accountRequired` | a `let` of `connect`, initially `opts.accountRequired === true \|\| opts.signIn === 'shell'` | `attemptJoin`, on an ownership refusal toward a target that is no world |
-| the own account row is there | `store.ownAccount(identity) !== undefined \|\| ownAccountCached(conn)`, read only in the last arm | the server; `ingestAccount` |
+| the own account row is there | `store.ownAccount(identity) !== undefined \|\| ownAccountCached(conn)`, read only in the last arm | the server; `ingestAccount` (the store's copy); the store's reset on a drop or a new attempt (`wipeLink`) |
 
 What it picks, in this order (the first that holds):
 
@@ -83,9 +85,12 @@ Each claim of the spec section holds at `7fea7caf`, with these differences and a
   source.
 - **A switch with no default arm is not checked by the compiler in a function that returns
   nothing.** `runScopeEffect` is one: a `ScopeEffect` kind with no case would compile and do
-  nothing. Where the repository ties such a switch to its union it writes `x satisfies never`
-  (`tokenPersistenceFor` in `net/authToken.ts` in a default arm; `statusTagOf` in
-  `tactics/storeMap.ts` as the last statement, with no default arm).
+  nothing. Where the repository ties a dispatch to its union it writes `x satisfies never`: in a
+  default arm (`tokenPersistenceFor` in `net/authToken.ts`), or as the last statement of an
+  if-chain (`statusTagOf` in `tactics/storeMap.ts`). No file under `client/src/` has it as a bare
+  statement after a switch whose every case returns; that form compiles (the value is narrowed to
+  `never` there, and `client/tsconfig.json` does not make unreachable code an error) and refuses a
+  kind with no case.
 - **No check reads the two statements comments say `G18` pins.** No test, eval or script reads
   `connection.ts` as text. The comment in `sendClaim` ("G18 pins that exact needle") and the header
   of `net/claimCode.test.ts` ("pinned by G18 as the contiguous statement") describe a pin that was
@@ -138,7 +143,8 @@ arm but two: a world that does not know the identity when a ticket source was gi
 case has no source), and a refusal that settles while no connection is current.
 
 No Playwright spec drives outcomes 1, 2, 3, 6 or 7 through a page. `client/e2e/signin-gate.spec.ts`
-drives 4 and 5, and `client/e2e/local-identity.spec.ts` the known-identity join.
+drives 4 and 5, and `client/e2e/local-identity.spec.ts` the join of a desktop page that has no
+ticket source.
 
 ## 2. The remedies
 
@@ -185,7 +191,7 @@ const passJoinGate = (c: DbConnection): void => {
   } else claimAtGate(c);
 };
 const openWorldScope = (c: DbConnection): void => {
-  /* the eight statements from `scopeConn = c` to `runScope()` */
+  /* the six statements from `scopeConn = c` to `runScope()` */
 };
 
 // the handler
@@ -205,11 +211,11 @@ const openWorldScope = (c: DbConnection): void => {
 })
 ```
 
-`passJoinGate` reads `isWorld`, `world`, `joinsUnchecked`, `firstContactSpent`, `lastRaised`,
-`accountRequired`, `credential`, `conn`, `identity`, `store`, `opts` and `claim`, and calls five
-other closures. As a function of the file that takes what it reads it would take all of those; as
-a closure it takes `c` and reads the rest where they are declared. No statement changes, so no
-test is needed that does not exist.
+`passJoinGate` reads `isWorld`, `world`, `joinsUnchecked`, `accountRequired`, `credential`, `conn`
+and `opts` and calls six other closures; the two parts it calls read or write `firstContactSpent`,
+`lastRaised`, `store`, `identity` and `claim`. As functions of the file that take what they read,
+the three would take all of those between them; as closures they take `c` and read the rest where
+it is declared. No statement changes, so no test is needed that does not exist.
 
 ### 2.2 (b) The decision as a pure function in `client/src/net/joinGate.ts`
 
@@ -427,7 +433,10 @@ const gen = buildGen;
 - The world arm of the chain and the body of `runFirstContact`'s `then` are rewritten. Their
   outcomes are asserted by the tests of outcomes 2, 3 and 5 (`joinsUnchecked`) in 1.4 and by RT's
   "connect(): the world account gate" tests of each contact outcome, of `checkIn()` while a contact
-  is pending, and of a contact that settles after a drop.
+  is pending, and of a contact that settles after a drop. Two rewritten statements have no test of
+  their outcome: the memory of `unreachable` after a sign-in that did not start (the test of that
+  path ends at the event and opens no later snapshot), and the slot being kept when an older
+  build's contact settles while a newer build's is in flight.
 
 ### 2.4 (b) and (c) together
 
@@ -483,15 +492,15 @@ joinsUnchecked = outcome.kind === 'no-check';                  // in runFirstCon
 } else if (entry?.kind === 'first-contact' && world !== undefined && !joinsUnchecked) {   // the gate
 ```
 
-Its tests (RT, eight titles that begin "[rb-176.3]", three of them loops) each build a connection
-and answer a contact, and six of them apply a second snapshot.
+Its tests (RT, eight titles that begin "[rb-176.3]", four of them inside three loops) each build a connection
+and answer a contact, and five go on to the snapshot of a rebuilt connection.
 
 | Shape | Places | What is written |
 | --- | --- | --- |
 | (a) | 3, in `connection.ts` | The same three lines; the clause is in `passJoinGate`. |
 | (b) | 3 in `connection.ts`, 2 in `joinGate.ts` | The binding and its write as landed. `joinsUnchecked` in `JoinFacts` and `&& !facts.joinsUnchecked` in `decideJoin`; the facts literal then fails to compile until it passes the binding. The rule's rows go in `joinGate.test.ts`; the tests through `connect()` still show that a settled contact is remembered. |
-| (c) | 3, in `createWorldContactMemory` | The binding, its write in `settled` and the `pass` answer of `atUnknownSnapshot`, with the object's test. `connection.ts` already reads `door` and falls through on `pass`: it does not change. |
-| (b) and (c) | 3 in the object, 2 in `joinGate.ts` | The binding, its write and the field of `remembered()`; the fact and the clause. `connection.ts` spreads `remembered()` and does not change. |
+| (c) | 4, in `net/worldTicket.ts` | The binding, its write in `settled`, and the `pass` answer of `atUnknownSnapshot` in its body and in its declared type, with the object's test. `connection.ts` names the `contact` and `repeat` answers and falls through on any other, so it does not change. |
+| (b) and (c) | 4 in `net/worldTicket.ts`, 2 in `joinGate.ts` | The binding, its write, and the field of `remembered()` in its body and in its declared type; the fact and the clause. `connection.ts` spreads `remembered()` and does not change. |
 
 ### 3.2 acs-7 (`5616a510`): the account-required outcome
 
@@ -515,7 +524,7 @@ The gate's clause and `join()`'s clause are the same rule written twice.
 | Shape | Places | What is written |
 | --- | --- | --- |
 | (a) | 7, in `connection.ts` | The same seven; the gate's clause is in `passJoinGate`. |
-| (b) | 6 in `connection.ts`, 3 in `joinGate.ts` | In `joinGate.ts`: `accountRequired` in `JoinFacts`, the step `account-required`, and `needsAccount` with its clause in `decideJoin`. In `connection.ts`: the two bindings, their two writes and `startSignIn`'s clause as landed; the fact in the literal and `case 'account-required'` in `runJoinStep`, each demanded by the compiler; `join()` calls `needsAccount`. The rule is written once. |
+| (b) | 8 in `connection.ts`, 3 in `joinGate.ts` | In `joinGate.ts`: `accountRequired` in `JoinFacts`, the step `account-required`, and `needsAccount` with its clause in `decideJoin`. In `connection.ts`: the two bindings, their two writes and `startSignIn`'s clause as landed; the fact in the literal and `case 'account-required'` in `runJoinStep`, each demanded by the compiler; `join()` calls `needsAccount`. Eleven places against seven, and the rule is written once. |
 | (c) | 7, in `connection.ts` | Not changed by this remedy: `accountRequired` is not a binding of the world's gate. As landed. |
 | (b) and (c) | as (b) | The object is not involved. |
 
@@ -529,6 +538,7 @@ account when a ticket can be had.
 `firstContact`, `worldGateStep`), with its own test. In `connection.ts`:
 
 ```ts
+const isWorld = …; const world = isWorld ? opts.world : undefined;   // in connect
 let firstContactSpent = false;                                 // in connect
 let lastRaised: WorldGateEvent = { kind: 'sign-in-needed' };   // in connect
 let contactGen = 0;                                            // in connect
@@ -545,8 +555,9 @@ else if (entry?.kind === 'first-contact' && world !== undefined) {
 checkIn: () => { … runFirstContact(raw, true); }               // the returned object
 ```
 
-and the `my_world_move` insert handler in `wireTables`, the two world queries in the base set, and
-the options `world`, `onWorldGate` and `desktop`. The gate gained two arms and one nested choice;
+and the `my_world_move` insert handler in `wireTables` with its new parameter, the two world
+queries in the base set, the options `world`, `onWorldGate` and `desktop`, and where a browser
+keeps a world's reconnect token (`tokenPersistence`, the device token's removal). The gate gained two arms and one nested choice;
 the three bindings are written in the gate and in `runFirstContact`.
 
 | Shape | Places for the gate's rule | What is written |
@@ -555,3 +566,305 @@ the three bindings are written in the gate and in `runFirstContact`.
 | (b) | `joinGate.ts` and the handler | In `joinGate.ts`: `entry`, `ticketSource` and `firstContactSpent` in `JoinFacts`, the steps `report-move`, `first-contact` and `repeat-gate`, and the two clauses of `decideJoin`, with their rows in `joinGate.test.ts`. In `connection.ts`: three facts in the literal and three cases in `runJoinStep`, each demanded by the compiler, and no arm in a chain. The bindings, `runFirstContact`, `reportMove`, `attemptJoin`'s branch, `checkIn` and the rest as landed. |
 | (c) | the object and the handler | The three bindings are the object's, with `atUnknownSnapshot`, `begin`, `end`, `settled` and `raised` and the object's test. The handler's chain gains the `door` read and three arms; `runFirstContact` calls the object where it wrote a binding. The rest as landed. |
 | (b) and (c) | `joinGate.ts`, the object and the handler | (b)'s facts, steps and clauses; the object's three bindings behind `remembered()`, `lastRaised()` and `spendAutomatic()`. The rest as landed. |
+
+## 4. The judge's scores
+
+A `judge` that wrote none of the remedies scored the four from sections 1 to 3 and the code,
+without the sections below and without being told which the author preferred. The rubric was the
+four questions set for this plan, each scored 0 (no) to 3 (yes), with the tie-break set
+beforehand: between equal totals, the remedy that changes less code.
+
+1. Does the change then touch one obvious place? (Per replayed commit; a remedy a commit would
+   not have changed scores that commit as it landed.)
+2. Does the remedy follow something the repository already does, named by file and symbol?
+3. Is it no more general than the variation that exists today?
+4. Is behaviour kept under the existing gate, with no assertion edited and no module mock added
+   or widened, and does each part whose control flow it rewrites have a test that asserts its
+   outcome?
+
+| Remedy | 1 one place | 2 precedent | 3 no more general | 4 behaviour and tests | Total |
+| --- | --- | --- | --- | --- | --- |
+| (a) outline | 0 | 1 | 3 | 3 | 7 |
+| (b) pure decision | 2 | 3 | 3 | 3 | 11 |
+| (c) owning object | 1 | 3 | 3 | 2 | 9 |
+| (b) and (c) | 2 | 2 | 2 | 2 | 8 |
+
+Question 1 by replayed commit:
+
+| Remedy | rb-176 | acs-7 | lpw-24 |
+| --- | --- | --- | --- |
+| (a) | 0 | 0 | 0 |
+| (b) | 2 | 2 | 2 |
+| (c) | 3 | 0 | 1 |
+| (b) and (c) | 2 | 2 | 2 |
+
+The judge's reasons:
+
+- **(a)** is cosmetic splitting, which no plan may offer. Every commit lands as it landed: the
+  chain already was the clause's one home, and the binding, its write and its clause stay tied by
+  a name. Its precedents' parts are functions of the file that take what they read; its own parts
+  are closures of `build`, the shape in question. It changes no statement, which is its whole
+  score on questions 3 and 4.
+- **(b)** puts the rule itself in `decideJoin` for all three commits, and the compiler then
+  demands the fact in the handler's literal and the case in `runJoinStep`. It is not a 3 on
+  question 1: a remembered fact is still a `let` of `connect`, and nothing demands its write.
+  acs-7 would have touched eleven places against seven, with the rule written once instead of
+  twice. Its precedent is exact and in the same function (`syncScope` and `runScopeEffect`), every
+  fact and every step occurs today, and each rewritten arm has a test through `connect()`. No
+  difference in a result, an error or an order was found: the reads keep their order, the claim
+  code is read once and first, `firstContactSpent` is still written before the contact starts, and
+  a throw still escapes the handler before the world scope opens.
+- **(c)** is the best shape for rb-176 (all of it in the object) and does nothing for acs-7. For
+  lpw-24 the bindings gather but the rule splits between the object and the handler's chain. It
+  follows `createAuthTokenGate`, which also answers a question from its own state, though
+  `atUnknownSnapshot` is a question that spends. It rewrites `runFirstContact`, and two of the
+  rewritten statements have no test of their outcome (2.3).
+- **(b) and (c)** leaves the object with nothing to answer: seven methods in front of four values
+  that one file uses, where both cited objects hide state behind behaviour. It gives a rule two
+  homes, the memory and the decision.
+
+**What would overturn the result.** An input for which `decideJoin` and `runJoinStep` give a
+result or an order the chain does not, or an assertion or mock that has to change: question 4
+falls and (c) can win. Evidence that the rules still to come are about what a world's contact
+remembers and not about who joins: rb-176 is then the typical commit, (c) reaches 11 and the
+tie-break decides. An arm of the chain that turns out to have no test through `connect()`.
+
+**Six steps or seven.** Asked apart from the scores, the judge read the code as six steps. Whether
+the claim is sent or awaited is settled partly by an effect (`sendClaim` can answer no code), so a
+`send-claim` step's executor would still hold the whole wait and the function's answer would not
+be the outcome. Handed in as a fact, the own account row would be read, and each cached row
+converted, at every snapshot of every build, where today only an account build with a code past
+the world's gate reads it: a moved read. And the veto does not depend on the row; only how the
+claim proceeds does.
+
+The judge found eleven statements of sections 1 to 3 inexact; each is corrected above. Those that
+bore on a score were the place counts of (b) for acs-7 and of (c) for rb-176, and the untested
+writes of (c).
+
+## 5. The chosen design: (b)
+
+The decision is a pure function, `decideJoin`, in `client/src/net/joinGate.ts`. `connection.ts`
+reads the facts, calls it and carries its step out. The contract is the sketch of 2.2: `JoinFacts`,
+`JoinStep`, `decideJoin` and `needsAccount`, with those names and shapes.
+
+### 5.1 Module map
+
+| Module | Holds | Imports |
+| --- | --- | --- |
+| `net/joinGate.ts` (new) | Every pure rule on whether a connection joins: `decideJoin` over `JoinFacts`, `needsAccount`, and after slice 3 `shouldRejoinAfterAccountChange`. No SDK, no DOM, no storage. | the type `WorldEntry` from `net/worldTicket.ts` |
+| `net/worldTicket.ts` | As today: `worldEntryFor`, which reads the world's two rows into a `WorldEntry`; `firstContact`; `worldGateStep`. | as today |
+| `net/connection.ts` | As today, less the chain: it reads the facts, calls `decideJoin`, and carries the step out in `runJoinStep`. It keeps every binding it has. | adds `net/joinGate.ts` |
+
+`net/joinGate.ts` imports nothing that imports `connection.ts`. It is measured by coverage, which
+`connection.ts` is not.
+
+### 5.2 Who owns what
+
+No binding changes owner.
+
+| Binding | Owner | Written by | Read by |
+| --- | --- | --- | --- |
+| `joinsUnchecked` | `connect` | `runFirstContact` | the handler, into `JoinFacts` |
+| `firstContactSpent` | `connect` | `runJoinStep`, the `first-contact` case | the handler, into `JoinFacts` |
+| `lastRaised` | `connect` | `runFirstContact` | `runJoinStep`, the `repeat-gate` case |
+| `contactGen` | `connect` | `runFirstContact` | `runFirstContact` |
+| `accountRequired` | `connect` | `attemptJoin` | the handler, into `JoinFacts`; `join()`, into `needsAccount`; `startSignIn` |
+| `currentIsAccount` | `connect` | `attemptBuild` | `join()` |
+| `claim` | `build` | `claimAtGate`, `sendClaim` | `sendAwaitedClaim` |
+
+The limit of this design is the first four rows. A fact the gate remembers between snapshots is
+still a `let` of `connect` written where its event happens. The field of `JoinFacts` makes the
+handler pass it and the clause read it; nothing makes the event write it. A test through
+`connect()` is what shows the write, as rb-176's tests do.
+
+### 5.3 Each function: the row that reshapes it, or why it is left alone
+
+| Function | Ruling |
+| --- | --- |
+| the `onApplied` handler | **Slice 1** reshapes its gate into the facts, `decideJoin` and `runJoinStep`. Its other four parts are left alone: each is a straight run of statements with no decision, in an order the section fixes, and naming them is remedy (a). |
+| `build` | **Slice 1** adds `runJoinStep` beside `runScopeEffect` and `claimAtGate` beside `sendClaim`. The world scope's state stays per build. |
+| `join` (returned object) | **Slice 1**: its account clause becomes a call of `needsAccount`. It keeps its own question (5.4). |
+| `attemptBuild` | **Slice 2** makes its chain a switch with no default arm (5.4). |
+| `ingestAccount` | Left alone. Its re-join rule is already a pure function with a truth-table test; **slice 3** moves that function, and `ingestAccount` then imports it. |
+| `connect` | Left alone: it keeps every binding (5.2). The object of (c) is not built. |
+| `openBaseSet` | Left alone but for the handler: the query list is a registration list and a privacy roster with one owning test. |
+| `attemptJoin` | Left alone. Each replayed commit that changed what a refusal means (acs-7, lpw-24) wrote it in one place, the ownership branch of the catch, which reads `isWorld`, `world`, the current connection and its cache, and writes `accountRequired`. A pure route would make that one place two. A rule on what a refusal means goes in that branch. |
+| `runFirstContact` | Left alone. It carries out a decision that is already pure (`firstContact` answers a closed set), and an outcome the world's gate has no event for does not compile at `raise(outcome)`. Its writes of the gate's memory stay with it because (c) is not built. |
+| `sendClaim` | Left alone: one send, one latch, one answer routed. Slice 1 corrects its comment about `G18`. |
+| `wireTables` | Left alone but for `ingestAccount`, which is left alone too: a registration list. |
+| `resolveCredential` | Left alone: it gathers the inputs of decisions already pure in `net/credentialDecision.ts`. Past the sticky decline and the shut gate it returns what `decideShellCredential` or `decideConnectCredential` decides. |
+| `openCheck` | Left alone: one part called for both server checks, its verdicts pure in `net/protocolCheck.ts`. |
+| `handleDrop`, `wipeLink`, `supersede`, `failAttempt`, `scheduleRebuild` | Left alone: one job each, as the section says. |
+
+### 5.4 What the plan decides
+
+- **For each outcome of the gate, the test that asserts it, or that none does.** The table of 1.4.
+  Every outcome has a test through `connect()`. What no test asserts is listed there per outcome.
+  None of it is in a statement slice 1 rewrites: the unasserted parts of outcomes 6 and 7 are
+  inside the claim arm, which `claimAtGate` keeps as it is.
+- **Whether `join` reads the gate's answer or keeps its own clause.** It keeps its own question and
+  shares one rule. `join()` is the claim flow's join on a link that already applied, and it reads
+  neither the world's rows nor the claim code: called toward a world whose rows say the character
+  moved, or with a code still stored, it sends, and the server answers. Given the gate's answer it
+  would send nothing in both cases. Its one caller asks only once the code is cleared, but the
+  function has no such clause. The clause it does share with the gate, an anonymous connection and
+  a server that needs an account, is the same rule, so both call `needsAccount`.
+- **Whether `ingestAccount` reads the gate's answer or keeps its own clause.** It keeps its own:
+  `shouldRejoinAfterAccountChange` answers a different event (an account row whose deletion was
+  cancelled, not a snapshot) from different facts (the row's status before and after). It is
+  already pure and has its own truth table.
+- **Whether `attemptBuild`'s chain becomes a switch with no default arm.** Yes, slice 2. The chain
+  handles a session terminal across two `if`s, and a `ConnectCredential` kind with no clause
+  compiles: it falls to `build`, which declines it at run time, and the attempt then neither links
+  nor fails until its watchdog fires. As a switch each kind is one arm, and the block that builds
+  takes only the three kinds that build, so a kind with no arm does not compile.
+- **Whether any check still reads the two statements that comments say `G18` pins.** None does
+  (1.3). Both statements may be rewritten. Slice 1 keeps the claim code's read as the gate's first
+  statement, because its order against the world's rows is behaviour, and corrects the comments
+  that name the pin or say the veto is decided in `onApplied`: in `net/connection.ts` (`sendClaim`),
+  `net/claimCode.test.ts`, `shell/account.ts` (`applyClaim`), `main.ts`, `ui/claimModel.ts` and
+  `ui/claimModel.test.ts`.
+- **Which rows edit the two test files `test-pins.md` line 6 works in.** Slice 3 alone, and only
+  the import line of `client/src/net/connection.test.ts`. Slices 1 and 2 edit neither file. Slice
+  3 runs after line 6 has merged.
+
+### 5.5 Where the next rule lands
+
+| The change | Where it is written |
+| --- | --- |
+| A new condition on joining at a snapshot | A clause of `decideJoin` and its rows in `joinGate.test.ts`; a new fact is a field of `JoinFacts`, which the handler's literal must then pass. |
+| A new thing a snapshot can do instead of joining | A member of `JoinStep` and the clause that returns it; `runJoinStep` does not compile until it has the case. |
+| A fact the gate has to remember between snapshots | A `let` of `connect`, written where its event happens, passed as a fact. A test through `connect()` shows the write. |
+| What a refused join means | The ownership branch of `attemptJoin`'s catch. |
+| What a settled first contact does | `runFirstContact`. |
+| When a changed account row joins again | `shouldRejoinAfterAccountChange`. |
+| A new kind of credential | An arm of `attemptBuild`'s switch (after slice 2). |
+
+## 6. Slices, in order
+
+Each row is one slice under `standards/spec-driven.md` section "Refactor slices": behaviour, every
+asserted value, every callback's order and every public signature outside the named symbols stay
+as they are, and a defect met on the way is reported, never fixed in the slice. The slice for a
+row deletes that row, and the slice that deletes the last row deletes this file. A slice corrects
+the lines of `ARCHITECTURE.md` and the comments its change makes false.
+
+| # | What | Kind | Tier | Size | Edits `connection.test.ts` or `connection.runtime.test.ts` |
+| --- | --- | --- | --- | --- | --- |
+| 1 | the join decision | interface | hard | M | no |
+| 2 | `attemptBuild`'s chain | restructure | routine | S | no |
+| 3 | the re-join rule | move | routine | S | the import line of `connection.test.ts` |
+
+1. **The join decision is `decideJoin` in `net/joinGate.ts`.** Interface change.
+   - Symbols: new `JoinFacts`, `JoinStep`, `decideJoin` and `needsAccount` in
+     `client/src/net/joinGate.ts`, as in 2.2. In `client/src/net/connection.ts`: the gate of the
+     `onApplied` handler, new `runJoinStep` and `claimAtGate` in `build`, and the account clause of
+     `join` in the returned object.
+   - What it leaves: the module map of 5.1 and the owners of 5.2. The handler reads the claim
+     code, then the facts in the order of 2.2, and calls `runJoinStep(c, decideJoin(facts))` where
+     the chain was. `runJoinStep` is a switch over `step.kind` with one case per step, each case
+     the calls of that arm today, no default arm, and `step satisfies never` after it.
+     `claimAtGate` is the claim arm's statements, lifted as they are. No `let` of `connect` or
+     `build` changes owner, and `connect`'s options and returned object keep their signatures.
+   - Tests: a tester writes `client/src/net/joinGate.test.ts` first, with no mock: for each step
+     the facts that give it, and for each fact the pair of cases it flips, each expected step
+     written by hand. It fails until the module exists. The suites that already reach the gate
+     stay as they are: `connection.test.ts`, `connection.runtime.test.ts`,
+     `connection.conversationCoalesce.test.ts`, `main.protocolCheck.test.ts`,
+     `main.targetKindGate.test.ts`, and the specs `client/e2e/signin-gate.spec.ts` and
+     `client/e2e/local-identity.spec.ts`.
+   - Touches: `client/src/net/joinGate.ts`, `client/src/net/joinGate.test.ts`,
+     `client/src/net/connection.ts`, `ARCHITECTURE.md` ("Connection and store": the sentences on
+     the withheld join and on the world's rows; "Private worlds", the client's half; the claim's
+     veto under the account lifecycle), this file, and the comments 5.4 lists, as comment-only
+     edits.
+2. **`attemptBuild` carries a credential out through a switch.** Restructure of `attemptBuild` in
+   `client/src/net/connection.ts`.
+   - The shape it leaves: after the stale check that follows the resolve, a switch over
+     `credential.kind` with no default arm. `retry` fails the attempt and returns. Each session
+     terminal sets `sessionMode`, disarms the watchdog, calls its callback, clears `current` and
+     returns, in that order. `sign-in-failed` reports its reason and leaves the switch; `anon` and
+     `account` leave it. The `try` block that builds follows the switch, lifted as it is; the
+     credential it takes is typed as the three kinds that build, so a kind with no arm does not
+     compile. `attemptBuild`'s signature, `build` and every caller stay as they are, and no other
+     production file changes.
+   - The suites that already reach each arm: in `connection.runtime.test.ts`, "connect()
+     credential wiring (runtime)" (`ANON`, `ACCOUNT`, `RETRY`, `SESSION-EXPIRED`, `SIGN-IN-FAILED`,
+     `LADDER`), "connect(): one backoff rung per failed reconnect attempt" and "connect(): every
+     reconnect attempt ends, and a starting attempt supersedes the last"; in `connection.test.ts`,
+     "connect() signs in through the desktop shell".
+   - Touches: `client/src/net/connection.ts`, this file.
+3. **`shouldRejoinAfterAccountChange` moves to `net/joinGate.ts`.** Move. After slice 1, and after
+   line 6 of `docs/refactors/test-pins.md` has merged.
+   - Symbols: `shouldRejoinAfterAccountChange` from `client/src/net/connection.ts` to
+     `client/src/net/joinGate.ts`, whole; `connection.ts` imports it for `ingestAccount`. The row
+     that restructures it: none. It is one expression.
+   - Tests: the eight E1-DECIDE tests stay in `connection.test.ts`, and its import of the function
+     points at `./joinGate`; that is the seam.
+   - Touches: `client/src/net/connection.ts`, `client/src/net/joinGate.ts`,
+     `client/src/net/connection.test.ts` (the import line and the header comment that names the
+     function's file), `ARCHITECTURE.md` if a line names the function's file, this file.
+
+## 7. What this plan does not offer
+
+- **Remedy (a), the outline.** A part of `onApplied` that takes what it reads takes most of the
+  gate's bindings, and one that does not is the same chain under a name: cosmetic splitting. The
+  link coming up and the world scope opening are not named as parts for the same reason.
+- **Remedy (c), the object, alone or with (b).** Two of the three replayed rules were about the
+  decision and one about what the gate remembers. With `decideJoin` in place the object answers
+  no question; it would be accessors over four values that two closures of one function use. If
+  the next rules turn out to be about what a world's contact remembers, (c) is the remedy to
+  score again, on its own.
+- **A table of rules.** The chain's clauses read better as `if`s in their order than as rows a
+  loop walks: the order is part of the rule.
+- **A move as the remedy.** Slice 3 moves one function that holds one expression; nothing it
+  carries needs a reshape.
+- **The own account row as a fact, or a step each for the claim's send and its wait** (section 4).
+- **A pure route for `attemptJoin`'s refusal** (5.3).
+- **A default arm in `runJoinStep` or in `attemptBuild`'s switch.** A step or a kind with no case
+  must fail to compile, and there is no run-time value for a fallback to return.
+- **An edited assertion, a widened mock or a deleted test.** No slice needs one. Slice 1 adds one
+  test file; slice 3 edits one import.
+- **A change to a result, an error value or an order.** The read order of the facts, the write of
+  `firstContactSpent` before the contact, the gate before the world scope and every callback
+  before `onReady` or `onReconnect` are kept by the shapes of section 6.
+
+## 8. Earlier plans
+
+- **`docs/refactors/client-shell.md`** (decision "Code leaves `client/src/main.ts` into owner
+  modules under `client/src/shell/`…"). Followed: `net/` imports neither `shell/` nor `main.ts`,
+  and `net/joinGate.ts` keeps to that. Different, and outside its scope: that plan gives each
+  mutable binding of `main.ts` a module-level owner, while the gate's memory stays local to a
+  `connect()` call, where a second call would have its own. Its ruling against one shared state
+  object and against controller classes with injected collaborators is also the case against an
+  owner object here, though that decision speaks of `main.ts` alone.
+- **`docs/refactors/client-platform.md`.** It rules on `connect` (the ten sites that hand
+  `globalThis` in as the host stay as they are; one of them is the gate's claim-code read) and on
+  `wireTables` (st-40, st-43). This plan changes neither ruling: slice 1 keeps the claim-code read
+  where it is, with `globalThis`.
+- **`docs/refactors/test-pins.md`.** Followed: line 6 is sectioned first; the subscription batch
+  stays unexported and is read from what `connect()` sends; a slice that edits a test file does
+  not run beside another that names it, which is why slice 3 waits for line 6. That plan's rule
+  against rebuilding an expectation from the value it checks is why `joinGate.test.ts` writes each
+  expected step by hand.
+- **`docs/refactors/account-checks.md`.** It decides what the gate does toward a world (first
+  contact when the world does not know the identity, the move, the join that follows a check).
+  This plan moves where that is decided in the client and changes none of it.
+- **`docs/refactors/desktop-shells.md`, `combat-carried-rules.md`, `idle-tick.md`,
+  `tactics-content.md`.** Nothing in them bears on `client/src/net/connection.ts`. Two of their
+  rules are kept: a tester makes every test edit, and a rule takes the values it reads.
+
+## 9. Not measured, and findings
+
+- Nothing here was compiled or run: the sketches are read against the code, and the claim that
+  `step satisfies never` after the switch compiles is reasoned from `client/tsconfig.json`.
+- The search for a test that makes `onReady` throw, and for one that orders a claim callback or
+  `onWorldGate` against `onReady`, found none; it was a search by name and call, not a run.
+- Comments that describe a check that is gone, none of them a row here: the comment above the
+  coverage exclusion list in `client/vite.config.ts` names an eval that guards the set, and the
+  header of `client/src/net/connection.ts` says reducer-rejection routing also lands in `main.ts`
+  (`docs/refactors/client-platform.md`, finding F1, tracks that one).
+- Tests the gate lacks, none of them needed by a slice here: no `joinGame` on the gate's claim
+  send; the claim's fall back to a wait when the send answers no code; that an unchecked re-join
+  asks the source for no ticket; and, in `attemptJoin`, a refusal toward a world that does not
+  know the identity when a ticket source was given, and one that settles while no connection is
+  current.
