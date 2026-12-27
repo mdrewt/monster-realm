@@ -1,10 +1,11 @@
 // shell/input — presses into the game: the keydown handler (`handleKeyDown`), the keyup handler
 // (`handleKeyUp`), the pad poll of each frame (`pollPad`, which also works the session terminal
-// and feeds a waiting Pad cell of Controls, and in the desktop shell leaves the pad alone while
-// the window is not in front), what the window gaining the focus does to held input
-// (`padWindowFocused`), the pointer's press path (`pointerPress`, `pointerTop`), the router's
-// context and the effects it applies (`routeCtx`, `applyRouterEffect`) and the Controls capture
-// seam (`controlsCapture`, `cancelControlsCapture`). Only this module assigns the world canvas,
+// and feeds a waiting Pad cell of Controls, and leaves the pad alone while the shell's overlay is
+// open or, in the desktop shell, the window is not in front), what the window gaining the focus
+// does to held input (`padWindowFocused`), the pointer's press path (`pointerPress`,
+// `pointerTop`), the router's context and the effects it applies (`routeCtx`,
+// `applyRouterEffect`) and the Controls capture seam (`controlsCapture`,
+// `cancelControlsCapture`). Only this module assigns the world canvas,
 // the pointer source, the world prompt's painter and the pad's terminal phase: `main()` mounts the
 // first three at boot through `mountWorldCanvas`, `mountPointerSource` and `mountWorldPrompt`, and
 // the pad poll alone writes the phase. `main.ts` registers the `window` key listeners over
@@ -34,6 +35,7 @@ import {
   routerConsumes,
   typingKey,
 } from '../input/router';
+import { overlayOpen } from '../platform/overlay';
 import { battleButton, outcomeOnTop } from '../ui/battlePolicy';
 import { popToBase } from '../ui/contextStack';
 import {
@@ -643,10 +645,15 @@ const pollGamePad = (capture: SlotTarget | null): void => {
   }
 };
 
-// Whether the pad is another window's to read. In the desktop shell the launcher can stand beside
-// the game, and one press must act in one of them: a window that is not in front leaves the pad
-// alone. A browser tab has no such reason and reads the pad whether or not it has the focus.
-const padGate = createPadGate(DESKTOP_SHELL ? [() => !document.hasFocus()] : []);
+// Whether the pad is another window's or the shell's overlay's to read. In the desktop shell the
+// launcher can stand beside the game, and one press must act in one of them: a window that is not
+// in front leaves the pad alone. A browser tab reads the pad whether or not it has the focus. An
+// open overlay of the shell's takes the pad wherever the bridge says so (`platform/overlay.ts`),
+// which a browser tab's never does.
+const padGate = createPadGate([
+  ...(DESKTOP_SHELL ? [() => !document.hasFocus()] : []),
+  overlayOpen,
+]);
 
 // The game's window gained the focus. A window that is covered or minimised runs no frames, so no
 // poll saw what the pad did meanwhile: in the desktop shell everything held is let go, as when the

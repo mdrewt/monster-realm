@@ -267,7 +267,8 @@ pub const LATE_STEP_SPAN_MS: i64 = STEP_MS;
 pub const TOO_EARLY_MS: i64 = 2 * STEP_MS + TURN_MS;
 
 /// How long before its slot starts a step's effect (a warp) may act, in ms. An effect further
-/// ahead waits, and a range check treats a character that far ahead as moving.
+/// ahead waits, and the server's reach and range checks treat a character with a slot that far
+/// ahead as moving (which slot each check reads: `guards::Standing` in the server module).
 pub const EFFECT_LEAD_MS: i64 = 150;
 
 /// The most inputs the server can accept past the newest own row a client has seen
@@ -568,7 +569,8 @@ pub fn apply_move_dated(
 }
 
 /// Whether a slot that starts at `slot_start_ms` is still too far ahead of `now_ms` for its step
-/// to count as taken: its warp waits, and a range check treats the character as moving.
+/// to count as taken: its warp waits, and a reach or range check that reads the slot treats the
+/// character as moving.
 #[must_use]
 pub fn effect_is_early(slot_start_ms: i64, now_ms: i64) -> bool {
     slot_start_ms > now_ms.saturating_add(EFFECT_LEAD_MS)

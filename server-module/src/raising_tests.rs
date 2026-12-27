@@ -4613,6 +4613,7 @@ mod nh {
             run_open: false,
             event_debt: 0,
             event_debt_at_ms: 0,
+            tile_slot_start_ms: slot_start_ms,
         }
     }
 

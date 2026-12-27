@@ -131,7 +131,8 @@ pub struct ReceiptFacts<'a> {
 /// What the confirm that completes a session does next.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExecuteVerdict {
-    /// Both sides passed: run the swap.
+    /// Both sides' checks passed: run the swap. The server withholds it, as `ResetOther`,
+    /// while the other player is in an ongoing battle.
     Execute,
     /// The caller's own side failed: refuse the call with their own reason.
     RejectCaller(TradeSessionError),

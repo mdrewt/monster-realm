@@ -1251,21 +1251,27 @@ most one session, whichever of them opened it, and a player may have at most fou
 opened; sessions others opened with them never count. A confirmed side cannot edit (cancelling is
 the way out), and a confirm names the session revision it reviewed: every accepted edit advances
 the revision and clears both confirms. A confirm is refused when either offer is empty or when
-the side would own no monster afterwards, and no other soft-lock check exists. A received monster
-takes the receiver's lowest free party slot, else Storage; the receiver's party size never refuses
-a trade.
+the side would own no monster afterwards, and no other soft-lock check exists. A player in an
+ongoing battle can neither open nor confirm a trade, and no trade completes while either side is in
+one; editing and cancelling stay allowed. The other side's battle is never told: an open with a
+player in a battle succeeds, and so does a confirm it holds up, which records the caller's side and
+clears the other's. A received monster takes the receiver's lowest free party slot, else Storage;
+the receiver's party size never refuses a trade.
 
 **Why.** The operator's trade-scope ruling (monster-realm #585): all three asset classes,
 face-to-face initiation, one active trade per pair, no one-sided gifts, simple soft-lock guards
 ("90% of cases with 0 false positives" beats a frustrating 95%), arrival in the party else
 Storage. Counting only the sessions a player opened stops sockpuppets from locking someone out
 of trading, and never reading the partner's count keeps the cap from answering questions about
-them. The revision makes "each side confirms what it saw" hold under concurrent edits.
+them. The revision makes "each side confirms what it saw" hold under concurrent edits. A battle's
+end reads the party as stored, so a healthy monster arriving during the battle would spare its
+receiver the whiteout; battles are private, so the partner's is never an answer.
 
 **Rules out.** Opening a trade remotely; two sessions between the same players; a cap that
 counts sessions others opened or reads the partner's count; gifts; soft-lock heuristics beyond
-the last-monster count; refusing a trade because the receiver's party is full; a separate execute
-reducer; a confirm that names no revision.
+the last-monster count; refusing a trade because the receiver's party is full; refusing an open, or
+answering a confirm with an error, because the partner is in a battle; a separate execute reducer;
+a confirm that names no revision.
 
 The session row, the open cap and the side and arrival rules: `ARCHITECTURE.md` "Battles, trades
 and the rest", Trade sessions.
@@ -1330,8 +1336,9 @@ changes the worksheet and this entry together.
 
 **Decision.** The battle table is private; participants read it through an owner-scoped
 view. Everything a battle must block checks both battle roles through the shared guards: a
-per-player predicate (movement, guest claims and the other player actions), or, for evolution
-and a trade side, a per-monster one. A battle start keeps what each battler has accepted, in its
+per-player predicate (movement, guest claims, opening and confirming a trade, and the other player
+actions), or, for evolution, a per-monster one; a trade side's offered monsters are asked that one
+too. A battle start keeps what each battler has accepted, in its
 private walk state and sequence guard, and sets a lock allowance of `MAX_INPUTS_IN_FLIGHT` minus
 the moves the battler has accepted that begin after the start, never below 0
 (`game_core::lock_allowance`). During the battle `enqueue_move` admits that many more inputs, each
@@ -2064,8 +2071,11 @@ on the pad the D-pad or the stick moves and A presses, while B and Start do noth
 while the terminal opens, closes, arms or disarms its confirm step acts only once released and
 pressed again. Escape is routed ahead of every view, so no view can trap it (an Escape that ends an
 IME composition is the IME's); text-entry views shield their fields from the other keys'
-accelerators. Each view keeps its state in a pure model with a thin DOM view. Accessibility metadata
-for every overlay is one total record. A status condition is named by text, never by colour alone.
+accelerators. Each view keeps its state in a pure model with a thin DOM view; the views of the
+battle are exceptions, `TacticsBattle` and `DeployPanel` each holding its mode and cursor itself,
+`TacticsBattle` beside pure models for its rows and targets. Accessibility metadata for every
+overlay is one total record.
+A status condition is named by text, never by colour alone.
 All UI strings come from a total typed catalog (`en` and `fr`): a lookup throws on a missing key,
 and switching to an unregistered locale throws. One whole-tree scan holds that no non-test client
 file writes a raw string to a text sink; its sink floor only proves the scan still sees the tree,
@@ -2288,6 +2298,37 @@ customers are refused).
 
 The candidate rule and each reducer's range check: `ARCHITECTURE.md` "server-module: the
 authority", Battles, trades and the rest (Reach).
+
+## A new state of a screen or of the tactical shell answers a button in a function named for it; the arms already built are not reshaped
+
+**Decision.** A phase a screen gains answers its buttons in a function of the screen's file, named
+for the phase, returning what `act` returns; its arm in `onButton` is the one line that calls it. A
+screen whose states are optional fields takes a field, a step function and one line ahead of the
+rest, as `gateStep` is. In `TacticsBattle` a new mode's answer to an input, where it is more than an
+assignment, is a private method named for the input and the mode, as `#confirmMove` is. Six places
+there need a new mode or root row and the compiler asks for none: `#chooseRoot`; `#confirmAim`,
+`#pointToInner` and the revalidation of `#frame`; its overlays and panel. A slice that adds a mode
+writes its own block in each chain and leaves each stating what is left (`mode.kind satisfies …`);
+one that offers a root row with no case leaves `#chooseRoot` total over `MenuRowId`; one that adds a
+Social phase states `phase.kind satisfies 'sheet'`, as the last block of `socialScreen.onButton`
+takes any phase with a sheet's fields. The arms already built stay as they are.
+
+**Why.** A press here spends what a player cannot take back: an evolution, a forfeit, a live plan
+sent. The handlers answer those presses rightly, and a function for each built arm would make them
+no easier to add to. The next state needs a place a reader finds and a compiler that names what it
+lacks: a function written with the state, and a line where a chain would take it silently.
+
+**Rules out.** A function for each built arm. A record keyed by phase or mode: it needs a cast at
+the call, or a form harder to read than the switch. A shared Yes / No step: each prompt still
+branches on its answer. A pure model of the shell's mode, or of a sub-list one screen shows: a
+second description of branches with one caller. A switch in place of the shell's three chains as a
+reshape of its own: a wrong branch there sends a plan or drops a target. A frame or an overlay for a
+phase, as "The Monsters action sheet is one corner-anchored ContextSheet; Summary is a page in the
+frame" and "Context stack ownership" already rule.
+
+It amends "Client UI: virtual buttons, one context stack, one overlay frame", whose rule that a view
+keeps its state in a pure model now excepts the views of the battle. Scores and measurements: the
+plan `client-screens.md` under `docs/refactors/`, kept in history at `25772808`.
 
 ## The battle frame has one owner per tactical phase
 
@@ -2743,15 +2784,18 @@ The rule, the scores, the measurements and their conditions: `docs/local-play.md
 
 ## The Steam overlay's state comes from Steam's callback, through the project's own build of the binding
 
-**Decision.** The Electron app is to learn that Steam's overlay opened or closed from Steam's own callback,
+**Decision.** The Electron app learns that Steam's overlay opened or closed from Steam's own callback,
 `GameOverlayActivated`, through a build of `steamworks.js` the project makes itself: the binding's source at
 commit `fa6c6af` (its release 0.4.0) with one patch kept in this repository (`desktop/electron/steamworks/`).
 That build is the binary the app loads on Linux x64 and Windows x64 (`just desktop-steamworks`, which
-`just desktop-build` runs); the app registers no callback yet and reads no overlay state. The patch adds that
+`just desktop-build` runs). The patch adds that
 callback to the binding's list and makes two faults harmless: the callback pump does nothing while the binding
 holds no Steam client, and the closure that reports the floating keyboard's dismissal ignores a receiver that
-has gone. The app is to register the callback after every successful start of Steam, the one its sign-in makes
-after a failed ticket included, and to take the overlay as closed whenever it has no callback or no Steam. CI
+has gone. The app registers the callback after every successful start of Steam, the one its sign-in makes
+after a failed ticket included, and says closed at every start, so a start with no callback or no Steam reads
+closed (`desktop/electron/src/steam.ts` `initSteam`). The state is `overlaySignal.ts`'s; each window's preload
+answers the bridge's `overlayOpen()` from it, and as closed once a key or pointer press reaches the page, until
+the next report of open (`client/src/platform/overlay.ts` `watchOverlay`). CI
 builds the binding with cargo on a Windows runner and a Linux runner, from the pinned source and the binding's
 own lock file, and loads each build with no Steam client running, as the app's main process would.
 `cargo audit` checks that lock file with two `serde_json` advisories ignored: both need JSON text to be
@@ -2759,22 +2803,23 @@ parsed, and the binding parses none. On those two systems the published npm bina
 and a build that fails leaves the app with no Steam binding, never with the published one; macOS keeps the
 published binary. The project updates it: the patch is rebased when the binding releases, and dropped for the
 published binary once a release carries the callback and both fixes. The Steam stand-in of the desktop
-end-to-end run keeps the binding's shape and is to gain the callback's registration, forgotten at each
+end-to-end run keeps the binding's shape, the callback's registration included, forgotten at each
 `init`, as the binding does.
 
 **Why.** A held direction keeps the character walking while the overlay is open: the page gets no `blur` and no
 `keyup`, and nothing Electron or the page reports changes with the overlay. While registered on the running
 client, Steam's callback reported every opening and closing seen on Windows (2026-12-26) across three builds,
-by key, click and API and for Steam's floating keyboard; the build chosen here reported four, all by key, and
-its keyboard fix was never run. The window messages Steam's overlay sends tell the two apart as well, but
-missed one closing of 20, exist on Windows only and are nothing Valve documents. With the published binary, or
-with the callback alone added, the process aborts when Steam is started again after Steam has gone (a script
-under Node on Windows) and when the callback pump runs with no client (the same on Linux); neither was tried in
-the app, where that process is the main one, which also hosts the player's world. Five designs were scored by a
-rule whose weights were fixed before any scoring; this one was proposed by an earlier judge, then built, run
-and scored by another. It is first, narrowly: 85 of 105 against 81 for a native module of the project's own
-over the crate the Tauri app pins, whose native code and sign-in ticket path would all be the project's to
-write and keep. The lead is one step on one criterion. No build ran beside Steam outside Windows.
+by key, click and API and for Steam's floating keyboard; the build chosen here reported four in the probe and
+more in the app (2026-12-27), all by key, and its keyboard fix was never run. The window messages Steam's
+overlay sends tell the two apart as well, but missed one closing of 20, exist on Windows only and are nothing
+Valve documents. With the published binary, or with the callback alone added, the process aborts when Steam is
+started again after Steam has gone (a script under Node on Windows) and when the callback pump runs with no
+client (the same on Linux); neither was tried in the app, where that process is the main one, which also hosts
+the player's world. Five designs were scored by a rule whose weights were fixed before any scoring; this one
+was proposed by an earlier judge, then built, run and scored by another. It is first, narrowly: 85 of 105
+against 81 for a native module of the project's own over the crate the Tauri app pins, whose native code and
+sign-in ticket path would all be the project's to write and keep. The lead is one step on one criterion. No
+build ran beside Steam outside Windows.
 
 **Rules out.** Reading the overlay's state from window messages, from focus or visibility events, or from a
 polled Steam call; shipping the published binary, or the callback without the two fixes, on Windows or Linux; a
@@ -2846,7 +2891,10 @@ nothing until whoever listens at the host's port has answered with the world's p
 a new nonce with its private one, and nothing once the child has exited. The shell opens the page
 only after that and a ping that came back through the gate, and stops the child when the page's
 window closes or the app quits; a host an earlier run left behind is stopped only when the process
-holding the recorded pid has the recorded executable and start time. The gate's rules are TypeScript
+holding the recorded pid has the recorded executable and start time. A stop begins the gate's close
+and sends the host SIGTERM in the same turn and waits for the gate last, and a `close()` during an
+opening sends a running host SIGTERM at once, so a gate that never finishes closing, or a main
+process that runs no further turn, leaves a host that was signalled. The gate's rules are TypeScript
 in Electron's main process, not functions of `desktop/shell-core`.
 
 **Why.** The host answers every origin and keeps no list of issuers: handed a token that names any
@@ -4655,3 +4703,21 @@ store.
 world's gate says only that the account check failed when Steam is not running. No run has had a
 world redeem a ticket the shell got: a module refuses a check address on loopback. The Tauri shell
 has no such verb.
+
+## A desktop spec quits an app that may host a world from a turn of the app's own loop, never with Playwright's `close()`
+
+**Decision.** The end-to-end specs quit such an app through `quitApp` (`desktop/e2e/quit.ts`), which
+asks with `setImmediate(() => app.quit())` inside `app.evaluate`; they never call
+`electronApplication.close()` on it.
+
+**Why.** `close()` runs `app.quit()` through the Node inspector, which V8 can deliver as an interrupt
+nested in whatever JavaScript the main process is running. Inside the read callback of a socket the
+world's gate holds, the quit destroys that socket, and Node throws a `RangeError` out of a libuv
+callback. Electron shows a modal error box, the main process runs no JavaScript again, and killing it
+leaves the host running. A player's quit (menu, window close, SIGTERM) arrives as a task of the
+loop, not between that callback's check of the socket and its use of the answer.
+
+**Rules out.** A retry, a longer limit, or killing what is left before the check (each hides a left
+host); keeping `close()` and catching the box (the main process is already dead to JavaScript). The
+specs that still call `close()` (`electronDriver.ts`, `shell.spec.ts`, `steam.spec.ts`) host no
+world; one that comes to open a world moves to `quitApp` first.

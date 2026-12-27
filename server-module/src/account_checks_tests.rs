@@ -2606,6 +2606,7 @@ mod character_move {
             tile_y: 9,
             facing: Direction::West,
             ready_at_ms: 0,
+            tile_slot_start_ms: 0,
         }
     }
 
@@ -2832,6 +2833,7 @@ mod character_move {
             run_open: false,
             event_debt: 0,
             event_debt_at_ms: 0,
+            tile_slot_start_ms: 0,
         }
     }
 
@@ -4258,6 +4260,7 @@ mod character_move {
                 tile_y: 15,
                 facing: Direction::North,
                 ready_at_ms: 0,
+                tile_slot_start_ms: 0,
             }]),
             "the live position, under the caller alone"
         );

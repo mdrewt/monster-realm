@@ -36,7 +36,7 @@ netcode deterministically without a browser.
 | `evals/` | Node checks run by `just eval` (`evals/run.mjs`), with baselines in `evals/baselines/`. |
 | `scripts/` | Commit-message and secret checks, playtest verifiers, the smoke-republish script. |
 | `ops/` | Deployment recipes: `observability/` (self-hosted monitoring stack) and `auth/` (the OIDC issuer). |
-| `desktop/` | The desktop shells, which host the unchanged client bundle: `shell-core` (the rules a shell enforces on its windows, schemes and bridge, a Rust crate with its vectors; `official_document` judges the official server's address and database), `shell-core-wasm` (that crate for Node), `launcher/` (the address form, the world entry and, in the Electron app, the list of the player's own worlds and the official server's entry, `officialEntry.ts`, over the bridge's `official.offered()` and `official.open()`; `padKeys.ts` moves the focus and presses the page's controls from a pad, read through the client's `GamepadSource` with the default pad table once per frame and only while the launcher's window has the focus: Up and Down are the pages' arrow keys, Left and Right step through every shown, enabled control, A presses the focused control as it is let go, B is Escape as it is let go, and a world's Delete button answers the pad with a line and no box), `electron/` (the Electron app, which in a build that names an official server (`MR_OFFICIAL_URI`, `_DB`, `_ISSUER`, `_CLIENT_ID`; `build.mjs`) signs its player in there through Steam from the main process (`steam.ts`, `steamTicket.ts`) and hands the official game page the account token through the bridge's `accountToken` verb; in a build that names an account service for worlds (`MR_WORLD_ISSUER`, `MR_WORLD_CLIENT_ID`) the same sign-in gets the page of any other world that world's one-use ticket through the `worldTicket` verb, asked under the name the main process authenticated the world by (`bridgeHandlers.ts` `worldTicketName`, `worldTicketHandler`); it also creates, upgrades and deletes the player's worlds, each a directory with its data, keys and owner token, and starts a world's bundled host behind its host gate, and lets a listed world's page send telemetry only where its player turned that on; its build embeds the server module it is given by hash. Each listed world also has a key and certificate in `tls/`, beside `data/` (`worldCert.ts`), and is told its `spki:` name (`worlds.ts` `nameWorld`); the gate's `listenBeyond` serves TLS 1.3 and the client page beyond loopback for a world its host opened to friends (`openToFriends.ts`), under connection caps, and answers the world's door at `/v1/door` itself (`worldDoor.ts`); a world with a fingerprint runs in a session partition pinned to it (`tlsPin.ts`), and its door is knocked at first (`worldDoor.ts` `knock`). The standalone server command (`serverCli.ts` over `server.ts`) runs those hosting modules under plain Node with no window: create, start, backup and restore, with a world's own certificate, one its host gives, or one it obtains and renews for a domain or a public IPv4 address from a certificate authority (`acme.ts`, an ACME client of its own; the world is then told its `dns:` or `ip:` name beside its `spki:` one); its build bundles it apart from the app, and `just server-package` puts it together with the module, the host binary and the client page (`docs/hosting.md`). On Linux x64 and Windows x64 the Steam binding the app loads is the project's own build of `steamworks.js`: `electron/steamworks/` holds the pinned commit, the one patch and the scripts that build it and put it over the npm package's binary (`binding.mjs`; `just desktop-steamworks`, which `just desktop-build` runs) and that load it with no Steam client running (`check.mjs`; `just desktop-steamworks-check`)), `tauri/` (the Tauri app, a Cargo workspace of its own), `e2e/` (the shell spec against a driver per shell, and the bundled host's, the worlds', the pin's and the friends specs against the Electron app, the Steam sign-in spec against the Electron app, the pad spec against the Electron app with a mocked pad, and the server spec and the ACME spec, which orders from Pebble (a test certificate authority), against the built server package run by plain `node`). Its own npm package and lock file. See `docs/refactors/desktop-shells.md`. |
+| `desktop/` | The desktop shells, which host the unchanged client bundle: `shell-core` (the rules a shell enforces on its windows, schemes and bridge, a Rust crate with its vectors; `official_document` judges the official server's address and database), `shell-core-wasm` (that crate for Node), `launcher/` (the address form, the world entry and, in the Electron app, the list of the player's own worlds and the official server's entry, `officialEntry.ts`, over the bridge's `official.offered()` and `official.open()`; `padKeys.ts` moves the focus and presses the page's controls from a pad, read through the client's `GamepadSource` with the default pad table once per frame and only while the launcher's window has the focus and Steam's overlay is closed: Up and Down are the pages' arrow keys, Left and Right step through every shown, enabled control, A presses the focused control as it is let go, B is Escape as it is let go, and a world's Delete button answers the pad with a line and no box), `electron/` (the Electron app, which in a build that names an official server (`MR_OFFICIAL_URI`, `_DB`, `_ISSUER`, `_CLIENT_ID`; `build.mjs`) signs its player in there through Steam from the main process (`steam.ts`, `steamTicket.ts`) and hands the official game page the account token through the bridge's `accountToken` verb; in a build that names an account service for worlds (`MR_WORLD_ISSUER`, `MR_WORLD_CLIENT_ID`) the same sign-in gets the page of any other world that world's one-use ticket through the `worldTicket` verb, asked under the name the main process authenticated the world by (`bridgeHandlers.ts` `worldTicketName`, `worldTicketHandler`); it also creates, upgrades and deletes the player's worlds, each a directory with its data, keys and owner token, and starts a world's bundled host behind its host gate, and lets a listed world's page send telemetry only where its player turned that on; its build embeds the server module it is given by hash. Each listed world also has a key and certificate in `tls/`, beside `data/` (`worldCert.ts`), and is told its `spki:` name (`worlds.ts` `nameWorld`); the gate's `listenBeyond` serves TLS 1.3 and the client page beyond loopback for a world its host opened to friends (`openToFriends.ts`), under connection caps, and answers the world's door at `/v1/door` itself (`worldDoor.ts`); a world with a fingerprint runs in a session partition pinned to it (`tlsPin.ts`), and its door is knocked at first (`worldDoor.ts` `knock`). The standalone server command (`serverCli.ts` over `server.ts`) runs those hosting modules under plain Node with no window: create, start, backup and restore, with a world's own certificate, one its host gives, or one it obtains and renews for a domain or a public IPv4 address from a certificate authority (`acme.ts`, an ACME client of its own; the world is then told its `dns:` or `ip:` name beside its `spki:` one); its build bundles it apart from the app, and `just server-package` puts it together with the module, the host binary and the client page (`docs/hosting.md`). On Linux x64 and Windows x64 the Steam binding the app loads is the project's own build of `steamworks.js`: `electron/steamworks/` holds the pinned commit, the one patch and the scripts that build it and put it over the npm package's binary (`binding.mjs`; `just desktop-steamworks`, which `just desktop-build` runs) and that load it with no Steam client running (`check.mjs`; `just desktop-steamworks-check`). The app registers for that build's `GameOverlayActivated` after every start of Steam (`steam.ts` `initSteam`); `overlaySignal.ts` keeps the one state, a window gets it in its arguments when it is created (`windows.ts`) and as a message on `mr:overlay` at every report, and each preload answers the bridge's `overlayOpen()` from the newest), `tauri/` (the Tauri app, a Cargo workspace of its own), `e2e/` (the shell spec against a driver per shell, and the bundled host's, the worlds', the pin's and the friends specs against the Electron app, the Steam sign-in spec against the Electron app, the pad spec against the Electron app with a mocked pad, the overlay spec against the Electron app with the Steam stand-in reporting the overlay, and the server spec and the ACME spec, which orders from Pebble (a test certificate authority), against the built server package run by plain `node`). Its own npm package and lock file. See `docs/refactors/desktop-shells.md`. |
 | `vendor/` | The crates.io packages of `spacetimedb` and `spacetimedb-bindings-sys` at the pinned version, patched in `#[cfg]` attributes (`native-host.patch`) and wired by the root `[patch.crates-io]`; not workspace members. `PRISTINE.sha256` records the published files. See `vendor/README.md`. |
 
 The Cargo workspace (`Cargo.toml`) has seven members: `game-core`, `client-wasm`,
@@ -195,7 +195,7 @@ onto the row it describes.
 
 ## client-wasm: the prediction boundary
 
-`client-wasm/src/lib.rs` exports six families. Movement prediction: `apply_move`,
+`client-wasm/src/lib.rs` exports these families. Movement prediction: `apply_move`,
 `predict_move`, `predict_tick`. Zone maps: `set_active_zone`, `zone_map`, `terrain_kinds`.
 Rule lookups the screens read: `evolution_eligibility`, `interact_candidates_coded`,
 `care_remaining_ms`. The tactical battle rules, wrapped for the client by
@@ -208,7 +208,11 @@ tests call directly: `tactics_golden`. Constant accessors: `step_ms`,
 `party_size`, `party_slot_none`, `talk_range`, `max_trade_monsters_per_side`,
 `protocol_version`, `min_client_protocol`, `content_version`, `leaderboard_top_k`, `deletion_grace_ms_default` (returned as a JS `BigInt`). The ladder order: `ladder_sorted` (the indices of the client's profile rows in `game_core::ladder_order`). The dated move rule: `apply_move_dated` (a move applied and dated after the
 character's previous slot, `game_core::apply_move_dated`; it throws `"too early"`), with
-`next_slot`, `next_held_slot` and the timings `turn_ms`, `allow_ms`, `too_early_ms`. Values cross the boundary as
+`next_slot`, `next_held_slot` and the timings `turn_ms`, `allow_ms`, `too_early_ms`, `held_ttl_ms`. The encounter
+countdown as a client reads it: `predicted_stop` (where a wild battle starts if the server accepts
+the pending inputs), `stop_owed` (whether the battle of the step that reached the row's tile is
+still to start), `stop_bound` (the tile a watcher draws no continued step from) and the constant
+`encounter_horizon`. Values cross the boundary as
 serde values (`serde-wasm-bindgen`). The
 module parses zone maps once per instance and caches the active zone's tile map
 until `set_active_zone` changes it. The parity evals (`prediction-parity`,
@@ -424,11 +428,23 @@ its slot runs and `Idle` from its end, and the slot's start as `move_started_at_
 start counts the moves that start after it (`game_core::future_slots`). The range and reach
 checks and the position a disconnect saves read the
 private tile (`guards::standing`; a row that holds no walk state yet, as one seeded by
-`seed_intent`, reads as the `character` row); a range-gated action is refused `"moving"` while a party's
-latest slot starts more than `EFFECT_LEAD_MS` ahead or it owes a warp or an encounter countdown; and
-`last_position.ready_at_ms` carries the latest slot's end into the next join, whose first move
-is dated no earlier. The measurements: `docs/remote-timeline.md`, "Applied at accept: measured,
-in use" and "The cadence sender: measured, in use".
+`seed_intent`, reads as the `character` row). A character's own reach (a shop, a heal location, an
+NPC talk and its steps) is refused `"moving"` while its latest slot, of any kind, starts more than
+`EFFECT_LEAD_MS` ahead or it owes a warp or an encounter countdown (`guards::standing_for_reach`).
+An action one player aims at another (a PvP challenge, a trade session) judges range before
+movement, on both private tiles, so a caller out of range is refused on range whatever either walk
+is doing; in range it is refused `"moving"` while either character's tile is ahead of the present: the slot
+of the latest move that changed its tile (`move_intent.tile_slot_start_ms`) starts more than
+`EFFECT_LEAD_MS` ahead, or it owes a warp or a countdown (`guards::either_tile_is_early`). Turns,
+bumps and jumps in place leave that column alone, so they never make a standing character count as
+moving to another player. The tick's live-conversation check (`movement::conversation_is_live`)
+keeps a conversation only while the owner is in the NPC's zone and either the owner's tile is ahead
+of the present on the same test or the owner stands in talk range. `last_position.ready_at_ms`
+carries the latest slot's end into the next join, whose first move is dated no earlier, and
+`last_position.tile_slot_start_ms` carries the tile time, so after a rejoin another player's action
+still sees an unarrived step, and turns made before the disconnect add nothing to it. The
+measurements: `docs/remote-timeline.md`, "Applied at accept: measured, in use" and "The cadence
+sender: measured, in use".
 
 A change in a character's input is also published when it is accepted, as one
 row of the public event table `move_event` (`entity_id`, `zone_id`, `seq`, `kind`, `dir`,
@@ -572,7 +588,13 @@ row is an NPC. Should a player character ever lack one, the row is created from 
   edit advances the row's revision and clears both confirms. `confirm_trade_session`
   names the revision it reviewed; the confirm that completes the pair re-checks both
   sides on live rows and executes the swap in the same call (monsters arrive in the
-  receiver's lowest free party slots, then Storage). A side's assets are locked only
+  receiver's lowest free party slots, then Storage). A player in an ongoing battle
+  (`guards::is_in_ongoing_battle`) is refused both the open and the confirm, and may still
+  edit or cancel; the confirm's stale-revision refusal, its reset over a changed monster and
+  the caller's own side check answer first. A partner's battle changes nothing about an open
+  or a first confirm. The confirm that would complete the pair while the other side is in a
+  battle takes the path of any failure on that side: it clears that side's confirm, records
+  the caller's, logs the reason, moves nothing and answers Ok. A side's assets are locked only
   while that side is confirmed; an offered monster that is boxed, faints or changes owner
   deletes the session at the monster write (`monster_mgmt::update_monster_synced`),
   and so do a disconnect and a cancel. The two participants read the row through
@@ -1668,11 +1690,14 @@ accelerator, and hands what is left to the router at the world. `handleKeyUp` re
 the key's hold and routes its release. `pollPad` reads the pad once per frame: it works the session
 terminal while that is up, feeds a waiting Pad cell of Controls, and otherwise routes the pad's
 edges and then its accelerators. Before any of that it asks the pad's gate (`input/padGate.ts`)
-whether the pad is elsewhere. In the desktop shell the gate's reason is a window that does not have
-the focus (`document.hasFocus()`): the frame that finds it so lets go of everything held and sends
-the owed release, and each later such frame reads the pad and lets it go, so no press made
-meanwhile acts and a button still down when the focus returns acts only once released and pressed
-again. A browser tab's gate has no reason. `padWindowFocused` is what the window gaining the focus
+whether the pad is elsewhere. In the desktop shell one reason is a window that does not have
+the focus (`document.hasFocus()`); the other, wherever the shell bridge has the verb, is the
+shell's overlay being open (`platform/overlay.ts` `overlayOpen`, which reads the bridge's
+`overlayOpen()` and takes a missing verb, a throw and every answer but `true` as closed). The
+frame that finds a reason lets go of everything held and sends the owed release, and each later
+such frame reads the pad and lets it go, so no press made meanwhile acts and a button still down
+when the reason ends acts only once released and pressed again. A browser tab has no bridge, so
+its gate never holds. `padWindowFocused` is what the window gaining the focus
 does: in the desktop shell it lets go of everything held, because a covered or minimised window
 runs no frames and no poll saw the pad meanwhile; in a browser it does nothing. `pointerPress` and `pointerTop` are the pointer source's press
 path and what a click can reach. `routeCtx` builds what the router needs to know from the stack,
@@ -2289,7 +2314,11 @@ stick moves over the terminal's buttons, A presses the focused one, and every ot
 `input/padGate.ts` is the pad's gate: a window builds one over the reasons the pad may be
 elsewhere, each a `() => boolean`, and asks it once per frame whether any holds and whether that
 has just begun. It is pure and imports nothing; the game (`shell/input.ts` `pollPad`) and the
-desktop launcher (`desktop/launcher/src/padKeys.ts`) each build their own.
+desktop launcher (`desktop/launcher/src/padKeys.ts`) each build their own. Both hold the shell's
+overlay as a reason (`platform/overlay.ts`): `overlayReason` reads a bridge's `overlayOpen`, and
+`watchOverlay` is what a desktop preload answers that verb with, from the state its window was
+created with, the shell's messages, and the page's own key and pointer presses, which close it
+until the shell next says it opened.
 A hint-bar chip presses its button. The mouse hovering a row moves the cursor there. All three
 hand button edges to `input/router.ts`, which decides walking, menu navigation or a screen button
 from the context on top. Two clicks skip the router: a main-menu row (the menu's own pick) and the

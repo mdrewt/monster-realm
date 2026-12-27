@@ -11,12 +11,12 @@ import {
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { _electron, type ElectronApplication, expect, type Page, test } from '@playwright/test';
 import { t } from '../../client/src/ui/i18n/resolver';
 import { shellDriver } from './driver';
+import { commandLine, endAll, processesHolding, quit as sharedQuit } from './quit';
 
 // pad.spec.ts: the Electron app played with a gamepad alone, from the launcher's world list into a
 // world and its main menu. The pad is a fake: an own `navigator.getGamepads` in every page of the
@@ -24,7 +24,8 @@ import { shellDriver } from './driver';
 // files under the user-data directory and /proc.
 //
 // The worlds are created in earlier launches, with the keyboard. Every wait polls a predicate with
-// a bound. `afterEach` ends only processes that hold this file's own root. Linux only (/proc).
+// a bound. `afterEach` ends only processes that hold this file's own root, and fails when an app
+// had to be ended by force or left a process. Linux only (/proc).
 
 test.skip(shellDriver().shell !== 'electron', 'worlds are kept by the Electron app only');
 test.skip(process.platform !== 'linux', 'the processes are read from /proc');
@@ -51,8 +52,6 @@ const WINDOW_MS = 45_000;
 const PUBLISH_MS = 120_000;
 /** How long a join, or the admission after it, may take to show. */
 const JOIN_MS = 30_000;
-/** How long an app may take to quit before it is ended by force. */
-const QUIT_MS = 20_000;
 /** How long a process that was told to stop may take to be gone. */
 const GONE_MS = 15_000;
 /** How long a page is watched for an effect that must not come. */
@@ -99,27 +98,6 @@ function standaloneBinary(): string {
     .find((l) => l.startsWith(pathKey));
   if (line === undefined) throw new Error('`spacetime --version` prints no path');
   return join(dirname(line.slice(pathKey.length).trim()), 'spacetimedb-standalone');
-}
-
-function commandLine(pid: number): string[] {
-  try {
-    return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
-  } catch {
-    // A process that ended, or one this user may not read.
-    return [];
-  }
-}
-
-/** Every process whose command line holds `text`. */
-function processesHolding(text: string): number[] {
-  return readdirSync('/proc')
-    .filter((name) => /^\d+$/.test(name))
-    .map(Number)
-    .filter((pid) => commandLine(pid).some((arg) => arg.includes(text)));
-}
-
-function hasExited(child: ChildProcess): boolean {
-  return child.exitCode !== null || child.signalCode !== null;
 }
 
 function removeDir(dir: string): void {
@@ -188,26 +166,8 @@ async function startApp(userDataDir: string): Promise<RunningApp> {
   return running;
 }
 
-/** Quit the app; end it by force when it does not quit. */
-async function quitApp({ app, main }: RunningApp): Promise<void> {
-  if (hasExited(main)) return;
-  await Promise.race([
-    app.close().catch(() => undefined),
-    sleep(QUIT_MS, undefined, { ref: false }),
-  ]);
-  if (!hasExited(main)) main.kill('SIGKILL');
-}
-
 /** Quit the app and wait until it and every host it started are gone. */
-async function quit(running: RunningApp): Promise<void> {
-  await quitApp(running);
-  await expect
-    .poll(() => processesHolding(running.userDataDir), {
-      message: 'the app and its hosts are gone after a quit',
-      timeout: GONE_MS,
-    })
-    .toEqual([]);
-}
+const quit = (running: RunningApp): Promise<void> => sharedQuit(running, GONE_MS);
 
 function pagesAt({ app }: RunningApp, origin: string): Page[] {
   return app.windows().filter((page) => !page.isClosed() && page.url().startsWith(`${origin}/`));
@@ -411,22 +371,7 @@ test.beforeAll(() => {
   symlinkSync(standaloneBinary(), HOST_BINARY);
 });
 
-test.afterEach(async () => {
-  for (const running of launched.splice(0)) await quitApp(running);
-  const left = (): number[] => processesHolding(testRoot());
-  try {
-    await expect.poll(left, { timeout: GONE_MS }).toEqual([]);
-  } catch {
-    for (const pid of left()) {
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
-      }
-    }
-    await expect.poll(left, { timeout: GONE_MS }).toEqual([]);
-  }
-});
+test.afterEach(() => endAll(launched, testRoot(), GONE_MS));
 
 test.afterAll(() => {
   if (root !== undefined) removeDir(root);

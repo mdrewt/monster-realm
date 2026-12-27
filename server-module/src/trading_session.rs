@@ -15,10 +15,10 @@
 
 use crate::economy::{grant_currency, spend_currency, wallet_balance};
 use crate::guards::{
-    characters_in_interact_range, either_is_moving, escrowed_currency_amount, escrowed_item_qty,
-    json_escape, log_reject, offers_of, reject_if_in_battle, reject_if_monster_in_trade,
-    session_lists_monster, session_locked_currency, session_locked_item_qty, sessions_of,
-    ERR_MOVING,
+    characters_in_interact_range, either_tile_is_early, escrowed_currency_amount,
+    escrowed_item_qty, is_in_ongoing_battle, json_escape, log_reject, offers_of,
+    reject_if_in_battle, reject_if_monster_in_trade, session_lists_monster,
+    session_locked_currency, session_locked_item_qty, sessions_of, ERR_MOVING,
 };
 use crate::inventory::{consume_n, grant_item, item_count};
 use crate::marshal::{now_ms, pub_from_monster};
@@ -250,6 +250,9 @@ pub(crate) const ERR_NOT_JOINED: &str = "not joined";
 pub(crate) const ERR_PARTNER_NOT_JOINED: &str = "that player is not a joined player";
 /// Another zone, too far apart, and either character row missing.
 pub(crate) const ERR_OUT_OF_RANGE: &str = "that player is not close enough to trade";
+/// The refusal for a caller in an ongoing battle, of either kind and in either role. For the
+/// other side it is the logged reason only, never an answer.
+pub(crate) const ERR_IN_BATTLE: &str = "cannot trade during an ongoing battle";
 /// Every failure after both sides passed their checks. Fixed text: the
 /// underlying message could describe the other participant's rows.
 pub(crate) const ERR_EXECUTE_FAILED: &str = "trade could not be completed";
@@ -957,12 +960,15 @@ fn read_side(
 
 /// Open a blank trade session with `partner`, face to face.
 ///
-/// In order: the caller is admitted; the caller is joined; the caller is not deletion-gated; `partner`
-/// is joined; both characters stand within interact range (one refusal for
-/// another zone, too far and a missing character); the session-open rule
+/// In order: the caller is admitted; the caller is joined; the caller is not deletion-gated; the
+/// caller is in no ongoing battle (ahead of everything about `partner`, so that refusal is the
+/// same whoever is named); `partner` is joined; both characters stand within interact range (one
+/// refusal for another zone, too far and a missing character); neither character's tile is ahead
+/// of the present (`guards::either_tile_is_early`, refused `"moving"`); the session-open rule
 /// (not oneself, no session with this player yet, fewer than
 /// `MAX_OPEN_TRADE_SESSIONS` opened by the caller). Nothing of `partner`'s
-/// account, wallet, inventory, monsters or sessions is read.
+/// account, wallet, inventory, monsters, sessions or battles is read: a partner in a
+/// battle gets the session as any other does.
 #[spacetimedb::reducer]
 pub fn open_trade_session(ctx: &ReducerContext, partner: Identity) -> Result<(), String> {
     crate::access::require_admitted(ctx, "open_trade_session")?;
@@ -971,14 +977,17 @@ pub fn open_trade_session(ctx: &ReducerContext, partner: Identity) -> Result<(),
         return reject("open_trade_session", me, ERR_NOT_JOINED);
     }
     crate::guards::require_not_deleting(ctx, "open_trade_session")?;
+    if is_in_ongoing_battle(ctx, me) {
+        return reject("open_trade_session", me, ERR_IN_BATTLE);
+    }
     if ctx.db.player().identity().find(partner).is_none() {
         return reject("open_trade_session", me, ERR_PARTNER_NOT_JOINED);
     }
-    if either_is_moving(ctx, me, partner) {
-        return reject("open_trade_session", me, ERR_MOVING);
-    }
     if !characters_in_interact_range(ctx, me, partner) {
         return reject("open_trade_session", me, ERR_OUT_OF_RANGE);
+    }
+    if either_tile_is_early(ctx, me, partner) {
+        return reject("open_trade_session", me, ERR_MOVING);
     }
     let mine: Vec<(Identity, Identity)> = sessions_of(ctx, me)
         .map(|s| (s.opener, s.partner))
@@ -1083,12 +1092,15 @@ pub fn set_trade_offer(
 ///    review snapshot (or has none): the snapshot and card are refreshed, the
 ///    revision advances, both confirms clear and nothing is confirmed;
 /// 5. the caller's own side check, refused with the caller's own reason;
-/// 6. the other side not yet confirmed: the caller's confirm is recorded;
-/// 7. otherwise the other side's check runs too. If it alone fails, its
-///    confirm is cleared, the caller's is recorded, nothing moves and the call
-///    succeeds: the caller is never told why. If both pass, the session, its
-///    snapshots and its schedule row are deleted and the swap is applied —
-///    monsters to the receiver's lowest free party slots, then Storage.
+/// 6. a caller in an ongoing battle is refused: a monster received then would join
+///    the party that decides whether they are whited out;
+/// 7. the other side not yet confirmed: the caller's confirm is recorded;
+/// 8. otherwise the other side's check runs too, and then whether that player is in an
+///    ongoing battle. If either stands in the way, that side's confirm is cleared,
+///    the caller's is recorded, nothing moves and the call succeeds: the caller is
+///    never told why. If neither does, the session, its snapshots and its schedule
+///    row are deleted and the swap is applied — monsters to the receiver's lowest
+///    free party slots, then Storage.
 #[spacetimedb::reducer]
 pub fn confirm_trade_session(
     ctx: &ReducerContext,
@@ -1136,6 +1148,9 @@ pub fn confirm_trade_session(
     if let Err(e) = own_check {
         return reject("confirm_trade_session", me, e);
     }
+    if is_in_ongoing_battle(ctx, me) {
+        return reject("confirm_trade_session", me, ERR_IN_BATTLE);
+    }
     if !is_confirmed(&session, other) {
         let mut confirmed = session;
         set_confirmed(&mut confirmed, side, true);
@@ -1154,7 +1169,16 @@ pub fn confirm_trade_session(
         // The other side's reason is logged under ITS identity, never returned.
         log_reject("confirm_trade_session", them, &reason.to_string());
     }
-    match judge_execute(own_check, other_check) {
+    let verdict = match judge_execute(own_check, other_check) {
+        // The rule judges the offers; a player's battle is asked here, and held against
+        // the other side exactly as a failed check of its own.
+        ExecuteVerdict::Execute if is_in_ongoing_battle(ctx, them) => {
+            log_reject("confirm_trade_session", them, ERR_IN_BATTLE);
+            ExecuteVerdict::ResetOther
+        }
+        verdict => verdict,
+    };
+    match verdict {
         ExecuteVerdict::RejectCaller(e) => reject("confirm_trade_session", me, e),
         ExecuteVerdict::ResetOther => {
             let mut reset = session;

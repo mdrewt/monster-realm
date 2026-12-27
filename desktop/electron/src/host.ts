@@ -416,8 +416,9 @@ export interface OpeningWorld {
    *  exited unless it outlived both signals (its record is then kept). Never rejects. */
   readonly ended: Promise<void>;
   /** Stop the gate and the host this call started and remove its record; during the opening it
-   *  ends the opening (`opened` rejects with a `WorldRefusal`). Safe to call more than once;
-   *  resolves when `ended` does. */
+   *  ends the opening (`opened` rejects with a `WorldRefusal`). A host that is running has been
+   *  sent SIGTERM by the time this returns, whatever the gate's close still waits on. Safe to
+   *  call more than once; resolves when `ended` does. */
   close(): Promise<void>;
 }
 
@@ -676,19 +677,32 @@ export function openWorld(
     return running.exit !== undefined;
   };
 
+  /** Whether the child has been told to stop. */
+  let signalled = false;
+  /** Tell a child that is running to stop, once. */
+  const signal = (): void => {
+    if (signalled || child === undefined || child.exit !== undefined) return;
+    signalled = true;
+    child.host.kill('SIGTERM');
+  };
+
   const stop = (): Promise<void> => {
     stopping ??= (async () => {
-      await gate?.close().catch(() => undefined);
-      if (child === undefined) return;
-      if (child.exit === undefined) {
-        child.host.kill('SIGTERM');
+      // The gate's close is begun and the host told to stop before anything is awaited: a gate
+      // that never closes, or a process that runs no further turn, leaves a host that was signalled.
+      const gateClosed = (async () => gate?.close())().catch(() => undefined);
+      try {
+        signal();
+        if (child === undefined) return;
         if (!(await exitsSoon(child))) {
           child.host.kill('SIGKILL');
           await exitsSoon(child);
         }
+        // A child that outlived both signals keeps its record, for the next start to stop it.
+        if (child.exit !== undefined) rmSync(recordPath, { force: true });
+      } finally {
+        await gateClosed;
       }
-      // A child that outlived both signals keeps its record, for the next start to stop it.
-      if (child.exit !== undefined) rmSync(recordPath, { force: true });
     })();
     return stopping;
   };
@@ -708,7 +722,7 @@ export function openWorld(
     if (child?.exit !== undefined) throw exitedRefusal(child.exit);
   };
 
-  /** Between two steps: the place where a `close()` during the opening takes effect. */
+  /** Between two steps: the place where a `close()` during the opening ends it. */
   const step = (): void => {
     if (closeAsked) throw new WorldRefusal('the world was closed while it was opening');
   };
@@ -883,6 +897,7 @@ export function openWorld(
     if (steps?.withHost !== undefined) {
       step();
       await inStep(steps.withHost(host));
+      step();
       stillRunning();
     }
 
@@ -890,11 +905,11 @@ export function openWorld(
     const through = await deps
       .get({ address: '127.0.0.1', port: world.port }, '/v1/ping')
       .catch(() => undefined);
+    step();
     if (through?.status !== 200) {
       throw new WorldRefusal('the host did not answer through the gate');
     }
     stillRunning();
-    step();
     return world;
   };
 
@@ -921,7 +936,8 @@ export function openWorld(
       closeAsked = true;
       tellClosed();
       if (stepping) steps?.abort?.();
-      if (!opening) end();
+      if (opening) signal();
+      else end();
       return ended;
     },
   };
