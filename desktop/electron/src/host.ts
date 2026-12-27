@@ -691,16 +691,18 @@ export function openWorld(
       // The gate's close is begun and the host told to stop before anything is awaited: a gate
       // that never closes, or a process that runs no further turn, leaves a host that was signalled.
       const gateClosed = (async () => gate?.close())().catch(() => undefined);
-      signal();
-      if (child !== undefined) {
+      try {
+        signal();
+        if (child === undefined) return;
         if (!(await exitsSoon(child))) {
           child.host.kill('SIGKILL');
           await exitsSoon(child);
         }
         // A child that outlived both signals keeps its record, for the next start to stop it.
         if (child.exit !== undefined) rmSync(recordPath, { force: true });
+      } finally {
+        await gateClosed;
       }
-      await gateClosed;
     })();
     return stopping;
   };
@@ -720,7 +722,7 @@ export function openWorld(
     if (child?.exit !== undefined) throw exitedRefusal(child.exit);
   };
 
-  /** Between two steps: the place where a `close()` during the opening takes effect. */
+  /** Between two steps: the place where a `close()` during the opening ends it. */
   const step = (): void => {
     if (closeAsked) throw new WorldRefusal('the world was closed while it was opening');
   };
