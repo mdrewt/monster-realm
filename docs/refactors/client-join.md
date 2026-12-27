@@ -701,24 +701,26 @@ handler pass it and the clause read it; nothing makes the event write it. A test
   table lists as asserted by no test is, for the rewritten arms, an order against `onReady`, a
   first unknown snapshot that is a reconnect's, a ticket not asked for, and the dev logger: the
   snapshot's join passing it, the gate's claim send not passing it. Slice 1's tester adds the two
-  logger tests before the production edit, because a claim code in the logger is a leaked secret.
-  The unasserted parts of outcomes 6 and 7 are inside the claim arm, which `claimAtGate` keeps
-  statement for statement.
+  logger tests before the production edit: `runJoinStep` rewrites the statement that picks which
+  connection object each send goes through, and a claim code that reached the logger would be a
+  leaked secret. The unasserted parts of outcomes 6 and 7 are inside the claim arm, which
+  `claimAtGate` keeps statement for statement.
 - **Whether `join` reads the gate's answer or keeps its own clause.** It keeps its own question and
   shares one rule. `join()` is the claim flow's join on a link that already applied, and it reads
-  neither the world's rows nor the claim code. It sends where the gate's answer would send
-  nothing: toward a world whose rows say the character moved; toward a world that does not know
-  the identity when a ticket source was given; and for an account build with a code still stored
-  (its one caller asks only once the code is cleared, but the function has no such clause). The
-  clause it does share with the gate, an anonymous connection and a server that needs an account,
-  is the same rule, so both call `needsAccount`.
+  neither the world's rows nor the claim code. It sends a join where the gate's answer would send
+  none: toward a world whose rows say the character moved; toward a world that does not know the
+  identity when a ticket source was given and the last contact did not find that there is no
+  check; and for an account build with a code still stored (its one caller asks only once the
+  code is cleared, but the function has no such clause). The clause it does share with the gate,
+  an anonymous connection and a server that needs an account, is the same rule, so both call
+  `needsAccount`.
 - **Whether `ingestAccount` reads the gate's answer or keeps its own clause.** It keeps its own:
   `shouldRejoinAfterAccountChange` answers a different event (an account row whose deletion was
   cancelled, not a snapshot) from different facts (the row's status before and after). It is
   already pure and has its own truth table.
 - **Whether `attemptBuild`'s chain becomes a switch with no default arm.** No. The chain carries
-  out a decision that is already pure, each kind already has its clause (the two session
-  terminals share one), and a new kind is one more `if` there as it would be one more arm. A
+  out a decision that is already pure, each kind that does not simply build already has its
+  clause, and a new kind is one more `if` there as it would be one more arm. A
   switch would rewrite arms whose order no test asserts: `current` cleared when a session terminal
   follows a live link, and `onSignInFailed` ahead of the build. What the chain lacks is a tie to
   its union: a `ConnectCredential` kind with no clause compiles, falls to `build`, which declines
@@ -748,7 +750,7 @@ handler pass it and the clause read it; nothing makes the event write it. A test
 | What a refused join means | The ownership branch of `attemptJoin`'s catch. |
 | What a settled first contact does | `runFirstContact`. |
 | When a changed account row joins again | `shouldRejoinAfterAccountChange`. |
-| A new kind of credential | A clause of `attemptBuild`'s chain; the tie refuses a kind that has none. |
+| A new kind of credential | A clause of `attemptBuild`'s chain; the tie refuses a kind that has none. A kind that builds joins the tie's list and the guard at the top of `build`. |
 
 ## 6. Slices, in order
 
@@ -778,11 +780,14 @@ and with it this file.
    - Tests, written by a tester before the production edit. `client/src/net/joinGate.test.ts`,
      with no mock and each expected step written by hand: for each step the facts that give it;
      for each fact the pair of cases it flips; and for every two clauses that can both hold, a
-     case that shows which wins (a move over everything; first contact over the account
-     requirement, the join and the claim; the account requirement over the join). It fails until
-     the module exists. In `client/src/net/connection.runtime.test.ts`, two tests that pass at the
-     base: the snapshot's join reaches the `onSend` logger once, and the gate's claim send does not
-     reach it. The suites that already reach the gate stay as they are: `connection.test.ts`,
+     case that shows which wins (a move over the account requirement, the join and the claim;
+     first contact, and the repeated gate, over the same three; the account requirement over the
+     join). It fails until the module exists. In `client/src/net/connection.runtime.test.ts`, two
+     tests that pass at the base: the snapshot's join reaches the `onSend` logger once; and the
+     gate's claim send does not reach it, in a test whose own account row is in the cache before
+     the snapshot, that sees `completeGuestClaim` called once, and that sends one other reducer
+     through `handle.live()` and sees that one reach `onSend`. The tester sees each of the two
+     fail once against a local edit of the handler that is never committed. The suites that already reach the gate stay as they are: `connection.test.ts`,
      `connection.runtime.test.ts`, `connection.conversationCoalesce.test.ts`,
      `main.protocolCheck.test.ts` and `main.targetKindGate.test.ts`; through a page,
      `client/e2e/signin-gate.spec.ts`, `client/e2e/local-identity.spec.ts` and the desktop specs
@@ -814,9 +819,9 @@ and with it this file.
 - **The own account row as a fact, or a step each for the claim's send and its wait** (section 4).
 - **A pure route for `attemptJoin`'s refusal** (5.3).
 - **A default arm that carries a step out.** A step with no case must fail to compile, never fall
-  to an arm. The tie is `step satisfies never;` after the switch, as the section asks; the shell's
-  dispatches write the same statement inside a default arm that does nothing else, which is as
-  strict.
+  to an arm. The section asks for a switch with no default arm; the tie this plan adds to it is
+  `step satisfies never;` after the switch. The shell's dispatches write the same statement inside
+  a default arm that does nothing else, which is as strict.
 - **An edited assertion, a widened mock or a deleted test.** The slice needs none. It adds one
   test file and two tests.
 - **A change to a result, an error value or an order.** The read order of the facts, the write of
@@ -862,7 +867,9 @@ and with it this file.
 - `ARCHITECTURE.md` ("Connection and store") says that toward any target but an official one the
   first ownership refusal teaches the connection that the server needs an account. `attemptJoin`
   does not learn it from a `local` or `private` world. Slice 1 corrects that sentence with the
-  others it touches there.
+  others it touches there. The entry of `docs/DECISIONS.md` that records the rule ("The client
+  learns that a server needs an account from its kind or from the first refusal; the menu frame
+  is the sign-in screen") said the same, and says what the code does as of this plan.
 - Tests the gate lacks, none of them needed by the slice: no `joinGame` on the gate's claim send;
   the claim's fall back to a wait when the send answers no code; that an unchecked re-join asks
   the source for no ticket; and, in `attemptJoin`, a refusal toward a world that does not know

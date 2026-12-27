@@ -2220,8 +2220,8 @@ join, or put a guest's claim first) is decided by one pure function, `decideJoin
 `client/src/net/joinGate.ts`, from facts that `client/src/net/connection.ts` reads and hands it. The
 connection carries the returned step out through a switch that does not compile without a case for
 each step. The module also holds the account requirement, which the page's own `join()` shares with
-the snapshot. A new condition on joining is a clause there. A fact the decision has to remember
-between snapshots stays a binding of `connect`, written where its event happens.
+the snapshot. A new condition on joining at a snapshot is a clause there. A fact the decision has to
+remember between snapshots stays a binding of `connect`, written where its event happens.
 `docs/refactors/client-join.md` lists the slice that brings the code to this shape.
 
 **Why.** Who may join is where the client honours ownership, a private world's own account check
@@ -4196,7 +4196,8 @@ the official module always enforces, so an anonymous connection there sends no `
 Toward every other target but a `local` or `private` world the first `join_game` the server refuses
 with `ownership required` turns the same flag on for the rest of the page, and no later anonymous
 connection of that page joins; a world's refusal turns nothing on. A refusal is reported apart from
-the error line, whose text is shown as it is. While the flag is on, the sign-in begins the OIDC redirect with no claim code (the
+the error line, whose text is shown as it is.
+While the flag is on, the sign-in begins the OIDC redirect with no claim code (the
 connection never joined, and the claim's start refuses a caller with no player row) and leaves a
 code already in storage untouched. In the desktop shell's sign-in there is no redirect: the row asks
 the shell again, and a failure's reason is Steam not running, the exchange refused or no answer.
