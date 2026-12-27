@@ -1202,6 +1202,34 @@ describe('shell/input: the key, pad and pointer paths, reached through the modul
     expect(controls.show).not.toHaveBeenCalled();
   });
 
+  // kills: the menu opened over a server-owned frame the pop to the base left on the stack
+  it('an accelerator key over Help above a dialogue closes Help and opens no menu over the dialogue [rb-179.4]', async () => {
+    const m = await fresh();
+    const menu = mountMenu(m);
+    const controls = fakeControls();
+    const help = Object.assign(fakeView(), { paint: vi.fn() });
+    const dialogue = fakeView();
+    dialogue.visible = true;
+    m.views.mountViews({
+      controlsView: controls as unknown as ViewHandles['controlsView'],
+      dialogueView: dialogue as unknown as ViewHandles['dialogueView'],
+      helpView: help as unknown as ViewHandles['helpView'],
+    });
+    m.frames.syncStack();
+    m.screens.openHelp();
+    expect(m.frames.contextStack, 'fixture: Help is above the dialogue').toEqual([
+      { kind: 'world' },
+      { kind: 'screen', id: 'dialogueView' },
+      { kind: 'screen', id: 'helpView' },
+    ]);
+    expect(m.session.identity, 'fixture: the player has joined').toBe(ME);
+    expect(m.menu.signInGateView(), 'fixture: no gate is up').toBeUndefined();
+    press('KeyY');
+    expect(help.hide, 'fixture: the accelerator popped to the base').toHaveBeenCalledTimes(1);
+    expect(menu.show).not.toHaveBeenCalled();
+    expect(m.frames.upperIds(), 'the dialogue is the top frame').toEqual(['dialogueView']);
+  });
+
   // --- 5. the pad ------------------------------------------------------------------------------
 
   it('the first poll after the terminal opens lets a held button go: it acts only once pressed again', async () => {
@@ -1397,6 +1425,27 @@ describe('shell/input: the key, pad and pointer paths, reached through the modul
     const elsewhere = press('Enter');
     expect(elsewhere.defaultPrevented, 'control: off the chip').toBe(true);
     expect(m.inputState.bindings.buttons.Y).toEqual([...DEFAULT_BINDINGS.buttons.Y, 'Enter']);
+  });
+
+  // kills: a key a waiting Pad cell ignores, or its Escape, prevented only at the press
+  it.each([
+    { code: 'PageDown', after: PAD_CELL },
+    { code: 'Escape', after: null },
+  ])('the OS repeats of $code pressed while a Pad cell waits are prevented until its keyup [rb-179.4]', async ({
+    code,
+    after,
+  }) => {
+    const m = await fresh();
+    const controls = openControls(m);
+    controls.capturing = PAD_CELL;
+    const repeat = (): boolean => press(code, el('world'), { repeat: true }).defaultPrevented;
+    expect(repeat(), 'fixture: a repeat with no press before it is not prevented').toBe(false);
+    expect(press(code).defaultPrevented, 'the press is prevented').toBe(true);
+    expect(m.input.controlsCapture(), 'fixture: what waits after the press').toEqual(after);
+    expect(repeat(), 'the first repeat').toBe(true);
+    expect(repeat(), 'a later repeat').toBe(true);
+    release(code);
+    expect(repeat(), 'a repeat after the keyup').toBe(false);
   });
 
   it('pointerTop is world at the bare world base and frame over a screen frame', async () => {

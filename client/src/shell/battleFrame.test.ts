@@ -1043,6 +1043,37 @@ describe('shell/battleFrame', () => {
       expect(m.bf.tacticsBattle?.visible).toBe(false);
     });
 
+    /** Click the one element `selector` finds in the shown shell. */
+    function clickIn(el: HTMLElement, selector: string): void {
+      const target = el.querySelector<HTMLElement>(`.tactics-battle ${selector}`);
+      if (target === null) throw new Error(`fixture: the shell shows no ${selector}`);
+      target.click();
+    }
+
+    // kills: the shell's cancel wired to nothing, or sent with other ids
+    it('clearing a unit`s queued plan from the shell`s menu sends one cancelQueue with that battle and unit [rb-179.6]', async () => {
+      const { m, el, rec } = await booted();
+      seedWildActive(m, 71n, []);
+      const store = m.session.store;
+      store.reconcileTacticalBattlesFromView([
+        {
+          ...tactical(71n, 'Wild', 'Active'),
+          turnIdx: 0,
+          turnState: { kind: 'Waiting', unitId: 62 },
+        },
+      ]);
+      store.reconcileBattleQueuesFromView([
+        { unitId: 61, battleId: 71n, owner: ME, entries: ['EndTurn'], submittedAtMs: 0n },
+      ]);
+      m.bf.refreshBattle();
+      expect(m.bf.tacticsBattle?.visible, 'fixture: the shell shows').toBe(true);
+      clickIn(el, '.tactics-tile[data-x="1"][data-y="1"]');
+      clickIn(el, '[data-row="clear"]');
+      expect(rec.dispatched, 'fixture: nothing is sent before the confirm').toEqual([]);
+      clickIn(el, '[data-row="clearYes"]');
+      expect(rec.dispatched).toEqual([{ kind: 'cancelQueue', battleId: 71n, unitId: 61 }]);
+    });
+
     // kills: a whiteout read before the hold and lost, or dropped by the zone switch under it
     it('results held for the playback across a whiteout into another zone show the whiteout line at the drain [wr261225-d.1]', async () => {
       const { m, el } = await booted();
