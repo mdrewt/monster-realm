@@ -426,37 +426,46 @@ k01 to k06, x01). At every opening the window gets `WM_IME_SETCONTEXT` (0x281) w
 then with `wParam` 1, at most 1 ms apart, both with `lParam` 0xC000000F. At every closing it gets
 `WM_CAPTURECHANGED` (0x215) 1 to 3 ms earlier and then the same pair, bit for bit. Over the ten
 starts 41 changes came with a pair: none of the 22 openings has `WM_CAPTURECHANGED` in the 5 ms
-before it and all 19 closings have, whichever binding is loaded, for the key, the click, the API and
-the floating keyboard (below). An ordinary click in the page sends `WM_CAPTURECHANGED` too, with no
-pair after it; a click that lands in the few milliseconds before an opening was not tried. While
-the overlay is open the window gets `WM_NULL` (0) messages, 40 to 42 a start, and none while it is
-closed: about a dozen carry the parameters of an input message Steam took, and the rest are Steam's
-own, one of them about every 1.1 s. One of those, with `wParam` 0x198239AC, comes with `lParam` 0
-as Shift+Tab opens the overlay and 1 as Shift+Tab closes it. It does not come when a click or the
-API changes the state, and it comes with no change of state when Shift+Tab is pressed while the
-floating keyboard is up, so it marks the key and not the state. The pair comes 5 to 32 ms before
-the binding's callback in 10 of 12 changes, and 4 and 77 ms after it in the other two. When the
-window loses and regains the foreground in the ordinary way the same two messages arrive apart, by
-1.3 s and by 11.9 s in the two cases seen (x01, k06); so only the pair inside a millisecond or two
-is the overlay's. **One recorded closing has no pair**: when Steam left Big Picture mode with its
-floating keyboard shown (k06), the binding reported `active: false`, the window lost the foreground
-in the same moment, and the two messages arrived 194 ms apart. Read by the rule above, the messages
-of that start miss the closing and say open for the next 20 s, through the next opening, until the
-closing after it; no reader of the messages was run. `hookWindowMessage` exists on Windows only.
+before it and all 19 closings have, whichever binding is loaded, for the key, the click, the API
+and the floating keyboard (below). An ordinary click in the page sends `WM_CAPTURECHANGED` too,
+with no pair after it; a click that lands in the few milliseconds before an opening was not tried.
+While the overlay is open the window gets `WM_NULL` (0) messages, 40 to 42 a start, and none while
+it is closed: about a dozen carry the parameters of an input message Steam took, and the rest are
+Steam's own, one of them about every 1.1 s. One of those, with `wParam` 0x198239AC, comes with
+`lParam` 0 as Shift+Tab opens the overlay and 1 as Shift+Tab closes it. It does not come when a
+click or the API changes the state, and it comes with no change of state when Shift+Tab is pressed
+while the floating keyboard is up, so it marks the key and not the state. In the two o01 starts
+with a callback the pair comes 5 to 32 ms before it in 10 of 12 changes, and 4 and 77 ms after it
+in the other two. When the window loses and regains the foreground in the ordinary way the same two
+messages arrive apart, by 1.3 s and by 11.9 s in the two cases seen (x01, k06); so a pair inside a
+millisecond or two has been the overlay's wherever one was seen. **One recorded closing has no
+pair**: when Steam left Big Picture mode with its floating keyboard shown (k06), the binding
+reported `active: false`, the window lost the foreground in the same moment, and the two messages
+arrived 194 ms apart. Read by the rule above, the messages of that start miss the closing and say
+open for the next 20 s, through the next opening, until the closing after it; no reader of the
+messages was run. `hookWindowMessage` exists on Windows only.
 
 **The callback.** The Patched and the Own binding each reported six changes in their start, true
 and false in turn, 30 to 119 ms after the key, click or API call that caused them. Both also report
 `active: true` when Steam's floating keyboard is shown and `active: false` when it goes (below).
-Over every start with a callback, each value arrived once per change and never twice in a row.
+Over every start with a callback no value arrived twice in a row. The Patched binding's callback
+has 16 changes behind it and the Own module's 676.
 
-**Starting Steam again in the Own module** (i01). The app starts Steam again when a ticket fails.
-With the module's callback handles and its client dropped first and Steam then started anew, the
-next ticket came (234 bytes), twice; the overlay still opened on Shift+Tab; the callbacks
-registered before the restart went with the old client and reported nothing, and callbacks
-registered after it reported the opening and the closing. A second start made over the first, without dropping the first, ended the app: the process
-was gone within 1.5 s and wrote no exit line. In `steamworks` 0.13.1 dropping the last copy of a
-client shuts Steam's API down, which that order does after the new start. What `steamworks.js` does
-on a second `init` was not run.
+**Starting Steam again** (i01, i02). The app starts Steam again when a ticket fails, with a second
+`init`. In the Own module, with its callback handles and its client dropped first and Steam then
+started anew, the next ticket came (234 bytes), twice; the overlay still opened on Shift+Tab; the
+callbacks registered before the restart went with the old client and reported nothing, and
+callbacks registered after it reported the opening and the closing. A second start made over the
+first, without dropping the first, ended the app, in the one start that tried it: the process was
+gone within 1.5 s and wrote no exit line. Read in the source of `steamworks` 0.13.1, dropping the
+last copy of a client shuts Steam's API down, which in that order comes after the new start; that
+this is the cause was not isolated. With the Patched binding a second `init` leaves the app running
+and the next ticket comes; the overlay still opens (capture difference 62.99), and the callback
+registered on the first client reports neither that opening nor the closing after it. After a third
+`init` and a registration on the client it returns, the callback reports both again. The Published
+binding stays up through a second and a third `init` as well, with a ticket after each. So with
+either native binding a start made again needs its callbacks registered again; in these starts
+nothing reported that a callback had stopped.
 
 **What the page gets** is what the earlier record says, with two additions. Shift+Tab reaches the
 page as `keydown` for Shift and a `keypress` for Tab with no `keydown`: Steam takes the Tab key and
@@ -498,7 +507,7 @@ only (k02).
 | A second call while it is shown | The Own module's raw call answers `true` again, one keyboard stays, and no second callback comes. With the Published binding's code the first call's promise **rejects** with `Error: Panic in async function` as the second call is made; the app keeps running, and the second promise settles as above | k05, k06 |
 | Can the app close it | The Published binding has no call for it. `DismissFloatingGamepadTextInput`, called raw from the Own module, answers `true` and the capture is the page's again (difference 0). `GameOverlayActivated { active: false }` followed each of 330 such calls, 3 to 66 ms later, and `FloatingGamepadTextInputDismissed` followed 328 of them, within 50 ms; the two without it are the crate's fault below. With no keyboard shown the call answers `false` | k05, k01, r01 to r06 |
 | What a dismissal does after a declined call | **Not reproduced.** With the Published binding a declined call, an overlay opened and closed, a second declined call and a key press left the app running. The binding's `tx.send(true).unwrap()` is reached only by a keyboard that Steam itself opens after a declined call, since a new call from the app replaces the stale callback; that needs a hand on a pad | k02 |
-| Does the overlay's signal fire for it | **Yes.** `GameOverlayActivated { active: true }` arrived 4 to 79 ms after each of the 334 calls that showed a keyboard, and `active: false` after each dismissal; the window gets the message pair at both, but for the closing in k06 above. The overlay's state therefore reads open for as long as the keyboard is up, while the page still gets keys and presses | Every start that showed it |
+| Does the overlay's signal fire for it | **Yes.** `GameOverlayActivated { active: true }` arrived 4 to 79 ms after each of the 335 calls that showed a keyboard (334 through the Own module, one through the Patched build), and `active: false` after each dismissal; the window gets the message pair at both, but for the closing in k06 above. The overlay's state therefore reads open for as long as the keyboard is up, while the page still gets keys and presses | Every start that showed it |
 | Which pixels the rectangle means | **Vertically, physical pixels of the window's drawn area from its top edge, with Windows at 100%**: the same unscaled numbers gave the same rows at Chromium device scale factors 1 and 1.5 (below), so the page's CSS pixels are to be multiplied by its `devicePixelRatio`. **Not measured:** Windows' own display scaling at 150%, a display setting of the operator's, under which Steam may apply the display's scale itself; and the horizontal axis, whose unit and origin nothing here shows, because `x` and the width changed nothing | r05, r06 |
 
 **Where the keyboard goes.** It has two places, the bottom of the window and the top, and it keeps
@@ -534,7 +543,8 @@ field, at rows 133 to 154, is clear of the keyboard at the bottom.
 when its handle is dropped, and the crate's own `show_floating_gamepad_text_input` drops the handle
 as it returns. Called through that wrapper once (k05), the keyboard showed and its dismissal closure
 never ran; and the dismissal callback the module had registered itself reported neither that
-dismissal nor the next keyboard's, the last two of the start. In every other dismissal, 328 over
+dismissal nor the next keyboard's, the last two of the start. The cause is read from the crate's
+source and was not isolated by a second start. In every other dismissal, 328 over
 the starts, the module's raw call with handles it keeps was followed by the callback. The revision
 the Published binding pins has no such removal (read in its source).
 
@@ -4177,8 +4187,9 @@ _The starts._ o01 with each binding (the overlay's state, messages hooked); k01 
 keyboard with Steam in desktop mode); k03 to k06 (the keyboard with Steam in Big Picture mode: k04
 clicks its keys, k05 sends keys, calls twice and dismisses, k06 runs the Published binding's
 code); p01 and p02 (a synthesized pad and synthesized touches); r05 and r06 (where the keyboard
-goes at device scale factors 1 and 1.5); i01 (Steam started again in the Own module, with no
-server to join). Four more starts, r01 to r04, searched for the keyboard's place without resetting
+goes at device scale factors 1 and 1.5); i01 (Steam started again in the Own module) and i02 with
+the Patched and the Published binding (a second and a third `init`), all three with no server to
+join. Four more starts, r01 to r04, searched for the keyboard's place without resetting
 it first. Their edges are not used, because the keyboard keeps its place; their calls and
 dismissals are counted with the others, their trials were checked against the rule for the
 keyboard's place, and r01 and r02 give the comparison of two `x` values. Of three starts that tried
