@@ -8,7 +8,9 @@
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { createPrivateKey, randomInt, randomUUID, sign } from 'node:crypto';
 import {
+  accessSync,
   closeSync,
+  constants,
   existsSync,
   fsyncSync,
   mkdirSync,
@@ -17,6 +19,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { readFile, readlink } from 'node:fs/promises';
@@ -366,6 +369,9 @@ export async function identifyProcess(pid: number): Promise<ProcessIdentity | un
 
 export interface HostChild {
   readonly pid: number | undefined;
+  /** Resolves once `pid` runs the host's own program and no longer the one that starts it, or once
+   *  the child has exited; absent when it runs the host's program from the start. */
+  readonly started?: Promise<void>;
   /** Resolves, once the child has exited or could not be started, with why (for the player:
    *  the exit code or signal and the last of what it wrote to stderr). Never rejects. */
   readonly exited: Promise<string>;
@@ -754,6 +760,8 @@ export function openWorld(
       running.exit = text;
     });
 
+    // The record names the program the child runs, so it waits until that is the host's.
+    if (running.host.started !== undefined) await heard(running, running.host.started);
     step();
     const { pid } = running.host;
     if (typeof pid === 'number') {
@@ -915,6 +923,41 @@ const STDERR_TAIL_CHARS = 2_000;
 /** Control characters but the line break and the tab: the host's words go to a terminal. */
 const CONTROL = /[^\P{Cc}\n\t]/gu;
 
+/** What a Node process runs to become the program its arguments name, keeping its pid. Electron
+ *  leaves most of its sockets, pipes and profile files open in a child it starts, and a host that
+ *  holds them keeps the app's other processes alive after the main one has died: this closes every
+ *  one but stdio. Those marked close-on-exec (the flag 0o2000000) close by themselves at the
+ *  replacement, and the pipe the parent watches is one of them: Node marks it at its own start. */
+const BECOME_PROGRAM = `
+const fs = require('node:fs');
+for (const fd of fs.readdirSync('/proc/self/fd').map(Number)) {
+  if (fd <= 2) continue;
+  try {
+    const info = fs.readFileSync('/proc/self/fdinfo/' + fd, 'utf8');
+    if ((parseInt(/^flags:\\s*(\\d+)/m.exec(info)[1], 8) & 0o2000000) === 0) fs.closeSync(fd);
+  } catch {
+    // The listing's own, closed by now.
+  }
+}
+const env = { ...process.env };
+delete env.ELECTRON_RUN_AS_NODE;
+process.execve(process.argv[1], process.argv.slice(1), env);
+`;
+
+/** Whether `path` is a file this user may execute. */
+function isExecutableFile(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Start `binary` as the host. On Linux the child is first this program's own executable run as
+ *  Node (Electron does that while its RunAsNode fuse is on, as it is by default), which then
+ *  becomes the host (`BECOME_PROGRAM`). A binary that cannot be executed is started directly, for
+ *  the system's own error: a replacement that fails aborts the process. */
 function spawnHost(binary: string, args: readonly string[], detached = false): HostChild {
   // stderr goes to a file, not a pipe: a host must not be bound to the life of the shell that
   // reads it (a shell that died leaves a host the next start stops by its record).
@@ -931,11 +974,18 @@ function spawnHost(binary: string, args: readonly string[], detached = false): H
   try {
     const log = openSync(logPath, 'w');
     try {
-      child = spawn(binary, [...args], {
-        stdio: ['ignore', 'ignore', log],
-        windowsHide: true,
-        detached,
-      });
+      child =
+        process.platform === 'linux' && isExecutableFile(binary)
+          ? spawn(process.execPath, ['-e', BECOME_PROGRAM, '--', binary, ...args], {
+              stdio: ['ignore', 'ignore', log, 'pipe'],
+              env: { ...process.env, NODE_OPTIONS: undefined, ELECTRON_RUN_AS_NODE: '1' },
+              detached,
+            })
+          : spawn(binary, [...args], {
+              stdio: ['ignore', 'ignore', log],
+              windowsHide: true,
+              detached,
+            });
     } finally {
       closeSync(log);
     }
@@ -957,8 +1007,20 @@ function spawnHost(binary: string, args: readonly string[], detached = false): H
       tell(signal === null ? `exit code ${code}` : `stopped by ${signal}`);
     });
   });
+  // Closed at the other end by the replacement, or by the exit. A child with no pid may have no
+  // stdio at all.
+  const pipe = child.pid === undefined ? undefined : child.stdio[3];
+  let started: Promise<void> | undefined;
+  if (pipe instanceof net.Socket) {
+    started = new Promise((resolve) => {
+      pipe.once('close', () => resolve());
+    });
+    pipe.on('error', () => undefined);
+    pipe.resume();
+  }
   return {
     pid: child.pid,
+    ...(started === undefined ? {} : { started }),
     exited,
     kill: (signal) => {
       child.kill(signal);

@@ -103,6 +103,23 @@ interface RunningApp {
   readonly output: () => string;
 }
 
+/** How the main process of an app that was told to quit ended. */
+interface Ending {
+  /** From the quit to the exit; `undefined` when the app had ended before. */
+  readonly ms: number | undefined;
+  readonly code: number | null;
+  readonly signal: NodeJS.Signals | null;
+  /** Whether the test ended it, after QUIT_MS. */
+  readonly forced: boolean;
+}
+
+/** A process a quit left. */
+interface LeftProcess {
+  readonly pid: number;
+  readonly kind: string;
+  readonly parent: number;
+}
+
 interface Answer {
   readonly status: number;
   readonly body: string;
@@ -175,6 +192,35 @@ function processesHolding(text: string): number[] {
     .map(Number)
     .filter((pid) => commandLine(pid).some((arg) => arg.includes(text)));
 }
+
+/** What a process is, from its command line: Chromium's name for a child of the app, with its
+ *  service for a utility process, else the name of the program. Chromium writes a child's command
+ *  line as one text with spaces between the arguments. */
+function kindOf(args: readonly string[]): string {
+  const line = args.join(' ');
+  const type = / --type=(\S+)/.exec(line)?.[1];
+  if (type === undefined) return basename(args[0] ?? '');
+  const service = / --utility-sub-type=(\S+)/.exec(line)?.[1];
+  return service === undefined ? type : `${type} ${service}`;
+}
+
+/** The parent pid of `pid`; 0 when it has ended. */
+function parentOf(pid: number): number {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+  } catch {
+    return 0;
+  }
+}
+
+/** Every process whose command line holds `text`, with what it is and what started it. */
+const leftHolding = (text: string): LeftProcess[] =>
+  processesHolding(text).map((pid) => ({
+    pid,
+    kind: kindOf(commandLine(pid)),
+    parent: parentOf(pid),
+  }));
 
 /** Where the bundled host of `world` listens, from its command line. */
 function hostEndpoint(world: CreatedWorld): Endpoint {
@@ -518,43 +564,90 @@ async function launch(main: string, userDataDir: string): Promise<RunningApp> {
 
 const startApp = (userDataDir: string): Promise<RunningApp> => launch(MAIN, userDataDir);
 
-/** Quit the app; end it by force when it does not quit. */
-async function quitApp({ app, main }: RunningApp): Promise<void> {
-  if (hasExited(main)) return;
-  await Promise.race([
-    app.close().catch(() => undefined),
-    sleep(QUIT_MS, undefined, { ref: false }),
-  ]);
-  if (!hasExited(main)) main.kill('SIGKILL');
+/** Quit the app; end it by force when it does not quit. Resolves once its main process ended. */
+async function quitApp({ app, main }: RunningApp): Promise<Ending> {
+  const ending = (ms: number | undefined, forced: boolean): Ending => ({
+    ms,
+    code: main.exitCode,
+    signal: main.signalCode,
+    forced,
+  });
+  if (hasExited(main)) return ending(undefined, false);
+  const asked = performance.now();
+  const exited = new Promise<void>((resolve) => {
+    main.once('exit', () => resolve());
+  });
+  void app.close().catch(() => undefined);
+  await Promise.race([exited, sleep(QUIT_MS, undefined, { ref: false })]);
+  const forced = !hasExited(main);
+  if (forced) main.kill('SIGKILL');
+  await exited;
+  return ending(Math.round(performance.now() - asked), forced);
+}
+
+/** What was wrong with a quit that `left` these processes: how the main process ended, and each
+ *  process with what it is; `undefined` when it ended by itself and left none. */
+function quitFault(
+  { ms, code, signal, forced }: Ending,
+  left: readonly LeftProcess[],
+): string | undefined {
+  if (!forced && left.length === 0) return undefined;
+  const how = signal === null ? `exit code ${code}` : `signal ${signal}`;
+  const when =
+    ms === undefined ? 'before the quit was asked for' : `${ms} ms after it was asked to`;
+  const by = forced
+    ? `, ended by force by the test after ${QUIT_MS} ms`
+    : ', not forced by the test';
+  const processes = left.map(({ pid, kind, parent }) => `${pid} (${kind}, parent ${parent})`);
+  return `the app's main process ended ${when}, with ${how}${by}; processes left: ${
+    processes.join(', ') || 'none'
+  }`;
+}
+
+/** What is left holding `text` once nothing is, or GONE_MS have passed. */
+async function leftAfterWait(text: string): Promise<LeftProcess[]> {
+  let left: LeftProcess[] = [];
+  const count = (): number => {
+    left = leftHolding(text);
+    return left.length;
+  };
+  await expect
+    .poll(count, { timeout: GONE_MS })
+    .toBe(0)
+    .catch(() => undefined);
+  return left;
 }
 
 /** Quit the app and wait until it and every host it started are gone. */
 async function quit(running: RunningApp): Promise<void> {
-  await quitApp(running);
-  await expect
-    .poll(() => processesHolding(running.userDataDir), {
-      message: 'the app and its hosts are gone after a quit',
-      timeout: GONE_MS,
-    })
-    .toEqual([]);
+  const ending = await quitApp(running);
+  const fault = quitFault(ending, await leftAfterWait(running.userDataDir));
+  if (fault !== undefined) throw new Error(fault);
 }
 
-/** End everything a group started, whatever state its tests left it in. */
+/** End everything a group started, whatever state its tests left it in; fails when an app had to
+ *  be ended by force or left a process. */
 async function endAll(): Promise<void> {
-  for (const running of launched.splice(0)) await quitApp(running);
-  const left = (): number[] => processesHolding(testRoot());
-  try {
-    await expect.poll(left, { timeout: GONE_MS }).toEqual([]);
-  } catch {
-    for (const pid of left()) {
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch {
-        // It ended in the meantime.
-      }
-    }
-    await expect.poll(left, { timeout: GONE_MS }).toEqual([]);
+  const endings: { userDataDir: string; ending: Ending }[] = [];
+  for (const running of launched.splice(0)) {
+    endings.push({ userDataDir: running.userDataDir, ending: await quitApp(running) });
   }
+  await leftAfterWait(testRoot());
+  // What a directory's last app left; the apps before it there share the directory.
+  const last = new Map(endings.map((ended) => [ended.userDataDir, ended]));
+  const faults = endings.flatMap((ended) => {
+    const left = last.get(ended.userDataDir) === ended ? leftHolding(ended.userDataDir) : [];
+    return quitFault(ended.ending, left) ?? [];
+  });
+  for (const pid of processesHolding(testRoot())) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // It ended in the meantime.
+    }
+  }
+  await expect.poll(() => processesHolding(testRoot()), { timeout: GONE_MS }).toEqual([]);
+  if (faults.length > 0) throw new Error(faults.join('\n'));
 }
 
 const pagesAt = ({ app }: RunningApp, url: string): Page[] =>
