@@ -5447,3 +5447,423 @@ fn an_open_with_a_moving_party_in_another_zone_is_refused_out_of_range_rb171_c2_
         );
     }
 }
+
+// ===========================================================================
+// A participant in an ongoing battle. In every session below the battling player
+// (the `S2Buyer`) gives items only and would receive a healthy monster, and its
+// battle lists only a party monster nobody offers, so no per-monster battle check
+// can answer for the player's own.
+// ===========================================================================
+
+/// The three ongoing battles `who` (alice or bob) can be in, each listing `who`'s second party
+/// monster, which no session here offers.
+fn s2_battles_of(who: Identity) -> [(&'static str, Battle); 3] {
+    let fielded = vec![if who == alice() { 12 } else { 22 }];
+    [
+        (
+            "wild battle",
+            Battle {
+                party_monster_ids: fielded.clone(),
+                ..ongoing(who, crate::WILD_IDENTITY)
+            },
+        ),
+        (
+            "PvP as the player",
+            Battle {
+                party_monster_ids: fielded.clone(),
+                ..ongoing(who, dave())
+            },
+        ),
+        (
+            "PvP as the opponent",
+            Battle {
+                opponent_monster_ids: fielded,
+                ..ongoing(dave(), who)
+            },
+        ),
+    ]
+}
+
+/// The participant that gives 4 of `item_id` and no monster; `seller` gives `monster_id` only.
+struct S2Buyer {
+    role: &'static str,
+    who: Identity,
+    seller: Identity,
+    monster_id: u64,
+    item_id: u32,
+}
+
+/// The buyer as the session's opener (alice) and as its partner (bob).
+fn s2_buyers() -> [S2Buyer; 2] {
+    [
+        S2Buyer {
+            role: "opener",
+            who: alice(),
+            seller: bob(),
+            monster_id: 21,
+            item_id: 5,
+        },
+        S2Buyer {
+            role: "partner",
+            who: bob(),
+            seller: alice(),
+            monster_id: 11,
+            item_id: 6,
+        },
+    ]
+}
+
+/// alice opens a session with bob and both set the offers `buyer` describes; nobody has
+/// confirmed. Returns the session id.
+fn s2_items_for_a_monster(fx: &Fixture, w: &S2World<'_>, buyer: &S2Buyer) -> u64 {
+    let items = off(&[], &[item(buyer.item_id, 4)], 0);
+    let monster = off(&[buyer.monster_id], &[], 0);
+    if buyer.who == alice() {
+        s2_session(fx, w, alice(), bob(), &items, &monster)
+    } else {
+        s2_session(fx, w, alice(), bob(), &monster, &items)
+    }
+}
+
+/// A caller in a battle opens with nobody, and the refusal is the same whether the named player
+/// is in range, not joined or far away. Without the battle the open succeeds.
+#[test]
+fn an_open_by_a_caller_in_a_battle_is_refused_whoever_is_named_rb174_e1() {
+    for (shape, battle) in s2_battles_of(alice()) {
+        let fx = fixture();
+        let w = s2_std(&fx);
+        w.join_at(pn(1), 1, 30, 10);
+        w.battles.seed(&battle);
+        for (named, partner) in [
+            ("a player in range", bob()),
+            ("an unjoined player", carol()),
+            ("a far player", pn(1)),
+        ] {
+            let label = format!("{shape}, naming {named}");
+            s2_refused(&fx, &w, &label, super::ERR_IN_BATTLE, || {
+                s2_open(&fx, alice(), partner)
+            });
+        }
+        assert_eq!(w.battles.remove(battle.player_identity), 1, "{shape}");
+        assert_eq!(
+            s2_open(&fx, alice(), bob()),
+            Ok(()),
+            "{shape}: with the battle gone the open succeeds"
+        );
+    }
+}
+
+/// A caller in a battle cannot confirm, in either role, neither as the first to confirm nor as
+/// the one whose confirm would complete the trade.
+#[test]
+fn a_confirm_by_a_caller_in_a_battle_is_refused_rb174_e1() {
+    for buyer in s2_buyers() {
+        for (shape, battle) in s2_battles_of(buyer.who) {
+            for completing in [false, true] {
+                let label = format!("{shape}, {}, completing: {completing}", buyer.role);
+                let fx = fixture();
+                let w = s2_std(&fx);
+                let sid = s2_items_for_a_monster(&fx, &w, &buyer);
+                if completing {
+                    let got = s2_confirm_now(&fx, &w, buyer.seller, sid);
+                    assert_eq!(got, Ok(()), "{label}: setup: the seller confirms");
+                }
+                w.battles.seed(&battle);
+                s2_refused(&fx, &w, &label, super::ERR_IN_BATTLE, || {
+                    s2_confirm_now(&fx, &w, buyer.who, sid)
+                });
+            }
+        }
+    }
+}
+
+/// A caller in a battle confirming over a monster that changed since its review gets the drift
+/// reset: Ok, both confirms cleared, the revision advanced by one and nothing moved.
+#[test]
+fn a_confirm_in_a_battle_over_a_changed_monster_resets_the_session_rb174_e1() {
+    for buyer in s2_buyers() {
+        for (shape, battle) in s2_battles_of(buyer.who) {
+            let label = format!("{shape}, {}", buyer.role);
+            let fx = fixture();
+            let w = s2_std(&fx);
+            let sid = s2_items_for_a_monster(&fx, &w, &buyer);
+            let got = s2_confirm_now(&fx, &w, buyer.seller, sid);
+            assert_eq!(got, Ok(()), "{label}: setup: the seller confirms");
+            let live = w.monster(buyer.monster_id);
+            w.replace(&Monster {
+                ev_attack: live.ev_attack + 1,
+                ..live
+            });
+            w.battles.seed(&battle);
+            let (revision, assets) = (w.session(sid).revision, w.assets());
+
+            let got = s2_confirm(&fx, buyer.who, sid, revision);
+            assert_eq!(got, Ok(()), "{label}");
+            let after = w.session(sid);
+            assert_eq!(
+                (after.opener_confirmed, after.partner_confirmed),
+                (false, false),
+                "{label}: both confirms cleared"
+            );
+            assert_eq!(after.revision, revision + 1, "{label}: revision");
+            assert!(w.assets() == assets, "{label}: nothing moved");
+        }
+    }
+}
+
+/// A stale revision is refused as stale, not for the caller's battle.
+#[test]
+fn a_stale_confirm_in_a_battle_is_refused_as_stale_rb174_e1() {
+    let stale = TradeSessionError::StaleRevision.to_string();
+    for buyer in s2_buyers() {
+        for (shape, battle) in s2_battles_of(buyer.who) {
+            let label = format!("{shape}, {}", buyer.role);
+            let fx = fixture();
+            let w = s2_std(&fx);
+            let sid = s2_items_for_a_monster(&fx, &w, &buyer);
+            let revision = w.session(sid).revision;
+            w.battles.seed(&battle);
+            s2_refused(&fx, &w, &label, &stale, || {
+                s2_confirm(&fx, buyer.who, sid, revision + 1)
+            });
+        }
+    }
+}
+
+/// A player in a battle can still change its offer and cancel the session.
+#[test]
+fn an_edit_and_a_cancel_in_a_battle_succeed_rb174_e1() {
+    for buyer in s2_buyers() {
+        for (shape, battle) in s2_battles_of(buyer.who) {
+            let label = format!("{shape}, {}", buyer.role);
+            let fx = fixture();
+            let w = s2_std(&fx);
+            let sid = s2_items_for_a_monster(&fx, &w, &buyer);
+            w.battles.seed(&battle);
+
+            let fewer = [item(buyer.item_id, 2)];
+            let got = s2_set(&fx, buyer.who, sid, &[], &fewer, 50);
+            assert_eq!(got, Ok(()), "{label}: the edit");
+            let session = w.session(sid);
+            let stored = if buyer.who == alice() {
+                session.opener_offer
+            } else {
+                session.partner_offer
+            };
+            assert_eq!(stored, s2_offer(&[], &fewer, 50), "{label}: the new offer");
+
+            let got = s2_cancel(&fx, buyer.who, sid);
+            assert_eq!(got, Ok(()), "{label}: the cancel");
+            assert!(w.session_opt(sid).is_none(), "{label}: the session is gone");
+        }
+    }
+}
+
+/// Opening with a partner in a battle gives the answer and the rows it gives without the battle.
+#[test]
+fn an_open_tells_the_caller_nothing_of_the_partners_battle_rb174_e2() {
+    let open = |battle: Option<&Battle>| {
+        let fx = fixture();
+        let w = s2_std(&fx);
+        if let Some(battle) = battle {
+            w.battles.seed(battle);
+        }
+        let got = s2_open(&fx, alice(), bob());
+        (got, w.session_tables(), w.assets())
+    };
+    let plain = open(None);
+    assert_eq!(plain.0, Ok(()), "without a battle");
+    for (shape, battle) in s2_battles_of(bob()) {
+        let seen = open(Some(&battle));
+        assert_eq!(seen.0, plain.0, "{shape}: the answer");
+        assert!(seen == plain, "{shape}: the rows differ");
+    }
+}
+
+/// A first confirm while the other side, not yet confirmed, is in a battle gives the answer and
+/// the rows it gives without the battle.
+#[test]
+fn a_first_confirm_tells_the_caller_nothing_of_the_other_sides_battle_rb174_e2() {
+    for buyer in s2_buyers() {
+        let confirm = |battle: Option<&Battle>| {
+            let fx = fixture();
+            let w = s2_std(&fx);
+            let sid = s2_items_for_a_monster(&fx, &w, &buyer);
+            if let Some(battle) = battle {
+                w.battles.seed(battle);
+            }
+            let got = s2_confirm_now(&fx, &w, buyer.seller, sid);
+            (got, w.session_tables(), w.assets())
+        };
+        let plain = confirm(None);
+        assert_eq!(plain.0, Ok(()), "without a battle");
+        for (shape, battle) in s2_battles_of(buyer.who) {
+            let seen = confirm(Some(&battle));
+            assert_eq!(seen.0, plain.0, "{shape}, {}: the answer", buyer.role);
+            assert!(seen == plain, "{shape}, {}: the rows differ", buyer.role);
+        }
+    }
+}
+
+/// The opener confirmed an offer of items only and is in a battle: the partner's completing
+/// confirm answers Ok, moves nothing and clears only the opener's confirm.
+#[test]
+fn a_completing_confirm_resets_an_opener_in_a_battle_rb174_e2() {
+    let [buyer, _] = s2_buyers();
+    for (shape, battle) in s2_battles_of(buyer.who) {
+        let fx = fixture();
+        let w = s2_std(&fx);
+        let sid = s2_items_for_a_monster(&fx, &w, &buyer);
+        let got = s2_confirm_now(&fx, &w, buyer.who, sid);
+        assert_eq!(got, Ok(()), "{shape}: setup: the opener confirms");
+        w.battles.seed(&battle);
+        s2_assert_reset_other(&fx, &w, shape, sid, || {
+            s2_confirm_now(&fx, &w, buyer.seller, sid)
+        });
+    }
+}
+
+/// The partner confirmed an offer of items only and is in a battle: the opener's completing
+/// confirm answers Ok, moves nothing and clears only the partner's confirm.
+#[test]
+fn a_completing_confirm_resets_a_partner_in_a_battle_rb174_e2() {
+    let [_, buyer] = s2_buyers();
+    for (shape, battle) in s2_battles_of(buyer.who) {
+        let fx = fixture();
+        let w = s2_std(&fx);
+        let sid = s2_items_for_a_monster(&fx, &w, &buyer);
+        let got = s2_confirm_now(&fx, &w, buyer.who, sid);
+        assert_eq!(got, Ok(()), "{shape}: setup: the partner confirms");
+        w.battles.seed(&battle);
+        let before = w.session(sid);
+        assert_eq!(
+            (before.opener_confirmed, before.partner_confirmed),
+            (false, true),
+            "{shape}: setup: only the partner has confirmed"
+        );
+        let (assets, snaps, scheds) = (w.assets(), w.raw_snaps(sid), w.scheds_of(sid));
+
+        fx.reset_writes();
+        let got = s2_confirm_now(&fx, &w, buyer.seller, sid);
+        assert_eq!(got, Ok(()), "{shape}: the answer");
+        let want = TradeSession {
+            opener_confirmed: true,
+            partner_confirmed: false,
+            ..before
+        };
+        assert_eq!(
+            w.session_opt(sid).map(|s| bytes(&s)),
+            Some(bytes(&want)),
+            "{shape}: only the two confirms change"
+        );
+        assert!(w.assets() == assets, "{shape}: nothing moved");
+        let wrote = s2_writes(&fx, &ASSET_TABLES);
+        assert!(wrote.is_empty(), "{shape}: asset tables written: {wrote:?}");
+        assert!(
+            w.raw_snaps(sid) == snaps && w.scheds_of(sid) == scheds,
+            "{shape}: snapshot and schedule rows untouched"
+        );
+    }
+}
+
+/// Every log line of this test process. One logger may be installed per process, so the test
+/// that installs it relies on nextest's process per test.
+struct S2LogSink(std::sync::Mutex<Vec<String>>);
+
+impl log::Log for S2LogSink {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+    fn log(&self, record: &log::Record<'_>) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(record.args().to_string());
+    }
+    fn flush(&self) {}
+}
+
+static S2_LOGS: S2LogSink = S2LogSink(std::sync::Mutex::new(Vec::new()));
+
+/// The reset of a side in a battle logs the reason once, under the battling player's identity.
+#[test]
+fn a_reset_of_a_side_in_a_battle_logs_the_reason_rb174_e2() {
+    log::set_logger(&S2_LOGS).expect("no logger installed in this test process (nextest)");
+    log::set_max_level(log::LevelFilter::Info);
+    for buyer in s2_buyers() {
+        for (shape, battle) in s2_battles_of(buyer.who) {
+            let label = format!("{shape}, {}", buyer.role);
+            let fx = fixture();
+            let w = s2_std(&fx);
+            let sid = s2_items_for_a_monster(&fx, &w, &buyer);
+            let got = s2_confirm_now(&fx, &w, buyer.who, sid);
+            assert_eq!(got, Ok(()), "{label}: setup: the buyer confirms");
+            w.battles.seed(&battle);
+            S2_LOGS.0.lock().expect("log sink").clear();
+
+            let got = s2_confirm_now(&fx, &w, buyer.seller, sid);
+            assert_eq!(got, Ok(()), "{label}");
+            let mut rejects = S2_LOGS.0.lock().expect("log sink").clone();
+            rejects.retain(|line| line.contains("\"evt\":\"reject\""));
+            let want = format!(
+                "{{\"evt\":\"reject\",\"reducer\":\"confirm_trade_session\",\"sender\":\"{}\",\"reason\":\"{}\"}}",
+                buyer.who,
+                super::ERR_IN_BATTLE
+            );
+            assert_eq!(rejects, vec![want], "{label}");
+        }
+    }
+}
+
+/// A trade held up by one side's battle completes when that battle is finished and that side
+/// confirms again, the other side's confirm still standing; a finished battle of either side
+/// blocks nothing.
+#[test]
+fn the_held_trade_completes_once_the_battle_is_finished_rb174_e2() {
+    for buyer in s2_buyers() {
+        for (shape, mut battle) in s2_battles_of(buyer.who) {
+            let label = format!("{shape}, {}", buyer.role);
+            let fx = fixture();
+            let w = s2_std(&fx);
+            let sid = s2_items_for_a_monster(&fx, &w, &buyer);
+            let got = s2_confirm_now(&fx, &w, buyer.who, sid);
+            assert_eq!(got, Ok(()), "{label}: setup: the buyer confirms");
+            w.battles.seed(&battle);
+            let got = s2_confirm_now(&fx, &w, buyer.seller, sid);
+            assert_eq!(got, Ok(()), "{label}: the seller confirms");
+            assert!(
+                w.session_opt(sid).is_some(),
+                "{label}: the ongoing battle holds the trade"
+            );
+
+            assert_eq!(w.battles.remove(battle.player_identity), 1, "{label}");
+            battle.state.outcome = game_core::BattleOutcome::SideBWins;
+            w.battles.seed(&battle);
+            w.battles.seed(&Battle {
+                battle_id: 901,
+                ..s2_battle(
+                    buyer.seller,
+                    crate::WILD_IDENTITY,
+                    game_core::BattleOutcome::SideAWins,
+                )
+            });
+
+            let got = s2_confirm_now(&fx, &w, buyer.who, sid);
+            assert_eq!(got, Ok(()), "{label}: the buyer confirms again");
+            assert!(w.session_opt(sid).is_none(), "{label}: the session is gone");
+            assert_eq!(
+                w.monster(buyer.monster_id).owner_identity,
+                buyer.who,
+                "{label}: the monster has moved"
+            );
+            assert_eq!(
+                (
+                    w.count(buyer.who, buyer.item_id),
+                    w.count(buyer.seller, buyer.item_id)
+                ),
+                (6, 4),
+                "{label}: the items have moved"
+            );
+        }
+    }
+}

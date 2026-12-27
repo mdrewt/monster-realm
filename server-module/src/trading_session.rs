@@ -250,6 +250,8 @@ pub(crate) const ERR_NOT_JOINED: &str = "not joined";
 pub(crate) const ERR_PARTNER_NOT_JOINED: &str = "that player is not a joined player";
 /// Another zone, too far apart, and either character row missing.
 pub(crate) const ERR_OUT_OF_RANGE: &str = "that player is not close enough to trade";
+/// The refusal for a caller in an ongoing battle, of either kind and in either role.
+pub(crate) const ERR_IN_BATTLE: &str = "cannot trade during an ongoing battle";
 /// Every failure after both sides passed their checks. Fixed text: the
 /// underlying message could describe the other participant's rows.
 pub(crate) const ERR_EXECUTE_FAILED: &str = "trade could not be completed";
