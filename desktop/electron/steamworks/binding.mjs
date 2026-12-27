@@ -9,8 +9,8 @@
 // own library beside the binary stays the package's.
 //
 // A stamp beside the installed binary names the commit, the patch and the binary by hash; the
-// binary is this checkout's build while all three still match. `npm ci` brings the published
-// binary back without a stamp, and a changed patch or commit no longer matches.
+// binary is this checkout's build while all three match. `npm ci` brings the published binary
+// back without a stamp, and a stamp does not match a patch or commit that changed after it.
 //
 // A finished build is kept outside the repository, in `CACHE`, under the commit and the patch's
 // hash, with the lock file it was built from; every checkout with that commit and patch installs
