@@ -199,7 +199,7 @@ server and draws the player's character. The probes, the method and the machine 
 
 | Shell | Overlay draws over the game window | Opens with Shift+Tab | Takes a click, closes with Shift+Tab | Is the page told the overlay opened | What the shell must do |
 | --- | --- | --- | --- | --- | --- |
-| Electron | Yes, at the first attempt (e01) | Yes | Yes (e04, e01) | No: no `blur`, and the published binding has no callback for it ("What tells the Electron app that the overlay opened") | Call the binding's `electronEnableSteamOverlay()` before the app is ready |
+| Electron | Yes, at the first attempt (e01) | Yes | Yes (e04, e01) | No `blur`. Yes through the bridge on Windows x64 and Linux x64: the app's own build of the binding reports `GameOverlayActivated`, and each page reads `overlayOpen()` ("What tells the Electron app that the overlay opened", "The overlay opening in the app"); the published binding, which macOS keeps, has no callback for it | Call the binding's `electronEnableSteamOverlay()` before the app is ready |
 | Tauri, WebView2 arguments alone | Only when the shell asks Steam through the API; it then takes neither the click nor Shift+Tab | No | No | Not measured | No argument set tried gives a working overlay |
 | Tauri, with a Direct3D surface the Tauri process owns | Yes (t21, t22, t25) | Only when the page reports the keys to the shell, which asks Steam to open it | Yes (t22, t21) | Yes: `blur`, and the shell gets `GameOverlayActivated` | Keep a transparent Direct3D window of its own over the page, open the overlay itself, and move the keyboard focus to that window while the overlay is open |
 
@@ -365,7 +365,7 @@ arrow's `keyup`. An overlay opened through the API was not measured this way.
   overlay opened") and then nothing while the overlay is open: no `blur`, and the next events it
   receives report `document.hasFocus()` true. Closed with Shift+Tab, the page then receives the `keyup` of
   that second Tab and Shift; closed with a click, it receives nothing until the window itself
-  closes, and is left with the arrow and Shift held. `steamworks.js` 0.4.0 has no callback for the
+  closes, and is left with the arrow and Shift held. The published `steamworks.js` 0.4.0 has no callback for the
   overlay opening (its `SteamCallback` enum has ten members, none of them the overlay's).
 - Tauri with the surface (t25): the page receives `keydown` for the arrow, Shift and Tab, then
   `blur` when the overlay opens, `focus` when it closes, and then the `keyup` of the second Tab and
@@ -426,7 +426,7 @@ half a second later. The published binary, put in a copy of the package and load
 lists ten, `init` throws, and the process dies of `SIGABRT` inside the pump.
 `just desktop-e2e electron` then passed with this build in the package (181 tests, no Steam client).
 No test in that run looks at whether the binding loaded: the app starts without Steam when it does
-not, and one spec starts it with a stand-in. Nothing registers the callback yet. On Windows the
+not, and one spec starts it with a stand-in. That run registered no callback; the app registers it after every start of Steam (`desktop/electron/src/steam.ts`). On Windows the
 build and the same load run in CI (`steam-binding`); this build was not run on the Windows host.
 
 **One start per binding** (o01). After a click in the page and one letter, the right arrow is
