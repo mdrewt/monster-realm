@@ -1036,8 +1036,8 @@ start with Steam Input on, the one start that listed a pad.
   Switched on again, the pad was listed 5.8 s after it left, with `gamepadconnected`, the same
   `id` and mapping, nothing held and no press made; one press of A then gave one down and one up
   edge. As that start ended Windows listed the raw controller as vendor 0x0171 and product
-  0x0419, wireless, where it had listed 0x1949 and 0x041a, not wireless, as the start began. The
-  pad left the list a third time 3.7 s after the last step ended and 0.8 s before the page was
+  0x0419, wireless, where it had listed 0x1949 and 0x041a, not wireless, as the start began;
+  Windows' listing was read at those two moments only. The pad left the list a third time 3.7 s after the last step ended and 0.8 s before the page was
   hidden; the log does not say why.
 - _The right stick and the triggers, moved for 8 s._ Buttons 6, 7 and 11 and axes 2 and 3 of pad 0
   changed. `GamepadSource` made no edge of them with the default table, the page got no key and
@@ -1070,8 +1070,9 @@ start with Steam Input on, the one start that listed a pad.
   the pad's Guide button, there with `keyCode` 7, which this probe does not record.
 - _The pad's connection changed in the start with Steam Input off as well._ Windows listed the raw
   controller as 0x1949 and 0x041a, not wireless, as that start began, and as 0x0171 and 0x0419,
-  wireless, as it ended: the change the start with Steam Input on shows around the switching off
-  and on. So the pad was handled in that start, and the page listed none at any read of it.
+  wireless, as it ended: the same change as between the beginning and the end of the start with
+  Steam Input on. When it changed, and what changed it, is not logged; the page listed no pad at
+  any read of that start.
 - _Started outside Steam, the probe got nothing from Steam in its environment_, as in the starts
   made without a pad (below).
 
