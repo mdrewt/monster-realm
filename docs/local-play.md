@@ -640,7 +640,9 @@ keyboard (`ShowFloatingGamepadTextInput`) with that rectangle. No pad was held, 
 `navigator.getGamepads()` listed no gamepad; nothing but `SendInput` and synthesized touches
 reached the keyboard. "The Published binding's code" below is the Patched build, whose keyboard
 code is the Published binding's unchanged; the npm binary itself was run with Steam in desktop mode
-only (k02).
+only (k02). Three rows are from another run, in which the operator typed on the keyboard with a
+pad (op-pad and op-decline; "The operator's pad run", below the table): that run had no field in
+focus.
 
 | Question | Answer | Starts |
 | --- | --- | --- |
@@ -649,13 +651,30 @@ only (k02).
 | Does it take the focus | No. `document.activeElement` stays the field, `document.hasFocus()` and the window's `isFocused()` stay true, and the window in front stays the app's | k03, k05 |
 | Does a key of the keyboard pressed with the mouse or a touch type into the field | **No, and the press goes to the page instead.** A mouse click and a long press on a key give the page `pointerdown`, `mousedown` and `click` on its own element under that key, and the field loses the focus. A synthesized touch gives `pointerdown`, `pointerup` and `click` with `pointerType: "touch"` on that element, and the field keeps the focus. Nothing is typed either way, and the keyboard stays up, also after a click beside it | k04 (mouse), p02 (touch) |
 | What a key from `SendInput` does while it is shown | A letter and Backspace reach the page as they do without the keyboard: `keydown` (`key: "x"`, `code: "KeyX"`), `beforeinput` and `input` (`insertText`), `keyup`; Backspace gives `deleteContentBackward`. Shift+Tab gives the page `keydown` for Shift and `keyup` for Tab and Shift; no overlay panel is drawn (no pixel of the capture changes) and no callback arrives | k05 |
-| The events for a letter, an accented letter, Backspace and Enter typed on the keyboard, their `code`, and whether Enter closes it | **Not measured**: they need a hand on a pad | |
-| When does the promise of the Published binding's code settle, and does it always | It had not settled 10.2 s after the call, when Steam was told to leave Big Picture mode, and settled `true` 0.9 s after that: the one closing seen with that code. An Escape key from `SendInput` does not close the keyboard (capture difference 20.83 afterwards). Asked to minimise through Electron's `minimize()` while the keyboard was up, the window did not minimise (no `minimize` event, `isMinimized()` false), so what minimising does was not measured. **Whether it always settles is not established**: a second call rejects the first (next row), and what a closing by the player reports was not measured | k06 |
+| The events for a letter, an accented letter, Backspace and Enter typed on the keyboard with a pad, their `code`, and whether Enter closes it | **Trusted key events, and Enter closes it.** A letter, five times of five: `keydown`, `keypress` and `keyup` (`key: "q"`, `code: "KeyQ"`, `keyCode` 81 at the `keydown` and the `keyup`, 113 at the `keypress`), all within 2 ms. An accented letter: `keydown` and `keypress` with `key: "é"` and an empty `code`, `keyCode` 231 at the `keydown` and 233 at the `keypress`, and no `keyup`. Backspace: `keydown` and `keyup` with the `key` and `code` of a keyboard's, and no `keypress`. Enter, pressed once: `keydown`, `keypress` and `keyup` with the `key` and `code` of a keyboard's; the dismissal callback came 20 ms after that `keyup`, the overlay's `active: false` 34 ms later, and the capture is the page's again (difference 1.07). **Into a field: not measured.** Every event's target was the canvas, so there is no `beforeinput` and no `input` to report | op-pad (Own) |
+| What a closing by the player reports | The overlay's `active: false` and the dismissal callback in the same millisecond, 3.2 s after the operator was asked to close the keyboard with the pad. No key event reached the page, and the capture is the page's again (difference 1.39). Seen once, with the Own module: what the Published binding's promise does then was not measured | op-pad (Own) |
+| When does the promise of the Published binding's code settle, and does it always | It had not settled 10.2 s after the call, when Steam was told to leave Big Picture mode, and settled `true` 0.9 s after that: the one closing seen with that code. An Escape key from `SendInput` does not close the keyboard (capture difference 20.83 afterwards). Asked to minimise through Electron's `minimize()` while the keyboard was up, the window did not minimise (no `minimize` event, `isMinimized()` false), so what minimising does was not measured. **Whether it always settles is not established**: a second call rejects the first (next row), and what the promise does at a closing by the player was not measured | k06 |
 | A second call while it is shown | The Own module's raw call answers `true` again, one keyboard stays, and no second callback comes. With the Published binding's code the first call's promise **rejects** with `Error: Panic in async function` as the second call is made; the app keeps running, and the second promise settles as above | k05, k06 |
 | Can the app close it | The Published binding has no call for it. `DismissFloatingGamepadTextInput`, called raw from the Own module, answers `true` and the capture is the page's again (difference 0). `GameOverlayActivated { active: false }` followed each of 330 such calls, 3 to 66 ms later, and `FloatingGamepadTextInputDismissed` followed 328 of them, within 50 ms; the two without it are the crate's fault below. With no keyboard shown the call answers `false` | k05, k01, r01 to r06 |
-| What a dismissal does after a declined call | **Not reproduced.** With the Published binding a declined call, an overlay opened and closed, a second declined call and a key press left the app running. Read in the binding's source, its `tx.send(true).unwrap()` is reached only by a keyboard that Steam itself opens after a declined call, since a new call from the app replaces the stale callback; that needs a hand on a pad | k02 |
+| What a dismissal does after a declined call | **Not established.** With the Published binding a declined call, an overlay opened and closed, a second declined call and a key press left the app running. Read in the binding's source, its `tx.send(true).unwrap()` is reached only by a keyboard that Steam itself opens after a declined call, since a new call from the app replaces the stale callback. The operator's run of it shows no such keyboard: the call settled `false` after 1 ms, Steam was put into Big Picture mode, and in the 45 s in which the operator was asked to show a keyboard with the pad's Guide button and close it, the binding's overlay callback reported nothing. The page got three `keyup` events with `key: "Unidentified"` and `keyCode` 7, the app answered afterwards, and the capture taken then shows no keyboard | k02, op-decline (Patched) |
 | Does the overlay's signal fire for it | **Yes.** `GameOverlayActivated { active: true }` arrived 4 to 79 ms after each of the 335 calls that showed a keyboard (334 through the Own module, one through the Patched build), and `active: false` after each dismissal; the window gets the message pair at both, but for the closing in k06 above. The overlay's state therefore reads open for as long as the keyboard is up, while the page still gets keys and presses | Every start that showed it |
 | Which pixels the rectangle means | **Vertically, physical pixels of the window's drawn area from its top edge, with Windows at 100%**: the same unscaled numbers gave the same rows at Chromium device scale factors 1 and 1.5 (below), so the page's CSS pixels are to be multiplied by its `devicePixelRatio`. **Not measured:** Windows' own display scaling at 150%, a display setting of the operator's, under which Steam may apply the display's scale itself; and the horizontal axis, whose unit and origin nothing here shows, because `x` and the width changed nothing | r05, r06 |
+
+**The operator's pad run** (2026-12-27, monster-realm#1131; `op-20261227T1657-pad` with the Own
+module and `op-20261227T1657-decline` with the Patched build, in `C:\dev\mr-sws1\out` on the
+host; both started outside Steam by `tools\operator-pad.ps1`, which puts Steam into Big Picture
+mode, for the second run after its declined call). **It shows that the keyboard types into the
+page. It does not show that it types into a field.** The probe had no world to join (the page
+logged `connect: WebSocket error` throughout), so the keys the script sends to open Profile
+opened nothing: `document.activeElement` was the canvas, `#rename-input` had no rectangle, and
+the keyboard was asked for with 0, 0, 0 and 0. Steam showed it all the same: the call answered
+`true`, `GameOverlayActivated { active: true }` came 27 ms after it and 22 ms after the second
+call, and the capture, which differs from the page's by 50.53, has the keyboard over the lower
+rows of the window with pad glyphs on its keys. While the operator typed the page got no pointer
+event, every key event had the canvas as its target, and the field's value read `""` at each of
+five readings. That empty value is no failure of the keyboard: nothing had the focus to take the
+text. Whether a focused field gets the text, with `beforeinput` and `input`, needs a start that
+has joined a world and puts the focus on the field before it asks for the keyboard.
 
 **Where the keyboard goes.** It has two places, the bottom of the window and the top, and it keeps
 the place it last had in that start. Its drawn body is 517 to 519 rows of physical pixels at both
@@ -695,16 +714,17 @@ source and was not isolated by a second start. In every other dismissal, 328 ove
 the starts, the module's raw call with handles it keeps was followed by the callback. The revision
 the Published binding pins has no such removal (read in its source).
 
-**Not measured.** Everything a hand on a pad decides: the events and `code` of a letter, an accented
-letter, Backspace and Enter typed on the keyboard, whether Enter closes it, what a closing by the
-player reports, and a keyboard closed after a declined call. A pad synthesized with Windows' input
-injection showed in none of the four XInput slots while it was created, pressed and released, the
-page's `navigator.getGamepads()` did not list it, and no pixel of the keyboard's picture changed. A
-script on the host (`C:\dev\mr-sws1\tools\operator-pad.ps1`) runs these with a pad and prints what
-the page got. Also not measured: a start from the Steam library, in either mode; Windows' display
-scaling at 150%; the horizontal axis of the rectangle; the nickname row on Monsters; the launcher's
-fields, and the keyboard with two windows of the app open; the keyboard with the app fullscreen or
-minimised; a physical keyboard or mouse; Linux, the Steam Deck and macOS. The release notes in
+**Not measured.** Text typed with a pad into a field that has the focus, with its `beforeinput`
+and `input` events, and Backspace and Enter acting on that text; a keyboard closed after a
+declined call; and what the Published binding's promise does when the player closes the
+keyboard. A pad synthesized with Windows' input injection showed in none of the four XInput slots
+while it was created, pressed and released, the page's `navigator.getGamepads()` did not list it,
+and no pixel of the keyboard's picture changed. The script the operator ran is
+`C:\dev\mr-sws1\tools\operator-pad.ps1`. Also not measured: a start from the Steam library, in
+either mode; Windows' display scaling at 150%; the horizontal axis of the rectangle; the nickname
+row on Monsters; the launcher's fields, and the keyboard with two windows of the app open; the
+keyboard with the app fullscreen or minimised; a physical keyboard or mouse; Linux, the Steam
+Deck and macOS. The release notes in
 Valve's SDK 1.65 (`Readme.txt`, read on 2026-12-26) say of the floating keyboard "Currently this is
 only implemented in the Steam Deck UI", which fits what was seen, and no page read says whether a
 library start in desktop mode differs.
@@ -789,10 +809,12 @@ and i05, in which the Own module's second start over its first ended the process
 **What would change the order.**
 
 - With the keyboard: whether Steam's keyboard closes, and reports it, when the player presses
-  Enter or closes it with the pad. If the app has to close it, E needs a dismissal call, which is
-  D's unwritten patch; E's cost then falls level with C's at 81, and its safety would rest on code
-  nobody has run against the Own module's 330 measured dismissals. This needs a hand on a pad
-  (`C:\dev\mr-sws1\tools\operator-pad.ps1`).
+  Enter or closes it with the pad. If the app had to close it, E would need a dismissal call,
+  which is D's unwritten patch; E's cost would then fall level with C's at 81, and its safety
+  would rest on code nobody has run against the Own module's 330 measured dismissals. The
+  operator's pad run reads it once each way, with the Own module: Enter closed the keyboard and
+  so did the player, and Steam reported both ("Steam's floating keyboard over the game's page").
+  So the app does not have to close it, and the order stands on this point.
 - Without it: the Hardened build aborting in the Electron app after Steam has gone, where the Own
   module does not. Only the Node script made a second start after Steam had gone; the app with the
   Hardened build, which made none, ran on ("The overlay opening in the app").
@@ -832,9 +854,12 @@ every held input, keys included, on the first frame that finds the focus gone, a
 server the release it owes. A button down when the focus comes back acts only once released and
 pressed again: each frame without the focus reads the pad and lets it go, and so does the window's
 `focus` event, because a covered or minimised window runs no frames. The launcher also lets go on
-each of its page's first 30 reads (about half a second), so a button held while the game's window
-is closed is not a press in the launcher that follows, provided the page is shown the pad within
-those reads. A browser tab is not changed: it reads the pad whether or not it has the focus.
+each of its page's first 30 reads (half a second at 60 frames a second, 0.21 s on a display at 144
+Hz), so a button held while the game's window is closed is not a press in the launcher that
+follows, provided the page is shown the pad within those reads. On the Windows host, started from
+the Steam library with Steam Input on, a page opened under a held button listed the pad at its
+first read, three times of three ("What a pad looks like to the page under Steam", below). A
+browser tab is not changed: it reads the pad whether or not it has the focus.
 
 A and B act on their release in the launcher, so the A that opens a world is up before the game's
 page exists. The game's page has no rule for a pad it first sees with a button down: a direction
@@ -864,15 +889,332 @@ and no physical pad:
   moves the focus to matches `:focus-visible`, through the generic step and through a page's own
   arrow handling. The click was Playwright's, not a physical mouse's.
 
-**Not measured.** A physical pad, Steam and Steam Input, and Windows. Whether a page sees Steam's
-emulated pad, sees it beside the physical one, or sees a pad before its first press. How many reads
-after its first a new page is shown a pad whose button is already down (the launcher's 30 reads
-are a guess at it). Whether the first `navigator.getGamepads()` after a covered window returns
-holds the pad's state of that moment or an older one. That a minimised window of the app runs no
-animation frames: this is Chromium's documented behaviour, and only a covered window was read
-("The overlay opening in the app", which also has what `document.hasFocus()` answers in the
-Electron app's windows on Windows). What it answers in the Tauri app's windows on Windows while the
+**Not measured here.** These runs had no physical pad, no Steam and no Windows. A pad on the
+Windows host under Steam is read in a probe, not in the app: "What a pad looks like to the page
+under Steam", below, has which pads a page lists, when a new page first lists one, and the
+launcher's 30 reads against a held button. Whether the first `navigator.getGamepads()` after
+a covered window returns holds the pad's state of that moment or an older one. That a minimised
+window of the app runs no animation frames: this is Chromium's documented behaviour, and only a
+covered window was read ("The overlay opening in the app", which also has what
+`document.hasFocus()` answers in the Electron app's windows on Windows; the pad probe's window,
+below, was seen covered too). What it answers in the Tauri app's windows on Windows while the
 launcher stands in front of the game, and in a Tauri window that nobody has clicked.
+
+### What a pad looks like to the page under Steam
+
+Measured on 2026-12-27 on the same Windows host by the operator, in one sitting with a hand on a
+pad (monster-realm#1131; run `op-20261227T162938`, whose summary and three logs are in
+`C:\dev\mr-sws2\out` on that host). The pad was an Amazon Luna pad, by the operator's word,
+and the only game controller attached: Windows listed it as a raw game controller of vendor
+0x1949 and product 0x041a, not wireless, with 14 buttons and 6 axes, and the operator read the
+layout Steam names for the library entry as "Xbox Controller". Steam (`steam.exe` 11.36.18.21)
+was running and signed in; the script asks for its ordinary window, not Big Picture mode. The
+probe is the one of section 7 ("Pad probe"): it starts Steam's API as app 480 as the app does,
+never calls the binding's `input` API, reads `navigator.getGamepads()` once per animation frame
+(a _read_ below; 144 a second on every page) and runs the client's `GamepadSource` over each pad.
+Each of the three starts walked the same steps, the probe's window asking for one at a time.
+
+**Started from the Steam library with Steam Input on, the page listed one pad with the `standard`
+mapping, and each press came once, from that pad, with no key or mouse event. In the two other
+starts the page listed no pad.** That is this pad on this host: nothing here shows what another
+pad does. In the two starts without a pad the record does not show that ten presses were made
+(below the second table).
+
+| Start | Pads `navigator.getGamepads()` lists (`id`, `mapping`) | Count | A new page lists the pad before its first press |
+| --- | --- | --- | --- |
+| Outside Steam, Steam running | None: no page of the start's five listed a pad, in 773 s and about 112,000 reads | 0 | No pad was listed at any read. That a press was made is not shown (below the second table) |
+| Steam library, Steam Input on | `Xbox 360 Controller (XInput STANDARD GAMEPAD)`, `standard`, 17 buttons and 4 axes, at index 0 of the list's 8 places; the same on all five pages | 1 | No. The two pages opened with nothing held listed no pad through 708 and 577 reads of hands off (5.0 and 4.0 s). Each first listed it at the read that held its first press, with button 0 down (reads 907 and 721), one read after `gamepadconnected`. The three pages opened under a held button listed it at read 1 |
+| Steam library, Steam Input off | None: no page of the start's five listed a pad, in 250 s and about 36,600 reads | 0 | No pad was listed at any read. That a press was made is not shown (below the second table) |
+
+In the next table a press is one going-down of the control that went down most often in its
+step, and its _gap_ is the time between that down event and the down event of another device
+that reported the same press, before or after it: another pad, a key or the mouse. The gap is 0
+when one device alone reports the press. The pad edges are the page's own reading of the pad's
+buttons and axes, and then the edges the client's `GamepadSource` made of them with the default
+pad table.
+
+| Start | Ten presses of | Pad edges, by pad | Key events | Mouse events | Largest gap in one press |
+| --- | --- | --- | --- | --- | --- |
+| Outside Steam, Steam running | A | none: no pad was listed. The step ran its 90 s to the time limit | none | none, and the cursor did not move | none: no press reached the page |
+| Outside Steam, Steam running | B | none: no pad was listed. The step ran its 90 s to the time limit | none | none, and the cursor did not move | none: no press reached the page |
+| Outside Steam, Steam running | the D-pad | none: no pad was listed. The step ran its 90 s to the time limit | none | none, and the cursor did not move | none: no press reached the page |
+| Outside Steam, Steam running | the left stick | none: no pad was listed. The step ran its 90 s to the time limit | none | none, and the cursor did not move | none: no press reached the page |
+| Steam library, Steam Input on | A | pad 0: button 0 down 10 times, up 10 times; `GamepadSource`: A down 10, A up 10 | none | none | 0 ms: pad 0 alone reported each press. Presses of 76 to 694 ms |
+| Steam library, Steam Input on | B | pad 0: button 1 down 10 times, up 10 times; `GamepadSource`: B down 10, B up 10 | none | none | 0 ms: pad 0 alone reported each press. Presses of 110 to 750 ms |
+| Steam library, Steam Input on | the D-pad | pad 0: button 13 down 10 times, up 10 times; `GamepadSource`: Down down 10, Down up 10 | none | none | 0 ms: pad 0 alone reported each press. Presses of 112 to 958 ms |
+| Steam library, Steam Input on | the left stick | pad 0: axis 1 past 0.5 and back 10 times; `GamepadSource`: Down down 10, Down up 10 | none | none | 0 ms: pad 0 alone reported each push. Pushes of 306 to 916 ms |
+| Steam library, Steam Input off | A | none: no pad was listed. The operator skipped the step after 26 s | none but the F8 that skips a step | none | none: no press reached the page |
+| Steam library, Steam Input off | B | none: no pad was listed. The operator skipped the step after 10 s | none but the F8 that skips a step | none | none: no press reached the page |
+| Steam library, Steam Input off | the D-pad | none: no pad was listed. The operator skipped the step after 13 s | none but the F8 that skips a step | none | none: no press reached the page |
+| Steam library, Steam Input off | the left stick | none: no pad was listed. The operator skipped the step after 13 s | none but the F8 that skips a step | none | none: no press reached the page |
+
+**What "none" rests on in the two starts without a pad.** A press that the page does not get
+leaves no line in a log, so neither log says whether the operator pressed. Outside Steam every
+step that asks for the pad ran to its time limit: 30 s for the first press, 90 s for each step of
+ten. In the library start with Steam Input off the first press ran its 30 s to the limit; the
+operator then skipped eleven of the steps that ask for the pad, the four steps of ten among them,
+after 3 to 26 s each, and let three more run to their limits. "None" in those eight rows is
+therefore not ten presses that gave nothing. It rests on the page listing no pad in the whole
+start, and on the operator's account of the sitting: "The controller was only recognized [when]
+the game tool was started through steam with the controller enabled" (monster-realm#1131). The
+listing alone cannot settle it, because with Steam Input on, too, a page opened with nothing held
+listed no pad until a press reached it.
+
+What Windows gave another process agrees with the listing and does not explain it. A script the
+probe runs as a child process found a pad in none of XInput's four slots as each of those two
+starts began and as it ended, and in one of the four as the start with Steam Input on began and
+ended; the operator's script, seconds before the first start, had found one. At every one of
+those checks `Windows.Gaming.Input` listed one gamepad and one raw game controller.
+
+A page opened while a button is held, three times in each start: the first page replaces the one
+before it, the second opens beside the first, and the third closes both.
+
+| Start | Held | Read at which the new page first lists the pad | Read at which it first reads the button down |
+| --- | --- | --- | --- |
+| Outside Steam, Steam running | B | never: the page listed no pad in the step's 2,160 reads (15 s) | never |
+| Outside Steam, Steam running | Down on the D-pad | never: the page listed no pad in the step's 2,160 reads (15 s) | never |
+| Outside Steam, Steam running | A | never: the page listed no pad in the step's 2,160 reads (15 s) | never |
+| Steam library, Steam Input on | B | 1, which is 59.9 ms into the page | 1 |
+| Steam library, Steam Input on | Down on the D-pad | 1, which is 100.3 ms into the page | 1 |
+| Steam library, Steam Input on | A | 1, which is 61.3 ms into the page | 1 |
+| Steam library, Steam Input off | B | never: the page listed no pad in the 711 reads before the operator skipped the step | never |
+| Steam library, Steam Input off | Down on the D-pad | never: the page listed no pad in the 928 reads before the operator skipped the step | never |
+| Steam library, Steam Input off | A | never: the page listed no pad in the step's 2,159 reads (15 s) | never |
+
+With Steam Input on each of the three pages got `gamepadconnected` before its first read, read
+the held button down at read 1, and read its release at reads 446 to 495, once the page had
+asked for it. The client's `GamepadSource` gave a down edge at read 1 on each: a button held as a
+page opens is a press there at once, unless the page has a rule against it. In the other two
+starts the page that was to see each hold saw none, and whether a button was held is not logged.
+
+**The outcome row.** "One press gives one press": the browser's gamepad path is Steam Input's
+route, and nothing more is built. The table that decides is in the milestone's spec, which is
+kept in the harness and not in this repository ("Steam Input: one route at a time"), and was
+fixed before the measurement. By its rule the start from the Steam library with Steam Input on
+decides, and the other two are recorded beside it. In that start the page listed one pad and
+never two. The forty presses of the four steps above gave forty down and forty up edges, each
+from pad 0, and so did the start's nine other presses and holds. No key event and no mouse event
+came with any of them: the start's only key events are the Shift and Tab of the chord that opened
+the overlay, and the cursor did not move on the screen from the start's beginning to its end.
+None of the table's other rows applies: no control arrived from two pads, no press arrived twice
+or as a key, the page saw the pad, and Steam's pad was there under app 480. The decision, and
+what would reopen it, are in `docs/DECISIONS.md`, "Under Steam the game reads the pad through the
+browser's Gamepad API, and the app calls no Steam Input API".
+
+**What the launcher takes from the pad source, against the record.** Each row is read from the
+start with Steam Input on, the one start that listed a pad.
+
+| What the launcher takes | What the record shows | Result |
+| --- | --- | --- |
+| Each pad's press counts, so two pads that report one press move the focus two controls, and with two worlds listed Down never rests on the second | One pad was listed and every edge came from it: no press reached the page from two pads | Kept as built. The case did not arise with this pad, so the rule is neither confirmed nor reversed |
+| A pad that goes away with a button down has let go of it: its A presses the focused control and its B is Escape | The pad left the list twice in steps that ask for A to be held: as the overlay opened (button 0 read up at read 2,294, the pad gone at read 2,295) and as the pad was switched off (up at read 4,590, gone at read 4,593). Both times the page read the button up first, `GamepadSource` gave the up edge as for any release, and the pad left holding nothing | The outcome is as the launcher takes it: A's release reaches the page, and there it presses the focused control. The case as worded did not arise: no pad left the list with a button down, so the release `GamepadSource` makes for a pad that vanishes was never used. Whether the thumb was still on A at either release is not logged. B was not held as a pad left |
+| B let go while a join is pending closes the launcher, as the Escape key does | Ten presses of B gave ten down and ten up edges from pad 0 and no key event | Kept as built: B reaches the page as a button alone, so no Escape key comes beside the one the launcher makes of it. The probe has no join to leave pending |
+| The launcher acts on nothing for its first 30 reads (`SETTLE_READS`) | The table above: on three pages of three, one of them on the launcher's origin, the pad was listed at read 1 with the button already down, 60 to 100 ms into the page | Enough in this start, and needed: without it the down edge at read 1 is a press. That is one pad on one host, in the probe's pages and not in the launcher; the two starts that listed no pad say nothing of it |
+
+**Also read in the start with Steam Input on.**
+
+- _A page without the focus gets the pad too._ The second page opened under a hold stood beside
+  the first, which had lost the focus and kept its 144 reads a second, so it was not covered.
+  That page read the two changes of the pad made while both were open within a millisecond of the
+  page in front: Down let go at its read 1,559 and the other's read 459, A down at its read 1,843
+  and the other's read 743. Each page's `GamepadSource` made an edge of both. This is the case
+  that "Only the window in front acts on the pad" (above) answers; it was seen on one page.
+- _The overlay opened with A asked held._ Button 0 went down. 1.9 s later the page got `keydown`
+  for Shift and two repeats of it, and none for Tab. 34 ms after the last of them button 0 read
+  up (read 2,294, 2.5 s after it went down), and at the next read the page got
+  `gamepaddisconnected` and the pad had left the list. The page was told that the overlay was
+  open at read 2,296, 15 ms after it read that release. The release therefore came before the
+  signal, and the pause that the opening starts does not cover it: in the launcher, where A acts
+  as it is let go, it is a press of the focused control. Whether Steam made that release or the
+  operator's thumb did is not logged. For the 6.1 s the overlay stayed open nothing reached the
+  page: no pad, no key, no mouse event. Told that it had closed, the page got `keyup` for Shift
+  and for Tab (75 and 82 ms later) and `gamepadconnected`, and listed the pad again 20 reads
+  (133 ms) after it was told, holding nothing and with no press made.
+- _The pad switched off with A asked held, and on again._ Button 0 read up 2.9 s after it went
+  down (read 4,590); `gamepaddisconnected` came two reads later and the pad had left the list at
+  the read after that, holding nothing. `GamepadSource` gave A down, A up and then nothing.
+  Switched on again, the pad was listed 5.8 s after it left, with `gamepadconnected`, the same
+  `id` and mapping, nothing held and no press made; one press of A then gave one down and one up
+  edge. As that start ended Windows listed the raw controller as vendor 0x0171 and product
+  0x0419, wireless, where it had listed 0x1949 and 0x041a, not wireless, as the start began;
+  Windows' listing was read at those two moments only. The pad left the list a third time 3.7 s after the last step ended and 0.8 s before the page was
+  hidden; the log does not say why.
+- _The right stick and the triggers, moved for 8 s._ Buttons 6, 7 and 11 and axes 2 and 3 of pad 0
+  changed. `GamepadSource` made no edge of them with the default table, the page got no key and
+  no mouse event, and the cursor did not move. Steam's layout for the entry sent the page nothing
+  but the pad.
+- _Steam's environment does not say whether Steam Input is on._ Both library starts were started
+  by `steam.exe` and carried the same value in every variable the probe records (`SteamAppId` and
+  `SteamGameId` 480, `SteamClientLaunch`, `EnableConfiguratorSupport`, `SteamVirtualGamepadInfo`,
+  four `SDL_` variables and the rest; long values are recorded cut short and account names left
+  out). The label of each
+  start is the script's, checked by what the operator typed before pressing Play: "Enable Steam
+  Input" and "Disable Steam Input", with the layout named "Xbox Controller" both times. Steam's
+  API started as app 480 in all three starts.
+
+**In the two starts that listed no pad.**
+
+- _Keys the probe did not send._ The probe sends no key. In each start the overlay step shows the
+  page a `keydown` for Shift and none for Tab, as the synthesized chord of "The overlay opening
+  in the app" did; whether the operator's keyboard typed it is not logged. Outside Steam the
+  Shift repeated thirteen times before Steam's callback said open, 910 ms after the first, and
+  the closing left the page one `keyup`, for Escape. With Steam Input off the callback said open
+  211 ms after the Shift, and the closing gave `keyup` for Shift and for Tab.
+- _One more key, and the mouse._ Outside Steam, in the step that asks for the pad to be switched
+  off, the page got one `keyup` with `key: "Unidentified"` and an empty `code`, and no `keydown`
+  for it; in the step after it, 22 mouse moves of 27 px in all (121 px on the screen). With Steam
+  Input off the page got 18 mouse moves in the start's first second (1,947 px on the screen) and
+  nothing after. In no step of ten, in either start, did the page get a key or a mouse event
+  beyond the operator's F8. What sent these is not logged. One lead, which proves nothing: the
+  same `keyup` came three times in the keyboard's decline run while the operator was asked for
+  the pad's Guide button, there with `keyCode` 7, which this probe does not record.
+- _The pad's connection changed in the start with Steam Input off as well._ Windows listed the raw
+  controller as 0x1949 and 0x041a, not wireless, as that start began, and as 0x0171 and 0x0419,
+  wireless, as it ended: the same change as between the beginning and the end of the start with
+  Steam Input on. When it changed, and what changed it, is not logged; the page listed no pad at
+  any read of that start.
+- _Started outside Steam, the probe got nothing from Steam in its environment_, as in the starts
+  made without a pad (below).
+
+**Measured without a pad** (2026-12-27, before the operator's run; unless a point says otherwise,
+in one start of the probe outside Steam, with Steam running and signed in and nobody touching
+anything for its 90 s; the method is in section 7, "Pad probe"):
+
+- _With two joysticks and a set of pedals attached, each page was shown all three before any
+  press._ The host has two flight sticks and a set of rudder pedals. Each of five pages, on two
+  origins, got `gamepadconnected` for all three and listed them in `navigator.getGamepads()` at
+  its first read (its second on one page), 61 to 167 ms into the page: `mapping` `""`, 32 buttons
+  and 10 axes for each stick, 2 buttons and 8 axes for the pedals. Seven of the pedals' eight axes
+  read -1 at rest. In four of the six starts made that day with Steam running and no mock, one of
+  the three was first listed with every axis at 0 and had its resting readings one to six reads
+  later. The client's `GamepadSource` reads such a device's buttons through the pad table and
+  ignores its axes, because its `mapping` is not `standard`. Whether a pad is listed beside them
+  was not measured: the operator's run had them unplugged.
+- _Untouched, they pressed nothing._ No button of the three changed, and the client's
+  `GamepadSource`, run over each of them with the default pad table, gave no edge. The page got no
+  key event and no mouse event, and the cursor did not move on the screen.
+- _The browser's list has eight places_: `navigator.getGamepads().length` was 8 on each of the
+  five pages (Chromium 156).
+- _The page ran 144 animation frames a second_, the display's rate, on all five pages (6,574 reads
+  in 45.7 s on the first), as on every page of the operator's run. The launcher's 30 reads are
+  0.21 s there, not half a second.
+- _Windows listed no pad to another process either._ As the start began and as it ended, a script
+  that the probe runs as a child process found XInput's four slots empty, no
+  `Windows.Gaming.Input` gamepad, and the same three devices as raw game controllers.
+- _Started outside Steam, the probe got nothing from Steam in its environment_: no variable whose
+  name begins with `Steam`, `SDL_`, `EnableConfigurator` or `IGNORE_GAMEPAD`. Steam's API started
+  as app 480, and the binding listed eleven callbacks with `GameOverlayActivated`.
+- _The probe's overlay wiring._ In three more starts the overlay was opened through the API, and
+  the binding's callback reported `active: true` 28 to 42 ms later. Nothing closed it but the
+  probe's end, and no picture was taken of it.
+- _A page whose window opens fully covered gets no animation frame._ This is from other starts,
+  all made from WSL, a background session. Some opened behind the maximized window in front. In
+  two batches of short starts, with no Steam and the mock's no-pad scenario, 2 of 14 and 2 of 16
+  did; the counts were read off the console, and of those logs one was kept. For the two of the
+  second batch the window order was printed: the probe's window was third from the top, under
+  the maximized window, and was not the foreground window. Such a page said `hidden` from its
+  first line and made no read. Brought to the top (`show()`, `moveTop()`), the page had frames
+  again, three times of three: the two of the second batch, and a start of a rehearsal with
+  Steam running and the mock's first scenario. The probe looks every three seconds and does that
+  by itself: in the two of those starts whose logs were kept, the page was reported 6.3 s and
+  6.9 s after it opened. Before the probe looked for it, a start with no mock and no Steam was
+  still at its first step ten minutes later, while Windows gave its window as visible and not
+  minimized; that build did not yet set the app's two switches without Steam. The two starts the
+  operator made with Steam's Play button opened visible and with the focus; two starts do not
+  show how often one opens covered.
+
+**The script the operator ran.** With the pad connected and the joysticks and pedals unplugged:
+
+    powershell -ExecutionPolicy Bypass -File C:\dev\mr-sws2\tools\operator-pad-page.ps1 -ThenKeyboard
+
+`C:\dev\mr-sws2\README.md` names the steps in order. The script starts Steam if it is not
+running, says which pads answer, makes the start outside Steam itself, and waits while the
+operator adds `C:\dev\mr-sws2\probe\mr-sws2-probe.exe` to the library as a non-Steam game and
+presses Play twice: once with Steam Input enabled for that entry and once with it disabled. Before
+each of those two starts it asks which override was set and which layout Steam names for the
+entry, because nothing in the probe can read either, and writes the answers into the summary.
+For a start made while the script is not waiting for one, the probe walks no step and enters no
+summary, and says so in its window. A start that was stopped, or whose window was closed, is
+offered again.
+
+In each start the probe's window asks for one step at a time: five seconds with hands off; one
+press of A; ten presses each of A, B, Down on the D-pad and the left stick (five quick taps, about
+two a second, then five of about a second); eight seconds of the right stick and the triggers; a
+new page and one press on it; three pages opened while B, Down and A are held; the overlay opened
+with A held; one more press of A; the pad switched off with A held; and the pad switched on again
+with one press. F8 skips a step and F9 ends the start. The script writes
+`out\op-<time>.summary.txt`, with 17-digit ids and the home directory's name left out. With
+`-ThenKeyboard` it then runs `C:\dev\mr-sws1\tools\operator-pad.ps1`, the keyboard run of
+"Steam's floating keyboard over the game's page". The same command reads another pad.
+
+**What shows the probe works, with no pad.** None of this is a measurement of a pad, and none of
+it is in the tables above. Every log and summary of a start made with the mock says `SYNTHETIC`;
+the three logs of the operator's run say that no mock played.
+
+- A mock of `navigator.getGamepads()` inside the probe plays eight scenarios: one standard pad;
+  the same with taps 60 ms apart; a second pad that repeats each press two reads later, at both
+  speeds; a key with each press and mouse moves with the stick; a second pad with another button
+  order; a pad a new page lists only at its 45th read; and no pad. On Linux (WSL2, Xvfb, Electron
+  45.8.2) a script checks that the summary of each gives the counts the scenario was written to
+  give: ten presses where quick taps run together, ten and a gap of two reads where a second pad
+  repeats each press, and a held button first read at read 45 reported as later than the
+  launcher's 30. Three of the scenarios also ran there with the operator's time limits. Every
+  start on the host that walked the steps with the mock had a rehearsal's short limits for its
+  presses and holds: a step of ten ends 0.3 s after the last release and not 0.7 s, and a hold
+  counts after 0.4 s and not 1.5.
+- The same script checks the summary against five logs written by hand, each a case that an
+  earlier summary got wrong: a second pad that reports two presses of five ahead of the first
+  keeps its gap of 16 ms; an axis that moved once and stayed is neither the press nor a gap; of
+  two pads that hold the button the later one decides; and a button pressed again long after the
+  page opened, or another button than the one asked for, is not taken for the held one.
+- On the host the operator's script ran from its first line to its summary with the mock's first
+  scenario: with short time limits, its questions skipped, the two library starts made by
+  starting the exe by hand outside Steam, and the overlay's opening and closing played by the
+  probe. In that run the script started Steam and stopped it again. No file of these runs holds
+  a 17-digit id.
+- The script's questions were answered through its input in a run without Steam and without the
+  mock: the answers are in that run's summary, a 17-digit number typed into one of them is not,
+  and a start that was ended after six seconds was reported as not run to its end, offered
+  again, and left at `skip`. Started with nobody waiting for it, the probe opened its note and
+  walked no step.
+- A start during which a script took the cursor 40 px across and back reports 80 px of travel
+  in its summary. A window minimized during a start was reported after five seconds without a
+  frame, restored by the probe, and the start ran on to its end. With the restoring turned off,
+  a start whose page was hidden from its first line, and whose window was minimized 1.7 s in,
+  ended itself after 17 s, and its record says why.
+- Not run, in these checks or by the operator: the question the script asks when no start is
+  seen for twenty minutes; its stop when Steam does not sign in; a start done again after Enter;
+  and a closed window as the way a start ends early. The operator's sitting ran the time limits
+  of a sitting, F8, `-ThenKeyboard`, and F9: a first try was stopped with it in its ten presses
+  of B, and its summary says that the start did not run to its end.
+
+**Not measured.**
+
+- _Ten presses known to have been made outside Steam, or with Steam Input off_ (above, "What
+  "none" rests on").
+- _Any other pad._ This one answered in an XInput slot to the operator's script before the starts
+  and in none as the two starts without a listed pad began and ended. A pad that the page lists
+  outside Steam or with Steam Input off was not read, nor whether the page then lists it beside
+  Steam's pad with Steam Input on. Two pads that report one press therefore stay as built: each
+  counts, and no start under Steam has shown the case. A second pad connected, and a pad beside
+  the joysticks and pedals.
+- _Whether the first `navigator.getGamepads()` after a covered window is shown again holds the
+  pad's state of that moment._ No step of the run covers a window. The nearest readings: a new
+  page opened under a held button read it down at its first read, and the pad that came back
+  after the overlay closed was listed holding nothing.
+- _B or a direction held as the pad leaves the list_; B let go while a join is pending; and the
+  app itself with a pad. The probe is not the app: what the launcher and the game do with these
+  edges is shown by their unit tests and by the hosted end-to-end run with a mocked pad.
+- _What sent the keys and mouse moves of the two starts without a pad_, and whether Steam turns
+  a press of this pad into a key or a mouse move in a start outside Steam.
+- _Steam's default for the entry, and a Steam app's own entry._ Both library starts were the
+  probe as a non-Steam shortcut, its Steam Input override set by hand to "Enable Steam Input" and
+  then to "Disable Steam Input". What an entry left at Steam's default gives was not read.
+- _The controls not pressed._ The record holds A, B, Down on the D-pad, the left stick pushed
+  down, the right stick, its click and the two triggers. X, Y, the shoulder buttons, Start,
+  Select, Guide, the left stick's click and the other three directions are not in it.
+- _Another layout_ for the library entry than the one Steam named, Big Picture mode, the game's
+  own app id, the Tauri app, Linux, the Steam Deck and macOS.
 
 ### Which graphics backend the Electron window's page draws through
 
@@ -4450,6 +4792,16 @@ WSL2, with Steam's library beside the binary and no Steam client: the script rea
 list (for the Own module, a second script counts its exports), calls `init`, calls the callback
 pump once, and writes half a second later that it is still running.
 
+_The operator's pad run_ (2026-12-27). `tools\operator-pad.ps1` makes two starts of the same
+probe outside Steam, with no server for the page to join. For the first (op-pad, the Own module)
+it puts Steam into Big Picture mode, sends the keys that open Profile, asks for the keyboard over
+`#rename-input`, and shows the operator one line at a time: a letter, an accented letter,
+Backspace, Enter, then a second keyboard to close with the pad. For the second (op-decline, the
+Patched build) it asks for the keyboard with Steam in desktop mode, enters Big Picture mode, and
+asks the operator to show a keyboard with the pad's Guide button and close it. It sends no key
+while the operator types. It reads the field's value and the focused element after each line,
+and captures the window before the keyboard, with it, after Enter and after the closing.
+
 **The overlay in the app (section 2).** Measured on 2026-12-27 on the same Windows host, driven
 from WSL2, with the Steam client started and shut down as for the probes above. The app's tree, the
 scripts and every start's files are in `C:\dev\mr-sws6` on that host; none of them is in this
@@ -4466,6 +4818,102 @@ overlay-state probes with the extended-key flag added for the arrow keys. It rea
 window in front is the app's; the cursor did not move during the starts kept. A capture is the
 window's client area as the desktop shows it, and a difference is the mean absolute difference of
 two captures reduced to 96 by 54, per colour channel.
+
+**Pad probe (section 2).** Run on 2026-12-27 on the same Windows host (the display at 144 Hz).
+The starts without a pad were driven from WSL2: the Steam client (`steam.exe` 11.36.18.21) was
+started with `steam.exe -silent`, signed in from its saved login, and was shut down after each
+use. The operator's run was made at the machine, with a pad in hand and Steam already running.
+The probe, its scripts and the logs of the starts made on that host are in `C:\dev\mr-sws2`
+there, but for the two batches of short starts named below, of whose logs one was kept; none of
+them is in this repository.
+
+_The probe._ Electron 45.8.2 (Chromium 156), renamed `mr-sws2-probe.exe`, with the probe as its
+`resources\app` and `steam_appid.txt` (480) beside it, so a library entry needs no argument. Its
+main process sets the app's two Chromium switches and starts Steam's API as the app does: the
+Hardened build of the overlay-state probes, whose three edits are
+`desktop/electron/steamworks/binding.patch`, `init(480)`, then `electronEnableSteamOverlay()`,
+before the first window. Unlike the app it registers the binding's `GameOverlayActivated`
+callback, to tell the pages when the overlay opens and closes. It never calls the binding's
+`input` API. Its windows are sandboxed with context isolation and no Node in the page, as the
+app's are, and have no application menu. It sends no key and no click outside the mock's
+scenarios. It records the name of the process that started it and every environment variable
+whose name begins with `Steam`, `SDL_`, `EnableConfigurator` or `IGNORE_GAMEPAD`, leaving out
+account names, 17-digit ids and the home directory's name. As a start begins and as it ends it
+runs a script that asks Windows which pads answer (XInput's four slots, `Windows.Gaming.Input`),
+and twenty times a second it reads where the cursor is on the screen.
+
+_A page._ Pages are served from the `mr` scheme on two hosts, `mr://app` and `mr://launcher`, so a
+new page is another origin, as the launcher is to the game. Once per animation frame a page reads
+`navigator.getGamepads()` and writes: each pad as it is first listed or leaves the list (`id`,
+`mapping`, the counts of buttons and axes, the buttons down, the read's number and time); each
+button that changes and each axis that passes 0.5 or returns within 0.35, the client's thresholds
+for the stick, with its pad; and the edges that the client's `GamepadSource`
+(`client/src/input/gamepadSource.ts` as commit `ee884bda` left it, bundled into the page) makes of
+each pad on its own, with the default pad table. An axis is judged against what it read in the
+twenty reads after its pad was listed, while no button of that pad is down, so a trigger that rests
+at -1 is not a press. The page also writes every key and mouse event, mouse moves as counts and
+distances, `gamepadconnected` and `gamepaddisconnected`, and the window's focus changes. A timer
+looks every three seconds and writes when it finds no new animation frame; the main process then
+brings the newest window to the top, and ends the start if no frame has come ten seconds later,
+except in the overlay step.
+
+_The steps._ A step ends on what the page sees, on F8, or on a time limit. Each control that
+differs from what was down as the step began is counted every time it goes down, and the step's
+presses are the count of the control that went down most often: quick taps that run together
+count each, and a second pad that repeats the press, or an axis that moved once and stayed,
+counts nothing. A step of ten ends when ten are counted and that control has been let go for
+0.7 s. A hold counts after 1.5 s; the main process then opens the next page, as it also does
+when the hold's time limit passes with nothing held, and that page asks for the release after
+2.5 s. In the operator's run a single press has 30 s, a step of ten 90 s, a hold 30 s, a page
+opened under a hold 15 s, the switching off 60 s and the press after it 90 s; F8 skips a step
+and F9 ends the start. Of the three pages opened under a hold, the first replaces the page before
+it, the second opens beside the first, and the third closes both. The overlay step ends when the binding's
+callback has reported the overlay open and then closed. The step that switches the pad off ends
+when a pad has left the page's list. A start that no file of the operator's script names, no
+variable labels and no mock plays walks no step: its window says that the script is not waiting.
+
+_The summary._ A script reads the logs of one run and prints, for each start: what Windows listed
+as it began and ended, the pads the page listed, the pads listed before a page's first press, each
+step's presses by what went down in them (which pads, which keys), the edges `GamepadSource` made
+of each pad, the key and mouse events, and the cursor's travel, which the main process writes
+every half second and as each step ends. Each down event of another
+control is paired with the press nearest to it in time, so a second pad that reports ahead of the
+first stays with its press; the summary prints the gap of each press to another device in time
+and in reads, the largest gap to another pad alone, how often the other device came first, and
+the largest gap between their releases. For each page opened under a hold it prints the read at
+which each pad was listed and first read the button down, and judges the launcher's 30 reads by
+the latest `standard` pad that read it, or the latest of all when none is `standard`. On a
+`standard` pad only the button asked for counts. A pad listed without it
+that reads it down within twenty reads is taken as a late first reading; later than that it is
+not judged, since it may be a new press. What arrived while the overlay was reported open, and
+what a pad that left the list was holding, follow. A log line cut short is counted and passed
+over.
+
+_The operator's run._ `op-20261227T162938`: three starts with the pad, which give section 2 its
+three tables. The start outside Steam ran 773 s, the library start with Steam Input on 131 s and
+the one with it off 250 s. The figures of section 2 were read from the three logs line by line,
+and agree with the script's summary where it prints them. Two more starts of that sitting are
+set aside. One is a first try of the script, `op-20261227T161929`: its start outside Steam
+listed no pad either, and the operator stopped it with F9 in its ten presses of B. In it the page
+got the same `keyup` with `key: "Unidentified"` in the first-press step, and mouse moves and one
+click of the left button in the seconds before the F9. The other was started by `steam.exe` while
+the script was waiting for no start, and walked no step.
+
+_The starts without a pad._ Three starts outside Steam with no pad and no mock, their hands-off
+steps at full length and their other time limits shortened (80 to 90 s), of which the last gives
+the figures of section 2's "Measured without a pad"; three with the overlay opened through the
+API; the operator's script with the mock pad
+(the starts it labelled as library starts made by hand), and twice with its questions answered
+through its input; two batches of short starts for the window that opens covered, of which one
+start's log was kept, and two earlier starts that stayed covered; two starts with a minimized
+window; one with the cursor moved; one that no script had named; and, on Linux, one start for
+each of the mock's eight scenarios and three more with the operator's time limits. The probe
+changed between these starts. Its earlier builds set the app's two switches only when Steam's
+API started, so a start of those builds in which it did not start had neither. Of the starts
+named here those are the one with the cursor moved, the two with a minimized window, the two
+that stayed covered, and the first of the two runs with its questions answered. The start that
+gives "Measured without a pad" its figures had both, and its log was read again with the summary
+script as it now is. Every start of the operator's run had both.
 
 **Backend and policy probes (section 2).** _The backend._ A second main script beside the Electron
 probe's (`electron\backend.js`, started by `tools\backend.ps1`) serves the same bundle from the

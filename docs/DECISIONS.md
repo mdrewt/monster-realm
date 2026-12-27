@@ -2827,12 +2827,42 @@ native module of the project's own in place of `steamworks.js`, and with it one 
 two apps; a second Steam library in the app's process; closing Steam's floating keyboard from the app, for
 which this binding has no call, until the patch gains one and the designs are scored again; and counting on a
 callback registered before a second `init`, which reports nothing afterwards. What would reopen this entry: a
-pad run in which Steam's keyboard must be closed by the app; the patched build aborting in the Electron app
+pad run in which Steam's keyboard must be closed by the app (in the one made, Enter and the player's own
+dismissal each closed it); the patched build aborting in the Electron app
 after Steam has gone, where the module does not; a finished module that costs no more to keep than the patch;
 or the callback working beside Steam on Linux or the Steam Deck with one crate version and not the other.
 
 The records, the rule and the scores: `docs/local-play.md` section 2 ("What tells the Electron app that the
 overlay opened", "Steam's floating keyboard over the game's page", "The overlay's state: five designs scored").
+
+## Under Steam the game reads the pad through the browser's Gamepad API, and the app calls no Steam Input API
+
+**Decision.** In the desktop shell, as in a browser, the game and the launcher read pads from
+`navigator.getGamepads` through `GamepadSource`, and the player's pad table maps what it reads. The app never
+calls the binding's `input` API, so Steam treats it as a game without controller support of its own and
+presents the player's pad as an Xbox pad, with Steam's own remapping in front of the table. Every pad the
+page lists counts: there is no filter for a second pad's echo of a press, and no pad read over the bridge.
+
+**Why.** Steam decides what a game that names no action set is given, and what it gives was measured on the
+Windows host with one pad, a Luna pad that Steam lays out as an Xbox pad (2026-12-27, app 480, a non-Steam
+shortcut with Steam Input enabled by hand). The page listed one pad with the `standard` mapping; ten presses
+each of A, B and Down on the D-pad and ten pushes of the left stick gave ten down and ten up edges, all from
+that pad, and no key or mouse event. The rule that reads this predates the measurement: one press
+gives one press, so the browser's path is Steam Input's route and nothing more is built. The other route has
+no sound footing: read in the binding's source at the commit `desktop/electron/steamworks/` pins, it cannot
+name an action manifest and its controller list is read through a pointer to an array already out of scope.
+
+**Rules out.** Calling `input.init()`, or reading Steam's actions, beside the Gamepad API: two routes for one
+press. A bridge read, if ever built, replaces `navigator.getGamepads` in the game's pad read and in the
+launcher's; the two are never merged. Dropping a second pad's press as an echo, and treating a key or mouse
+event as the pad's: the one start that listed a pad showed neither. Started outside Steam, and with Steam
+Input disabled, the page listed no pad for this one, and presses were not shown to have been made there; a
+player with such a pad starts the game from Steam with Steam Input on. What would reopen this entry: a pad the
+page lists twice with Steam Input on, or whose press also arrives as a key (an echo rule in
+`gamepadSource.ts`); a pad the page does not list with Steam Input on (the bridge read); an entry left at
+Steam's default that gives another result; or the game's own app id with an action set of its own.
+
+The record: `docs/local-play.md` section 2, "What a pad looks like to the page under Steam".
 
 ## A desktop shell's rules are one Rust crate; Electron's main process runs it as wasm
 
