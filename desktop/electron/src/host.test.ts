@@ -2492,6 +2492,169 @@ describe('openWorld, a host or a gate that misbehaves', () => {
   });
 });
 
+describe('openWorld, close() tells the host at once', () => {
+  const CLOSED = 'the world was closed while it was opening';
+  const TERM = ['child.kill', 'SIGTERM'];
+  const KILL = ['child.kill', 'SIGKILL'];
+
+  /** Let whatever is ready to run do so. */
+  async function turns(r: Rig): Promise<void> {
+    for (let i = 0; i < 5; i++) await r.deps.sleep(0);
+  }
+
+  /** The rig's dependencies with a gate that has not closed until `letClose` is called. */
+  function slowGate(r: Rig): { readonly deps: HostDeps; readonly letClose: () => void } {
+    let letClose: () => void = () => undefined;
+    const closed = new Promise<void>((resolve) => {
+      letClose = resolve;
+    });
+    const deps: HostDeps = {
+      ...r.deps,
+      startGate: async (options) => {
+        const gate = await r.deps.startGate(options);
+        return {
+          close: async () => {
+            await gate.close();
+            await closed;
+          },
+        };
+      },
+    };
+    return { deps, letClose };
+  }
+
+  it('[ci-fix-20261227T1016.2] close() of an open world closes the gate, then signals the host, before it returns', async () => {
+    const r = rig();
+    const opening = open(r);
+    await opening.opened;
+    const before = r.log.length;
+    const closing = opening.close();
+    expect(r.log.slice(before)).toEqual([['gate.close'], TERM]);
+    await closing;
+    await expectStopped(r, opening);
+  });
+
+  it('[ci-fix-20261227T1016.2] stops the host while the gate has not closed, and ends once it has', async () => {
+    const r = rig();
+    const { deps, letClose } = slowGate(r);
+    const opening = open(r, { deps });
+    await opening.opened;
+    expect(r.record()).toBeDefined();
+    let ended = false;
+    opening.ended.then(() => {
+      ended = true;
+    });
+    const closing = opening.close();
+    expect(r.calls('child.kill')).toEqual([TERM]);
+    await soon(() => {
+      expect(r.record()).toBeUndefined();
+    });
+    await turns(r);
+    expect(ended).toBe(false);
+    letClose();
+    await closing;
+    await expectStopped(r, opening);
+    expect(r.calls('child.kill')).toEqual([TERM]);
+  });
+
+  it('[ci-fix-20261227T1016.2] kills a host that ignores SIGTERM while the gate has not closed', async () => {
+    const r = rig();
+    const { deps, letClose } = slowGate(r);
+    const opening = open(r, { deps });
+    await opening.opened;
+    const before = r.sleeps.length;
+    let looks = 0;
+    r.script.onChildSignal = (signal) => {
+      if (signal === 'SIGKILL') looks = r.sleeps.length - before;
+    };
+    const closing = opening.close();
+    expect(r.calls('child.kill')).toEqual([TERM]);
+    await soon(() => {
+      expect(r.calls('child.kill')).toEqual([TERM, KILL]);
+    });
+    expect(looks).toBeGreaterThanOrEqual(99);
+    letClose();
+    await closing;
+  });
+
+  it.each([
+    { label: 'resolves', error: undefined, refusal: CLOSED },
+    { label: 'rejects', error: new Error('cut (test)'), refusal: expect.any(String) },
+  ])('[ci-fix-20261227T1016.2] close() during withHost signals the host at once and only once, and refuses once the step $label', async ({
+    error,
+    refusal,
+  }) => {
+    const r = rig();
+    let settle: () => void = () => undefined;
+    let running = false;
+    const opening = open(r, {
+      steps: {
+        withHost: () => {
+          running = true;
+          return new Promise((resolve, reject) => {
+            settle = () => (error === undefined ? resolve() : reject(error));
+          });
+        },
+        abort: vi.fn(),
+      },
+    });
+    let refused = false;
+    opening.opened.catch(() => {
+      refused = true;
+    });
+    await soon(() => {
+      expect(running).toBe(true);
+    });
+    const closing = opening.close();
+    expect(r.calls('child.kill')).toEqual([TERM]);
+    await turns(r);
+    expect(refused).toBe(false);
+    settle();
+    expect(await refusalMessage(opening)).toEqual(refusal);
+    await closing;
+    await expectStopped(r, opening);
+    expect(r.calls('child.kill')).toEqual([TERM]);
+  });
+
+  it('[ci-fix-20261227T1016.2] close() before the host has answered signals it at once and only once', async () => {
+    const r = rig();
+    // The first ping stays pending, so no poll passes before the close.
+    r.script.hostPing = () => new Promise(() => undefined);
+    const opening = open(r);
+    await soon(() => {
+      expect(r.calls('get')).toEqual([['get', HOST_AT, PING]]);
+    });
+    const closing = opening.close();
+    expect(r.calls('child.kill')).toEqual([TERM]);
+    expect(await refusalMessage(opening)).toBe(CLOSED);
+    await closing;
+    await expectStopped(r, opening);
+    expect(r.calls('child.kill')).toEqual([TERM]);
+  });
+
+  it.each([
+    200, 502,
+  ])('[ci-fix-20261227T1016.2] close() during the ping through the gate signals the host at once and only once, and refuses as closed when the ping answers %i', async (status) => {
+    const r = rig();
+    let answerGate: (answer: Answer) => void = () => undefined;
+    const answer = new Promise<Answer>((resolve) => {
+      answerGate = resolve;
+    });
+    r.script.gatePing = () => answer;
+    const opening = open(r);
+    await soon(() => {
+      expect(r.log.at(-1)).toEqual(['get', GATE_AT, PING]);
+    });
+    const closing = opening.close();
+    expect(r.calls('child.kill')).toEqual([TERM]);
+    answerGate({ status, body: '' });
+    expect(await refusalMessage(opening)).toBe(CLOSED);
+    await closing;
+    await expectStopped(r, opening);
+    expect(r.calls('child.kill')).toEqual([TERM]);
+  });
+});
+
 describe('a listener that does not answer the request as asked', () => {
   const SWITCHING =
     'HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n';

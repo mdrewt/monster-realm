@@ -22,10 +22,10 @@ import { request as httpRequest } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { _electron, type ElectronApplication, expect, type Page, test } from '@playwright/test';
 import { shellDriver } from './driver';
+import { commandLine, endAll, hasExited, processesHolding, quit as sharedQuit } from './quit';
 
 // worlds.spec.ts: the worlds the Electron app keeps for its player, driven through the launcher
 // page and seen from outside: the files under the user-data directory, /proc, and SQL asked of a
@@ -33,8 +33,8 @@ import { shellDriver } from './driver';
 //
 // Every test makes its own user-data directory under one root and shares nothing with the world
 // global-setup.ts keeps. `afterEach` quits what a test started, ends every process that still
-// holds the root and removes the directories. Linux only (/proc). No fixed sleep: every wait polls
-// a predicate with a bound.
+// holds the root and removes the directories; it fails when an app had to be ended by force or left
+// a process. Linux only (/proc). No fixed sleep: every wait polls a predicate with a bound.
 
 test.skip(shellDriver().shell !== 'electron', 'worlds are kept by the Electron app only');
 test.describe.configure({ mode: 'serial' });
@@ -58,8 +58,6 @@ const WINDOW_MS = 45_000;
 const PUBLISH_MS = 120_000;
 /** How long a join, or the admission after it, may take to show. */
 const JOIN_MS = 30_000;
-/** How long an app may take to quit before it is ended by force. */
-const QUIT_MS = 20_000;
 /** How long a process that was told to stop may take to be gone. */
 const GONE_MS = 15_000;
 /** How long a refused action is watched for a late effect. */
@@ -164,24 +162,10 @@ function isAlive(pid: number): boolean {
   return state !== undefined && state !== 'Z';
 }
 
-function commandLine(pid: number): string[] {
-  try {
-    return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
-  } catch {
-    // A process that ended, or one this user may not read.
-    return [];
-  }
-}
-
 function allPids(): number[] {
   return readdirSync('/proc')
     .filter((name) => /^\d+$/.test(name))
     .map(Number);
-}
-
-/** Every process whose command line holds `text`. */
-function processesHolding(text: string): number[] {
-  return allPids().filter((pid) => commandLine(pid).some((arg) => arg.includes(text)));
 }
 
 function descendsFrom(pid: number, ancestor: number): boolean {
@@ -211,10 +195,6 @@ function listenAddress(pid: number): Endpoint {
     throw new Error(`process ${pid} names no address on 127.0.0.1: ${args.join(' ')}`);
   }
   return { address: match[1] ?? '', port: Number(match[2]) };
-}
-
-function hasExited(child: ChildProcess): boolean {
-  return child.exitCode !== null || child.signalCode !== null;
 }
 
 /** Let pending I/O run between two reads of a hold. */
@@ -452,26 +432,8 @@ async function startApp(
   return running;
 }
 
-/** Quit the app; end it by force when it does not quit (an open box may block it). */
-async function quitApp({ app, main }: RunningApp): Promise<void> {
-  if (hasExited(main)) return;
-  await Promise.race([
-    app.close().catch(() => undefined),
-    sleep(QUIT_MS, undefined, { ref: false }),
-  ]);
-  if (!hasExited(main)) main.kill('SIGKILL');
-}
-
 /** Quit the app and wait until it and every host it started are gone: the world is closed. */
-async function quit(running: RunningApp): Promise<void> {
-  await quitApp(running);
-  await expect
-    .poll(() => processesHolding(running.userDataDir), {
-      message: 'the app and its hosts are gone after a quit',
-      timeout: GONE_MS,
-    })
-    .toEqual([]);
-}
+const quit = (running: RunningApp): Promise<void> => sharedQuit(running, GONE_MS);
 
 function pagesAt({ app }: RunningApp, origin: string): Page[] {
   return app.windows().filter((page) => !page.isClosed() && page.url().startsWith(`${origin}/`));
@@ -627,17 +589,11 @@ test.beforeAll(() => {
 });
 
 test.afterEach(async () => {
-  for (const running of launched.splice(0)) await quitApp(running);
-  const left = (): number[] => processesHolding(testRoot());
   try {
-    await expect.poll(left, { timeout: GONE_MS }).toEqual([]);
-  } catch {
-    for (const pid of left()) {
-      if (isAlive(pid)) process.kill(pid, 'SIGKILL');
-    }
-    await expect.poll(left, { timeout: GONE_MS }).toEqual([]);
+    await endAll(launched, testRoot(), GONE_MS);
+  } finally {
+    for (const dir of userDataDirs.splice(0)) removeDir(dir);
   }
-  for (const dir of userDataDirs.splice(0)) removeDir(dir);
 });
 
 test.afterAll(() => {
