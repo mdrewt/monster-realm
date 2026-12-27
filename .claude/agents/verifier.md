@@ -22,7 +22,8 @@ green run does not cover the unlucky RNG draws. Mutation evidence: the log's
 with no diff is skipped) shows no missed mutant, and each surviving row of the
 red-team's mutant table (`wrong implementation | file:line | killed/surviving/untried |
 killing test or gap`), and each untried one, is killed by a test or adjudicated; do not re-run its
-killed rows (unless the row's file or killing test changed since), or run
+killed rows (unless the brief names the row's
+file or killing test as changed since), or run
 `mutate-core`/`mutate-server`. Confirm green honestly: no expected value
 loosened to match the code, nothing silently skipped. Diff the whole check inventory against the merge-base (test files, the
 `just ci` recipe, CI workflows, runner include globs, `#[cfg]` gates) and name every removed or
