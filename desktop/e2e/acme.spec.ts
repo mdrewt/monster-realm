@@ -166,12 +166,16 @@ interface Authority {
 }
 
 interface Pebble extends Authority {
-  /** The root (PEM) of the certificates it issues. */
+  /** The root (PEM) of the certificates its first process issues. A restarted one issues from
+   *  another root, which this does not give. */
   readonly root: string;
   /** Have every name resolve to `address` from now on. */
   pointAt(address: string): void;
-  /** Kill it: the authority cannot be reached any more. */
+  /** Kill it: the authority cannot be reached until a restart. */
   stop(): Promise<void>;
+  /** Replace it with a new process at the same addresses, which holds no authorization, and wait
+   *  until that answers. */
+  restart(): Promise<void>;
 }
 
 let base: string | undefined;
@@ -887,7 +891,14 @@ async function untilKeyNameAlone(world: World, run: Run, ms: number): Promise<nu
       return JSON.stringify(listed) === alone;
     },
     ms,
-    () => `the world lists its key's name alone, not ${listed.join(', ')}. stderr: ${run.stderr()}`,
+    () => {
+      const exit = run.exit();
+      const state =
+        exit === undefined
+          ? 'the command still runs'
+          : `the command exited with code ${exit.code}, signal ${exit.signal}`;
+      return `the world lists its key's name alone, not ${listed.join(', ')}. stderr: ${run.stderr()} stdout: ${run.stdout()} ${state}`;
+    },
     LOOK_MS,
   );
   return Date.now();
@@ -1073,47 +1084,59 @@ async function startPebble(
       },
     }),
   );
-  const child = spawn(
-    join(pebbleDir(), 'pebble'),
-    ['-config', config, '-dnsserver', `127.0.0.1:${dns.port}`],
-    {
-      cwd: testBase(),
-      env: {
-        PATH: process.env.PATH,
-        PEBBLE_VA_NOSLEEP: '1',
-        PEBBLE_AUTHZREUSE: '0',
-        ...(alwaysValid ? { PEBBLE_VA_ALWAYS_VALID: '1' } : {}),
+  /** Start a process on the config and wait until it answers. */
+  const launch = async () => {
+    const child = spawn(
+      join(pebbleDir(), 'pebble'),
+      ['-config', config, '-dnsserver', `127.0.0.1:${dns.port}`],
+      {
+        cwd: testBase(),
+        env: {
+          PATH: process.env.PATH,
+          PEBBLE_VA_NOSLEEP: '1',
+          // At 0 Pebble still reuses a valid authorization for about 1 later order in 100, and no
+          // value means never: a test that needs a later order refused must not ask this process.
+          PEBBLE_AUTHZREUSE: '0',
+          ...(alwaysValid ? { PEBBLE_VA_ALWAYS_VALID: '1' } : {}),
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
       },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    },
-  );
-  let log = '';
-  const note = (chunk: unknown): void => {
-    log += String(chunk);
+    );
+    let log = '';
+    const note = (chunk: unknown): void => {
+      log += String(chunk);
+    };
+    child.stdout.on('data', note);
+    child.stderr.on('data', note);
+    child.on('error', note);
+    await until(
+      () =>
+        pebbleSays(api, '/dir').then(
+          () => true,
+          () => false,
+        ),
+      PEBBLE_MS,
+      () => `Pebble answers. It printed: ${log}`,
+      LOOK_MS,
+    );
+    return child;
   };
-  child.stdout.on('data', note);
-  child.stderr.on('data', note);
-  child.on('error', note);
-  await until(
-    () =>
-      pebbleSays(api, '/dir').then(
-        () => true,
-        () => false,
-      ),
-    PEBBLE_MS,
-    () => `Pebble answers. It printed: ${log}`,
-    LOOK_MS,
-  );
+  let current = await launch();
+  const kill = async (): Promise<void> => {
+    if (current.exitCode !== null || current.signalCode !== null) return;
+    const gone = emitted(current, 'exit');
+    current.kill('SIGKILL');
+    await gone;
+  };
   return {
     directory: `https://localhost:${api}/dir`,
     challengePort,
     root: await pebbleSays(management, '/roots/0'),
     pointAt: dns.pointAt,
-    stop: async () => {
-      if (child.exitCode !== null || child.signalCode !== null) return;
-      const gone = emitted(child, 'exit');
-      child.kill('SIGKILL');
-      await gone;
+    stop: kill,
+    restart: async () => {
+      await kill();
+      current = await launch();
     },
   };
 }
@@ -1464,6 +1487,7 @@ test('[lpw-48.3] a renewal the authority refuses removes the name of the domain 
   expect(await listedNames(world), 'PRECONDITION').toEqual(bothNames(world, domain));
 
   pebble.pointAt(NOWHERE);
+  await pebble.restart();
   const removedAt = await untilKeyNameAlone(world, run, LATE_RENEW_MS);
   expect(removedAt, 'removed for the refusal, not the expiry').toBeLessThan(expiryOf(first));
   expect(acmeState(world).refused, 'the refusal is recorded').toBe(true);
@@ -1477,6 +1501,7 @@ test('[lpw-48.3] a start after a refused renewal serves the certificate and stil
   const serving = await serveUnder(world, domain, pebble);
   const first = await shownCertificate(world.beyond);
   pebble.pointAt(NOWHERE);
+  await pebble.restart();
   await untilKeyNameAlone(world, serving.run, LATE_RENEW_MS);
   await stop(serving);
 
