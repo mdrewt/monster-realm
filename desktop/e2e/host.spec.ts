@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { _electron, type ElectronApplication, expect, type Page, test } from '@playwright/test';
 import { sqlRows } from '../../client/e2e/stdb';
 import { shellDriver } from './driver';
-import { commandLine, hasExited, processesHolding, quitApp, quitFault } from './quit';
+import { commandLine, hasExited, processesHolding, quitAndCheck, quitApp } from './quit';
 
 // host.spec.ts: the world the Electron app hosts itself, from outside: the app started with
 // `--mr-world`, its gate asked over plain sockets, its host seen through /proc and its own files.
@@ -641,8 +641,7 @@ test('[lpw-12.5] quitting the shell stops its host and removes the record', asyn
     await gameWindow(running);
     const pid = recordedPid();
     expect(isAlive(pid), 'the host runs before the quit').toBe(true);
-    const fault = quitFault(await quitApp(running), []);
-    if (fault !== undefined) throw new Error(fault);
+    await quitAndCheck(running, world().data, GONE_MS);
     await expect
       .poll(() => isAlive(pid), { message: 'the host stops with the shell', timeout: GONE_MS })
       .toBe(false);

@@ -2602,6 +2602,119 @@ describe('openWorld, close() tells the host at once', () => {
     await closing;
   });
 
+  it('[ci-fix-20261227T1016.2] an opening closed before its host was started ends only once the gate has closed', async () => {
+    const r = rig();
+    const { deps, letClose } = slowGate(r);
+    let settle: () => void = () => undefined;
+    let running = false;
+    const opening = open(r, {
+      deps,
+      steps: {
+        beforeHost: () => {
+          running = true;
+          return new Promise<void>((resolve) => {
+            settle = resolve;
+          });
+        },
+      },
+    });
+    await soon(() => {
+      expect(running).toBe(true);
+    });
+    let ended = false;
+    opening.ended.then(() => {
+      ended = true;
+    });
+    const closing = opening.close();
+    settle();
+    expect(await refusalMessage(opening)).toBe(CLOSED);
+    await turns(r);
+    expect(r.calls('gate.close')).toHaveLength(1);
+    expect(ended).toBe(false);
+    letClose();
+    await closing;
+    expect(r.calls('spawn')).toEqual([]);
+    expect(r.calls('child.kill')).toEqual([]);
+  });
+
+  it.each([
+    {
+      label: 'rejects',
+      fail: (): Promise<void> => Promise.reject(new Error('the gate did not close (test)')),
+    },
+    {
+      label: 'throws at the call',
+      fail: (): Promise<void> => {
+        throw new Error('the gate did not close (test)');
+      },
+    },
+  ])('[ci-fix-20261227T1016.2] stops the host at once and ends, with no unhandled rejection, when the close of the gate $label', async ({
+    fail,
+  }) => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    cleanups.push(() => {
+      process.off('unhandledRejection', onUnhandled);
+    });
+    const r = rig();
+    // The host exits in a later turn: a rejection nothing handles is reported between turns.
+    r.script.onChildSignal = (signal, child) => {
+      setImmediate(() => child.exit(`stopped by ${signal}`));
+    };
+    const deps: HostDeps = {
+      ...r.deps,
+      startGate: async (options) => {
+        const gate = await r.deps.startGate(options);
+        return {
+          close: () => {
+            void gate.close();
+            return fail();
+          },
+        };
+      },
+    };
+    const opening = open(r, { deps });
+    await opening.opened;
+    const closing = opening.close();
+    expect(r.calls('child.kill')).toEqual([TERM]);
+    await closing;
+    await turns(r);
+    expect(unhandled).toEqual([]);
+    await expectStopped(r, opening);
+  });
+
+  it('[ci-fix-20261227T1016.2] sends a host that ignores SIGTERM one SIGTERM, then SIGKILL, though close() is called twice during withHost', async () => {
+    const r = rig();
+    r.script.onChildSignal = (signal, child) => {
+      if (signal === 'SIGKILL') child.exit(`stopped by ${signal}`);
+    };
+    let settle: () => void = () => undefined;
+    let running = false;
+    const opening = open(r, {
+      steps: {
+        withHost: () => {
+          running = true;
+          return new Promise<void>((resolve) => {
+            settle = resolve;
+          });
+        },
+      },
+    });
+    await soon(() => {
+      expect(running).toBe(true);
+    });
+    const closing = opening.close();
+    void opening.close();
+    settle();
+    expect(await refusalMessage(opening)).toBe(CLOSED);
+    await closing;
+    await expectStopped(r, opening);
+    expect(r.calls('child.kill')).toEqual([TERM, KILL]);
+  });
+
   it.each([
     { label: 'resolves', error: undefined, refusal: CLOSED },
     { label: 'rejects', error: new Error('cut (test)'), refusal: expect.any(String) },

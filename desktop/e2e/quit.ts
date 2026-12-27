@@ -160,12 +160,22 @@ async function leftAfterWait(text: string, goneMs: number): Promise<LeftProcess[
   return left;
 }
 
+/** Quit the app and wait until no process holds `text` on its command line; fails when the app had
+ *  to be ended by force or such a process is left. */
+export async function quitAndCheck(
+  running: Quittable,
+  text: string,
+  goneMs: number,
+): Promise<void> {
+  const ending = await quitApp(running);
+  const fault = quitFault(ending, await leftAfterWait(text, goneMs));
+  if (fault !== undefined) throw new Error(fault);
+}
+
 /** Quit the app and wait until it and every host it started are gone; fails when it had to be
  *  ended by force or left a process. */
-export async function quit(running: QuittableIn, goneMs: number): Promise<void> {
-  const ending = await quitApp(running);
-  const fault = quitFault(ending, await leftAfterWait(running.userDataDir, goneMs));
-  if (fault !== undefined) throw new Error(fault);
+export function quit(running: QuittableIn, goneMs: number): Promise<void> {
+  return quitAndCheck(running, running.userDataDir, goneMs);
 }
 
 /** Quit every app in `launched`, which is emptied, and end what still holds `root`, whatever state
