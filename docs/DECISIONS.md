@@ -2289,6 +2289,36 @@ customers are refused).
 The candidate rule and each reducer's range check: `ARCHITECTURE.md` "server-module: the
 authority", Battles, trades and the rest (Reach).
 
+## A new state of a screen or of the tactical shell answers a button in a function named for it; the arms already built are not reshaped
+
+**Decision.** A phase a client screen gains answers its buttons in a function of the screen's
+file, named for the phase and returning the state and result that `act` returns; its arm in
+`onButton` is the one line that calls it. A screen whose states are optional fields takes the
+field, a step and one line ahead of the rest, as `gateStep` is. A mode or menu level the tactical
+shell gains is a private method of `TacticsBattle`, called from each method that branches on the
+mode. The slice that adds a mode also writes its block in `#confirmAim`, `#pointToInner` and the
+revalidation in `#frame`, which no compiler error asks for, and ends each chain with a line that
+states what is left (`mode.kind satisfies …`). The slice that first offers a root row with no
+case makes `#chooseRoot` total over `MenuRowId`. Arms already built stay inline.
+
+**Why.** A press here spends what a player cannot take back: an evolution, a forfeit, a plan
+sent, every binding reset. An arm is read with the guard that drops a press aimed at a state a
+batch just removed, and with the settled state and the lookups the guard works on. Every built
+arm shares those, so an arm made a function separates nothing and leaves the guard and the
+answer in two places. The battle's Item command and more sub-lists are coming, so where a
+state's answer goes is said once.
+
+**Rules out.** A step function for each built arm. A record keyed by phase or mode: it needs a
+cast at the call, or the exported phase type rewritten around it. A shared Yes / No step: the
+prompts differ in default, in B and in the other buttons, and a helper returns an answer each
+still branches on. A pure model of the shell's mode, or of a sub-list one screen shows: a second
+description of branches with one caller. A total switch in place of the shell's three chains as
+a reshape of its own: most of what those branches do is asserted nowhere. A frame or an overlay
+for a phase, as "The Monsters action sheet is one corner-anchored ContextSheet; Summary is a page
+in the frame" and "Context stack ownership" already rule.
+
+It amends no recorded decision. The scores and measurements: `docs/refactors/client-screens.md`.
+
 ## The battle frame has one owner per tactical phase
 
 **Decision.** Three views can own the battle frame (the deploy panel, the tactical shell and the
