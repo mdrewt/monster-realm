@@ -396,7 +396,7 @@ every key and click was synthesized with `SendInput`.
 | --- | --- | --- | --- |
 | Published | `steamworks.js` 0.4.0 from npm, the one the app ships | `steam_api64.dll` 08.97.99.70 | Not built: the package's own binary (1,754,112 bytes) |
 | Patched | The same source at `fa6c6af` with `GameOverlayActivated` added to its list of callbacks: four lines in `src/api/callback.rs`. It keeps that source's pin of `steamworks-rs` at `fbb79635` | The same file | 33 s on the Windows host, downloads included (rustc 1.99.0); 17 s on Linux with the sources already there (36 crates, rustc 1.96.0); 1,691,648 bytes on Windows |
-| Hardened | The Patched source with two more edits: the closure that reports the floating keyboard's dismissal no longer unwraps its send (`src/api/utils.rs`), and `run_callbacks` does nothing while there is no client (`src/lib.rs`) | The same file | With the sources already there: 19 s on the Windows host (39 crates), 20 s on Linux (36 crates); 1,691,648 bytes on Windows. It ran in i03, i04 and f01 only, none of which shows a keyboard: its keyboard edit was never exercised |
+| Hardened | The Patched source with two more edits: the closure that reports the floating keyboard's dismissal does not unwrap its send (`src/api/utils.rs`), and `run_callbacks` does nothing while there is no client (`src/lib.rs`) | The same file | With the sources already there: 19 s on the Windows host (39 crates), 20 s on Linux (36 crates); 1,691,648 bytes on Windows. It ran in i03, i04 and f01 only, none of which shows a keyboard: its keyboard edit was never exercised |
 | Own | A native module of 176 lines of Rust over the `steamworks` crate 0.13.1 (`steamworks-sys` 0.13.0), the version the Tauri app pins, through `napi` 2.16.17. It starts Steam and starts it again, runs its callbacks 30 times a second, asks for a Web API ticket and reports its length, reports the overlay's callback, and shows and dismisses the floating keyboard | `steam_api64.dll` 10.51.08.25 | With the sources already there: 9.4 s on the Windows host (35 crates), 8.0 s on Linux (33 crates); 351,232 bytes on Windows |
 
 The build times are not like for like: only the Patched build on Windows includes its downloads.
@@ -466,7 +466,7 @@ of the Own module's changes, 14 of the Patched binding's and the Hardened build'
 **Starting Steam again, with Steam running** (i01 to i03). The app starts Steam again when a ticket
 fails, with a second `init`. In the Own module, with its callback handles and its client dropped
 first and Steam then started anew, the next ticket came (234 bytes), twice; the overlay still opened
-on Shift+Tab; the callbacks registered before the restart went with the old client and reported
+on Shift+Tab; the callbacks registered before the restart went with the first client and reported
 nothing, and callbacks registered after it reported the opening and the closing. A second start made
 over the first, without dropping the first, ended the app, in the one start that tried it: the
 process was gone within 1.5 s and wrote no exit line. The same order under Node, with no window
@@ -667,8 +667,8 @@ the result is narrow. What the scores rest on:
   stand-in of the desktop end-to-end run can fire that callback for each.
 
 The same rule applied to A to D alone, by another judge and before the Hardened build existed, put
-C first with the keyboard (81 to B's 77) and B first without it (85 to C's 81). E was added, built
-and run after that round.
+C first with the keyboard (81 to B's 77) and B first without it (85 to C's 81). E was built and run
+after that round.
 
 Measured after the scoring, and so not weighed in it: the Hardened build made and loaded on Linux,
 where the pump's fault shows in the Published and the Patched build and not in the Hardened one;
@@ -4310,8 +4310,8 @@ i01, at its last step, after the app had ended itself. A capture's difference fr
 mean absolute difference per colour channel after both are scaled to 96 by 54 pixels, as for the
 overlay probes. The keyboard's rows are the rows of an unscaled capture in which more than half the
 pixels differ from the capture before it was shown. Big Picture mode is entered and left with
-`steam://open/bigpicture` and `steam://close/bigpicture`; no Steam setting was changed and nothing
-was written under Steam's directories. The device scale factor of 1.5 is Chromium's
+`steam://open/bigpicture` and `steam://close/bigpicture`; the runs changed no Steam setting and wrote
+nothing under Steam's directories. The device scale factor of 1.5 is Chromium's
 `--force-device-scale-factor`, with Windows' own scaling left at 100%.
 
 _The starts._ o01 with the Published, the Patched and the Own binding (the overlay's state, messages

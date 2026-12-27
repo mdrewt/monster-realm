@@ -2725,7 +2725,7 @@ missed one closing of 20, exist on Windows only and are nothing Valve documents.
 with the callback alone added, the process aborts when Steam is started again after Steam has gone (a script
 under Node on Windows) and when the callback pump runs with no client (the same on Linux); neither was tried in
 the app, where that process is the main one, which also hosts the player's world. Five designs were scored by a
-rule whose weights were fixed before any scoring; this one was added after a first round. It is first,
+rule whose weights were fixed before any scoring; this one entered after a first round. It is first,
 narrowly: 85 of 105 against 81 for a native module of the project's own over the crate the Tauri app pins,
 whose native code and sign-in ticket path would all be the project's to write and keep. The lead is one step on
 one criterion. No build ran beside Steam outside Windows.
