@@ -30,16 +30,20 @@ fn step_into_wall_turns_but_does_not_move() {
 
 The same (state, input, seed) always gives the same output. Rules take randomness as
 a seed or as pre-rolled values; never read an RNG or clock inside a rule
-(`clippy.toml` bans the common calls). The server turns one `ctx.random()` value into
-all of a turn's rolls with `TurnVariance::from_ctx_random(seed)`; tests pass explicit
-rolls or a fixed seed:
+(`clippy.toml` bans the common calls). A tactical battle keeps one seed, and
+`tactics::resolve::draw_rolls` draws each target's accuracy and variance rolls from
+`splitmix64(seed ^ action_seq)`, advancing `action_seq` once per value; tests set the
+seed and the sequence number, or pass explicit rolls:
 
 ```rust
 #[test]
-fn turn_is_reproducible_from_its_seed() {
-    let v = TurnVariance::from_ctx_random(42);
-    assert_eq!(v, TurnVariance::from_ctx_random(42));
-    assert!((85..=100).contains(&v.damage_roll_a));
+fn a_roll_pair_follows_from_the_seed_and_the_sequence_number() {
+    let mut state = test_tactical_state(); // any TacticalState
+    state.seed = 0;
+    state.action_seq = 0;
+    let rolls = draw_rolls(&mut state);
+    assert_eq!(rolls, RollPair { accuracy: 35, variance: 86 });
+    assert_eq!(state.action_seq, 2);
 }
 ```
 

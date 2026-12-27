@@ -29,7 +29,8 @@ use super::weather::WeatherEffect;
 /// `BattleEvent::Damage` with the correct effectiveness label.
 ///
 /// # Contract
-/// - `variance` MUST be in 85..=100 (caller's responsibility; see `TurnVariance`).
+/// - `variance` MUST be in 85..=100 (caller's responsibility; `tactics::resolve::draw_rolls`
+///   draws it in that range).
 /// - `defender.stats.defense >= 1` (callers/boundary guarantee it; the formula
 ///   divides by it — see `battle_monster_from_row` for the trust boundary).
 /// - Returns `(0, Immune)` when effectiveness == 0.

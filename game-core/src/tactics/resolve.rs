@@ -708,7 +708,7 @@ pub fn resolve_attack(
     Ok(AttackOutcome { events, ap_spent })
 }
 
-/// The carried status a skill inflicts (`combat::resolve`: Sleep arrives with 3 turns).
+/// The carried status a skill inflicts (Sleep arrives with 3 turns).
 fn status_of(kind: StatusKind) -> StatusEffect {
     match kind {
         StatusKind::Poison => StatusEffect::Poison,

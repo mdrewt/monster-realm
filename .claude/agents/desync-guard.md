@@ -50,7 +50,8 @@ timeout set ≥ 300000 ms.
 
 - **`game-core` is pure and deterministic.** No `std::net`/`std::fs`. No clock read directly —
   time is passed in as an argument (`Millis`). No randomness except a seed or pre-rolled values
-  passed in (`TurnVariance::from_ctx_random` on the server). `clippy.toml` bans the obvious
+  passed in (`tactics::resolve::draw_rolls` draws a tactical battle's rolls from its stored
+  seed). `clippy.toml` bans the obvious
   clock/RNG calls, but not every impurity. Same
   `(state, input, seed)` must yield the same output. Flag any hidden global, ambient clock, or
   unseeded random.

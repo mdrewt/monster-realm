@@ -1,8 +1,8 @@
 //! Status-effect pure rules — game-core layer.
 //!
 //! No I/O, no clock, no RNG. All variance is caller-supplied via [`StatusVariance`].
-//! The faint-cascade in [`apply_post_turn_effects`] mirrors the logic in
-//! `resolve_one_attack` so DoT KOs produce the same Faint/Switch/BattleEnd sequence.
+//! A DoT KO in [`apply_post_turn_effects`] emits Faint, then Switch to the next conscious
+//! member or BattleEnd.
 
 use super::types::{BattleEvent, BattleOutcome, BattleState, SideId};
 // StatusEffect is defined in types.rs (to avoid circular import with BattleMonster.status).
@@ -24,7 +24,7 @@ impl BattleStatusStore {
     }
 }
 
-/// Injected variance for status checks — caller-supplied so the resolver stays pure.
+/// Injected variance for status checks — caller-supplied so the rules stay pure.
 pub struct StatusVariance {
     /// 0–99: Paralysis blocks when this value is < 25 for side A.
     pub action_skip_roll_a: u8,
@@ -34,40 +34,11 @@ pub struct StatusVariance {
     pub freeze_thaw_roll_a: u8,
     /// 0–99: Freeze thaws when this value is >= 80 for side B.
     pub freeze_thaw_roll_b: u8,
-    /// Reserved: future probabilistic wake chance. Currently Sleep cures by
-    /// turn-count in `tick_status`; field derived server-side so future wiring
-    /// is deterministic (parallel to `TurnVariance::from_ctx_random`).
+    /// Reserved for a probabilistic wake chance. No rule reads it: Sleep cures by
+    /// turn count in `tick_status`.
     pub sleep_wake_roll_a: u8,
     /// See `sleep_wake_roll_a`.
     pub sleep_wake_roll_b: u8,
-}
-
-impl StatusVariance {
-    /// Derive a deterministic `StatusVariance` from a single u32 seed.
-    ///
-    /// Uses the same splitmix64-style mixing as `TurnVariance::from_ctx_random`
-    /// so a single `ctx.random()` call deterministically seeds all six rolls.
-    /// All rolls map to 0..=99 via `% 100`.
-    #[must_use]
-    pub fn from_ctx_random(seed: u32) -> StatusVariance {
-        let mut s = seed as u64;
-        let mut next = || -> u32 {
-            s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let mut z = s;
-            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            (z ^ (z >> 31)) as u32
-        };
-
-        StatusVariance {
-            action_skip_roll_a: (next() % 100) as u8,
-            action_skip_roll_b: (next() % 100) as u8,
-            freeze_thaw_roll_a: (next() % 100) as u8,
-            freeze_thaw_roll_b: (next() % 100) as u8,
-            sleep_wake_roll_a: (next() % 100) as u8,
-            sleep_wake_roll_b: (next() % 100) as u8,
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------

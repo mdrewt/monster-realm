@@ -1,6 +1,6 @@
 //! Combat engine — pure, deterministic, integer-only.
 //!
-//! All 1v1 battle resolution lives here exactly once (single source of truth); the
+//! The 1v1 battle rules that are left live here exactly once (single source of truth); the
 //! tactical-battle grid rules live once in `crate::tactics`. The server resolves
 //! battles authoritatively; the client does not resolve them. Tactical forecasts and
 //! highlights (later M-battle-tactics slices) are to run the same game-core rules
@@ -11,7 +11,6 @@
 //! - `types`      — value objects (`BattleMonster`, `BattleState`, `BattleEvent`, …)
 //! - `type_chart` — `TypeChart` lookup struct
 //! - `damage`     — damage formula (`calc_damage`) and accuracy check
-//! - `resolve`    — turn resolution (`resolve_turn`, `resolve_full_turn`)
 //! - `status`     — per-monster status conditions, DoT, action-block rules (exhaustive-match OCP gate)
 //! - `ability`    — passive per-species ability rules
 //! - `xp`         — XP reward and level-up (`battle_xp_reward`, `apply_xp_gain`)
@@ -26,7 +25,6 @@ pub mod battle_0hp_tests;
 pub mod battle_core_tests;
 pub mod damage;
 pub mod pvp;
-pub mod resolve;
 pub mod status;
 #[cfg(test)]
 pub mod status_tests;
@@ -42,14 +40,13 @@ pub use ability::{
 };
 pub use damage::{accuracy_check, calc_damage};
 pub use pvp::{is_challenge_stale, pvp_forfeit_outcome, CHALLENGE_TTL_MS};
-pub use resolve::{resolve_full_turn, resolve_turn};
 pub use status::{
     apply_post_turn_effects, apply_pre_turn_effects, tick_status, BattleStatusStore, StatusVariance,
 };
 pub use type_chart::TypeChart;
 pub use types::{
     BattleEvent, BattleMonster, BattleOutcome, BattleSide, BattleState, Effectiveness, SideId,
-    StatusEffect, TurnChoice, TurnVariance,
+    StatusEffect,
 };
 pub use weather::{WeatherEffect, WeatherKind};
 pub use xp::{apply_xp_gain, base_stat_total, battle_xp_reward};
