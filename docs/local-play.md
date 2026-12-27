@@ -378,6 +378,63 @@ Steam Deck for either shell (Tauri renders in WebKit there). Most rows are one s
 configuration ran five more times (e04 to e07, e11), and e02, e06, e07 and t23 were each repeated
 once (e12, e13, e14, t28).
 
+### The pad in the launcher, and the window in front
+
+Both pages read a pad through the browser's Gamepad API (`navigator.getGamepads`), once per
+animation frame, through the client's `GamepadSource`. The game maps it with the player's saved pad
+table. The launcher is another origin and cannot read that table, so it uses the default one
+(`desktop/launcher/src/padKeys.ts`).
+
+| On the pad, in the launcher | What happens |
+| --- | --- |
+| Up, Down (the D-pad or the left stick), as pressed | The page gets that arrow key at the focused control, so the world list and the address form move the focus as they do for the key. Where no page handles the arrow (the friends panel, the official server's button), the focus takes the step of the next row |
+| Left, Right, as pressed | The focus goes to the previous or next control of the page that is shown and enabled, in document order, wrapping at the ends. This is how a world's Delete and Friends buttons are reached |
+| A, as it is let go | The control A was pressed on is pressed once, if it still has the focus: a button, a checkbox or a radio is clicked, a list takes its next option (after the last, the first), a text field is left alone |
+| A on a world's Delete button | No box opens. A line beside the world says `Deleting a world needs a mouse or a keyboard.` until the next pad press. The shell asks before it deletes in a box of the operating system's, which a pad cannot answer |
+| B, as it is let go | Escape at the focused control: the first page closes the launcher, which ends the app when no world is open; the friends panel handles no Escape |
+
+One press is one move: a held direction does not repeat. A pad cannot type in the launcher, so a
+first world still needs a keyboard for its name.
+
+**Only the window in front acts on the pad.** The launcher can stand beside the game's window as a
+hosted world's friends window, and the Gamepad API gives every page the same pad. In the desktop
+shell each window therefore asks `document.hasFocus()` before it reads the pad
+(`client/src/input/padGate.ts`). A window without the focus acts on no press. The game lets go of
+every held input, keys included, on the first frame that finds the focus gone, and sends the
+server the release it owes. A button down when the focus comes back acts only once released and
+pressed again: each frame without the focus reads the pad and lets it go, and so does the window's
+`focus` event, because a covered or minimised window runs no frames. The launcher also lets go
+once as its page starts, so a button held while the game's window is closed is not a press in the
+launcher that follows. A browser tab is not changed: it reads the pad whether or not it has the
+focus.
+
+A and B act on their release in the launcher, so the A that opens a world is up before the game's
+page exists. The game's page has no rule for a pad it first sees with a button down: a direction
+held while A is let go on a world is a press there once the page sees the pad. A pad that is
+unplugged with A down has let go of it.
+
+**What was run.** On 2026-12-26, on Linux (WSL2) under Xvfb, with a mocked `navigator.getGamepads`
+and no physical pad:
+
+- The Electron journey `desktop/e2e/pad.spec.ts`: with two worlds listed and no key or mouse press,
+  Down moves the focus to the second world; nothing opens while A is down; on its release that
+  world's game window opens, with no menu or screen over the world; Start opens the main menu.
+- A probe of the built Electron app under Playwright: `document.hasFocus()` answers `true` in the
+  game's page while the main process reports another window of the app focused
+  (`BrowserWindow.isFocused()` false for the game). Playwright emulates the focus in every page. No
+  hosted end-to-end run can therefore show a window without the focus, and the rule above is
+  proved by unit tests alone (`client/src/input/padGate.test.ts`,
+  `client/src/shell/input.test.ts`, `client/src/main.input.test.ts`,
+  `desktop/launcher/src/padKeys.test.ts`).
+
+**Not measured.** A physical pad, Steam and Steam Input, and Windows: whether a page sees Steam's
+emulated pad, sees it beside the physical one, or sees a pad before its first press there; whether a button
+already down when a page first sees the pad reads as pressed; whether the first
+`navigator.getGamepads()` after a covered window returns holds the pad's state of that moment or
+an older one; and that a covered or minimised window of the app runs no animation frames (taken
+from Chromium's documented behaviour, not run here). What `document.hasFocus()` answers in each
+window of either app on Windows while the launcher stands in front of the game.
+
 ### Which graphics backend the Electron window's page draws through
 
 Measured on 2026-12-21 on the same Windows host with the Electron probe's shell (Electron 45.8.2,
