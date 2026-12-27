@@ -302,8 +302,9 @@ function main(): void {
   channel, so the worlds handlers cannot be built inside the launcher's part.
 - **No control flow is rewritten**, so no test is needed that does not exist. The two statements
   of the world ticket (the conditional construction and the `if`) stay two statements.
-- It adds no check: the compiler refuses what it refuses today (1.1), and `ShellHost` is tied to
-  nothing.
+- It adds one check. Each page's part declares its own caller check and not the other's, so a
+  line that asks the other page's check does not compile (tried on the scratch copy). Everything
+  else the compiler refuses is what it refuses today (1.1), and `ShellHost` is tied to nothing.
 - The chosen design keeps the quit's wiring a statement of `main`, without `holdQuit` (section 4).
 
 ### 2.3 (c) An interface change: a record of channels for each bridge, and `main` registers from an object checked against it
@@ -654,14 +655,15 @@ game page's verb is back at eight sites under (b) (3.3); a verb's two import-lis
 counted, which favours (c) slightly (section 3); and the count is generous to
 `bridgeHandlers.ts`, the same for every remedy (section 3).
 
-**Corrections made after the scores, by review.** The judge read sections 1 to 3 without them.
-The compiler refuses a channel that `main.ts` imports and does not register, so a line removed
-is caught without a test (1.1, 1.3, 3.1): the tie remedy (c) adds is narrower than the judge was
-told, which bears against (c). A preload's line may name fewer arguments than its type, and a
-member written through a spread is not checked (1.1): no remedy changes either. Only a member at
-a bridge's top level changes a key list (1.1, 2.1). The gate's secret scan reads these files
-(1.3). One order inside `main` would be caught by the specs, though none names it (1.4). None of
-these favours a remedy that scored below (b).
+**Corrections made after the scores, by review.** The judge read sections 1 to 3 without them. The
+compiler refuses a channel that `main.ts` imports and does not register, so a line removed is caught
+without a test (1.1, 1.3, 3.1): the tie remedy (c) adds is narrower than the judge was told, which
+bears against (c). A preload's line may name fewer arguments than its type, and a member written
+through a spread is not checked (1.1): no remedy changes either. Only a member at a bridge's top
+level changes a key list (1.1, 2.1). The gate's secret scan reads these files (1.3). One order
+inside `main` would be caught by the specs, though none names it (1.4). Under (b) a line that asks
+the other page's caller check does not compile, which 2.2 as the judge read it did not say: that
+favours (b). None of these favours a remedy that scored below (b), and nothing was scored again.
 
 **One part dropped after the scores.** The sketch the judge scored (2.2) has a fifth part,
 `holdQuit`, with the quit's two flags as its locals. `stopping` and `stopped` are the only `let`
@@ -765,7 +767,6 @@ owner, of the module's or of `main`'s.
 | Something done once the app is ready | `openFirstWindow`. |
 | Something a quit waits for | The `before-quit` statement of `main`. |
 | Another app event | A statement of `main` beside the three. |
-| A third kind of window | A part of its own beside the two. |
 
 Slice 1 deletes this file. What stays is the decision's entry in `docs/DECISIONS.md` and the
 comment above each part.
@@ -849,6 +850,10 @@ slice it names is built.
   every listener's behalf and hands on `trusted`. With the check taken out, a listener would only
   rename its arguments and the next author would pass the handler itself. The section fixes both.
 - **One nested record of channels for each page.** Its walk needs two casts (2.3).
+- **`main`'s statements put in another order, with no part**: each handler directly above its
+  line. It gives the adjacency without a new function. Both pages' lines then stay in one body
+  with either caller check in scope, and a page's wiring has no name. The section does not list
+  it and it was not scored.
 - **Functions for the opening runs or the two short app events** (section 4).
 - **A function for the quit** (`holdQuit` of 2.2). Its two flags would change owner, which a
   restructure may not do, and a part cannot be handed a `let` (section 4).

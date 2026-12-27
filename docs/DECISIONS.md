@@ -3105,11 +3105,11 @@ brings the code to this shape.
 
 **Why.** The registrations are where the shell decides which page may ask its main process for
 what: a link to open, a file to write, an account token, a world's ticket, a world to create or
-delete. A line that calls another function's handler, or asks the other page's check, compiles, so
-a reader has to be able to hold the line against its handler and its page. In one function that
-wires both pages, a handler's construction and its line stand in two runs with other functions'
-lines between them. A part for each page puts the two together where only that page uses the
-handler, and gives a function of the worlds list and a shared handler two named places.
+delete. In one function that wires both pages, a line that asks the other page's check compiles,
+and a handler's construction and its line stand in two runs with other functions' lines between
+them. A part for each page declares that page's caller check alone, so a line that asks the
+other's does not compile, and it puts a handler beside its line where only that page uses it. A
+function of the worlds list and a shared handler have two named places.
 
 **Rules out.** A helper that forwards whatever a page sent, or one that asks the caller check on a
 listener's behalf: with the check taken out a listener only renames its arguments, and the next
@@ -3121,16 +3121,11 @@ imported and never registered). A list of the places in a document as the remedy
 next author to it. Functions for the opening statements or the app events, the page parts in a
 module of their own, and the account session or a handler as a module-level binding: none brings a
 function's lines together, and the last two change what owns state. A type that ties `ShellHost` to
-`ShellBridge`: the two differ on purpose in what a member answers. The same reshaping for the Tauri
-app, where a command is already built and registered in one place.
+`ShellBridge`: the two differ on purpose in what a member answers.
 
-It amends no recorded decision. It stands on "The desktop shell is Electron; a preload script hands
-the client its connection" and "The client reaches its host through ports cut where a second host
-needs one; a shell supplies them through one page global", which say what hosts the page and what
-the bridge is, and that a bridge function checks what the page sends in the shell's own process.
-"Code leaves `client/src/main.ts` into owner modules under `client/src/shell/`; `main.ts` stays the
-composition root" is the client's, and is not extended to the shell's `main.ts`: no module-level
-binding there changes owner.
+It amends no recorded decision. "Code leaves `client/src/main.ts` into owner modules under
+`client/src/shell/`; `main.ts` stays the composition root" is the client's, and is not extended to
+the shell's `main.ts`: no module-level binding there changes owner.
 
 The facts, the four remedies with a judge's scores, and the slice:
 `docs/refactors/desktop-bridge.md`.
