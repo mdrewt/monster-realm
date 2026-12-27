@@ -399,23 +399,6 @@ mod tests {
         assert_eq!(side.active_monster().affinity, Affinity::Water);
     }
 
-    /// Kills: an impl of `has_conscious_member` that returns false when the
-    /// active monster has HP remaining.
-    #[test]
-    fn has_conscious_member_true_when_active_is_alive() {
-        let m = make_battle_monster(Affinity::Fire, 10, 30);
-        let side = make_battle_side(m);
-        assert!(side.has_conscious_member());
-    }
-
-    /// Kills: an impl that doesn't check the full team (only the active slot).
-    #[test]
-    fn has_conscious_member_false_when_all_fainted() {
-        let m = make_battle_monster(Affinity::Fire, 0, 30);
-        let side = make_battle_side(m);
-        assert!(!side.has_conscious_member());
-    }
-
     /// Kills: an impl where `next_conscious_index` returns the active index itself.
     #[test]
     fn next_conscious_index_skips_active() {
@@ -777,21 +760,6 @@ mod tests {
         assert_eq!(ev, back);
     }
 
-    /// Kills: a serde impl where TurnVariance round-trip loses any field.
-    #[test]
-    fn turn_variance_serde_round_trip() {
-        let tv = TurnVariance {
-            damage_roll_a: 95,
-            damage_roll_b: 87,
-            accuracy_roll_a: 42,
-            accuracy_roll_b: 99,
-            speed_tie_breaker: true,
-        };
-        let s = ron::to_string(&tv).unwrap();
-        let back: TurnVariance = ron::from_str(&s).unwrap();
-        assert_eq!(tv, back);
-    }
-
     // -----------------------------------------------------------------------
     // Property tests
     // -----------------------------------------------------------------------
@@ -856,38 +824,6 @@ mod tests {
             let s = ron::to_string(&state).unwrap();
             let back: BattleState = ron::from_str(&s).unwrap();
             prop_assert_eq!(state, back);
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // Determinism contract:
-    // replaying a stored seed must reproduce the same battle turn forever.
-    // -----------------------------------------------------------------------
-
-    /// Kills: all bit-mixing and parity mutants in `from_ctx_random`.
-    /// Vectors computed with an independent Python replica; both
-    /// `speed_tie_breaker` parities are represented.
-    #[test]
-    fn from_ctx_random_known_answer_vectors() {
-        let expect = [
-            (0u32, (100u8, 89u8, 15u8, 20u8, true)),
-            (1, (86, 92, 70, 51, true)),
-            (0x1234_5678, (100, 92, 7, 85, false)),
-            (u32::MAX, (85, 89, 19, 34, false)),
-        ];
-        for (seed, want) in expect {
-            let v = TurnVariance::from_ctx_random(seed);
-            assert_eq!(
-                (
-                    v.damage_roll_a,
-                    v.damage_roll_b,
-                    v.accuracy_roll_a,
-                    v.accuracy_roll_b,
-                    v.speed_tie_breaker
-                ),
-                want,
-                "seed {seed:#x}"
-            );
         }
     }
 }

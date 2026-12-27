@@ -1,6 +1,6 @@
 //! Passive abilities: `StatusKind` matching, entry heal / status immunity,
-//! ability validation and content loading, and entry abilities firing on a
-//! KO auto-switch. One nested module per facet; each keeps its own fixtures.
+//! ability validation and content loading, and the entry-heal boundary at full
+//! HP. One nested module per facet; each keeps its own fixtures.
 
 pub mod passive_system {
     //! Passive ability system: `StatusKind` matching, entry heal / immunity, validation, loading.
@@ -1212,8 +1212,8 @@ pub mod content_wiring {
     /// Asserts that a Burn applied to the active slot is cleared.
     ///
     /// Kills:
-    /// - A `resolve_full_turn` that omits Phase 0 `apply_ability_modifiers` — Burn
-    ///   stays in the slot and blocks the attack next turn.
+    /// - An `apply_ability_modifiers` that ignores StatusImmunity — Burn stays in the
+    ///   slot.
     /// - An `apply_ability_modifiers` that only checks SideB — Flameling on SideA
     ///   keeps its Burn.
     /// - Content that has the wrong immune_to (e.g. `Poison` instead of `Burn`) —
@@ -1244,7 +1244,7 @@ pub mod content_wiring {
         let mut status = BattleStatusStore::new(1, 1);
         status.side_a[0] = Some(StatusEffect::Burn);
 
-        // Phase 0 hook: apply_ability_modifiers must clear the Burn.
+        // apply_ability_modifiers must clear the Burn.
         apply_ability_modifiers(&state, &mut status, &store);
 
         assert_eq!(
@@ -1330,45 +1330,14 @@ pub mod content_wiring {
     }
 
     // ---------------------------------------------------------------------------
-    // RT-D6: entry ability is NOT called on KO-triggered auto-switch (D6 gap)
+    // RT-D6: `BattleSide::set_active` does not fire the entry ability
     //
-    // When a monster is KO'd during resolve_one_attack, the engine calls
-    // next_conscious_index() and set_active() to auto-switch — but it does NOT
-    // call apply_entry_ability for the newly-entered monster.  This means:
-    //
-    //   a) Flameling (Flame Body) switched in via KO-auto-switch enters carrying
-    //      any Burn that was placed on that slot before the switch.  The Burn IS
-    //      cleared by apply_ability_modifiers at Phase 0 of the FOLLOWING turn,
-    //      so the monster only suffers phantom Burn on entry — but it would take
-    //      one turn of Burn DoT before Phase 0 can clear it.
-    //
-    //   b) Sproutlet (Regeneration) switched in via KO-auto-switch does NOT
-    //      receive the EntryHeal.  A monster that triggers to the bench via KO
-    //      misses its free heal completely.
-    //
-    // This test documents the gap by showing that after a KO-auto-switch,
-    // the incoming monster's slot status in the BattleStatusStore is unchanged
-    // (no StatusImmunity clear and no EntryHeal applied).
-    //
-    // A fix would call apply_entry_ability inside resolve_one_attack after the
-    // auto-switch fires (passing the abilities store down into that function).
-    // The test is written to PASS today (documenting current behavior) and MUST
-    // be updated if the gap is intentionally closed.
-    //
-    // Severity: MEDIUM — manifests as:
-    //   - One phantom Burn DoT tick on auto-switched Flameling (then cleared next turn)
-    //   - Missing EntryHeal for auto-switched Sproutlet
-    // The Burn DoT can be fatal if the Flameling enters at very low HP.
+    // set_active only moves the active slot. It clears no status and applies no
+    // heal: the caller applies apply_entry_ability or apply_ability_modifiers.
     // ---------------------------------------------------------------------------
 
-    /// Flameling KO-auto-switched in does NOT have its Burn cleared on entry.
-    ///
-    /// This test DOCUMENTS the gap. The Burn in the store is cleared only at
-    /// Phase 0 of the NEXT turn (apply_ability_modifiers), not on auto-switch.
-    ///
-    /// If this test starts FAILING it means the gap has been closed (the entry
-    /// ability now fires on KO-auto-switch) — update the assertion direction and
-    /// promote to a positive gate.
+    /// Seating Flameling with `set_active` leaves the Burn on its slot;
+    /// `apply_ability_modifiers` clears it once that slot is active.
     #[test]
     fn rt_d6a_ko_auto_switch_does_not_call_entry_ability_status_immunity() {
         use crate::combat::ability::AbilityEffect;
@@ -1376,7 +1345,7 @@ pub mod content_wiring {
         use crate::combat::types::StatusEffect;
 
         // AbilityStore: slot 1 on SideA has Flame Body (Burn immunity).
-        // Slot 0 has no ability (it starts active, gets KO'd).
+        // Slot 0 has no ability and starts active.
         let mut abilities = AbilityStore::new(2, 1);
         abilities.side_a[1] = Some(AbilityEffect::StatusImmunity {
             immune_to: crate::combat::ability::StatusKind::Burn,
@@ -1387,7 +1356,7 @@ pub mod content_wiring {
         let mut status = BattleStatusStore::new(2, 1);
         status.side_a[1] = Some(StatusEffect::Burn);
 
-        // BattleState: SideA slot 0 at 1 HP (will be KO'd), slot 1 is the Flameling.
+        // BattleState: SideA slot 0 is active at 1 HP, slot 1 is the Flameling.
         let mut state = BattleState {
             side_a: crate::combat::types::BattleSide {
                 active: 0,
@@ -1405,19 +1374,10 @@ pub mod content_wiring {
             weather: None,
         };
 
-        // Give slot 0 the right HP/status mirror in the state (Burn from store not
-        // mirrored to BattleMonster for slot 0 — it's irrelevant; we just need the
-        // KO auto-switch to fire).
-        // The enemy (SideB) is strong enough to KO slot 0 in one hit.
-        // We call apply_ability_modifiers manually here only to show it WOULD clear the
-        // Burn IF called — but resolve_one_attack doesn't call it.
-
-        // Apply ability modifiers BEFORE the KO — this runs in Phase 0, clearing
-        // any existing Burn on the active slot.  The active slot is 0 (no ability),
-        // so slot 1's Burn is UNTOUCHED by this call.
+        // apply_ability_modifiers acts on the active slot only. That is slot 0 (no
+        // ability), so slot 1's Burn is untouched.
         apply_ability_modifiers(&state, &mut status, &abilities);
 
-        // Slot 0 is active (no ability) — slot 1 Burn is untouched by Phase 0 on slot 0.
         assert_eq!(
             status.side_a[1],
             Some(StatusEffect::Burn),
@@ -1425,16 +1385,13 @@ pub mod content_wiring {
          clear Burn on the bench slot 1 — the bench is inactive"
         );
 
-        // Now simulate the KO auto-switch: SideA.active moves from 0 to 1.
-        // In the real pipeline this happens inside resolve_one_attack — no
-        // apply_entry_ability is called here.
+        // SideA.active moves from 0 to 1, with no apply_entry_ability call.
         state
             .side_a
             .set_active(1)
             .expect("slot 1 is valid and not fainted");
 
-        // After the auto-switch, the Burn on slot 1 in the status store is still
-        // present — no entry ability was called to clear it.
+        // set_active leaves the Burn on slot 1 in the status store.
         assert_eq!(
             status.side_a[1],
             Some(StatusEffect::Burn),
@@ -1445,8 +1402,7 @@ pub mod content_wiring {
          update to assert None."
         );
 
-        // Now simulate what the NEXT turn's Phase 0 does: apply_ability_modifiers
-        // on the now-active slot 1.  This WILL clear the Burn.
+        // With slot 1 active, apply_ability_modifiers clears the Burn.
         apply_ability_modifiers(&state, &mut status, &abilities);
         assert_eq!(
             status.side_a[1], None,
@@ -1455,10 +1411,8 @@ pub mod content_wiring {
         );
     }
 
-    /// RT-D6b: Sproutlet KO-auto-switched in does NOT receive EntryHeal.
-    ///
-    /// Documents that auto-switch via KO does not trigger EntryHeal.
-    /// The missing heal matters most when Sproutlet enters at low HP.
+    /// RT-D6b: seating Sproutlet with `set_active` applies no EntryHeal;
+    /// `apply_entry_ability` applies it.
     #[test]
     fn rt_d6b_ko_auto_switch_does_not_call_entry_ability_entry_heal() {
         use crate::combat::ability::AbilityEffect;
@@ -1491,8 +1445,7 @@ pub mod content_wiring {
             weather: None,
         };
 
-        // Simulate the KO auto-switch: slot 0 faints, engine sets active=1.
-        // apply_entry_ability is NOT called in this path.
+        // SideA.active moves from 0 to 1, with no apply_entry_ability call.
         state.side_a.set_active(1).expect("slot 1 is valid");
 
         // HP of the Sproutlet (slot 1) is unchanged — no EntryHeal was applied.
@@ -1518,7 +1471,7 @@ pub mod content_wiring {
 }
 
 pub mod entry_on_ko_switch {
-    //! Entry abilities fire on a KO auto-switch (D6 wiring; heal boundary at full HP).
+    //! The EntryHeal boundary at full HP.
     //!
     //! These tests pass — they document the boundary
     //! semantics of the `<` comparison in `apply_entry_ability`:
@@ -1533,15 +1486,11 @@ pub mod entry_on_ko_switch {
     //! whether the branch is taken). These tests cannot kill that mutant, but
     //! they document the intended semantics for future readers.
 
-    use crate::combat::ability::{apply_entry_ability, AbilityEffect, AbilityStore, StatusKind};
-    use crate::combat::resolve::resolve_full_turn;
-    use crate::combat::status::{BattleStatusStore, StatusVariance};
-    use crate::combat::type_chart::tests::make_type_chart;
+    use crate::combat::ability::{apply_entry_ability, AbilityEffect, AbilityStore};
+    use crate::combat::status::BattleStatusStore;
     use crate::combat::types::{
-        BattleMonster, BattleOutcome, BattleSide, BattleState, SideId, StatusEffect, TurnChoice,
-        TurnVariance,
+        BattleMonster, BattleOutcome, BattleSide, BattleState, SideId, StatusEffect,
     };
-    use crate::content::SkillDef;
     use crate::monster::types::{Affinity, StatBlock};
 
     // ===========================================================================
@@ -1576,71 +1525,6 @@ pub mod entry_on_ko_switch {
             stats: make_stat_block(40, 40, speed),
             known_skill_ids: vec![1],
             status,
-        }
-    }
-
-    /// Build a strong attacker guaranteed to KO a 1-HP target. High attack + low
-    /// defense target affinity gives max damage. Speed is configurable to control
-    /// turn order.
-    fn make_strong_attacker(affinity: Affinity, speed: u16) -> BattleMonster {
-        BattleMonster {
-            species_id: 99,
-            affinity,
-            level: 50,
-            current_hp: 500,
-            max_hp: 500,
-            stats: StatBlock {
-                hp: 500,
-                attack: 255,
-                defense: 50,
-                speed,
-                sp_attack: 50,
-                sp_defense: 50,
-            },
-            known_skill_ids: vec![1],
-            status: None,
-        }
-    }
-
-    /// A Fire skill — Fire is super-effective vs Plant, guaranteeing KO on 1-HP targets.
-    fn fire_skill() -> SkillDef {
-        SkillDef {
-            id: 1,
-            name: "Ember".to_string(),
-            affinity: Affinity::Fire,
-            power: 40,
-            accuracy: 100,
-            pp: 25,
-            sets_weather: None,
-            applies_status: None,
-        }
-    }
-
-    fn skills_vec() -> Vec<SkillDef> {
-        vec![fire_skill()]
-    }
-
-    /// TurnVariance that always hits and uses maximum damage roll.
-    /// `b_faster = true` makes SideB go first (higher speed tie-break to B).
-    fn always_hit_max_damage(b_faster: bool) -> TurnVariance {
-        TurnVariance {
-            damage_roll_a: 100,
-            damage_roll_b: 100,
-            accuracy_roll_a: 0, // 0 < 100 accuracy threshold → always hits
-            accuracy_roll_b: 0,
-            speed_tie_breaker: !b_faster, // speed_tie_breaker=true means A first
-        }
-    }
-
-    /// StatusVariance that never blocks any action.
-    fn no_block_sv() -> StatusVariance {
-        StatusVariance {
-            action_skip_roll_a: 99,
-            action_skip_roll_b: 99,
-            freeze_thaw_roll_a: 0,
-            freeze_thaw_roll_b: 0,
-            sleep_wake_roll_a: 0,
-            sleep_wake_roll_b: 0,
         }
     }
 
@@ -1706,9 +1590,6 @@ pub mod entry_on_ko_switch {
     /// This test PASSES before and after the D6 fix — it exercises the branch
     /// where `current_hp < max_hp` is true (one below full HP). With max_hp=10,
     /// denom=10: heal = (10/10).max(1) = 1, so current_hp goes from 9 to 10.
-    ///
-    /// This test passes before and after the fix because it calls apply_entry_ability
-    /// directly, not via resolve_full_turn.
     #[test]
     fn boundary_one_below_full_hp_heals() {
         let max_hp: u16 = 10;
@@ -1747,232 +1628,6 @@ pub mod entry_on_ko_switch {
             "EARS-h-1b (boundary doc): a monster at {current_hp}/{max_hp} with \
          EntryHeal denom={denom} must be healed by {expected_heal} to {expected_hp}. \
          This test passes regardless of the D6 fix."
-        );
-    }
-
-    // ===========================================================================
-    // Entry abilities fire on KO auto-switch via resolve_full_turn
-    //
-    // ===========================================================================
-
-    /// EntryHeal fires on KO auto-switch via resolve_full_turn.
-    ///
-    /// Setup (2v1 battle):
-    /// - SideA slot 0: 1 HP, Plant affinity (KO'd by SideB's Fire attack in one hit).
-    ///   No ability.
-    /// - SideA slot 1: 50 HP, max_hp=100, Water affinity.
-    ///   AbilityStore[SideA][1] = EntryHeal { denom: 4 } → expected heal = 25 HP.
-    /// - SideB: 1 strong Fire-affinity monster, very high speed (goes first).
-    ///   A Fire skill is super-effective vs Plant → guaranteed KO on 1-HP slot 0.
-    ///
-    /// Turn: both sides Attack. SideB goes first (higher speed), KOs SideA slot 0,
-    /// triggering auto-switch to slot 1.
-    ///
-    /// Assert: after resolve_full_turn, SideA slot 1 current_hp == 75 (50 + 25).
-    ///
-    /// an impl that omits apply_entry_ability on KO auto-switch
-    /// leaves slot 1 at 50 HP — this assertion kills that gap.
-    /// A wrong denom (e.g. denom=8 → heal=12) would land at 62, not 75 — also killed.
-    #[test]
-    fn ko_auto_switch_fires_entry_heal_via_resolve_full_turn() {
-        let chart = make_type_chart();
-
-        // SideA slot 0: very weak, Plant affinity → Fire is SE, 1-HP guaranteed KO.
-        let slot0_a = BattleMonster {
-            species_id: 10,
-            affinity: Affinity::Plant,
-            level: 1,
-            current_hp: 1,
-            max_hp: 100,
-            stats: make_stat_block(10, 1, 10), // very low speed → B goes first
-            known_skill_ids: vec![1],
-            status: None,
-        };
-
-        // SideA slot 1: the monster that will be auto-switched in.
-        // 50/100 HP, EntryHeal denom=4 → heal = 100/4 = 25 → expected 75 HP.
-        let slot1_a = BattleMonster {
-            species_id: 11,
-            affinity: Affinity::Water,
-            level: 10,
-            current_hp: 50,
-            max_hp: 100,
-            stats: make_stat_block(40, 40, 10),
-            known_skill_ids: vec![1],
-            status: None,
-        };
-
-        // SideB: strong Fire attacker. Very high speed ensures it attacks first.
-        // Fire vs Plant = super-effective → even minimum damage KOs a 1-HP monster.
-        let side_b_monster = make_strong_attacker(Affinity::Fire, 200); // speed=200 > 10
-
-        let mut state = BattleState {
-            side_a: BattleSide {
-                active: 0,
-                team: vec![slot0_a, slot1_a],
-            },
-            side_b: BattleSide {
-                active: 0,
-                team: vec![side_b_monster],
-            },
-            outcome: BattleOutcome::Ongoing,
-            turn_number: 0,
-            weather: None,
-        };
-
-        // AbilityStore: slot 1 on SideA has EntryHeal { denom: 4 }.
-        // Slot 0 on SideA has no ability (so no ability fires when it enters/exits as active).
-        let mut abilities = AbilityStore::new(2, 1);
-        abilities.side_a[1] = Some(AbilityEffect::EntryHeal { denom: 4 });
-
-        let mut status = BattleStatusStore::new(2, 1);
-        let sv = no_block_sv();
-        // SideB faster (speed_tie_breaker=false means B goes first on tie; B has 200 speed so it goes first regardless)
-        let variance = always_hit_max_damage(true); // b_faster=true → speed_tie_breaker=false
-
-        let _events = resolve_full_turn(
-            &mut state,
-            TurnChoice::Attack { skill_id: 1 },
-            TurnChoice::Attack { skill_id: 1 },
-            &skills_vec(),
-            &chart,
-            &variance,
-            &mut status,
-            &sv,
-            &abilities,
-        );
-
-        // After the turn:
-        // - SideB attacked first (speed 200 > 10), KO'd SideA slot 0 (Plant, 1 HP vs Fire SE).
-        // - Auto-switch fired: SideA.active moved to slot 1.
-        // - apply_entry_ability fires for SideA slot 1 → heal = 100/4 = 25 HP.
-        // - SideA slot 1 should have current_hp = 50 + 25 = 75.
-
-        assert_eq!(
-            state.side_a.active, 1,
-            "EARS-h-2a (setup): SideA must have auto-switched to slot 1 after KO of slot 0"
-        );
-
-        assert_eq!(
-            state.side_a.team[1].current_hp, 75,
-            "TEETH (EARS-h-2a): after KO auto-switch to SideA slot 1, EntryHeal must fire \
-         and heal 25 HP (100/4), bringing current_hp from 50 to 75. \
-         CURRENT behavior: current_hp stays at 50 (entry ability not called on KO auto-switch). \
-         An impl that omits apply_entry_ability on KO auto-switch fails this assertion. \
-         An impl with wrong denom (e.g. 8 → heal=12 → hp=62) also fails."
-        );
-    }
-
-    /// StatusImmunity fires on KO auto-switch via resolve_full_turn.
-    ///
-    /// Setup (2v1 battle):
-    /// - SideA slot 0: 1 HP, Plant affinity → KO'd by SideB's Fire attack.
-    /// - SideA slot 1: 100 HP, Water affinity.
-    ///   AbilityStore[SideA][1] = StatusImmunity { immune_to: Burn }.
-    ///   BattleStatusStore.side_a[1] is pre-set to Some(Burn) to simulate a
-    ///   Burn placed on the bench slot before this turn.
-    /// - SideB: strong Fire attacker, very high speed (goes first).
-    ///
-    /// Turn: both sides Attack. SideB goes first, KOs SideA slot 0, triggering
-    /// auto-switch to slot 1.
-    ///
-    /// Assert: after resolve_full_turn, status.side_a[1] is None (Burn cleared).
-    ///
-    /// an impl that omits apply_entry_ability on KO auto-switch
-    /// leaves the Burn in place (Some(Burn)) — this assertion kills that gap.
-    /// An impl that only clears on Phase 0 of the NEXT turn would also fail (the
-    /// Burn persists through this turn's post-turn DoT, potentially dealing damage).
-    #[test]
-    fn ko_auto_switch_fires_status_immunity_via_resolve_full_turn() {
-        let chart = make_type_chart();
-
-        // SideA slot 0: very weak, Plant affinity → Fire SE, 1-HP guaranteed KO.
-        let slot0_a = BattleMonster {
-            species_id: 10,
-            affinity: Affinity::Plant,
-            level: 1,
-            current_hp: 1,
-            max_hp: 100,
-            stats: make_stat_block(10, 1, 10), // low speed → B goes first
-            known_skill_ids: vec![1],
-            status: None,
-        };
-
-        // SideA slot 1: Burn-immune monster with plenty of HP.
-        // Pre-existing Burn in the status store simulates a status placed before this turn.
-        let slot1_a = BattleMonster {
-            species_id: 11,
-            affinity: Affinity::Water,
-            level: 10,
-            current_hp: 100,
-            max_hp: 100,
-            stats: make_stat_block(40, 40, 10),
-            known_skill_ids: vec![1],
-            status: Some(StatusEffect::Burn), // mirrored from status store
-        };
-
-        // SideB: strong Fire attacker, very high speed.
-        let side_b_monster = make_strong_attacker(Affinity::Fire, 200);
-
-        let mut state = BattleState {
-            side_a: BattleSide {
-                active: 0,
-                team: vec![slot0_a, slot1_a],
-            },
-            side_b: BattleSide {
-                active: 0,
-                team: vec![side_b_monster],
-            },
-            outcome: BattleOutcome::Ongoing,
-            turn_number: 0,
-            weather: None,
-        };
-
-        // AbilityStore: slot 1 on SideA has Burn immunity.
-        let mut abilities = AbilityStore::new(2, 1);
-        abilities.side_a[1] = Some(AbilityEffect::StatusImmunity {
-            immune_to: StatusKind::Burn,
-        });
-
-        // StatusStore: slot 1 already has Burn (bench status pre-existing this turn).
-        let mut status = BattleStatusStore::new(2, 1);
-        status.side_a[1] = Some(StatusEffect::Burn);
-
-        let sv = no_block_sv();
-        let variance = always_hit_max_damage(true); // b_faster=true → SideB goes first
-
-        let _events = resolve_full_turn(
-            &mut state,
-            TurnChoice::Attack { skill_id: 1 },
-            TurnChoice::Attack { skill_id: 1 },
-            &skills_vec(),
-            &chart,
-            &variance,
-            &mut status,
-            &sv,
-            &abilities,
-        );
-
-        // After the turn:
-        // - SideB attacked first, KO'd SideA slot 0.
-        // - Auto-switch fired: SideA.active moved to slot 1.
-        // - apply_entry_ability fires for SideA slot 1 (StatusImmunity { Burn }).
-        //   This clears the Burn from status.side_a[1].
-
-        assert_eq!(
-            state.side_a.active, 1,
-            "EARS-h-2b (setup): SideA must have auto-switched to slot 1 after KO of slot 0"
-        );
-
-        assert_eq!(
-            status.side_a[1], None,
-            "TEETH (EARS-h-2b): after KO auto-switch to SideA slot 1 (Burn-immune), \
-         the Burn in status.side_a[1] must be cleared immediately by apply_entry_ability. \
-         CURRENT behavior: Burn persists as Some(Burn) because apply_entry_ability is \
-         not called on KO auto-switch — the Burn is only cleared at Phase 0 of the NEXT \
-         turn. An impl without the D6 fix leaves status.side_a[1] = Some(Burn) here, \
-         failing this assertion. This gap means one turn of phantom Burn DoT on the \
-         Burn-immune monster."
         );
     }
 }

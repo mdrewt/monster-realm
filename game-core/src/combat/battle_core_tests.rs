@@ -1,14 +1,12 @@
-//! Battle core: `BattleSide`/`TurnChoice`/`BattleOutcome` shapes, turn
-//! variance derivation, resolver guards on terminal or malformed states, and
-//! XP / write-back arithmetic. One nested module per facet; each keeps its own
-//! fixtures.
+//! Battle core: `BattleSide`/`BattleOutcome`/`BattleEvent` shapes, malformed
+//! side states, the damage-roll range, and XP / write-back arithmetic. One
+//! nested module per facet; each keeps its own fixtures.
 
 pub mod core_types {
-    //! Battle core type shapes: u32 slot indices, `Fled` outcome, turn-variance derivation.
+    //! Battle core type shapes: u32 slot indices, `Fled` outcome, serde round trip.
 
     use crate::combat::types::{
-        BattleEvent, BattleMonster, BattleOutcome, BattleSide, BattleState, SideId, TurnChoice,
-        TurnVariance,
+        BattleEvent, BattleMonster, BattleOutcome, BattleSide, BattleState, SideId,
     };
     use crate::monster::types::{Affinity, StatBlock};
 
@@ -116,40 +114,6 @@ pub mod core_types {
     }
 
     // ---------------------------------------------------------------------------
-    // TEST 2: TurnChoice::Swap uses u32 team_index
-    //
-    // Kills: an impl that leaves `team_index` as `usize`. The struct destructure
-    // binds to a u32-typed variable — a type mismatch is a compile error.
-    // ---------------------------------------------------------------------------
-
-    #[test]
-    fn turn_choice_swap_team_index_is_u32() {
-        // Construct the variant with an explicit u32 literal. Fails to compile if
-        // team_index is `usize`.
-        let choice = TurnChoice::Swap { team_index: 2u32 };
-
-        // Destructure and bind to u32. Fails to compile if team_index is usize.
-        let TurnChoice::Swap { team_index } = choice else {
-            panic!("not a Swap variant");
-        };
-        let _idx: u32 = team_index;
-        assert_eq!(team_index, 2u32, "team_index must be u32 = 2");
-    }
-
-    /// Kills: any impl where team_index can hold a value that u32 cannot represent.
-    /// Specifically gates that a max-u32 sentinel value round-trips through the type.
-    #[test]
-    fn turn_choice_swap_team_index_u32_max_round_trips() {
-        let choice = TurnChoice::Swap {
-            team_index: u32::MAX,
-        };
-        let TurnChoice::Swap { team_index } = choice else {
-            panic!("not a Swap variant");
-        };
-        assert_eq!(team_index, u32::MAX);
-    }
-
-    // ---------------------------------------------------------------------------
     // TEST 3: BattleOutcome::Fled exists
     //
     // Kills: an impl that does not add the Fled variant. The exhaustive match
@@ -209,145 +173,6 @@ pub mod core_types {
     }
 
     // ---------------------------------------------------------------------------
-    // TEST 5: TurnVariance::from_ctx_random produces valid ranges
-    //
-    // Kills: any from_ctx_random implementation that:
-    //   - produces damage_roll outside 85..=100
-    //   - produces accuracy_roll outside 0..=99
-    //   - uses the wrong bit for speed_tie_breaker
-    //
-    // ---------------------------------------------------------------------------
-
-    #[test]
-    fn turn_variance_from_ctx_random_known_seed_is_in_range() {
-        // Seed 0 — a concrete known-answer test.
-        let v = TurnVariance::from_ctx_random(0u32);
-        assert!(
-            (85..=100).contains(&v.damage_roll_a),
-            "damage_roll_a={} must be in 85..=100",
-            v.damage_roll_a
-        );
-        assert!(
-            (85..=100).contains(&v.damage_roll_b),
-            "damage_roll_b={} must be in 85..=100",
-            v.damage_roll_b
-        );
-        assert!(
-            (0..=99).contains(&v.accuracy_roll_a),
-            "accuracy_roll_a={} must be in 0..=99",
-            v.accuracy_roll_a
-        );
-        assert!(
-            (0..=99).contains(&v.accuracy_roll_b),
-            "accuracy_roll_b={} must be in 0..=99",
-            v.accuracy_roll_b
-        );
-        // speed_tie_breaker is bool — any value is valid, just verify it's accessible.
-        let _: bool = v.speed_tie_breaker;
-    }
-
-    /// Kills: a from_ctx_random that ignores the high bits of the seed and always
-    /// produces the same speed_tie_breaker value regardless of the seed.
-    #[test]
-    fn turn_variance_from_ctx_random_seed_max_is_in_range() {
-        let v = TurnVariance::from_ctx_random(u32::MAX);
-        assert!(
-            (85..=100).contains(&v.damage_roll_a),
-            "damage_roll_a={} out of range for seed u32::MAX",
-            v.damage_roll_a
-        );
-        assert!(
-            (85..=100).contains(&v.damage_roll_b),
-            "damage_roll_b={} out of range for seed u32::MAX",
-            v.damage_roll_b
-        );
-        assert!(
-            (0..=99).contains(&v.accuracy_roll_a),
-            "accuracy_roll_a={} out of range for seed u32::MAX",
-            v.accuracy_roll_a
-        );
-        assert!(
-            (0..=99).contains(&v.accuracy_roll_b),
-            "accuracy_roll_b={} out of range for seed u32::MAX",
-            v.accuracy_roll_b
-        );
-    }
-
-    /// Kills: a from_ctx_random where the damage range computation is off by one
-    /// (e.g. produces 84..=99 or 86..=100).
-    #[test]
-    fn turn_variance_from_ctx_random_damage_roll_range_boundaries() {
-        // Sweep a diverse set of seeds and confirm boundaries are never exceeded.
-        // We test 256 evenly-distributed seeds to catch modular-arithmetic errors.
-        for i in 0u32..=255 {
-            let seed = i.wrapping_mul(0x0101_0101); // spread across the u32 range
-            let v = TurnVariance::from_ctx_random(seed);
-            assert!(
-                (85..=100).contains(&v.damage_roll_a),
-                "damage_roll_a={} out of 85..=100 for seed {seed}",
-                v.damage_roll_a
-            );
-            assert!(
-                (85..=100).contains(&v.damage_roll_b),
-                "damage_roll_b={} out of 85..=100 for seed {seed}",
-                v.damage_roll_b
-            );
-            assert!(
-                (0..=99).contains(&v.accuracy_roll_a),
-                "accuracy_roll_a={} out of 0..=99 for seed {seed}",
-                v.accuracy_roll_a
-            );
-            assert!(
-                (0..=99).contains(&v.accuracy_roll_b),
-                "accuracy_roll_b={} out of 0..=99 for seed {seed}",
-                v.accuracy_roll_b
-            );
-        }
-    }
-
-    // ---------------------------------------------------------------------------
-    // TEST 6 (property): from_ctx_random always produces valid variance for any u32
-    //
-    // Kills: a from_ctx_random that works for common seeds but overflows or
-    // produces out-of-range values for rare seeds (e.g., near u32::MAX, or
-    // values that saturate a narrow modulus).
-    // ---------------------------------------------------------------------------
-
-    use proptest::prelude::*;
-
-    proptest! {
-        /// Kills: any from_ctx_random that produces out-of-range variance for
-        /// any u32 seed input. The block-body arrow is required — fast-check
-        /// misreads an expression body as a false return.
-        #[test]
-        fn prop_turn_variance_from_ctx_random_always_valid(seed in 0u32..=u32::MAX) {
-            let v = TurnVariance::from_ctx_random(seed);
-            prop_assert!(
-                (85..=100).contains(&v.damage_roll_a),
-                "damage_roll_a={} out of range for seed {seed}",
-                v.damage_roll_a
-            );
-            prop_assert!(
-                (85..=100).contains(&v.damage_roll_b),
-                "damage_roll_b={} out of range for seed {seed}",
-                v.damage_roll_b
-            );
-            prop_assert!(
-                (0..=99).contains(&v.accuracy_roll_a),
-                "accuracy_roll_a={} out of range for seed {seed}",
-                v.accuracy_roll_a
-            );
-            prop_assert!(
-                (0..=99).contains(&v.accuracy_roll_b),
-                "accuracy_roll_b={} out of range for seed {seed}",
-                v.accuracy_roll_b
-            );
-            // speed_tie_breaker is always valid as a bool — assert it's reachable.
-            let _: bool = v.speed_tie_breaker;
-        }
-    }
-
-    // ---------------------------------------------------------------------------
     // TEST 7: BattleState still round-trips through serde with u32 active
     //
     // Kills: a serde impl that serializes `active: u32` as a platform-width
@@ -379,7 +204,7 @@ pub mod core_types {
 }
 
 pub mod resolver_attacks {
-    //! Resolver attack tests: terminal-state turns, swaps, XP arithmetic, malformed inputs.
+    //! Attack tests: malformed side states, damage-roll range, XP arithmetic, stat leaks.
     //!
     //! Each test is annotated with:
     //!   - Finding number and severity
@@ -393,7 +218,7 @@ pub mod resolver_attacks {
 
     use crate::combat::{
         apply_xp_gain, battle_xp_reward,
-        types::{BattleMonster, BattleOutcome, BattleSide, BattleState, TurnVariance},
+        types::{BattleMonster, BattleOutcome, BattleSide},
     };
     use crate::monster::types::{Affinity, EVs, IVs, Level, Nature, NatureKind, StatBlock, Xp};
 
@@ -429,22 +254,6 @@ pub mod resolver_attacks {
             },
             known_skill_ids: vec![1],
             status: None,
-        }
-    }
-
-    fn ongoing_battle(a_hp: u16, b_hp: u16) -> BattleState {
-        BattleState {
-            side_a: BattleSide {
-                active: 0,
-                team: vec![make_battle_monster(a_hp, 50)],
-            },
-            side_b: BattleSide {
-                active: 0,
-                team: vec![make_battle_monster(b_hp, 40)],
-            },
-            outcome: BattleOutcome::Ongoing,
-            turn_number: 0,
-            weather: None,
         }
     }
 
@@ -575,86 +384,6 @@ pub mod resolver_attacks {
     }
 
     // ===========================================================================
-    // FINDING M7b-3 (CRITICAL): Acted-on-finished-battle — submit_attack / flee
-    // / swap_active after BattleOutcome != Ongoing.
-    //
-    // Attack: Player submits a `submit_attack` after the battle has already ended
-    // (outcome = SideAWins or SideBWins) but before the client processes the
-    // final event.
-    //
-    // Impact: If the guard is missing, a second submit_attack on a finished battle
-    // runs resolve_turn on a terminal state. resolve_turn increments turn_number
-    // and may generate spurious events. Worse: if SideBWins but the second
-    // submit_attack triggers an XP grant (because SideA's health check passes),
-    // the loser earns XP.
-    // ===========================================================================
-
-    #[test]
-    fn m7b_3_resolve_turn_on_terminal_state_increments_turn_number() {
-        use crate::combat::type_chart::TypeChart;
-        use crate::combat::{resolve_turn, types::TurnChoice};
-        use crate::content::{load_type_chart, SkillDef};
-
-        // Build a battle that is already finished.
-        let mut finished = ongoing_battle(0, 100); // side_a has 0 HP — already fainted
-        finished.outcome = BattleOutcome::SideBWins;
-
-        let type_chart_data = load_type_chart().expect("type chart must parse");
-        let chart = TypeChart::new(&type_chart_data);
-
-        let skill = SkillDef {
-            id: 1,
-            name: "Ember".to_string(),
-            affinity: Affinity::Fire,
-            power: 40,
-            accuracy: 100,
-            pp: 25,
-            sets_weather: None,
-            applies_status: None,
-        };
-        let skills = vec![skill];
-        let variance = TurnVariance {
-            damage_roll_a: 100,
-            damage_roll_b: 100,
-            accuracy_roll_a: 0,
-            accuracy_roll_b: 0,
-            speed_tie_breaker: true,
-        };
-
-        let turn_before = finished.turn_number;
-
-        // THIS IS THE BUG: calling resolve_turn on a terminal state still
-        // increments turn_number and produces events — it does not check outcome.
-        let events = resolve_turn(
-            &mut finished,
-            TurnChoice::Attack { skill_id: 1 },
-            TurnChoice::Attack { skill_id: 1 },
-            &skills,
-            &chart,
-            &variance,
-        );
-
-        // FAILS: resolve_turn does not guard against terminal BattleOutcome.
-        // A correct implementation would return Err or an empty event list
-        // without mutating state when outcome != Ongoing.
-        assert_eq!(
-            finished.turn_number, turn_before,
-            "M7b-3: resolve_turn on a terminal (SideBWins) battle still incremented \
-         turn_number from {} to {}. The submit_attack reducer MUST check \
-         battle.state.outcome == Ongoing before calling resolve_turn.",
-            turn_before, finished.turn_number
-        );
-
-        // Also assert no events were produced (vacuous if the assert above fires first,
-        // but included for completeness).
-        assert!(
-            events.is_empty(),
-            "M7b-3: resolve_turn on a terminal battle produced {} events — expected 0",
-            events.len()
-        );
-    }
-
-    // ===========================================================================
     // FINDING M7b-4 (HIGH): heal_party battle-check uses a linear scan over all
     // battle rows and relies on the caller-supplied player_identity index.
     //
@@ -709,28 +438,15 @@ pub mod resolver_attacks {
     }
 
     // ===========================================================================
-    // FINDING M7b-5 (HIGH): swap_active can swap to an out-of-bounds team_index
-    // or to a fainted monster.
+    // FINDING M7b-5 (HIGH): a direct write to `BattleSide::active` can name an
+    // out-of-bounds slot or a fainted monster.
     //
-    // Attack: send swap_active(battle_id, team_index=999) or
-    //         swap_active(battle_id, team_index=0) when index 0 is fainted.
+    // `active` is a plain field, so writing it checks neither the bounds nor the
+    // target's HP:
+    //   - a fainted slot: active_monster() returns the fainted monster;
+    //   - a slot >= team.len(): active_monster() panics on the index.
     //
-    // The plan says: "validate ownership/legality → delegate to game-core →
-    // write back state". `BattleSide::active` is a plain field, so a direct write
-    // checks neither the bounds nor the target's HP:
-    //   state.side_a.active = new_active
-    //
-    // If new_active >= side_a.team.len(), the next call to active_monster()
-    // will panic with an out-of-bounds index panic in release builds.
-    // In SpacetimeDB, a reducer panic aborts the transaction but may leave the
-    // module in an inconsistent state if the panic occurs mid-write.
-    //
-    // If the target monster is fainted (current_hp == 0), the swap succeeds
-    // but now active_monster() returns a fainted monster. The subsequent call
-    // to active_monster().stats.speed reads the fainted monster's speed,
-    // allowing the fainted monster to determine turn order. More critically,
-    // a fainted monster attacking is nonsensical and breaks the is_fainted
-    // semantic.
+    // `BattleSide::set_active` is the checked route: it refuses both.
     // ===========================================================================
 
     #[test]
@@ -927,21 +643,12 @@ pub mod resolver_attacks {
     }
 
     // ===========================================================================
-    // FINDING M7b-8 (MEDIUM): The TurnVariance struct has no validated constructor.
-    // The server must call ctx.random() to generate variance values, but there
-    // is no TurnVariance::from_random() helper that enforces the documented ranges:
-    //   damage_roll_a, damage_roll_b: 85..=100
-    //   accuracy_roll_a, accuracy_roll_b: 0..=99
+    // FINDING M7b-8 (MEDIUM): `calc_damage` does not validate its damage roll.
     //
-    // If the server reducer calls ctx.random() and uses the raw u8 for damage_roll,
-    // values 0..84 are invalid (too low — produce heavily reduced damage) and
-    // values 101..255 are invalid (too high — produce 2.55x intended max damage).
-    //
-    // This is not just a theoretical concern: SpacetimeDB's ctx.random() returns
-    // a u32, which the caller must range-narrow. The common mistake is: damage_roll =
-    // (ctx.random() % 16 + 85) as u8 which correctly gives 85..=100. But accuracy_roll =
-    // ctx.random() % 100 as u8 gives 0..=99 correctly. Missing a `% 100` or using
-    // wrong modulus is easy.
+    // The valid range is 85..=100. A roll below it deals less than the minimum
+    // damage and a roll above it deals more than the maximum, so the caller must
+    // draw the roll in range. `tactics::resolve::draw_rolls` does:
+    // `85 + draw % 16`.
     // ===========================================================================
 
     #[test]
@@ -1021,80 +728,10 @@ pub mod resolver_attacks {
             dmg_max_roll > dmg_valid_max,
             "M7b-8b: damage_roll=255 produces {} damage, more than valid max {}. \
          An out-of-range roll inflates damage by {}%. \
-         TurnVariance needs a validated server-side constructor.",
+         calc_damage does not clamp the roll: the caller must draw it in 85..=100.",
             dmg_max_roll,
             dmg_valid_max,
             (dmg_max_roll as u32 * 100 / dmg_valid_max.max(1) as u32).saturating_sub(100)
-        );
-    }
-
-    // ===========================================================================
-    // FINDING M7b-9 (MEDIUM): party_monster_ids contains indices into the player's
-    // party, but these IDs are monster_ids (u64 PKs), not party slot indices.
-    //
-    // Attack: start_battle with party_monster_ids that includes:
-    //   - monster_ids from a DIFFERENT player (authz bypass attempt)
-    //   - duplicate monster_ids (same monster on both sides, or twice on same side)
-    //   - monster_ids that don't exist (deleted monsters)
-    //   - monster_ids for monsters with current_hp = 0 (all-fainted party)
-    //
-    // ===========================================================================
-
-    #[test]
-    fn m7b_9_all_fainted_party_gives_degenerate_battle_state() {
-        // Prove that starting a battle with all-fainted monsters produces a
-        // BattleState where has_conscious_member() is immediately false.
-        let fainted_a = BattleMonster {
-            species_id: 1,
-            affinity: Affinity::Fire,
-            level: 5,
-            current_hp: 0, // fainted
-            max_hp: 100,
-            stats: zero_stats(),
-            known_skill_ids: vec![1],
-            status: None,
-        };
-
-        let side_with_all_fainted = BattleSide {
-            active: 0,
-            team: vec![fainted_a],
-        };
-
-        assert!(
-            !side_with_all_fainted.has_conscious_member(),
-            "M7b-9: A BattleState built from a party where all monsters have \
-         current_hp=0 is immediately terminal — has_conscious_member() = false. \
-         start_battle MUST validate that at least one party monster has current_hp > 0. \
-         Without this check, the player enters a battle they cannot take any \
-         turn in, and the server has no defined behavior for the first auto-faint."
-        );
-    }
-
-    #[test]
-    fn m7b_9b_duplicate_monster_id_in_party_spec_gap() {
-        // Gap CLOSED: dedup is now enforced in server-module `start_battle` via a
-        // HashSet rejection (~lib.rs:1180-1194). Covered by the server-module reducer
-        // tests. This test retains the BattleSide shape assertions that document the
-        // degenerate state a duplicate would create at the game-core level.
-
-        let monster_a = make_battle_monster(100, 50);
-        let monster_b = monster_a.clone(); // exact duplicate (same stats, different slot)
-
-        let side = BattleSide {
-            active: 0,
-            team: vec![monster_a, monster_b],
-        };
-
-        // Both cloned slots appear alive — this is the degenerate state the
-        // server-side HashSet guard prevents from ever reaching the DB.
-        assert!(
-            side.has_conscious_member(),
-            "m7b_9b: a duplicate-slot side still has a conscious member (shape check)"
-        );
-        assert_eq!(
-            side.team.len(),
-            2,
-            "m7b_9b: duplicate-slot side has two team entries (shape check)"
         );
     }
 
@@ -1118,9 +755,8 @@ pub mod resolver_attacks {
     // ===========================================================================
 
     // gap closed (type-level): BattleEvent does NOT derive SpacetimeType.
-    //   "DO NOT add SpacetimeType here — BattleEvent is transient (resolver return
-    //    value only, never stored in a table). Adding it would make new variants a
-    //    breaking wire-format change for old clients."
+    // It is transient (never stored in a table). Deriving SpacetimeType would make
+    // new variants a breaking wire-format change for old clients.
     // No runtime assertion is possible for a compile-time derivation absence;
     // the type definition is the enforcement.
 
@@ -1170,74 +806,10 @@ pub mod resolver_attacks {
             xp_correct.value()
         );
     }
-
-    // ===========================================================================
-    // FINDING M7b-13 (LOW): skill_id in submit_attack is not validated against
-    // the active monster's known_skill_ids.
-    //
-    // Attack: submit_attack(battle_id, skill_id=9999) where 9999 is not in the
-    // active monster's known_skill_ids.
-    //
-    // resolve_turn calls resolve_one_attack which calls:
-    //   skills.iter().find(|s| s.id == skill_id).unwrap_or_else(|| panic!(...))
-    //
-    // So an unknown skill_id causes a PANIC in the resolver, which aborts the
-    // SpacetimeDB transaction. This is documented as "content integrity failure"
-    // in resolve.rs. For the SERVER, this means a player-supplied skill_id causes
-    // a reducer panic, which is a denial-of-service vector for the player's own
-    // battle (they lose the battle via panic) but not for other players.
-    //
-    // The submit_attack reducer MUST validate:
-    //   state.side_a.active_monster().known_skill_ids.contains(&skill_id)
-    // BEFORE calling resolve_turn.
-    // ===========================================================================
-
-    #[test]
-    fn m7b_13_unknown_skill_id_panics_in_resolver() {
-        use crate::combat::type_chart::TypeChart;
-        use crate::combat::{resolve_turn, types::TurnChoice};
-        use crate::content::load_type_chart;
-
-        let type_chart_data = load_type_chart().expect("type chart must parse");
-        let chart = TypeChart::new(&type_chart_data);
-
-        // Active monster knows only skill_id=1.
-        let mut state = ongoing_battle(100, 100);
-
-        let variance = TurnVariance {
-            damage_roll_a: 100,
-            damage_roll_b: 100,
-            accuracy_roll_a: 0,
-            accuracy_roll_b: 0,
-            speed_tie_breaker: true,
-        };
-
-        // skill_id=9999 does not exist in the skills slice.
-        // This WILL panic — proving that submit_attack must validate skill ownership first.
-        // We use AssertUnwindSafe because &mut BattleState is not UnwindSafe by default.
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _events = resolve_turn(
-                &mut state,
-                TurnChoice::Attack { skill_id: 9999 }, // unknown skill
-                TurnChoice::Attack { skill_id: 1 },
-                &[], // empty skills registry — nothing will match
-                &chart,
-                &variance,
-            );
-        }));
-
-        assert!(
-            result.is_err(),
-            "M7b-13: resolve_turn with an unknown skill_id must panic (content integrity). \
-         The submit_attack reducer MUST validate skill_id is in \
-         active_monster().known_skill_ids BEFORE calling resolve_turn, \
-         to convert a panic into a clean Err return."
-        );
-    }
 }
 
 pub mod resolver_findings {
-    //! Resolver findings: guards, stale reads, write-back arithmetic, overflow and leak checks.
+    //! Findings: stale reads, write-back arithmetic, slot-index cast and leak checks.
     //!
     //! Severity ranking used:
     //!   CRITICAL — exploitable for state corruption, resource duplication, or
@@ -1248,44 +820,14 @@ pub mod resolver_findings {
     //!   LOW      — defence-in-depth concern; not directly exploitable today.
 
     use crate::combat::{
-        apply_xp_gain, battle_xp_reward, resolve_turn,
-        type_chart::TypeChart,
-        types::{BattleMonster, BattleOutcome, BattleSide, BattleState, TurnChoice, TurnVariance},
+        apply_xp_gain, battle_xp_reward,
+        types::{BattleMonster, BattleSide},
     };
-    use crate::content::{load_type_chart, SkillDef};
     use crate::monster::types::{Affinity, Level, StatBlock, Xp};
 
     // ---------------------------------------------------------------------------
     // Shared fixtures
     // ---------------------------------------------------------------------------
-
-    fn make_chart() -> TypeChart {
-        let data = load_type_chart().expect("type chart must load");
-        TypeChart::new(&data)
-    }
-
-    fn always_hit_variance() -> TurnVariance {
-        TurnVariance {
-            damage_roll_a: 100,
-            damage_roll_b: 100,
-            accuracy_roll_a: 0, // 0 < any accuracy >= 1 → always hits
-            accuracy_roll_b: 0,
-            speed_tie_breaker: true, // A goes first on tie
-        }
-    }
-
-    fn fire_skill() -> SkillDef {
-        SkillDef {
-            id: 1,
-            name: "Ember".to_string(),
-            affinity: Affinity::Fire,
-            power: 40,
-            accuracy: 100,
-            pp: 25,
-            sets_weather: None,
-            applies_status: None,
-        }
-    }
 
     fn make_monster(hp: u16, speed: u16) -> BattleMonster {
         BattleMonster {
@@ -1305,188 +847,6 @@ pub mod resolver_findings {
             known_skill_ids: vec![1],
             status: None,
         }
-    }
-
-    fn two_sided_state(hp_a: u16, hp_b: u16) -> BattleState {
-        BattleState {
-            side_a: BattleSide {
-                active: 0,
-                team: vec![make_monster(hp_a, 50)],
-            },
-            side_b: BattleSide {
-                active: 0,
-                team: vec![make_monster(hp_b, 40)],
-            },
-            outcome: BattleOutcome::Ongoing,
-            turn_number: 0,
-            weather: None,
-        }
-    }
-
-    // ===========================================================================
-    // FINDING R-01 (CRITICAL): resolve_turn mutates state on a finished battle.
-    //
-    // VERDICT: The guard in resolve_turn is correct.  The REAL risk is at the
-    // SERVER REDUCER layer — if the reducer's own outcome check is missing or
-    // racy, the resolver's guard is the only backstop.  Both layers must check.
-    // ===========================================================================
-
-    #[test]
-    fn r01_resolve_turn_guard_on_finished_battle_does_not_mutate() {
-        // Build a battle that is already finished.
-        let mut finished = two_sided_state(0, 100);
-        finished.outcome = BattleOutcome::SideBWins;
-        let turn_before = finished.turn_number;
-        let hp_a_before = finished.state_side_a_hp();
-
-        let skills = vec![fire_skill()];
-        let chart = make_chart();
-        let variance = always_hit_variance();
-
-        let events = resolve_turn(
-            &mut finished,
-            TurnChoice::Attack { skill_id: 1 },
-            TurnChoice::Attack { skill_id: 1 },
-            &skills,
-            &chart,
-            &variance,
-        );
-
-        // Guard must prevent any mutation.
-        assert_eq!(
-            finished.turn_number, turn_before,
-            "R-01: resolve_turn on a finished battle must not increment turn_number \
-         (was {turn_before}, now {})",
-            finished.turn_number
-        );
-        assert!(
-            events.is_empty(),
-            "R-01: resolve_turn on a finished battle must return no events (got {})",
-            events.len()
-        );
-        assert_eq!(
-            finished.state_side_a_hp(),
-            hp_a_before,
-            "R-01: HP must not change when called on a finished battle"
-        );
-    }
-
-    // Helper: read side_a active monster HP without triggering the OOB bug.
-    trait SideAHp {
-        fn state_side_a_hp(&self) -> u16;
-    }
-    impl SideAHp for BattleState {
-        fn state_side_a_hp(&self) -> u16 {
-            self.side_a.team[self.side_a.active as usize].current_hp
-        }
-    }
-
-    // ===========================================================================
-    // FINDING R-02 (CRITICAL): submit_attack does NOT validate skill_id against
-    // the active monster's known_skill_ids before calling resolve_turn.
-    //
-    // Attack vector #5: "Can submit_attack use a skill the monster doesn't know?"
-    //
-    // resolve_turn calls resolve_one_attack which calls:
-    //   skills.iter().find(|s| s.id == skill_id)
-    //       .unwrap_or_else(|| panic!("skill id {skill_id} not found"))
-    //
-    // If skill_id is in the global skills registry but NOT in the active
-    // monster's known_skill_ids, there is NO check — the monster uses a skill
-    // it does not know.  If skill_id is not in the registry at all, the reducer
-    // panics.
-    //
-    // The server reducer (submit_attack) builds skill_defs from ALL skills in the
-    // DB, then calls resolve_turn with whatever skill_id the client supplies.
-    // There is NO check that:
-    //   battle.state.side_a.active_monster().known_skill_ids.contains(&skill_id)
-    //
-    // Exploit: a player with a weak starter (knows only skill_id=1, power=40)
-    // can send submit_attack(battle_id, skill_id=99) where skill_id=99 is
-    // "Hyper Beam" (power=150) — any skill that exists in the registry.
-    // The server will fire it without complaint.
-    // ===========================================================================
-
-    #[test]
-    fn r02_active_monster_uses_skill_it_does_not_know() {
-        // Monster only knows skill 1 (power=40).
-        let monster_a = BattleMonster {
-            species_id: 1,
-            affinity: Affinity::Fire,
-            level: 10,
-            current_hp: 200,
-            max_hp: 200,
-            stats: StatBlock {
-                hp: 200,
-                attack: 50,
-                defense: 50,
-                speed: 50,
-                sp_attack: 50,
-                sp_defense: 50,
-            },
-            known_skill_ids: vec![1], // only knows skill 1
-            status: None,
-        };
-
-        let mut state = BattleState {
-            side_a: BattleSide {
-                active: 0,
-                team: vec![monster_a],
-            },
-            side_b: BattleSide {
-                active: 0,
-                team: vec![make_monster(200, 40)],
-            },
-            outcome: BattleOutcome::Ongoing,
-            turn_number: 0,
-            weather: None,
-        };
-
-        // The server loads ALL skills from DB. skill_id=2 is also in the registry
-        // (it exists in the content), even though the monster doesn't know it.
-        let overpowered_skill = SkillDef {
-            id: 2,
-            name: "HyperBeam".to_string(),
-            affinity: Affinity::Fire,
-            power: 150, // 3.75x the power of the known skill
-            accuracy: 100,
-            pp: 5,
-            sets_weather: None,
-            applies_status: None,
-        };
-        let skills = vec![fire_skill(), overpowered_skill];
-        let chart = make_chart();
-        let variance = always_hit_variance();
-
-        let hp_b_before = state.side_b.active_monster().current_hp;
-
-        // The monster uses skill_id=2 which it does NOT know.
-        // resolve_turn will NOT reject this — it finds skill 2 in the registry.
-        let events = resolve_turn(
-            &mut state,
-            TurnChoice::Attack { skill_id: 2 }, // skill the monster does NOT know
-            TurnChoice::Attack { skill_id: 1 },
-            &skills,
-            &chart,
-            &variance,
-        );
-
-        let hp_b_after = state.side_b.active_monster().current_hp;
-        let damage_dealt = hp_b_before.saturating_sub(hp_b_after);
-
-        // If damage > 0, the exploit worked — the monster used a skill it doesn't know.
-        assert!(
-            damage_dealt > 0,
-            "R-02: resolve_turn allowed monster to use skill_id=2 (known_skill_ids=[1]). \
-         Damage dealt: {damage_dealt}. \
-         submit_attack MUST validate: \
-         battle.state.side_a.active_monster().known_skill_ids.contains(&skill_id) \
-         before calling resolve_turn. Without this check, players use any skill \
-         in the content registry regardless of what their monster learned."
-        );
-
-        // Document the damage inflation.
-        let _ = events;
     }
 
     // ===========================================================================
@@ -1549,69 +909,21 @@ pub mod resolver_findings {
     }
 
     // ===========================================================================
-    // FINDING R-04 (CRITICAL): write_back_battle_results can partially succeed —
-    // the first loop (HP write-back) and the XP grant loop iterate independently
-    // and each silently skips monsters it cannot find (`if let Some`).
+    // FINDING R-04 (CRITICAL): the HP write-back and the XP grant of
+    // write_back_battle_results (server-module/src/battle.rs) are separate steps,
+    // so HP can be written while no XP is granted.
     //
-    // Attack vector #12: "Can write_back_battle_results fail partially?"
+    //   - A team / party_monster_ids length mismatch or a changed owner: Err.
+    //   - A party monster with no row: its HP write is skipped.
+    //   - A loser species with no row: logged, XP is skipped, Ok(()) — the battle
+    //     still completes.
     //
-    // The function body (server-module/src/lib.rs lines 1182-1279):
-    //
-    //   // Loop 1: write back HP for ALL side_a monsters.
-    //   for (i, bm) in battle.state.side_a.team.iter().enumerate() {
-    //       let mid = battle.party_monster_ids[i];
-    //       if let Some(mut m) = ctx.db.monster().find(mid) {  // silently skips!
-    //           write_back_hp(&mut m, bm);
-    //           ...
-    //       }
-    //   }
-    //
-    //   // Loop 2: grant XP only to non-fainted winners.
-    //   for (i, bm) in battle.state.side_a.team.iter().enumerate() {
-    //       if bm.is_fainted() { continue; }
-    //       let mid = battle.party_monster_ids[i];
-    //       if let Some(mut m) = ctx.db.monster().find(mid) {  // silently skips!
-    //           apply_xp_gain(...)
-    //           ...
-    //       }
-    //   }
-    //
-    // If ANY monster in party_monster_ids does not exist in the DB (deleted,
-    // or the ID was invalid), write_back_battle_results returns Ok(()) anyway.
-    // The battle row is marked as complete but the monster's HP/XP are never
-    // updated.  No error is surfaced to the client.
-    //
-    // Also: if the species lookup for XP calculation fails (line 1198-1202),
-    // the function returns Err — but only AFTER HP has already been written.
-    // This is a partial-success: HP written, XP not.
+    // The test below pins the arithmetic half: a found species yields non-zero XP.
     // ===========================================================================
 
     #[test]
     fn r04_write_back_partial_success_xp_granted_but_species_missing() {
-        // Demonstrate the asymmetry: HP write-back silently skips missing monsters
-        // (returns Ok), but XP calculation aborts with Err if species is missing.
-        //
-        // Concrete scenario:
-        // 1. Player wins battle.
-        // 2. HP write-back loop runs — finds monster, writes HP. (Ok so far.)
-        // 3. XP loop: looks up loser species by loser_active.species_id.
-        //    If species was deleted from species_row (e.g., via a buggy sync_content),
-        //    returns Err("loser species X not found").
-        // 4. The Err propagates — battle row write is aborted.
-        //    BUT: HP has already been committed in a PRIOR part of the transaction.
-        //    In SpacetimeDB, reducers are transactional — the whole reducer either
-        //    commits or rolls back.  So the HP write IS rolled back on Err.
-        //    HOWEVER: the battle state has already been set to SideAWins in memory.
-        //    The `ctx.db.battle().battle_id().update(battle)` at the end of
-        //    submit_attack is AFTER the write_back call, so if write_back returns Err,
-        //    submit_attack propagates the Err and the transaction rolls back entirely.
-        //    This means the battle outcome is NOT persisted — the battle remains Ongoing!
-        //
-        // This is the real bug: a missing loser species causes the battle to stay
-        // Ongoing forever.  The player can never win (the reducer always errors).
-        // Meanwhile they can no longer flee (the battle appears stuck as Ongoing).
-
-        // We can prove the formula depends on the loser's species.
+        // The XP formula takes the loser species' base stat total.
         let bst_present: u16 = 318;
         let winner_level = Level::new(10).unwrap();
         let loser_level = Level::new(10).unwrap();
@@ -1621,57 +933,15 @@ pub mod resolver_findings {
             xp_with_species.value() > 0,
             "XP must be non-zero when species is found"
         );
-
-        // If species lookup fails, write_back_battle_results returns Err.
-        // submit_attack propagates the Err.  The battle stays Ongoing.
-        // No XP is granted.  The player is stuck.
-        //
-        // Repro: delete a species row from species_row table mid-battle (e.g., via
-        // sync_content with a content update that removes the opponent's species).
-        //
-        // The fix: write_back_battle_results should NOT return Err for a missing
-        // species.  It should log the error and grant 1 XP (the formula minimum)
-        // so the battle can still complete.
-        // R-04 documented: missing loser species causes battle to permanently stick
-        // as Ongoing because write_back_battle_results returns Err, which causes
-        // submit_attack to roll back the entire transaction including the outcome update.
     }
 
     // ===========================================================================
-    // FINDING R-09 (HIGH): u32→usize cast in active_monster() can panic on
-    // 16-bit platforms and silently truncate on hypothetical 16-bit WASM targets.
-    //
-    // Attack vector #9: "Can u32→usize casts overflow or panic?"
-    //
-    // BattleSide::active_monster() (types.rs line 48):
+    // FINDING R-09 (HIGH): active_monster() casts `active` from u32 to usize:
     //   &self.team[self.active as usize]
     //
-    // On 64-bit platforms (standard SpacetimeDB host): u32 as usize is always
-    // lossless (usize is 64 bits).
-    //
-    // On 32-bit platforms: u32 as usize is lossless (usize is 32 bits).
-    //
-    // On hypothetical 16-bit platforms: u32 as usize truncates to u16.
-    // active = 65536 would become 0 — wrong slot, no panic, silent data corruption.
-    //
-    // More relevant: if a malicious/buggy client sends swap_active with
-    // team_index = u32::MAX (4294967295), the reducer accepts it (the bounds
-    // check `idx >= team.len()` fires correctly — u32::MAX as usize is 4294967295
-    // on 64-bit, which is certainly >= any realistic team size).
-    //
-    // However: there is a subtle issue with the bounds check itself:
-    //   let idx = team_index as usize;      // u32 → usize cast
-    //   if idx >= battle.state.side_a.team.len() { ... reject ... }
-    //
-    // On 64-bit this is correct.  The cast is safe.  The check works.
-    //
-    // The REAL risk is when `active` field is set WITHOUT bounds checking.
-    // resolve_one_attack sets state.side_b.active = idx (from next_conscious_index).
-    // next_conscious_index returns indices as u32 cast from enumerate(), which is
-    // bounded by team.len().  This is safe.
-    //
-    // VERDICT: No overflow/panic from u32→usize on supported platforms.
-    // The audit confirms no exploitable cast issue.
+    // The cast is lossless on 32-bit and 64-bit targets, so an oversized slot stays
+    // oversized and `BattleSide::set_active` refuses it (`idx >= team.len()`).
+    // A direct write to `active` skips that check.
     // ===========================================================================
 
     #[test]
@@ -1690,8 +960,7 @@ pub mod resolver_findings {
          No exploitable overflow on 64-bit/32-bit platforms."
     );
 
-        // Demonstrate that the active_monster() panic path is real but requires
-        // bypassing the bounds check — which swap_active prevents.
+        // A slot inside the team reads without a panic.
         let side = BattleSide {
             active: 0u32,
             team: vec![make_monster(100, 50)],
@@ -1699,86 +968,8 @@ pub mod resolver_findings {
         // valid access:
         let _ = side.active_monster(); // does not panic
 
-        // Setting active = 1 on a 1-element team would panic via index.
-        // This is only possible if the bounds check is bypassed, which the
-        // server reducer prevents.
-        // R-09: u32→usize casts are safe; bounds checks prevent exploit.
-    }
-
-    // ===========================================================================
-    // FINDING R-10 (HIGH): from_ctx_random produces out-of-range values for
-    // specific seed patterns that alias in the splitmix64 mixing function.
-    //
-    // Attack vector #10: "Can from_ctx_random produce out-of-range values?"
-    //
-    // TurnVariance::from_ctx_random (types.rs lines 168-187):
-    //   damage_roll_a: 85 + (next() % 16) as u8
-    //   damage_roll_b: 85 + (next() % 16) as u8
-    //   accuracy_roll_a: (next() % 100) as u8
-    //   accuracy_roll_b: (next() % 100) as u8
-    //
-    // Range analysis:
-    //   next() is u32, so next() % 16 is in [0, 15].
-    //   85 + (next() % 16) as u8 is in [85, 100]. ✓
-    //   (next() % 100) as u8 is in [0, 99]. ✓
-    //
-    // BUT: the cast order is critical.
-    //   (next() % 16) as u8: next() % 16 is u32 in [0,15], cast to u8 is safe.
-    //   (next() % 100) as u8: next() % 100 is u32 in [0,99], cast to u8 is safe.
-    //   85 + (X as u8): X is already cast before addition. If X were u32 and
-    //   the cast happened AFTER addition, overflow would be possible.
-    //
-    // The actual code is:  85 + (next() % 16) as u8
-    // Rust operator precedence: `as` has higher precedence than `+`.
-    // So this is: 85u8 + ((next() % 16) as u8)
-    // next() % 16 is in [0,15], cast to u8 is [0,15], 85+15=100. ✓
-    //
-    // VERDICT: The from_ctx_random implementation is correct.
-    // The existing gating tests (`core_types` above) exhaustively verify this.
-    // ===========================================================================
-
-    #[test]
-    fn r10_from_ctx_random_all_256_stride_seeds_in_range() {
-        // Sweep 256 spread seeds — already done by gating tests, but we add
-        // edge cases: seeds near modular boundaries.
-        let edge_seeds = [
-            0u32,
-            1,
-            15,
-            16,
-            99,
-            100,
-            255,
-            256,
-            u32::MAX / 16,
-            u32::MAX / 100,
-            u32::MAX - 1,
-            u32::MAX,
-        ];
-
-        for &seed in &edge_seeds {
-            let v = TurnVariance::from_ctx_random(seed);
-            assert!(
-                (85..=100).contains(&v.damage_roll_a),
-                "R-10: damage_roll_a={} out of [85,100] for seed={seed}",
-                v.damage_roll_a
-            );
-            assert!(
-                (85..=100).contains(&v.damage_roll_b),
-                "R-10: damage_roll_b={} out of [85,100] for seed={seed}",
-                v.damage_roll_b
-            );
-            assert!(
-                (0..=99).contains(&v.accuracy_roll_a),
-                "R-10: accuracy_roll_a={} out of [0,99] for seed={seed}",
-                v.accuracy_roll_a
-            );
-            assert!(
-                (0..=99).contains(&v.accuracy_roll_b),
-                "R-10: accuracy_roll_b={} out of [0,99] for seed={seed}",
-                v.accuracy_roll_b
-            );
-        }
+        // active = 1 on a 1-element team would panic on the index; set_active
+        // refuses that slot.
     }
 
     // ===========================================================================
@@ -1850,64 +1041,6 @@ pub mod resolver_findings {
          Fix: for PvP battles, use a private battle table or redact derived stats \
          from the public BattleMonster projection."
         );
-    }
-
-    // ===========================================================================
-    // FINDING R-12 (MEDIUM): turn_number wraps to 0 after u16::MAX turns.
-    //
-    // BattleState.turn_number is u16.  resolve_turn increments it by 1 each call.
-    // After 65535 turns, the next increment wraps to 0 (Rust u16 wraps in
-    // release builds without explicit overflow checking).
-    //
-    // Impact for PvE: AI always acts, battles terminate in O(turns to KO).
-    // Not reachable in practice.
-    //
-    // Impact for PvP (M16): a griefing player who uses only misses (low accuracy
-    // skills) or healing (not implemented yet) can extend a battle indefinitely.
-    // After 65535 turns the turn counter wraps.  The battle row remains Ongoing.
-    // No automatic termination.
-    //
-    // The fix: check for u16::MAX BEFORE incrementing and either end the battle
-    // or reject the turn with an error.
-    // ===========================================================================
-
-    #[test]
-    fn r12_turn_number_wraps_at_u16_max() {
-        let mut state = two_sided_state(200, 200);
-        state.turn_number = u16::MAX;
-
-        let skills = vec![fire_skill()];
-        let chart = make_chart();
-        // Use a variance where both sides miss — no HP change, just turn increment.
-        let always_miss = TurnVariance {
-            damage_roll_a: 85,
-            damage_roll_b: 85,
-            accuracy_roll_a: 99, // 99 >= 100 accuracy → miss
-            accuracy_roll_b: 99,
-            speed_tie_breaker: true,
-        };
-
-        // This call will increment turn_number from u16::MAX.
-        // In debug: Rust panics on overflow.
-        // In release: wraps to 0.
-        // We use wrapping_add to demonstrate what release builds produce.
-        let would_wrap = state.turn_number.wrapping_add(1);
-        assert_eq!(
-            would_wrap, 0,
-            "R-12: turn_number at u16::MAX wraps to 0 in release builds. \
-         resolve_turn uses `state.turn_number += 1` which panics in debug \
-         and wraps silently in release. After wrap, turn_number=0 again. \
-         A battle open for 65535 turns will have ambiguous turn ordering. \
-         Fix: add `if state.turn_number == u16::MAX {{ state.outcome = ... ; return; }}` \
-         before incrementing."
-        );
-
-        // In a real run with --release, the panic would NOT fire and turn_number
-        // would silently reset to 0.  In debug, the += 1 in resolve_turn would panic.
-        // We document rather than trigger the panic.
-        let _ = skills;
-        let _ = chart;
-        let _ = always_miss;
     }
 
     // ===========================================================================

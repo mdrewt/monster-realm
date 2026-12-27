@@ -629,7 +629,7 @@ fn bt11_unit_join() {
 /// `FORECAST_VARIANCE_MIN/MAX` are the extremes of the carried variance draw (`85 + roll % 16`,
 /// resolve.rs:478-482), measured over 500 seeds. GREEN AT THE STUB (frozen constants).
 ///
-/// WRONG IMPL KILLED: a min of 79 or 80 (the 1v1 `TurnVariance` lore), a max of 99.
+/// WRONG IMPL KILLED: a min of 79 or 80 (a floor below the draw's), a max of 99.
 #[test]
 fn bt11_variance_consts() {
     let (_, base) = duel(
