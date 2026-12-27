@@ -6778,12 +6778,11 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     expect(dirs(), 'the keyup ends the walk').toEqual(['Face:North', 'North']);
   });
 
-  it('with a text field focused inside the game screen a pad Up and A are still button presses [gp-2.7]', async () => {
-    // WRONG IMPL KILLED: the keydown's typing and ownership branch applied to the pad (a pad
-    // cannot type, so a focused field would leave it dead).
+  it('with a text field focused inside the game screen a pad Up and Start are still button presses [gp-2.7]', async () => {
+    // WRONG IMPL KILLED: the keydown's typing and ownership branch applied to the pad (a focused
+    // field would leave the pad dead). A is the one exception: the [sws-7.1] case below.
     await bootReady();
     usePad();
-    useRule(everyNpc);
     seedWorld(1000);
     frame(1005);
     const field = document.createElement('input');
@@ -6793,12 +6792,36 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     expect(document.activeElement, 'precondition: the field has focus').toBe(field);
     padTap(PADI.Up, 1100);
     expect(dirs(), 'the D-pad sends its Face').toEqual(['Face:North']);
-    padTap(PADI.A, 1200);
-    expect(talkCalls(), 'A talks').toBe(1);
     expect(
       document.activeElement,
       'the visible field keeps focus: the heal moves only focus stranded in a hidden subtree',
     ).toBe(field);
+    padTap(PADI.Start, 1200);
+    expect(stack(), 'Start opens the menu').toEqual(PAD_MENU);
+  });
+
+  it('with a text field focused inside the game screen a pad A talks to nobody and the field keeps the focus; with a checkbox focused there it talks [sws-7.1]', async () => {
+    // A on an editable text field is the keyboard's; the checkbox proves the field is the cause.
+    await bootReady();
+    usePad();
+    useRule(everyNpc);
+    seedWorld(1000);
+    frame(1005);
+    const field = document.createElement('input');
+    field.type = 'text';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    gameScreen().append(field, checkbox);
+    field.focus();
+    expect(document.activeElement, 'precondition: the field has focus').toBe(field);
+    padTap(PADI.A, 1100);
+    expect(talkCalls(), 'on the text field: A talks to nobody').toBe(0);
+    expect(document.activeElement, 'and the field keeps the focus').toBe(field);
+
+    checkbox.focus();
+    expect(document.activeElement, 'precondition: the checkbox has focus').toBe(checkbox);
+    padTap(PADI.A, 1200);
+    expect(talkCalls(), 'control: on the checkbox A talks').toBe(1);
   });
 
   it('a pad press with focus stranded in a hidden subtree moves focus to the world canvas, and a pad press or accelerator clears the pointer`s hover mark [gp-2.7]', async () => {
