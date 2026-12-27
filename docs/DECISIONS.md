@@ -1251,21 +1251,27 @@ most one session, whichever of them opened it, and a player may have at most fou
 opened; sessions others opened with them never count. A confirmed side cannot edit (cancelling is
 the way out), and a confirm names the session revision it reviewed: every accepted edit advances
 the revision and clears both confirms. A confirm is refused when either offer is empty or when
-the side would own no monster afterwards, and no other soft-lock check exists. A received monster
-takes the receiver's lowest free party slot, else Storage; the receiver's party size never refuses
-a trade.
+the side would own no monster afterwards, and no other soft-lock check exists. A player in an
+ongoing battle can neither open nor confirm a trade, and no trade completes while either side is in
+one; editing and cancelling stay allowed. The other side's battle is never told: an open with a
+player in a battle succeeds, and a confirm it holds up only clears that side's confirm. A received
+monster takes the receiver's lowest free party slot, else Storage; the receiver's party size never
+refuses a trade.
 
 **Why.** The operator's trade-scope ruling (monster-realm #585): all three asset classes,
 face-to-face initiation, one active trade per pair, no one-sided gifts, simple soft-lock guards
 ("90% of cases with 0 false positives" beats a frustrating 95%), arrival in the party else
 Storage. Counting only the sessions a player opened stops sockpuppets from locking someone out
 of trading, and never reading the partner's count keeps the cap from answering questions about
-them. The revision makes "each side confirms what it saw" hold under concurrent edits.
+them. The revision makes "each side confirms what it saw" hold under concurrent edits. A battle's
+end reads the party as stored, so a healthy monster arriving during the battle would spare its
+receiver the whiteout; battles are private, so the partner's is never an answer.
 
 **Rules out.** Opening a trade remotely; two sessions between the same players; a cap that
 counts sessions others opened or reads the partner's count; gifts; soft-lock heuristics beyond
-the last-monster count; refusing a trade because the receiver's party is full; a separate execute
-reducer; a confirm that names no revision.
+the last-monster count; refusing a trade because the receiver's party is full; refusing an open, or
+answering a confirm with an error, because the partner is in a battle; a separate execute reducer;
+a confirm that names no revision.
 
 The session row, the open cap and the side and arrival rules: `ARCHITECTURE.md` "Battles, trades
 and the rest", Trade sessions.

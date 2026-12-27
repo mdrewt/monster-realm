@@ -431,9 +431,9 @@ private tile (`guards::standing`; a row that holds no walk state yet, as one see
 `seed_intent`, reads as the `character` row). A character's own reach (a shop, a heal location, an
 NPC talk and its steps) is refused `"moving"` while its latest slot, of any kind, starts more than
 `EFFECT_LEAD_MS` ahead or it owes a warp or an encounter countdown (`guards::standing_for_reach`).
-An action one player aims at another (a PvP challenge, a trade session) judges range first, on
-both private tiles, so a caller out of range gets the range refusal whatever either walk is doing;
-in range it is refused `"moving"` while either character's tile is ahead of the present: the slot
+An action one player aims at another (a PvP challenge, a trade session) judges range before
+movement, on both private tiles, so a caller out of range is refused on range whatever either walk
+is doing; in range it is refused `"moving"` while either character's tile is ahead of the present: the slot
 of the latest move that changed its tile (`move_intent.tile_slot_start_ms`) starts more than
 `EFFECT_LEAD_MS` ahead, or it owes a warp or a countdown (`guards::either_tile_is_early`). Turns,
 bumps and jumps in place leave that column alone, so they never make a standing character count as
@@ -588,7 +588,13 @@ row is an NPC. Should a player character ever lack one, the row is created from 
   edit advances the row's revision and clears both confirms. `confirm_trade_session`
   names the revision it reviewed; the confirm that completes the pair re-checks both
   sides on live rows and executes the swap in the same call (monsters arrive in the
-  receiver's lowest free party slots, then Storage). A side's assets are locked only
+  receiver's lowest free party slots, then Storage). A player in an ongoing battle
+  (`guards::is_in_ongoing_battle`) is refused both the open and the confirm, and may still
+  edit or cancel; the confirm's stale-revision refusal, its reset over a changed monster and
+  the caller's own side check answer first. A partner's battle changes nothing about an open
+  or a first confirm. The confirm that would complete the pair while the other side is in a
+  battle takes the path of any failure on that side: it clears that side's confirm, records
+  the caller's, logs the reason, moves nothing and answers Ok. A side's assets are locked only
   while that side is confirmed; an offered monster that is boxed, faints or changes owner
   deletes the session at the monster write (`monster_mgmt::update_monster_synced`),
   and so do a disconnect and a cancel. The two participants read the row through
