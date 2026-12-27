@@ -2,19 +2,19 @@
 // (`handleKeyUp`), the pad poll of each frame (`pollPad`, which also works the session terminal
 // and feeds a waiting Pad cell of Controls, and in the desktop shell leaves the pad alone while
 // the window is not in front), what the window gaining the focus does to held input
-// (`padWindowFocused`), the pointer's press path (`pointerPress`,
-// `pointerTop`), the router's context and the effects it applies (`routeCtx`,
-// `applyRouterEffect`) and the Controls capture seam (`controlsCapture`,
-// `cancelControlsCapture`). Only this module assigns the world canvas, the pointer source, the
-// world prompt's painter and the pad's terminal phase: `main()` mounts the first three at boot
-// through `mountWorldCanvas`, `mountPointerSource` and `mountWorldPrompt`, and the pad poll alone
-// writes the phase. `main.ts` registers the `window` key listeners over `handleKeyDown` and
-// `handleKeyUp` and its `focus` listener over `padWindowFocused`, calls `pollPad` and ticks the
-// router through `routeCtx` and `applyRouterEffect` in the frame loop, builds the pointer source
-// over `pointerTop`, `pointerPress` and the capture seam, hands `cancelControlsCapture` to the Controls view, and reads `worldCanvasEl` to style the
-// canvas, to give the pointer source its canvas and for its focus returns. Module scope declares
-// its functions, a selector constant, the pad's gate and four `let` bindings: at import it
-// registers no listener, writes nothing to the document and resolves no catalog string.
+// (`padWindowFocused`), the pointer's press path (`pointerPress`, `pointerTop`), the router's
+// context and the effects it applies (`routeCtx`, `applyRouterEffect`) and the Controls capture
+// seam (`controlsCapture`, `cancelControlsCapture`). Only this module assigns the world canvas,
+// the pointer source, the world prompt's painter and the pad's terminal phase: `main()` mounts the
+// first three at boot through `mountWorldCanvas`, `mountPointerSource` and `mountWorldPrompt`, and
+// the pad poll alone writes the phase. `main.ts` registers the `window` key listeners over
+// `handleKeyDown` and `handleKeyUp` and its `focus` listener over `padWindowFocused`, calls
+// `pollPad` and ticks the router through `routeCtx` and `applyRouterEffect` in the frame loop,
+// builds the pointer source over `pointerTop`, `pointerPress` and the capture seam, hands
+// `cancelControlsCapture` to the Controls view, and reads `worldCanvasEl` to style the canvas, to
+// give the pointer source its canvas and for its focus returns. Module scope declares its
+// functions, a selector constant, the pad's gate and four `let` bindings: at import it registers
+// no listener, writes nothing to the document and resolves no catalog string.
 
 import { accelForCode, isBindableCode } from '../input/bindings';
 import type { ButtonEdge, VButton } from '../input/buttons';
