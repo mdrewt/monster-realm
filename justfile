@@ -78,7 +78,7 @@ test:
     door "scripts node suites" 531 scripts/*.test.mjs
     door "net-experiment node suites" 217 scripts/net-experiment/*.test.mjs
     door "justfile node suite" 90 justfile.test.mjs
-    door "steam binding node suite" 35 desktop/electron/steamworks/binding.test.mjs
+    door "steam binding node suite" 46 desktop/electron/steamworks/binding.test.mjs
     guard() {
         local hook=$1 ok=$2 floor=$3 out n
         out="$(CLAUDE_PROJECT_DIR="$PWD" node "$hook" --selftest 2>&1)" || { echo "$out" >&2; exit 1; }
