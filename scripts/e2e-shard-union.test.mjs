@@ -2,10 +2,10 @@
 // re-runs only the failed shards and every attempt's artifacts arrive together.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { tempDir } from './test-temp-dir.mjs';
 
 const SCRIPT = join(import.meta.dirname, 'e2e-shard-union.mjs');
 const spec = (id) => ({ id, file: `${id}.spec.ts`, line: 1, tests: [{ projectId: 'default' }] });
@@ -16,7 +16,7 @@ const report = (ids, unexpected = 0) => ({
 
 /** Runs the script over artifacts given as [name, ids the shard ran, unexpected count]. */
 function union(artifacts, suite = ['a', 'b']) {
-  const dir = mkdtempSync(join(tmpdir(), 'e2e-union-'));
+  const dir = tempDir('e2e-union-');
   for (const [name, ids, unexpected] of artifacts) {
     mkdirSync(join(dir, name));
     writeFileSync(join(dir, name, 'e2e.json'), JSON.stringify(report(ids, unexpected)));
@@ -144,8 +144,8 @@ function rich(tests) {
 
 /** [name, tests] for a readable attempt; [name, 'omit' | 'invalid'] for an unreadable e2e.json. */
 function run(attempts, { summary, summaryPathOverride } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'e2e-union-th3-'));
-  const cwd = mkdtempSync(join(tmpdir(), 'e2e-union-cwd-'));
+  const dir = tempDir('e2e-union-th3-');
+  const cwd = tempDir('e2e-union-cwd-');
   const seen = new Map();
   for (const [, tests] of attempts) {
     if (Array.isArray(tests))
@@ -166,7 +166,7 @@ function run(attempts, { summary, summaryPathOverride } = {}) {
   delete env.GITHUB_STEP_SUMMARY;
   let summaryPath;
   if (summary !== undefined) {
-    summaryPath = join(mkdtempSync(join(tmpdir(), 'e2e-union-sum-')), 'summary.md');
+    summaryPath = join(tempDir('e2e-union-sum-'), 'summary.md');
     writeFileSync(summaryPath, summary);
     env.GITHUB_STEP_SUMMARY = summaryPath;
   }
@@ -621,7 +621,7 @@ test('th-3.2: line breaks in a title become spaces in the summary row', () => {
 });
 
 test('th-3.2: an unwritable step summary path warns on stderr and does not fail a green run', () => {
-  const missing = join(mkdtempSync(join(tmpdir(), 'e2e-union-nodir-')), 'absent', 'summary.md');
+  const missing = join(tempDir('e2e-union-nodir-'), 'absent', 'summary.md');
   const r = run(TWO_FAILS(), { summaryPathOverride: missing });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.deepEqual(r.passed, [LINE_X]);

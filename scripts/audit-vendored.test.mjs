@@ -4,8 +4,7 @@
 // advisory through unflagged.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -20,13 +19,14 @@ import {
   vendoredCrateNames,
   versionMatches,
 } from './audit-vendored.mjs';
+import { tempDir } from './test-temp-dir.mjs';
 
 const REGISTRY_SOURCE = 'registry+https://github.com/rust-lang/crates.io-index';
 const VENDORED = ['spacetimedb', 'spacetimedb-bindings-sys'];
 const FENCE = '```';
 const SCRIPT = fileURLToPath(new URL('./audit-vendored.mjs', import.meta.url));
 
-const tmp = () => mkdtempSync(path.join(os.tmpdir(), 'audit-vendored-'));
+const tmp = () => tempDir('audit-vendored-');
 
 const pkg = (name, version, source, deps = []) =>
   [
