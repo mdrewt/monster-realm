@@ -124,7 +124,7 @@ title. 186 breaks fail a test. 46 fail none, in the near suites or in the whole 
 
 | Function | Breaks | Fail none | Which |
 | --- | --- | --- | --- |
-| `monstersScreen.onButton` | 55 | 5 | another button on the sheet answering `unhandled`; the nickname's commit when the monster is gone; Select in the Evolve list and in its confirm; Yes on a path that is no longer a choice |
+| `monstersScreen.onButton` | 55 | 5 | another button on the sheet answering `unhandled`; the nickname's commit when the monster is gone; Select in the Evolve list and in its confirm; Yes on a path that stopped being a choice |
 | `settle` of `monstersScreen` | 11 | 0 | |
 | `socialScreen.onButton` | 36 | 2 | another button in the list answering `consumed`; the sheet's row gone |
 | `settle` of `socialScreen` | 7 | 0 | |
@@ -152,7 +152,7 @@ Each was tried on a scratch copy by adding a member to the type and running `tsc
 
 | Added | The compiler stops at | It says nothing at |
 | --- | --- | --- |
-| A phase of `MonstersPhase` | `onButton` (TS2366: the switch no longer returns on every path) | `settle`, which is an if-chain |
+| A phase of `MonstersPhase` | `onButton` (TS2366: not every path of the switch returns) | `settle`, which is an if-chain |
 | A phase of `SocialPhase` that has the sheet's fields (`row`, `actions`, `action`, `confirm`) | nothing | `onButton` and `settle`: the phase is answered as a sheet |
 | A phase of `SocialPhase` without them | the sheet's block of `onButton`, at each field it reads | `settle` |
 | A mode of `Mode` (`aimItem`) | `#move`, `#back`, `#activate` | `#confirmAim`, `#pointToInner`, the revalidation in `#frame` |
@@ -470,7 +470,7 @@ As it landed, counting the confirm alone:
 
 1. `MonstersPhase`: the member `evolveConfirm`.
 2. `settle`: the Evolve block's condition gained the phase, and an inner branch drops a confirm
-   whose path is no longer a choice to the list.
+   whose path stopped being a choice to the list.
 3. `onButton`, the `evolve` arm: A on a choice opens the confirm.
 4. `onButton`: the new arm, 35 lines.
 5. `MonstersPaint.confirm` and the lines of `paint` that fill it.
@@ -552,7 +552,7 @@ The line is the first line changed. "One of them" is the first failing test's ti
 
 ### A.1 `monstersScreen.onButton`
 
-| Break | Line | What was changed | Tests that fail | One of them |
+| Break | Line | The break | Tests that fail | One of them |
 | --- | --- | --- | --- | --- |
 | `M.open.Start` | 359 | `if (btn.button === 'Start') return done({ kind: 'popToBase'…` becomes `if (btn.button === 'Start') return done({ kind: 'pop' });` | 4 | `ui/screens/monstersScreen.test.ts`: "CTL8B-2-B-RETURNS-CURSOR: B in the sheet returns to the list" |
 | `M.open.guard` | 362 | `if ((btn.button === 'A' \|\| btn.button === 'X') && settled.p…` becomes `if (0 > 1)` | 2 | `ui/screens/monstersScreen.test.ts`: "X on a Party monster sends the same setPartySlot as the sheet" |
@@ -612,7 +612,7 @@ The line is the first line changed. "One of them" is the first failing test's ti
 
 ### A.2 `settle` of `monstersScreen`
 
-| Break | Line | What was changed | Tests that fail | One of them |
+| Break | Line | The break | Tests that fail | One of them |
 | --- | --- | --- | --- | --- |
 | `MS.keys` | 238 | `if (!sameList(keys.party, state.keys.party) \|\| !sameList(ke…` becomes `if (0 > 1) {` | 3 | `ui/screens/monstersScreen.test.ts`: "UIF6.8 a batch that seats a monster in the slot under the" |
 | `MS.gone` | 250 | `if (id !== null && findMonster(vm, id) === undefined) next …` removed | 3 | `ui/screens/monstersScreen.test.ts`: "X on a Party monster sends the same setPartySlot as the sheet" |
@@ -628,7 +628,7 @@ The line is the first line changed. "One of them" is the first failing test's ti
 
 ### A.3 `socialScreen.onButton`
 
-| Break | Line | What was changed | Tests that fail | One of them |
+| Break | Line | The break | Tests that fail | One of them |
 | --- | --- | --- | --- | --- |
 | `S.open.Start` | 185 | `return done(btn.repeat ? 'consumed' : { kind: 'popToBase' });` answers `consumed` and keeps the state | 9 | `ui/screens/socialScreen.boot.test.ts`: "CTL8D-1-BOOT-TABS: U opens Social on Trades with the four tabs" |
 | `S.open.Start.repeat` | 185 | `return done(btn.repeat ? 'consumed' : { kind: 'popToBase' });` becomes `return done({ kind: 'popToBase' });` | 2 | `ui/screens/socialScreen.test.ts`: "CTL8D-2-REPEAT-NEVER-ACTS: a repeat-flagged A opens no sheet" |
@@ -669,7 +669,7 @@ The line is the first line changed. "One of them" is the first failing test's ti
 
 ### A.4 `settle` of `socialScreen`
 
-| Break | Line | What was changed | Tests that fail | One of them |
+| Break | Line | The break | Tests that fail | One of them |
 | --- | --- | --- | --- | --- |
 | `SS.nav` | 126 | `const nav = navReconcile(layout, layout, state.nav);` becomes `const nav = state.nav;` | 4 | `ui/screens/socialScreen.boot.test.ts`: "CTL8G-1-BOOT-PLAYERS: U then LB opens Players over the" |
 | `SS.sheet` | 130 | `if (row === undefined \|\| !sameActions(row.actions, phase.ac…` removed | 1 | `ui/screens/socialScreen.test.ts`: "CTL8D-2-SETTLE: observe answers the SAME state when nothing" |
@@ -681,7 +681,7 @@ The line is the first line changed. "One of them" is the first failing test's ti
 
 ### A.5 `helpScreen.onButton`
 
-| Break | Line | What was changed | Tests that fail | One of them |
+| Break | Line | The break | Tests that fail | One of them |
 | --- | --- | --- | --- | --- |
 | `H.Start` | 67 | `return done(btn.repeat ? 'consumed' : { kind: 'popToBase' });` answers `consumed` and keeps the state | 3 | `ui/screens/helpScreen.test.ts`: "UIF14.5 while a detail is open LB, RB, Up and Down are" |
 | `H.Start.repeat` | 67 | `return done(btn.repeat ? 'consumed' : { kind: 'popToBase' });` becomes `return done({ kind: 'popToBase' });` | 1 | `ui/screens/helpScreen.test.ts`: "UIF14.5 a held button never acts: repeat A does not open an" |
@@ -701,7 +701,7 @@ The line is the first line changed. "One of them" is the first failing test's ti
 
 ### A.6 `controlsScreen.onButton`
 
-| Break | Line | What was changed | Tests that fail | One of them |
+| Break | Line | The break | Tests that fail | One of them |
 | --- | --- | --- | --- | --- |
 | `C.request` | 197 | `const base = state.request === null ? state : { ...state, r…` becomes `const base = state;` | 3 | `ui/screens/optionsScreen.test.ts`: "CTL12B-1-SCREEN-RESET: A on Reset all opens the Yes / No" |
 | `C.Start` | 199 | `if (btn.button === 'Start') return done(btn.repeat ? 'consu…` becomes `if (btn.button === 'Start') return done('consumed');` | 5 | `ui/screens/optionsScreen.test.ts`: "browse: Start pops to the base, Select toggles help and B pops" |
@@ -731,7 +731,7 @@ The line is the first line changed. "One of them" is the first failing test's ti
 
 ### A.7 `TacticsBattle`
 
-| Break | Line | What was changed | Tests that fail | One of them |
+| Break | Line | The break | Tests that fail | One of them |
 | --- | --- | --- | --- | --- |
 | `T.move.menu` | 656 | `if (rows > 0) this.#mode = { ...mode, index: (mode.index + …` removed | 19 | `tactics/tacticsBattle.test.ts`: "BT11-1-SHELL-MENU: A on the selected own unit opens a labelled" |
 | `T.move.aimMove` | 662 | `this.#cursor = moved.get(-1) ?? from;` removed | 14 | `tactics/tacticsBattle.test.ts`: "BT11-1-SHELL-TEXT-FROM-CATALOG: painted in French, every text" |
