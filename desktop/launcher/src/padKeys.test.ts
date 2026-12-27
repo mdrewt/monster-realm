@@ -332,14 +332,14 @@ describe('pad keys: moving the focus', () => {
     await launcherPage();
     const { press } = padRig();
     const from = START_ORDER.filter((name) => name !== 'official');
-    const after = (move: () => void) =>
+    const landings = (move: () => void) =>
       from.map((name) => {
         at(name).focus();
         move();
         return `${name} -> ${focused()}`;
       });
-    const byKey = after(() => key(arrow));
-    expect(after(() => press(button))).toEqual(byKey);
+    const byKey = landings(() => key(arrow));
+    expect(landings(() => press(button))).toEqual(byKey);
   });
 
   it.each([

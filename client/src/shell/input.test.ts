@@ -1711,15 +1711,55 @@ describe('shell/input: the window gains the focus', () => {
     expect(releases(m)).toEqual([]);
   });
 
-  it('in the desktop shell the window gaining the focus leaves a held key held [sws-5.4]', async () => {
+  it('in the desktop shell a direction the pad walks with is let go, and its release sent once, as the window gains the focus [sws-5.4]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    setPad(padIndex('Up'), true);
+    m.input.pollPad();
+    m.input.pollPad();
+    expect(m.inputState.held.isHeld(NORTH), 'precondition: the pad walks').toBe(true);
+    expect(releases(m), 'precondition: nothing released').toEqual([]);
+    m.input.padWindowFocused();
+    expect(m.inputState.held.isHeld(NORTH)).toBe(false);
+    expect(releases(m)).toEqual([{}]);
+    m.input.pollPad();
+    setPad(padIndex('Up'), false);
+    m.input.pollPad();
+    expect(releases(m), 'letting the button go sends no second release').toEqual([{}]);
+  });
+
+  it('in the desktop shell a direction the pad walks with as the window gains the focus walks again only once released and pressed again [sws-5.4]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    setPad(padIndex('Up'), true);
+    m.input.pollPad();
+    m.input.pollPad();
+    expect(moves(m), 'precondition: the pad walks').toEqual([FACE_NORTH]);
+    m.input.padWindowFocused();
+    m.input.pollPad();
+    m.input.pollPad();
+    setPad(padIndex('Up'), false);
+    m.input.pollPad();
+    expect(moves(m), 'still held, then released: nothing more').toEqual([FACE_NORTH]);
+    expect(m.inputState.held.isHeld(NORTH)).toBe(false);
+    setPad(padIndex('Up'), true);
+    m.input.pollPad();
+    expect(moves(m), 'pressed again').toEqual([FACE_NORTH, FACE_NORTH]);
+    expect(m.inputState.held.isHeld(NORTH)).toBe(true);
+  });
+
+  it('in the desktop shell a direction held on the keyboard is let go, and its release sent once, as the window gains the focus [sws-5.4]', async () => {
     const m = await freshUnder(DESKTOP_DOCUMENT);
     windowFocus(true);
     press('ArrowRight');
+    expect(m.inputState.held.isHeld(EAST), 'precondition: the key holds East').toBe(true);
+    expect(releases(m), 'precondition: nothing released').toEqual([]);
     m.input.padWindowFocused();
-    m.input.pollPad();
-    expect(m.inputState.held.isHeld(EAST)).toBe(true);
+    expect(m.inputState.held.isHeld(EAST)).toBe(false);
+    expect(releases(m)).toEqual([{}]);
     release('ArrowRight');
-    expect(releases(m), 'its keyup still routes').toEqual([{}]);
+    m.input.pollPad();
+    expect(releases(m), 'the keyup sends no second release').toEqual([{}]);
   });
 
   it('in a browser a direction held on the pad as the window gains the focus stays held, and its release is sent [sws-5.5]', async () => {

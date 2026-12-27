@@ -1,23 +1,26 @@
 // shell/input — presses into the game: the keydown handler (`handleKeyDown`), the keyup handler
 // (`handleKeyUp`), the pad poll of each frame (`pollPad`, which also works the session terminal
-// and feeds a waiting Pad cell of Controls), the pointer's press path (`pointerPress`,
+// and feeds a waiting Pad cell of Controls, and in the desktop shell leaves the pad alone while
+// the window is not in front), what the window gaining the focus does to held input
+// (`padWindowFocused`), the pointer's press path (`pointerPress`,
 // `pointerTop`), the router's context and the effects it applies (`routeCtx`,
 // `applyRouterEffect`) and the Controls capture seam (`controlsCapture`,
 // `cancelControlsCapture`). Only this module assigns the world canvas, the pointer source, the
 // world prompt's painter and the pad's terminal phase: `main()` mounts the first three at boot
 // through `mountWorldCanvas`, `mountPointerSource` and `mountWorldPrompt`, and the pad poll alone
 // writes the phase. `main.ts` registers the `window` key listeners over `handleKeyDown` and
-// `handleKeyUp`, calls `pollPad` and ticks the router through `routeCtx` and `applyRouterEffect`
-// in the frame loop, builds the pointer source over `pointerTop`, `pointerPress` and the capture
+// `handleKeyUp` and its `focus` listener over `padWindowFocused`, calls `pollPad` and ticks the
+// router through `routeCtx` and `applyRouterEffect` in the frame loop, builds the pointer source over `pointerTop`, `pointerPress` and the capture
 // seam, hands `cancelControlsCapture` to the Controls view, and reads `worldCanvasEl` to style the
 // canvas, to give the pointer source its canvas and for its focus returns. Module scope declares
-// its functions, a selector constant and four `let` bindings: at import it registers no listener,
-// writes nothing to the document and resolves no catalog string.
+// its functions, a selector constant, the pad's gate and four `let` bindings: at import it
+// registers no listener, writes nothing to the document and resolves no catalog string.
 
 import { accelForCode, isBindableCode } from '../input/bindings';
 import type { ButtonEdge, VButton } from '../input/buttons';
 import { learnKey } from '../input/glyphs';
 import { isChord } from '../input/keyboardSource';
+import { createPadGate } from '../input/padGate';
 import type { PointerSource, PointerTop } from '../input/pointerSource';
 import {
   ACCEL_PATHS,
@@ -47,6 +50,7 @@ import { openProfile, sessionModelState } from './account';
 import { resultsAwaitDrain, tacticalOwnsStart, tacticsBattle } from './battleFrame';
 import { downloadBugBundle } from './bugReport';
 import { applyStack, dispatch } from './commands';
+import { DESKTOP_SHELL } from './config';
 import { dismissErrorToast, route } from './feedback';
 import {
   contextStack,
@@ -76,7 +80,7 @@ import {
 } from './inputState';
 import { worldPort } from './interact';
 import { applyMenuStep, menuState, openMenu, profileSectionOf, signInGateView } from './menu';
-import { jump, releaseIfLetGo, sendIntent } from './movement';
+import { jump, releaseIfLetGo, releaseOnFocusLoss, sendIntent } from './movement';
 import { screenCtx } from './screenContext';
 import { toastControls } from './screens';
 import { identity, sessionGateBlocks } from './session';
@@ -534,6 +538,13 @@ const terminalPhase = (): TerminalPhase => {
 /** The terminal's phase at the last pad poll. */
 let padPhase: TerminalPhase = 'closed';
 
+// Read the pad and owe nothing for what it holds: each held button and stick direction acts only
+// once released and pressed again.
+const letGoOfPad = (): void => {
+  pad.poll();
+  pad.releaseAll();
+};
+
 // The session terminal has opened, closed, armed or disarmed its confirm step since the last poll:
 // this frame only records the new phase, then lets everything held go (the pad is read first), so a
 // button held through the change acts only once released and pressed again. A close lets only the
@@ -541,8 +552,7 @@ let padPhase: TerminalPhase = 'closed';
 const letGoAtPhaseChange = (phase: TerminalPhase): void => {
   padPhase = phase;
   if (phase === 'closed') {
-    pad.poll();
-    pad.releaseAll();
+    letGoOfPad();
   } else {
     releaseAllInput();
   }
@@ -633,10 +643,32 @@ const pollGamePad = (capture: SlotTarget | null): void => {
   }
 };
 
-// The pad's turn in each animation frame, which one part takes: the frame that finds the session
-// terminal's phase changed lets go, a terminal that is up is worked by the pad, a waiting Pad cell of
-// Controls is fed, and otherwise the pad plays the game.
+// Whether the pad is another window's to read. In the desktop shell the launcher can stand beside
+// the game, and one press must act in one of them: a window that is not in front leaves the pad
+// alone. A browser tab has no such reason and reads the pad whether or not it has the focus.
+const padGate = createPadGate(DESKTOP_SHELL ? [() => !document.hasFocus()] : []);
+
+// The game's window gained the focus. A window that is covered or minimised runs no frames, so no
+// poll saw what the pad did meanwhile: in the desktop shell everything held is let go, as when the
+// focus is lost, and a button down now acts only once released and pressed again. In a browser
+// nothing happens.
+export const padWindowFocused = (): void => {
+  if (DESKTOP_SHELL) releaseOnFocusLoss();
+};
+
+// The pad's turn in each animation frame. The gate is asked before anything reads the pad: on the
+// frame it first says the pad is elsewhere everything held is let go and the owed release is sent,
+// and on each later such frame the pad alone is read and let go, so nothing pressed meanwhile
+// routes, works the terminal or feeds a capture. Otherwise one part takes the turn: the frame that
+// finds the session terminal's phase changed lets go, a terminal that is up is worked by the pad, a
+// waiting Pad cell of Controls is fed, and otherwise the pad plays the game.
 export const pollPad = (): void => {
+  const gate = padGate.read();
+  if (gate.elsewhere) {
+    if (gate.began) releaseOnFocusLoss();
+    else letGoOfPad();
+    return;
+  }
   const phase = terminalPhase();
   if (phase !== padPhase) {
     letGoAtPhaseChange(phase);

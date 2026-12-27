@@ -119,6 +119,7 @@ import {
   mountPointerSource,
   mountWorldCanvas,
   mountWorldPrompt,
+  padWindowFocused,
   pointerPress,
   pointerTop,
   pollPad,
@@ -442,6 +443,7 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', handleKeyUp);
 
 window.addEventListener('blur', releaseOnFocusLoss);
+window.addEventListener('focus', padWindowFocused);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') releaseOnFocusLoss();
 });

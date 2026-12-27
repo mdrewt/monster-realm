@@ -357,7 +357,7 @@ async function expectHolds<T>(read: () => Promise<T>, wanted: T, message: string
     if (!isDeepStrictEqual(seen, wanted)) break;
     seen = await read();
   }
-  expect(seen, message).toEqual(wanted);
+  expect<unknown>(seen, message).toEqual(wanted);
 }
 
 // --- Hooks ------------------------------------------------------------------------------------
