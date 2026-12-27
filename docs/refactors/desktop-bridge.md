@@ -700,8 +700,7 @@ Electron app's composition root, and a file no unit test imports.
 
 No module-level binding of `main.ts` changes owner (`world`, `naming`, `clientFiles`,
 `pinnedSessions`, `launcherWindow`, `gameWindow`, `hosted`, `playing`, `hasher`, `quitting`,
-`creating`).
-`main`'s fifteen locals:
+`creating`). `main`'s fifteen locals:
 
 | Local of `main` today | After slice 1 |
 | --- | --- |
