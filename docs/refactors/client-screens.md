@@ -808,8 +808,8 @@ revalidation among it.
 
 Two things ride with later slices. They are not part of (a), and neither is a slice of its own:
 
-- **(t)'s lines.** Six places in the shell take a new mode or a new root row with no compiler
-  error: `#chooseRoot`, `#confirmAim`, `#pointToInner`, and in `#frame` the revalidation, the
+- **(t)'s lines.** Six places in the shell need a new mode or a new root row written in and
+  give no compiler error without it: `#chooseRoot`, `#confirmAim`, `#pointToInner`, and in `#frame` the revalidation, the
   overlays and the forecast panel. The judge ranked (t) level with (a) and the tie-break put (a)
   first, so nothing ties them now. The slice that adds the next mode writes a block in the three
   chains whatever is chosen here; this plan asks it to write each as a block of its own that
@@ -854,8 +854,8 @@ No row reshapes any of them. "The next" is what the rule asks of the slice that 
 | `settle` of `socialScreen` | Left alone. Every break of its blocks fails a test. The next phase's fallback is a branch of block 2. |
 | `helpScreen.onButton`, `controlsScreen.onButton` | Left alone. Their states are optional fields behind an `if`, with no union to make total; four breaks of `controlsScreen`'s that an input can reach fail no test. The next state of either is a field, a step function and one line, as `gateStep` is. |
 | `shopScreen.onButton`, `bagScreen.onButton` | Left alone. Each is Monsters' shape with three or four phases, total over the phase, and each arm shares the settled state and the closures as Monsters' do. The next phase of either is a step function and a one-line arm. |
-| `tradeSessionScreen.onButton` | Left alone. Its two states are a prompt behind one `if` and the editor; the two commits since it was written changed seven lines of it and added no state. The next state is a field, a step function and one line. |
-| `journalScreen.onButton`, `dialogueScreen.onButton`, `healScreen.onButton` | Left alone. Journal has a detail behind an `if`; in the dialogue only A branches on the screen's state (the reveal, the resend window); heal branches on none. There is no matrix of states and buttons to cut. |
+| `tradeSessionScreen.onButton` | Left alone. Its two states are a prompt behind one `if` and the editor; the two commits since it was written changed no line of `onButton`. The next state is a field, a step function and one line. |
+| `journalScreen.onButton`, `dialogueScreen.onButton`, `healScreen.onButton` | Left alone. Journal has a detail behind an `if`; in the dialogue only A branches on the screen's state (the reveal, the resend window); heal has no phase. There is no matrix of states and buttons to cut. |
 | `battleScreen.onButton` | Left alone. A total switch over the button with no branch on state; the state's answer is the shell's. |
 | `act`, `moveOf`, `commandOf`, `questionOf` | Left alone, as the section rules: each is already the one place for what a row does. They are the precedent for the step function's result. |
 | `worldButton`, `DeployPanel.applyBattleOp`, each screen's `viewModel` and `paint` | Left alone, as the section rules: an ordered chain where the order is the behaviour, two modes behind one `if` with a total switch for each, and mappings at the screen's own boundary. |
@@ -872,7 +872,7 @@ No row reshapes any of them. "The next" is what the rule asks of the slice that 
 
 1. **Do the screens and the shell take the same answer?** Yes for where the next body goes: (a)
    for both. They differ in what a later slice is asked to add. The shell has six places that
-   take a new member silently, so its next mode's slice ties the chains it writes in. Monsters'
+   need a new member written in and take it silently, so its next mode's slice ties the chains it writes in. Monsters'
    `onButton` is total already. Social's one line waits for a slice that adds a Social phase.
    The judge said the same: the placement rule fits both, and the shell alone can justify ties.
 2. **For each arm, the test that asserts its outcome, or that none does.** Appendix A, summed in
@@ -939,7 +939,8 @@ if a stale press must be dropped. If the hint bar should name it: 5.4, item 6.
 
 **A mode of the shell** (the Item row's target):
 
-1. The member of `Mode`.
+1. The member of `Mode`, and the press that opens it: the arm of `#chooseRow` for the level
+   that leads to it. The compiler asks for the level's arm, not that it opens the mode.
 2. Its arms in `#move`, `#back` and `#activate` (the compiler asks), and `#stepAim`'s parameter
    if the aim is stepped.
 3. In `#confirmAim`, a block of its own that calls a method named for the input and the mode;
@@ -989,7 +990,7 @@ change that does.
 - **A frame, an overlay or a sheet root for a phase**, which the section fixes.
 - **`yesNoArrow`, or any shared Yes / No step** ((d), the smaller form). It returns a boolean
   each caller still branches on, as row D17 of `docs/refactors/client-platform.md` found of a
-  Start, Select and B helper. Two of the five prompts agree in every column of 1.6; the others
+  Start, Select and B helper. Social's and the trade's agree in every column of 1.6 but the state's; the others
   differ in the default, in B or in what another button answers, and those would stay with each
   screen.
 - **A pure model for a built sub-list** ((d), the larger form). Applied to the Evolve list it

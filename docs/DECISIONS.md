@@ -2294,17 +2294,17 @@ authority", Battles, trades and the rest (Reach).
 
 ## A new state of a screen or of the tactical shell answers a button in a function named for it; the arms already built are not reshaped
 
-**Decision.** A phase a client screen gains answers its buttons in a function of the screen's file,
-named for the phase and returning what `act` returns; its arm in `onButton` is the one line that
-calls it. A screen whose states are optional fields takes the field, a step function and one line
-ahead of the rest, as `gateStep` is. In `TacticsBattle` a new mode's answer to an input, where it is
-more than an assignment, is a private method named for the input and the mode, as `#confirmMove` is.
-The compiler asks for nothing in six places there (`#chooseRoot`; `#confirmAim`, `#pointToInner` and
-the revalidation of `#frame`; its overlays and panel) nor in the last block of
-`socialScreen.onButton`. A slice that adds a mode writes its own block in each chain and leaves the
-three stating what is left (`mode.kind satisfies …`); one that offers a root row with no case leaves
-`#chooseRoot` total over `MenuRowId`; one that adds a Social phase states `phase.kind satisfies
-'sheet'`. The arms already built stay as they are.
+**Decision.** A phase a screen gains answers its buttons in a function of the screen's file, named
+for the phase, returning what `act` returns; its arm in `onButton` is the one line that calls it. A
+screen whose states are optional fields takes a field, a step function and one line ahead of the
+rest, as `gateStep` is. In `TacticsBattle` a new mode's answer to an input, where it is more than an
+assignment, is a private method named for the input and the mode, as `#confirmMove` is. Six places
+there need a new mode or root row and the compiler asks for none: `#chooseRoot`; `#confirmAim`,
+`#pointToInner` and the revalidation of `#frame`; its overlays and panel. A slice that adds a mode
+writes its own block in each chain and leaves each stating what is left (`mode.kind satisfies …`);
+one that offers a root row with no case leaves `#chooseRoot` total over `MenuRowId`; one that adds a
+Social phase states `phase.kind satisfies 'sheet'`, as the last block of `socialScreen.onButton`
+takes any phase with a sheet's fields. The arms already built stay as they are.
 
 **Why.** A press here spends what a player cannot take back: an evolution, a forfeit, a live plan
 sent. The handlers answer those presses rightly, and a function for each built arm would make them
@@ -2312,12 +2312,12 @@ no easier to add to. The next state needs a place a reader finds and a compiler 
 lacks: a function written with the state, and a line where a chain would take it silently.
 
 **Rules out.** A function for each built arm. A record keyed by phase or mode: it needs a cast at
-the call. A shared Yes / No step: each prompt still branches on its answer. A pure model of the
-shell's mode, or of a sub-list one screen shows: a second description of branches with one caller. A
-switch in place of the shell's three chains as a reshape of its own: a wrong branch there sends a
-plan or drops a target. A frame or an overlay for a phase, as "The Monsters action sheet is one
-corner-anchored ContextSheet; Summary is a page in the frame" and "Context stack ownership" already
-rule.
+the call, or a form harder to read than the switch. A shared Yes / No step: each prompt still
+branches on its answer. A pure model of the shell's mode, or of a sub-list one screen shows: a
+second description of branches with one caller. A switch in place of the shell's three chains as a
+reshape of its own: a wrong branch there sends a plan or drops a target. A frame or an overlay for a
+phase, as "The Monsters action sheet is one corner-anchored ContextSheet; Summary is a page in the
+frame" and "Context stack ownership" already rule.
 
 It amends "Client UI: virtual buttons, one context stack, one overlay frame", whose rule that a view
 keeps its state in a pure model now excepts the views of the battle. Scores and measurements:
