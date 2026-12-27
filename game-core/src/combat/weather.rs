@@ -169,9 +169,8 @@ fn weather_chip_amount(max_hp: u16) -> u16 {
 /// end-of-turn damage (their effect is on attack modifiers via
 /// `weather_attack_modifier`).
 ///
-/// Mirrors the faint-cascade logic from `apply_post_turn_effects` in status.rs:
-/// if chip damage KOs the active monster, it emits `Faint`, auto-switches if
-/// possible, or ends the battle.
+/// If chip damage KOs the active monster, it emits `Faint`, then switches to the
+/// next conscious member or, with none left, ends the battle.
 pub fn apply_weather_damage(state: &mut BattleState, events: &mut Vec<BattleEvent>) {
     let weather = match &state.weather {
         Some(w) => w.kind(),

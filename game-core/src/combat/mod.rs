@@ -1,6 +1,7 @@
 //! Combat engine — pure, deterministic, integer-only.
 //!
-//! The 1v1 battle rules live here exactly once (single source of truth); the
+//! The stored battle types and the rules `crate::tactics` and the server call from
+//! here (damage, type chart, status countdown, XP, PvP) live here exactly once; the
 //! tactical-battle grid rules live once in `crate::tactics`. The server resolves
 //! battles authoritatively; the client does not resolve them. Tactical forecasts and
 //! highlights (later M-battle-tactics slices) are to run the same game-core rules
@@ -11,7 +12,7 @@
 //! - `types`      — value objects (`BattleMonster`, `BattleState`, `BattleEvent`, …)
 //! - `type_chart` — `TypeChart` lookup struct
 //! - `damage`     — damage formula (`calc_damage`) and accuracy check
-//! - `status`     — per-monster status conditions, DoT, action-block rules (exhaustive-match OCP gate)
+//! - `status`     — the end-of-turn status tick: Sleep counts down, Freeze thaws (exhaustive match)
 //! - `ability`    — passive per-species ability rules
 //! - `xp`         — XP reward and level-up (`battle_xp_reward`, `apply_xp_gain`)
 //! - `pvp`        — pure PvP orchestration rules: the forfeit outcome and the challenge TTL
@@ -40,9 +41,7 @@ pub use ability::{
 };
 pub use damage::{accuracy_check, calc_damage};
 pub use pvp::{is_challenge_stale, pvp_forfeit_outcome, CHALLENGE_TTL_MS};
-pub use status::{
-    apply_post_turn_effects, apply_pre_turn_effects, tick_status, BattleStatusStore, StatusVariance,
-};
+pub use status::{tick_status, BattleStatusStore, StatusVariance};
 pub use type_chart::TypeChart;
 pub use types::{
     BattleEvent, BattleMonster, BattleOutcome, BattleSide, BattleState, Effectiveness, SideId,
