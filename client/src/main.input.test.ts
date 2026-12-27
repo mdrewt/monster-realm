@@ -41,6 +41,7 @@ import {
   telemetryMock,
 } from '../test-util/mainBootHarness';
 import type { Connection, ConnectionOptions } from './net/connection';
+import { SHELL_CONFIG_GLOBAL, type ShellDocument } from './net/shellDocument';
 import type {
   StoreBattle,
   StoreBattleMonster,
@@ -5647,6 +5648,79 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     hold(PADI.Up);
     frame(1700);
     expect(dirs(), 'a fresh press sends one Face').toEqual(['Face:North']);
+  });
+
+  // --- the window gains the focus ---------------------------------------------------------------
+
+  const BROWSER_DOCUMENT: ShellDocument = {
+    connection: { uri: 'ws://127.0.0.1:3000', db: 'realm-focus', kind: 'local' },
+  };
+  const DESKTOP_DOCUMENT: ShellDocument = { ...BROWSER_DOCUMENT, host: 'desktop' };
+
+  /** Boot under `doc` in a focused window, the character at (2, 7) facing North, and run the frame
+   *  at 1000 with the pad at rest. */
+  async function bootFocused(doc: ShellDocument): Promise<void> {
+    restorers.push(() => {
+      delete (globalThis as Record<string, unknown>)[SHELL_CONFIG_GLOBAL];
+    });
+    (globalThis as Record<string, unknown>)[SHELL_CONFIG_GLOBAL] = doc;
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    await bootReady();
+    expect(opts.db, 'precondition: the boot took the document').toBe(doc.connection.db);
+    expect(opts.desktop, 'precondition: and its host').toBe(doc.host === 'desktop');
+    usePad();
+    server(1000, { x: 2, y: 7, ack: 0, facing: 'North' });
+    frame(1000);
+  }
+
+  /** `bootFocused`, then press D-pad Up between two frames and dispatch the window's `focus` with
+   *  it held. */
+  async function gainFocusWithUpHeld(doc: ShellDocument): Promise<void> {
+    await bootFocused(doc);
+    hold(PADI.Up);
+    window.dispatchEvent(new Event('focus'));
+  }
+
+  it('in the desktop shell a D-pad Up held as the window gains the focus sends nothing on the frames after, nor on its release; pressed again it sends one Face [sws-5.4]', async () => {
+    await gainFocusWithUpHeld(DESKTOP_DOCUMENT);
+    for (const t of [1100, 1300, 1500]) frame(t);
+    expect(dirs(), 'still held: nothing').toEqual([]);
+    lift(PADI.Up);
+    frame(1600);
+    expect(dirs(), 'its release: nothing').toEqual([]);
+    hold(PADI.Up);
+    frame(1700);
+    expect(dirs()).toEqual(['Face:North']);
+  });
+
+  it('in the desktop shell a focus event at an element of the page lets go of nothing: the D-pad walk goes on and its release sends one releaseMove [sws-5.4]', async () => {
+    await bootFocused(DESKTOP_DOCUMENT);
+    const releases = (): number => H.calls.filter((name) => name === 'releaseMove').length;
+    hold(PADI.Up);
+    frame(1100);
+    ackAllNorth(1150, 7, 'North');
+    frame(1300);
+    expect(dirs(), 'precondition: the pad walks').toEqual(['Face:North', 'North']);
+
+    gameScreen().dispatchEvent(new Event('focus'));
+    expect(releases(), 'nothing is let go').toBe(0);
+    ackAllNorth(1310, 7, 'North');
+    frame(1500);
+    expect(dirs(), 'the walk goes on').toEqual(['Face:North', 'North', 'North']);
+    expect(releases()).toBe(0);
+
+    ackAllNorth(1510, 7, 'North');
+    await answerSends();
+    lift(PADI.Up);
+    for (const t of [1520, 1700, 1900]) frame(t);
+    expect(releases(), 'the button let go: one release').toBe(1);
+    expect(dirs(), 'and no further Step').toHaveLength(3);
+  });
+
+  it('in a browser a D-pad Up held as the window gains the focus sends its Face on the next frame [sws-5.5]', async () => {
+    await gainFocusWithUpHeld(BROWSER_DOCUMENT);
+    frame(1100);
+    expect(dirs()).toEqual(['Face:North']);
   });
 
   // --- accelerators -----------------------------------------------------------------------------

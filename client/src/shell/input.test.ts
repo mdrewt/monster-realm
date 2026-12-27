@@ -16,6 +16,7 @@ import { dpadDir, type VButton } from '../input/buttons';
 import { PAD_DEFAULT_BINDINGS } from '../input/padBindings';
 import type { PointerSource, PointerTop } from '../input/pointerSource';
 import type { RouteContext, RouterEffect } from '../input/router';
+import { SHELL_CONFIG_GLOBAL, type ShellDocument } from '../net/shellDocument';
 import type { StoreBattle, StoreBattleMonster } from '../net/store';
 import type { CaptureTarget } from '../ui/controlsModel';
 import { sessionPadOp } from '../ui/sessionModel';
@@ -35,6 +36,7 @@ const EXPORTS = [
   'mountPointerSource',
   'mountWorldCanvas',
   'mountWorldPrompt',
+  'padWindowFocused',
   'pointerPress',
   'pointerTop',
   'pollPad',
@@ -545,6 +547,7 @@ describe('shell/input: the key, pad and pointer paths, reached through the modul
     expectTypeOf<InputModule['handleKeyDown']>().toEqualTypeOf<(e: KeyboardEvent) => void>();
     expectTypeOf<InputModule['handleKeyUp']>().toEqualTypeOf<(e: KeyboardEvent) => void>();
     expectTypeOf<InputModule['pollPad']>().toEqualTypeOf<() => void>();
+    expectTypeOf<InputModule['padWindowFocused']>().toEqualTypeOf<() => void>();
     expectTypeOf<InputModule['mountWorldCanvas']>().toEqualTypeOf<
       (el: HTMLElement | null) => void
     >();
@@ -1486,5 +1489,316 @@ describe('shell/input: the key, pad and pointer paths, reached through the modul
     const ctx = m.input.routeCtx();
     expect(ctx.worldActive).toBe(false);
     expect(ctx.nav).toEqual({ covered: false, now: clock.now, screen: true });
+  });
+});
+
+// --- the pad and the window's focus ------------------------------------------------------------
+
+const BROWSER_DOCUMENT: ShellDocument = {
+  connection: { uri: 'ws://127.0.0.1:3000', db: 'realm-focus', kind: 'local' },
+};
+const DESKTOP_DOCUMENT: ShellDocument = { ...BROWSER_DOCUMENT, host: 'desktop' };
+
+/** A fresh registry loaded under `doc`, which the page global holds until the test ends. */
+async function freshUnder(doc: ShellDocument): Promise<Loaded> {
+  cleanups.push(() => {
+    delete (globalThis as Record<string, unknown>)[SHELL_CONFIG_GLOBAL];
+  });
+  (globalThis as Record<string, unknown>)[SHELL_CONFIG_GLOBAL] = doc;
+  return fresh();
+}
+
+/** What `document.hasFocus()` answers from here on. */
+function windowFocus(has: boolean): { has: boolean } {
+  const focus = { has };
+  vi.spyOn(document, 'hasFocus').mockImplementation(() => focus.has);
+  return focus;
+}
+
+/** An index the default pad table leaves unbound (a stick click). */
+const FREE_INDEX = 10;
+
+/** The menu and Controls mounted, and the free pad index bound to Controls' accelerator. */
+function mountMenuAndControls(m: Loaded): void {
+  mountMenu(m);
+  m.views.mountViews({ controlsView: fakeControls() as unknown as ViewHandles['controlsView'] });
+  m.inputState.applyPadBindings({
+    buttons: PAD_DEFAULT_BINDINGS.buttons,
+    accels: { ...PAD_DEFAULT_BINDINGS.accels, Y: [FREE_INDEX] },
+  });
+}
+
+describe('shell/input: the pad while the desktop window lacks the focus', () => {
+  it.each([
+    { name: 'the D-pad Up', index: padIndex('Up'), sent: [FACE_NORTH], opened: [] },
+    { name: 'A', index: padIndex('A'), sent: [], opened: [] },
+    { name: 'Start', index: padIndex('Start'), sent: [], opened: ['menuView'] },
+    { name: 'an accelerator', index: FREE_INDEX, sent: [], opened: ['menuView', 'controlsView'] },
+  ])('a press of $name in an unfocused desktop window does nothing and leaves the keycaps` source; with the focus it acts [sws-5.4]', async ({
+    index,
+    sent,
+    opened,
+  }) => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    const focus = windowFocus(false);
+    mountMenuAndControls(m);
+    m.input.pollPad();
+    setPad(index, true);
+    m.input.pollPad();
+    m.input.pollPad();
+    setPad(index, false);
+    m.input.pollPad();
+    expect(moves(m)).toEqual([]);
+    expect(m.frames.upperIds()).toEqual([]);
+    expect(m.inputState.lastSource).toBe('keys');
+
+    focus.has = true;
+    m.input.pollPad();
+    setPad(index, true);
+    m.input.pollPad();
+    expect(moves(m), 'control: with the focus').toEqual(sent);
+    expect(m.frames.upperIds(), 'control: with the focus').toEqual(opened);
+    expect(m.inputState.lastSource, 'control: with the focus').toBe('pad');
+  });
+
+  it('a direction held on the keyboard is let go, and its release sent once, on the first unfocused frame [sws-5.4]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    const focus = windowFocus(true);
+    press('ArrowRight');
+    m.input.pollPad();
+    expect(m.inputState.held.isHeld(EAST), 'precondition: held while focused').toBe(true);
+    expect(releases(m), 'precondition: nothing released').toEqual([]);
+    focus.has = false;
+    m.input.pollPad();
+    expect(m.inputState.held.isHeld(EAST)).toBe(false);
+    expect(releases(m)).toEqual([{}]);
+    m.input.pollPad();
+    expect(releases(m), 'a later unfocused frame sends no second release').toEqual([{}]);
+  });
+
+  it('a direction held on the pad is let go, and its release sent once, on the first unfocused frame [sws-5.4]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    const focus = windowFocus(true);
+    setPad(padIndex('Up'), true);
+    m.input.pollPad();
+    m.input.pollPad();
+    expect(m.inputState.held.isHeld(NORTH), 'precondition: held while focused').toBe(true);
+    focus.has = false;
+    m.input.pollPad();
+    expect(m.inputState.held.isHeld(NORTH)).toBe(false);
+    expect(releases(m)).toEqual([{}]);
+    setPad(padIndex('Up'), false);
+    m.input.pollPad();
+    expect(releases(m), 'letting the button go sends no second release').toEqual([{}]);
+  });
+
+  it('a pad press in an unfocused desktop window does not work the session terminal; with the focus it does [sws-5.4]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    const focus = windowFocus(true);
+    const rows = { applyRowOp: vi.fn() };
+    m.views.mountViews({ sessionView: rows as unknown as ViewHandles['sessionView'] });
+    m.link.state = 'expired';
+    m.input.pollPad();
+    focus.has = false;
+    m.input.pollPad();
+    setPad(padIndex('A'), true);
+    m.input.pollPad();
+    setPad(padIndex('A'), false);
+    m.input.pollPad();
+    expect(rows.applyRowOp).not.toHaveBeenCalled();
+    focus.has = true;
+    m.input.pollPad();
+    setPad(padIndex('A'), true);
+    m.input.pollPad();
+    expect(rows.applyRowOp.mock.calls, 'control: with the focus').toEqual([[sessionPadOp('A')]]);
+  });
+
+  it('a pad press in an unfocused desktop window is not taken by a waiting Pad cell of Controls; with the focus it is [sws-5.4]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    const focus = windowFocus(false);
+    const controls = openControls(m);
+    controls.capturing = PAD_CELL;
+    m.input.pollPad();
+    setPad(padIndex('A'), true);
+    m.input.pollPad();
+    setPad(padIndex('A'), false);
+    m.input.pollPad();
+    expect(m.inputState.padBindings.buttons.Up).toEqual(PAD_DEFAULT_BINDINGS.buttons.Up);
+    expect(m.input.controlsCapture(), 'the cell still waits').toEqual(PAD_CELL);
+    expect(m.inputState.lastSource).toBe('keys');
+    focus.has = true;
+    m.input.pollPad();
+    setPad(padIndex('A'), true);
+    m.input.pollPad();
+    expect(m.inputState.padBindings.buttons.Up, 'control: with the focus').toEqual(
+      PAD_DEFAULT_BINDINGS.buttons.A,
+    );
+  });
+
+  it('a button pressed while the window is unfocused and still held as the focus returns acts only once released and pressed again [sws-5.4]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    const focus = windowFocus(false);
+    m.input.pollPad();
+    setPad(padIndex('Up'), true);
+    m.input.pollPad();
+    focus.has = true;
+    m.input.pollPad();
+    m.input.pollPad();
+    expect(moves(m), 'still held: nothing').toEqual([]);
+    setPad(padIndex('Up'), false);
+    m.input.pollPad();
+    expect(moves(m), 'its release: nothing').toEqual([]);
+    setPad(padIndex('Up'), true);
+    m.input.pollPad();
+    expect(moves(m)).toEqual([FACE_NORTH]);
+  });
+});
+
+describe('shell/input: the window gains the focus', () => {
+  it('in the desktop shell a button held as the window gains the focus, with no frame while away, acts only once released and pressed again [sws-5.4]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    m.input.pollPad();
+    setPad(padIndex('Up'), true);
+    m.input.padWindowFocused();
+    m.input.pollPad();
+    m.input.pollPad();
+    expect(moves(m), 'still held: nothing').toEqual([]);
+    setPad(padIndex('Up'), false);
+    m.input.pollPad();
+    setPad(padIndex('Up'), true);
+    m.input.pollPad();
+    expect(moves(m)).toEqual([FACE_NORTH]);
+  });
+
+  it('in the desktop shell a stick pushed as the window gains the focus acts only once centred and pushed again [sws-5.4]', async () => {
+    const axes = [0, 0];
+    Object.defineProperty(navigator, 'getGamepads', {
+      configurable: true,
+      value: () => [
+        {
+          index: 0,
+          id: 'fake-pad',
+          connected: true,
+          mapping: 'standard',
+          buttons: padButtons,
+          axes,
+        },
+      ],
+    });
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    m.input.pollPad();
+    axes[1] = -1;
+    m.input.padWindowFocused();
+    m.input.pollPad();
+    m.input.pollPad();
+    expect(moves(m), 'still pushed: nothing').toEqual([]);
+    axes[1] = 0;
+    m.input.pollPad();
+    axes[1] = -1;
+    m.input.pollPad();
+    expect(moves(m)).toEqual([FACE_NORTH]);
+  });
+
+  it('in the desktop shell a key pressed after the window gains the focus and before the next frame stays held [sws-5.4]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    m.input.padWindowFocused();
+    press('ArrowRight');
+    m.input.pollPad();
+    expect(m.inputState.held.isHeld(EAST)).toBe(true);
+    expect(releases(m)).toEqual([]);
+  });
+
+  it('in the desktop shell a direction the pad walks with is let go, and its release sent once, as the window gains the focus [sws-5.4]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    setPad(padIndex('Up'), true);
+    m.input.pollPad();
+    m.input.pollPad();
+    expect(m.inputState.held.isHeld(NORTH), 'precondition: the pad walks').toBe(true);
+    expect(releases(m), 'precondition: nothing released').toEqual([]);
+    m.input.padWindowFocused();
+    expect(m.inputState.held.isHeld(NORTH)).toBe(false);
+    expect(releases(m)).toEqual([{}]);
+    m.input.pollPad();
+    setPad(padIndex('Up'), false);
+    m.input.pollPad();
+    expect(releases(m), 'letting the button go sends no second release').toEqual([{}]);
+  });
+
+  it('in the desktop shell a direction the pad walks with as the window gains the focus walks again only once released and pressed again [sws-5.4]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    setPad(padIndex('Up'), true);
+    m.input.pollPad();
+    m.input.pollPad();
+    expect(moves(m), 'precondition: the pad walks').toEqual([FACE_NORTH]);
+    m.input.padWindowFocused();
+    m.input.pollPad();
+    m.input.pollPad();
+    setPad(padIndex('Up'), false);
+    m.input.pollPad();
+    expect(moves(m), 'still held, then released: nothing more').toEqual([FACE_NORTH]);
+    expect(m.inputState.held.isHeld(NORTH)).toBe(false);
+    setPad(padIndex('Up'), true);
+    m.input.pollPad();
+    expect(moves(m), 'pressed again').toEqual([FACE_NORTH, FACE_NORTH]);
+    expect(m.inputState.held.isHeld(NORTH)).toBe(true);
+  });
+
+  it('in the desktop shell a direction held on the keyboard is let go, and its release sent once, as the window gains the focus [sws-5.4]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    press('ArrowRight');
+    expect(m.inputState.held.isHeld(EAST), 'precondition: the key holds East').toBe(true);
+    expect(releases(m), 'precondition: nothing released').toEqual([]);
+    m.input.padWindowFocused();
+    expect(m.inputState.held.isHeld(EAST)).toBe(false);
+    expect(releases(m)).toEqual([{}]);
+    release('ArrowRight');
+    m.input.pollPad();
+    expect(releases(m), 'the keyup sends no second release').toEqual([{}]);
+  });
+
+  it('in a browser a direction held on the pad as the window gains the focus stays held, and its release is sent [sws-5.5]', async () => {
+    const m = await freshUnder(BROWSER_DOCUMENT);
+    windowFocus(false);
+    setPad(padIndex('Up'), true);
+    m.input.pollPad();
+    m.input.padWindowFocused();
+    m.input.pollPad();
+    expect(m.inputState.held.isHeld(NORTH)).toBe(true);
+    expect(releases(m)).toEqual([]);
+    setPad(padIndex('Up'), false);
+    m.input.pollPad();
+    expect(m.inputState.held.isHeld(NORTH)).toBe(false);
+    expect(releases(m)).toEqual([{}]);
+  });
+});
+
+describe('shell/input: the pad in a browser page without the focus', () => {
+  it('in an unfocused browser page a pad direction walks and its release is sent [sws-5.5]', async () => {
+    const m = await freshUnder(BROWSER_DOCUMENT);
+    windowFocus(false);
+    setPad(padIndex('Up'), true);
+    m.input.pollPad();
+    m.input.pollPad();
+    expect(moves(m)).toEqual([FACE_NORTH]);
+    expect(m.inputState.held.isHeld(NORTH)).toBe(true);
+    expect(m.inputState.lastSource).toBe('pad');
+    setPad(padIndex('Up'), false);
+    m.input.pollPad();
+    expect(releases(m)).toEqual([{}]);
+  });
+
+  it('in an unfocused browser page Start on the pad opens the menu [sws-5.5]', async () => {
+    const m = await freshUnder(BROWSER_DOCUMENT);
+    windowFocus(false);
+    mountMenu(m);
+    setPad(padIndex('Start'), true);
+    m.input.pollPad();
+    expect(m.frames.upperIds()).toEqual(['menuView']);
   });
 });

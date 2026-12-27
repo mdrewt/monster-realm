@@ -838,9 +838,11 @@ export function releaseIfLetGo(): void {
   });
 }
 
-/** The page lost focus or was hidden: drop every held input and send the owed release now. A
- *  hidden tab, or a window another fully covers, runs no animation frames, so waiting for the
- *  frame loop's `releaseIfLetGo` would leave the server holding the direction until its TTL. */
+/** The page lost focus or was hidden, or in the desktop shell its window gained the focus or its
+ *  pad poll found the pad to be elsewhere (`shell/input.ts`): drop every held input and send the
+ *  owed release now. A hidden tab, or a window another fully covers, runs no animation frames, so
+ *  waiting for the frame loop's `releaseIfLetGo` would leave the server holding the direction
+ *  until its TTL. */
 export function releaseOnFocusLoss(): void {
   releaseAllInput();
   releaseIfLetGo();
