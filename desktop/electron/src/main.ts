@@ -1085,6 +1085,8 @@ function main(): void {
         ? 1
         : screen.getDisplayMatching(gameWindow.getBounds()).scaleFactor *
           gameWindow.webContents.getZoomFactor(),
+    // Joined as a window is, and never leaving: the handler hears every report for as long as
+    // the app runs.
     overlay: (listener) => {
       overlay.join(listener);
     },
