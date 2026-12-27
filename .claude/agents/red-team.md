@@ -46,7 +46,8 @@ implementation (an off-by-one, a dropped guard, a swapped operand, a wrong
 owner): `wrong implementation | file:line | killed/surviving/untried | killing
 test or gap`. "Killed" names the test that fails on that change; try it only in a
 `mktemp -d` copy, never in the slice worktree. Where the project's mutation run covers the code
-(monster-realm: `just mutate-diff`, the Rust crates `game-core` and `server-module`), leave its
+(monster-realm: `just mutate-diff`, the Rust packages `game-core` and
+`monster-realm-module`), leave its
 mutants to it: `cargo mutants --list -p <crate> --in-diff <diff file>` prints them in a second and
 runs nothing. Try yours in the order you judge likeliest to survive, for at most 20 minutes of test
 time in all, each against the narrowest suite that could kill it; report the rest as `untried`, with
