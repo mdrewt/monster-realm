@@ -369,7 +369,7 @@ export async function identifyProcess(pid: number): Promise<ProcessIdentity | un
 
 export interface HostChild {
   readonly pid: number | undefined;
-  /** Resolves once `pid` runs the host's own program and no longer the one that starts it, or once
+  /** Resolves once `pid` runs the host's own program in place of the one that starts it, or once
    *  the child has exited; absent when it runs the host's program from the start, or never
    *  started. */
   readonly started?: Promise<void>;
