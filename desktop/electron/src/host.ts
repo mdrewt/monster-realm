@@ -370,7 +370,8 @@ export async function identifyProcess(pid: number): Promise<ProcessIdentity | un
 export interface HostChild {
   readonly pid: number | undefined;
   /** Resolves once `pid` runs the host's own program and no longer the one that starts it, or once
-   *  the child has exited; absent when it runs the host's program from the start. */
+   *  the child has exited; absent when it runs the host's program from the start, or never
+   *  started. */
   readonly started?: Promise<void>;
   /** Resolves, once the child has exited or could not be started, with why (for the player:
    *  the exit code or signal and the last of what it wrote to stderr). Never rejects. */
@@ -379,8 +380,9 @@ export interface HostChild {
 }
 
 export interface HostDeps {
-  /** Start `binary` with `args`. A binary that cannot be started gives a child whose `pid` is
-   *  `undefined` and whose `exited` resolves. */
+  /** Start `binary` with `args`. A binary that is missing or not executable gives a child whose
+   *  `pid` is `undefined` and whose `exited` resolves; on Linux an executable file the system
+   *  cannot run gives one that aborts. */
   spawn(binary: string, args: readonly string[]): HostChild;
   identify(pid: number): Promise<ProcessIdentity | undefined>;
   kill(pid: number, signal: 'SIGTERM' | 'SIGKILL'): void;
@@ -422,9 +424,11 @@ export interface OpeningWorld {
 /** How often a stopping process is looked at, and how many looks each signal gets. */
 const STOP_POLL_MS = 50;
 const STOP_POLLS = 100;
-/** How often a starting host is pinged, and how many pings it gets. */
+/** How often a starting host is looked at, first until its program runs and then by a ping, and
+ *  how many looks each gets. */
 const START_POLL_MS = 10;
 const START_POLLS = 1500;
+const NO_ANSWER = 'the host did not answer in time';
 /** How many children an opening may start, each on another port, while the ones before it found
  *  theirs taken. */
 const HOST_TRIES = 4;
@@ -761,7 +765,16 @@ export function openWorld(
     });
 
     // The record names the program the child runs, so it waits until that is the host's.
-    if (running.host.started !== undefined) await heard(running, running.host.started);
+    if (running.host.started !== undefined) {
+      let waiting = true;
+      const waited = heard(running, running.host.started).then(() => {
+        waiting = false;
+      });
+      for (let poll = 0; poll < START_POLLS && waiting; poll++) {
+        await Promise.race([waited, deps.sleep(START_POLL_MS)]);
+      }
+      if (waiting) throw new WorldRefusal(NO_ANSWER);
+    }
     step();
     const { pid } = running.host;
     if (typeof pid === 'number') {
@@ -789,11 +802,7 @@ export function openWorld(
       await deps.sleep(START_POLL_MS);
     }
     stillRunning();
-    throw new WorldRefusal(
-      answered
-        ? "another program answers at the host's address"
-        : 'the host did not answer in time',
-    );
+    throw new WorldRefusal(answered ? "another program answers at the host's address" : NO_ANSWER);
   };
 
   /** Start the world's host on `internalPort`, or on another port when a different program has
@@ -1010,17 +1019,17 @@ function spawnHost(binary: string, args: readonly string[], detached = false): H
   // Closed at the other end by the replacement, or by the exit. A child with no pid may have no
   // stdio at all.
   const pipe = child.pid === undefined ? undefined : child.stdio[3];
-  let started: Promise<void> | undefined;
-  if (pipe instanceof net.Socket) {
-    started = new Promise((resolve) => {
-      pipe.once('close', () => resolve());
-    });
-    pipe.on('error', () => undefined);
-    pipe.resume();
-  }
+  const started =
+    pipe instanceof net.Socket
+      ? new Promise<void>((resolve) => {
+          pipe.on('error', () => undefined);
+          pipe.once('close', () => resolve());
+          pipe.resume();
+        })
+      : undefined;
   return {
     pid: child.pid,
-    ...(started === undefined ? {} : { started }),
+    started,
     exited,
     kill: (signal) => {
       child.kill(signal);

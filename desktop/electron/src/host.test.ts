@@ -1152,6 +1152,20 @@ describe('openWorld, a child that does not run the host program yet', () => {
     await opening.ended;
     expect(r.record()).toBeUndefined();
   });
+
+  it('refuses and stops a child that never runs the host program [rb-178.1]', async () => {
+    const r = rig();
+    const { opening } = await openPending(r);
+    let recorded = false;
+    r.script.onChildSignal = (signal, child) => {
+      recorded = r.record() !== undefined;
+      child.exit(`stopped by ${signal}`);
+    };
+    expect(await refusalMessage(opening)).toBe(NO_ANSWER);
+    await expectStopped(r, opening);
+    expect(r.calls('identify')).toEqual([]);
+    expect(recorded).toBe(false);
+  });
 });
 
 describe('openWorld, closing', () => {
@@ -2010,6 +2024,17 @@ describe.skipIf(!LINUX)('nodeHostDeps on this system', () => {
     expect(await child.exited).toContain('SIGTERM');
   });
 
+  it('kill() ends a child that runs its program, and the exit is told with its signal [rb-178.1]', async () => {
+    const child = nodeHostDeps().spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+    cleanups.push(() => {
+      child.kill('SIGKILL');
+    });
+    expect(child.started).toBeInstanceOf(Promise);
+    await child.started;
+    child.kill('SIGTERM');
+    expect(await child.exited).toContain('SIGTERM');
+  });
+
   it('[lpw-50.2] portFree() says whether a port of 127.0.0.1 can be listened on', async () => {
     const { portFree } = nodeHostDeps();
     const holder = net.createServer();
@@ -2149,16 +2174,20 @@ describe.skipIf(!LINUX)('nodeHostDeps on this system, the program it starts', ()
   });
 
   it.each([
-    { label: 'missing', mode: undefined },
-    { label: 'not executable', mode: 0o644 },
+    { label: 'missing', make: () => undefined },
+    {
+      label: 'not executable',
+      make: (path: string) => {
+        copyFileSync(realpathSync(SHELL), path);
+        chmodSync(path, 0o644);
+      },
+    },
+    { label: 'a directory', make: (path: string) => mkdirSync(path) },
   ])('a binary that is $label has no pid and is told as not started [rb-178.1]', async ({
-    mode,
+    make,
   }) => {
     const binary = join(temporaryDirectory(), 'host');
-    if (mode !== undefined) {
-      copyFileSync(realpathSync(SHELL), binary);
-      chmodSync(binary, mode);
-    }
+    make(binary);
     const child = spawned(binary, []);
     expect(child.pid).toBeUndefined();
     await child.started;

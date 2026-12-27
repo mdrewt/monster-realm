@@ -606,7 +606,7 @@ function quitFault(
 
 /** What is left holding `text` once nothing is, or GONE_MS have passed. */
 async function leftAfterWait(text: string): Promise<LeftProcess[]> {
-  let left: LeftProcess[] = [];
+  let left = leftHolding(text);
   const count = (): number => {
     left = leftHolding(text);
     return left.length;
