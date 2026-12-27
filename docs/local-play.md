@@ -199,7 +199,7 @@ server and draws the player's character. The probes, the method and the machine 
 
 | Shell | Overlay draws over the game window | Opens with Shift+Tab | Takes a click, closes with Shift+Tab | Is the page told the overlay opened | What the shell must do |
 | --- | --- | --- | --- | --- | --- |
-| Electron | Yes, at the first attempt (e01) | Yes | Yes (e04, e01) | No `blur`. Yes through the bridge on Windows x64 and Linux x64: the app's own build of the binding reports `GameOverlayActivated`, and each page reads `overlayOpen()` ("What tells the Electron app that the overlay opened", "The overlay opening in the app"); the published binding, which macOS keeps, has no callback for it | Call the binding's `electronEnableSteamOverlay()` before the app is ready |
+| Electron | Yes, at the first attempt (e01) | Yes | Yes (e04, e01) | No `blur`. Yes through the bridge: the app's own build of the binding, which it loads on Windows x64 and Linux x64 (none ran beside Steam on Linux), reports `GameOverlayActivated`, and each page reads `overlayOpen()` ("What tells the Electron app that the overlay opened", "The overlay opening in the app"); the published binding, which macOS keeps, has no callback for it | Call the binding's `electronEnableSteamOverlay()` before the app is ready |
 | Tauri, WebView2 arguments alone | Only when the shell asks Steam through the API; it then takes neither the click nor Shift+Tab | No | No | Not measured | No argument set tried gives a working overlay |
 | Tauri, with a Direct3D surface the Tauri process owns | Yes (t21, t22, t25) | Only when the page reports the keys to the shell, which asks Steam to open it | Yes (t22, t21) | Yes: `blur`, and the shell gets `GameOverlayActivated` | Keep a transparent Direct3D window of its own over the page, open the overlay itself, and move the keyboard focus to that window while the overlay is open |
 
@@ -396,7 +396,7 @@ every key and click was synthesized with `SendInput`.
 | --- | --- | --- | --- |
 | Published | `steamworks.js` 0.4.0 from npm: the binary the app loaded when this was measured, and the one it keeps on macOS | `steam_api64.dll` 08.97.99.70 | Not built: the package's own binary (1,754,112 bytes) |
 | Patched | The same source at `fa6c6af` with `GameOverlayActivated` added to its list of callbacks: four lines in `src/api/callback.rs`. It keeps that source's pin of `steamworks-rs` at `fbb79635` | The same file | 33 s on the Windows host, downloads included (rustc 1.99.0); 17 s on Linux with the sources already there (36 crates, rustc 1.96.0); 1,691,648 bytes on Windows |
-| Hardened | The Patched source with two more edits: the closure that reports the floating keyboard's dismissal does not unwrap its send (`src/api/utils.rs`), and `run_callbacks` does nothing while there is no client (`src/lib.rs`) | The same file | With the sources already there: 19 s on the Windows host (39 crates), 20 s on Linux (36 crates); 1,691,648 bytes on Windows. It ran in i03, i04 and f01 only, none of which shows a keyboard: its keyboard edit was never exercised. Its three edits are `desktop/electron/steamworks/binding.patch`, and the app loads this build on Linux and Windows (below) |
+| Hardened | The Patched source with two more edits: the closure that reports the floating keyboard's dismissal does not unwrap its send (`src/api/utils.rs`), and `run_callbacks` does nothing while there is no client (`src/lib.rs`) | The same file | With the sources already there: 19 s on the Windows host (39 crates), 20 s on Linux (36 crates); 1,691,648 bytes on Windows. It ran in i03, i04, f01 and the app's own starts ("The overlay opening in the app") only, none of which shows a keyboard: its keyboard edit was never exercised. Its three edits are `desktop/electron/steamworks/binding.patch`, and the app loads this build on Linux and Windows (below) |
 | Own | A native module of 176 lines of Rust over the `steamworks` crate 0.13.1 (`steamworks-sys` 0.13.0), the version the Tauri app pins, through `napi` 2.16.17. It starts Steam and starts it again, runs its callbacks 30 times a second, asks for a Web API ticket and reports its length, reports the overlay's callback, and shows and dismisses the floating keyboard | `steam_api64.dll` 10.51.08.25 | With the sources already there: 9.4 s on the Windows host (35 crates), 8.0 s on Linux (33 crates); 351,232 bytes on Windows. The build times, the Linux load and every start before i01 are of the same module without its start-again call (164 lines; 347,648 bytes on Windows) |
 
 The build times are not like for like: only the Patched build on Windows includes its downloads.
@@ -519,8 +519,9 @@ Published, the Hardened and the Own binding): 0.8 s after Steam was told to shut
 `pagehide` and the probe quit with exit code 0, before any second start could be made. The probe has
 one window and quits when it closes; what closed it was not recorded. The app is wired otherwise: it
 opens the launcher when a game window closes, and holds its quit while a hosted world stops. The
-app with the Hardened build outlives an orderly shutdown of Steam and the next sign-in ("The
-overlay opening in the app"); Steam ended by force was not measured.
+app with the Hardened build runs on through an orderly shutdown of Steam and Steam's next sign-in
+("The overlay opening in the app"); the build run there names no account service and so made no
+second start. Steam ended by force was not measured.
 
 **What the page gets** is what the earlier record says, with two additions. Shift+Tab reaches the
 page as `keydown` for Shift and a `keypress` for Tab with no `keydown`: Steam takes the Tab key and
@@ -792,7 +793,8 @@ and i05, in which the Own module's second start over its first ended the process
   nobody has run against the Own module's 330 measured dismissals. This needs a hand on a pad
   (`C:\dev\mr-sws1\tools\operator-pad.ps1`).
 - Without it: the Hardened build aborting in the Electron app after Steam has gone, where the Own
-  module does not. Only the Node script ran that case.
+  module does not. Only the Node script made a second start after Steam had gone; the app with the
+  Hardened build, which made none, ran on ("The overlay opening in the app").
 - By the judge's own count, one more point for C on safety ties the two at 85 and the tie-break
   then goes to C; C's cost at 3 ties them as well, and the tie-break does not separate them.
 - A finished module of the project's own that costs no more to keep than the patch; a callback that

@@ -118,15 +118,15 @@ about a shell comes from its documentation unless it says "unverified"; none was
 
 ### 1.4 Ports with no call site today
 
-The spec names these concerns. No client code reaches them, so no port is added by this plan;
-the slice that writes the first call site adds the port, under `client/src/platform/`, with the
-browser adapter as its default.
+The spec names these concerns. This plan adds no port for them; the slice that writes the first
+call site adds the port, under `client/src/platform/`, with the browser adapter as its default.
+The overlay's is `platform/overlay.ts`; no client code reaches the others.
 
 | Concern | First call site comes from | Browser | Electron | Tauri |
 |---|---|---|---|---|
 | a credential the shell supplies | the Steam sign-in slice of M-account-service: one more `ConnectCredential` source for `connect` | none: the OIDC flow | the bridge hands an ID token; the Steam ticket stays in the main process (`auth.getAuthTicketForWebApi`) | the bridge hands an ID token (`User::authentication_session_ticket_for_webapi` in the Rust process) |
 | achievements | M-steam-features | a no-op | `achievement.activate(name)` behind a bridge function | `UserStats::achievement(name)` and `store_stats` behind a bridge function |
-| the overlay opened | the Steamworks slice: a key held when Shift+Tab opens the overlay stays held for the page, which gets no `keyup` for it in either shell on Windows (one synthesized key press per start, `docs/local-play.md` section 2) | `platform/overlay.ts`: `overlayOpen()` answers `false` | the page gets no `blur`. On Linux x64 and Windows x64 the app loads the project's own build of `steamworks.js`, which lists `GameOverlayActivated`; the main process registers for it after every start of Steam (`steam.ts`), keeps the one state (`overlaySignal.ts`) and tells each window, whose preload answers the bridge's `overlayOpen()`. The page's pad gate takes it as a reason, so the opening lets go of everything held. The published 0.4.0 package, which macOS keeps, exposes no such callback: there the answer stays `false` | `GameOverlayActivated { active }` in the Rust crate; the page gets `blur` when the shell's overlay surface takes the focus |
+| the overlay opened | the Steamworks slice: for a key held when Shift+Tab opens the overlay, the page gets no `keyup` in either shell on Windows (one synthesized key press per start, `docs/local-play.md` section 2) | `platform/overlay.ts`: `overlayOpen()` answers `false` | the page gets no `blur`. On Linux x64 and Windows x64 the app loads the project's own build of `steamworks.js`, which lists `GameOverlayActivated`; the main process registers for it after every start of Steam (`steam.ts`), keeps the one state (`overlaySignal.ts`) and tells each window, whose preload answers the bridge's `overlayOpen()`. The page's pad gate takes it as a reason, so the opening lets go of everything held. The published 0.4.0 package, which macOS keeps, exposes no such callback: there the answer stays `false` | `GameOverlayActivated { active }` in the Rust crate; the page gets `blur` when the shell's overlay surface takes the focus |
 | a pad the Gamepad API does not show (Steam Input, or a webview without the API) | the Steamworks slice, which makes `getPads` in `client/src/shell/inputState.ts` take a read function from the bridge | none: `navigator.getGamepads` | by default Steam presents the controller as an Xbox pad, which the gamepad concern reads if the webview's Gamepad API sees it (unverified); else a read function over `input.getDigitalAction` | the same, over `Input::get_digital_action_data` |
 | fullscreen | whichever slice adds a fullscreen control | `requestFullscreen` | `BrowserWindow.setFullScreen` | the window's `setFullscreen` (unverified) |
 
@@ -135,7 +135,7 @@ browser adapter as its default.
 - **A port is a module under `client/src/platform/`** that exports plain functions and holds
   today's browser code as its default. `ui/`, `net/`, `input/`, `render/`, `tactics/`, the shell
   modules and `main.ts` may import it; it imports none of them.
-- **One port exists after this plan: `platform/handoff.ts`**, for what the client hands to the
+- **This plan adds one port: `platform/handoff.ts`**, for what the client hands to the
   host's operating system. `openExternal(url)` opens an address outside the game; `saveFile`
   writes a file the client generated. A second host needs both: the desktop shell as specified
   refuses `window.open` (the Electron shell slice of M-local-play), and a blob download is not

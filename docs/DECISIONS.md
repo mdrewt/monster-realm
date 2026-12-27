@@ -2785,9 +2785,10 @@ That build is the binary the app loads on Linux x64 and Windows x64 (`just deskt
 callback to the binding's list and makes two faults harmless: the callback pump does nothing while the binding
 holds no Steam client, and the closure that reports the floating keyboard's dismissal ignores a receiver that
 has gone. The app registers the callback after every successful start of Steam, the one its sign-in makes
-after a failed ticket included, and takes the overlay as closed whenever it has no callback or no Steam
-(`desktop/electron/src/steam.ts` `initSteam`; the state is `overlaySignal.ts`'s, and each window's preload
-answers the bridge's `overlayOpen()` from it). CI
+after a failed ticket included, and says closed at every start, so a start with no callback or no Steam reads
+closed (`desktop/electron/src/steam.ts` `initSteam`). The state is `overlaySignal.ts`'s; each window's preload
+answers the bridge's `overlayOpen()` from it, and as closed once a key or pointer press reaches the page, until
+the next report of open (`client/src/platform/overlay.ts` `watchOverlay`). CI
 builds the binding with cargo on a Windows runner and a Linux runner, from the pinned source and the binding's
 own lock file, and loads each build with no Steam client running, as the app's main process would.
 `cargo audit` checks that lock file with two `serde_json` advisories ignored: both need JSON text to be
@@ -2801,16 +2802,17 @@ end-to-end run keeps the binding's shape, the callback's registration included, 
 **Why.** A held direction keeps the character walking while the overlay is open: the page gets no `blur` and no
 `keyup`, and nothing Electron or the page reports changes with the overlay. While registered on the running
 client, Steam's callback reported every opening and closing seen on Windows (2026-12-26) across three builds,
-by key, click and API and for Steam's floating keyboard; the build chosen here reported four, all by key, and
-its keyboard fix was never run. The window messages Steam's overlay sends tell the two apart as well, but
-missed one closing of 20, exist on Windows only and are nothing Valve documents. With the published binary, or
-with the callback alone added, the process aborts when Steam is started again after Steam has gone (a script
-under Node on Windows) and when the callback pump runs with no client (the same on Linux); neither was tried in
-the app, where that process is the main one, which also hosts the player's world. Five designs were scored by a
-rule whose weights were fixed before any scoring; this one was proposed by an earlier judge, then built, run
-and scored by another. It is first, narrowly: 85 of 105 against 81 for a native module of the project's own
-over the crate the Tauri app pins, whose native code and sign-in ticket path would all be the project's to
-write and keep. The lead is one step on one criterion. No build ran beside Steam outside Windows.
+by key, click and API and for Steam's floating keyboard; the build chosen here reported four in the probe and
+more in the app (2026-12-27), all by key, and its keyboard fix was never run. The window messages Steam's
+overlay sends tell the two apart as well, but missed one closing of 20, exist on Windows only and are nothing
+Valve documents. With the published binary, or with the callback alone added, the process aborts when Steam is
+started again after Steam has gone (a script under Node on Windows) and when the callback pump runs with no
+client (the same on Linux); neither was tried in the app, where that process is the main one, which also hosts
+the player's world. Five designs were scored by a rule whose weights were fixed before any scoring; this one
+was proposed by an earlier judge, then built, run and scored by another. It is first, narrowly: 85 of 105
+against 81 for a native module of the project's own over the crate the Tauri app pins, whose native code and
+sign-in ticket path would all be the project's to write and keep. The lead is one step on one criterion. No
+build ran beside Steam outside Windows.
 
 **Rules out.** Reading the overlay's state from window messages, from focus or visibility events, or from a
 polled Steam call; shipping the published binary, or the callback without the two fixes, on Windows or Linux; a
