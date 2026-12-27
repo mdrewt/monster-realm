@@ -11,7 +11,7 @@
 //! - `types`      — value objects (`BattleMonster`, `BattleState`, `BattleEvent`, …)
 //! - `type_chart` — `TypeChart` lookup struct
 //! - `damage`     — damage formula (`calc_damage`) and accuracy check
-//! - `status`     — per-monster status conditions, DoT, action-block rules (exhaustive-match OCP gate)
+//! - `status`     — the end-of-turn status tick: Sleep counts down, Freeze thaws (exhaustive match)
 //! - `ability`    — passive per-species ability rules
 //! - `xp`         — XP reward and level-up (`battle_xp_reward`, `apply_xp_gain`)
 //! - `pvp`        — pure PvP orchestration rules: the forfeit outcome and the challenge TTL
@@ -40,9 +40,7 @@ pub use ability::{
 };
 pub use damage::{accuracy_check, calc_damage};
 pub use pvp::{is_challenge_stale, pvp_forfeit_outcome, CHALLENGE_TTL_MS};
-pub use status::{
-    apply_post_turn_effects, apply_pre_turn_effects, tick_status, BattleStatusStore, StatusVariance,
-};
+pub use status::{tick_status, BattleStatusStore, StatusVariance};
 pub use type_chart::TypeChart;
 pub use types::{
     BattleEvent, BattleMonster, BattleOutcome, BattleSide, BattleState, Effectiveness, SideId,

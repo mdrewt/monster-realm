@@ -406,12 +406,12 @@ pub fn min_action_cost(t: &TacticsTuning) -> u8 {
     t.light_cost.min(t.move_stride_cost).min(t.item_cost).max(1)
 }
 
-/// The carried M14 turn-skip rule (`combat::status::apply_pre_turn_effects`, private helper
-/// `check_action_block`): Sleep and Freeze always block, Paralysis blocks when `roll < 25`, Poison,
-/// Burn and no status never. Re-stated (the `upkeep::status_tick_damage` precedent) because the
-/// carried function takes a 1v1 `BattleState`, whose `BattleSide` has a sanctioned constructor
-/// surface this module may not bypass; `queue_tests` pins it equal to the carried function over
-/// every status × roll (bt-17 retires both).
+/// The carried M14 turn-skip rule: Sleep and Freeze always block, Paralysis blocks when
+/// `roll < 25`, and Poison, Burn and no status never block.
+///
+/// This is the only statement of the rule. `queue_tests` pins, for each status, the number of
+/// rolls out of 256 that block to a literal, and Paralysis at its boundary: a roll of 24 blocks
+/// and a roll of 25 does not.
 #[must_use]
 pub fn status_blocks_turn(status: Option<StatusEffect>, roll: u8) -> bool {
     match status {
