@@ -11181,7 +11181,8 @@ mod nh {
                 assert!(crate::guards::standing(&ch, Some(&r)).tile_is_early(T0));
             }
 
-            /// A player who left at the end of a turn chain joins with the old tile time: its
+            /// A player who left at the end of a turn chain joins with the tile time its
+            /// `last_position` row saved (the slot start of the walk's last tile change): its
             /// tile is not early though it is not yet free to move.
             #[test]
             fn a_rejoin_after_a_turn_chain_is_not_early_rb171_c2_1() {
