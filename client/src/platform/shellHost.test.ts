@@ -207,7 +207,7 @@ describe('readShellHost: the keyboard verb', () => {
       label: 'is only inherited',
       value: Object.assign(Object.create({ showKeyboard }) as object, { saveFile }),
     },
-  ])('leaves out a showKeyboard that $label, and keeps the verb beside it [sws-7.5]', ({
+  ])('leaves out a showKeyboard that $label, and keeps the verb beside it [sws-7.1]', ({
     value,
   }) => {
     expect(Reflect.ownKeys(readShellHost(hostWith(value)))).toEqual(['saveFile']);

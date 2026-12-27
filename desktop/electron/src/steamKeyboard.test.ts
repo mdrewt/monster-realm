@@ -10,9 +10,6 @@ type Rect = readonly [x: unknown, y: unknown, width: unknown, height: unknown];
 const FIELD: Rect = [26, 133, 177, 21];
 const POSITIONS = ['x', 'y', 'width', 'height'].map((name, index) => ({ name, index }));
 
-/** What a caller hears while an earlier request is pending. */
-const ANSWER_WHILE_PENDING = 'unavailable';
-
 /** `rect` with the member at `index` replaced by `value`. */
 function replaced(rect: Rect, index: number, value: unknown): Rect {
   return rect.map((member, at) => (at === index ? value : member)) as unknown as Rect;
@@ -155,24 +152,24 @@ describe('steam keyboard: requests refused', () => {
     expect(caller.answer).toBeUndefined();
   });
 
-  it('refuses a second request while the first is pending [sws-7.4]', async () => {
+  it('answers busy to a second request while the first is pending [sws-7.4]', async () => {
     const r = rig();
     const first = r.ask();
     const second = r.ask();
     await settled();
-    expect(second.answer).toBe(ANSWER_WHILE_PENDING);
+    expect(second.answer).toBe('busy');
     expect(first.answer).toBeUndefined();
     expect(r.show).toHaveBeenCalledTimes(1);
   });
 
-  it('refuses a second request after the first one`s promise rejected [sws-7.4]', async () => {
+  it('answers busy to a second request after the first one`s promise rejected [sws-7.4]', async () => {
     const r = rig();
     const first = r.ask();
     r.steamCall(0).reject(new Error('replaced (test)'));
     await settled();
     const second = r.ask();
     await settled();
-    expect(second.answer).toBe(ANSWER_WHILE_PENDING);
+    expect(second.answer).toBe('busy');
     expect(first.answer).toBeUndefined();
     expect(r.show).toHaveBeenCalledTimes(1);
   });
@@ -192,7 +189,7 @@ describe('steam keyboard: Steam absent or unwilling', () => {
   it.each<{ label: string; answer: () => undefined }>([
     { label: 'there is no Steam client', answer: () => undefined },
     { label: 'asking for the client throws', answer: boom },
-  ])('answers unavailable when $label, and asks for it again next time [sws-7.5]', async ({
+  ])('answers unavailable when $label, and asks for it again next time [sws-7.4]', async ({
     answer,
   }) => {
     const r = rig();
@@ -204,7 +201,7 @@ describe('steam keyboard: Steam absent or unwilling', () => {
     await expectAcceptsNext(r, 1);
   });
 
-  it('answers unavailable when Steam`s call throws, and leaves nothing pending [sws-7.5]', async () => {
+  it('answers unavailable when Steam`s call throws, and leaves nothing pending [sws-7.3]', async () => {
     const r = rig();
     r.show.mockImplementationOnce(boom);
     const caller = r.ask();
@@ -219,7 +216,7 @@ describe('steam keyboard: Steam absent or unwilling', () => {
     false,
     undefined,
     1,
-  ])('answers unavailable when Steam answers %s, and leaves nothing pending [sws-7.5]', async (value) => {
+  ])('answers unavailable when Steam answers %s, and leaves nothing pending [sws-7.3]', async (value) => {
     const r = rig();
     const caller = r.ask();
     r.steamCall(0).resolve(value as unknown as boolean);
@@ -236,7 +233,7 @@ describe('steam keyboard: Steam absent or unwilling', () => {
     { label: 'is 0', answer: () => 0 },
     { label: 'is -1', answer: () => -1 },
     { label: 'is Infinity', answer: () => Number.POSITIVE_INFINITY },
-  ])('answers unavailable without calling Steam when the scale $label [sws-7.5]', async ({
+  ])('answers unavailable without calling Steam when the scale $label [sws-7.4]', async ({
     answer,
   }) => {
     const r = rig();
@@ -250,7 +247,7 @@ describe('steam keyboard: Steam absent or unwilling', () => {
 
   it.each(
     POSITIONS,
-  )('answers unavailable without calling Steam when $name leaves 32 bits once scaled [sws-7.5]', async ({
+  )('answers unavailable without calling Steam when $name leaves 32 bits once scaled [sws-7.4]', async ({
     index,
   }) => {
     const r = rig();
@@ -262,7 +259,7 @@ describe('steam keyboard: Steam absent or unwilling', () => {
     await expectAcceptsNext(r, 1);
   });
 
-  it('takes the largest 32-bit product, and refuses one above it [sws-7.5]', async () => {
+  it('takes the largest 32-bit product, and refuses one above it [sws-7.4]', async () => {
     const largest = 2147483647;
     const r = rig();
     r.scale.mockReturnValueOnce(largest + 1);
@@ -444,5 +441,104 @@ describe('steam keyboard: how a pending request ends', () => {
     r.report(false);
     await settled();
     expect(caller.answer).toBe('closed');
+  });
+});
+
+describe('steam keyboard: while Steam may be drawing a keyboard', () => {
+  const REFUSED: { label: string; rect: Rect; trusted: boolean }[] = [
+    { label: 'a malformed request', rect: replaced(FIELD, 0, -1), trusted: true },
+    { label: 'an untrusted request', rect: FIELD, trusted: false },
+  ];
+
+  it.each(
+    REFUSED,
+  )('answers unavailable to $label while another is pending, and leaves that one pending [sws-7.4]', async ({
+    rect,
+    trusted,
+  }) => {
+    const r = rig();
+    const first = r.ask();
+    const refused = r.ask(rect, trusted);
+    await settled();
+    expect(refused.answer).toBe('unavailable');
+    expect(r.show).toHaveBeenCalledTimes(1);
+    expect(first.answer).toBeUndefined();
+    r.steamCall(0).resolve(true);
+    await settled();
+    expect(first.answer).toBe('closed');
+  });
+
+  it.each(REFUSED)('answers unavailable to $label while the overlay is open [sws-7.4]', async ({
+    rect,
+    trusted,
+  }) => {
+    const r = rig();
+    r.report(true);
+    const refused = r.ask(rect, trusted);
+    await settled();
+    expect(refused.answer).toBe('unavailable');
+    expect(r.show).not.toHaveBeenCalled();
+  });
+
+  it('reaches Steam before the overlay has reported anything [sws-7.4]', async () => {
+    await expectAcceptsNext(rig(), 1);
+  });
+
+  it.each([
+    { label: 'open', reports: [true] },
+    { label: 'closed and then open', reports: [false, true] },
+  ])('answers busy once the overlay reported $label, until it reports closed [sws-7.4]', async ({
+    reports,
+  }) => {
+    const r = rig();
+    for (const open of reports) r.report(open);
+    const caller = r.ask();
+    await settled();
+    expect(caller.answer).toBe('busy');
+    expect(r.show).not.toHaveBeenCalled();
+    expect(vi.getTimerCount(), 'nothing is pending').toBe(0);
+    r.report(false);
+    await expectAcceptsNext(r, 1);
+  });
+
+  it('answers busy after a request ended at the bound under an open overlay, until it closes [sws-7.4]', async () => {
+    const r = rig();
+    const first = r.ask();
+    r.report(true);
+    await pass(KEYBOARD_BOUND_MS);
+    expect(first.answer).toBe('closed');
+    const second = r.ask();
+    await settled();
+    expect(second.answer).toBe('busy');
+    expect(r.show).toHaveBeenCalledTimes(1);
+    r.report(false);
+    await expectAcceptsNext(r, 2);
+  });
+
+  it('takes the next request once the dismissal has reported the overlay closed [sws-7.4]', async () => {
+    const r = rig();
+    // As in the app, where every listener of the overlay hears it.
+    r.dismissed.mockImplementation(() => r.report(false));
+    const first = r.ask();
+    r.report(true);
+    r.steamCall(0).resolve(true);
+    await settled();
+    expect(first.answer).toBe('closed');
+    expect(r.dismissed).toHaveBeenCalledTimes(1);
+    await expectAcceptsNext(r, 2);
+  });
+
+  it.each<{ label: string; fail: (r: Rig) => void }>([
+    { label: 'the Steam client has gone', fail: (r) => r.steam.mockReturnValue(undefined) },
+    { label: 'the scale is no longer a number', fail: (r) => r.scale.mockReturnValue(Number.NaN) },
+  ])('answers busy, not unavailable, while pending when $label [sws-7.4]', async ({ fail }) => {
+    const r = rig();
+    const first = r.ask();
+    fail(r);
+    const second = r.ask();
+    await settled();
+    expect(second.answer).toBe('busy');
+    expect(first.answer).toBeUndefined();
+    expect(r.show).toHaveBeenCalledTimes(1);
   });
 });

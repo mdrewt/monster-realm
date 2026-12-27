@@ -72,6 +72,7 @@ function rig() {
 const ENDS: { label: string; end: (request: Request) => void }[] = [
   { label: 'the answer closed', end: (request) => request.resolve('closed') },
   { label: 'the answer unavailable', end: (request) => request.resolve('unavailable') },
+  { label: 'the answer busy', end: (request) => request.resolve('busy') },
   { label: 'a rejection', end: (request) => request.reject(new Error('refused (test)')) },
 ];
 
@@ -272,7 +273,7 @@ describe('createPadTyping: how a request ends', () => {
 });
 
 describe('createPadTyping: where no keyboard is shown', () => {
-  it('nothing is pending, at once, when no shell offers a keyboard [sws-7.5]', () => {
+  it('nothing is pending, at once, when no shell offers a keyboard [sws-7.2]', () => {
     const show = vi.fn((_field: FieldRect): Promise<KeyboardAnswer> | undefined => undefined);
     const typing = createPadTyping(show);
     const field = addField();
@@ -289,7 +290,7 @@ describe('createPadTyping: where no keyboard is shown', () => {
     expect(show, 'the next pad press asks again').toHaveBeenCalledTimes(2);
   });
 
-  it('nothing is pending, and nothing throws, when asking the shell throws [sws-7.5]', () => {
+  it('nothing is pending, and nothing throws, when asking the shell throws [sws-7.2]', () => {
     const show = vi.fn((_field: FieldRect): Promise<KeyboardAnswer> | undefined => {
       throw new Error('refused (test)');
     });
@@ -305,7 +306,7 @@ describe('createPadTyping: where no keyboard is shown', () => {
     expect(typing.pending()).toBe(false);
   });
 
-  it.each(ENDS)('the text of the field is as it was after $label [sws-7.5]', async ({ end }) => {
+  it.each(ENDS)('the text of the field is as it was after $label [sws-7.3]', async ({ end }) => {
     const { asked, field, padAsks } = rig();
     field.value = 'Ada';
     padAsks(field);
@@ -335,7 +336,7 @@ describe('the game`s pad typing, over the page global', () => {
     (globalThis as Record<string, unknown>)[SHELL_HOST_GLOBAL] = bridge;
   };
 
-  it('leaves nothing pending in a browser, which has no bridge [sws-7.5]', async () => {
+  it('leaves nothing pending in a browser, which has no bridge [sws-7.2]', async () => {
     const { m, field, padAsks } = await game();
     field.value = 'Ada';
     padAsks();
@@ -346,7 +347,7 @@ describe('the game`s pad typing, over the page global', () => {
   it.each([
     { label: 'without the verb', bridge: { saveFile: () => 'saved' } },
     { label: 'whose verb is not a function', bridge: { showKeyboard: 'closed' } },
-  ])('leaves nothing pending with a bridge $label [sws-7.5]', async ({ bridge }) => {
+  ])('leaves nothing pending with a bridge $label [sws-7.2]', async ({ bridge }) => {
     setBridge(bridge);
     const { m, padAsks } = await game();
     padAsks();

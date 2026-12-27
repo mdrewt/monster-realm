@@ -34,6 +34,7 @@ import {
   accelDecision,
   HOLD_MS,
   InputRouter,
+  isEditableTextField,
   type MenuAccel,
   outsideGameScreen,
   ownership,
@@ -3055,5 +3056,44 @@ describe('InputRouter: hold edges (RouteContext.hold)', () => {
         holdInput('Y'),
       ]);
     }
+  });
+});
+
+describe('isEditableTextField', () => {
+  const WRITABLE = { readOnly: false, disabled: false };
+
+  it.each<readonly [string, unknown]>([
+    ...['', 'text', 'search', 'email', 'password', 'tel', 'url', 'number'].map(
+      (type) => [`an input of type '${type}'`, { tagName: 'INPUT', type, ...WRITABLE }] as const,
+    ),
+    ['an input that names no other member', { tagName: 'INPUT', type: 'text' }],
+    ['an input with no type', { tagName: 'INPUT' }],
+    ['a lower-case tag name', { tagName: 'input', type: 'text' }],
+    ['a textarea', { tagName: 'TEXTAREA' }],
+    ['a writable textarea', { tagName: 'TEXTAREA', type: 'textarea', ...WRITABLE }],
+  ])('%s is one [sws-7.8]', (_label, target) => {
+    expect(isEditableTextField(target)).toBe(true);
+  });
+
+  it.each<readonly [string, unknown]>([
+    ['a read-only input', { tagName: 'INPUT', type: 'text', readOnly: true, disabled: false }],
+    ['a disabled input', { tagName: 'INPUT', type: 'text', readOnly: false, disabled: true }],
+    ['a read-only textarea', { tagName: 'TEXTAREA', readOnly: true, disabled: false }],
+    ['a disabled textarea', { tagName: 'TEXTAREA', readOnly: false, disabled: true }],
+    ['a checkbox', { tagName: 'INPUT', type: 'checkbox', ...WRITABLE }],
+    ['a range', { tagName: 'INPUT', type: 'range', ...WRITABLE }],
+    ['an input of type button', { tagName: 'INPUT', type: 'button', ...WRITABLE }],
+    ['a button', { tagName: 'BUTTON', type: 'button', disabled: false }],
+    ['a select', { tagName: 'SELECT', disabled: false }],
+    ['a contenteditable element', { tagName: 'DIV', isContentEditable: true }],
+    ['the canvas', { tagName: 'CANVAS' }],
+    ['the body', { tagName: 'BODY' }],
+    ['an object with no tag name', { type: 'text' }],
+    ['null', null],
+    ['undefined', undefined],
+    ['a string', 'INPUT'],
+    ['a number', 7],
+  ])('%s is not one [sws-7.8]', (_label, target) => {
+    expect(isEditableTextField(target)).toBe(false);
   });
 });

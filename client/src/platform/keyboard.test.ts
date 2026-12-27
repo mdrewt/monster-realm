@@ -35,13 +35,15 @@ function nextTurn(): Promise<void> {
   });
 }
 
-/** Answers that are not `'closed'`. */
+/** Answers that are neither `'closed'` nor `'busy'`. */
 const OTHER_ANSWERS: { label: string; answer: unknown }[] = [
   { label: "'unavailable'", answer: 'unavailable' },
   { label: 'true', answer: true },
   { label: 'undefined', answer: undefined },
   { label: 'null', answer: null },
   { label: "'CLOSED'", answer: 'CLOSED' },
+  { label: "'BUSY'", answer: 'BUSY' },
+  { label: "' busy'", answer: ' busy' },
   { label: 'an object', answer: { answer: 'closed' } },
 ];
 
@@ -91,19 +93,27 @@ describe('showKeyboard: what the shell answers', () => {
     expect(await showKeyboard(FIELD)).toBe('closed');
   });
 
-  it('resolves unavailable with no bridge, as in a browser [sws-7.5]', async () => {
+  it.each([
+    { label: "'busy'", member: () => 'busy' },
+    { label: "a promise of 'busy'", member: () => Promise.resolve('busy') },
+  ])('resolves busy when the member answers $label [sws-7.4]', async ({ member }) => {
+    setBridge({ showKeyboard: member });
+    expect(await showKeyboard(FIELD)).toBe('busy');
+  });
+
+  it('resolves unavailable with no bridge, as in a browser [sws-7.3]', async () => {
     expect(await showKeyboard(FIELD)).toBe('unavailable');
   });
 
   it.each([
     { label: 'without the member', bridge: { saveFile: () => 'closed' } },
     { label: 'whose member is not a function', bridge: { showKeyboard: 'closed' } },
-  ])('resolves unavailable with a bridge $label [sws-7.5]', async ({ bridge }) => {
+  ])('resolves unavailable with a bridge $label [sws-7.3]', async ({ bridge }) => {
     setBridge(bridge);
     expect(await showKeyboard(FIELD)).toBe('unavailable');
   });
 
-  it.each(OTHER_ANSWERS)('resolves unavailable for the answer $label [sws-7.5]', async ({
+  it.each(OTHER_ANSWERS)('resolves unavailable for the answer $label [sws-7.3]', async ({
     answer,
   }) => {
     setBridge({ showKeyboard: () => answer });
@@ -115,7 +125,7 @@ describe('showKeyboard: what the shell answers', () => {
   it.each([
     { label: 'throws', member: boom },
     { label: 'rejects', member: () => Promise.reject(new Error('refused (test)')) },
-  ])('resolves unavailable when the member $label [sws-7.5]', async ({ member }) => {
+  ])('resolves unavailable when the member $label [sws-7.3]', async ({ member }) => {
     setBridge({ showKeyboard: member });
     let answer: Promise<unknown> | undefined;
     expect(() => {
@@ -192,7 +202,14 @@ describe('keyboardRequests: the answer', () => {
     expect(await keyboardRequests(ask).show(FIELD)).toBe('closed');
   });
 
-  it.each(OTHER_ANSWERS)('resolves unavailable when the shell answers $label [sws-7.5]', async ({
+  it.each([
+    { label: "'busy'", ask: () => 'busy' },
+    { label: "a promise of 'busy'", ask: () => Promise.resolve('busy') },
+  ])('resolves busy when the shell answers $label [sws-7.4]', async ({ ask }) => {
+    expect(await keyboardRequests(ask).show(FIELD)).toBe('busy');
+  });
+
+  it.each(OTHER_ANSWERS)('resolves unavailable when the shell answers $label [sws-7.4]', async ({
     answer,
   }) => {
     expect(await keyboardRequests(() => answer).show(FIELD), 'at once').toBe('unavailable');
@@ -200,12 +217,12 @@ describe('keyboardRequests: the answer', () => {
     expect(await later.show(FIELD), 'by a promise').toBe('unavailable');
   });
 
-  it('resolves unavailable when the shell rejects [sws-7.5]', async () => {
+  it('resolves unavailable when the shell rejects [sws-7.4]', async () => {
     const requests = keyboardRequests(() => Promise.reject(new Error('refused (test)')));
     expect(await requests.show(FIELD)).toBe('unavailable');
   });
 
-  it('resolves unavailable, with nothing pending, when asking throws [sws-7.5]', async () => {
+  it('resolves unavailable, with nothing pending, when asking throws [sws-7.4]', async () => {
     const requests = keyboardRequests(boom);
     let answer: Promise<unknown> | undefined;
     expect(() => {
