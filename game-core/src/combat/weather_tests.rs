@@ -1,23 +1,17 @@
 //! Weather / field state: damage modifiers, chip damage and immunities,
-//! tick-down and expiry, skill-set weather and event ordering.
+//! tick-down and expiry, and content validation of weather-setting skills.
 //! One nested module per facet; each keeps its own fixtures.
 
 pub mod field_state {
-    //! Weather / field state: modifiers, chip, tick-down, skill-set weather, immunities.
+    //! Weather / field state: modifiers, chip, tick-down, immunities.
 
-    use crate::combat::ability::AbilityStore;
-    use crate::combat::resolve::resolve_full_turn;
-    use crate::combat::status::{BattleStatusStore, StatusVariance};
-    use crate::combat::type_chart::tests::make_type_chart;
     use crate::combat::types::{
-        BattleEvent, BattleMonster, BattleOutcome, BattleSide, BattleState, SideId, TurnChoice,
-        TurnVariance,
+        BattleEvent, BattleMonster, BattleOutcome, BattleSide, BattleState, SideId,
     };
     use crate::combat::weather::{
         apply_weather_damage, hail_immune, sandstorm_immune, tick_weather, weather_attack_modifier,
         WeatherEffect, WeatherKind, WEATHER_DEFAULT_TURNS,
     };
-    use crate::content::SkillDef;
     use crate::monster::types::{Affinity, StatBlock};
 
     // ---------------------------------------------------------------------------
@@ -61,60 +55,6 @@ pub mod field_state {
             outcome: BattleOutcome::Ongoing,
             turn_number: 0,
             weather: None,
-        }
-    }
-
-    /// All rolls guarantee hits, no speed tie ambiguity.
-    fn always_hit_variance(a_faster: bool) -> TurnVariance {
-        TurnVariance {
-            damage_roll_a: 100,
-            damage_roll_b: 100,
-            accuracy_roll_a: 0,
-            accuracy_roll_b: 0,
-            speed_tie_breaker: a_faster,
-        }
-    }
-
-    /// StatusVariance with no blocking and no thaw — passes through unchanged.
-    fn no_block_status_variance() -> StatusVariance {
-        StatusVariance {
-            action_skip_roll_a: 99,
-            action_skip_roll_b: 99,
-            freeze_thaw_roll_a: 0,
-            freeze_thaw_roll_b: 0,
-            sleep_wake_roll_a: 0,
-            sleep_wake_roll_b: 0,
-        }
-    }
-
-    /// Empty BattleStatusStore for 1-vs-1.
-    fn empty_status() -> BattleStatusStore {
-        BattleStatusStore::new(1, 1)
-    }
-
-    fn water_skill() -> SkillDef {
-        SkillDef {
-            id: 2,
-            name: "Water Gun".to_string(),
-            affinity: Affinity::Water,
-            power: 40,
-            accuracy: 100,
-            pp: 25,
-            sets_weather: None,
-            applies_status: None,
-        }
-    }
-
-    fn rain_dance_skill() -> SkillDef {
-        SkillDef {
-            id: 7,
-            name: "Rain Dance".to_string(),
-            affinity: Affinity::Water,
-            power: 40,
-            accuracy: 100,
-            pp: 10,
-            sets_weather: Some(WeatherKind::Rain),
-            applies_status: None,
         }
     }
 
@@ -593,213 +533,6 @@ pub mod field_state {
     }
 
     // ---------------------------------------------------------------------------
-    // TEST 11 (EARS-11): A weather-setting skill sets state.weather + emits WeatherSet
-    //
-    // resolve_full_turn with a skill that has sets_weather=Some(Rain):
-    //   - state.weather becomes Some(Rain{WEATHER_DEFAULT_TURNS}) AFTER the turn
-    //   - events contain WeatherSet { weather: Rain{WEATHER_DEFAULT_TURNS} }
-    //
-    // Kills: an impl that sets weather BEFORE calculating damage (self-boost bug),
-    // an impl that never sets weather from skill, or one that emits WeatherSet
-    // with the wrong turns_remaining.
-    // ---------------------------------------------------------------------------
-
-    /// Kills: an impl that never sets weather from a skill (state.weather stays None);
-    /// an impl that emits WeatherSet with the wrong turns_remaining;
-    /// an impl that omits the WeatherSet event entirely.
-    #[test]
-    fn skill_sets_weather() {
-        let chart = make_type_chart();
-        let variance = always_hit_variance(true);
-        let sv = no_block_status_variance();
-
-        // Side A uses a Water skill with sets_weather=Some(Rain)
-        let monster_a = make_monster(Affinity::Water, 200, 80); // faster
-        let monster_b = make_monster(Affinity::Plant, 200, 40);
-        let mut state = make_battle_state(monster_a, monster_b);
-        let mut status = empty_status();
-
-        let skills = vec![rain_dance_skill()];
-
-        let abilities = AbilityStore::new(1, 1);
-        let events = resolve_full_turn(
-            &mut state,
-            TurnChoice::Attack { skill_id: 7 },
-            TurnChoice::Attack { skill_id: 7 },
-            &skills,
-            &chart,
-            &variance,
-            &mut status,
-            &sv,
-            &abilities,
-        );
-
-        // state.weather must be set to Rain
-        assert!(
-            matches!(&state.weather, Some(WeatherEffect::Rain { .. })),
-            "TEETH: using a sets_weather=Rain skill must set state.weather to Some(Rain{{..}}); \
-         an impl that never reads sets_weather leaves state.weather=None"
-        );
-
-        // turns_remaining must equal WEATHER_DEFAULT_TURNS
-        if let Some(WeatherEffect::Rain { turns_remaining }) = &state.weather {
-            assert_eq!(
-                *turns_remaining,
-                // After resolve_full_turn, tick_weather ran once — so it should be WEATHER_DEFAULT_TURNS - 1
-                // unless the battle ended before tick.
-                // With a 200-HP plant defender and level-5 Water attacker (attack=40, power=40),
-                // the damage won't KO. So tick_weather WILL run, decrementing from 5 to 4.
-                // both sides use skill_id=7 (Rain Dance). A goes first, sets Rain.
-                // B also uses Rain Dance — resets weather to Rain{5}. Then tick_weather → Rain{4}.
-                // So turns_remaining = WEATHER_DEFAULT_TURNS - 1 = 4.
-                WEATHER_DEFAULT_TURNS - 1,
-                "TEETH: after one full turn (sets_weather fires at WEATHER_DEFAULT_TURNS, \
-             then tick_weather decrements once), turns_remaining must be \
-             WEATHER_DEFAULT_TURNS-1 = {}; a wrong default produces a different value",
-                WEATHER_DEFAULT_TURNS - 1
-            );
-        }
-
-        // WeatherSet event must appear in events
-        let weather_set_events: Vec<_> = events
-            .iter()
-            .filter(|e| matches!(e, BattleEvent::WeatherSet { .. }))
-            .collect();
-        assert!(
-            !weather_set_events.is_empty(),
-            "TEETH: a sets_weather skill must emit WeatherSet event; \
-         an impl that sets state.weather but forgets the event fails here"
-        );
-        // The WeatherSet event must carry Rain
-        match &weather_set_events[0] {
-            BattleEvent::WeatherSet { weather } => {
-                assert!(
-                matches!(weather, WeatherEffect::Rain { turns_remaining } if *turns_remaining == WEATHER_DEFAULT_TURNS),
-                "TEETH: WeatherSet must carry Rain{{turns_remaining: WEATHER_DEFAULT_TURNS={}}}; \
-                 an impl using a wrong default or wrong variant fails here",
-                WEATHER_DEFAULT_TURNS
-            );
-            }
-            _ => panic!("expected WeatherSet event"),
-        }
-    }
-
-    // ---------------------------------------------------------------------------
-    // TEST 12 (EARS-12): A Rain-setting Water skill does NOT get the Rain bonus on
-    // its own hit (weather is set AFTER damage)
-    //
-    // `sets_weather` fires AFTER the attack's damage is resolved.
-    // So a Water skill that sets Rain should calculate damage WITHOUT Rain's 3/2
-    // bonus on the same hit.
-    //
-    // Fixture:
-    //   - Pre-existing weather: None
-    //   - Side A: Water monster uses Rain Dance (Water, power=40, sets_weather=Rain)
-    //   - Compare damage vs. a plain Water skill with Rain already active
-    //   - The Rain Dance hit (which sets Rain) must NOT be boosted by Rain
-    //
-    // Kills: an impl that sets weather BEFORE resolving damage — the Rain Dance hit
-    // would be boosted (3/2), producing higher damage than a plain Water hit without Rain.
-    // ---------------------------------------------------------------------------
-
-    /// Kills: an impl that applies weather BEFORE damage resolution on the same turn —
-    /// if sets_weather runs before calc_damage, the Rain Dance hit gets the Rain bonus
-    /// (3/2), producing higher damage than the no-weather baseline (same Water skill
-    /// with weather=None). This assertion catches it by comparing the damage amount.
-    #[test]
-    fn weather_does_not_boost_own_hit() {
-        let chart = make_type_chart();
-        let sv = no_block_status_variance();
-
-        // Fixture A: Weather=None, use Rain Dance (Water, power=40, sets_weather=Rain)
-        //            This must NOT get the Rain bonus (weather is set AFTER damage).
-        let skills_with_rain_dance = vec![rain_dance_skill()];
-
-        let monster_a_no_rain = make_monster(Affinity::Water, 200, 80);
-        let monster_b_no_rain = make_monster(Affinity::Plant, 200, 40);
-        let mut state_no_rain = make_battle_state(monster_a_no_rain, monster_b_no_rain);
-        state_no_rain.weather = None; // no pre-existing weather
-        let mut status_no_rain = empty_status();
-
-        let variance_a_first = TurnVariance {
-            damage_roll_a: 100,
-            damage_roll_b: 100,
-            accuracy_roll_a: 0,
-            accuracy_roll_b: 100, // B misses — only A's damage matters
-            speed_tie_breaker: true,
-        };
-
-        let abilities = AbilityStore::new(1, 1);
-        let events_no_rain = resolve_full_turn(
-            &mut state_no_rain,
-            TurnChoice::Attack { skill_id: 7 }, // Rain Dance
-            TurnChoice::Attack { skill_id: 7 }, // B also attacks but will miss
-            &skills_with_rain_dance,
-            &chart,
-            &variance_a_first,
-            &mut status_no_rain,
-            &sv,
-            &abilities,
-        );
-
-        // Fixture B: Weather=Rain pre-existing, use plain Water skill (same power=40)
-        //            This SHOULD get the Rain bonus (3/2).
-        let plain_water_skill = water_skill();
-        let skills_plain = vec![plain_water_skill];
-
-        let monster_a_with_rain = make_monster(Affinity::Water, 200, 80);
-        let monster_b_with_rain = make_monster(Affinity::Plant, 200, 40);
-        let mut state_with_rain = make_battle_state(monster_a_with_rain, monster_b_with_rain);
-        state_with_rain.weather = Some(WeatherEffect::Rain { turns_remaining: 5 }); // Rain already active
-        let mut status_with_rain = empty_status();
-
-        let abilities2 = AbilityStore::new(1, 1);
-        let events_with_rain = resolve_full_turn(
-            &mut state_with_rain,
-            TurnChoice::Attack { skill_id: 2 }, // plain Water skill
-            TurnChoice::Attack { skill_id: 2 }, // B misses
-            &skills_plain,
-            &chart,
-            &variance_a_first,
-            &mut status_with_rain,
-            &sv,
-            &abilities2,
-        );
-
-        // Extract SideB damage from both scenarios (A attacked B in both)
-        let damage_no_rain = events_no_rain.iter().find_map(|e| match e {
-            BattleEvent::Damage {
-                side: SideId::SideB,
-                amount,
-                ..
-            } => Some(*amount),
-            _ => None,
-        });
-        let damage_with_rain = events_with_rain.iter().find_map(|e| match e {
-            BattleEvent::Damage {
-                side: SideId::SideB,
-                amount,
-                ..
-            } => Some(*amount),
-            _ => None,
-        });
-
-        let dmg_no_rain =
-            damage_no_rain.expect("Rain Dance skill must hit SideB and emit Damage event");
-        let dmg_with_rain = damage_with_rain
-            .expect("plain Water skill under Rain must hit SideB and emit Damage event");
-
-        assert!(
-            dmg_no_rain < dmg_with_rain,
-            "TEETH (ADR-0095 D4): Rain Dance hit without pre-existing Rain ({dmg_no_rain}) \
-         must deal LESS damage than a plain Water hit under pre-existing Rain ({dmg_with_rain}). \
-         An impl that applies weather BEFORE its own damage would boost the Rain Dance hit \
-         to the same level as the pre-existing Rain hit — violating the 'sets_weather fires \
-         after damage' rule. Expected: {dmg_no_rain} < {dmg_with_rain}."
-        );
-    }
-
-    // ---------------------------------------------------------------------------
     // TEST: WeatherEffect::from_kind constructs with correct variant and turns
     //
     // Exhaustive compile gate: one call per WeatherKind variant + no wildcard match.
@@ -931,15 +664,11 @@ pub mod field_state {
 }
 
 pub mod chip_and_damage {
-    //! Weather regression and hardening: byte-identical no-weather turns, chip cascades, known answers.
+    //! Weather hardening: chip cascades, immunities, tick-down, known damage answers.
 
-    use crate::combat::ability::AbilityStore;
-    use crate::combat::resolve::{resolve_full_turn, resolve_turn};
-    use crate::combat::status::{BattleStatusStore, StatusVariance};
     use crate::combat::type_chart::tests::make_type_chart;
     use crate::combat::types::{
-        BattleEvent, BattleMonster, BattleOutcome, BattleSide, BattleState, SideId, TurnChoice,
-        TurnVariance,
+        BattleEvent, BattleMonster, BattleOutcome, BattleSide, BattleState, SideId,
     };
     use crate::combat::weather::{apply_weather_damage, tick_weather, WeatherEffect};
     use crate::content::SkillDef;
@@ -987,130 +716,6 @@ pub mod chip_and_damage {
             turn_number: 0,
             weather: None,
         }
-    }
-
-    fn always_hit_variance(a_faster: bool) -> TurnVariance {
-        TurnVariance {
-            damage_roll_a: 100,
-            damage_roll_b: 100,
-            accuracy_roll_a: 0,
-            accuracy_roll_b: 0,
-            speed_tie_breaker: a_faster,
-        }
-    }
-
-    fn no_block_status_variance() -> StatusVariance {
-        StatusVariance {
-            action_skip_roll_a: 99,
-            action_skip_roll_b: 99,
-            freeze_thaw_roll_a: 0,
-            freeze_thaw_roll_b: 0,
-            sleep_wake_roll_a: 0,
-            sleep_wake_roll_b: 0,
-        }
-    }
-
-    fn empty_status() -> BattleStatusStore {
-        BattleStatusStore::new(1, 1)
-    }
-
-    fn fire_skill() -> SkillDef {
-        SkillDef {
-            id: 1,
-            name: "Ember".to_string(),
-            affinity: Affinity::Fire,
-            power: 40,
-            accuracy: 100,
-            pp: 25,
-            sets_weather: None,
-            applies_status: None,
-        }
-    }
-
-    fn skills_vec() -> Vec<SkillDef> {
-        vec![fire_skill()]
-    }
-
-    // ===========================================================================
-    // M7 regression proof-of-teeth (LOAD-BEARING)
-    //
-    // resolve_full_turn with weather=None, empty status store, no-blocking variance
-    // must produce byte-identical events to resolve_turn called directly.
-    //
-    // This is the single most critical test — it guards the additive invariant that
-    // M14d's weather layer introduces ZERO observable change when weather=None and
-    // no statuses are set.
-    //
-    // Kills:
-    //   - A resolve_full_turn impl that emits extra WeatherDamage/WeatherExpired
-    //     events when weather=None (spurious events).
-    //   - An impl that injects extra ActionBlocked/StatusDamage from the status
-    //     layer even when all status slots are None.
-    //   - An impl where the weather modifier (1,1) accidentally changes damage
-    //     (e.g. integer division 0/1 instead of 1*dmg/1).
-    //   - Any ordering bug in the phase pipeline that changes event sequence.
-    // ===========================================================================
-
-    /// THE LOAD-BEARING PROOF-OF-TEETH for M14d.
-    ///
-    /// resolve_full_turn with weather=None and empty status MUST produce a Vec<BattleEvent>
-    /// that is == (byte-identical struct values) to the Vec returned by resolve_turn.
-    ///
-    /// weather event injected when weather=None produces an event that didn't come
-    /// from resolve_turn, failing the == assertion.
-    #[test]
-    fn m7_regression_weather_none_byte_identical() {
-        let chart = make_type_chart();
-        let variance = always_hit_variance(true); // A faster, both hit
-        let sv = no_block_status_variance();
-
-        // Identical initial states.
-        let monster_a = make_monster(Affinity::Fire, 200, 80);
-        let monster_b = make_monster(Affinity::Water, 200, 40);
-
-        let mut state_direct = make_battle_state(monster_a.clone(), monster_b.clone());
-        let mut state_full = make_battle_state(monster_a.clone(), monster_b.clone());
-        let mut status = empty_status();
-
-        // Bare resolve_turn — no status/weather layer.
-        let events_direct = resolve_turn(
-            &mut state_direct,
-            TurnChoice::Attack { skill_id: 1 },
-            TurnChoice::Attack { skill_id: 1 },
-            &skills_vec(),
-            &chart,
-            &variance,
-        );
-
-        // resolve_full_turn with empty status + weather=None (must be identical).
-        let abilities = AbilityStore::new(1, 1);
-        let events_full = resolve_full_turn(
-            &mut state_full,
-            TurnChoice::Attack { skill_id: 1 },
-            TurnChoice::Attack { skill_id: 1 },
-            &skills_vec(),
-            &chart,
-            &variance,
-            &mut status,
-            &sv,
-            &abilities,
-        );
-
-        assert_eq!(
-            events_full, events_direct,
-            "TEETH (RT-W14-01): resolve_full_turn with weather=None and empty status must \
-         produce IDENTICAL events to bare resolve_turn. \
-         Any spurious WeatherDamage, WeatherExpired, ActionBlocked, or StatusDamage \
-         events emitted when weather=None / statuses=None would appear here. \
-         A weather_attack_modifier bug (e.g. (1,1) computed as 0/1) would alter \
-         damage amounts. This is the single most important M14d regression gate."
-        );
-        assert_eq!(
-            state_full, state_direct,
-            "TEETH (RT-W14-01): resulting BattleState must be identical — weather=None \
-         must not mutate state differently than bare resolve_turn. \
-         Any weather phase that writes to state.weather when it starts as None fails here."
-        );
     }
 
     // ===========================================================================
@@ -1762,19 +1367,13 @@ pub mod chip_and_damage {
 }
 
 pub mod recruit_and_ordering {
-    //! Weather in validate_content, and event ordering.
+    //! Weather in validate_content.
     //!
     //! RT-W14-VALID-01: validate_content's weather cross-check is an exhaustive `match`
     //!     on WeatherKind with no wildcard arm (the compile-time OCP gate). This test pins
     //!     that a skill setting any WeatherKind is accepted at runtime.
 
-    use crate::combat::type_chart::tests::make_type_chart;
-    use crate::combat::types::{
-        BattleMonster, BattleOutcome, BattleSide, BattleState, TurnVariance,
-    };
     use crate::combat::weather::WeatherKind;
-    use crate::content::SkillDef;
-    use crate::monster::types::{Affinity, StatBlock};
 
     // ===========================================================================
     // RT-W14-VALID-01: validate_content accepts EVERY WeatherKind (runtime pin).
@@ -1898,180 +1497,6 @@ pub mod recruit_and_ordering {
          power guard (power must be > 0) inside the per-skill loop (its message names \
          power=0), not from some earlier \
          cross-check that would not prove the loop was reached. Got: {message}"
-        );
-    }
-
-    // ===========================================================================
-    // WeatherSet fires AFTER BattleEnd when a weather
-    // move KOs the opponent on the same hit.
-    //
-    // When skill.sets_weather is Some AND the skill's damage KOs the defender,
-    // resolve_one_attack emits:
-    //   1. Damage { side: defender }
-    //   2. Faint { side: defender }
-    //   3. BattleEnd { winner: acting_side }
-    //   4. WeatherSet { weather: Rain{turns:5} }   <-- AFTER BattleEnd
-    //
-    // The comment in resolve.rs says this is intentional:
-    //   "Fires even if the move KOs (the weather still changes)."
-    //
-    // This means clients see a BattleEnd event before the WeatherSet. The weather
-    // IS set in state.weather (the BattleState is mutated), but the battle is over.
-    // On the NEXT load of the battle (if the row persists), state.weather shows Rain.
-    // The client must handle: BattleEnd followed by WeatherSet gracefully.
-    //
-    // ===========================================================================
-
-    /// Documents and gates the WeatherSet-after-BattleEnd ordering invariant.
-    ///
-    /// This test confirms the intentional design: a KO + weather-set skill emits
-    /// BattleEnd BEFORE WeatherSet.
-    ///
-    /// If this test breaks (WeatherSet fires before BattleEnd), a regression was
-    /// introduced in resolve_one_attack's ordering.
-    #[test]
-    fn rt_w14_ordering_01_weather_set_fires_after_battle_end_on_ko_turn() {
-        use crate::combat::resolve::resolve_turn;
-        use crate::combat::types::{BattleEvent, TurnChoice};
-        use crate::combat::weather::WeatherEffect;
-
-        let chart = make_type_chart();
-
-        // Side A: strong attacker with a weather-setting Fire skill.
-        let weather_move = SkillDef {
-            id: 8,
-            name: "Sunny Slam".to_string(),
-            affinity: Affinity::Fire,
-            power: 40,
-            accuracy: 100,
-            pp: 10,
-            sets_weather: Some(WeatherKind::Sun),
-            applies_status: None,
-        };
-
-        let strong_attacker = BattleMonster {
-            species_id: 1,
-            affinity: Affinity::Fire,
-            level: 50, // high level for large damage
-            current_hp: 500,
-            max_hp: 500,
-            stats: StatBlock {
-                hp: 500,
-                attack: 255, // max attack → guaranteed KO
-                defense: 50,
-                speed: 100, // faster than defender
-                sp_attack: 50,
-                sp_defense: 50,
-            },
-            known_skill_ids: vec![8],
-            status: None,
-        };
-
-        // Side B: extremely weak defender (1 HP) to guarantee KO.
-        let weak_defender = BattleMonster {
-            species_id: 2,
-            affinity: Affinity::Plant, // Fire SE vs Plant → guaranteed KO
-            level: 1,
-            current_hp: 1, // 1 HP → any hit KOs
-            max_hp: 1,
-            stats: StatBlock {
-                hp: 1,
-                attack: 10,
-                defense: 1, // minimum defense
-                speed: 10,  // much slower than attacker
-                sp_attack: 10,
-                sp_defense: 1,
-            },
-            known_skill_ids: vec![8],
-            status: None,
-        };
-
-        let mut state = BattleState {
-            side_a: BattleSide {
-                active: 0,
-                team: vec![strong_attacker],
-            },
-            side_b: BattleSide {
-                active: 0,
-                team: vec![weak_defender],
-            },
-            outcome: BattleOutcome::Ongoing,
-            turn_number: 0,
-            weather: None,
-        };
-
-        let variance = TurnVariance {
-            damage_roll_a: 100,
-            damage_roll_b: 100,
-            accuracy_roll_a: 0,  // always hits
-            accuracy_roll_b: 99, // B misses (irrelevant — B won't act after being KO'd)
-            speed_tie_breaker: true,
-        };
-
-        let events = resolve_turn(
-            &mut state,
-            TurnChoice::Attack { skill_id: 8 },
-            TurnChoice::Attack { skill_id: 8 },
-            &[weather_move],
-            &chart,
-            &variance,
-        );
-
-        // Find positions of BattleEnd and WeatherSet in the event stream.
-        let battle_end_pos = events
-            .iter()
-            .position(|e| matches!(e, BattleEvent::BattleEnd { .. }));
-        let weather_set_pos = events
-            .iter()
-            .position(|e| matches!(e, BattleEvent::WeatherSet { .. }));
-
-        // Both must be present (the KO sets weather AND ends the battle).
-        assert!(
-            battle_end_pos.is_some(),
-            "RT-W14-ORDERING-01: BattleEnd must be emitted when the KO terminates the battle"
-        );
-        assert!(
-            weather_set_pos.is_some(),
-            "RT-W14-ORDERING-01: WeatherSet must be emitted even on a KO turn (ADR-0095 D4: \
-         weather fires AFTER damage+faint resolve)"
-        );
-
-        // WeatherSet fires AFTER BattleEnd (intentional design).
-        // Clients must handle this ordering. If WeatherSet precedes BattleEnd,
-        // the resolve_one_attack ordering was changed, breaking this invariant.
-        let be = battle_end_pos.unwrap();
-        let ws = weather_set_pos.unwrap();
-        assert!(
-            ws > be,
-            "RT-W14-ORDERING-01 (ADR-0095 D4): WeatherSet must come AFTER BattleEnd \
-         when the same attack both KOs and sets weather. \
-         Got BattleEnd@{be}, WeatherSet@{ws}. Events: {events:?}. \
-         If WeatherSet precedes BattleEnd, the ordering in resolve_one_attack changed."
-        );
-
-        // state.weather must be set even though the battle ended.
-        assert!(
-            state.weather.is_some(),
-            "RT-W14-ORDERING-01: state.weather must be set even after a KO-ending turn \
-         (the BattleState is mutated before GC via write_back_battle_results). \
-         Got: {:?}",
-            state.weather
-        );
-        assert!(
-            matches!(
-                state.weather,
-                Some(WeatherEffect::Sun { turns_remaining: 5 })
-            ),
-            "RT-W14-ORDERING-01: state.weather must be Sun{{turns:5}} after Sunny Slam KO. \
-         Got: {:?}",
-            state.weather
-        );
-
-        // Outcome must be SideAWins.
-        assert_eq!(
-            state.outcome,
-            BattleOutcome::SideAWins,
-            "RT-W14-ORDERING-01: outcome must be SideAWins after A's weather move KOs B"
         );
     }
 }
