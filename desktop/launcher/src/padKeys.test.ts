@@ -951,6 +951,69 @@ describe('pad keys: a window without the focus', () => {
   });
 });
 
+describe('pad keys: what the console is told', () => {
+  it('pads that cannot be read on any read are reported once, and no read throws', () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const failure = new Error('no pads (test)');
+    const keys = createPadKeys({
+      doc: document,
+      getPads: () => {
+        throw failure;
+      },
+    });
+    for (let i = 0; i < SETTLING_READS + 5; i += 1) expect(() => keys.poll()).not.toThrow();
+    expect(logged).toHaveBeenCalledTimes(1);
+    expect(logged.mock.calls[0]).toHaveLength(2);
+    expect(logged.mock.calls[0][0]).toBe('[pad]');
+    expect(logged.mock.calls[0][1]).toBe(failure);
+  });
+
+  it('pads that stop being readable after the settling reads act on nothing and are reported once', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { open } = await launcherPage();
+    const pad = fakePad();
+    const failure = new Error('no pads (test)');
+    let readable = true;
+    const keys = createPadKeys({
+      doc: document,
+      getPads: () => {
+        if (!readable) throw failure;
+        return [pad];
+      },
+    });
+    settlingReads(() => keys.poll());
+    expect(logged).not.toHaveBeenCalled();
+    readable = false;
+    for (const button of ['Down', 'A'] as const) {
+      for (const down of [true, false]) {
+        setButton(pad, button, down);
+        expect(() => keys.poll()).not.toThrow();
+      }
+    }
+    expect(focused()).toBe('fern');
+    expect(open).not.toHaveBeenCalled();
+    expect(logged).toHaveBeenCalledTimes(1);
+    expect(logged.mock.calls[0][0]).toBe('[pad]');
+    expect(logged.mock.calls[0][1]).toBe(failure);
+  });
+
+  it('a run whose pads can be read writes nothing to the console', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { open } = await launcherPage();
+    const { press } = padRig();
+    press('Down');
+    expect(focused()).toBe('moss');
+    press('A');
+    expect(open.mock.calls).toEqual([[MOSS.id]]);
+    await settle();
+    expect(error).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+  });
+});
+
 interface PadNavigator {
   getGamepads?: () => readonly (PadLike | null)[];
 }
