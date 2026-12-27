@@ -3090,46 +3090,39 @@ The call sites, the plan and the judge's scores: `docs/refactors/client-platform
 
 ## `main` of the Electron shell is an outline of named parts; a page's verbs are built and registered in that page's part
 
-**Decision.** `main` in `desktop/electron/src/main.ts` holds, as its own statements, what must
-happen before the app is ready (the Chromium switches, Steam and the account session, the two
-schemes) and its three app events, and calls a function of the same file for each of its other
-jobs: `listedWorlds`, `gameBridge`, `launcherBridge` and `openFirstWindow`. A function a page may
-call is built and registered in its page's part: in `gameBridge` or `launcherBridge` the handler's
-construction stands directly above its `ipcMain.handle` line, and that line names the arguments it
-passes on and asks its own page's caller check. A handler two pages share, or one an app event
-reads, is built in `main` and handed to each part that uses it, as the worlds handlers are; each
-page still has a channel and a line of its own. Every layer of the chain besides `main`
-(`bridge.ts`, `channels.ts`, the two preloads, `bridgeHandlers.ts`, the client's `shellHost.ts`)
-stays as it is, and so do the Tauri app's commands. `docs/refactors/desktop-bridge.md` lists the
-slice that brings the code to this shape.
+**Decision.** `main` in `desktop/electron/src/main.ts` holds as statements what must happen before
+the app is ready (the Chromium switches, Steam and the account session, the two schemes) and its
+app events, and calls a function of the same file for each other job: `listedWorlds`, `gameBridge`,
+`launcherBridge` and `openFirstWindow`. A function the main process answers for a page is built and
+registered in that page's part. A handler nothing else reads is built directly above its
+`ipcMain.handle` line, and the line names the arguments it passes on and asks its own page's caller
+check. A handler two pages share, or one an app event reads, is built in `main` and handed to each
+part that uses it, as the worlds handlers are; each page still has a channel and a line of its own,
+and the handler is told whether its caller is its page. The other layers a function is written in
+(`bridge.ts`, `channels.ts`, the two preloads, `bridgeHandlers.ts`, the client's `shellHost.ts`) and
+the Tauri app's commands keep their shape. `docs/refactors/desktop-bridge.md` lists the slice that
+brings the code to this shape.
 
-**Why.** This is where the shell decides which page may ask its main process for what: a link to
-open, a file to write, an account token, a world's ticket, a world to create or delete. Every one
-of the seventeen functions was wired in one 245-line function, a handler's construction in one run
-and its registration in another with other verbs' lines between them, in the one file of the shell
-that no unit test imports. Nothing but an end-to-end run tells that a channel has a line, that the
-line calls that channel's handler, or that it asks the right page's check, and for two of the
-seventeen no run does. With a verb's two statements adjacent in a function named for its page, a
-reader checks the line against the handler and the page at once, and the next verb has one place
-to go. Three more verbs are specced.
+**Why.** The registrations are where the shell decides which page may ask its main process for
+what: a link to open, a file to write, an account token, a world's ticket, a world to create or
+delete. A line that calls another function's handler, or asks the other page's check, compiles, so
+a reader has to be able to hold the line against its handler and its page. In one function that
+wires both pages, a handler's construction and its line stand in two runs with other functions'
+lines between them. A part for each page puts the two together where only that page uses the
+handler, and gives a function of the worlds list and a shared handler two named places.
 
 **Rules out.** A helper that forwards whatever a page sent, or one that asks the caller check on a
 listener's behalf: with the check taken out a listener only renames its arguments, and the next
-author passes the handler itself. A record of channels for each bridge type, with `main`
-registering from an object checked against it: it ties a channel to a registration at compile
-time, by a loop that replaces seventeen statements in a file only the end-to-end run reaches, two
-of them untested. One nested record for a page: its walk needs casts. A list in a document as the
-remedy: the bridge's lists in `docs/refactors/desktop-shells.md` name three of the seventeen
-functions after five slices that added one. Functions for the three opening runs or the two short
-app events: each would exist to shorten `main`. A function for the quit's wiring: its two flags
-are mutable bindings of `main`, and reshaping a function changes no such binding's owner. The worlds handlers built in the launcher's part:
-the quit reads them and is wired first. One block around the world ticket's construction and its
-registration: it rewrites control flow no test asserts in a build with no account service for
-worlds. The page parts in a module of their own, or the account session or a handler as a
-module-level binding. A registration that answers two pages on one channel, or a handler that asks
-`senderIs` itself in place of being told. A type that ties `ShellHost` to `ShellBridge`. A test
-that counts registrations by reading `main.ts` as text. The same reshaping for the Tauri app, where
-a command is already built and registered in one place.
+author passes the handler itself. A registration that answers two pages on one channel, or a
+handler that asks `senderIs` itself in place of being told. A record of channels for each bridge
+type, with `main` registering from an object checked against it: a loop and a mapped type in place
+of statements that read at sight, to refuse a slip the compiler mostly refuses already (a channel
+imported and never registered). A list of the places in a document as the remedy: nothing holds the
+next author to it. Functions for the opening statements or the app events, the page parts in a
+module of their own, and the account session or a handler as a module-level binding: none brings a
+function's lines together, and the last two change what owns state. A type that ties `ShellHost` to
+`ShellBridge`: the two differ on purpose in what a member answers. The same reshaping for the Tauri
+app, where a command is already built and registered in one place.
 
 It amends no recorded decision. It stands on "The desktop shell is Electron; a preload script hands
 the client its connection" and "The client reaches its host through ports cut where a second host

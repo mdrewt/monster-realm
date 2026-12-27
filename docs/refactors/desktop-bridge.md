@@ -1,12 +1,15 @@
 # The desktop shell's bridge: where a verb the page may call is built and registered
 
-A page of the Electron app calls the shell through named functions, here called verbs: the
-launcher page has thirteen and the game page four. This plan says where the next verb is written,
-and what `main` of `desktop/electron/src/main.ts`, which builds and registers every one of them,
-looks like afterwards. The decision and what it rules out are in `docs/DECISIONS.md` ("`main` of
-the Electron shell is an outline of named parts; a page's verbs are built and registered in that
-page's part"). It is measured at commit `2a8127b2`. Work is named by its id in the harness's
-specs (`rb-176`, `lpw-16`, `sws-7`), as the commits' subjects name it.
+A page of the Electron app calls the shell through named functions, here called verbs: the launcher
+page has thirteen and the game page four. This plan says where the next verb is written, and what
+`main` of `desktop/electron/src/main.ts`, which builds and registers every one of them, looks like
+afterwards. It answers section `st-59` of the harness's structure spec
+(`specs/monster-realm-v2/structure.spec.md`), called "the section" below: that section names the
+layers a verb is written in, lists three remedies to score, fixes what no remedy may change, and
+asks three questions for the plan to decide. The decision and what it rules out are in
+`docs/DECISIONS.md` ("`main` of the Electron shell is an outline of named parts; a page's verbs are
+built and registered in that page's part"). It is measured at commit `2a8127b2`. Work is named by
+its id in the harness's specs (`rb-176`, `lpw-16`, `sws-7`), as the commits' subjects name it.
 
 ## 1. What exists
 
@@ -18,10 +21,10 @@ layer above has a verb and this one does not.
 | Layer | What it holds | Tie |
 | --- | --- | --- |
 | `desktop/launcher/src/bridge.ts` | The types of the two page globals. `LauncherBridge` has `openWorld` and two optional objects: `worlds` (`WorldsBridge`: `list`, `create`, `open`, `remove`, optional `telemetry`, and optional `friends`, a `FriendsBridge` of `hosted`, `status`, `open`, `close`, `copyInvite`) and `official` (`OfficialBridge`: `offered`, `open`). `ShellBridge`, the game page's, has `openExternal`, `saveFile`, optional `accountToken` and optional `worldTicket`. Seventeen functions, and the types of what they answer. | The first layer. |
-| `desktop/electron/src/channels.ts` | Seventeen exported string constants, one for each function. | None. A constant nothing imports is no error. |
-| `launcherPreload.ts`, `gamePreload.ts` | One line for each function: `ipcRenderer.invoke` of its channel with the arguments the line names. `gamePreload.ts` writes `worldTicket` only where the build constant `__MR_WORLD_TICKETS__` is true, and it also hands the page its shell document. | The object is annotated with its bridge type: the compiler refuses a required member left out, a member the type lacks and a wrong parameter list. An optional member left out compiles (`worlds`, `official`, `telemetry`, `friends`, `accountToken`, `worldTicket`). |
+| `desktop/electron/src/channels.ts` | Seventeen exported string constants, one for each function. | None. A constant no file imports is no error. |
+| `launcherPreload.ts`, `gamePreload.ts` | One line for each function: `ipcRenderer.invoke` of its channel with the arguments the line names. `gamePreload.ts` writes `worldTicket` only where the build constant `__MR_WORLD_TICKETS__` is true, and it also hands the page its shell document. | The object is annotated with its bridge type: the compiler refuses a required member left out, a member the type lacks that is written in the literal itself, and a parameter of a conflicting type. It accepts an optional member left out (`worlds`, `official`, `telemetry`, `friends`, `accountToken`, `worldTicket`), a member written through a spread, as `worldTicket` is, under any name, and a line that names fewer arguments than its type (each tried on a scratch copy). |
 | `bridgeHandlers.ts` | `senderIs`, and a factory for each handler or group of handlers: `openExternalHandler`, `saveFileHandler`, `openWorldHandler`, `officialHandlers` (two verbs), `accountTokenHandler`, `worldTicketHandler` (with `worldTicketName` and `namingReady`), `worldsHandlers` (ten verbs, and `working` and `idle`, which the quit reads). A handler takes `trusted: boolean` first and each value the page sent as `unknown`. | None to the channel. Each factory has a `describe` of its own in `bridgeHandlers.test.ts`, which calls the handler directly. |
-| `main` in `main.ts` | Each handler's construction from a literal of its dependencies, and one `ipcMain.handle` line for each channel (1.2). | The compiler checks the line's call of the handler against the handler's parameters. Nothing checks that a channel has a line, that the line calls that channel's handler, or that it asks `fromGame` or `fromLauncher` (1.4). |
+| `main` in `main.ts` | Each handler's construction from a literal of its dependencies, and one `ipcMain.handle` line for each channel (1.2). | The compiler checks the line's call of the handler against the handler's parameters, and it refuses a channel that `main.ts` imports and never reads (`noUnusedLocals`), so a line removed fails `just desktop-test` (tried). Nothing checks that a channel no file imports has a line, that a line calls its own channel's handler, or that it asks `fromGame` or `fromLauncher` (1.4). |
 | `client/src/platform/shellHost.ts` (a game-page verb only) | `ShellHost`: the four verbs as optional functions that answer `unknown`. `VERBS`: the four names. `readShellHost`: copies from the page global each name of `VERBS` that is an own function there. | None to `ShellBridge`: the two interfaces are in two packages and nothing compares their members. A name in `VERBS` that `ShellHost` lacks does not compile; a member of `ShellHost` that `VERBS` lacks compiles and is never read. `shellHost.test.ts` asserts the four names as literal lists. |
 
 A verb is written in four more places that the spec section does not count as layers:
@@ -37,7 +40,9 @@ A verb is written in four more places that the spec section does not count as la
   `Object.keys(__MR_SHELL_HOST__)` as `['accountToken', 'openExternal', 'saveFile']` once and
   `Object.keys(__MR_LAUNCHER__)` as `['openWorld', 'worlds', 'official']` twice under Electron,
   and `desktop/e2e/steam.spec.ts` reads the game page's as those three and `worldTicket` in a
-  build with world tickets. A member added to either preload's object changes at least one.
+  build with world tickets. A member added at the top level of either bridge changes at least
+  one, and a game-page verb changes one in each file. A member of `worlds`, `friends` or
+  `official` changes none.
 - **`docs/refactors/desktop-shells.md`**, whose sections 3.2 and 4 list the launcher's bridge as
   `openWorld` and the game page's as `openExternal` and `saveFile`: three of the seventeen.
 
@@ -76,13 +81,15 @@ registrations, 120 or more lines below.
 Each claim of the spec section holds at `2a8127b2`, with these differences and additions.
 
 - **`just ci` compiles and runs none of this.** Its `lint` step formats and lints
-  `desktop/**/*.ts` and nothing else of the gate reads `desktop/`'s TypeScript. `just
+  `desktop/**/*.ts`, its `security` step scans the files for secrets, and nothing of the gate
+  compiles or runs them. `just
   desktop-test` runs the TypeScript compiler over `desktop/electron/src`, `desktop/launcher/src`
   and `desktop/e2e`, then the unit tests; `just desktop-e2e electron` starts the built app. The
   hosted `desktop` job runs both. So "the compiler checks" in this plan means `just desktop-test`.
 - **Two of the seventeen registrations have no end-to-end test** (1.4): the section says the spec
   that calls a verb checks its registration, and for `worlds.friends.hosted` and
-  `worlds.friends.copyInvite` no spec was found that does.
+  `worlds.friends.copyInvite` no spec was found that does. The compiler refuses either line
+  removed all the same (1.1).
 - **A registration's listener takes whatever type its line writes.** Electron types the
   arguments as `any`, so the `: unknown` on each parameter is a convention: with `url: string` in
   the `openExternal` line the file still compiles (tried on a scratch copy).
@@ -145,7 +152,7 @@ window) hold for any shape that keeps those statements in `main`'s own run. What
 
 | Order inside `main` | Asserted by |
 | --- | --- |
-| The switches, Steam and the schemes before `app.whenReady()` | No spec. `steamFake.cjs` records nothing at `init`, and no spec reads a switch. Electron refuses `registerSchemesAsPrivileged` once the app is ready (its documentation; not run here), and every spec that loads a page would then fail. |
+| The switches, Steam and the schemes before `app.whenReady()` | No spec names the order. `steamFake.cjs` records nothing at `init`, and no spec reads a switch. By Electron's documentation (not run here) it refuses `registerSchemesAsPrivileged` once the app is ready, and every spec that loads a page would then fail. |
 | `worlds` built before the quit is wired | No spec, and no order of the two can be told apart: the handler reads `worlds` when the event fires. "[lpw-12.5] quitting the shell stops its host and removes the record" (`host.spec.ts`) asserts what the handler does. |
 | The three app events before the registrations | No spec. |
 | A handler built before its registration | The language, in two places: the world ticket's `if` reads `worldTicket` at once, and `officialServer` and `openPrivateWorld` take `worldBusy` as a value, so either `const` read above its statement throws at start. Every other listener reads its handler only when a call arrives, so its line could stand above the construction and nothing would tell. |
@@ -154,8 +161,9 @@ window) hold for any shape that keeps those statements in `main`'s own run. What
 | Inside the ready callback, everything before the first window | "the shell's session spell-checks in no language, so it fetches no dictionary" (`host.spec.ts`) reads the value once a game window is up, and "[lpw-11.2] the game page cannot open windows, leave its origin, get permissions, host a webview or download" (`shell.spec.ts`) probes a game window. Both would catch a step removed; neither would catch it made late. No spec probes the launcher window's hardening. |
 | The world-ticket channel unregistered in a build with no account service for worlds | No spec asks the channel. "[lpw-11.3] the game page is served under the world's policy and sees only the shell bridge" asserts that the page of such a build has no `worldTicket`, which is the preload's doing. |
 
-So every order inside `main` stays as it is by the rule for a restructure (no order of side
-effects changes), not because a spec would catch it.
+So no spec names an order inside `main`. One would be caught all the same, the schemes declared
+late. The others stay as they are by the rule for a restructure (no order of side effects
+changes), not because a spec would catch them.
 
 ### 1.5 The three verbs that are specced and not built
 
@@ -184,7 +192,7 @@ becomes the list a verb's author works down:
 
 | Concern | Written once, in | Electron's own part | Tauri's own part |
 | --- | --- | --- | --- |
-| A function a page calls | its name, arguments and answer in `desktop/launcher/src/bridge.ts`; for the game page also `ShellHost` and `VERBS` in `client/src/platform/shellHost.ts`, and the port that calls it; a check both shells make, in `shell-core` | a channel in `channels.ts`; a line of `gamePreload.ts` or `launcherPreload.ts` that passes on the arguments it names; a handler in `bridgeHandlers.ts` that is told whether its caller is its page; in `main`, its construction and its `ipcMain.handle` line behind `fromGame` or `fromLauncher`; the key list in `desktop/e2e/shell.spec.ts` | a function of `scripts/game.js` or `scripts/launcher.js`; a command in `src-tauri/src/main.rs` that asks `from_window`; its name in `COMMANDS` and in `generate_handler!`; its permission in the window's capability file |
+| A function a page calls | its name, arguments and answer in `desktop/launcher/src/bridge.ts`; for the game page also `ShellHost` and `VERBS` in `client/src/platform/shellHost.ts`, and the port that calls it; a check both shells make, in `shell-core` | a channel in `channels.ts`; a line of `gamePreload.ts` or `launcherPreload.ts` that passes on the arguments it names; a handler in `bridgeHandlers.ts` that is told whether its caller is its page; in `main`, its construction and its `ipcMain.handle` line behind `fromGame` or `fromLauncher`; for a member at the bridge's top level, the key lists in `desktop/e2e/shell.spec.ts` and, for the game page, `steam.spec.ts` | a function of `scripts/game.js` or `scripts/launcher.js`; a command in `src-tauri/src/main.rs` that asks `from_window`; its name in `COMMANDS` and in `generate_handler!`; its permission in the window's capability file |
 
 Sections 3.2 and 4 of that document list all seventeen functions by page. No file under
 `desktop/` or `client/` changes.
@@ -294,7 +302,9 @@ function main(): void {
   channel, so the worlds handlers cannot be built inside the launcher's part.
 - **No control flow is rewritten**, so no test is needed that does not exist. The two statements
   of the world ticket (the conditional construction and the `if`) stay two statements.
-- It adds no check: a channel with no line still compiles, and `ShellHost` is tied to nothing.
+- It adds no check: the compiler refuses what it refuses today (1.1), and `ShellHost` is tied to
+  nothing.
+- The chosen design keeps the quit's wiring a statement of `main`, without `holdQuit` (section 4).
 
 ### 2.3 (c) An interface change: a record of channels for each bridge, and `main` registers from an object checked against it
 
@@ -469,10 +479,11 @@ readonly worldTicket?: () => unknown;              // in ShellHost
 const VERBS = ['openExternal', 'saveFile', 'accountToken', 'worldTicket'] as const;
 ```
 
-Of the eight, the compiler demanded none: the member is optional, so the preload compiled
-without its line, and the channel compiled without its registration. Its unit tests are in
-`bridgeHandlers.test.ts` and `shellHost.test.ts`; "[rb-176.1]" in `steam.spec.ts` is what calls
-the registered channel.
+Of the eight, the compiler demanded none in turn: the member is optional, so the preload compiled
+without its line, and the channel's constant compiled with no file importing it. (Once `main.ts`
+imports a channel, it does not compile until the channel is registered, 1.1.) Its unit tests are in
+`bridgeHandlers.test.ts` and `shellHost.test.ts`; "[rb-176.1]" in `steam.spec.ts` is what calls the
+registered channel.
 
 | Shape | Sites | What is written, and what demands it |
 | --- | --- | --- |
@@ -563,7 +574,8 @@ with (c), each of the two records it is a member of names it as an exception in 
 ## 4. The judge's scores
 
 A `judge` that wrote none of the remedies scored the four from sections 1 to 3 and the code,
-before the sections below existed and without being told which the author preferred. The rubric
+before the sections below existed and without being told which the author preferred. (One search
+the judge ran printed lines of this file's sections 1.5 and 3.3, which name no choice.) The rubric
 was the four questions set for this plan, each scored 0 (no) to 3 (yes), with the tie-break set
 beforehand: between equal totals, the remedy that changes less code.
 
@@ -624,12 +636,13 @@ after the scores is (b), (a), (b) and (c), (c). No totals are equal, so the tie-
 used.
 
 **What would overturn the result.** The gap between (b) and (a) is one point, and it is question
-1's: (b)'s replays are 2, 1 and 2. Scored 1 overall, (b) ties with (a) and the tie-break picks (a),
-which changes less code. That follows if the keyboard verb is counted as the launcher leaves it,
-or if a verb of `worlds`, which ten of the seventeen are, is taken as the typical one. A factory
-of `bridgeHandlers.ts` that had an effect when called, or a call into Electron that moved in the
-built slice, would bring (b)'s question 4 down and (a) would win. Tests for the two registrations
-that have none would raise (c) to 8 and (b) and (c) to 9, still behind both.
+1's: (b)'s replays are 2, 1 and 2, which the judge rounded up. Scored 1 overall, (b) ties with (a)
+and the tie-break picks (a), which changes less code. That follows if the keyboard verb is counted
+as the launcher leaves it, or if a verb of `worlds`, which ten of the seventeen are, is taken as the
+typical one. A factory of `bridgeHandlers.ts` that had an effect when called, or a call into
+Electron that moved in the built slice, would bring (b)'s question 4 down and (a) would win. Tests
+for the two registrations that have none would raise (c) to 8 and (b) and (c) to 9, still behind
+both.
 
 Checked after the scores: each factory of `bridgeHandlers.ts` was read again, and each declares
 its state and returns its closures and calls no dependency while it is built.
@@ -640,6 +653,15 @@ lists are asserted four times, not three (1.1); once the launcher shares the key
 game page's verb is back at eight sites under (b) (3.3); a verb's two import-list edits were not
 counted, which favours (c) slightly (section 3); and the count is generous to
 `bridgeHandlers.ts`, the same for every remedy (section 3).
+
+**Corrections made after the scores, by review.** The judge read sections 1 to 3 without them.
+The compiler refuses a channel that `main.ts` imports and does not register, so a line removed
+is caught without a test (1.1, 1.3, 3.1): the tie remedy (c) adds is narrower than the judge was
+told, which bears against (c). A preload's line may name fewer arguments than its type, and a
+member written through a spread is not checked (1.1): no remedy changes either. Only a member at
+a bridge's top level changes a key list (1.1, 2.1). The gate's secret scan reads these files
+(1.3). One order inside `main` would be caught by the specs, though none names it (1.4). None of
+these favours a remedy that scored below (b).
 
 **One part dropped after the scores.** The sketch the judge scored (2.2) has a fifth part,
 `holdQuit`, with the quit's two flags as its locals. `stopping` and `stopped` are the only `let`
@@ -670,12 +692,13 @@ that sketch calls it (section 4). `main` is then 62 lines.
 ### 5.1 Module map
 
 No module is added and none changes what it imports. `desktop/electron/src/main.ts` stays the
-Electron app's composition root and the one file of the shell that no unit test imports.
+Electron app's composition root, and a file no unit test imports.
 
 ### 5.2 Who owns what
 
 No module-level binding of `main.ts` changes owner (`world`, `naming`, `clientFiles`,
-`pinnedSessions`, `launcherWindow`, `gameWindow`, `hosted`, `playing`, `quitting`, `creating`).
+`pinnedSessions`, `launcherWindow`, `gameWindow`, `hosted`, `playing`, `hasher`, `quitting`,
+`creating`).
 `main`'s fifteen locals:
 
 | Local of `main` today | After slice 1 |
@@ -696,8 +719,8 @@ owner, of the module's or of `main`'s.
 | --- | --- |
 | `main` | **Slice 1** reshapes it into the outline of 2.2. Its three opening runs and its three app events are left alone as statements (section 4). |
 | `bridge.ts` | Left alone. It is the first layer and the contract between a page and a shell; an optional member is how a shell that lacks a verb is typed. |
-| `channels.ts` | Left alone: seventeen constants, one for each function. The record that would tie a channel to its registration is remedy (c), which scored last. What checks that a channel has a registration stays the end-to-end test that calls the verb. |
-| `launcherPreload.ts`, `gamePreload.ts` | Left alone: each line passes on the arguments it names and nothing else, which is the boundary. |
+| `channels.ts` | Left alone: seventeen constants, one for each function. The record that would tie a channel to its registration is remedy (c), which scored last. What checks that a channel has a registration stays the compiler's error for an import never read, and the end-to-end test that calls the verb. |
+| `launcherPreload.ts`, `gamePreload.ts` | Left alone: each line passes on the arguments it names and nothing else, which is the boundary. What the compiler does not hold a line to (1.1) is a finding (section 9), and no remedy scored here changes it. |
 | `bridgeHandlers.ts` | Left alone: each factory already has one member for each verb, and a handler's checks are the boundary. `worldsHandlers` and its sibling factories are not lifted apart: their methods share closures (`inFlight`, `listed`, `closed`, `act`) that would then pass through every one. |
 | `shellHost.ts`: `ShellHost`, `VERBS` | Left alone (section 7 says why no type ties them to `ShellBridge`). |
 | `openListed`, `openHosted` | Left alone: a world's opening, not a verb. Each replayed commit added an option there, and each is one sequence. |
@@ -706,9 +729,10 @@ owner, of the module's or of `main`'s.
 
 ### 5.4 What the plan decides
 
-- **Which orders inside `main` a spec under `desktop/e2e/` asserts.** None (1.4). Two orders are
-  enforced by the language (`worldBusy` and `worldTicket` read at once) and one by Electron (the
-  schemes declared before the app is ready, by its documentation). Every order stays: slice 1
+- **Which orders inside `main` a spec under `desktop/e2e/` asserts.** None names one (1.4). One
+  would be caught all the same: by Electron's documentation the schemes declared late are
+  refused, and every spec that loads a page then fails. Of the orders handlers are built in, the
+  language enforces two (`worldBusy` and `worldTicket` are read at once). Every order stays: slice 1
   lifts each statement as it is and keeps each call into Electron in today's place. What moves is
   the construction of a handler past another verb's registration, and no factory acts when it is
   called.
@@ -732,15 +756,19 @@ owner, of the module's or of `main`'s.
 
 | The change | Where it is written |
 | --- | --- |
-| A verb of one page, whose handler nothing else reads | Its type in `bridge.ts`; for the game page also `ShellHost`, `VERBS` and the port that calls it. Its channel in `channels.ts`. Its line in that page's preload. Its handler's factory in `bridgeHandlers.ts`, or in a module of its own where it holds something of another module's (the Steam keyboard), told `trusted` first either way. In `gameBridge` or `launcherBridge`: its construction, and directly under it its `ipcMain.handle` line, which names what it passes on and asks that page's caller check. The key list in `desktop/e2e/shell.spec.ts`. |
-| A verb whose handler two pages share, or an app event reads | The handler is built in `main`'s outline and handed to each part that registers it, as `worlds` is. Each page has a channel and a line of its own. |
+| A verb of one page, whose handler nothing else reads | Its type in `bridge.ts`; for the game page also `ShellHost`, `VERBS` and the port that calls it. Its channel in `channels.ts`. Its line in that page's preload. Its handler's factory in `bridgeHandlers.ts`, or in a module of its own where it holds something of another module's (the Steam keyboard), told `trusted` first either way. In `gameBridge` or `launcherBridge`: its construction, and directly under it its `ipcMain.handle` line, which names what it passes on and asks that page's caller check. For a member at the bridge's top level, the key lists in `desktop/e2e/shell.spec.ts` and, for the game page, `desktop/e2e/steam.spec.ts`. |
+| A verb whose handler two pages share, or an app event reads | The handler is built in `main`'s outline and handed to each part that registers it, as `worlds` is. Each page has a channel and a line of its own. The same holds for a closure a second part comes to need, such as `worldBusy`. |
 | A verb of `worlds` | Its member in `worldsHandlers`, its dependencies in `listedWorlds`, its line in `launcherBridge`. |
-| A verb a preload answers itself (the overlay's state) | No line in either page's part. Its state is wired where it is produced, in the Steam run of `main`, and where a window is created (`openGame`, `openLauncher`). |
+| A verb a preload answers itself (the overlay's state) | No line in either page's part. Its state is wired where the main process produces it (for the overlay, the Steam run of `main`) and where a window is created (`openGame`, `openLauncher`). |
 | A verb some builds lack | As its spec says. The three specced verbs are present in every build and answer `false` or `unavailable`; the world ticket's channel stays unregistered where the build names no account service for worlds. |
 | Something that must happen before the app is ready | A statement of `main` above `listedWorlds()`, under a comment that says why it comes first. |
 | Something done once the app is ready | `openFirstWindow`. |
 | Something a quit waits for | The `before-quit` statement of `main`. |
+| Another app event | A statement of `main` beside the three. |
 | A third kind of window | A part of its own beside the two. |
+
+Slice 1 deletes this file. What stays is the decision's entry in `docs/DECISIONS.md` and the
+comment above each part.
 
 ## 6. Slices, in order
 
@@ -764,23 +792,46 @@ met on the way is reported, never fixed in the slice. It deletes its row, and wi
      registration, and the registrations are in today's order. The world ticket's two statements
      stay two. Every statement is lifted as it is. Confirm at merge: each of the four parts is a
      function in `main.ts` that `main` calls; `main` takes and returns nothing as at the base;
-     the file exports nothing as at the base; no other production file is in the diff.
-   - Tests. No control flow is rewritten, so no part needs a test shown failing. A tester works
-     first: it reads the parts against the table of 1.4, and adds one characterization test to
-     `desktop/e2e/friends.spec.ts` before the production edit, for the one registration no test
-     executes: with a world open to friends, "Copy invite" puts that world's invite on the
-     clipboard, read through the app's main process. The test passes at the base and is seen
-     failing once against a local removal of the `copyInvite` line that is never committed. The
-     suites that already reach `main` are the seven spec files that start the app (1.3). The gate
-     is `just desktop-test`, `just desktop-e2e electron` with no argument (the world-ticket build
-     first, then the plain one) and `just ci`.
+     the file exports nothing as at the base; no other production file is in the diff; this
+     plan's row and file are gone.
+   - Tests. None is added. No control flow is rewritten, so no part needs a test shown failing,
+     and every statement is lifted as it is, which `standards/testing-tdd.md` leaves to the
+     compiler and the suites that already reach the function. A tester still works first: it
+     reads the parts against the table of 1.4, and adds a test only for reshaped behaviour of a
+     protected category that no test reaches at any level. The two registrations with no
+     end-to-end test are not that: their handlers have unit tests, and the compiler refuses
+     either line removed. The suites that already reach `main` are the seven spec files that
+     start the app (1.3). The gate is `just desktop-test`, `just desktop-e2e electron` with no
+     argument (the world-ticket build first, then the plain one) and `just ci`.
    - Pins: none. No test reads `main.ts` as text, and no mutation run covers TypeScript.
-   - Touches: `desktop/electron/src/main.ts`, `desktop/e2e/friends.spec.ts` (the tester's one
-     test), `docs/DECISIONS.md` (the two sentences of this plan's entry that point at this file),
-     and this file. `ARCHITECTURE.md` names no statement of `main`.
+   - Touches: `desktop/electron/src/main.ts`, `docs/DECISIONS.md` (the two sentences of this
+     plan's entry that point at this file), and this file. `ARCHITECTURE.md` names no statement
+     of `main`.
    - Order: before the three specced verbs, so each lands on the outline (5.5); built after them
      it lifts their lines with the rest. It does not run beside another slice that edits
-     `main.ts` or `friends.spec.ts`.
+     `main.ts`.
+
+### 6.1 What the three specced verbs' contracts need
+
+The choice needs the keyboard verb's contract changed, and all three slices' file lists widened.
+These are edits to the harness's `M21b-3-steamworks-shell.spec.md`, which this repository does
+not hold; each is filed as a note for whoever sections those slices, and is owed before the
+slice it names is built.
+
+- **The game page's keyboard verb (sws-7).** Its handler is told `trusted` by its registration,
+  which stands behind `fromGame` in `gameBridge`; `steamKeyboard.ts` does not ask `senderIs`.
+  The refusal of a frame that is not its window's main frame is then shown as each built verb
+  shows it: by the handler's unit test with `trusted` false and by `senderIs`'s own tests. No
+  test asserts the line that joins the two, as for the seventeen (section 9).
+- **The launcher's keyboard verb (sws-8).** It has a channel of its own, so `channels.ts` joins
+  its files, and a line of its own behind `fromLauncher` in `launcherBridge`. The handler's
+  construction moves from `gameBridge` into `main`'s outline and is handed to both parts, which
+  is how one handler holds the one pending request.
+- **The key lists.** `overlayOpen` (sws-6) and both keyboard verbs are members at a bridge's top
+  level, so each slice's files gain `desktop/e2e/shell.spec.ts`, and the game page's two gain
+  `desktop/e2e/steam.spec.ts`.
+- **The overlay's state (sws-6)** needs no change of contract: it has no handler and no line in
+  either part (5.5).
 
 ## 7. What this plan does not offer
 
@@ -790,10 +841,10 @@ met on the way is reported, never fixed in the slice. It deletes its row, and wi
   none of the five slices that added a verb edited `desktop-shells.md`, which still lists three
   functions of seventeen. (That was found after the scoring; it counts against (a), so it does not
   change the order.) The game page's list is corrected by the overlay slice, which is told to.
-- **Remedy (c), the records, alone or with (b).** The tie is real, and its cost is where the
-  shell is weakest: a loop in the one file no unit test can import, replacing seventeen
-  statements of which two have no test, with an exception to write for the first verb a preload
-  answers itself.
+- **Remedy (c), the records, alone or with (b).** The tie is real and narrow: the compiler
+  already refuses a channel imported and not registered. Its cost is a loop and a mapped type in
+  a file no unit test imports, in place of seventeen statements that read at sight, with an
+  exception to write for the first verb a preload answers itself.
 - **A helper that hands a handler whatever the page sent**, or one that asks the caller check on
   every listener's behalf and hands on `trusted`. With the check taken out, a listener would only
   rename its arguments and the next author would pass the handler itself. The section fixes both.
@@ -816,24 +867,27 @@ met on the way is reported, never fixed in the slice. It deletes its row, and wi
   is (the shell types its answer; the client reads `unknown` and checks it), so only the names
   could be compared, and for one shell of two: the Tauri app's bridge is a script. A verb in one
   list and not the other already fails where it is used. The port that calls it does not compile
-  without the member of `ShellHost`; without the name in `VERBS` the port gets no function and the
-  verb's own tests fail; and the preload's object does not compile with a member `ShellBridge`
-  lacks. (Reasoned from the types; not tried.)
+  without the member of `ShellHost`; without the name in `VERBS` the port gets no function, and
+  the verb's tests that go through `readShellHost` fail; and the preload's object does not
+  compile with a member `ShellBridge` lacks, unless the member is written through a spread (1.1).
+  (Each tried on a scratch copy.)
 - **A test that reads `main.ts` or `channels.ts` as text** to count registrations. It would name
   code by where it lives, which `docs/refactors/test-pins.md` removes.
 - **The same reshaping for the Tauri app** (5.4).
-- **An edited assertion, a widened mock or a deleted test.** The slice needs none; it adds one
-  test.
+- **A new end-to-end test in the slice**, for `copyInvite` or for a caller check. A lift of
+  statements earns none under `standards/testing-tdd.md`; the gaps are findings (section 9).
+- **An edited assertion, a widened mock or a deleted test.** The slice needs none.
 - **A change to a result, an error value or an order of side effects.** The shape of section 6
   keeps each.
 
 ## 8. Earlier plans
 
-- **`docs/refactors/client-join.md`**, the first plan of this pass (decision "A connection's join
-  decision is a pure function in `net/joinGate.ts`; the connection reads the facts and carries
-  the answer out"). Followed: the rubric, its tie-break and the scoring before the choice; a
-  fourth sketch for two remedies together; one slice; a new test written by a tester before the
-  production edit; the row deletes the file. Different: there the outline scored last and was
+- **`docs/refactors/client-join.md`**, the plan made before this one under the same rules
+  (decision "A connection's join decision is a pure function in `net/joinGate.ts`; the connection
+  reads the facts and carries the answer out"). Followed: the rubric, its tie-break and the
+  scoring before the choice; a fourth sketch for two remedies together; one slice; the row
+  deletes the file. Different: that plan's slice adds tests and this one adds none, since it
+  rewrites no control flow. There the outline scored last and was
   called cosmetic splitting, because a part of the snapshot handler that takes what it reads
   takes most of the gate's bindings. Here the parts take two of fifteen locals between them, and
   the outline scored first. There the remedy pulled a decision out into a pure function with its
@@ -858,8 +912,9 @@ met on the way is reported, never fixed in the slice. It deletes its row, and wi
 
 ## 9. Not measured, and findings
 
-- Nothing of the chosen design was run. Sketch (b) was written out whole on a scratch copy and
-  compiled with `desktop/`'s compiler settings; it was not linted, built or started. Sketch (c)
+- Nothing of the chosen design was run. It and sketch (b) as scored were each written out whole
+  on a scratch copy and compiled with `desktop/`'s compiler settings; neither was linted, built
+  or started. Sketch (c)
   was compiled the same way, with four edits that it is meant to refuse. (b) and (c) together
   was not compiled.
 - "None found" for a test of `worlds.friends.hosted` and `worlds.friends.copyInvite` is a search
@@ -876,8 +931,9 @@ met on the way is reported, never fixed in the slice. It deletes its row, and wi
     overlay slice is told to add the game page's; nothing is told to add the launcher's.
   - The three specced verbs each add a member to an object whose keys `shell.spec.ts` or
     `steam.spec.ts` asserts, and none names those files (1.5).
-  - The keyboard verb as specced does not fit what the section fixes (section 4): it needs a
-    channel and a registration for each page, a handler told `trusted`, and `channels.ts` among
-    the launcher slice's files.
+  - The keyboard verb as specced does not fit what the section fixes (section 4, 6.1).
+  - A preload's line that names fewer arguments than its type compiles, so a dropped argument is
+    caught only by that verb's tests, and a member written through a spread is not checked
+    against the bridge type (1.1).
   - In the Tauri app nothing compares `COMMANDS` with the list in `generate_handler!` (1.3).
   - The `: unknown` on a listener's parameters is kept by hand (1.3).
