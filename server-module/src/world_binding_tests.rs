@@ -7495,6 +7495,7 @@ mod character_owner {
                 tile_y: 9,
                 facing: game_core::Direction::West,
                 ready_at_ms: 0,
+                tile_slot_start_ms: 0,
             }),
             Source::PlayerHandle => chars.handles.seed(&PlayerHandle {
                 owner_identity: who,
@@ -8957,6 +8958,7 @@ mod character_owner {
                 run_open: false,
                 event_debt: 0,
                 event_debt_at_ms: 0,
+                tile_slot_start_ms: 0,
             }
         }
 
@@ -9465,6 +9467,7 @@ mod character_owner {
                     tile_y: 3,
                     facing: game_core::Direction::West,
                     ready_at_ms: 0,
+                    tile_slot_start_ms: 0,
                 },
             );
             put(

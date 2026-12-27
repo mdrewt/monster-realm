@@ -2334,6 +2334,7 @@ fn enqueue_move_without_a_party_reads_no_trade_offer_index_wr261204_x3() {
         run_open: false,
         event_debt: 0,
         event_debt_at_ms: 0,
+        tile_slot_start_ms: 0,
     });
     players.seed(&crate::schema::Player {
         identity: me,
@@ -3343,6 +3344,260 @@ fn characters_in_interact_range_treats_a_missing_player_or_character_as_out_of_r
         !characters_in_interact_range(&ctx, a, a),
         "a player with no character row is out of range even of itself"
     );
+}
+
+// --- a character whose tile is ahead of the present -------------------------------
+
+/// The server time the tile-time tests read at.
+const TILE_NOW: i64 = 1_750_000_000_000;
+
+/// The `move_intent` row of `entity_id` on (2, 1): its tile changed in a slot starting at
+/// `tile_at`, its latest slot, of kind `kind`, starts at `slot_at`; it owes no effect.
+fn tile_intent(
+    entity_id: u64,
+    tile_at: i64,
+    slot_at: i64,
+    kind: game_core::MoveKind,
+) -> crate::schema::MoveIntent {
+    crate::schema::MoveIntent {
+        entity_id,
+        last_input_seq: 0,
+        lock_allowance: 0,
+        pending_relocation: None,
+        held: None,
+        held_until_ms: 0,
+        pos: Some(game_core::TilePos { x: 2, y: 1 }),
+        zone_id: 0,
+        facing: game_core::Direction::East,
+        action: game_core::ActionState::Idle,
+        slot_start_ms: slot_at,
+        slot_dur_ms: kind.dur_ms(),
+        prev_kind: Some(kind),
+        stepped_since_press: false,
+        pending_effect: None,
+        prev_slot_start_ms: slot_at,
+        run_open: false,
+        event_debt: 0,
+        event_debt_at_ms: 0,
+        tile_slot_start_ms: tile_at,
+    }
+}
+
+const TILE_TURN: game_core::MoveKind = game_core::MoveKind::Turn(game_core::Direction::East);
+
+/// The standing of a character whose private row is `intent`, its `character` row at rest.
+fn tile_standing(intent: &crate::schema::MoveIntent) -> crate::guards::Standing {
+    crate::guards::standing(&ts6b2_character(intent.entity_id, 0, 2, 1), Some(intent))
+}
+
+/// After a step, step, turn, turn chain the tile is early until the second step's slot starts
+/// within 150 ms, while the turns behind it are still ahead.
+#[test]
+fn an_unarrived_step_with_two_turns_after_it_is_early_until_its_lead_rb171_c2_1() {
+    let stands = tile_standing(&tile_intent(1, TILE_NOW + 200, TILE_NOW + 550, TILE_TURN));
+    for (now, want) in [(TILE_NOW + 49, true), (TILE_NOW + 50, false)] {
+        assert_eq!(stands.tile_is_early(now), want, "at {now}");
+        assert!(stands.is_moving(now), "at {now}: the latest slot is ahead");
+    }
+}
+
+/// Turns, bumps and jumps in place ahead of the present leave a tile reached long ago, or one
+/// with no time on record, not early.
+#[test]
+fn moves_on_one_tile_do_not_make_the_tile_early_rb171_c2_1() {
+    use game_core::{Direction, MoveKind};
+    for kind in [TILE_TURN, MoveKind::Bump(Direction::East), MoveKind::Jump] {
+        for tile_at in [0, TILE_NOW - 60_000] {
+            let stands = tile_standing(&tile_intent(1, tile_at, TILE_NOW + 450, kind));
+            assert!(
+                stands.is_moving(TILE_NOW),
+                "PRECONDITION: {kind:?}: the latest slot is ahead"
+            );
+            assert!(
+                !stands.tile_is_early(TILE_NOW),
+                "{kind:?}, tile changed at {tile_at}"
+            );
+        }
+    }
+}
+
+/// A tile slot starting 150 ms after now is not early and one starting 151 ms after is, whether
+/// it is the latest slot or a turn follows it.
+#[test]
+fn a_tile_is_early_from_151_ms_ahead_rb171_c2_1() {
+    let step = game_core::MoveKind::Step(game_core::Direction::East);
+    for (lead, want) in [(150, false), (151, true)] {
+        let at = TILE_NOW + lead;
+        for (slot_at, kind) in [(at, step), (at + 200, TILE_TURN)] {
+            assert_eq!(
+                tile_standing(&tile_intent(1, at, slot_at, kind)).tile_is_early(TILE_NOW),
+                want,
+                "tile slot {lead} ms ahead, then {kind:?}"
+            );
+        }
+    }
+}
+
+/// A warp or an encounter countdown still owed makes the tile early however long ago it changed.
+#[test]
+fn an_owed_effect_makes_the_tile_early_rb171_c2_1() {
+    use crate::schema::{EffectKind, MoveIntent, PendingEffect};
+    let past = TILE_NOW - 60_000;
+    let rested = || tile_intent(1, past, past, TILE_TURN);
+    assert!(
+        !tile_standing(&rested()).tile_is_early(TILE_NOW),
+        "control: no effect owed"
+    );
+    for kind in [EffectKind::Warp, EffectKind::Encounter] {
+        let owing = MoveIntent {
+            pending_effect: Some(PendingEffect {
+                kind,
+                due_ms: past,
+                slot_ms: past,
+            }),
+            ..rested()
+        };
+        assert!(tile_standing(&owing).tile_is_early(TILE_NOW), "{kind:?}");
+    }
+}
+
+/// A character with no walk state is judged on its `character` row's move start; the tile time
+/// of an intent row that holds no tile is not read.
+#[test]
+fn with_no_walk_state_the_tile_time_is_the_character_rows_rb171_c2_1() {
+    use crate::guards::standing;
+    use crate::schema::{Character, MoveIntent};
+    for (lead, unread_tile_at, want) in [(150, TILE_NOW + 400, false), (151, 1, true)] {
+        let ch = Character {
+            move_started_at_ms: TILE_NOW + lead,
+            ..ts6b2_character(1, 0, 2, 1)
+        };
+        let unseeded = MoveIntent {
+            pos: None,
+            ..tile_intent(1, unread_tile_at, unread_tile_at, TILE_TURN)
+        };
+        for (label, intent) in [("no row", None), ("a row with no tile", Some(&unseeded))] {
+            let stands = standing(&ch, intent);
+            assert_eq!(
+                stands.tile_slot_start_ms,
+                TILE_NOW + lead,
+                "{label}: the character row's move start"
+            );
+            assert_eq!(
+                stands.tile_is_early(TILE_NOW),
+                want,
+                "{label}: {lead} ms ahead"
+            );
+        }
+    }
+}
+
+/// A standing read from the walk state carries the intent row's tile time, not its latest slot's
+/// start or the `character` row's move start.
+#[test]
+fn a_standing_carries_the_intent_rows_tile_time_rb171_c2_1() {
+    let ch = crate::schema::Character {
+        move_started_at_ms: TILE_NOW + 33,
+        ..ts6b2_character(1, 0, 2, 1)
+    };
+    let intent = tile_intent(1, TILE_NOW + 11, TILE_NOW + 22, TILE_TURN);
+    assert_eq!(
+        crate::guards::standing(&ch, Some(&intent)).tile_slot_start_ms,
+        TILE_NOW + 11
+    );
+}
+
+/// A pair is early when either player's tile is, whichever argument it is; two players turning
+/// on their tiles are not; a player with no `player` row or no `character` row is not early.
+#[test]
+fn either_tile_is_early_reads_both_players_tile_times_rb171_c2_1() {
+    use crate::guards::{either_tile_is_early, standing_of};
+    use crate::schema::{Character, MoveIntent, Player};
+    let fx = crate::native_host_tests::fixture();
+    let players = fx.table::<Player>("player", "identity", |r| r.identity);
+    let chars = fx.table_keyed::<Character, u64>("character", "entity_id", |r| r.entity_id);
+    let intents = fx.table_keyed::<MoveIntent, u64>("move_intent", "entity_id", |r| r.entity_id);
+    let (a, b) = (ts0b_id(0x71), ts0b_id(0x72));
+    let (a_entity, b_entity) = (71u64, 72u64);
+    let set_tile_time = |entity_id: u64, tile_at: i64| {
+        intents.remove(entity_id);
+        // The second turn behind a step that starts 151 ms ahead.
+        intents.seed(&tile_intent(entity_id, tile_at, TILE_NOW + 501, TILE_TURN));
+    };
+    for (who, entity_id) in [(a, a_entity), (b, b_entity)] {
+        players.seed(&ts6b2_player(who, entity_id));
+        chars.seed(&ts6b2_character(entity_id, 0, 2, 1));
+        set_tile_time(entity_id, 0);
+    }
+    let ctx = fx.ctx_at(spacetimedb::Timestamp::from_micros_since_unix_epoch(
+        TILE_NOW * 1_000,
+    ));
+
+    for who in [a, b] {
+        assert!(
+            standing_of(&ctx, who).is_some_and(|stands| stands.is_moving(TILE_NOW)),
+            "PRECONDITION: the latest slot of each is ahead"
+        );
+    }
+    assert!(!either_tile_is_early(&ctx, a, b), "both turn in place");
+
+    set_tile_time(a_entity, TILE_NOW + 151);
+    assert!(either_tile_is_early(&ctx, a, b), "only a's tile is early");
+    set_tile_time(a_entity, 0);
+    set_tile_time(b_entity, TILE_NOW + 151);
+    assert!(either_tile_is_early(&ctx, a, b), "only b's tile is early");
+
+    assert_eq!(chars.remove(b_entity), 1, "fixture: b's character row");
+    assert!(
+        !either_tile_is_early(&ctx, a, b),
+        "b has no character row: not early"
+    );
+    chars.seed(&ts6b2_character(b_entity, 0, 2, 1));
+    assert!(
+        either_tile_is_early(&ctx, a, b),
+        "control: b's character row is back"
+    );
+    assert_eq!(players.remove(b), 1, "fixture: b's player row");
+    assert!(
+        !either_tile_is_early(&ctx, a, b),
+        "b has no player row: not early"
+    );
+}
+
+/// A caller's own reach is judged on its latest slot: a turn that starts more than 150 ms ahead
+/// refuses it "moving" though its tile changed long ago, and one 150 ms ahead does not.
+#[test]
+fn a_callers_own_reach_is_judged_on_its_latest_slot_rb171_c2_1() {
+    use crate::guards::{standing_for_reach, ERR_MOVING};
+    use crate::schema::{Character, MoveIntent, Player};
+    let fx = crate::native_host_tests::fixture();
+    let players = fx.table::<Player>("player", "identity", |r| r.identity);
+    let chars = fx.table_keyed::<Character, u64>("character", "entity_id", |r| r.entity_id);
+    let intents = fx.table_keyed::<MoveIntent, u64>("move_intent", "entity_id", |r| r.entity_id);
+    let (who, entity_id) = (ts0b_id(0x73), 73u64);
+    players.seed(&ts6b2_player(who, entity_id));
+    chars.seed(&ts6b2_character(entity_id, 0, 2, 1));
+    let ctx = fx.ctx_at(spacetimedb::Timestamp::from_micros_since_unix_epoch(
+        TILE_NOW * 1_000,
+    ));
+    for (lead, want) in [
+        (150, Ok(true)),
+        (151, Err(ERR_MOVING.to_string())),
+        (450, Err(ERR_MOVING.to_string())),
+    ] {
+        intents.remove(entity_id);
+        intents.seed(&tile_intent(
+            entity_id,
+            TILE_NOW - 60_000,
+            TILE_NOW + lead,
+            TILE_TURN,
+        ));
+        assert_eq!(
+            standing_for_reach(&ctx, "buy", who).map(|stands| stands.is_some()),
+            want,
+            "the latest turn starts {lead} ms ahead"
+        );
+    }
 }
 
 /// `release_move` refuses a deletion-gated caller (the positive control is Ok: no player row).

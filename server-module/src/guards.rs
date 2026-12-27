@@ -270,15 +270,30 @@ pub(crate) struct Standing {
     effect_pending: bool,
     /// When the latest slot ends, in server ms; 0 when the position is the published row's.
     pub ready_at_ms: i64,
+    /// The start of the slot of the latest move that changed the tile, in server ms
+    /// (`MoveIntent::tile_slot_start_ms`); the published row's `move_started_at_ms` when the
+    /// position is that row's.
+    pub tile_slot_start_ms: i64,
 }
 
 impl Standing {
-    /// Whether the character is ahead of the present at `now`: its latest slot starts more than
-    /// `EFFECT_LEAD_MS` after `now`, or its latest step owes an effect (a warp or an encounter
-    /// countdown, until a tick or an input runs it). A range-gated action is
-    /// refused `"moving"` then, so nothing acts on a tile further ahead than a door may.
+    /// Whether the character is ahead of the present at `now`: its latest slot, of any kind,
+    /// starts more than `EFFECT_LEAD_MS` after `now`, or its latest step owes an effect (a warp
+    /// or an encounter countdown, until a tick or an input runs it). The character's own reach
+    /// is refused `"moving"` then (`standing_for_reach`).
     pub(crate) fn is_moving(&self, now: i64) -> bool {
         self.effect_pending || effect_is_early(self.slot_start_ms, now)
+    }
+
+    /// Whether the character's tile is ahead of the present at `now`: the latest move that
+    /// changed its tile starts more than `EFFECT_LEAD_MS` after `now`, or its latest step owes
+    /// an effect. Turns, bumps and jumps in place after that move do not count, however far
+    /// ahead their slots run. Another player's action on the character is refused `"moving"`
+    /// then (`either_tile_is_early`), and the tick keeps its conversation with an NPC of its
+    /// zone (`movement::conversation_is_live`), so nothing acts on a tile further ahead than a
+    /// door may.
+    pub(crate) fn tile_is_early(&self, now: i64) -> bool {
+        self.effect_pending || effect_is_early(self.tile_slot_start_ms, now)
     }
 }
 
@@ -295,6 +310,7 @@ pub(crate) fn standing(ch: &Character, intent: Option<&MoveIntent>) -> Standing 
             slot_start_ms: intent.slot_start_ms,
             effect_pending: intent.pending_effect.is_some(),
             ready_at_ms: intent.slot_start_ms.saturating_add(intent.slot_dur_ms),
+            tile_slot_start_ms: intent.tile_slot_start_ms,
         },
         None => Standing {
             zone_id: ch.zone_id,
@@ -303,6 +319,7 @@ pub(crate) fn standing(ch: &Character, intent: Option<&MoveIntent>) -> Standing 
             slot_start_ms: ch.move_started_at_ms,
             effect_pending: false,
             ready_at_ms: 0,
+            tile_slot_start_ms: ch.move_started_at_ms,
         },
     }
 }
@@ -339,14 +356,15 @@ pub(crate) fn standing_for_reach(
 /// The reason a range-gated action is refused while a party to it is moving.
 pub(crate) const ERR_MOVING: &str = "moving";
 
-/// True when the character of player `a` or of player `b` is ahead of the present
-/// (`Standing::is_moving`). An action that needs the two together is refused `"moving"` then,
-/// ahead of its range check.
-pub(crate) fn either_is_moving(ctx: &ReducerContext, a: Identity, b: Identity) -> bool {
+/// True when the tile of player `a`'s character or of player `b`'s is ahead of the present
+/// (`Standing::tile_is_early`). An action that needs the two together is refused `"moving"`
+/// then, after its range check: a caller out of range gets the range refusal whatever either
+/// walk is doing.
+pub(crate) fn either_tile_is_early(ctx: &ReducerContext, a: Identity, b: Identity) -> bool {
     let now = crate::marshal::now_ms(ctx);
     [a, b]
         .into_iter()
-        .any(|who| standing_of(ctx, who).is_some_and(|stands| stands.is_moving(now)))
+        .any(|who| standing_of(ctx, who).is_some_and(|stands| stands.tile_is_early(now)))
 }
 
 /// True when the characters of players `a` and `b` are within interact range of each

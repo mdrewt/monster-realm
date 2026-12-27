@@ -25,7 +25,7 @@
 
 use crate::battle::{write_back_battle_results, write_back_party_hp};
 use crate::guards::{
-    characters_in_interact_range, check_monster_in_party, check_party_size, either_is_moving,
+    characters_in_interact_range, check_monster_in_party, check_party_size, either_tile_is_early,
     is_in_ongoing_battle, log_reject, reject_if_monster_locked, ERR_MOVING,
 };
 use crate::marshal::now_ms;
@@ -463,8 +463,9 @@ const ERR_OUT_OF_RANGE: &str = "that player is not close enough to challenge";
 /// 2. Cannot challenge self.
 /// 3. Target must be joined and online.
 ///    3a. Both characters stand within interact range (one refusal for another zone, too
-///    far and a missing character). Sending only: accepting, declining and cancelling a
-///    challenge have no range rule.
+///    far and a missing character), and then neither character's tile is ahead of the
+///    present (`guards::either_tile_is_early`, refused `"moving"`). Sending only: accepting,
+///    declining and cancelling a challenge have no range rule.
 ///    3b. Both parties hold a full account (ranked-only, issue #307).
 /// 4. Party size within bounds (1..=MAX_PARTY_SIZE).
 /// 5. Caller not already in an ongoing battle (either role).
@@ -520,16 +521,18 @@ pub fn challenge_pvp(
     // answers from the target's account, battles or challenges, so those answer only a
     // caller within interact range of the target; a caller out of range learns guard 3 and
     // no more.
-    // A party ahead of the present is refused as moving: range is judged on where each stands
-    // for the server, never on a tile a walk has not reached.
-    if either_is_moving(ctx, me, target) {
-        log_reject("challenge_pvp", me, ERR_MOVING);
-        return Err(ERR_MOVING.to_string());
-    }
+    // Range is judged on where each stands for the server, and first: a caller out of range
+    // gets this refusal whatever either walk is doing. In range, a party whose tile is ahead
+    // of the present is refused as moving, so no challenge opens on a tile a walk has not
+    // reached.
     if !characters_in_interact_range(ctx, me, target) {
         let e = ERR_OUT_OF_RANGE.to_string();
         log_reject("challenge_pvp", me, &e);
         return Err(e);
+    }
+    if either_tile_is_early(ctx, me, target) {
+        log_reject("challenge_pvp", me, ERR_MOVING);
+        return Err(ERR_MOVING.to_string());
     }
 
     // Guard 3b: ranked play requires a full account —
