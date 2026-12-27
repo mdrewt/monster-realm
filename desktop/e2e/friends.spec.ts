@@ -800,6 +800,63 @@ test.afterAll(() => {
 
 // --- Tests ----------------------------------------------------------------------------------
 
+test('a quit that was not forced and leaves nothing is no fault, however the app ended [rb-178.2]', () => {
+  expect(quitFault({ ms: 895, code: 0, signal: null, forced: false }, [])).toBeUndefined();
+  const before = { ms: undefined, code: null, signal: 'SIGKILL', forced: false } as const;
+  expect(quitFault(before, []), 'ended before the quit was asked for').toBeUndefined();
+});
+
+test('a forced quit that leaves nothing is a fault with its time and signal [rb-178.2]', () => {
+  const fault = quitFault({ ms: 20_013, code: null, signal: 'SIGKILL', forced: true }, []);
+  expect(fault).toContain('20013 ms');
+  expect(fault).toContain('SIGKILL');
+  expect(fault).toContain('ended by force');
+  expect(fault, 'it has no exit code').not.toContain('exit code');
+});
+
+test('a quit that leaves processes is a fault with each one, its time and its exit code [rb-178.2]', () => {
+  const left = [
+    { pid: 40_211, kind: 'renderer', parent: 40_100 },
+    { pid: 40_222, kind: 'spacetimedb-standalone', parent: 1 },
+  ];
+  const fault = quitFault({ ms: 895, code: 0, signal: null, forced: false }, left);
+  expect(fault).toContain('895 ms');
+  expect(fault).toContain('exit code 0');
+  expect(fault, 'the test did not force it').not.toContain('ended by force');
+  for (const { pid, kind, parent } of left) {
+    expect(fault).toContain(String(pid));
+    expect(fault).toContain(kind);
+    expect(fault).toMatch(new RegExp(`parent ${parent}\\b`));
+  }
+});
+
+test('a forced quit that leaves a process is a fault with both [rb-178.2]', () => {
+  const left = [{ pid: 40_222, kind: 'spacetimedb-standalone', parent: 1 }];
+  const fault = quitFault({ ms: 20_013, code: null, signal: 'SIGKILL', forced: true }, left);
+  expect(fault).toContain('ended by force');
+  expect(fault).toContain('40222');
+  expect(fault).toContain('spacetimedb-standalone');
+});
+
+test('the kind of a process is read from its command line, joined or not [rb-178.2]', () => {
+  const network = 'network.mojom.NetworkService';
+  const kinds: readonly (readonly [args: readonly string[], kind: string])[] = [
+    [['/x/electron --type=renderer --user-data-dir=/tmp/a', ''], 'renderer'],
+    [['/x/electron', '--type=renderer', '--user-data-dir=/tmp/a', ''], 'renderer'],
+    [
+      [`/x/electron --type=utility --utility-sub-type=${network} --lang=en-US`, ''],
+      `utility ${network}`,
+    ],
+    [
+      ['/x/electron', '--type=utility', `--utility-sub-type=${network}`, '--lang=en-US', ''],
+      `utility ${network}`,
+    ],
+    [['/x/host/spacetimedb-standalone', 'start', '--data-dir', '/a', ''], 'spacetimedb-standalone'],
+    [['/x/electron', '/y/main.cjs', '--user-data-dir=/tmp/a', ''], 'electron'],
+  ];
+  for (const [args, kind] of kinds) expect(kindOf(args), args.join(' ')).toBe(kind);
+});
+
 test.describe('a world not open to friends', () => {
   test.describe.configure({ mode: 'serial' });
   let made: Host | undefined;
@@ -1068,22 +1125,19 @@ test.describe('a world open to friends under Open', () => {
     const spki = Buffer.from(worldFingerprint(world), 'hex').toString('base64');
     writeFileSync(main, browserMain(spki));
     const browser = await launch(main, freshDir('browser-data'));
-    try {
-      const page = await browser.app.firstWindow();
-      const origin = `https://${lan.address}:${lan.port}`;
-      const failed: string[] = [];
-      page.on('requestfailed', (request) => {
-        const why = request.failure()?.errorText ?? '';
-        if (request.url().startsWith(`${origin}/`) && why !== 'net::ERR_ABORTED') {
-          failed.push(`${request.url()}: ${why}`);
-        }
-      });
-      await page.goto(`${origin}/`);
-      expect(known, 'a new player').not.toContain(await joinedIdentity(world, known));
-      expect(failed, 'files of the page that did not load').toEqual([]);
-    } finally {
-      await quitApp(browser);
-    }
+    const page = await browser.app.firstWindow();
+    const origin = `https://${lan.address}:${lan.port}`;
+    const failed: string[] = [];
+    page.on('requestfailed', (request) => {
+      const why = request.failure()?.errorText ?? '';
+      if (request.url().startsWith(`${origin}/`) && why !== 'net::ERR_ABORTED') {
+        failed.push(`${request.url()}: ${why}`);
+      }
+    });
+    await page.goto(`${origin}/`);
+    expect(known, 'a new player').not.toContain(await joinedIdentity(world, known));
+    expect(failed, 'files of the page that did not load').toEqual([]);
+    await quit(browser);
   });
 
   test('[lpw-14.3] of forty upgrades at once from one address four are carried, and their places are free once they close', async () => {
@@ -1584,34 +1638,46 @@ test.describe('a world last played on a newer build', () => {
     const { running: killed, world } = await hostWithWorld('Fern Hollow');
     const [orphan] = processesHolding(world.data);
     if (orphan === undefined) throw new Error('PRECONDITION: the played world has no host');
-    killed.main.kill('SIGKILL');
-    await expect
-      .poll(() => hasExited(killed.main), { message: 'the killed shell ends', timeout: GONE_MS })
-      .toBe(true);
-    await hold(() => {
-      expect(processesHolding(world.data), 'PRECONDITION: its host outlives it').toEqual([orphan]);
-    });
-    // Only a shell writes `state.json`, and there is none now.
-    recordNewerBuild(world);
-    const hostRecord = join(world.dir, 'host.json');
-    expect(
-      JSON.parse(readFileSync(hostRecord, 'utf8')),
-      'PRECONDITION: the record names the leftover host',
-    ).toMatchObject({ pid: orphan });
-    // All but `data/`, which the running host writes.
-    const besideData = (): Record<string, unknown> => ({
-      names: namesIn(world.dir),
-      host: readFileSync(hostRecord, 'utf8'),
-      state: readFileSync(join(world.dir, 'state.json'), 'utf8'),
-      tls: snapshot(join(world.dir, 'tls')),
-    });
-    const before = besideData();
+    try {
+      killed.main.kill('SIGKILL');
+      await expect
+        .poll(() => hasExited(killed.main), { message: 'the killed shell ends', timeout: GONE_MS })
+        .toBe(true);
+      await hold(() => {
+        const hosts = processesHolding(world.data);
+        expect(hosts, 'PRECONDITION: its host outlives it').toEqual([orphan]);
+      });
+      // Only a shell writes `state.json`, and there is none now.
+      recordNewerBuild(world);
+      const hostRecord = join(world.dir, 'host.json');
+      expect(
+        JSON.parse(readFileSync(hostRecord, 'utf8')),
+        'PRECONDITION: the record names the leftover host',
+      ).toMatchObject({ pid: orphan });
+      // All but `data/`, which the running host writes.
+      const besideData = (): Record<string, unknown> => ({
+        names: namesIn(world.dir),
+        host: readFileSync(hostRecord, 'utf8'),
+        state: readFileSync(join(world.dir, 'state.json'), 'utf8'),
+        tls: snapshot(join(world.dir, 'tls')),
+      });
+      const before = besideData();
 
-    const running = await refusedFromPanel(killed.userDataDir, world);
-    await hold(() => {
-      expect(processesHolding(world.data), 'the leftover host alone').toEqual([orphan]);
-      expect(besideData(), "the world's records").toEqual(before);
-      expect(gamePages(running).length, 'game windows').toBe(0);
-    });
+      const running = await refusedFromPanel(killed.userDataDir, world);
+      await hold(() => {
+        expect(processesHolding(world.data), 'the leftover host alone').toEqual([orphan]);
+        expect(besideData(), "the world's records").toEqual(before);
+        expect(gamePages(running).length, 'game windows').toBe(0);
+      });
+    } finally {
+      // Left on purpose, so ended here: the group's cleanup fails on a process a quit left.
+      if (processesHolding(world.data).includes(orphan)) process.kill(orphan, 'SIGKILL');
+      await expect
+        .poll(() => processesHolding(world.data), {
+          message: 'the leftover host is gone',
+          timeout: GONE_MS,
+        })
+        .not.toContain(orphan);
+    }
   });
 });
