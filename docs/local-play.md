@@ -426,8 +426,9 @@ half a second later. The published binary, put in a copy of the package and load
 lists ten, `init` throws, and the process dies of `SIGABRT` inside the pump.
 `just desktop-e2e electron` then passed with this build in the package (181 tests, no Steam client).
 No test in that run looks at whether the binding loaded: the app starts without Steam when it does
-not, and one spec starts it with a stand-in. That run registered no callback; the app registers it after every start of Steam (`desktop/electron/src/steam.ts`). On Windows the
-build and the same load run in CI (`steam-binding`); this build was not run on the Windows host.
+not, and one spec starts it with a stand-in. That run registered no callback; the app registers
+it after every start of Steam (`desktop/electron/src/steam.ts`). On Windows the build and the same
+load run in CI (`steam-binding`); the file CI builds was not run on the Windows host.
 
 **One start per binding** (o01). After a click in the page and one letter, the right arrow is
 pressed and held; Shift+Tab opens the overlay; the arrow is released while it is open; Shift+Tab
@@ -517,9 +518,9 @@ was not measured. In the Electron probe the case did not arise (i04, one start e
 Published, the Hardened and the Own binding): 0.8 s after Steam was told to shut down, the page got
 `pagehide` and the probe quit with exit code 0, before any second start could be made. The probe has
 one window and quits when it closes; what closed it was not recorded. The app is wired otherwise: it
-opens the launcher when a game window closes, and holds its quit while a hosted world stops. So
-whether the app outlives an orderly shutdown of Steam, and then reaches the abort above, was not
-measured; nor was Steam ended by force.
+opens the launcher when a game window closes, and holds its quit while a hosted world stops. The
+app with the Hardened build outlives an orderly shutdown of Steam and the next sign-in ("The
+overlay opening in the app"); Steam ended by force was not measured.
 
 **What the page gets** is what the earlier record says, with two additions. Shift+Tab reaches the
 page as `keydown` for Shift and a `keypress` for Tab with no `keydown`: Steam takes the Tab key and
@@ -537,6 +538,96 @@ callback still arrives when the app's main process is busy for longer than a fra
 messages survive another Steam client version: they are nothing Valve documents. A physical
 keyboard or mouse. Each row of the table is one start per binding, with three openings and three
 closings in it.
+
+### The overlay opening in the app
+
+Measured on 2026-12-27 on the same Windows host, under the same Steam client (`steam.exe`
+11.36.18.21), signed in, with app id 480 in `steam_appid.txt` and every start made outside Steam.
+What ran is the Electron app itself, built at `2017b9aa` with `just desktop-build open_join` and
+laid out as `scripts/shell-compare/package-electron.mjs` lays it out. Two of its files are not that
+build's: the binding's native module is the Hardened build of the section above, made on that host
+from the project's patch (the file CI builds for Windows from the same patch was not the one run),
+and the host program is `spacetimedb-standalone.exe` 2.16.1 from that release's Windows archive.
+The app made a new world and hosted it there. Every key was a key event of Windows (`SendInput`),
+sent only while the window in front was the app's, the arrows with the extended-key flag, so the
+page reads `code: "ArrowRight"`. The character's tile was read from the world's own host every
+40 ms. Each page kept its own log of key events and, per animation frame, of each change of
+`overlayOpen()` and of `document.hasFocus()`. The method is in section 7 ("The overlay in the
+app").
+
+**One start in which the overlay is opened, closed and opened again** (a04). The row the character
+starts on is eight tiles long, x 1 to 8: it was walked to both ends first. Walking, the tile
+changes about every 200 ms (186 to 231 ms over fifteen steps).
+
+| Step | What was read |
+| --- | --- |
+| The right arrow goes down at tile 1 | The character walks east |
+| Shift+Tab, the arrow still down | The page got `keydown` for Shift and none for Tab. `overlayOpen()` answered `true` 91 ms after that Shift. The tile had changed to 2 94 ms before; it changed once more, to 3, 105 ms after, which is the step already under way by the walk's cadence, and then stayed at 3 with five free tiles ahead. The capture of the window differs from the one before by 62.96 (the overlay is drawn). The page kept the focus: `document.hasFocus()` `true`, 145 frames in a second |
+| The arrow sent ten more times with no release between, as a held key repeats | None reached the page. Tile 3 |
+| Shift+Tab | `overlayOpen()` answered `false` 93 ms after the first of its four events was sent, then the page got `keyup` for Tab and for Shift. The capture differs from the first by 0.24 |
+| The arrow sent fifteen more times with no release | The page got fifteen `keydown` events with `repeat`. Tile 3 |
+| The arrow let go and pressed again | The character walks: tile 4 |
+| Back at tile 1, the right arrow down, Shift+Tab again | `overlayOpen()` answered `true` 131 ms after the Shift. The character stopped at tile 2 and stayed there through ten repeats with the overlay open (none reached the page), the closing Shift+Tab (`false` 106 ms after its first event) and fifteen repeats after it (all reached the page). Let go and pressed again, it walked to tile 3. Captures: 62.99 open, 0.24 closed |
+
+The start before it (a03) made the same steps and read the same: stopped at tile 3, then at tile 2.
+How many animation frames pass between `overlayOpen()` turning `true` and the release cannot be
+read from outside the page; the unit tests and the hosted e2e show that. `GameOverlayRenderer64.dll`
+was loaded in the app's main process and in two of its other processes, `steam_api64.dll` in the
+main process alone.
+
+**Two windows, each in front in turn** (a04, the same start). In one start of the app the launcher
+stays beside a game only for a world opened to friends, which listens on the network; that was not
+done on this host. A second start of the app, on a profile of its own, showed its launcher while
+the first start's game stayed open. Both windows open at the same place and size, so the one in
+front covers the other wholly. Each was brought to the front twice.
+
+| In front | The launcher's page | The game's page |
+| --- | --- | --- |
+| The launcher | `document.hasFocus()` `true`, visible, 144 or 145 frames in a second | `document.hasFocus()` `false`, `visibilityState` `hidden`, no frame in a second |
+| The game | `document.hasFocus()` `false`, `hidden`, no frame in a second | `document.hasFocus()` `true`, visible, 144 or 145 frames in a second |
+
+The page that lost the front got `blur` and found `document.hasFocus()` false on its next frame,
+within 6 ms. So on Windows the answer is the window's own, and a covered window runs no frames.
+With the launcher in front, Shift+Tab made `overlayOpen()` answer `true` in the launcher's page
+and, asked through the debugging port, in the covered game's page of the other start; the next
+Shift+Tab made both answer `false`. With the game in front it was the same. Both starts are app
+480 to Steam, which reported to both.
+
+**No pad was connected.** `navigator.getGamepads()` listed three controllers in every page, two
+flight sticks and rudder pedals, none with the `standard` mapping. Whether the first
+`navigator.getGamepads()` after a covered window is shown again holds a pad's state of that moment
+was therefore not read.
+
+**Steam shut down with a game open, and started again** (g02; one start). Steam was asked to shut
+down (`steam.exe -shutdown`) with the game's window in front. The game's page was gone 0.4 s after
+the script that asks was started: its debugging socket closed, and the browser had reported no
+crash of it. By the next reading,
+0.6 s on, the app showed its launcher where the game's window had been and the world's host had
+stopped, as after any closing of a game window. Steam was gone 12 s after it was asked. The app's
+main process ran on throughout: its debugging port answered at every reading. What closes the
+window was not learned; the one-window probe of the section above quit at the same point because
+its only window closed.
+
+- _With Steam gone._ The launcher listed the world, and opened it again. The right arrow walked.
+  Shift+Tab drew nothing, `overlayOpen()` stayed `false`, and the character walked on to the end
+  of the row. The page got `keydown` for Shift and `keyup` for Tab and Shift, still no `keydown`
+  for Tab.
+- _After the next sign-in._ Steam was started again and signed in within 5 s. Fifteen seconds later
+  the app was as it had been, the game open. Shift+Tab read exactly as with Steam gone, and the
+  capture shows the game alone. This build names no account service, so nothing in it starts Steam
+  a second time (`desktop/electron/src/steam.ts`): the overlay comes back with the next start of
+  the app.
+
+**Set aside.** a01 and a02, in which the script sent the arrows without the extended-key flag and
+the character did not walk (a01 also installed its page log too early); g01, in which the script
+went on asking the closed game's page. None reached the overlay.
+
+**Not measured.** One start of the app with its launcher beside its game: which of the two windows
+the overlay draws over. A pad of any kind. A physical keyboard or mouse: every key was synthesized,
+and a held key's repeats were sent 30 a second. Steam shutting down while the overlay is open. A
+build that names an account service, which starts Steam again at the next sign-in. The native
+module as CI builds it. A start from the Steam library. The Tauri app. Linux, the Steam Deck and
+macOS.
 
 ### Steam's floating keyboard over the game's page
 
@@ -774,10 +865,11 @@ and no physical pad:
 emulated pad, sees it beside the physical one, or sees a pad before its first press. How many reads
 after its first a new page is shown a pad whose button is already down (the launcher's 30 reads
 are a guess at it). Whether the first `navigator.getGamepads()` after a covered window returns
-holds the pad's state of that moment or an older one. That a covered or minimised window of the
-app runs no animation frames: this is Chromium's documented behaviour, not something run here.
-What `document.hasFocus()` answers in each window of either app on Windows while the launcher
-stands in front of the game, and in a Tauri window that nobody has clicked.
+holds the pad's state of that moment or an older one. That a minimised window of the app runs no
+animation frames: this is Chromium's documented behaviour, and only a covered window was read
+("The overlay opening in the app", which also has what `document.hasFocus()` answers in the
+Electron app's windows on Windows). What it answers in the Tauri app's windows on Windows while the
+launcher stands in front of the game, and in a Tauri window that nobody has clicked.
 
 ### Which graphics backend the Electron window's page draws through
 
@@ -4354,6 +4446,23 @@ by a script of its own, outside any start. The Linux loads are one Node 24.22.3 
 WSL2, with Steam's library beside the binary and no Steam client: the script reads the callback
 list (for the Own module, a second script counts its exports), calls `init`, calls the callback
 pump once, and writes half a second later that it is still running.
+
+**The overlay in the app (section 2).** Measured on 2026-12-27 on the same Windows host, driven
+from WSL2, with the Steam client started and shut down as for the probes above. The app's tree, the
+scripts and every start's files are in `C:\dev\mr-sws6` on that host; none of them is in this
+repository. The tree is the one `scripts/shell-compare/package-electron.mjs` makes, from
+`just desktop-build open_join` at `2017b9aa` on Linux, on Electron 45.8.2 for Windows, with the
+binding's JavaScript from the repository, its native module and `steam_api64.dll` from
+`C:\dev\mr-sws1` (the Hardened build), and `spacetimedb-standalone.exe` from the archive
+`spacetime-x86_64-pc-windows-msvc.zip` of SpacetimeDB 2.16.1 (SHA-256 `071b30b1…6363f1`, the digest
+its release page gives). Each start has a new profile directory, named with `--user-data-dir`, and a
+debugging port, named with `--remote-debugging-port`; the script drives the launcher's form through
+that port and sends every key of the reading itself through `SendInput`, from the helper of the
+overlay-state probes with the extended-key flag added for the arrow keys. It reads the tile with
+`SELECT` over the host's HTTP API, with the world's owner token. Before a key it checks that the
+window in front is the app's; the cursor did not move during the starts kept. A capture is the
+window's client area as the desktop shows it, and a difference is the mean absolute difference of
+two captures reduced to 96 by 54, per colour channel.
 
 **Backend and policy probes (section 2).** _The backend._ A second main script beside the Electron
 probe's (`electron\backend.js`, started by `tools\backend.ps1`) serves the same bundle from the
