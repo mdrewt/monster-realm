@@ -8,6 +8,7 @@ import {
   rmSync,
   symlinkSync,
 } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -53,6 +54,8 @@ const QUIT_MS = 20_000;
 const GONE_MS = 15_000;
 /** How long a page is watched for an effect that must not come. */
 const HOLD_MS = 3_000;
+/** How long one request may take. */
+const REQUEST_MS = 10_000;
 /** How long a page may take to answer a press. */
 const PRESS_MS = 5_000;
 
@@ -132,17 +135,45 @@ function readState({ dir }: Pick<CreatedWorld, 'dir'>): WorldState {
   return JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8')) as WorldState;
 }
 
-/** The identities joined to the open world, as its own host answers its owner. */
-async function joinedPlayers({ id, dir, data }: CreatedWorld): Promise<string> {
+/** The identities joined to the open world, as its own host answers its owner. Asked with
+ *  `node:http`: a host may listen on a port that `fetch` refuses. */
+function joinedPlayers({ id, dir, data }: CreatedWorld): Promise<string> {
   const args = commandLine(processesHolding(data)[0] ?? 0);
-  const address = args[args.indexOf('--listen-addr') + 1] ?? '';
+  const listen = args[args.indexOf('--listen-addr') + 1] ?? '';
+  const [, host, port] = /^(127\.0\.0\.1):(\d+)$/.exec(listen) ?? [];
+  if (host === undefined || port === undefined) {
+    throw new Error(`the world's host names no address on 127.0.0.1: ${args.join(' ')}`);
+  }
   const owner = readFileSync(join(dir, 'owner-token'), 'utf8').trim();
-  const answer = await fetch(`http://${address}/v1/database/world-${id}/sql`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${owner}` },
-    body: 'SELECT identity FROM player',
+  return new Promise((resolve, reject) => {
+    const asked = httpRequest(
+      {
+        host,
+        port: Number(port),
+        method: 'POST',
+        path: `/v1/database/world-${id}/sql`,
+        headers: { Authorization: `Bearer ${owner}` },
+        agent: false,
+      },
+      (response) => {
+        let text = '';
+        response.setEncoding('utf8');
+        response.on('data', (chunk: string) => {
+          text += chunk;
+        });
+        response.on('error', reject);
+        response.on('end', () => {
+          if (response.statusCode === 200) resolve(text);
+          else reject(new Error(`the joined players: HTTP ${response.statusCode} ${text}`));
+        });
+      },
+    );
+    asked.on('error', reject);
+    asked.setTimeout(REQUEST_MS, () => {
+      asked.destroy(new Error(`the joined players: no answer within ${REQUEST_MS} ms`));
+    });
+    asked.end('SELECT identity FROM player');
   });
-  return answer.text();
 }
 
 // --- The app ----------------------------------------------------------------------------------
