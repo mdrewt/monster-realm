@@ -2693,7 +2693,9 @@ access).
 sandboxed, context-isolated window exposes the shell document as a read-only `__MR_SHELL_CONFIG__` before
 the page's first script runs. The shell starts the bundled server as a child of Electron's main process
 and stops it when the app quits. Steamworks calls stay in the main process, which calls `steamworks.js`'s
-`electronEnableSteamOverlay()` before the app is ready. On Windows the page draws through Direct3D 11:
+`electronEnableSteamOverlay()` before the app is ready; which build of that binding the app is to run is
+"The Steam overlay's state comes from Steam's callback, through the project's own build of the binding".
+On Windows the page draws through Direct3D 11:
 the app passes no `--use-angle` switch. The Electron app is `desktop/electron`.
 
 **Why.** The shell must not fork the client, the engine it renders in decides whether the suites'
@@ -2738,6 +2740,49 @@ Confirmed by the operator after lpw-47's follow-up analysis (#1085, 2026-12-24):
 primary shell for now, to be revisited if the Tauri app's issues find solutions.
 
 The rule, the scores, the measurements and their conditions: `docs/local-play.md` section 2.
+
+## The Steam overlay's state comes from Steam's callback, through the project's own build of the binding
+
+**Decision.** The Electron app is to learn that Steam's overlay opened or closed from Steam's own callback,
+`GameOverlayActivated`, through a build of `steamworks.js` the project makes itself: the binding's source at
+commit `fa6c6af` (its release 0.4.0) with one patch kept in this repository. None of it is built yet: the app
+ships the published binary and reads no overlay state. The patch adds that callback to the binding's list and
+makes two faults harmless: the callback pump does nothing while the binding holds no Steam client, and the
+closure that reports the floating keyboard's dismissal ignores a receiver that has gone. The app registers the
+callback after every successful start of Steam, the one its sign-in makes after a failed ticket included, and
+takes the overlay as closed whenever it has no callback or no Steam. CI builds the binding with cargo and napi
+on a Windows runner and a Linux runner, from the pinned source and the binding's own lock file, which joins the
+`cargo audit` step; on those two systems the published npm binary is then not the one that ships.
+The project updates it: the patch is rebased when the binding releases, and dropped for the published binary
+once a release carries the callback and both fixes. The Steam stand-in of the desktop end-to-end run keeps the
+binding's shape and gains the callback's registration, which it forgets at each `init`, as the binding does.
+
+**Why.** A held direction keeps the character walking while the overlay is open: the page gets no `blur` and no
+`keyup`, and nothing Electron or the page reports changes with the overlay. While registered on the running
+client, Steam's callback reported every opening and closing seen on Windows (2026-12-26) across three builds,
+by key, click and API and for Steam's floating keyboard; the build chosen here reported four, all by key, and
+its keyboard fix was never run. The window messages Steam's overlay sends tell the two apart as well, but
+missed one closing of 20, exist on Windows only and are nothing Valve documents. With the published binary, or
+with the callback alone added, the process aborts when Steam is started again after Steam has gone (a script
+under Node on Windows) and when the callback pump runs with no client (the same on Linux); neither was tried in
+the app, where that process is the main one, which also hosts the player's world. Five designs were scored by a
+rule whose weights were fixed before any scoring; this one was proposed by an earlier judge, then built, run
+and scored by another. It is first, narrowly: 85 of 105 against 81 for a native module of the project's own
+over the crate the Tauri app pins, whose native code and sign-in ticket path would all be the project's to
+write and keep. The lead is one step on one criterion. No build ran beside Steam outside Windows.
+
+**Rules out.** Reading the overlay's state from window messages, from focus or visibility events, or from a
+polled Steam call; shipping the published binary, or the callback without the two fixes, on Windows or Linux; a
+native module of the project's own in place of `steamworks.js`, and with it one Steamworks version across the
+two apps; a second Steam library in the app's process; closing Steam's floating keyboard from the app, for
+which this binding has no call, until the patch gains one and the designs are scored again; and counting on a
+callback registered before a second `init`, which reports nothing afterwards. What would reopen this entry: a
+pad run in which Steam's keyboard must be closed by the app; the patched build aborting in the Electron app
+after Steam has gone, where the module does not; a finished module that costs no more to keep than the patch;
+or the callback working beside Steam on Linux or the Steam Deck with one crate version and not the other.
+
+The records, the rule and the scores: `docs/local-play.md` section 2 ("What tells the Electron app that the
+overlay opened", "Steam's floating keyboard over the game's page", "The overlay's state: five designs scored").
 
 ## A desktop shell's rules are one Rust crate; Electron's main process runs it as wasm
 
