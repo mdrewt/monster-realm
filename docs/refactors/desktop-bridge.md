@@ -887,7 +887,7 @@ slice it names is built.
 
 ## 8. Earlier plans
 
-- **`docs/refactors/client-join.md`**, the plan made before this one under the same rules
+- **`docs/refactors/client-join.md`**, the join gate's plan, made under the same rules
   (decision "A connection's join decision is a pure function in `net/joinGate.ts`; the connection
   reads the facts and carries the answer out"). Followed: the rubric, its tie-break and the
   scoring before the choice; a fourth sketch for two remedies together; one slice; the row
