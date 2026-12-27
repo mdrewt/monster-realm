@@ -2709,8 +2709,8 @@ That build is the binary the app loads on Linux x64 and Windows x64 (`just deskt
 `just desktop-build` runs); the app registers no callback yet and reads no overlay state. The patch adds that
 callback to the binding's list and makes two faults harmless: the callback pump does nothing while the binding
 holds no Steam client, and the closure that reports the floating keyboard's dismissal ignores a receiver that
-has gone. The app registers the callback after every successful start of Steam, the one its sign-in makes
-after a failed ticket included, and takes the overlay as closed whenever it has no callback or no Steam. CI
+has gone. The app is to register the callback after every successful start of Steam, the one its sign-in makes
+after a failed ticket included, and to take the overlay as closed whenever it has no callback or no Steam. CI
 builds the binding with cargo on a Windows runner and a Linux runner, from the pinned source and the binding's
 own lock file, and loads each build with no Steam client running, as the app's main process would.
 `cargo audit` checks that lock file with two `serde_json` advisories ignored: both need JSON text to be
@@ -2718,7 +2718,7 @@ parsed, and the binding parses none. On those two systems the published npm bina
 and a build that fails leaves the app with no Steam binding, never with the published one; macOS keeps the
 published binary. The project updates it: the patch is rebased when the binding releases, and dropped for the
 published binary once a release carries the callback and both fixes. The Steam stand-in of the desktop
-end-to-end run keeps the binding's shape and gains the callback's registration, which it forgets at each
+end-to-end run keeps the binding's shape and is to gain the callback's registration, forgotten at each
 `init`, as the binding does.
 
 **Why.** A held direction keeps the character walking while the overlay is open: the page gets no `blur` and no

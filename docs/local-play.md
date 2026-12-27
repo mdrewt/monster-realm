@@ -412,22 +412,22 @@ offer `electronEnableSteamOverlay()`: the probe appends the two Chromium switche
 invalidates each window that is not painting 60 times a second, and the overlay opened and closed
 in the three Own-binding starts that asked for it (o01, k01, i01).
 
-**The build the app loads** (2026-12-27, Linux under WSL2, no Steam client). `just desktop-steamworks`
-fetches the binding's source at `fa6c6af2a40dc3923f88d41c2912aa041dfffc6f`, applies the one patch
-(the Hardened build's three edits: 8 lines added, 2 removed), builds it with
-`cargo build --release --locked` and puts the library over the npm package's binary: 19.5 s with the
-crates already fetched (rustc 1.99.0), 1,885,200 bytes against the published 1,913,872. The patch
-applied to that commit gives the three files of the Hardened source on the Windows host, compared
-with carriage returns removed. `just desktop-steamworks-check` then loads the binding as the built
-app's main process does (`require('steamworks.js')` from `desktop/electron/dist/`) under Node
-24.22.3: eleven callbacks with `GameOverlayActivated`, `init(480)` throws, the pump called once
-returns, and the process is alive half a second later. The published binary, put in a copy of the
-package and loaded the same way, lists ten, `init` throws, and the process dies of `SIGABRT` inside
-the pump. `just desktop-e2e electron` then passed with this build in the package (181 tests, no
-Steam client). No test in that run looks at whether the binding loaded: the app starts without
-Steam when it does not, and one spec starts it with a stand-in. Nothing registers the callback
-yet. On Windows the build and the same load run in CI (`steam-binding`); this build was not run on
-the Windows host.
+**The build the app loads** (2026-12-27, Linux under WSL2, no Steam client).
+`just desktop-steamworks` fetches the binding's source at
+`fa6c6af2a40dc3923f88d41c2912aa041dfffc6f`, applies the one patch (the Hardened build's three edits:
+8 lines added, 2 removed), builds it with `cargo build --release --locked` and puts the library over
+the npm package's binary: 19.5 s with the crates already fetched (rustc 1.99.0), 1,885,200 bytes
+against the published 1,913,872. The patch applied to that commit gives the three files of the
+Hardened source on the Windows host, compared with carriage returns removed.
+`just desktop-steamworks-check` then loads the binding as the built app's main process does
+(`require('steamworks.js')` from `desktop/electron/dist/`) under Node 24.22.3: eleven callbacks with
+`GameOverlayActivated`, `init(480)` throws, the pump called once returns, and the process is alive
+half a second later. The published binary, put in a copy of the package and loaded the same way,
+lists ten, `init` throws, and the process dies of `SIGABRT` inside the pump.
+`just desktop-e2e electron` then passed with this build in the package (181 tests, no Steam client).
+No test in that run looks at whether the binding loaded: the app starts without Steam when it does
+not, and one spec starts it with a stand-in. Nothing registers the callback yet. On Windows the
+build and the same load run in CI (`steam-binding`); this build was not run on the Windows host.
 
 **One start per binding** (o01). After a click in the page and one letter, the right arrow is
 pressed and held; Shift+Tab opens the overlay; the arrow is released while it is open; Shift+Tab
