@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { _electron, type ElectronApplication, expect, type Page, test } from '@playwright/test';
 import { sqlRows } from '../../client/e2e/stdb';
 import { shellDriver } from './driver';
-import { quitApp, quitFault } from './quit';
+import { commandLine, hasExited, processesHolding, quitApp, quitFault } from './quit';
 
 // host.spec.ts: the world the Electron app hosts itself, from outside: the app started with
 // `--mr-world`, its gate asked over plain sockets, its host seen through /proc and its own files.
@@ -278,24 +278,10 @@ function isAlive(pid: number): boolean {
   return state !== undefined && state !== 'Z';
 }
 
-function commandLine(pid: number): string[] {
-  try {
-    return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
-  } catch {
-    // A process that ended, or one this user may not read.
-    return [];
-  }
-}
-
 function allPids(): number[] {
   return readdirSync('/proc')
     .filter((name) => /^\d+$/.test(name))
     .map(Number);
-}
-
-/** Every process whose command line holds `text`. */
-function processesHolding(text: string): number[] {
-  return allPids().filter((pid) => commandLine(pid).some((arg) => arg.includes(text)));
 }
 
 /** Every process whose command line holds the world's data directory. */
@@ -392,10 +378,6 @@ function removeDir(dir: string): void {
 async function startApp(userDataDir: string): Promise<RunningApp> {
   const app = await _electron.launch({ args: appArguments(userDataDir) });
   return { app, main: app.process() };
-}
-
-function hasExited(child: ChildProcess): boolean {
-  return child.exitCode !== null || child.signalCode !== null;
 }
 
 /** Wait until no host of the world runs, ending one that stays: the next test opens it again. */

@@ -2557,6 +2557,31 @@ describe('openWorld, close() tells the host at once', () => {
     expect(r.calls('child.kill')).toEqual([TERM]);
   });
 
+  it('[ci-fix-20261227T1016.2] ends only once the gate has closed though the record cannot be removed', async () => {
+    const r = rig();
+    const { deps, letClose } = slowGate(r);
+    const opening = open(r, { deps });
+    await opening.opened;
+    // A directory that is not empty, in the record's place, makes its removal throw.
+    const recordPath = join(r.dir, 'host.json');
+    rmSync(recordPath);
+    mkdirSync(recordPath);
+    writeFileSync(join(recordPath, 'kept'), '');
+    let ended = false;
+    opening.ended.then(() => {
+      ended = true;
+    });
+    const closing = opening.close();
+    await turns(r);
+    expect(r.child.hasExited()).toBe(true);
+    expect(ended).toBe(false);
+    letClose();
+    await closing;
+    await opening.ended;
+    expect(r.calls('gate.close')).toHaveLength(1);
+    expect(existsSync(join(recordPath, 'kept')), 'PRECONDITION: it was not removed').toBe(true);
+  });
+
   it('[ci-fix-20261227T1016.2] kills a host that ignores SIGTERM while the gate has not closed', async () => {
     const r = rig();
     const { deps, letClose } = slowGate(r);

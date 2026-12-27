@@ -8,9 +8,9 @@ import { type ElectronApplication, expect } from '@playwright/test';
 // quit leaves is read from /proc, so all but `quitApp` and `quitFault` work on Linux only.
 
 /** How long an app may take to quit before it is ended by force. */
-export const QUIT_MS = 20_000;
+const QUIT_MS = 20_000;
 
-export interface Quittable {
+interface Quittable {
   readonly app: ElectronApplication;
   readonly main: ChildProcess;
 }
@@ -19,19 +19,19 @@ export interface Quittable {
 type QuittableIn = Quittable & { readonly userDataDir: string };
 
 /** How the main process of an app that was told to quit ended. */
-export interface Ending {
+interface Ending {
   /** From the quit to the exit; `undefined` when the app had ended before. */
   readonly ms: number | undefined;
   readonly code: number | null;
   readonly signal: NodeJS.Signals | null;
   /** Whether the test ended it, after QUIT_MS. */
   readonly forced: boolean;
-  /** What the app answered when it could not be asked to quit; absent when it was asked. */
+  /** What the app answered when it could not be asked to quit; only of a quit that was forced. */
   readonly unasked?: string;
 }
 
 /** A process a quit left. */
-export interface LeftProcess {
+interface LeftProcess {
   readonly pid: number;
   readonly kind: string;
   readonly parent: number;
@@ -76,7 +76,7 @@ function parentOf(pid: number): number {
 }
 
 /** Every process whose command line holds `text`, with what it is and what started it. */
-export function leftHolding(text: string): LeftProcess[] {
+function leftHolding(text: string): LeftProcess[] {
   return processesHolding(text).map((pid) => ({
     pid,
     kind: kindOf(commandLine(pid)),
@@ -118,8 +118,9 @@ export async function quitApp({ app, main }: Quittable): Promise<Ending> {
     });
   await Promise.race([exited, sleep(QUIT_MS, undefined, { ref: false })]);
   const forced = !hasExited(main);
-  // Read before the kill, which itself rejects an ask that is still waiting.
-  const refused = { ...refusal };
+  // An app that ends rejects an ask that is still waiting, though it was asked: so nothing is kept
+  // of a quit that was not forced, and a forced one is read before the kill.
+  const refused = forced ? { ...refusal } : {};
   if (forced) main.kill('SIGKILL');
   await exited;
   return { ...ending(Math.round(performance.now() - asked), forced), ...refused };
@@ -139,15 +140,14 @@ export function quitFault(
     ? `, ended by force by the test after ${QUIT_MS} ms`
     : ', not forced by the test';
   const processes = left.map(({ pid, kind, parent }) => `${pid} (${kind}, parent ${parent})`);
-  const why =
-    forced && unasked !== undefined ? `; the app could not be asked to quit: ${unasked}` : '';
+  const why = unasked === undefined ? '' : `; the app could not be asked to quit: ${unasked}`;
   return `the app's main process ended ${when}, with ${how}${by}; processes left: ${
     processes.join(', ') || 'none'
   }${why}`;
 }
 
 /** What is left holding `text` once nothing is, or `goneMs` have passed. */
-export async function leftAfterWait(text: string, goneMs: number): Promise<LeftProcess[]> {
+async function leftAfterWait(text: string, goneMs: number): Promise<LeftProcess[]> {
   let left = leftHolding(text);
   const count = (): number => {
     left = leftHolding(text);
