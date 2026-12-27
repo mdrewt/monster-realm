@@ -241,10 +241,32 @@ function setButton(pad: FakePad, button: VButton, down: boolean): void {
   pad.buttons[padIndex(button)].pressed = down;
 }
 
-/** Pad keys over one pad, each change followed by one frame. */
-function padRig(pad: FakePad = fakePad()) {
-  const pads: readonly (PadLike | null)[] = [pad];
+/** How many reads after the pad keys are made act on nothing. */
+const SETTLING_READS = 30;
+
+/** Run `read` once for each settling read. */
+function settlingReads(read: () => void): void {
+  for (let i = 0; i < SETTLING_READS; i += 1) read();
+}
+
+interface RigOptions {
+  /** How many reads the rig makes before it is handed over: every settling read by default. */
+  readonly reads?: number;
+  /** The first of those reads at which the browser lists the pad. */
+  readonly listedFrom?: number;
+}
+
+/** Pad keys over one pad, past their settling reads; each change is followed by one frame. */
+function padRig(
+  pad: FakePad = fakePad(),
+  { reads = SETTLING_READS, listedFrom = 1 }: RigOptions = {},
+) {
+  let pads: readonly (PadLike | null)[] = [];
   const keys = createPadKeys({ doc: document, getPads: () => pads });
+  for (let read = 1; read <= reads; read += 1) {
+    if (read === listedFrom) pads = [pad];
+    keys.poll();
+  }
   const hold = (button: VButton): void => {
     setButton(pad, button, true);
     keys.poll();
@@ -674,6 +696,7 @@ describe('pad keys: A on the focused control', () => {
     await friendsPanel();
     const pads = [fakePad(0), fakePad(1)];
     const keys = createPadKeys({ doc: document, getPads: () => pads });
+    settlingReads(() => keys.poll());
     const select = at<HTMLSelectElement>('address');
     select.focus();
     for (const down of [true, false]) {
@@ -876,16 +899,73 @@ describe('pad keys: a window without the focus', () => {
     press(button);
     expect(acted(page)).toBe(1);
   });
+
+  it.each(
+    PRESSES,
+  )('$button held on a pad the browser lists only from the sixth read acts only once pressed again [sws-5.4]', async ({
+    button,
+    acted,
+  }) => {
+    const page = await launcherPage();
+    const pad = fakePad();
+    setButton(pad, button, true);
+    const { keys, letGo, press } = padRig(pad, { listedFrom: 6 });
+    keys.poll();
+    expect(acted(page)).toBe(0);
+    letGo(button);
+    expect(acted(page)).toBe(0);
+    press(button);
+    expect(acted(page)).toBe(1);
+  });
+
+  it.each(
+    PRESSES,
+  )('$button first pressed on read 30 does nothing, nor does its release; pressed again it acts [sws-5.4]', async ({
+    button,
+    acted,
+  }) => {
+    const page = await launcherPage();
+    const { hold, letGo, press } = padRig(fakePad(), { reads: 29 });
+    hold(button);
+    expect(acted(page)).toBe(0);
+    letGo(button);
+    expect(acted(page)).toBe(0);
+    press(button);
+    expect(acted(page)).toBe(1);
+  });
+
+  it.each(PRESSES)('$button first pressed on read 31 acts [sws-5.4]', async ({ button, acted }) => {
+    const page = await launcherPage();
+    const { press } = padRig(fakePad(), { reads: 30 });
+    press(button);
+    expect(acted(page)).toBe(1);
+  });
+
+  it('reads made without the focus count among the first 30: a press on read 31 acts [sws-5.4]', async () => {
+    await launcherPage();
+    inFront = false;
+    const { press } = padRig(fakePad(), { reads: 30 });
+    inFront = true;
+    press('Down');
+    expect(focused()).toBe('moss');
+  });
 });
 
 interface PadNavigator {
   getGamepads?: () => readonly (PadLike | null)[];
 }
 
-/** A window that records its frame callbacks; `frame()` runs the one that waits. */
+/** Takes each listener a stand-in window put on the page's window off it again. */
+const unlisten: (() => void)[] = [];
+
+afterEach(() => {
+  for (const off of unlisten.splice(0)) off();
+});
+
+/** A window that records its frame callbacks; `frame()` runs the one that waits. Its listeners go
+ *  on the page's own window, so an event at an element reaches them as the DOM delivers it. */
 function standInWindow(pad: FakePad = fakePad()) {
   const waiting: FrameRequestCallback[] = [];
-  const listeners = new EventTarget();
   const getGamepads = vi.fn(function (this: unknown): readonly (PadLike | null)[] {
     // A browser refuses the call without its navigator.
     if (this !== navigator) throw new TypeError('Illegal invocation');
@@ -895,8 +975,14 @@ function standInWindow(pad: FakePad = fakePad()) {
   const win = {
     document,
     navigator,
-    addEventListener: (type: string, listener: EventListener) =>
-      listeners.addEventListener(type, listener),
+    addEventListener: (
+      type: string,
+      listener: EventListener,
+      options?: boolean | AddEventListenerOptions,
+    ): void => {
+      window.addEventListener(type, listener, options);
+      unlisten.push(() => window.removeEventListener(type, listener, options));
+    },
     requestAnimationFrame: (callback: FrameRequestCallback): number => waiting.push(callback),
   } as unknown as Window;
   const frame = (): void => {
@@ -913,7 +999,7 @@ function standInWindow(pad: FakePad = fakePad()) {
     set(button, false);
   };
   const gainFocus = (): void => {
-    listeners.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('focus'));
   };
   return { win, pad, navigator, getGamepads, waiting, frame, set, press, gainFocus };
 }
@@ -924,12 +1010,12 @@ describe('pad keys: mounted on a window', () => {
     const { win, getGamepads, waiting, frame, press } = standInWindow();
     mountPadKeys(win);
     expect(waiting).toHaveLength(1);
-    for (let i = 0; i < 3; i += 1) {
+    settlingReads(() => {
       const reads = getGamepads.mock.calls.length;
       frame();
       expect(getGamepads.mock.calls.length - reads).toBe(1);
       expect(waiting).toHaveLength(1);
-    }
+    });
     press('Down');
     expect(focused()).toBe('moss');
   });
@@ -942,7 +1028,7 @@ describe('pad keys: mounted on a window', () => {
     expect(frame).not.toThrow();
     expect(waiting).toHaveLength(1);
     navigator.getGamepads = getGamepads;
-    frame();
+    settlingReads(frame);
     press('Down');
     expect(focused()).toBe('moss');
   });
@@ -951,6 +1037,7 @@ describe('pad keys: mounted on a window', () => {
     await launcherPage();
     const { win, waiting, frame, press } = standInWindow();
     mountPadKeys(win);
+    settlingReads(frame);
     vi.mocked(document.hasFocus).mockImplementationOnce(() => {
       throw new Error('no answer (test)');
     });
@@ -971,7 +1058,7 @@ describe('pad keys: mounted on a window', () => {
     const page = await launcherPage();
     const { win, pad, frame, set, press, gainFocus } = standInWindow();
     mountPadKeys(win);
-    frame();
+    settlingReads(frame);
     setButton(pad, button, true);
     gainFocus();
     frame();
@@ -979,5 +1066,27 @@ describe('pad keys: mounted on a window', () => {
     expect(acted(page)).toBe(0);
     press(button);
     expect(acted(page)).toBe(1);
+  });
+
+  it('a focus event at a control lets go of nothing: A held on it opens its world once [sws-5.4]', async () => {
+    const { open } = await launcherPage();
+    const { win, frame, set } = standInWindow();
+    mountPadKeys(win);
+    settlingReads(frame);
+    set('A', true);
+    at('fern').dispatchEvent(new Event('focus'));
+    set('A', false);
+    expect(open.mock.calls).toEqual([[FERN.id]]);
+  });
+
+  it('the focus moving to another control lets go of nothing: B held then closes once [sws-5.4]', async () => {
+    const { close } = await launcherPage();
+    const { win, frame, set } = standInWindow();
+    mountPadKeys(win);
+    settlingReads(frame);
+    set('B', true);
+    at('moss').focus();
+    set('B', false);
+    expect(close).toHaveBeenCalledTimes(1);
   });
 });

@@ -390,8 +390,8 @@ table. The launcher is another origin and cannot read that table, so it uses the
 | Up, Down (the D-pad or the left stick), as pressed | The page gets that arrow key at the focused control, so the world list and the address form move the focus as they do for the key. Where no page handles the arrow (the friends panel, the official server's button), the focus takes the step of the next row |
 | Left, Right, as pressed | The focus goes to the previous or next control of the page that is shown and enabled, in document order, wrapping at the ends. This is how a world's Delete and Friends buttons are reached |
 | A, as it is let go | The control A was pressed on is pressed once, if it still has the focus: a button, a checkbox or a radio is clicked, a list takes its next option (after the last, the first), a text field is left alone |
-| A on a world's Delete button | No box opens. A line beside the world says `Deleting a world needs a mouse or a keyboard.` until the next pad press. The shell asks before it deletes in a box of the operating system's, which a pad cannot answer |
-| B, as it is let go | Escape at the focused control: the first page closes the launcher, which ends the app when no world is open; the friends panel handles no Escape |
+| A on a world's Delete button | No box opens. A line beside the world says `Deleting a world needs a mouse or a keyboard.` until the next press of a button the pad table binds. The shell asks before it deletes in a box of the operating system's, which a pad cannot answer |
+| B, as it is let go | Escape at the focused control, with what Escape does there: from the world list or the address form the launcher closes (unless the world list is waiting for the shell), which ends the app when no world is open; the friends panel, the official server's button and a page with the focus on nothing handle no Escape |
 
 One press is one move: a held direction does not repeat. A pad cannot type in the launcher, so a
 first world still needs a keyboard for its name.
@@ -403,15 +403,17 @@ shell each window therefore asks `document.hasFocus()` before it reads the pad
 every held input, keys included, on the first frame that finds the focus gone, and sends the
 server the release it owes. A button down when the focus comes back acts only once released and
 pressed again: each frame without the focus reads the pad and lets it go, and so does the window's
-`focus` event, because a covered or minimised window runs no frames. The launcher also lets go
-once as its page starts, so a button held while the game's window is closed is not a press in the
-launcher that follows. A browser tab is not changed: it reads the pad whether or not it has the
-focus.
+`focus` event, because a covered or minimised window runs no frames. The launcher also lets go on
+each of its page's first 30 reads (about half a second), so a button held while the game's window
+is closed is not a press in the launcher that follows, provided the page is shown the pad within
+those reads. A browser tab is not changed: it reads the pad whether or not it has the focus.
 
 A and B act on their release in the launcher, so the A that opens a world is up before the game's
 page exists. The game's page has no rule for a pad it first sees with a button down: a direction
-held while A is let go on a world is a press there once the page sees the pad. A pad that is
-unplugged with A down has let go of it.
+held while A is let go on a world is a press there once the page sees the pad. A pad that goes
+away with a button down has let go of it, in either page: in the launcher its A presses the
+focused control and its B is Escape. Two pads that report one press are two presses, as in the
+game: the D-pad then moves the focus two controls.
 
 **What was run.** On 2026-12-26, on Linux (WSL2) under Xvfb, with a mocked `navigator.getGamepads`
 and no physical pad:
@@ -426,14 +428,22 @@ and no physical pad:
   proved by unit tests alone (`client/src/input/padGate.test.ts`,
   `client/src/shell/input.test.ts`, `client/src/main.input.test.ts`,
   `desktop/launcher/src/padKeys.test.ts`).
+- A read in the Tauri app through its WebDriver (WebKitGTK): `document.hasFocus()` answers `true`
+  in the launcher's page and in the game's, `navigator.getGamepads` is a function in both, and
+  each runs about 60 animation frames a second. Whether the driver makes that answer was not
+  separated, and no pad was read there.
+- The same probe of the Electron app, after a mouse click on a button: the control the pad next
+  moves the focus to matches `:focus-visible`, through the generic step and through a page's own
+  arrow handling. The click was Playwright's, not a physical mouse's.
 
-**Not measured.** A physical pad, Steam and Steam Input, and Windows: whether a page sees Steam's
-emulated pad, sees it beside the physical one, or sees a pad before its first press there; whether a button
-already down when a page first sees the pad reads as pressed; whether the first
-`navigator.getGamepads()` after a covered window returns holds the pad's state of that moment or
-an older one; and that a covered or minimised window of the app runs no animation frames (taken
-from Chromium's documented behaviour, not run here). What `document.hasFocus()` answers in each
-window of either app on Windows while the launcher stands in front of the game.
+**Not measured.** A physical pad, Steam and Steam Input, and Windows. Whether a page sees Steam's
+emulated pad, sees it beside the physical one, or sees a pad before its first press. How many reads
+after its first a new page is shown a pad whose button is already down (the launcher's 30 reads
+are a guess at it). Whether the first `navigator.getGamepads()` after a covered window returns
+holds the pad's state of that moment or an older one. That a covered or minimised window of the
+app runs no animation frames: this is Chromium's documented behaviour, not something run here.
+What `document.hasFocus()` answers in each window of either app on Windows while the launcher
+stands in front of the game, and in a Tauri window that nobody has clicked.
 
 ### Which graphics backend the Electron window's page draws through
 

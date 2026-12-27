@@ -31,6 +31,11 @@ const CONTROLS = 'button, input, select, textarea';
  *  deletes a world in a box of the operating system's, which a pad cannot answer. */
 const DELETE_NEEDS = 'Deleting a world needs a mouse or a keyboard.';
 
+/** How many reads after the pad keys are made act on nothing: about half a second of frames. A
+ *  browser may list a pad to a new page only some reads after the first, and a button held since
+ *  before the page existed (the game's window closed with B down) would read as pressed then. */
+const SETTLE_READS = 30;
+
 /**
  * The pad keys of the page `deps.doc`.
  *
@@ -42,19 +47,25 @@ const DELETE_NEEDS = 'Deleting a world needs a mouse or a keyboard.';
  * A acts as it is let go, on the control it was pressed on, and only if that control still has the
  * focus and is still shown and enabled: a button, a checkbox or a radio is clicked once, a list
  * takes its next option (after the last, the first), and a text field is left alone. A world's
- * Delete button is not clicked: a line beside its row says what deleting needs, until the next pad
- * press. B, as it is let go, is a `keydown` of Escape at the focused element.
+ * Delete button is not clicked: a line beside its row says what deleting needs, until the next
+ * press of a button the pad table binds. B, as it is let go, is a `keydown` of Escape at the
+ * focused element.
  *
- * While the page does not have the focus no press acts. Everything held is let go as the pad keys
- * are made, on each read without the focus and when the window gains it (`windowFocused`), so a
- * button down at any of those moments acts only once released and pressed again, and its release
- * does nothing. A pad that goes away with a button down has let go of it.
+ * While the page does not have the focus no press acts. Everything held is let go on each of the
+ * first `SETTLE_READS` reads, on each read without the focus and when the window gains it
+ * (`windowFocused`), so a button the pad source sees down at any of those moments acts only once
+ * released and pressed again, and its release does nothing. A pad that goes away with a button
+ * down has let go of it: its A presses and its B is Escape.
  */
 export function createPadKeys({ doc, getPads }: PadKeysDeps): PadKeys {
-  const source = new GamepadSource(getPads);
+  const source = new GamepadSource(getPads, undefined, {
+    onError: (err) => console.error('[pad]', err),
+  });
   const gate = createPadGate([() => !doc.hasFocus()]);
   /** The control A went down on, until A is let go. */
   let armed: Control | null = null;
+  /** The reads still to come that act on nothing. */
+  let settling = SETTLE_READS;
   const line = doc.createElement('p');
   line.dataset.padStatus = '';
   line.setAttribute('role', 'alert');
@@ -139,15 +150,15 @@ export function createPadKeys({ doc, getPads }: PadKeysDeps): PadKeys {
     source.releaseAll();
   };
 
-  letGo();
   return {
     poll: () => {
-      if (gate.read().elsewhere) {
+      if (settling > 0 || gate.read().elsewhere) {
+        settling = Math.max(0, settling - 1);
         letGo();
         return;
       }
-      const { edges, accels } = source.poll();
-      if (accels.length > 0 || edges.some((edge) => edge.down)) line.remove();
+      const { edges } = source.poll();
+      if (edges.some((edge) => edge.down)) line.remove();
       for (const edge of edges) act(edge);
     },
     windowFocused: letGo,
