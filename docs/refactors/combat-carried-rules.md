@@ -61,7 +61,7 @@ caller). No item is classed "source for a deferred wave" (rule 3).
 | `BattleSide` | stored | `Battle.state` |
 | `BattleSide::with_lead` | carried | `server-module` `start_wild_tactical`, `start_pvp_tactical` |
 | `BattleSide::active_monster` | carried | `server-module` `write_back_battle_results` |
-| `BattleSide::active_monster_mut`, `next_conscious_index`, `set_active` | unreached | line 6 (only functions line 6 removes call them) |
+| `BattleSide::active_monster_mut`, `next_conscious_index`, `set_active` | unreached | line 6 (in this tree only functions line 6 removes call them) |
 | `SwapError` | unreached | line 6 |
 | `BattleOutcome` | stored | `Battle.state`; `tactics/`, `server-module`, `client-wasm` |
 | `BattleState` | stored | `Battle.state` (`server-module/src/schema.rs`) |
@@ -234,7 +234,7 @@ stays.
 | `game-core/src/content.rs` (test module) | `include_str!("combat/ability.rs")` and `include_str!("combat/types.rs")`: a ban on `serde(skip)` in the files that define `StatusKind` and `StatusEffect` | Stays valid: both files stay and keep those types (rule 5) |
 | `ARCHITECTURE.md` | The `combat` row of the module table (abilities, weather) and the sentence that names `StatusVariance` among the pre-rolled values | each line corrects the row; 7 corrects the sentence |
 | `docs/DECISIONS.md` ("Reject, don't clamp") | `BattleSide::set_active` and `SwapError` as an example in code | 6 |
-| Module and item docs in `combat/mod.rs`, `ability.rs`, `status.rs`, `tactics/upkeep.rs`, and comments at `game-core/src/content.rs` (the doc of `status_token_key` names `StatusKind::matches`) and `game-core/src/world.rs` (`SwapError`) | Text that names a removed item | The line that removes the item |
+| Module and item docs in `combat/mod.rs`, `ability.rs`, `status.rs`, `types.rs`, `weather.rs`, `tactics/upkeep.rs`, and comments at `game-core/src/content.rs` (the doc of `status_token_key` names `StatusKind::matches`) and `game-core/src/world.rs` (`SwapError`) | Text that names a removed item | The line that removes the item |
 
 The mutation gate does not block any line. With every test that reaches the pre-turn and
 post-turn status effects, the turn driver with its variance constructors and

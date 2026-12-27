@@ -1,6 +1,7 @@
 //! Combat engine — pure, deterministic, integer-only.
 //!
-//! The 1v1 battle rules live here exactly once (single source of truth); the
+//! The stored battle types and the rules `crate::tactics` and the server call from
+//! here (damage, type chart, status countdown, XP, PvP) live here exactly once; the
 //! tactical-battle grid rules live once in `crate::tactics`. The server resolves
 //! battles authoritatively; the client does not resolve them. Tactical forecasts and
 //! highlights (later M-battle-tactics slices) are to run the same game-core rules

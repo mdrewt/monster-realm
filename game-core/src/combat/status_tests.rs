@@ -14,10 +14,10 @@ pub mod dot_and_blocking {
     // Shared fixture helpers
     // ---------------------------------------------------------------------------
 
-    /// StatusVariance with all rolls set so no blocking occurs (no paralysis, no thaw).
+    /// StatusVariance whose thaw rolls thaw nothing.
     fn no_block_status_variance() -> StatusVariance {
         StatusVariance {
-            action_skip_roll_a: 99, // 99 >= 25: paralysis does NOT block
+            action_skip_roll_a: 99, // not read by any rule
             action_skip_roll_b: 99,
             freeze_thaw_roll_a: 0, // 0 < 80: freeze does NOT thaw
             freeze_thaw_roll_b: 0,
