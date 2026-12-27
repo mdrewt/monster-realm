@@ -87,8 +87,9 @@ Each claim of the spec section holds at `7fea7caf`, with these differences and a
 - **A switch with no default arm is not checked by the compiler in a function that returns
   nothing.** `runScopeEffect` is one: a `ScopeEffect` kind with no case would compile and do
   nothing. Where the repository ties a dispatch to its union it writes `x satisfies never`: in a
-  default arm that does nothing else (`tokenPersistenceFor` in `net/authToken.ts`; the dispatches
-  of `shell/input.ts`, `shell/screens.ts` and `shell/frames.ts`), or as the last statement of an
+  default arm that does nothing else (the dispatches of `shell/input.ts`, `shell/screens.ts` and
+  `shell/frames.ts`) or that then returns the fail-closed value (`tokenPersistenceFor` in
+  `net/authToken.ts`), or as the last statement of an
   if-chain (`statusTagOf` in `tactics/storeMap.ts`). No file under `client/src/` has it as a bare
   statement after a switch whose every case returns. That form compiles and passes the linter, and
   it refuses a kind with no case (tried on a scratch copy with the client's compiler settings).
@@ -114,7 +115,7 @@ test is named by the start of its title.
 
 | Outcome | Asserted by | Not asserted by any test |
 | --- | --- | --- |
-| 1. report a move | RT "an own my_world_move row in the snapshot reports moved once with its time, even when its insert callback follows, and neither joins nor asks for a ticket" | the order of `moved` against `onReady` |
+| 1. report a move | RT "checkIn() after a move runs the first contact: a ticket, check_account, entitled, then one join" (the row is in the snapshot and no insert follows, so the gate's report is the only one); RT "an own my_world_move row in the snapshot reports moved once with its time, even when its insert callback follows, and neither joins nor asks for a ticket" (no join, no ticket, and one report: the row's insert callback would report it without the gate) | the order of `moved` against `onReady` |
 | 2. run first contact | RT "an unknown identity asks the source for a ticket for the world, calls check_account with it once the ticket resolved, and joins only after the procedure answered ok"; RT "a my_world_account row of another identity counts as unknown" | a page whose first unknown snapshot is a reconnect's |
 | 3. say the gate again | RT "the automatic first contact runs once per connect()"; RT "after the automatic first contact reported refused with a reason"; RT "after the automatic first contact ended entitled"; RT "[rb-176.3] after a source answered none and a checkIn() then raised" | nothing |
 | 4. ask for an account | CT "an anonymous build of a connection that requires an account calls no joinGame on its applied snapshot and reports onAccountRequired once, before onReady"; CT "each later applied snapshot of a required anonymous connection reports onAccountRequired again, just before onReconnect"; RT "after a join refused with "ownership required" toward an official target, the rebuilt snapshot sends no join" | nothing |
