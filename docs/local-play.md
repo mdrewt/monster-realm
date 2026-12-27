@@ -835,8 +835,8 @@ the one that read it latest is the one to record:
 | Steam library, Steam Input off | A | Not measured | Not measured |
 
 **The outcome row.** Not named: no start with a pad is recorded. The table that decides is in the
-milestone's spec (`M21b-3-steamworks-shell.spec.md` in the harness's
-`specs/monster-realm-v2/`, "Steam Input: one route at a time"), fixed before any measurement.
+milestone's spec, which is kept in the harness and not in this repository ("Steam Input: one
+route at a time"), fixed before any measurement.
 
 **What the launcher takes from the pad source, to confirm or reverse.** None of the four is
 confirmed or reversed.
@@ -935,17 +935,18 @@ summary of a start made with the mock says `SYNTHETIC`.
 - On the host the operator's script ran from its first line to its summary with the mock's first
   scenario: with short time limits, its questions skipped, the two library starts made by
   starting the exe by hand outside Steam, and the overlay's opening and closing played by the
-  probe. In another run, of the start outside Steam alone, the script started Steam and stopped
-  it again. No file of these runs holds a 17-digit id.
+  probe. In that run the script started Steam and stopped it again. No file of these runs holds
+  a 17-digit id.
 - The script's questions were answered through its input in a run without Steam and without the
   mock: the answers are in that run's summary, a 17-digit number typed into one of them is not,
   and a start that was ended after six seconds was reported as not run to its end, offered
   again, and left at `skip`. Started with nobody waiting for it, the probe opened its note and
   walked no step.
-- The cursor was moved 40 px and back during a start, and the start's summary reports 80 px of
-  travel. A window minimized during a start was reported after five seconds without a frame,
-  restored by the probe, and the start ran on to its end. With the restoring turned off, a start
-  whose page was hidden from its first line ended itself after 17 s, and its record says why.
+- A start during which a script took the cursor 40 px across and back reports 80 px of travel
+  in its summary. A window minimized during a start was reported after five seconds without a
+  frame, restored by the probe, and the start ran on to its end. With the restoring turned off,
+  a start whose page was hidden from its first line ended itself after 17 s, and its record says
+  why.
 - Not run: `-ThenKeyboard`; a start on the host with the operator's time limits; the question
   the script asks when no start is seen for twenty minutes; its stop when Steam does not sign
   in; a start done again after Enter (only `skip` was tried); and F9 or a closed window as the
