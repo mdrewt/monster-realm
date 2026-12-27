@@ -24,8 +24,9 @@ typecheck:
     cargo check --workspace --all-targets
 
 # Rust tests, then five fail-closed node:test doors (ops observability suites, scripts/ tooling,
-# the net-experiment suites, the justfile's own recipes, the Steam binding's build), then the
-# tester guards' own fixture batteries (.claude/hooks), each held to a fixture floor.
+# the net-experiment suites, the justfile's own recipes, the Steam binding's build, whose floor
+# is its count on Linux x64, where its builds run), then the tester guards' own fixture batteries
+# (.claude/hooks), each held to a fixture floor.
 # `node --test` exits 0 on a zero-test file, an all-skip file, or a failure followed by
 # process.exit(0), so each door also requires at least one file (with nullglob an empty glob would
 # leave a bare `node --test` to discover files by its own patterns), parses the summary (unparsed =
@@ -171,15 +172,17 @@ desktop-install:
 # the npm package (docs/DECISIONS.md, "The Steam overlay's state comes from Steam's callback,
 # through the project's own build of the binding"). Other platforms keep the published binary.
 # It does nothing while the installed binary is this checkout's build, and needs the package
-# installed (`desktop-install`). A finished build is kept in ~/.cache/mr-steamworks; the first one
-# for a commit and patch fetches from GitHub and crates.io, which every recipe that runs
+# installed (`desktop-install`) in this checkout itself: a desktop/node_modules that is a link to
+# another checkout's, which `desktop-install` leaves alone, is refused, because the binary
+# replaced would be that checkout's. A finished build is kept in ~/.cache/mr-steamworks; the first
+# one for a commit and patch fetches from GitHub and crates.io, which every recipe that runs
 # `desktop-build` then needs too.
 #
-# The binary that is there goes before anything is fetched or built, so a run that fails leaves
-# the app with no Steam binding, and it starts without Steam, until a run succeeds: the published
-# binary never stands in for ours. `npm ci` brings the published binary back, so after
-# `desktop-install` or `desktop-test` has installed the packages again, an app built earlier
-# loads it until this recipe or `desktop-build` has run.
+# The binary that is there goes before anything is fetched or built, so a run that fails to
+# fetch, patch or build leaves the app with no Steam binding, and it starts without Steam, until
+# a run succeeds: the published binary never stands in for ours. `npm ci` brings the published
+# binary back, so after `desktop-install` or `desktop-test` has installed the packages again, an
+# app built earlier loads it until this recipe or `desktop-build` has run.
 desktop-steamworks:
     node desktop/electron/steamworks/install.mjs
 

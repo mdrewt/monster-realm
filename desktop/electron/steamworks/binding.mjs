@@ -14,16 +14,20 @@
 //
 // A finished build is kept outside the repository, in `CACHE`, under the commit and the patch's
 // hash, with the lock file it was built from; every checkout with that commit and patch installs
-// it from there. The source is fetched and built in a scratch directory of that place, which is
-// removed afterwards: cargo refuses a crate under this repository's workspace, and nothing
-// fetched or built enters the tree.
+// it from there. Nothing else is in that name: a build kept there is not made again for another
+// toolchain or other build flags. The source is fetched and built in a scratch directory of the
+// system's temporary directory, which is removed afterwards: cargo refuses a crate under this
+// repository's workspace, and nothing fetched or built enters the tree.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  closeSync,
   copyFileSync,
   existsSync,
+  fsyncSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -31,7 +35,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -106,19 +110,26 @@ export function loaded(main = MAIN, platform = process.platform, arch = process.
   return { entry, binary, stamp: `${binary}.mr-build.json` };
 }
 
-const keyDir = ({ source, patch, cache }) =>
-  join(cache, `${source.commit.slice(0, 12)}-${hashOf(patch).slice(0, 12)}`);
+/** Where the build of `commit` with the patch of hash `patchHash` is kept. */
+const keyDir = (cache, commit, patchHash) =>
+  join(cache, `${commit.slice(0, 12)}-${patchHash.slice(0, 12)}`);
 
 /** Where the lock file of the build for a commit and patch is kept: what `cargo audit` reads. */
 export function lockFile({ source = SOURCE, patch = PATCH, cache = CACHE } = {}) {
-  return join(keyDir({ source, patch, cache }), 'Cargo.lock');
+  return join(keyDir(cache, source.commit, hashOf(patch)), 'Cargo.lock');
 }
 
-/** Copy `from` to `to`, which appears whole or not at all. */
+/** Copy `from` to `to`, which appears whole or not at all, also after a power cut. */
 function place(from, to) {
   mkdirSync(dirname(to), { recursive: true });
   const part = `${to}.${process.pid}.part`;
   copyFileSync(from, part);
+  const file = openSync(part, 'r+');
+  try {
+    fsyncSync(file);
+  } finally {
+    closeSync(file);
+  }
   renameSync(part, to);
 }
 
@@ -170,14 +181,17 @@ function run(tool, args, options) {
 
 const lastLines = (text, count) => text.trimEnd().split('\n').slice(-count).join('\n');
 
-/** Fetch the commit, apply the patch and build, in a scratch directory of `dir`; leave the
- *  source's lock file and then the library in `dir`. The scratch directory goes either way. */
-function build({ root, source, patch, dir, built }) {
-  mkdirSync(dir, { recursive: true });
-  const scratch = mkdtempSync(join(dir, 'build-'));
+/** Fetch the commit, apply the patch (`patchBytes`, read from `patch`) and build, in a scratch
+ *  directory; leave the source's lock file and then the library in `dir`. The scratch directory
+ *  goes either way. */
+function build({ root, source, patch, patchBytes, dir, built }) {
+  const scratch = mkdtempSync(join(tmpdir(), 'mr-steamworks-build-'));
   try {
     const src = join(scratch, 'src');
     mkdirSync(src);
+    // The bytes the build is named by are the bytes applied, whatever happens to the file.
+    const applied = join(scratch, 'binding.patch');
+    writeFileSync(applied, patchBytes);
     const env = environmentWithout(GIT_LOCAL);
     const git = (why, ...args) => {
       const done = run('git', args, { cwd: src, env });
@@ -198,7 +212,7 @@ function build({ root, source, patch, dir, built }) {
         `${source.url} gave ${head} for ${source.commit}, which is not the pinned commit: the pin is a full commit hash`,
       );
     }
-    git(`the patch ${patch} does not apply to ${pinned}`, 'apply', '--whitespace=nowarn', patch);
+    git(`the patch ${patch} does not apply to ${pinned}`, 'apply', '--whitespace=nowarn', applied);
 
     const command = [
       'build',
@@ -234,9 +248,12 @@ function build({ root, source, patch, dir, built }) {
  * or the cache already held the library.
  *
  * A binary that is not current is taken out of the load path before anything is fetched or
- * built, so a run that throws leaves the package with no binary: `require('steamworks.js')` then
- * fails, which the app takes as no Steam, and neither the published binary nor an older build
- * stands in for this one.
+ * built, so a run that then throws (the fetch, the patch, the build, the cache) leaves the
+ * package with no binary: `require('steamworks.js')` then fails, which the app takes as no
+ * Steam, and neither the published binary nor an older build stands in for this one. Two
+ * refusals come before that and touch nothing: a package linked from outside `root`, which is
+ * another checkout's, and a patch that cannot be read. A binary the system will not delete (on
+ * Windows, one a running app has loaded) fails the run where it is.
  */
 export function install({
   root = ROOT,
@@ -255,18 +272,23 @@ export function install({
       `${dirname(entry)} is outside ${root}: the package is linked from another checkout, whose Steam binding this would replace`,
     );
   }
-  const ours = { commit: source.commit, patch: hashOf(patch) };
+  const patchBytes = readFileSync(patch);
+  const ours = { commit: source.commit, patch: sha256(patchBytes) };
   if (isCurrent(binary, stamp, ours)) return { outcome: 'current', binary };
 
   rmSync(stamp, { force: true });
   if (existsSync(binary)) {
-    if (hashOf(binary) === built.published) place(binary, join(cache, 'published', built.file));
-    rmSync(binary);
+    try {
+      if (hashOf(binary) === built.published) place(binary, join(cache, 'published', built.file));
+    } finally {
+      // Also when the copy could not be kept: the binary goes whatever else fails.
+      rmSync(binary);
+    }
   }
-  const dir = keyDir({ source, patch, cache });
+  const dir = keyDir(cache, ours.commit, ours.patch);
   const library = join(dir, built.file);
   const toBuild = !existsSync(library);
-  if (toBuild) build({ root, source, patch, dir, built });
+  if (toBuild) build({ root, source, patch, patchBytes, dir, built });
   place(library, binary);
   writeFileSync(stamp, `${JSON.stringify({ ...ours, binary: hashOf(binary) })}\n`);
   return { outcome: 'installed', binary, built: toBuild };

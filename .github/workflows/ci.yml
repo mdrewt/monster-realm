@@ -171,7 +171,7 @@ jobs:
       # its runners have no pinned wasm-pack to build the client with.
       - run: just desktop-build
       # The Steam binding of the app just built, loaded as its main process loads it: the
-      # end-to-end runs below load a stand-in and never this binary.
+      # end-to-end runs below pass whether or not this binary loads.
       - run: just desktop-steamworks-check
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
