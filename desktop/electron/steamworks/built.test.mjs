@@ -38,13 +38,16 @@ const PUBLISHED_CALLBACKS = [
 
 const sha256 = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
 
-// Runs check.mjs to its end; a run that hangs or cannot start fails here with its own message.
+// Runs check.mjs to its end and times it; a run that hangs or cannot start fails here with its
+// own message.
 function runCheck(...args) {
+  const started = performance.now();
   const run = spawnSync(process.execPath, [CHECK, ...args], {
     encoding: 'utf8',
     timeout: CHECK_TIMEOUT_MS,
     killSignal: 'SIGKILL',
   });
+  const elapsedMs = performance.now() - started;
   const output = `status ${run.status}, signal ${run.signal}\n${run.stdout}\n${run.stderr}`;
   assert.notEqual(
     run.error?.code,
@@ -52,7 +55,7 @@ function runCheck(...args) {
     `check.mjs still ran after ${CHECK_TIMEOUT_MS} ms: ${output}`,
   );
   assert.equal(run.error, undefined, `check.mjs could not be run: ${run.error}`);
-  return { ...run, lines: run.stdout.split(/\r?\n/), output };
+  return { ...run, lines: run.stdout.split(/\r?\n/), output, elapsedMs };
 }
 
 // Asserts that every pattern matches a line, each one after the line of the pattern before it.
@@ -180,6 +183,8 @@ if (process.platform === 'linux' || process.platform === 'win32') {
     ]);
     assert.equal(bindingPath(run), loaded().entry);
     assert.equal(run.status, 0, run.output);
+    // The `alive` line only claims the half second; the clock shows it.
+    assert.ok(run.elapsedMs >= 500, `the check ended after ${run.elapsedMs} ms: ${run.output}`);
   });
 
   test('the binary the app loads lists GameOverlayActivated among eleven callbacks [sws-9.2]', () => {

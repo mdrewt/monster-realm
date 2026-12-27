@@ -210,7 +210,7 @@ function assertRefused(f, pattern, change = {}) {
   return message;
 }
 
-// ---- sws-9.1 ----
+// ---- what an install builds and leaves, and the recipes that run it ----
 
 test('the platforms with a build of ours are linux x64 and windows x64 [sws-9.1]', () => {
   assert.deepEqual(target('linux', 'x64'), {
@@ -467,7 +467,7 @@ test('the desktop job checks the binding of the app it built [sws-9.1]', () => {
   assert.deepEqual(conditions(steps[check]), []);
 });
 
-// ---- sws-9.2 ----
+// ---- the load check's verdict ----
 
 const PUBLISHED_CALLBACKS = [
   'PersonaStateChange',
@@ -519,7 +519,7 @@ if (SUPPORTED) {
   });
 }
 
-// ---- sws-9.3 ----
+// ---- installs that are refused, fail or are disturbed, and what they leave ----
 
 // Before a fetch, copies `$MR_PATCH_NEXT` over `$MR_PATCH_FILE`.
 const SWAP_PATCH = [
@@ -696,7 +696,7 @@ if (BUILDS) {
   });
 }
 
-// ---- sws-9.4 ----
+// ---- the audit of the lock file ----
 
 const CALL = '--- cargo ---';
 
