@@ -171,8 +171,9 @@ desktop-wasm:
 
 # Typecheck everything TypeScript under desktop/, then run its unit tests, which run the rules
 # crate's vectors against the wasm build. `args` go to vitest. The tests import client modules, so
-# client/node_modules must be installed (`just setup`).
-desktop-test *args: desktop-install desktop-wasm
+# client/node_modules must be installed (`just setup`), and the typecheck follows the client's type
+# imports into client-wasm/pkg, which `wasm` builds.
+desktop-test *args: wasm desktop-install desktop-wasm
     cd desktop && npm run typecheck
     cd desktop && npx vitest run {{args}}
 
