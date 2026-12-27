@@ -5,7 +5,6 @@ import { get as httpsGet } from 'node:https';
 import { createServer, connect as netConnect, type Socket } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { type SecureVersion, connect as tlsConnect } from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -21,6 +20,7 @@ import { sqlRows } from '../../client/e2e/stdb';
 import type { BeyondListener, HostGate } from '../electron/src/hostGate';
 import type { WorldCert } from '../electron/src/worldCert';
 import { shellDriver } from './driver';
+import { quitApp } from './quit';
 
 // tls.spec.ts: the gate's listener beyond loopback, the Electron shell's pin and a browser joiner,
 // from outside. No path of the app opens that listener, so the gate runs in this process, in front
@@ -52,8 +52,6 @@ const WINDOW_MS = 45_000;
 const JOIN_MS = 30_000;
 /** How long a closed page's player may take to leave. */
 const SESSION_END_MS = 15_000;
-/** How long an app may take to quit before it is ended by force. */
-const QUIT_MS = 20_000;
 /** How long a refused pin is watched for a late effect. */
 const HOLD_MS = 3_000;
 /** How long a page Chromium's own check stops is watched for a join. */
@@ -321,20 +319,6 @@ async function startApp(userDataDir: string): Promise<RunningApp> {
     })) as typeof dialog.showMessageBox;
   });
   return { app, main, stderr: () => text };
-}
-
-function hasExited(child: ChildProcess): boolean {
-  return child.exitCode !== null || child.signalCode !== null;
-}
-
-/** Quit the app; end it by force when it does not quit. */
-async function quitApp({ app, main }: Pick<RunningApp, 'app' | 'main'>): Promise<void> {
-  if (hasExited(main)) return;
-  await Promise.race([
-    app.close().catch(() => undefined),
-    sleep(QUIT_MS, undefined, { ref: false }),
-  ]);
-  if (!hasExited(main)) main.kill('SIGKILL');
 }
 
 /** Start the app over `dir`, run `body`, always quit, and wait until its players have left. */
@@ -852,7 +836,9 @@ test.describe('a browser joiner', () => {
     const app = await _electron.launch({
       args: [main, `--user-data-dir=${freshDir('browser-data')}`],
     });
-    cleanups.push(() => quitApp({ app, main: app.process() }));
+    cleanups.push(async () => {
+      await quitApp({ app, main: app.process() });
+    });
     browser = await app.firstWindow();
   });
 

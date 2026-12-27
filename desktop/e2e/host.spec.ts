@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { _electron, type ElectronApplication, expect, type Page, test } from '@playwright/test';
 import { sqlRows } from '../../client/e2e/stdb';
 import { shellDriver } from './driver';
+import { commandLine, hasExited, processesHolding, quitAndCheck, quitApp } from './quit';
 
 // host.spec.ts: the world the Electron app hosts itself, from outside: the app started with
 // `--mr-world`, its gate asked over plain sockets, its host seen through /proc and its own files.
@@ -51,8 +52,6 @@ const REFUSAL_LINE = 'this world could not be opened: ';
 const WINDOW_MS = 45_000;
 /** How long a join may take to show on the server. */
 const JOIN_MS = 30_000;
-/** How long an app may take to quit before it is ended by force. */
-const QUIT_MS = 20_000;
 /** How long a process that was told to stop may take to be gone. */
 const GONE_MS = 15_000;
 /** How long a refused action is watched for a late effect. */
@@ -279,24 +278,10 @@ function isAlive(pid: number): boolean {
   return state !== undefined && state !== 'Z';
 }
 
-function commandLine(pid: number): string[] {
-  try {
-    return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
-  } catch {
-    // A process that ended, or one this user may not read.
-    return [];
-  }
-}
-
 function allPids(): number[] {
   return readdirSync('/proc')
     .filter((name) => /^\d+$/.test(name))
     .map(Number);
-}
-
-/** Every process whose command line holds `text`. */
-function processesHolding(text: string): number[] {
-  return allPids().filter((pid) => commandLine(pid).some((arg) => arg.includes(text)));
 }
 
 /** Every process whose command line holds the world's data directory. */
@@ -393,20 +378,6 @@ function removeDir(dir: string): void {
 async function startApp(userDataDir: string): Promise<RunningApp> {
   const app = await _electron.launch({ args: appArguments(userDataDir) });
   return { app, main: app.process() };
-}
-
-function hasExited(child: ChildProcess): boolean {
-  return child.exitCode !== null || child.signalCode !== null;
-}
-
-/** Quit the app; end it by force when it does not quit (an open error box blocks it). */
-async function quitApp({ app, main }: RunningApp): Promise<void> {
-  if (hasExited(main)) return;
-  await Promise.race([
-    app.close().catch(() => undefined),
-    sleep(QUIT_MS, undefined, { ref: false }),
-  ]);
-  if (!hasExited(main)) main.kill('SIGKILL');
 }
 
 /** Wait until no host of the world runs, ending one that stays: the next test opens it again. */
@@ -670,7 +641,7 @@ test('[lpw-12.5] quitting the shell stops its host and removes the record', asyn
     await gameWindow(running);
     const pid = recordedPid();
     expect(isAlive(pid), 'the host runs before the quit').toBe(true);
-    await running.app.close();
+    await quitAndCheck(running, world().data, GONE_MS);
     await expect
       .poll(() => isAlive(pid), { message: 'the host stops with the shell', timeout: GONE_MS })
       .toBe(false);

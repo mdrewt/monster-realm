@@ -22,6 +22,15 @@ import { type SecureVersion, connect as tlsConnect } from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { _electron, type ElectronApplication, expect, type Page, test } from '@playwright/test';
 import { shellDriver } from './driver';
+import {
+  commandLine,
+  hasExited,
+  kindOf,
+  processesHolding,
+  quitFault,
+  endAll as sharedEndAll,
+  quit as sharedQuit,
+} from './quit';
 
 // friends.spec.ts: a listed world opened to friends and closed again, driven through the launcher
 // pages of a host's app and a friend's app and seen from outside: sockets to this computer's own
@@ -77,8 +86,6 @@ const WINDOW_MS = 45_000;
 const PUBLISH_MS = 120_000;
 /** How long a join, or anything else the world is told, may take to show. */
 const JOIN_MS = 30_000;
-/** How long an app may take to quit before it is ended by force. */
-const QUIT_MS = 20_000;
 /** How long something that was told to stop may take to be gone. */
 const GONE_MS = 20_000;
 /** How long a refused action is watched for a late effect. */
@@ -101,23 +108,6 @@ interface RunningApp {
   readonly main: ChildProcess;
   /** What the app has written to stdout and stderr. */
   readonly output: () => string;
-}
-
-/** How the main process of an app that was told to quit ended. */
-interface Ending {
-  /** From the quit to the exit; `undefined` when the app had ended before. */
-  readonly ms: number | undefined;
-  readonly code: number | null;
-  readonly signal: NodeJS.Signals | null;
-  /** Whether the test ended it, after QUIT_MS. */
-  readonly forced: boolean;
-}
-
-/** A process a quit left. */
-interface LeftProcess {
-  readonly pid: number;
-  readonly kind: string;
-  readonly parent: number;
 }
 
 interface Answer {
@@ -176,52 +166,6 @@ function standaloneBinary(): string {
   return join(dirname(line.slice(pathKey.length).trim()), 'spacetimedb-standalone');
 }
 
-function commandLine(pid: number): string[] {
-  try {
-    return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
-  } catch {
-    // A process that ended, or one this user may not read.
-    return [];
-  }
-}
-
-/** Every process whose command line holds `text`. */
-function processesHolding(text: string): number[] {
-  return readdirSync('/proc')
-    .filter((name) => /^\d+$/.test(name))
-    .map(Number)
-    .filter((pid) => commandLine(pid).some((arg) => arg.includes(text)));
-}
-
-/** What a process is, from its command line: Chromium's name for a child of the app, with its
- *  service for a utility process, else the name of the program. Chromium writes a child's command
- *  line as one text with spaces between the arguments. */
-function kindOf(args: readonly string[]): string {
-  const line = args.join(' ');
-  const type = / --type=(\S+)/.exec(line)?.[1];
-  if (type === undefined) return basename(args[0] ?? '');
-  const service = / --utility-sub-type=(\S+)/.exec(line)?.[1];
-  return service === undefined ? type : `${type} ${service}`;
-}
-
-/** The parent pid of `pid`; 0 when it has ended. */
-function parentOf(pid: number): number {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-    return Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
-  } catch {
-    return 0;
-  }
-}
-
-/** Every process whose command line holds `text`, with what it is and what started it. */
-const leftHolding = (text: string): LeftProcess[] =>
-  processesHolding(text).map((pid) => ({
-    pid,
-    kind: kindOf(commandLine(pid)),
-    parent: parentOf(pid),
-  }));
-
 /** Where the bundled host of `world` listens, from its command line. */
 function hostEndpoint(world: CreatedWorld): Endpoint {
   const [pid, ...others] = processesHolding(world.data);
@@ -232,10 +176,6 @@ function hostEndpoint(world: CreatedWorld): Endpoint {
   const match = /^(127\.0\.0\.1):(\d+)$/.exec(args[args.indexOf('--listen-addr') + 1] ?? '');
   if (match === null) throw new Error(`the host names no address on 127.0.0.1: ${args.join(' ')}`);
   return { address: match[1] ?? '', port: Number(match[2]) };
-}
-
-function hasExited(child: ChildProcess): boolean {
-  return child.exitCode !== null || child.signalCode !== null;
 }
 
 /** Run `check` repeatedly (at least three reads) until HOLD_MS has passed. */
@@ -564,91 +504,12 @@ async function launch(main: string, userDataDir: string): Promise<RunningApp> {
 
 const startApp = (userDataDir: string): Promise<RunningApp> => launch(MAIN, userDataDir);
 
-/** Quit the app; end it by force when it does not quit. Resolves once its main process ended. */
-async function quitApp({ app, main }: RunningApp): Promise<Ending> {
-  const ending = (ms: number | undefined, forced: boolean): Ending => ({
-    ms,
-    code: main.exitCode,
-    signal: main.signalCode,
-    forced,
-  });
-  if (hasExited(main)) return ending(undefined, false);
-  const asked = performance.now();
-  const exited = new Promise<void>((resolve) => {
-    main.once('exit', () => resolve());
-  });
-  void app.close().catch(() => undefined);
-  await Promise.race([exited, sleep(QUIT_MS, undefined, { ref: false })]);
-  const forced = !hasExited(main);
-  if (forced) main.kill('SIGKILL');
-  await exited;
-  return ending(Math.round(performance.now() - asked), forced);
-}
-
-/** What was wrong with a quit that `left` these processes: how the main process ended, and each
- *  process with what it is; `undefined` when it ended by itself and left none. */
-function quitFault(
-  { ms, code, signal, forced }: Ending,
-  left: readonly LeftProcess[],
-): string | undefined {
-  if (!forced && left.length === 0) return undefined;
-  const how = signal === null ? `exit code ${code}` : `signal ${signal}`;
-  const when =
-    ms === undefined ? 'before the quit was asked for' : `${ms} ms after it was asked to`;
-  const by = forced
-    ? `, ended by force by the test after ${QUIT_MS} ms`
-    : ', not forced by the test';
-  const processes = left.map(({ pid, kind, parent }) => `${pid} (${kind}, parent ${parent})`);
-  return `the app's main process ended ${when}, with ${how}${by}; processes left: ${
-    processes.join(', ') || 'none'
-  }`;
-}
-
-/** What is left holding `text` once nothing is, or GONE_MS have passed. */
-async function leftAfterWait(text: string): Promise<LeftProcess[]> {
-  let left = leftHolding(text);
-  const count = (): number => {
-    left = leftHolding(text);
-    return left.length;
-  };
-  await expect
-    .poll(count, { timeout: GONE_MS })
-    .toBe(0)
-    .catch(() => undefined);
-  return left;
-}
-
 /** Quit the app and wait until it and every host it started are gone. */
-async function quit(running: RunningApp): Promise<void> {
-  const ending = await quitApp(running);
-  const fault = quitFault(ending, await leftAfterWait(running.userDataDir));
-  if (fault !== undefined) throw new Error(fault);
-}
+const quit = (running: RunningApp): Promise<void> => sharedQuit(running, GONE_MS);
 
 /** End everything a group started, whatever state its tests left it in; fails when an app had to
  *  be ended by force or left a process. */
-async function endAll(): Promise<void> {
-  const endings: { userDataDir: string; ending: Ending }[] = [];
-  for (const running of launched.splice(0)) {
-    endings.push({ userDataDir: running.userDataDir, ending: await quitApp(running) });
-  }
-  await leftAfterWait(testRoot());
-  // What a directory's last app left; the apps before it there share the directory.
-  const last = new Map(endings.map((ended) => [ended.userDataDir, ended]));
-  const faults = endings.flatMap((ended) => {
-    const left = last.get(ended.userDataDir) === ended ? leftHolding(ended.userDataDir) : [];
-    return quitFault(ended.ending, left) ?? [];
-  });
-  for (const pid of processesHolding(testRoot())) {
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      // It ended in the meantime.
-    }
-  }
-  await expect.poll(() => processesHolding(testRoot()), { timeout: GONE_MS }).toEqual([]);
-  if (faults.length > 0) throw new Error(faults.join('\n'));
-}
+const endAll = (): Promise<void> => sharedEndAll(launched, testRoot(), GONE_MS);
 
 const pagesAt = ({ app }: RunningApp, url: string): Page[] =>
   app.windows().filter((page) => !page.isClosed() && page.url() === url);

@@ -2880,7 +2880,10 @@ nothing until whoever listens at the host's port has answered with the world's p
 a new nonce with its private one, and nothing once the child has exited. The shell opens the page
 only after that and a ping that came back through the gate, and stops the child when the page's
 window closes or the app quits; a host an earlier run left behind is stopped only when the process
-holding the recorded pid has the recorded executable and start time. The gate's rules are TypeScript
+holding the recorded pid has the recorded executable and start time. A stop begins the gate's close
+and sends the host SIGTERM in the same turn and waits for the gate last, and a `close()` during an
+opening sends a running host SIGTERM at once, so a gate that never finishes closing, or a main
+process that runs no further turn, leaves a host that was signalled. The gate's rules are TypeScript
 in Electron's main process, not functions of `desktop/shell-core`.
 
 **Why.** The host answers every origin and keeps no list of issuers: handed a token that names any
@@ -4689,3 +4692,21 @@ store.
 world's gate says only that the account check failed when Steam is not running. No run has had a
 world redeem a ticket the shell got: a module refuses a check address on loopback. The Tauri shell
 has no such verb.
+
+## A desktop spec quits an app that may host a world from a turn of the app's own loop, never with Playwright's `close()`
+
+**Decision.** The end-to-end specs quit such an app through `quitApp` (`desktop/e2e/quit.ts`), which
+asks with `setImmediate(() => app.quit())` inside `app.evaluate`; they never call
+`electronApplication.close()` on it.
+
+**Why.** `close()` runs `app.quit()` through the Node inspector, which V8 can deliver as an interrupt
+nested in whatever JavaScript the main process is running. Inside the read callback of a socket the
+world's gate holds, the quit destroys that socket, and Node throws a `RangeError` out of a libuv
+callback. Electron shows a modal error box, the main process runs no JavaScript again, and killing it
+leaves the host running. A player's quit (menu, window close, SIGTERM) arrives as a task of the
+loop, not between that callback's check of the socket and its use of the answer.
+
+**Rules out.** A retry, a longer limit, or killing what is left before the check (each hides a left
+host); keeping `close()` and catching the box (the main process is already dead to JavaScript). The
+specs that still call `close()` (`electronDriver.ts`, `shell.spec.ts`, `steam.spec.ts`) host no
+world; one that comes to open a world moves to `quitApp` first.
