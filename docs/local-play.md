@@ -799,10 +799,12 @@ through the browser's Gamepad API, and each pad's press counts.
 | Steam library, Steam Input off | Not measured | Not measured | Not measured |
 
 In the next table a press is one going-down of the control that went down most often in its
-step, and its _gap_ is the time between that down event and the nearest down event of another
-device, before or after it: another pad, a key or the mouse. The gap is 0 when one device alone
-reports the press. Another control of the same pad that moves with a press is named in the
-summary and is not a gap.
+step, and its _gap_ is the time between that down event and the down event of another device
+that reported the same press, before or after it: another pad, a key or the mouse. Where several
+other devices reported it, the gap is the largest of theirs, and the summary also prints the gap
+to another pad alone: the deciding table (below) takes that one where one press reaches the page
+as two pads. The gap is 0 when one device alone reports the press. Another control of the same
+pad that moves with a press is named in the summary and is not a gap.
 
 | Start | Ten presses of | Pad edges, by pad | Key events | Mouse events | Largest gap in one press |
 | --- | --- | --- | --- | --- | --- |
@@ -820,7 +822,8 @@ summary and is not a gap.
 | Steam library, Steam Input off | the left stick | Not measured | Not measured | Not measured | Not measured |
 
 A page opened while a button is held, three times in each start. Where two pads read the button,
-the one that read it latest is the one to record:
+the one to record is the latest of the `standard` pads, or of all the pads when no `standard`
+one read it:
 
 | Start | Held | Read at which the new page first lists the pad | Read at which it first reads the button down |
 | --- | --- | --- | --- |
@@ -878,18 +881,20 @@ method is in section 7, "Pad probe"):
 - _The probe's overlay wiring._ In three more starts the overlay was opened through the API, and
   the binding's callback reported `active: true` 28 to 42 ms later. Nothing closed it but the
   probe's end, and no picture was taken of it.
-- _A page whose window opens fully covered gets no animation frame._ This is from other starts:
-  short ones made from WSL, a background session, with no Steam and the mock's no-pad scenario.
-  Some of them opened behind the maximized window in front: 2 of 14 and 2 of 16 in two batches,
-  whose counts were read off the console and whose logs were not kept. For the two of the second
-  batch the window order was printed: the probe's window was third from the top, under the
-  maximized window, and was not the foreground window. Such a page said `hidden` from its first
-  line and made no read. One start of that kind, made before the probe looked for it, was still
-  at its first step ten minutes later, while Windows gave its window as visible and not
-  minimized. Brought to the top (`show()`, `moveTop()`), the page had frames again, three times
-  of three. The probe looks every three seconds and does that by itself: pages hidden from their
-  first line were reported six to seven seconds after they opened. Whether a start made with
-  Steam's Play button ever opens so was not measured.
+- _A page whose window opens fully covered gets no animation frame._ This is from other starts,
+  all made from WSL, a background session. Some opened behind the maximized window in front. In
+  two batches of short starts, with no Steam and the mock's no-pad scenario, 2 of 14 and 2 of 16
+  did; the counts were read off the console, and of those logs one was kept. For the two of the
+  second batch the window order was printed: the probe's window was third from the top, under
+  the maximized window, and was not the foreground window. Such a page said `hidden` from its
+  first line and made no read. Brought to the top (`show()`, `moveTop()`), the page had frames
+  again, three times of three: the two of the second batch, and a start of a rehearsal with
+  Steam running and the mock's first scenario. The probe looks every three seconds and does that
+  by itself: in the two of those starts whose logs were kept, the page was reported 6.3 s and
+  6.9 s after it opened. Before the probe looked for it, a start with no mock and no Steam was
+  still at its first step ten minutes later, while Windows gave its window as visible and not
+  minimized; that build did not yet set the app's two switches without Steam. Whether a start
+  made with Steam's Play button ever opens so was not measured.
 
 **What the operator runs.** With a pad connected and the joysticks and pedals unplugged:
 
@@ -901,8 +906,9 @@ the operator adds `C:\dev\mr-sws2\probe\mr-sws2-probe.exe` to the library as a n
 presses Play twice: once with Steam Input enabled for that entry and once with it disabled. Before
 each of those two starts it asks which override was set and which layout Steam names for the
 entry, because nothing in the probe can read either, and writes the answers into the summary.
-The probe records nothing for a start made while the script is not waiting for one, and says so
-in its window. A start that was stopped, or whose window was closed, is offered again.
+For a start made while the script is not waiting for one, the probe walks no step and enters no
+summary, and says so in its window. A start that was stopped, or whose window was closed, is
+offered again.
 
 In each start the probe's window asks for one step at a time: five seconds with hands off; one
 press of A; ten presses each of A, B, Down on the D-pad and the left stick (five quick taps, about
@@ -925,8 +931,9 @@ summary of a start made with the mock says `SYNTHETIC`.
   give: ten presses where quick taps run together, ten and a gap of two reads where a second pad
   repeats each press, and a held button first read at read 45 reported as later than the
   launcher's 30. Three of the scenarios also ran there with the operator's time limits. Every
-  other start named here had the short limits of a rehearsal, under which a press closes after
-  150 ms and not 350, and a hold counts after 0.4 s and not 1.5.
+  start on the host that walked the steps had a rehearsal's short limits for its presses and
+  holds: a step of ten ends 0.3 s after the last release and not 0.7 s, and a hold counts after
+  0.4 s and not 1.5.
 - The same script checks the summary against five logs written by hand, each a case that an
   earlier summary got wrong: a second pad that reports two presses of five ahead of the first
   keeps its gap of 16 ms; an axis that moved once and stayed is neither the press nor a gap; of
@@ -945,8 +952,8 @@ summary of a start made with the mock says `SYNTHETIC`.
 - A start during which a script took the cursor 40 px across and back reports 80 px of travel
   in its summary. A window minimized during a start was reported after five seconds without a
   frame, restored by the probe, and the start ran on to its end. With the restoring turned off,
-  a start whose page was hidden from its first line ended itself after 17 s, and its record says
-  why.
+  a start whose page was hidden from its first line, and whose window was minimized 1.7 s in,
+  ended itself after 17 s, and its record says why.
 - Not run: `-ThenKeyboard`; a start on the host with the operator's time limits; the question
   the script asks when no start is seen for twenty minutes; its stop when Steam does not sign
   in; a start done again after Enter (only `skip` was tried); and F9 or a closed window as the
@@ -4539,7 +4546,7 @@ pump once, and writes half a second later that it is still running.
 driven from WSL2. The Steam client (`steam.exe` 11.36.18.21) was started with `steam.exe -silent`,
 signed in from its saved login, and was shut down after each use. The probe, its scripts and the
 logs of the starts made on that host are in `C:\dev\mr-sws2` there, but for the two batches of
-short starts named below, whose logs were not kept; none of them is in this repository.
+short starts named below, of whose logs one was kept; none of them is in this repository.
 
 _The probe._ Electron 45.8.2 (Chromium 156), renamed `mr-sws2-probe.exe`, with the probe as its
 `resources\app` and `steam_appid.txt` (480) beside it, so a library entry needs no argument. Its
@@ -4564,11 +4571,12 @@ button that changes and each axis that passes 0.5 or returns within 0.35, the cl
 for the stick, with its pad; and the edges that the client's `GamepadSource`
 (`client/src/input/gamepadSource.ts` as commit `ee884bda` left it, bundled into the page) makes of
 each pad on its own, with the default pad table. An axis is judged against what it read in the
-twenty reads after its pad was listed, so a trigger that rests at -1 is not a press. The page also
-writes every key and mouse event, mouse moves as counts and distances, `gamepadconnected` and
-`gamepaddisconnected`, and the window's focus changes. A timer looks every three seconds and
-writes when it finds no new animation frame; the main process then brings the newest window to
-the top, and ends the start if no frame has come ten seconds later, except in the overlay step.
+twenty reads after its pad was listed, while no button of that pad is down, so a trigger that rests
+at -1 is not a press. The page also writes every key and mouse event, mouse moves as counts and
+distances, `gamepadconnected` and `gamepaddisconnected`, and the window's focus changes. A timer
+looks every three seconds and writes when it finds no new animation frame; the main process then
+brings the newest window to the top, and ends the start if no frame has come ten seconds later,
+except in the overlay step.
 
 _The steps._ A step ends on what the page sees, on F8, or on a time limit. Each control that
 differs from what was down as the step began is counted every time it goes down, and the step's
@@ -4580,18 +4588,21 @@ when the hold's time limit passes with nothing held, and that page asks for the 
 2.5 s. Of the three pages opened under a hold, the first replaces the page before it, the second
 opens beside the first, and the third closes both. The overlay step ends when the binding's
 callback has reported the overlay open and then closed. The step that switches the pad off ends
-when a pad has left the page's list. A start that no file of the operator's script names, and no
-variable labels, walks no step: its window says that the script is not waiting.
+when a pad has left the page's list. A start that no file of the operator's script names, no
+variable labels and no mock plays walks no step: its window says that the script is not waiting.
 
 _The summary._ A script reads the logs of one run and prints, for each start: what Windows listed
 as it began and ended, the pads the page listed, the pads listed before a page's first press, each
 step's presses by what went down in them (which pads, which keys), the edges `GamepadSource` made
-of each pad, the key and mouse events, and the cursor's travel. Each down event of another
+of each pad, the key and mouse events, and the cursor's travel, which the main process writes
+every half second and as each step ends. Each down event of another
 control is paired with the press nearest to it in time, so a second pad that reports ahead of the
 first stays with its press; the summary prints the gap of each press to another device in time
-and in reads, how often the other device came first, and the largest gap between their releases.
-For each page opened under a hold it prints the read at which each pad was listed and first read
-the button down. On a `standard` pad only the button asked for counts. A pad listed without it
+and in reads, the largest gap to another pad alone, how often the other device came first, and
+the largest gap between their releases. For each page opened under a hold it prints the read at
+which each pad was listed and first read the button down, and judges the launcher's 30 reads by
+the latest `standard` pad that read it, or the latest of all when none is `standard`. On a
+`standard` pad only the button asked for counts. A pad listed without it
 that reads it down within twenty reads is taken as a late first reading; later than that it is
 not judged, since it may be a new press. What arrived while the overlay was reported open, and
 what a pad that left the list was holding, follow. A log line cut short is counted and passed
@@ -4604,7 +4615,12 @@ section 2; three with the overlay opened through the API; the operator's script 
 through its input; two batches of short starts for the window that opens covered, of which one
 start's log was kept, and two earlier starts that stayed covered; two starts with a minimized
 window; one with the cursor moved; one that no script had named; and, on Linux, one start for
-each of the mock's eight scenarios and three more with the operator's time limits.
+each of the mock's eight scenarios and three more with the operator's time limits. The probe
+changed between these starts. The start with the cursor moved, the two with a minimized window
+and the one that stayed covered for ten minutes ran on builds that set the app's two switches
+only when Steam's API started, and it did not start in them, so they had neither. The start that
+gives section 2 its figures had both, and its log was read again with the summary script as it
+now is.
 
 **Backend and policy probes (section 2).** _The backend._ A second main script beside the Electron
 probe's (`electron\backend.js`, started by `tools\backend.ps1`) serves the same bundle from the
