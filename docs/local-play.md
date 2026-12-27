@@ -738,9 +738,10 @@ every held input, keys included, on the first frame that finds the focus gone, a
 server the release it owes. A button down when the focus comes back acts only once released and
 pressed again: each frame without the focus reads the pad and lets it go, and so does the window's
 `focus` event, because a covered or minimised window runs no frames. The launcher also lets go on
-each of its page's first 30 reads (about half a second), so a button held while the game's window
-is closed is not a press in the launcher that follows, provided the page is shown the pad within
-those reads. A browser tab is not changed: it reads the pad whether or not it has the focus.
+each of its page's first 30 reads (half a second at 60 frames a second, 0.21 s on a display at 144
+Hz), so a button held while the game's window is closed is not a press in the launcher that
+follows, provided the page is shown the pad within those reads. A browser tab is not changed: it
+reads the pad whether or not it has the focus.
 
 A and B act on their release in the launcher, so the A that opens a world is up before the game's
 page exists. The game's page has no rule for a pad it first sees with a button down: a direction
@@ -773,11 +774,111 @@ and no physical pad:
 **Not measured.** A physical pad, Steam and Steam Input, and Windows. Whether a page sees Steam's
 emulated pad, sees it beside the physical one, or sees a pad before its first press. How many reads
 after its first a new page is shown a pad whose button is already down (the launcher's 30 reads
-are a guess at it). Whether the first `navigator.getGamepads()` after a covered window returns
+are a guess at it). The probe for these four is on the host, and waits for a pad: "What a pad
+looks like to the page under Steam", below. Whether the first `navigator.getGamepads()` after a covered window returns
 holds the pad's state of that moment or an older one. That a covered or minimised window of the
 app runs no animation frames: this is Chromium's documented behaviour, not something run here.
 What `document.hasFocus()` answers in each window of either app on Windows while the launcher
 stands in front of the game, and in a Tauri window that nobody has clicked.
+
+### What a pad looks like to the page under Steam
+
+**Not measured: no pad answered on the host, so no route is decided.** On 2026-12-27 the Windows
+host had no pad to read: none of XInput's four slots answered, `Windows.Gaming.Input` listed no
+gamepad, and a Bluetooth pad paired with the machine was not connected. Every reading below
+needs a hand on a pad, and two of the three starts need an entry in the Steam library, which is the
+operator's to make. The probe and one script for the operator are on the host (below). Until its
+summary is recorded here, the defaults stand: the page reads pads through the browser's Gamepad
+API, and each pad's press counts.
+
+| Start | Pads `navigator.getGamepads()` lists (`id`, `mapping`) | Count | A new page lists the pad before its first press |
+| --- | --- | --- | --- |
+| Outside Steam, Steam running | Not measured | Not measured | Not measured |
+| Steam library, Steam Input on | Not measured | Not measured | Not measured |
+| Steam library, Steam Input off | Not measured | Not measured | Not measured |
+
+| Start | Ten presses of | Pad edges, by pad | Key events | Mouse events | Largest gap between two edges of one press |
+| --- | --- | --- | --- | --- | --- |
+| Outside Steam, Steam running | A | Not measured | Not measured | Not measured | Not measured |
+| Outside Steam, Steam running | the D-pad | Not measured | Not measured | Not measured | Not measured |
+| Outside Steam, Steam running | the left stick | Not measured | Not measured | Not measured | Not measured |
+| Steam library, Steam Input on | A | Not measured | Not measured | Not measured | Not measured |
+| Steam library, Steam Input on | the D-pad | Not measured | Not measured | Not measured | Not measured |
+| Steam library, Steam Input on | the left stick | Not measured | Not measured | Not measured | Not measured |
+| Steam library, Steam Input off | A | Not measured | Not measured | Not measured | Not measured |
+| Steam library, Steam Input off | the D-pad | Not measured | Not measured | Not measured | Not measured |
+| Steam library, Steam Input off | the left stick | Not measured | Not measured | Not measured | Not measured |
+
+**The outcome row.** Not named: no start with a pad is recorded. The table that decides is in the
+milestone's spec ("Steam Input: one route at a time"), fixed before any measurement.
+
+**What the launcher takes from the pad source, to confirm or reverse.** None is confirmed or
+reversed yet.
+
+| Reading | What in the record decides it |
+| --- | --- |
+| Each pad's press counts, so two pads that report one press move the focus two controls | Whether one press gives edges from two pads, in any start |
+| A pad that goes away with a button down has let go of it: its A presses the focused control and its B is Escape | Whether a pad leaves the page's list with a button down: as a page opens, or while Steam's overlay is open |
+| B let go while a join is pending closes the launcher, as the Escape key does | Whether B gives one down edge and one up edge, and whether a key event comes with it |
+| The launcher acts on nothing for its first 30 reads | The read at which a page opened under a held button first reads it down, three times in each start |
+
+**Measured without a pad** (2026-12-27, one start of the probe outside Steam, with Steam running
+and signed in, nobody touching anything for its 80 s; the method is in section 7, "Pad probe"):
+
+- _A page is shown game controllers before any press when a joystick or pedals are attached._
+  The host has two flight sticks and a set of rudder pedals. Each of five pages, on two origins,
+  got `gamepadconnected` for all three and listed them in `navigator.getGamepads()` at its first
+  read (its second on one page), 62 to 110 ms into the page: `mapping` `""`, 32 buttons
+  and 10 axes for each stick, 2 buttons and 8 axes for the pedals. Seven of the pedals' eight axes
+  read -1 at rest. On the first page one stick was listed with every axis at 0 and had its
+  resting readings five reads later. Whether a pad is listed as early beside them, or alone, was
+  not measured.
+- _Untouched, they pressed nothing._ No button of the three changed, and the client's
+  `GamepadSource`, run over each of them with the default pad table, gave no edge. The page got no
+  key event and no mouse event.
+- _The browser's list has eight places_ (`navigator.getGamepads().length`, Chromium 156), read in
+  a later start of the probe without Steam.
+- _The page ran 144 animation frames a second_, the display's rate, on all five pages (6,475 reads
+  in 45.0 s on the first). The launcher's 30 reads are 0.21 s there, not half a second.
+- _Started outside Steam, the probe got nothing from Steam in its environment_: no variable whose
+  name begins with `Steam`, `SDL_`, `EnableConfigurator` or `IGNORE_GAMEPAD`. Steam's API started
+  as app 480, and the binding listed eleven callbacks with `GameOverlayActivated`.
+- _The probe's overlay wiring._ In a second start the overlay was opened through the API, and the
+  binding's callback reported `active: true` 33 ms later. Nothing closed it but the probe's end.
+
+**What the operator runs.** With a pad connected and the joysticks and pedals unplugged:
+
+    powershell -ExecutionPolicy Bypass -File C:\dev\mr-sws2\tools\operator-pad-page.ps1
+
+`C:\dev\mr-sws2\README.md` names the steps in order. The script starts Steam if it is not running
+and stops it again, says which pads answer, makes the start outside Steam itself, and waits while
+the operator adds `C:\dev\mr-sws2\probe\mr-sws2-probe.exe` to the library as a non-Steam game and
+presses Play twice: once with Steam Input enabled for that entry and once with it disabled. In each
+start the probe's window asks for one step at a time: five seconds with hands off, one press of A,
+ten presses each of A, B, Down on the D-pad and the left stick (five quick and five of about a
+second), a new page and one press on it, three pages opened while B, Down and A are held, and the
+overlay opened with A held. It writes `out\op-<time>.summary.txt`, with no account name or id in it,
+to paste here. With `-ThenKeyboard` it then runs `C:\dev\mr-sws1\tools\operator-pad.ps1`, the
+keyboard run of "Steam's floating keyboard over the game's page", in the same sitting.
+
+**What shows the probe works, with no pad.** None of this is a measurement of a pad, and every
+file of such a start says `SYNTHETIC`.
+
+- A mock of `navigator.getGamepads()` inside the probe plays six scenarios: one standard pad; a
+  second pad that repeats each press two reads later; a key with each press and mouse moves with
+  the stick; a second pad with another button order; a pad a new page lists only at its 45th read;
+  and no pad. On Linux (WSL2, Xvfb, Electron 45.8.2) the summary of each gives the counts the
+  scenario was written to give, by a script that checks them.
+- On the host the operator's script ran whole with the mock: it started Steam, recorded the three
+  starts (the two library starts were made by hand, outside Steam), wrote the summary, and stopped
+  Steam again. No file it wrote holds a 17-digit id.
+
+**Not measured.** Everything in the two tables and every reading above. A pad of any kind, Steam's
+emulated pad, and what a page lists with a pad and no joystick attached. A start from the Steam
+library: the two starts the rehearsal labelled so were made outside Steam, so what Steam puts in
+the environment of a library start, and whether its API starts as app 480 there, are not known.
+What the pad gives the page while the overlay is open. Big Picture mode, Linux, the Steam Deck and
+macOS.
 
 ### Which graphics backend the Electron window's page draws through
 
@@ -4354,6 +4455,51 @@ by a script of its own, outside any start. The Linux loads are one Node 24.22.3 
 WSL2, with Steam's library beside the binary and no Steam client: the script reads the callback
 list (for the Own module, a second script counts its exports), calls `init`, calls the callback
 pump once, and writes half a second later that it is still running.
+
+**Pad probe (section 2).** Run on 2026-12-27 on the same Windows host (the display at 144 Hz),
+driven from WSL2. The Steam client (`steam.exe` 11.36.18.21) was started with `steam.exe -silent`,
+signed in from its saved login, and was shut down after each use. The probe, its scripts and every
+start's log are in `C:\dev\mr-sws2` on that host; none of them is in this repository.
+
+_The probe._ Electron 45.8.2 (Chromium 156), renamed `mr-sws2-probe.exe`, with the probe as its
+`resources\app` and `steam_appid.txt` (480) beside it, so a library entry needs no argument. Its
+main process starts Steam's API as the app does: the Hardened build of the overlay-state probes,
+whose three edits are `desktop/electron/steamworks/binding.patch`, `init(480)`, then
+`electronEnableSteamOverlay()`, before the first window. It never calls the binding's `input` API.
+Its windows have the app's flags and no application menu. It sends no key and no click. It records
+the name of the process that started it and every environment variable whose name begins with
+`Steam`, `SDL_`, `EnableConfigurator` or `IGNORE_GAMEPAD`, leaving out account names, 17-digit ids
+and the home directory's name.
+
+_A page._ Pages are served from the `mr` scheme on two hosts, `mr://app` and `mr://launcher`, so a
+new page is another origin, as the launcher is to the game. Once per animation frame a page reads
+`navigator.getGamepads()` and writes: each pad as it is first listed or leaves the list (`id`,
+`mapping`, the counts of buttons and axes, the buttons down, the read's number and time); each
+button that changes and each axis that crosses 0.6 or returns within 0.4, with its pad; and the
+edges that the client's `GamepadSource` (`client/src/input/gamepadSource.ts` at `728facba`, bundled
+into the page) makes of each pad on its own, with the default pad table. It also writes every key
+and mouse event, mouse moves as counts and distances, `gamepadconnected` and `gamepaddisconnected`,
+and the window's focus changes.
+
+_The steps._ A step ends on what the page sees, on F8, or on a time limit. A press is the time
+from the first frame in which anything differs from what was down as the step began until nothing
+has differed for 350 ms; a step of ten ends when ten are counted. A hold counts after 1.5 s; the
+main process then opens the next page, and that page asks for the release after 2.5 s. Of the three
+pages opened under a hold, the first and the third replace the page before them and the second
+opens beside it. The overlay step ends when the binding's callback has reported the overlay open
+and then closed.
+
+_The summary._ A script reads the logs of one run and prints, for each start: the pads listed, the
+pads listed before a page's first press, each step's presses by what went down in them (which
+pads, which keys), the pad source's edges by pad, the key and mouse events, the largest time and
+the largest number of reads between the first and the last down event of one press, the read at
+which each page opened under a hold first read the button down, and what arrived while the overlay
+was open.
+
+_The starts._ One start outside Steam with no pad and no mock, its hands-off steps at full length
+and its other time limits shortened (80 s); one with the overlay opened through the API; the
+operator's script whole with the mock pad, and once more without Steam for the length of the
+browser's list; and, on Linux, one start for each of the mock's six scenarios.
 
 **Backend and policy probes (section 2).** _The backend._ A second main script beside the Electron
 probe's (`electron\backend.js`, started by `tools\backend.ps1`) serves the same bundle from the

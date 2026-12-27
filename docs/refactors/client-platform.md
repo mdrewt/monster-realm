@@ -224,7 +224,9 @@ this per verb, for example a bridge for the file save and its own handler for li
   refused and Web Storage persists: `docs/local-play.md` section 2.)
 - How a Tauri initialization script reaches `invoke` without turning on `withGlobalTauri`, which
   exposes the whole Tauri API to the page.
-- Whether a pad under Steam Input reaches a webview's Gamepad API.
+- Whether a pad under Steam Input reaches a webview's Gamepad API. The probe for the Electron app
+  is on the Windows host and waits for a pad (`docs/local-play.md` section 2, "What a pad looks
+  like to the page under Steam").
 - Whether the page loads under a content security policy in a webview that is not Chromium, and
   whether a `blob:` download passes one. (What the page needs from a policy in Chromium is
   measured: `docs/local-play.md` section 2.)
