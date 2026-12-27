@@ -41,6 +41,9 @@ const PAD_START = 9;
 const PAD_DOWN = 13;
 const PAD_BUTTONS = 17;
 const PAD_ID = 'mr-fake-pad (STANDARD GAMEPAD)';
+/** The pad acts in the launcher about half a second after the launcher opens: this many animation
+ *  frames are past that. */
+const LAUNCHER_PAD_ACTS_FRAMES = 40;
 
 /** How long the app may take to show a window. */
 const WINDOW_MS = 45_000;
@@ -315,14 +318,22 @@ const fakePadScript = ({ count, id }: { count: number; id: string }): void => {
 };
 const FAKE_PAD = { count: PAD_BUTTONS, id: PAD_ID };
 
-/** Wait two animation frames in the page, so its own frame loop has read the pad once. */
-const twoFrames = (page: Page): Promise<void> =>
+/** Wait `count` animation frames in the page. */
+const frames = (page: Page, count: number): Promise<void> =>
   page.evaluate(
-    () =>
+    (n) =>
       new Promise<void>((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        const wait = (left: number): void => {
+          if (left === 0) resolve();
+          else requestAnimationFrame(() => wait(left - 1));
+        };
+        wait(n);
       }),
+    count,
   );
+
+/** Wait two animation frames in the page, so its own frame loop has read the pad once. */
+const twoFrames = (page: Page): Promise<void> => frames(page, 2);
 
 /** The page has the fake pad, and its frame loop has read it with every button up. */
 async function padReady(page: Page): Promise<void> {
@@ -440,6 +451,7 @@ test('on the pad alone, Down and A in the launcher open the second world with no
   ]);
   await expectFocusOn(launcher, first, 'the list appears');
   await padReady(launcher);
+  await frames(launcher, LAUNCHER_PAD_ACTS_FRAMES);
 
   await padPress(launcher, PAD_DOWN);
   await expectFocusOn(launcher, second, 'Down on the pad');
