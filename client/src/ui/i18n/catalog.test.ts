@@ -1,7 +1,7 @@
 // ui/i18n/catalog.test.ts — the catalogs' keys and text: the key grammar and shape of the English
 // catalog, CAT-01 (the one owner of the catalog's key roster and of the English text held in
 // EXPECTED_PLAIN and EXPECTED_PARAM_OUTPUTS), and the per-string tests of both catalogs. The
-// `a11y.*`, `heal.title`, plain `pad.*` and `help.*` texts are checked by their own tests.
+// `a11y.*`, `heal.title`, plain pad glyph and `help.*` texts are checked by their own tests.
 //
 // KEY GRAMMAR: at least two dot-separated segments `[a-z][a-zA-Z0-9]*`, wider than the `[a-z0-9]+`
 // of M24 spec §5.4, which rejects camelCase segments.
@@ -669,8 +669,8 @@ const EXPECTED_PLAIN: Record<string, string> = {
     'continue as a guest on this one.', // sessionModel.ts:125-126
   'chrome.session.unreachable.title': 'Sign-in service unavailable', // sessionModel.ts:127
   'chrome.session.unreachable.body':
-    'We could not reach the sign-in service. Your account is safe — the game keeps retrying ' +
-    'in the background, or you can continue as a guest for now.', // sessionModel.ts:128-129
+    'We could not reach the sign-in service. Your account is safe. Choose Retry to try again, ' +
+    'or Continue as guest to play without your account for now.',
   'chrome.session.continue': 'Continue as guest', // sessionModel.ts:130
   'chrome.session.confirmPrompt':
     'Continuing as a guest gives up this account session on this tab and cannot be undone. ' +
@@ -1128,6 +1128,14 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'controls.text.normal': 'Normal',
   'controls.text.large': 'Large',
   'controls.text.xlarge': 'Extra large',
+  // The words on the page's own keyboard (ui/padKeyboard.ts); its Done and Close keys read
+  // `chrome.chip.{done,close}`.
+  'pad.keys.type': 'Type',
+  'pad.keys.shift': 'Shift',
+  'pad.keys.symbols': 'Symbols',
+  'pad.keys.letters': 'Letters',
+  'pad.keys.space': 'Space',
+  'pad.keys.delete': 'Delete',
 };
 
 interface ParamOutputSpec {
@@ -5133,5 +5141,57 @@ describe('the Clear line and the Hold Y line in both catalogs', () => {
     const frFn = fr['tactics.ticker.holdToClear'] as KeyFn;
     expect(frFn({ key: 'Y' })).toBe('Maintenez Y pour effacer le plan');
     expect(frFn({ key: 'RT' })).toBe('Maintenez RT pour effacer le plan');
+  });
+});
+
+// =============================================================================
+// The words of the page's own keyboard, and the body of the terminal for an unreachable sign-in
+// service, in BOTH catalogs. Every non-ASCII character is built by code point.
+// =============================================================================
+
+describe('the page keyboard`s words and the unreachable terminal`s body in both catalogs', () => {
+  const en = CATALOG_EN as unknown as Record<string, unknown>;
+  const fr = CATALOG_FR as unknown as Record<string, unknown>;
+
+  it('the six pad.keys words are their exact English and French texts, each a translation [sws-10.1]', () => {
+    const words: readonly (readonly [string, string, string])[] = [
+      ['pad.keys.type', 'Type', 'Saisir'],
+      ['pad.keys.shift', 'Shift', 'Maj'],
+      ['pad.keys.symbols', 'Symbols', 'Symboles'],
+      ['pad.keys.letters', 'Letters', 'Lettres'],
+      ['pad.keys.space', 'Space', 'Espace'],
+      ['pad.keys.delete', 'Delete', 'Effacer'],
+    ];
+    for (const [key, english, french] of words) {
+      expect(en[key], `en ${key}`).toBe(english);
+      expect(fr[key], `fr ${key}`).toBe(french);
+      expect(fr[key], `${key}: a translation`).not.toBe(en[key]);
+    }
+  });
+
+  it('the unreachable terminal`s body offers Retry and Continue as guest by their own labels, in English and French [sws-10.6]', () => {
+    for (const [locale, catalog] of [
+      ['en', en],
+      ['fr', fr],
+    ] as const) {
+      const body = catalog['chrome.session.unreachable.body'];
+      expect(body, `${locale}: the Retry label`).toContain(catalog['session.retry']);
+      expect(body, `${locale}: the Continue label`).toContain(catalog['chrome.session.continue']);
+    }
+    expect(en['chrome.session.unreachable.body']).toBe(
+      'We could not reach the sign-in service. Your account is safe. Choose Retry to try again, ' +
+        'or Continue as guest to play without your account for now.',
+    );
+    // A no-break space stands inside each guillemet, and each apostrophe is U+2019.
+    const quoted = (label: string): string =>
+      `${QF8_LEFT_GUILLEMET}${NO_BREAK_SPACE}${label}${NO_BREAK_SPACE}${QF8_RIGHT_GUILLEMET}`;
+    const french = fr['chrome.session.unreachable.body'];
+    expect(french).toBe(
+      `Impossible de joindre le service de connexion. Votre compte est en s${E_ACUTE}curit${E_ACUTE}. ` +
+        `Choisissez ${quoted(`R${E_ACUTE}essayer`)} pour une nouvelle tentative, ou ` +
+        `${quoted(`Continuer en tant qu${RIGHT_QUOTE}invit${E_ACUTE}`)} pour jouer sans votre compte ` +
+        `pour l${RIGHT_QUOTE}instant.`,
+    );
+    expect(french, 'no ASCII apostrophe').not.toContain("'");
   });
 });

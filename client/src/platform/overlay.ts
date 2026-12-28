@@ -18,7 +18,8 @@ export interface OverlayWatchDeps {
   /** Where the page's presses are heard: a preload passes `window`. */
   readonly presses: Pick<EventTarget, 'addEventListener'>;
   /** Whether a keyboard request of this window is with the shell (`platform/keyboard.ts`
-   *  `keyboardRequests`), asked at each key press. Absent: never. */
+   *  `keyboardRequests`), asked at each key press and each time the shell says the overlay is
+   *  open. Absent: never. */
   readonly typing?: () => boolean;
 }
 
@@ -34,9 +35,11 @@ export interface OverlayWatchDeps {
  * registered for the capture phase, so no listener of the page's can hide a press.
  *
  * While `typing()` holds, a key press closes nothing: Steam reports its on-screen keyboard as an
- * open overlay, and what that keyboard types reaches the page as key presses. A pointer press
- * closes it then too: a click on that keyboard's keys goes to the page and takes the focus from
- * the field.
+ * open overlay, and what that keyboard types reaches the page as key presses. An overlay that was
+ * told open while `typing()` held is that keyboard, which can outlast the request it was drawn for
+ * (the shell gives a request up after a bound): no key press closes it, until the shell says it
+ * closed. A pointer press closes it either way: a click on that keyboard's keys goes to the page
+ * and takes the focus from the field.
  */
 export function watchOverlay({
   open: created,
@@ -45,16 +48,20 @@ export function watchOverlay({
   typing,
 }: OverlayWatchDeps): () => boolean {
   let open = created;
+  /** The open overlay is the keyboard a request of this window asked for. */
+  let keyboard = false;
   told((message) => {
     open = message === true;
+    keyboard = open && (keyboard || typing?.() === true);
   });
   const pressed = (): void => {
     open = false;
+    keyboard = false;
   };
   presses.addEventListener(
     'keydown',
     (event) => {
-      if (!(event as KeyboardEvent).repeat && typing?.() !== true) pressed();
+      if (!(event as KeyboardEvent).repeat && !keyboard && typing?.() !== true) pressed();
     },
     true,
   );

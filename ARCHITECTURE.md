@@ -1687,39 +1687,46 @@ Escape to the IME, runs the F9 and F8 accelerators, keeps a field's own Escape (
 Enter (commit), lets the router drive the menu or a nav-capable screen on top, runs a menu
 accelerator, and hands what is left to the router at the world. `handleKeyUp` releases
 the key's hold and routes its release. `pollPad` reads the pad once per frame: it works the session
-terminal while that is up, feeds a waiting Pad cell of Controls, and otherwise routes the pad's
-edges and then its accelerators. Before any of that it asks the pad's gate (`input/padGate.ts`)
-whether the pad is elsewhere. In the desktop shell one reason is a window that does not have
-the focus (`document.hasFocus()`); another, wherever the shell bridge has the verb, is the
-shell's overlay being open (`platform/overlay.ts` `overlayOpen`, which reads the bridge's
-`overlayOpen()` and takes a missing verb, a throw and every answer but `true` as closed); the
-third is a request for the shell's on-screen keyboard that is still pending
-(`shell/padTyping.ts` `keyboardPending`). A press of A on the pad that finds an editable text
-field of the game screen focused (`input/router.ts` `isEditableTextField`) makes that request
-with the field's rectangle and routes nowhere, whichever view owns the field; the Monsters
-nickname row asks as a pad press opens it. The request is pending until the shell answers or
-the field loses the focus while the window has it; a bridge without the verb, a browser's
-included, is asked nothing and holds no pad. The
-frame that finds a reason lets go of everything held and sends the owed release, and each later
-such frame reads the pad and lets it go, so no press made meanwhile acts and a button still down
-when the reason ends acts only once released and pressed again. A browser tab has no bridge, so
-its gate never holds. `padWindowFocused` is what the window gaining the focus
-does: in the desktop shell it lets go of everything held, because a covered or minimised window
-runs no frames and no poll saw the pad meanwhile; in a browser it does nothing. `pointerPress` and `pointerTop` are the pointer source's press
-path and what a click can reach. `routeCtx` builds what the router needs to know from the stack,
-and `applyRouterEffect` applies one of its effects: a direction's press or release (the held set
-and the `Face` intent), a jump, a menu step, or a screen's command through `dispatch`.
-`controlsCapture` and `cancelControlsCapture` are the Controls capture's seam: the slot that waits,
-and the way out that binds nothing. Only that module assigns the world canvas, the pointer source,
-the world prompt's painter and the pad's terminal phase: `main()` mounts the first three at boot
-(`mountWorldCanvas`, `mountPointerSource`, `mountWorldPrompt`) and the pad poll alone writes the
-phase. `main.ts` registers the `window` key listeners over the two handlers and its `focus`
-listener over `padWindowFocused`, calls `pollPad` and ticks the router through `routeCtx` and
-`applyRouterEffect` in the frame loop, builds the pointer
-source over `pointerTop`, `pointerPress` and the capture seam, hands `cancelControlsCapture` to the
-Controls view, and reads `worldCanvasEl` to style the canvas, to give the pointer source its
+terminal while that is up, hands the pad to the page's own keyboard while that is open, feeds a
+waiting Pad cell of Controls, and otherwise routes the pad's edges and then its accelerators. Before
+any of that it asks the pad's gate (`input/padGate.ts`) whether the pad is elsewhere. In the desktop
+shell one reason is a window that does not have the focus (`document.hasFocus()`); another, wherever
+the shell bridge has the verb, is the shell's overlay being open (`platform/overlay.ts`
+`overlayOpen`, which reads the bridge's `overlayOpen()` and takes a missing verb, a throw and every
+answer but `true` as closed); the third is a request for the shell's on-screen keyboard that is
+still pending (`shell/padTyping.ts` `keyboardPending`). A press of A on the pad that finds an
+editable text field of the game screen focused (`input/router.ts` `isEditableTextField`) makes that
+request with the field's rectangle and routes nowhere, whichever view owns the field; the Monsters
+nickname row asks as a pad press opens it. The request is pending until the shell answers or the
+field loses the focus while the window has it; a bridge without the verb, a browser's included, is
+asked nothing and holds no pad. There, and where the shell answers `unavailable`, the page's own
+keyboard opens over the field (`ui/padKeyboard.ts`, whose one instance is `shell/padTyping.ts`
+`padKeyboard`); `busy` opens none, because the shell's may still be drawn. While it is open every
+edge of the pad is its own and none routes. The focus stays in the field: a key edits the value at
+the selection and dispatches `input`, Done closes the keyboard and dispatches the `keydown` of
+Enter, and B closes it. It closes by itself, with the text kept, once the field is gone, hidden,
+read-only or disabled, or has lost the focus of a window that has it. Every close lets go of the
+pad. The frame on which the gate finds a reason lets go of everything held and sends the owed
+release, and each later such frame reads the pad and lets it go, so no press made meanwhile acts and
+a button still down when the reason ends acts only once released and pressed again. A browser tab
+has no bridge, so its gate never holds. `padWindowFocused` is what the window gaining the focus
+does: in the desktop shell it lets go of everything held, because a covered or minimised window runs
+no frames and no poll saw the pad meanwhile; in a browser it does nothing. `pointerPress` and
+`pointerTop` are the pointer source's press path and what a click can reach. `routeCtx` builds what
+the router needs to know from the stack, and `applyRouterEffect` applies one of its effects: a
+direction's press or release (the held set and the `Face` intent), a jump, a menu step, or a
+screen's command through `dispatch`. `controlsCapture` and `cancelControlsCapture` are the Controls
+capture's seam: the slot that waits, and the way out that binds nothing. Only that module assigns
+the world canvas, the pointer source, the world prompt's painter and the pad's terminal phase:
+`main()` mounts the first three at boot (`mountWorldCanvas`, `mountPointerSource`,
+`mountWorldPrompt`) and the pad poll alone writes the phase. `main.ts` registers the `window` key
+listeners over the two handlers and its `focus` listener over `padWindowFocused`, calls `pollPad`
+and ticks the router through `routeCtx` and `applyRouterEffect` in the frame loop, builds the
+pointer source over `pointerTop`, `pointerPress` and the capture seam, hands `cancelControlsCapture`
+to the Controls view, and reads `worldCanvasEl` to style the canvas, to give the pointer source its
 canvas and for its focus returns. Its module scope declares its functions, a selector constant, the
-pad's gate and four `let` bindings; it registers nothing, writes nothing to the document and resolves no string.
+pad's gate and four `let` bindings; it registers nothing, writes nothing to the document and
+resolves no string.
 
 `shell/devHooks.ts` holds the DEV hooks the end-to-end specs read: the state snapshot
 (`snapshot`), the trade-session hook (`mrTradeHook`), the PvP hook (`mrPvpHook`) and the tactical
@@ -2330,8 +2337,9 @@ created with, the shell's messages, and the page's own key and pointer presses, 
 until the shell next says it opened. A key press does not close it while the page's request for
 the shell's keyboard is pending (`platform/keyboard.ts` `keyboardRequests`, which the preload
 answers `showKeyboard` through): the keys are then the keyboard's own typing, and Steam reports
-its keyboard as the overlay. The game holds that request as a reason of its own
-(`shell/padTyping.ts`).
+its keyboard as the overlay. An overlay that opened during such a request is that keyboard, and
+no key press closes it after the request has ended either. The game holds that request as a reason
+of its own (`shell/padTyping.ts`).
 A hint-bar chip presses its button. The mouse hovering a row moves the cursor there. All three
 hand button edges to `input/router.ts`, which decides walking, menu navigation or a screen button
 from the context on top. Two clicks skip the router: a main-menu row (the menu's own pick) and the
@@ -2356,7 +2364,8 @@ runs commands and `applyStack` applies stack changes. `ui/overlayRegistry.ts` st
 which overlay may open over which (`canOpen`), its accessibility metadata (`OVERLAY_A11Y`) and
 which are visible. Frames are built from `ui/frame.ts` and `ui/navRender.ts` inside
 `#game-screen`'s frame layer. The hint bar (`ui/hintBarModel.ts`, `ui/hintBar.ts`) is generated
-from the context table, the live bindings and the catalog. How to Play (`ui/helpModel.ts`,
+from the context table, the live bindings and the catalog, and shows no chip while the page's own
+keyboard is open. How to Play (`ui/helpModel.ts`,
 `ui/screens/helpScreen.ts`, `ui/helpView.ts`) is catalog copy: an Introduction, ending in a Report a
 problem row, and an Encyclopedia of the game's terms, whose entries open as the ContextSheet's detail
 variant in the same frame. At

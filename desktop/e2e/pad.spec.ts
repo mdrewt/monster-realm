@@ -21,11 +21,12 @@ import { commandLine, endAll, processesHolding, quit as sharedQuit } from './qui
 import { writeSteamControl } from './steamRig';
 
 // pad.spec.ts: the Electron app played with a gamepad alone, from the launcher's world list into a
-// world and its main menu, and with a gamepad and Steam's on-screen keyboard to name the player and
-// a monster. The pad is a fake: an own `navigator.getGamepads` in every page of the app, whose one
-// pad the test sets and clears. Steam is the stand-in of ./steamFake.cjs; its keyboard types
-// nothing, so Playwright's keyboard types what it would. What the presses did is read from the
-// pages, the files under the user-data directory, the world's own host and /proc.
+// world and its main menu, with a gamepad and Steam's on-screen keyboard to name the player and a
+// monster, and with the gamepad alone, no Steam, to name the player on the page's own keyboard. The
+// pad is a fake: an own `navigator.getGamepads` in every page of the app, whose one pad the test
+// sets and clears. Steam is the stand-in of ./steamFake.cjs; its keyboard types nothing, so
+// Playwright's keyboard types what it would. What the presses did is read from the pages, the files
+// under the user-data directory, the world's own host and /proc.
 //
 // The worlds are created in earlier launches, with the keyboard. Every wait polls a predicate with
 // a bound. `afterEach` ends only processes that hold this file's own root, and fails when an app
@@ -46,6 +47,7 @@ const PAD_A = 0;
 const PAD_B = 1;
 const PAD_START = 9;
 const PAD_DOWN = 13;
+const PAD_RIGHT = 15;
 const PAD_BUTTONS = 17;
 const PAD_ID = 'mr-fake-pad (STANDARD GAMEPAD)';
 /** The pad acts in the launcher about half a second after the launcher opens: this many animation
@@ -471,6 +473,51 @@ async function closeKeyboard(steam: string, game: Page): Promise<void> {
   await expectOverlay(game, false, 'the page hears that the keyboard has gone');
 }
 
+// --- The page's own keyboard --------------------------------------------------------------------
+
+interface KeysSeen {
+  readonly rows: string[][];
+  readonly row: number;
+  readonly col: number;
+}
+
+/** The keys of the page's own keyboard by row, and where its cursor is. */
+const readKeys = (game: Page): Promise<KeysSeen> =>
+  game.evaluate(() => {
+    const rows = [...document.querySelectorAll('.mr-keys .mr-keys-row')].map((row) => [
+      ...row.querySelectorAll<HTMLElement>('.mr-key'),
+    ]);
+    const active = rows.map((keys) => keys.findIndex((k) => k.classList.contains('is-active')));
+    const row = active.findIndex((col) => col >= 0);
+    if (row < 0) throw new Error('the keyboard shows no cursor');
+    return {
+      rows: rows.map((keys) => keys.map((k) => k.dataset.key ?? '')),
+      row,
+      col: active[row] ?? -1,
+    };
+  });
+
+/** Walk the keyboard's cursor to `key` on the pad, Down to its row and Right to its place, and
+ *  press A on it. */
+async function padTypes(game: Page, key: string): Promise<void> {
+  const place = (at: KeysSeen): string => `${at.row},${at.col}`;
+  let at = await readKeys(game);
+  const limit = at.rows.length + Math.max(...at.rows.map((keys) => keys.length));
+  for (let presses = 0; at.rows[at.row]?.[at.col] !== key; presses += 1) {
+    if (presses >= limit) throw new Error(`${key}: not reached in ${limit} presses`);
+    const from = place(at);
+    await padPress(game, at.rows[at.row]?.includes(key) ? PAD_RIGHT : PAD_DOWN);
+    await expect
+      .poll(async () => place(await readKeys(game)), {
+        message: `the pad moves the keyboard's cursor from ${from}`,
+        timeout: PRESS_MS,
+      })
+      .not.toBe(from);
+    at = await readKeys(game);
+  }
+  await padPress(game, PAD_A);
+}
+
 // --- Hooks ------------------------------------------------------------------------------------
 
 test.beforeAll(() => {
@@ -679,4 +726,59 @@ test("A on the pad asks for Steam's keyboard over the Name field and over a mons
       timeout: JOIN_MS,
     })
     .toEqual([[nickname]]);
+});
+
+test("with no Steam, A on the pad over the Name field opens the page's own keyboard, and the name typed on it is saved on the server [sws-10.1]", async () => {
+  test.setTimeout(420_000);
+  const playerName = 'milo';
+  const userDataDir = mkdtempSync(join(testRoot(), 'app-'));
+  const world = await createdEarlier(userDataDir, 'Fern Hollow');
+
+  // From here on the fake pad is the only input.
+  const running = await startApp(userDataDir);
+  await running.app.context().addInitScript(fakePadScript, FAKE_PAD);
+  const launcher = await launcherReady(running);
+  await expectFocusOn(launcher, world, 'the list appears');
+  await padReady(launcher);
+  await frames(launcher, LAUNCHER_PAD_ACTS_FRAMES);
+  await setButton(launcher, PAD_A, true);
+  await twoFrames(launcher);
+  // The release opens the world, which closes this window.
+  await setButton(launcher, PAD_A, false);
+
+  const game = await gameOpens(running, launcher);
+  await padReady(game);
+  await expect(game.locator('canvas.mr-world-canvas'), 'the world is drawn').toBeVisible({
+    timeout: JOIN_MS,
+  });
+  await expect
+    .poll(() => joinedPlayers(world), { message: 'the page joins the world', timeout: JOIN_MS })
+    .toContain(readState(world).player ?? 'no player on file');
+  await expectHolds(() => framesShown(game), [], 'no menu, screen or sheet is over the world');
+
+  await padPress(game, PAD_START);
+  await padDownTo(game, 'menu', 'profile');
+  await padPress(game, PAD_A);
+  await expectFieldFocused(game, 'rename-input', 'Profile opens with the focus on Name');
+  const keyboard = game.locator('.mr-keys');
+  expect(await keyboard.count(), 'the focus alone opens no keyboard').toBe(0);
+
+  await padPress(game, PAD_A);
+  await expect(keyboard, "A on Name opens the page's own keyboard").toBeVisible({
+    timeout: PRESS_MS,
+  });
+  for (const key of playerName) await padTypes(game, key);
+  await expect(game.locator('#rename-input'), 'the field holds the name').toHaveValue(playerName, {
+    timeout: PRESS_MS,
+  });
+
+  await padPress(game, PAD_START);
+  await expect(keyboard, 'Start closes the keyboard').toHaveCount(0, { timeout: PRESS_MS });
+  await expect
+    .poll(() => ownerRows(world, 'SELECT name FROM player'), {
+      message: "the server saves the player's name",
+      timeout: JOIN_MS,
+    })
+    .toEqual([[playerName]]);
+  expect(await framesShown(game), 'Profile is still open').toContain('profile-overlay');
 });
