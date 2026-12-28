@@ -81,7 +81,7 @@ import type {
 } from './evolutionModel';
 import { EvolutionView } from './evolutionView';
 import { t as i18nT, tf as i18nTf } from './i18n/resolver';
-import type { MenuTarget } from './menuModel';
+import { MENU_ENTRIES, type MenuTarget } from './menuModel';
 import { buildMonstersVm, type FoodVm, layoutOfKeys, monstersLayout } from './monstersModel';
 import {
   EMPTY_NAV_MEMORY,
@@ -117,11 +117,13 @@ import { type SocialSessionRow, TradeView } from './tradeView';
  *  §5 counts them) from the world to any accelerator target. */
 const MAX_PRESSES = 7;
 
-/** The accelerators that open a menu path (F8 and F9 are the shell's own keys). A HAND-WRITTEN
- *  manifest, edited by hand when an accelerator joins: qf-14 (named intentional change, QF14.3) adds
- *  'Y' (Controls; it was Options > Controls until uif-15c), 9 -> 10 menu accelerators. The QF14-3-REACH-MANIFEST case below holds it
- *  equal to the keys of `ACCEL_PATHS`, so it cannot drift from the router. */
-const MENU_ACCELS: readonly MenuAccel[] = ['B', 'I', 'V', 'J', 'U', 'P', 'L', 'N', 'C', 'Y'];
+/** The accelerators that open a menu path (F8 and F9 are the shell's own keys), read from the
+ *  router, so a new one is held to the bound with no edit here. router.test.ts states which they
+ *  are. */
+const MENU_ACCELS: readonly MenuAccel[] = Object.keys(ACCEL_PATHS) as MenuAccel[];
+
+/** How many leaves the menu holds: the root rows that open a frame. */
+const LEAF_COUNT = MENU_ENTRIES.filter((e) => e.kind === 'open').length;
 
 type MenuPress = Extract<VButton, 'Up' | 'Down' | 'Left' | 'Right' | 'A' | 'B'>;
 const MENU_PRESSES: readonly MenuPress[] = ['Up', 'Down', 'Left', 'Right', 'A', 'B'];
@@ -413,12 +415,9 @@ describe('press counts from the world over the pure models (ctl-11b, CTL11B.2)',
 
     const reach = searchMenu(openMainMenu(EMPTY_NAV_MEMORY));
     const ids = [...reach.keys()];
-    // uif-15b (named intentional change): 10 -> 9, the three Social sub-list leaves are one root leaf.
-    // uif-16b (named intentional change): 9 -> 7, the three Profile sub-list leaves are one root leaf
-    // (5 root leaves + 2 Options leaves).
-    // uif-15c (named intentional change, UIF15C.3): the 2 Options leaves are root leaves, still >= 7.
+    // Every root row that opens a frame is a leaf the search must reach.
     expect(ids.length, 'ANTI-VACUITY: the search found the menu`s leaves').toBeGreaterThanOrEqual(
-      7,
+      LEAF_COUNT,
     );
     // uif-15c (named intentional change): was "ids.some(startsWith('options/')) is true".
     expect(
@@ -590,20 +589,13 @@ describe('press counts from the world over the pure models (ctl-11b, CTL11B.2)',
     );
   });
 
-  it('the hand-written MENU_ACCELS manifest is exactly the menu accelerators the router declares (ten, Y included), and the Controls accelerator Y reaches the root Controls row in 4 presses from the world, within the bound, landing on controlsView [QF14-3-REACH-MANIFEST]', () => {
+  it('the Controls accelerator Y reaches the root Controls row in 4 presses from the world, within the bound, landing on controlsView [QF14-3-REACH-MANIFEST]', () => {
     // uif-15c (named intentional change, UIF15C.3): Y is the root leaf ['controls'], Start, Up, Up,
     // A = 4. Was: Options > Controls, Start, Up, Up (wrap to Options), A, Down (Controls), A = 6.
-    // WRONG IMPL KILLED: a manifest that forgot Y (every CTL11B-2 case above would silently skip the
-    // new target: the bound would be unchecked for the one accelerator qf-14 adds), a manifest
-    // with a stale entry the router no longer has, a Y path naming a menu leaf that does not
-    // exist (the search throws) or one whose leaf opens another frame (the stack check), and a
-    // menu grown so Controls passes the bound.
-    const declared = Object.keys(ACCEL_PATHS).sort();
-    expect([...MENU_ACCELS].sort(), 'the manifest is every ACCEL_PATHS key').toEqual(declared);
-    expect(new Set(MENU_ACCELS).size, 'and lists none twice').toBe(MENU_ACCELS.length);
-    // qf-14 (named intentional change): 9 -> 10 menu accelerators with Y (Controls).
-    expect(MENU_ACCELS, 'ANTI-VACUITY: ten menu accelerators').toHaveLength(10);
-    expect(MENU_ACCELS, 'Y (Controls) is in the manifest').toContain('Y');
+    // WRONG IMPL KILLED: a router with no Y path (every CTL11B-2 case above would silently skip
+    // it), a Y path naming a menu leaf that does not exist (the search throws) or one whose leaf
+    // opens another frame (the stack check), and a menu grown so Controls passes the bound.
+    expect(MENU_ACCELS, 'Y (Controls) is a menu accelerator').toContain('Y');
 
     const reach = searchMenu(openMainMenu(EMPTY_NAV_MEMORY));
     const path = pathOf('Y');
@@ -628,7 +620,7 @@ describe('press counts from the world over the pure models (ctl-11b, CTL11B.2)',
     expect(accelDecision('Y', stack).kind, 'Y: its own screen on top is Start').toBe('start');
   });
 
-  it('UIF15C.3 the bound of 7 presses holds for every accelerator and every leaf from EVERY remembered cursor (all eight rows, Close included, built by hand), and WITHOUT the Close rule the Social tab P from a menu on Close is 8', () => {
+  it('UIF15C.3 the bound of 7 presses holds for every accelerator and every leaf from EVERY remembered cursor (every root row, Close included, built by hand), and WITHOUT the Close rule the Social tab P from a menu on Close is 8', () => {
     // WRONG IMPL KILLED: no Close rule (a menu left on Close reopens on Close: from there Social is
     // 4 moves + A, so P is Start + 5 + RB RB = 8, past the bound: the proof below simulates that
     // reopen by searching from the Up-wrapped state itself, and the loop proves the real
@@ -637,8 +629,7 @@ describe('press counts from the world over the pure models (ctl-11b, CTL11B.2)',
     // reopened cursor is not Monsters); and a bound that holds only from the fresh cursor.
     const memoryOn = (key: string) =>
       rememberNav(EMPTY_NAV_MEMORY, 'menu', { tab: null, item: key, perTab: {} });
-    const KEYS = ['monsters', 'bag', 'journal', 'social', 'profile', 'help', 'controls', 'close'];
-    let searched = 0;
+    const KEYS = MENU_ENTRIES.map((e) => e.key);
     for (const key of KEYS) {
       const reopened = openMainMenu(memoryOn(key));
       expect(
@@ -646,21 +637,18 @@ describe('press counts from the world over the pure models (ctl-11b, CTL11B.2)',
         `${key}: reopens ${key === 'close' ? 'on the first entry' : 'there'}`,
       ).toBe(key === 'close' ? 'monsters' : key);
       const reach = searchMenu(reopened);
-      expect(reach.size, `${key}: ANTI-VACUITY: all seven leaves found`).toBe(7);
+      expect(reach.size, `${key}: ANTI-VACUITY: every leaf found`).toBe(LEAF_COUNT);
       for (const accel of MENU_ACCELS) {
         expect(pressesTo(accel, reach), `${accel} from a menu left on ${key}`).toBeLessThanOrEqual(
           MAX_PRESSES,
         );
-        searched += 1;
       }
       for (const [id, leaf] of reach) {
         expect(1 + leaf.presses, `${id} from a menu left on ${key}`).toBeLessThanOrEqual(
           MAX_PRESSES,
         );
-        searched += 1;
       }
     }
-    expect(searched, 'ANTI-VACUITY: every cursor x (ten accelerators + seven leaves)').toBe(8 * 17);
 
     // The rule is load-bearing: the very state a menu left on Close would reopen in (Up from the
     // first row wraps to Close), searched as it stands, costs 8 for P.

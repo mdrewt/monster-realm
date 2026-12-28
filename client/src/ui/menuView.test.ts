@@ -65,6 +65,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stripComments } from '../../test-util/stripComments';
 import { PointerSource } from '../input/pointerSource';
 import { t } from './a11yCopy';
+import { MENU_ENTRIES } from './menuModel';
 import { MenuView } from './menuView';
 import { EMPTY_NAV_MEMORY, list, navInit } from './nav';
 import { closeOverlayA11y, openOverlayA11y } from './overlayA11y';
@@ -108,7 +109,7 @@ const subVm = (): Vm => {
 };
 const profileVm = (): Vm => subVm();
 
-const ROOT_KEYS = ['monsters', 'bag', 'journal', 'social', 'profile', 'help', 'controls', 'close'];
+const ROOT_KEYS = MENU_ENTRIES.map((e) => e.key);
 // uif-15c (named intentional change, UIF15C.1): Options is replaced by How to Play + Controls.
 // Was: [..., 'Profile', 'Options', 'Close'].
 const ROOT_LABELS = [
@@ -231,7 +232,7 @@ describe('MenuView — construction', () => {
     expect(MenuView.length).toBe(1);
   });
 
-  it('CTL5-1-SIDE-PANEL: the menu is one `side` frame in the overlay holding the nav list, titled Menu with no breadcrumb, listing the eight entries; a view model with a breadcrumb renders under it with its own ids; the old heading and back hint are hidden', () => {
+  it('CTL5-1-SIDE-PANEL: the menu is one `side` frame in the overlay holding the nav list, titled Menu with no breadcrumb, listing every entry; a view model with a breadcrumb renders under it with its own ids; the old heading and back hint are hidden', () => {
     // WRONG IMPL KILLED: a menu still painted as the full-screen bare list (no frame, no title
     // bar), a frame of another size, a frame that is not pushed to the right-hand side, the nav
     // container left outside the frame body (the registry anchor must stay the single tab stop),
@@ -288,20 +289,19 @@ describe('MenuView — construction', () => {
     second.view.render(rootVm());
     expect(rowsEl().closest('.mr-frame')).toBe(frameEl());
     expect(titleEl().textContent).toBe('Menu');
-    // uif-15c (named intentional change, UIF15C.1): 7 -> 8 root rows.
-    expect(optionEls().length).toBe(8);
+    expect(optionEls().length).toBe(ROOT_KEYS.length);
   });
 
-  it('UIF15C.1 the real root paints exactly eight [id^="menu-root-"] rows in order, Close last, and no id, key or label names Options', () => {
-    // WRONG IMPL KILLED: an Options row kept beside How to Play / Controls (nine rows, or an
+  it('UIF15C.1 the real root paints exactly the root entries as [id^="menu-root-"] rows in order, Close last, and no id, key or label names Options', () => {
+    // WRONG IMPL KILLED: an Options row kept beside How to Play / Controls (an extra row, or an
     // 'Options' label); help / controls painted under a second frame id (a 'menuOptions-*' id);
-    // Close not last; the old seven-row root.
+    // Close not last; a root entry left unpainted.
     mountMenuOverlay();
     const { view } = newView();
     view.render(rootVm());
     const rows = Array.from(document.querySelectorAll<HTMLElement>('[id^="menu-root-"]'));
     expect(rows.map((r) => r.id)).toEqual(ROOT_KEYS.map((k) => `menu-root-${k}`));
-    expect(rows.length, 'ANTI-VACUITY: eight rows').toBe(8);
+    expect(rows.length, 'ANTI-VACUITY: every root row is painted').toBe(ROOT_KEYS.length);
     expect(rows[rows.length - 1]?.id, 'Close is last').toBe('menu-root-close');
     expect(rows.map((r) => r.textContent)).toEqual(ROOT_LABELS);
     for (const el of Array.from(document.querySelectorAll<HTMLElement>('[id]'))) {
@@ -417,8 +417,7 @@ describe('MenuView — visibility', () => {
     view.hide();
     expect(document.querySelectorAll('.mr-frame').length).toBe(1);
     expect(rowsEl().closest('.mr-frame')).toBe(frameEl());
-    // uif-15c (named intentional change, UIF15C.1): 7 -> 8 root rows. Was: 7.
-    expect(optionEls().length).toBe(8);
+    expect(optionEls().length).toBe(ROOT_KEYS.length);
     view.render(profileVm());
     // uif-16b (named intentional change): 3 -> 2, the sub-list fixture (help, controls).
     expect(optionEls().length, 'a render after hide still paints').toBe(2);
@@ -466,16 +465,17 @@ describe('MenuView — render', () => {
     // a sub-list that leaves the root's rows behind.
     const { view } = newView();
     view.render(rootVm());
-    // uif-15c (named intentional change, UIF15C.1): the root paints 8 rows. Was: 7.
-    expect(optionEls().length, 'ANTI-VACUITY: the root paints 8 rows').toBe(8);
+    expect(optionEls().length, 'ANTI-VACUITY: the root paints every row').toBe(ROOT_KEYS.length);
     view.render(profileVm());
     // uif-16b (named intentional change): the sub-list fixture; 3 -> 2 rows.
     expect(optionEls().map((o) => o.dataset.navKey)).toEqual(['help', 'controls']);
     expect(rowsEl().children.length, 'no stale node survives').toBe(2);
     view.render(rootVm());
-    expect(rowsEl().children.length).toBe(8);
+    expect(rowsEl().children.length).toBe(ROOT_KEYS.length);
     view.render(rootVm());
-    expect(rowsEl().children.length, 'the same render twice does not grow it').toBe(8);
+    expect(rowsEl().children.length, 'the same render twice does not grow it').toBe(
+      ROOT_KEYS.length,
+    );
   });
 
   it('UIF15A.1 the root rows paint Monsters, Inventory, Journal, Social, Profile, How to Play, Controls, Close with the unchanged nav keys, and Inventaire / Fermer in fr', async () => {
@@ -567,8 +567,7 @@ describe('MenuView — render', () => {
     const { view } = newView();
     view.render(rootVm());
     const options = optionEls();
-    // uif-15c (named intentional change, UIF15C.1): 7 -> 8 rows. Was: 7.
-    expect(options.length).toBe(8);
+    expect(options.length).toBe(ROOT_KEYS.length);
     for (const option of options) {
       expect(option.hasAttribute('tabindex'), `${option.id}: no tabindex`).toBe(false);
       expect(option.hasAttribute('aria-disabled'), `${option.id}: nothing is disabled`).toBe(false);

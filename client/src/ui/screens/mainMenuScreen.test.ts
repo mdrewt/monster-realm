@@ -7,7 +7,7 @@
 // place, B closes, Y describes, memory recalls the last entry).
 //
 // The contract the shell relies on:
-//   one list       uif-15c (UIF15C.1): the menu is ONE flat list of eight rows under one frame id
+//   one list       the menu is ONE flat list, the rows of MENU_ENTRIES, under one frame id
 //                  ('menu'); there is no level, no sub-list and no breadcrumb (Social, Profile, and
 //                  now How to Play and Controls are root leaves). `MainMenuState` has no `level`.
 //   effects        none | { open, target } | close. A on a leaf leaves the STATE where it is
@@ -28,7 +28,7 @@ import {
 } from '../claimModel';
 import { CATALOG_FR } from '../i18n/catalog.fr';
 import { setLocale, t } from '../i18n/resolver';
-import type { MenuTarget } from '../menuModel';
+import { MENU_ENTRIES, type MenuTarget } from '../menuModel';
 import {
   EMPTY_NAV_MEMORY,
   type NavItem,
@@ -47,13 +47,9 @@ import {
   openSignInGate,
 } from './mainMenuScreen';
 
-// uif-15c (UIF15C.1, named intentional change): Options is replaced by two root rows, help then
-// controls. Was: [..., 'profile', 'options', 'close'] with options: ['help', 'controls'].
-// uif-15b (UIF15B.1, named intentional change): Social is a root leaf, not a group, so the
-// 'menuSocial' sub-list level is gone. Was: social: ['trades', 'challenges', 'rankings'].
-// uif-16b (UIF16B.1, named intentional change): Profile is a root leaf that opens the one Profile
-// frame, so the 'menuProfile' sub-list level is gone. Was: profile: ['name', 'account', 'privacy'].
-const ROOT_KEYS = ['monsters', 'bag', 'journal', 'social', 'profile', 'help', 'controls', 'close'];
+/** The root keys in display order, read from the model: the cases below hold the screen to them.
+ *  menuModel.test.ts states which keys they are. */
+const ROOT_KEYS = MENU_ENTRIES.map((e) => e.key);
 const OTHER_KEYS = ROOT_KEYS.filter((k) => k !== 'close');
 
 const NONE: MenuEffect = { kind: 'none' };
@@ -90,8 +86,6 @@ afterEach(() => {
 
 describe('mainMenu — open and wrap', () => {
   it('CTL5-1-WRAP: the menu opens on Monsters as a wrapping list: fresh Up from the first lands on Close, fresh Down from Close on Monsters, a full cycle visits every entry', () => {
-    // uif-15c (named intentional change): eight entries; the Options sub-list wrap case is gone
-    // with the sub-list.
     // WRONG IMPL KILLED: a clamp instead of a wrap (a fresh press at an end must wrap, the repeat
     // path is the clamp: CTL5-5-REPEAT-CLAMPS), a wrap that skips Close or stops short of the
     // last row, a cursor that does not start on the first entry, and entries in another order.
@@ -112,7 +106,7 @@ describe('mainMenu — open and wrap', () => {
       s = press(s, 'Down').state;
       seen.push(s.nav.item);
     }
-    expect(seen, 'eight Downs visit every entry in order and return').toEqual([
+    expect(seen, 'one Down per row visits every entry in order and returns').toEqual([
       ...ROOT_KEYS,
       'monsters',
     ]);
@@ -122,16 +116,7 @@ describe('mainMenu — open and wrap', () => {
       s = press(s, 'Up').state;
       back.push(s.nav.item);
     }
-    expect(back, 'eight Ups visit every entry in reverse').toEqual([
-      'close',
-      'controls',
-      'help',
-      'profile',
-      'social',
-      'journal',
-      'bag',
-      'monsters',
-    ]);
+    expect(back, 'one Up per row visits every entry in reverse').toEqual([...ROOT_KEYS].reverse());
   });
 
   it('CTL5-5-REPEAT-CLAMPS: a repeat-flagged D-pad edge clamps at the ends of the list while a fresh edge wraps; a repeat A does nothing', () => {
@@ -197,9 +182,8 @@ describe('mainMenu — A, B and the one list', () => {
       expect(step.state.feedback, `${key}: nothing else changed`).toEqual(on.feedback);
       targets.push(target);
     }
-    // uif-15c: 7 root leaves, none in a sub-list. Was: 5 root leaves + 2 sub-list leaves = 7.
-    expect(new Set(targets).size, 'seven distinct targets, one per leaf').toBe(7);
-    expect(targets, 'ANTI-VACUITY: every leaf was pressed').toHaveLength(7);
+    // Reds on two leaves with one target, and on a leaf the table above misses.
+    expect(new Set(targets).size, 'distinct targets, one per leaf').toBe(OTHER_KEYS.length);
 
     const close = press(toKey(fresh(), 'close'), 'A');
     expect(close.effect, 'A on Close closes the menu').toEqual(CLOSE);
@@ -355,7 +339,6 @@ describe('mainMenu — memory and Y', () => {
     // rule that special-cases the wrong key (a remembered `controls`, the last row before Close,
     // or `help`, reopening on Monsters or on Close); a rule that fires only in the world (or only
     // over a battle, where the remembered key may be a disabled row such as `controls`).
-    expect(OTHER_KEYS, 'ANTI-VACUITY: all seven non-Close keys').toHaveLength(7);
     for (const battle of [false, true]) {
       for (const key of OTHER_KEYS) {
         const walked = toKey(openMainMenu(EMPTY_NAV_MEMORY, battle), key).memory;
@@ -540,7 +523,7 @@ describe('mainMenu — pick, view model and inert buttons', () => {
     }
   });
 
-  it('UIF15C.1 menuViewModel names ONE frame, titled Menu with no breadcrumb, listing the eight rows with their English labels, and resolves labels at call time', () => {
+  it('UIF15C.1 menuViewModel names ONE frame, titled Menu with no breadcrumb, listing every root row with their English labels, and resolves labels at call time', () => {
     // LEGACY BEHAVIOUR REPLACED: the per-level frame ids / titles / breadcrumbs (the Options level
     // was 'menuOptions', titled Options, crumbs ['Menu']).
     // WRONG IMPL KILLED: a frame id other than 'menu' on any state (a 'menuOptions' left behind, or

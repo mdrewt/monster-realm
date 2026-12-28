@@ -232,9 +232,8 @@ const stackNames = (): string[] =>
   game().stack.map((f) => (f.kind === 'screen' ? (f.id as string) : f.kind));
 const navActive = (): string | null => game().navActive;
 
-// uif-15c (named intentional change, UIF15C.1): 7 -> 8 root keys: `options` is gone, `help` and
-// `controls` are root entries. Was: [..., 'profile', 'options', 'close'].
-const ROOT_KEYS = ['monsters', 'bag', 'journal', 'social', 'profile', 'help', 'controls', 'close'];
+/** The root keys in display order, read from the model. */
+const ROOT_KEYS = MENU_ENTRIES.map((e) => e.key);
 const EN = CATALOG_EN as unknown as Record<string, string>;
 const FR = CATALOG_FR as unknown as Record<string, string>;
 
@@ -483,20 +482,20 @@ describe('main.ts main menu on the nav core (runtime, ctl-5)', { sequential: tru
     expect(menuCrumbs(), 'no breadcrumb at the one level').toEqual([]);
   });
 
-  it('UIF15C.1 the menu is one flat level of eight rows in order, Close last, with no Options row and no menuOptions element; A on Help opens helpView and A on Controls opens controlsView above the menu, B returns to the same root row, and Escape closes the whole menu', async () => {
+  it('UIF15C.1 the menu is one flat level of the root rows in order, Close last, with no Options row and no menuOptions element; A on Help opens helpView and A on Controls opens controlsView above the menu, B returns to the same root row, and Escape closes the whole menu', async () => {
     // uif-15c (named intentional change, UIF15C.1): replaces "a sub-list is a level inside the one
     // menu frame" (A enters Options, A on a child opens it, B backs out a level, Escape closes):
     // Options is gone, so Help and Controls are root rows, A on one opens its screen straight away
     // and B returns to the root row (no sub-list level to back out of). Was: Options' sub-list,
     // `menuOptions-root-*` ids, title menu.options.title and the crumb ['Menu'].
     // WRONG IMPL KILLED: a root that still carries an Options row or group (the row list is not
-    // the eight), a sub-list frame id `menuOptions*` left in the DOM, Help or Controls that are not
+    // ROOT_KEYS), a sub-list frame id `menuOptions*` left in the DOM, Help or Controls that are not
     // wired as open leaves (A does nothing or lands in a sub-list), a B from a child that lands on
     // a stale group level (the title would read Options and a crumb would be painted), and an
     // Escape that only pops a level.
     await bootAtMenu();
     const rowIds = Array.from(rowsEl().querySelectorAll('[id^="menu-root-"]')).map((r) => r.id);
-    expect(rowIds, 'eight root rows in order').toEqual(ROOT_KEYS.map((k) => `menu-root-${k}`));
+    expect(rowIds, 'every root row in order').toEqual(ROOT_KEYS.map((k) => `menu-root-${k}`));
     expect(rowIds[rowIds.length - 1], 'Close is last').toBe('menu-root-close');
     expect(optionTexts()).toEqual(ROOT_KEYS.map((k) => EN[`menu.${k}.title`]));
     expect(optionTexts(), 'no Options row').not.toContain('Options');
@@ -585,30 +584,16 @@ describe('main.ts main menu on the nav core (runtime, ctl-5)', { sequential: tru
     // forgotten across the child); a Social leaf whose B lands in a Social sub-list (the old
     // two-level detour: the title would read Social with a Menu crumb); a menu left covered or
     // hidden after the return; a leaf list that is a literal here instead of the table's `open`
-    // rows (a new root leaf would escape the check: the ANTI-VACUITY count pins the roster).
+    // rows (a new root leaf would escape the check).
     const leaves = MENU_ENTRIES.filter((e) => e.kind === 'open').map((e) => e.key);
-    // uif-16b (named intentional change): 4 -> 5 root leaves: profile joined (one Profile frame,
-    // no sub-list, UIF16B.1).
-    // uif-15c (named intentional change, UIF15C.1): 5 -> 7 root leaves: help and controls joined
-    // as open entries (no Options group). Was: [..., 'profile'].
-    expect(leaves, 'ANTI-VACUITY: the root leaves, from the table').toEqual([
-      'monsters',
-      'bag',
-      'journal',
-      'social',
-      'profile',
-      'help',
-      'controls',
-    ]);
     await bootAtMenu();
     let at = 1200;
     const step = (code: string): void => {
       tap(code, at);
       at += 100;
     };
-    let checked = 0;
     for (const key of leaves) {
-      for (let i = 0; i < 8 && navActive() !== key; i += 1) step('ArrowDown');
+      for (let i = 0; i < ROOT_KEYS.length && navActive() !== key; i += 1) step('ArrowDown');
       expect(navActive(), `${key}: precondition: the cursor is on it`).toBe(key);
       step('Enter');
       expect(stackNames().length, `${key}: A opened exactly one frame above the menu`).toBe(3);
@@ -624,11 +609,7 @@ describe('main.ts main menu on the nav core (runtime, ctl-5)', { sequential: tru
       expect(cursor(), `${key}: the menu paints it`).toBe(`menu-root-${key}`);
       expect(menuTitle(), `${key}: the root level, not a sub-list`).toBe('Menu');
       expect(menuCrumbs(), `${key}: no breadcrumb`).toEqual([]);
-      checked += 1;
     }
-    // uif-16b (named intentional change): 4 -> 5 leaves driven (profile joined).
-    // uif-15c (named intentional change, UIF15C.1): 5 -> 7 leaves driven (help, controls joined).
-    expect(checked, 'ANTI-VACUITY: all seven leaves were driven').toBe(7);
     expect(socialRootShown(), 'the Social root is closed after its B').toBe(false);
 
     step('Backspace');

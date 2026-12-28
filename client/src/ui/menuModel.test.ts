@@ -86,7 +86,6 @@ describe('MENU_ENTRIES', () => {
       'the root list, in order',
     ).toEqual(ROOT_KEYS);
     expect(new Set(ROOT.map((r) => r.key)).size, 'root keys are unique').toBe(ROOT_KEYS.length);
-    expect(ROOT.length, 'ANTI-VACUITY: eight root rows').toBe(8);
 
     for (const row of ROOT) {
       expect(row.children, `${row.key} has no children`).toBeUndefined();
@@ -120,7 +119,6 @@ describe('MENU_ENTRIES', () => {
       close: 'Close the menu and return to the world.',
     };
     const rows = flatRows();
-    expect(rows.length, 'ANTI-VACUITY: 8 root rows, no sub-list rows').toBe(8);
     for (const { path: p, row } of rows) {
       expect(row.title(), `${p} title`).toBe(TITLES[p]);
       expect(row.description(), `${p} description`).toBe(DESCRIPTIONS[p]);
@@ -224,7 +222,7 @@ describe('MENU_ENTRIES', () => {
     expect(read(), 'back to en: nothing was memoized in fr').toEqual(en);
   });
 
-  it('CTL10B-2-MENU-NO-INITIATE: no leaf of the menu table opens the trade session editor (tradeSessionView, a real frame id), every leaf opens exactly one of the seven viewers, and the Social row describes answering only (it no longer says "Challenge a player")', () => {
+  it('CTL10B-2-MENU-NO-INITIATE: no leaf of the menu table opens the trade session editor (tradeSessionView, a real frame id), every leaf opens exactly one of the viewers listed here, and the Social row describes answering only (it no longer says "Challenge a player")', () => {
     // WRONG IMPL KILLED: a menu leaf (Social, Trades, Challenges or any other) whose target is
     // tradeSessionView (a menu way to start a trade, r2-025; ts-3.1: a session is opened face to
     // face only); a leaf that opens some other initiating surface (the target set is closed, so a
@@ -240,10 +238,8 @@ describe('MENU_ENTRIES', () => {
         leaves.push({ path: root.key, target: (root as unknown as { target?: unknown }).target });
       }
     }
-    // uif-15c (named intentional change, UIF15C.1): the two Options sub-list leaves (helpView,
-    // controlsView) are root leaves now. Was: 2 sub-list leaves + 5 root leaves = 7. Still 7.
-    // uif-16b (named intentional change, UIF16B.1): 9 -> 7. uif-15b: 11 -> 9.
-    expect(leaves.length, 'ANTI-VACUITY: 7 root leaves').toBe(7);
+    // Every root row but Close is a leaf.
+    expect(leaves.length, 'ANTI-VACUITY: every root row but Close').toBe(ROOT_KEYS.length - 1);
     for (const { path: p, target } of leaves) {
       expect(target, `${p} opens something`).toBeTypeOf('string');
       expect(target, `${p} must not open the trade session editor`).not.toBe('tradeSessionView');
@@ -332,7 +328,7 @@ describe('MENU_ENTRIES', () => {
     expect(
       MENU_ENTRIES.filter((e) => e.kind === 'open').map((e) => e.key),
       'the root open leaves, in order',
-    ).toEqual(['monsters', 'bag', 'journal', 'social', 'profile', 'help', 'controls']);
+    ).toEqual(ROOT_KEYS.filter((k) => k !== 'close'));
     const row = MENU_ENTRIES.find((e) => e.key === 'profile') as Row;
     setLocale('en');
     expect(row.title()).toBe(EN['menu.profile.title']);
