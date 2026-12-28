@@ -10,10 +10,7 @@
 
 use proptest::prelude::*;
 
-use crate::combat::status::{apply_post_turn_effects, BattleStatusStore};
-use crate::combat::types::{
-    BattleEvent, BattleMonster, BattleOutcome, BattleSide, BattleState, SideId, StatusEffect,
-};
+use crate::combat::types::{BattleOutcome, StatusEffect};
 use crate::monster::types::Affinity;
 
 use super::economy::TurnEndCause;
@@ -23,8 +20,8 @@ use super::resolve::{
     can_act, resolve_attack, turn_end, turn_start, ActError, TacticalEvent, TacticalUnit, UnitState,
 };
 use super::resolve_tests::{
-    c, chart, design, duel, light, melee, mix, perturb, ready, stat_block, state, unit, unit_of,
-    water, CHIP_DEF, LETHAL_DEF,
+    c, chart, design, duel, light, melee, mix, perturb, ready, state, unit, unit_of, water,
+    CHIP_DEF, LETHAL_DEF,
 };
 use super::tuning::BattleKind;
 use super::upkeep::{run_upkeep, status_tick_damage, surge_damage};
@@ -469,75 +466,15 @@ fn each_frozen_unit_draws_one_thaw_roll_in_initiative_order_bt2_7() {
     );
 }
 
-/// BT2.7 (plan A10): `status_tick_damage` equals the `StatusDamage.amount` the carried public
-/// `apply_post_turn_effects` deals for every max_hp in 1..=65 535 — Poison and Burn — and both
-/// tick nothing for Paralysis, Sleep and Freeze. At 1 HP left the carried DoT still reports its
-/// FULL amount (not the 1 HP it can remove), and so do `status_tick_damage` and the upkeep's
-/// `StatusTick` event, for a sample of max_hp values. `status_tick_damage` also equals literal
-/// amounts at that sample, literal sums over every max_hp, and `None` for the other statuses.
-/// Kills: a re-stated DoT that drifts from M14 (wrong divisor, no min 1, a ceiling); a tick
-/// amount clamped to the HP left.
+/// BT2.7 (plan A10): for Poison and Burn, `status_tick_damage` equals literal amounts at a sample
+/// of max_hp values and literal sums over every max_hp in 1..=65 535; for Paralysis, Sleep and
+/// Freeze it is `None` at every max_hp. At 1 HP left the upkeep's `StatusTick` event reports the
+/// FULL literal amount (not the 1 HP it can remove) at the same sample, and the unit ends at 0 HP.
+/// Kills: a wrong divisor, no min 1, a division that rounds up; a tick for a status that deals no
+/// damage; a tick amount clamped to the HP left.
 #[test]
 fn status_tick_damage_is_the_carried_dot_for_every_max_hp_bt2_7() {
-    let monster = |max_hp: u16| BattleMonster {
-        species_id: 1,
-        affinity: Affinity::Water,
-        level: 50,
-        current_hp: max_hp,
-        max_hp,
-        stats: stat_block(max_hp, 50, 50, 50),
-        known_skill_ids: vec![],
-        status: None,
-    };
-    let mut battle = BattleState {
-        side_a: BattleSide {
-            active: 0,
-            team: vec![monster(1)],
-        },
-        side_b: BattleSide {
-            active: 0,
-            team: vec![monster(100)],
-        },
-        outcome: BattleOutcome::Ongoing,
-        turn_number: 1,
-        weather: None,
-    };
-    let statuses = [
-        StatusEffect::Poison,
-        StatusEffect::Burn,
-        StatusEffect::Paralysis,
-        StatusEffect::Sleep { turns_remaining: 2 },
-        StatusEffect::Freeze,
-    ];
-    for status in statuses {
-        let store = BattleStatusStore {
-            side_a: vec![Some(status)],
-            side_b: vec![None],
-        };
-        for max_hp in 1..=u16::MAX {
-            {
-                let m = battle.side_a.active_monster_mut();
-                m.max_hp = max_hp;
-                m.current_hp = max_hp;
-            }
-            battle.outcome = BattleOutcome::Ongoing;
-            let carried = apply_post_turn_effects(&mut battle, &store)
-                .into_iter()
-                .find_map(|e| match e {
-                    BattleEvent::StatusDamage {
-                        side: SideId::SideA,
-                        amount,
-                    } => Some(amount),
-                    _ => None,
-                });
-            assert_eq!(
-                status_tick_damage(&status, max_hp),
-                carried,
-                "{status:?} at max_hp {max_hp}"
-            );
-        }
-    }
-    for (max_hp, poison, burn) in [
+    let amounts = [
         (1, 1, 1),
         (2, 1, 1),
         (7, 1, 1),
@@ -551,7 +488,8 @@ fn status_tick_damage_is_the_carried_dot_for_every_max_hp_bt2_7() {
         (256, 32, 16),
         (1_000, 125, 62),
         (65_535, 8_191, 4_095),
-    ] {
+    ];
+    for (max_hp, poison, burn) in amounts {
         assert_eq!(
             status_tick_damage(&StatusEffect::Poison, max_hp),
             Some(poison),
@@ -586,36 +524,8 @@ fn status_tick_damage_is_the_carried_dot_for_every_max_hp_bt2_7() {
             );
         }
     }
-    for status in [StatusEffect::Poison, StatusEffect::Burn] {
-        let store = BattleStatusStore {
-            side_a: vec![Some(status)],
-            side_b: vec![None],
-        };
-        for max_hp in [1u16, 2, 7, 8, 9, 15, 16, 17, 100, 255, 256, 1_000, 65_535] {
-            {
-                let m = battle.side_a.active_monster_mut();
-                m.max_hp = max_hp;
-                m.current_hp = 1;
-            }
-            battle.outcome = BattleOutcome::Ongoing;
-            let carried = apply_post_turn_effects(&mut battle, &store)
-                .into_iter()
-                .find_map(|e| match e {
-                    BattleEvent::StatusDamage {
-                        side: SideId::SideA,
-                        amount,
-                    } => Some(amount),
-                    _ => None,
-                });
-            assert!(
-                carried.is_some(),
-                "{status:?} at max_hp {max_hp}, 1 HP left"
-            );
-            assert_eq!(
-                status_tick_damage(&status, max_hp),
-                carried,
-                "{status:?} at max_hp {max_hp}, 1 HP left"
-            );
+    for (max_hp, poison, burn) in amounts {
+        for (status, amount) in [(StatusEffect::Poison, poison), (StatusEffect::Burn, burn)] {
             let mut st = state(
                 BattleKind::Pvp,
                 1,
@@ -624,14 +534,13 @@ fn status_tick_damage_is_the_carried_dot_for_every_max_hp_bt2_7() {
                     body(2, Side::B, 0, 100, 100, 40),
                 ],
             );
-            let ticked = carried.map(|amount| TacticalEvent::StatusTick {
-                unit: 1,
-                status,
-                amount,
-            });
             assert_eq!(
                 run_upkeep(&mut st, &design()).first(),
-                ticked.as_ref(),
+                Some(&TacticalEvent::StatusTick {
+                    unit: 1,
+                    status,
+                    amount,
+                }),
                 "{status:?} at max_hp {max_hp}, 1 HP left"
             );
             assert_eq!(unit_of(&st, 1).cur_hp, 0);

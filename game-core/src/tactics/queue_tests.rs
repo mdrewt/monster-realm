@@ -30,9 +30,8 @@ use serde::de::value::{Error as ValueError, U32Deserializer};
 use serde::de::{DeserializeOwned, IntoDeserializer};
 use serde_json::Value;
 
-use crate::combat::status::{apply_pre_turn_effects, BattleStatusStore, StatusVariance};
 use crate::combat::type_chart::TypeChart;
-use crate::combat::types::{BattleOutcome, BattleSide, BattleState, StatusEffect};
+use crate::combat::types::{BattleOutcome, StatusEffect};
 use crate::monster::types::Affinity;
 
 use super::clock::{ClockState, Window};
@@ -3232,38 +3231,11 @@ fn paralysis_block_follows_the_mod_hundred_rule_across_a_seed_sweep_bt3_5() {
     }
 }
 
-/// The carried M14 rule: can side A's active monster act with `status` on `roll`?
-fn carried_can_act(status: Option<StatusEffect>, roll: u8) -> bool {
-    let mut store = BattleStatusStore::new(1, 0);
-    store.side_a[0] = status;
-    let battle = BattleState {
-        side_a: BattleSide {
-            active: 0,
-            team: vec![],
-        },
-        side_b: BattleSide {
-            active: 0,
-            team: vec![],
-        },
-        outcome: BattleOutcome::Ongoing,
-        turn_number: 0,
-        weather: None,
-    };
-    let variance = StatusVariance {
-        action_skip_roll_a: roll,
-        action_skip_roll_b: 0,
-        freeze_thaw_roll_a: 0,
-        freeze_thaw_roll_b: 0,
-        sleep_wake_roll_a: 0,
-        sleep_wake_roll_b: 0,
-    };
-    apply_pre_turn_effects(&store, &battle, &variance).0
-}
-
-/// BT3.5: `status_blocks_turn` equals the carried `apply_pre_turn_effects` for every status and
-/// every roll: Sleep and Freeze always block, Paralysis below 25, Poison / Burn / none never.
-/// The number of blocking rolls out of 256 also equals a literal count for each status.
-/// Kills: a re-stated rule that drifts from the carried one.
+/// BT3.5: the number of rolls out of 256 on which `status_blocks_turn` blocks equals a literal
+/// count for each status: 256 for Sleep and Freeze, 25 for Paralysis, 0 for Poison / Burn / none.
+/// Paralysis blocks on 24 and not on 25.
+/// Kills: a Paralysis threshold other than 25, or its comparison turned round; Sleep or Freeze
+/// that lets a roll through; a block for Poison, Burn or no status.
 #[test]
 fn status_blocks_turn_matches_the_carried_pre_turn_rule_bt3_5() {
     let statuses = [
@@ -3276,13 +3248,6 @@ fn status_blocks_turn_matches_the_carried_pre_turn_rule_bt3_5() {
         (Some(StatusEffect::Freeze), 256),
     ];
     for (status, want) in statuses {
-        for roll in 0..=u8::MAX {
-            assert_eq!(
-                status_blocks_turn(status, roll),
-                !carried_can_act(status, roll),
-                "{status:?} on {roll}"
-            );
-        }
         let blocking = (0..=u8::MAX)
             .filter(|&roll| status_blocks_turn(status, roll))
             .count();

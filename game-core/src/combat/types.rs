@@ -184,10 +184,10 @@ pub enum Effectiveness {
     SuperEffective,
 }
 
-/// Atomic event of the 1v1 rules. The status and weather rules of `combat` emit the
-/// faint, switch, battle-end, status-damage, action-blocked, status-cured,
-/// weather-damage and weather-expired variants; nothing emits `Damage`, `Miss`,
-/// `StatusApplied` or `WeatherSet`.
+/// Atomic event of the 1v1 rules. `tick_status` emits `StatusCured`; the weather rules
+/// of `combat` emit `Faint`, `Switch`, `BattleEnd`, `WeatherDamage` and `WeatherExpired`.
+/// Nothing emits `Damage`, `Miss`, `StatusApplied`, `StatusDamage`, `ActionBlocked` or
+/// `WeatherSet`.
 ///
 /// DO NOT add `SpacetimeType` here — `BattleEvent` is transient (a return value
 /// only, never stored in a table). Adding it would make new variants a

@@ -14,6 +14,9 @@ Processes: kill only PIDs you started (never `pkill`/kill-by-name: sibling
 slices run concurrently). No Monitor tool: wait with
 `timeout 280 bash -c 'until <cond>; do sleep 5; done'`, with the Bash tool
 timeout set ≥ 300000 ms.
+Scratch: `mktemp -d` with no name template. Remove it with `/home/mdrewt/projects/ai-apps/claude-harness/memory/projects/mr-clean-scratch --apply <dir>`, alone in its command:
+the guard blocks a whole command that holds a recursive `rm`, the useful part included, and the
+tool refuses other `/tmp` names. A `SKIP`/`REFUSED` line: name the directory in your report.
 
 STRUCTURAL BIAS PROTOCOL (added 2026-07-26 — these mechanisms, not bias name-lists, are what
 have actually caught biased verdicts in this harness):

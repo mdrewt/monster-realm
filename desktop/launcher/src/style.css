@@ -1,11 +1,15 @@
+/* The page grows with its window as the game's chrome does: 16px at a shorter side of 720, and the
+   same bounds (0.875 and 3 times) as `viewportScale` in client/src/render/viewport.ts. */
 :root {
+  font-size: clamp(14px, 2.2222vmin, 48px);
   color-scheme: dark;
   font-family: system-ui, sans-serif;
   background: #14161c;
   color: #e8e8ee;
 }
 body {
-  margin: 0;
+  max-width: 34rem;
+  margin: 0 auto;
   padding: 2rem;
 }
 h1 {
@@ -22,7 +26,6 @@ h2 {
 [data-friends-body] {
   display: grid;
   gap: 0.75rem;
-  max-width: 34rem;
 }
 #worlds:empty,
 #friends:empty,
@@ -51,6 +54,11 @@ button {
 button {
   cursor: pointer;
   text-align: left;
+}
+input[type="radio"],
+input[type="checkbox"] {
+  width: 0.8125rem;
+  height: 0.8125rem;
 }
 input[type="radio"] {
   justify-self: start;

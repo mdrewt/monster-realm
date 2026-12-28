@@ -25,11 +25,15 @@ Processes: kill only PIDs you started (never `pkill`/kill-by-name: sibling
 slices run concurrently). No Monitor tool: wait with
 `timeout 280 bash -c 'until <cond>; do sleep 5; done'`, with the Bash tool
 timeout set ≥ 300000 ms.
+Scratch: `mktemp -d` with no name template. Remove it with `/home/mdrewt/projects/ai-apps/claude-harness/memory/projects/mr-clean-scratch --apply <dir>`, alone in its command:
+the guard blocks a whole command that holds a recursive `rm`, the useful part included, and the
+tool refuses other `/tmp` names. A `SKIP`/`REFUSED` line: name the directory in your report.
+Grep/Glob take ripgrep patterns: no look-ahead or look-behind, no nested `{a,{b,c}}` braces.
 
 Exploratory PoCs are scratch: put them in a `mktemp -d` sandbox, never in the
 repo tree — recursive deletes inside the repo are guard-blocked by design, so
 an in-tree scratch dir costs a blocked `rm -rf` plus file-by-file cleanup. A
-sandbox holding plain files needs no cleanup; one holding a git worktree does:
+sandbox holding a git worktree:
 `git worktree remove --force <path>` before you finish, or git keeps a stale
 record and the checkout and its build output stay on disk. Promote a confirmed
 finding into a permanent gating test via the tester; everything else is a
@@ -39,7 +43,13 @@ report, not a committed file.
 When the brief asks for one (a code slice's lens batch), also return a mutant
 table over the code the diff changed, one row per plausible wrong
 implementation (an off-by-one, a dropped guard, a swapped operand, a wrong
-owner): `wrong implementation | file:line | killed/surviving | killing test or
-gap`. "Killed" names the test that fails on that change; try it only in a
-`mktemp -d` copy, never in the slice worktree. The table is a report for the
-verifier, who adjudicates each surviving row; it adds no permanent check.
+owner): `wrong implementation | file:line | killed/surviving/untried | killing
+test or gap`. "Killed" names the test that fails on that change; try it only in a
+`mktemp -d` copy, never in the slice worktree. Where the project's mutation run covers the code
+(monster-realm: `just mutate-diff`, the Rust packages `game-core` and
+`monster-realm-module`), leave its
+mutants to it: `cargo mutants --list -p <crate> --in-diff <diff file>` prints them in a second and
+runs nothing. Try yours in the order you judge likeliest to survive, for at most 20 minutes of test
+time in all, each against the narrowest suite that could kill it; report the rest as `untried`, with
+the test you expect to kill it. The table is a report for the
+verifier, who adjudicates each surviving and untried row; it adds no permanent check.

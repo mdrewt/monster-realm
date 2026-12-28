@@ -6,11 +6,10 @@
 //!
 //! Surge is TRUE damage: it bypasses Guard and First-Stand (never touches the attack pipeline).
 //! Wild battles never Surge. Status values are carried M14: Poison max_hp/8 and Burn max_hp/16
-//! (both min 1) are re-stated in [`status_tick_damage`] because the carried functions in
-//! `combat::status` are private — an executing test pins them equal to the carried public
-//! `apply_post_turn_effects` over every max_hp — while duration expiry (Sleep counting down,
-//! Freeze thawing on a roll ≥ 80) CALLS the carried public `tick_status` through a scratch
-//! one-slot store, by value, so no second copy of that rule exists. bt-17 retires the 1v1 copies.
+//! (both min 1) are stated once, in [`status_tick_damage`], and `upkeep_tests` pins them to
+//! literal amounts and to literal sums over every max_hp. Duration expiry (Sleep counting down,
+//! Freeze thawing on a roll ≥ 80) CALLS the carried `combat::status::tick_status` through a
+//! scratch one-slot store, by value, so no second copy of that rule exists.
 
 use crate::combat::status::{tick_status, BattleStatusStore, StatusVariance};
 use crate::combat::types::{BattleOutcome, StatusEffect};
