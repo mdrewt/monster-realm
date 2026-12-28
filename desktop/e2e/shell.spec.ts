@@ -579,7 +579,7 @@ test('[lpw-11.3] the launcher page sees only openWorld, which refuses an address
       ).toEqual(['undefined', 'undefined', 'undefined', 'undefined']);
       expect(await launcher.evaluate<string[]>('Object.keys(__MR_LAUNCHER__)')).toEqual(
         shellDriver().shell === 'electron'
-          ? ['openWorld', 'worlds', 'official', 'overlayOpen']
+          ? ['openWorld', 'worlds', 'official', 'overlayOpen', 'showKeyboard']
           : ['openWorld'],
       );
       const value = JSON.stringify({ uri, db, kind: 'official' });
@@ -881,7 +881,7 @@ test('[lpw-11.6] closing the game window brings the launcher back, the app keeps
         "hand-over: the new launcher's bridge answers",
       ).toEqual(
         shellDriver().shell === 'electron'
-          ? ['openWorld', 'worlds', 'official', 'overlayOpen']
+          ? ['openWorld', 'worlds', 'official', 'overlayOpen', 'showKeyboard']
           : ['openWorld'],
       );
       await holdFor(HOLD_MS, async (read) => {

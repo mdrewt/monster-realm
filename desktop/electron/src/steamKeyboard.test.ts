@@ -58,17 +58,18 @@ function rig() {
   const overlay = vi.fn((joined: (open: boolean) => void): void => {
     listener = joined;
   });
-  const handler = showKeyboardHandler({ steam, scale, overlay, dismissed });
+  const handler = showKeyboardHandler({ steam, overlay, dismissed });
   return {
     show,
     steam,
     scale,
     overlay,
     dismissed,
-    ask(rect: Rect = FIELD, trusted = true): Caller {
+    /** `askerScale` is the asking window's; the rig's own when left out. */
+    ask(rect: Rect = FIELD, trusted = true, askerScale: () => number = scale): Caller {
       const caller: Caller = { answer: undefined };
       const [x, y, width, height] = rect;
-      void handler(trusted, x, y, width, height).then(
+      void handler(trusted, askerScale, x, y, width, height).then(
         (answer) => {
           caller.answer = answer;
         },
@@ -303,6 +304,74 @@ describe('steam keyboard: what Steam is asked', () => {
       [0, 10, 20, 30, 40],
       [0, 20, 40, 60, 80],
     ]);
+  });
+});
+
+describe('steam keyboard: two windows that ask', () => {
+  it('gives each asker the pixels of its own scale [sws-8.1]', async () => {
+    const r = rig();
+    r.ask([10, 20, 30, 40], true, () => 1.5);
+    r.report(false);
+    await settled();
+    r.ask([10, 20, 30, 40], true, () => 2);
+    expect(r.show.mock.calls).toEqual([
+      [0, 15, 30, 45, 60],
+      [0, 20, 40, 60, 80],
+    ]);
+  });
+
+  it('answers busy to the second while the first is pending, and does not read its scale [sws-8.1]', async () => {
+    const r = rig();
+    const scale = vi.fn(() => 2);
+    const first = r.ask([10, 20, 30, 40], true, () => 1.5);
+    const second = r.ask([10, 20, 30, 40], true, scale);
+    await settled();
+    expect(second.answer).toBe('busy');
+    expect(first.answer).toBeUndefined();
+    expect(scale).not.toHaveBeenCalled();
+    expect(r.show.mock.calls).toEqual([[0, 15, 30, 45, 60]]);
+  });
+
+  it('reads the scale of a request it takes once [sws-8.1]', async () => {
+    const scale = vi.fn(() => 2);
+    rig().ask(FIELD, true, scale);
+    await settled();
+    expect(scale).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<{ label: string; ask: (r: Rig, scale: () => number) => Caller; answer: string }>([
+    {
+      label: 'an untrusted caller',
+      ask: (r, scale) => r.ask(FIELD, false, scale),
+      answer: 'unavailable',
+    },
+    {
+      label: 'a refused rectangle',
+      ask: (r, scale) => r.ask(replaced(FIELD, 0, -1), true, scale),
+      answer: 'unavailable',
+    },
+    {
+      label: 'a request made under an open overlay',
+      ask: (r, scale) => {
+        r.report(true);
+        return r.ask(FIELD, true, scale);
+      },
+      answer: 'busy',
+    },
+    {
+      label: 'a request made while there is no Steam client',
+      ask: (r, scale) => {
+        r.steam.mockReturnValue(undefined);
+        return r.ask(FIELD, true, scale);
+      },
+      answer: 'unavailable',
+    },
+  ])('does not read the scale of $label [sws-8.1]', async ({ ask, answer }) => {
+    const scale = vi.fn(() => 2);
+    const caller = ask(rig(), scale);
+    await settled();
+    expect(caller.answer).toBe(answer);
+    expect(scale).not.toHaveBeenCalled();
   });
 });
 

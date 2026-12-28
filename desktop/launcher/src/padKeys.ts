@@ -1,15 +1,20 @@
 // The pad in the launcher. The pages read keys only, so the pad is turned into what they already
 // handle: Up and Down are the arrow keys, B is Escape, A presses the focused control, and Left and
 // Right walk every control of the page, which is also what Up and Down do where a page leaves the
-// arrow key alone. The pad is read through the client's own pad source with the default pad table
-// (the launcher is another origin and cannot read the player's saved one), once per animation
-// frame, and only while the launcher's window is in front and the shell's overlay is closed: the
-// game's window can stand beside it, and one press must act in one of them; an open overlay takes
-// the pad for itself.
+// arrow key alone. A on a text field asks the shell for its on-screen keyboard, and where the shell
+// draws none the page's own opens (`client/src/ui/padKeyboard.ts`). The pad is read through the
+// client's own pad source with the default pad table (the launcher is another origin and cannot
+// read the player's saved one), once per animation frame. Its presses act only while the launcher's
+// window is in front, no keyboard of the shell's is asked for and the shell's overlay is closed:
+// the game's window can stand beside it, and one press must act in one of them; the shell's
+// keyboard and an open overlay take the pad for themselves.
 
 import type { ButtonEdge } from '../../../client/src/input/buttons';
 import { GamepadSource, type PadLike } from '../../../client/src/input/gamepadSource';
 import { createPadGate } from '../../../client/src/input/padGate';
+import { isEditableTextField } from '../../../client/src/input/router';
+import type { FieldRect, KeyboardAnswer } from '../../../client/src/platform/keyboard';
+import { createPadKeyboard, type PadKeyboardWords } from '../../../client/src/ui/padKeyboard';
 
 export interface PadKeysDeps {
   readonly doc: Document;
@@ -18,6 +23,9 @@ export interface PadKeysDeps {
   /** Whether the shell's overlay is open over the window, asked at each read. A page whose shell
    *  has no overlay gives none. */
   readonly overlayOpen?: () => boolean;
+  /** Ask the shell for its keyboard over a rectangle of the page. A page whose shell offers none
+   *  gives none. */
+  readonly showKeyboard?: (field: FieldRect) => Promise<KeyboardAnswer>;
 }
 
 export interface PadKeys {
@@ -35,10 +43,23 @@ const CONTROLS = 'button, input, select, textarea';
  *  deletes a world in a box of the operating system's, which a pad cannot answer. */
 const DELETE_NEEDS = 'Deleting a world needs a mouse or a keyboard.';
 
-/** How many reads after the pad keys are made act on nothing: about half a second of frames. A
- *  browser may list a pad to a new page only some reads after the first, and a button held since
- *  before the page existed (the game's window closed with B down) would read as pressed then. */
+/** How many reads act on nothing after the pad keys are made and after a keyboard of the shell's:
+ *  about half a second of frames. A browser may list a pad to a new page only some reads after the
+ *  first, and again to a page whose pad Steam had taken, and a button held since before (the game's
+ *  window closed with B down, or Steam's keyboard) would read as pressed then. */
 const SETTLE_READS = 30;
+
+/** The words on the page's own keyboard. */
+const KEYBOARD_WORDS: PadKeyboardWords = {
+  type: 'Type',
+  shift: 'Shift',
+  symbols: 'Symbols',
+  letters: 'Letters',
+  space: 'Space',
+  delete: 'Delete',
+  done: 'Done',
+  close: 'Close',
+};
 
 /**
  * The pad keys of the page `deps.doc`.
@@ -50,27 +71,52 @@ const SETTLE_READS = 30;
  *
  * A acts as it is let go, on the control it was pressed on, and only if that control still has the
  * focus and is still shown and enabled: a button, a checkbox or a radio is clicked once, a list
- * takes its next option (after the last, the first), and a text field is left alone. A world's
- * Delete button is not clicked: a line beside its row says what deleting needs, until the next
- * press of a button the pad table binds. B, as it is let go, is a `keydown` of Escape at the
- * focused element.
+ * takes its next option (after the last, the first), and an editable text field gets a keyboard
+ * (below). A world's Delete button is not clicked: a line beside its row says what deleting needs,
+ * until the next press of a button the pad table binds. B, as it is let go, is a `keydown` of
+ * Escape at the focused element.
  *
- * While the page does not have the focus, or the shell's overlay is open, no press acts.
- * Everything held is let go on each of the first `SETTLE_READS` reads, on each read without the
- * focus or with the overlay open, and when the window gains the focus (`windowFocused`), so a
- * button the pad source sees down at any of those moments acts only once released and pressed
- * again, and its release does nothing. A pad that goes away with a button down has let go of it:
- * its A presses and its B is Escape.
+ * The keyboard is the shell's where `showKeyboard` answers for one: it is handed the field's
+ * rectangle, and the request is pending until the answer, or until a read finds that the field has
+ * lost the focus while the window has it. The request is then given up, and its answer opens nothing.
+ * On `'unavailable'`, a rejection or a throw, and at once with no `showKeyboard`, the page's own
+ * keyboard opens over the field, if the field still has the focus. `'closed'` and `'busy'` open
+ * nothing. While the page's own keyboard is open every press is its own. The read that asks for a
+ * keyboard, opens one or closes one ends there, with everything held let go.
+ *
+ * While the page does not have the focus, a request is pending, or the shell's overlay is open, no
+ * press acts. After an answer of `'closed'` or `'busy'`, to a request given up too, neither does one
+ * on the `SETTLE_READS` reads from the first at which none of the three holds. Everything held is let
+ * go on each read where no press acts, on each of the first `SETTLE_READS` reads, as `'unavailable'`
+ * arrives, and when the window gains the focus (`windowFocused`), so a button the pad source sees
+ * down at any of those moments acts only once released and pressed again, and its release does
+ * nothing. A pad that goes away with a button down has let go of it: its A presses and its B is
+ * Escape.
  */
-export function createPadKeys({ doc, getPads, overlayOpen = () => false }: PadKeysDeps): PadKeys {
+export function createPadKeys({
+  doc,
+  getPads,
+  overlayOpen = () => false,
+  showKeyboard,
+}: PadKeysDeps): PadKeys {
   const source = new GamepadSource(getPads, undefined, {
     onError: (err) => console.error('[pad]', err),
   });
-  const gate = createPadGate([() => !doc.hasFocus(), overlayOpen]);
+  /** The field of the pending request for the shell's keyboard; `null`: none is pending. */
+  let asked: { readonly field: HTMLElement } | null = null;
+  /** A pad reason. The gate asks it only while the window has the focus, so a focus that is not on
+   *  the field has left it. */
+  const keyboardPending = (): boolean => {
+    if (asked !== null && doc.activeElement !== asked.field) asked = null;
+    return asked !== null;
+  };
+  const gate = createPadGate([() => !doc.hasFocus(), keyboardPending, overlayOpen]);
   /** The control A went down on, until A is let go. */
   let armed: Control | null = null;
   /** The reads still to come that act on nothing. */
   let settling = SETTLE_READS;
+  /** A keyboard of the shell's may have taken the pad: it settles once it is this window's again. */
+  let settleNext = false;
   const line = doc.createElement('p');
   line.dataset.padStatus = '';
   line.setAttribute('role', 'alert');
@@ -103,8 +149,48 @@ export function createPadKeys({ doc, getPads, overlayOpen = () => false }: PadKe
     order[(from + by + order.length) % order.length]?.focus();
   };
 
+  /** Read the pad and owe nothing for what it holds: the source emits no edge for a button or a
+   *  stick direction held now until it is released and pressed again. */
+  const letGo = (): void => {
+    source.poll();
+    source.releaseAll();
+  };
+
+  const keyboard = createPadKeyboard({
+    words: () => KEYBOARD_WORDS,
+    // The default table binds each button the keyboard shows to the pad's button of that name; the
+    // one named Start is labelled Menu.
+    glyph: (button) => (button === 'Start' ? 'Menu' : button),
+    closed: letGo,
+  });
+
+  const askForKeyboard = (field: HTMLElement): void => {
+    if (showKeyboard === undefined) {
+      keyboard.open(field);
+      return;
+    }
+    const request = { field };
+    asked = request;
+    const ended = (answer: KeyboardAnswer): void => {
+      const shown = answer !== 'unavailable';
+      if (shown) settleNext = true;
+      if (asked !== request) return;
+      asked = null;
+      if (shown) return;
+      letGo();
+      if (doc.activeElement === field) keyboard.open(field);
+    };
+    const { x, y, width, height } = field.getBoundingClientRect();
+    // Asked inside the promise, so a verb that throws is a rejection.
+    new Promise<KeyboardAnswer>((answer) => {
+      answer(showKeyboard({ x, y, width, height }));
+    }).then(ended, () => ended('unavailable'));
+  };
+
   const press = (control: Control): void => {
-    if (control instanceof HTMLButtonElement) {
+    if (isEditableTextField(control)) {
+      askForKeyboard(control);
+    } else if (control instanceof HTMLButtonElement) {
       if (control.dataset.delete === undefined) control.click();
       else (control.closest('[data-world-row]') ?? control).after(line);
     } else if (control instanceof HTMLInputElement) {
@@ -148,37 +234,52 @@ export function createPadKeys({ doc, getPads, overlayOpen = () => false }: PadKe
     }
   };
 
-  /** Read the pad and owe nothing for what it holds: the source emits no edge for a button or a
-   *  stick direction held now until it is released and pressed again. */
-  const letGo = (): void => {
-    source.poll();
-    source.releaseAll();
-  };
-
   return {
     poll: () => {
-      if (settling > 0 || gate.read().elsewhere) {
+      // First, whoever holds the pad: a field that can take no typing closes its keyboard.
+      keyboard.check();
+      const { elsewhere } = gate.read();
+      if (settleNext && !elsewhere) {
+        settleNext = false;
+        settling = SETTLE_READS;
+      }
+      if (settling > 0 || elsewhere) {
         settling = Math.max(0, settling - 1);
         letGo();
         return;
       }
       const { edges } = source.poll();
       if (edges.some((edge) => edge.down)) line.remove();
-      for (const edge of edges) act(edge);
+      if (keyboard.isOpen()) {
+        keyboard.press(edges);
+        return;
+      }
+      for (const edge of edges) {
+        act(edge);
+        if (asked !== null || keyboard.isOpen()) {
+          source.releaseAll();
+          return;
+        }
+      }
     },
     windowFocused: letGo,
   };
 }
 
 /** The pad keys of `win`: its page, the pads `win.navigator` lists at each read (none where it has
- *  no Gamepad API), the shell's word on its overlay where it gives one (`overlayOpen`), a `focus`
- *  listener on `win`, and one read per animation frame. The frame is asked for again even when a
- *  read throws. */
-export function mountPadKeys(win: Window, overlayOpen?: () => boolean): void {
+ *  no Gamepad API), the shell's word on its overlay (`overlayOpen`) and its keyboard
+ *  (`showKeyboard`) where it gives them, a `focus` listener on `win`, and one read per animation
+ *  frame. The frame is asked for again even when a read throws. */
+export function mountPadKeys(
+  win: Window,
+  overlayOpen?: () => boolean,
+  showKeyboard?: PadKeysDeps['showKeyboard'],
+): void {
   const keys = createPadKeys({
     doc: win.document,
     getPads: () => win.navigator.getGamepads?.() ?? [],
     overlayOpen,
+    showKeyboard,
   });
   win.addEventListener('focus', () => keys.windowFocused());
   const frame = (): void => {

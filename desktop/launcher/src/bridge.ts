@@ -101,9 +101,15 @@ export interface LauncherBridge {
   /** Present only in a shell whose build can name an official server. */
   readonly official?: OfficialBridge;
   /** Whether Steam's overlay is open, as the shell last told this window; a key or pointer press
-   *  the page gets makes it closed until the shell next says it opened. The preload answers it
+   *  the page gets makes it closed until the shell next says it opened, but for a key press while
+   *  the overlay is the keyboard this page asked for (`showKeyboard`). The preload answers it
    *  itself. Present only in the Electron app, where it says closed while Steam reports nothing. */
   overlayOpen?(): boolean;
+  /** Ask Steam for its on-screen keyboard clear of `field`, a rectangle in CSS pixels of the page.
+   *  `closed`: it was shown and the request has ended. `unavailable`: Steam drew none. `busy`: an
+   *  earlier request, this page's or the game's, is pending or the overlay is open, so Steam's
+   *  keyboard may be drawn. Present only in the Electron app. */
+  showKeyboard?(field: FieldRect): Promise<KeyboardAnswer>;
 }
 
 /** The official server a shell's build names. The page names no address: the shell holds it. */
@@ -133,10 +139,8 @@ export interface ShellBridge {
   worldTicket?(): Promise<WorldTicketResult>;
   /** Steam's overlay over this window: `LauncherBridge.overlayOpen`, for the game page. */
   overlayOpen?(): boolean;
-  /** Ask Steam for its on-screen keyboard clear of `field`, a rectangle in CSS pixels of the
-   *  page. `closed`: it was shown and the request has ended. `unavailable`: Steam drew none.
-   *  `busy`: an earlier request is pending or the overlay is open, so Steam's keyboard may be
-   *  drawn. Present only in the Electron app. */
+  /** Steam's on-screen keyboard over a field of this page: `LauncherBridge.showKeyboard`, for the
+   *  game page. */
   showKeyboard?(field: FieldRect): Promise<KeyboardAnswer>;
 }
 

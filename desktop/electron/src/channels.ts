@@ -20,5 +20,7 @@ export const ACCOUNT_TOKEN_CHANNEL = 'mr:account-token';
 export const WORLD_TICKET_CHANNEL = 'mr:world-ticket';
 /** The game page's alone: Steam's on-screen keyboard over one of its fields. */
 export const SHOW_KEYBOARD_CHANNEL = 'mr:show-keyboard';
+/** The same for the launcher page alone. */
+export const LAUNCHER_KEYBOARD_CHANNEL = 'mr:launcher-keyboard';
 /** Main process to page: Steam's overlay opened (`true`) or closed. Nothing answers on it. */
 export const OVERLAY_CHANNEL = 'mr:overlay';

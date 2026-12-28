@@ -2,8 +2,10 @@
 // world by address, for the worlds this shell hosts, for opening one of them to friends and for
 // the official server the build names. Each is checked again in the main process. One function
 // it answers itself: `overlayOpen`, from the window's arguments and the main process's messages.
+// Of what the page hands `showKeyboard`, four finite numbers and nothing else go to the main process.
 
 import { contextBridge, ipcRenderer } from 'electron';
+import { keyboardRequests } from '../../../client/src/platform/keyboard';
 import { watchOverlay } from '../../../client/src/platform/overlay';
 import { LAUNCHER_BRIDGE_GLOBAL, type LauncherBridge } from '../../launcher/src/bridge';
 import {
@@ -12,6 +14,7 @@ import {
   FRIENDS_HOSTED_CHANNEL,
   FRIENDS_OPEN_CHANNEL,
   FRIENDS_STATUS_CHANNEL,
+  LAUNCHER_KEYBOARD_CHANNEL,
   OFFICIAL_OFFERED_CHANNEL,
   OFFICIAL_OPEN_CHANNEL,
   OPEN_WORLD_CHANNEL,
@@ -23,6 +26,10 @@ import {
   WORLDS_TELEMETRY_CHANNEL,
 } from './channels';
 import { OVERLAY_OPEN_ARG } from './windows';
+
+const keyboard = keyboardRequests((x, y, width, height) =>
+  ipcRenderer.invoke(LAUNCHER_KEYBOARD_CHANNEL, x, y, width, height),
+);
 
 const bridge: LauncherBridge = {
   openWorld: (entry, password) => ipcRenderer.invoke(OPEN_WORLD_CHANNEL, entry, password),
@@ -50,6 +57,9 @@ const bridge: LauncherBridge = {
       ipcRenderer.on(OVERLAY_CHANNEL, (_event, open: unknown) => listener(open));
     },
     presses: window,
+    // What Steam's keyboard types reaches the page as key presses, with the overlay still open.
+    typing: keyboard.pending,
   }),
+  showKeyboard: keyboard.show,
 };
 contextBridge.exposeInMainWorld(LAUNCHER_BRIDGE_GLOBAL, bridge);

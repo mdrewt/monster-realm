@@ -4,7 +4,8 @@
 // friends, a world's Friends button shows its settings panel in the place of both (who may join
 // and, where the shell keeps it, the world's telemetry setting); a launcher that opens while this
 // shell is hosting a world shows that world's panel from the start. A pad moves the focus and
-// presses the page's controls (`padKeys.ts`), except while the shell says its overlay is open.
+// presses the page's controls (`padKeys.ts`), except while the shell says its overlay is open, and
+// types in the text fields on the shell's keyboard or on the page's own.
 
 import { overlayReason } from '../../../client/src/platform/overlay';
 import { mountAddressForm } from './addressForm';
@@ -80,6 +81,7 @@ if (worldsRoot !== null && bridge?.worlds !== undefined) {
 mountPadKeys(
   window,
   overlayReason(() => bridge?.overlayOpen),
+  bridge?.showKeyboard,
 );
 // A launcher beside a world this shell is hosting is that world's friends window.
 void friends?.hosted().then(

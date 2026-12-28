@@ -1,11 +1,14 @@
 // @vitest-environment happy-dom
 // The launcher's pad keys over the real launcher pages: the arrows and Escape as the keyboard gives
-// them, A on the focused control, no world deleted from the pad, and no press taken while the
-// window lacks the focus.
+// them, A on the focused control, no world deleted from the pad, no press taken while the window
+// lacks the focus, and the keyboard A asks for on a text field: the shell's, else the page's own.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { VButton } from '../../../client/src/input/buttons';
+import { VBUTTONS, type VButton } from '../../../client/src/input/buttons';
 import type { PadLike } from '../../../client/src/input/gamepadSource';
 import { PAD_DEFAULT_BINDINGS } from '../../../client/src/input/padBindings';
+import { padGlyph } from '../../../client/src/input/padGlyphs';
+import type { FieldRect, KeyboardAnswer } from '../../../client/src/platform/keyboard';
+import { t } from '../../../client/src/ui/i18n/resolver';
 import { mountAddressForm, STORED_WORLDS_KEY } from './addressForm';
 import type {
   FriendsBridge,
@@ -54,6 +57,7 @@ const CONTROLS = {
   create: 'button[data-action="create-world"]',
   uri: 'input[data-field="uri"]',
   db: 'input[data-field="db"]',
+  doorField: 'input[data-field="password"]',
   join: 'button[data-action="join"]',
   close: 'button[data-action="close"]',
   stored: 'button[data-stored]',
@@ -63,6 +67,7 @@ const CONTROLS = {
   hostField: 'input[data-password]',
   address: 'select[data-address]',
   openFriends: 'button[data-action="open-friends"]',
+  invite: 'textarea[data-invite]',
   back: 'button[data-action="back"]',
   telemetry: 'input[data-telemetry-toggle]',
 } as const;
@@ -115,14 +120,17 @@ const padLines = (): HTMLElement[] => [
 interface Held<T> {
   readonly promise: Promise<T>;
   resolve(value: T): void;
+  reject(reason: unknown): void;
 }
 
 function held<T>(): Held<T> {
   let resolve: (value: T) => void = () => undefined;
-  const promise = new Promise<T>((r) => {
-    resolve = r;
+  let reject: (reason: unknown) => void = () => undefined;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 /** Drain the microtask queue so a settled bridge answer has been applied. */
@@ -133,8 +141,12 @@ async function settle(): Promise<void> {
 interface PageOptions {
   readonly openHosted?: () => Promise<OpenWorldResult>;
   readonly openOfficial?: () => Promise<OpenWorldResult>;
+  /** What the shell answers the address form. */
+  readonly openWorld?: () => Promise<OpenWorldResult>;
   readonly telemetry?: (id: string, on?: boolean) => Promise<TelemetryResult>;
   readonly addresses?: readonly string[];
+  /** The invite of a world that is open to friends; left out, it is closed to them. */
+  readonly invite?: string;
 }
 
 /** The launcher's start page over a fake shell, with a world's Friends button showing its panel in
@@ -145,7 +157,7 @@ async function launcherPage(options: PageOptions = {}) {
     access: null,
     passwordSet: false,
     addresses: options.addresses ?? ADDRESSES,
-    open: null,
+    open: options.invite === undefined ? null : { address: ADDRESSES[0], invite: options.invite },
   };
   const answer = (): Promise<FriendsResult> => Promise.resolve({ ok: true, status });
   const friends = {
@@ -169,7 +181,7 @@ async function launcherPage(options: PageOptions = {}) {
     create,
     remove,
   };
-  const openWorld = vi.fn((_entry: WorldEntry, _typed?: string) => accept());
+  const openWorld = vi.fn((_entry: WorldEntry, _typed?: string) => (options.openWorld ?? accept)());
   const openOfficial = vi.fn(options.openOfficial ?? accept);
   const close = vi.fn((): void => undefined);
 
@@ -241,12 +253,12 @@ function setButton(pad: FakePad, button: VButton, down: boolean): void {
   pad.buttons[padIndex(button)].pressed = down;
 }
 
-/** How many reads after the pad keys are made act on nothing. */
+/** How many reads act on nothing after the pad keys are made, and after a keyboard of the shell's. */
 const SETTLING_READS = 30;
 
-/** Run `read` once for each settling read. */
-function settlingReads(read: () => void): void {
-  for (let i = 0; i < SETTLING_READS; i += 1) read();
+/** Run `read` once for each settling read, or `count` times. */
+function settlingReads(read: () => void, count = SETTLING_READS): void {
+  for (let i = 0; i < count; i += 1) read();
 }
 
 interface RigOptions {
@@ -256,15 +268,21 @@ interface RigOptions {
   readonly listedFrom?: number;
   /** Whether the overlay is open, as the launcher's bridge says; left out, there is no verb. */
   readonly overlayOpen?: () => boolean;
+  /** The shell's keyboard, as the launcher's bridge asks for it; left out, there is no verb. */
+  readonly showKeyboard?: (field: FieldRect) => Promise<KeyboardAnswer>;
 }
 
 /** Pad keys over one pad, past their settling reads; each change is followed by one frame. */
 function padRig(
   pad: FakePad = fakePad(),
-  { reads = SETTLING_READS, listedFrom = 1, overlayOpen }: RigOptions = {},
+  { reads = SETTLING_READS, listedFrom = 1, overlayOpen, showKeyboard }: RigOptions = {},
 ) {
   let pads: readonly (PadLike | null)[] = [];
-  const keys = createPadKeys({ doc: document, getPads: () => pads, overlayOpen });
+  const keys = createPadKeys({ doc: document, getPads: () => pads, overlayOpen, showKeyboard });
+  /** The pads the browser lists from the next read on. */
+  const list = (...listed: FakePad[]): void => {
+    pads = listed;
+  };
   for (let read = 1; read <= reads; read += 1) {
     if (read === listedFrom) pads = [pad];
     keys.poll();
@@ -286,7 +304,7 @@ function padRig(
     pad.axes[1] = y;
     keys.poll();
   };
-  return { pad, keys, hold, letGo, press, stick };
+  return { pad, keys, list, hold, letGo, press, stick };
 }
 
 /** The control focused after each of `count` presses of `button`. */
@@ -301,6 +319,77 @@ function walk(press: (button: VButton) => void, button: VButton, count: number) 
 const forwards = (order: readonly ControlName[]): ControlName[] => [...order.slice(1), order[0]];
 /** `order` as a walk backwards from its first control gives it, round to the first again. */
 const backwards = (order: readonly ControlName[]): ControlName[] => [...order].reverse();
+
+/** The text fields a player can type in. */
+const TEXT_FIELDS = ['newWorld', 'uri', 'db', 'doorField', 'hostField'] as const;
+type TextFieldName = (typeof TEXT_FIELDS)[number];
+const PASSWORD_FIELDS = ['doorField', 'hostField'] as const;
+
+/** Where `pageWithField` says its field is drawn. */
+const RECT: FieldRect = { x: 26.5, y: 133, width: 177, height: 21 };
+
+/** The page that shows the text field `name`, which has the focus. */
+async function pageWithField(name: TextFieldName) {
+  const why = 'required';
+  const needsPassword: OpenWorldResult = {
+    ok: false,
+    reason: 'no password (test)',
+    password: why,
+  };
+  const page = await (name === 'hostField'
+    ? friendsPanel()
+    : launcherPage(
+        name === 'doorField' ? { openWorld: () => Promise.resolve(needsPassword) } : {},
+      ));
+  if (name === 'doorField') {
+    at('stored').click();
+    await settle();
+    page.openWorld.mockClear();
+  }
+  const field = at<HTMLInputElement>(name);
+  field.focus();
+  vi.spyOn(field, 'getBoundingClientRect').mockReturnValue(
+    new DOMRect(RECT.x, RECT.y, RECT.width, RECT.height),
+  );
+  return { ...page, field };
+}
+
+/** A shell's keyboard whose answers the test gives: `asks[n]` is request number `n`. */
+function shellKeyboard() {
+  const asks: Held<KeyboardAnswer>[] = [];
+  const show = vi.fn((_field: FieldRect): Promise<KeyboardAnswer> => {
+    const ask = held<KeyboardAnswer>();
+    asks.push(ask);
+    return ask.promise;
+  });
+  return { show, asks };
+}
+
+/** A request for the shell's keyboard over the field `name`, not yet answered. */
+async function askedOn(name: TextFieldName, options: RigOptions = {}) {
+  const page = await pageWithField(name);
+  const shell = shellKeyboard();
+  const rig = padRig(fakePad(), { ...options, showKeyboard: shell.show });
+  rig.press('A');
+  expect(shell.show).toHaveBeenCalledTimes(1);
+  return { ...page, ...shell, ...rig };
+}
+
+/** Whether the page's own keyboard is drawn. */
+const keyboardOpen = (): boolean => document.querySelector('.mr-keys') !== null;
+
+/** The key of the page's keyboard the pad is on. */
+const cursor = (): string | undefined =>
+  document.querySelector<HTMLElement>('.mr-keys .is-active')?.dataset.key;
+
+/** The page's own keyboard, opened with A over the field `name` in a shell that has none. */
+async function typingOn(name: TextFieldName, options: RigOptions = {}) {
+  const page = await pageWithField(name);
+  const rig = padRig(fakePad(), options);
+  rig.press('A');
+  expect(keyboardOpen()).toBe(true);
+  return { ...page, ...rig };
+}
 
 /** A real arrow key on whatever has the focus. */
 function key(name: 'ArrowDown' | 'ArrowUp'): void {
@@ -608,24 +697,17 @@ describe('pad keys: A on the focused control', () => {
     expect(heard).not.toHaveBeenCalled();
   });
 
-  it.each([
-    'uri',
-    'newWorld',
-  ] as const)('does nothing on the text field %s [sws-5.2]', async (name) => {
-    const { openWorld, create } = await launcherPage();
-    const { press } = padRig();
-    at<HTMLInputElement>('uri').value = TYPED.uri;
-    at<HTMLInputElement>('db').value = TYPED.db;
-    at<HTMLInputElement>('newWorld').value = 'Dew Point';
-    const field = at<HTMLInputElement>(name);
-    const text = field.value;
-    field.focus();
+  it('does nothing on the read-only invite [sws-5.2]', async () => {
+    await friendsPanel({ invite: 'an invite (test)' });
+    const { show } = shellKeyboard();
+    const { press } = padRig(fakePad(), { showKeyboard: show });
+    at('invite').focus();
     press('A');
     await settle();
-    expect(openWorld).not.toHaveBeenCalled();
-    expect(create).not.toHaveBeenCalled();
-    expect(field.value).toBe(text);
-    expect(focused()).toBe(name);
+    expect(show).not.toHaveBeenCalled();
+    expect(keyboardOpen()).toBe(false);
+    expect(at<HTMLTextAreaElement>('invite').value).toBe('an invite (test)');
+    expect(focused()).toBe('invite');
   });
 
   it('does nothing on a focused control that is disabled [sws-5.2]', async () => {
@@ -1068,6 +1150,693 @@ describe('pad keys: while the overlay is open', () => {
   });
 });
 
+describe('pad keys: A on a text field asks the shell for its keyboard', () => {
+  it.each(
+    TEXT_FIELDS,
+  )('asks once over %s as A is let go, with its four numbers and nothing else [sws-8.1] [sws-8.2]', async (name) => {
+    const { field, create, openWorld, friends } = await pageWithField(name);
+    const { show } = shellKeyboard();
+    const { keys, hold, letGo } = padRig(fakePad(), { showKeyboard: show });
+    field.value = 'Dew Point';
+    hold('A');
+    keys.poll();
+    expect(show).not.toHaveBeenCalled();
+    letGo('A');
+    keys.poll();
+    await settle();
+    expect(show.mock.calls).toStrictEqual([[RECT]]);
+    expect(keyboardOpen()).toBe(false);
+    expect(field.value).toBe('Dew Point');
+    expect(focused()).toBe(name);
+    expect(create).not.toHaveBeenCalled();
+    expect(openWorld).not.toHaveBeenCalled();
+    expect(friends.open).not.toHaveBeenCalled();
+  });
+
+  it('asks nothing when the focus moves to another field before A is let go [sws-8.1]', async () => {
+    await pageWithField('uri');
+    const { show } = shellKeyboard();
+    const { hold, letGo, press } = padRig(fakePad(), { showKeyboard: show });
+    hold('A');
+    at('db').focus();
+    letGo('A');
+    expect(show).not.toHaveBeenCalled();
+    press('A');
+    expect(show, 'control: pressed there').toHaveBeenCalledTimes(1);
+  });
+
+  it.each(
+    VBUTTONS,
+  )('%s acts nowhere while the request is pending, on a later read too [sws-8.1]', async (button) => {
+    const { show, close, openWorld, keys, press } = await askedOn('uri');
+    const heard = vi.fn();
+    startPage().addEventListener('keydown', heard);
+    press(button);
+    keys.poll();
+    keys.poll();
+    press(button);
+    await settle();
+    expect(focused()).toBe('uri');
+    expect(show).toHaveBeenCalledTimes(1);
+    expect(keyboardOpen()).toBe(false);
+    expect(heard).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    expect(openWorld).not.toHaveBeenCalled();
+  });
+
+  it('stays pending through a window without the focus [sws-8.1]', async () => {
+    const { asks, keys, press } = await askedOn('uri');
+    inFront = false;
+    press('Down');
+    inFront = true;
+    keys.windowFocused();
+    press('Down');
+    expect(focused()).toBe('uri');
+    asks[0].resolve('unavailable');
+    await settle();
+    expect(keyboardOpen()).toBe(true);
+  });
+
+  it('is given up when the focus leaves the field: the pad acts, and a late answer opens nothing [sws-8.1]', async () => {
+    const { asks, keys, press } = await askedOn('uri');
+    at('moss').focus();
+    keys.poll();
+    press('Down');
+    expect(focused()).toBe('newWorld');
+    at('uri').focus();
+    asks[0].resolve('unavailable');
+    await settle();
+    expect(keyboardOpen()).toBe(false);
+  });
+
+  it('is not given up while the window lacks the focus, wherever the focus is [sws-8.1]', async () => {
+    const { asks, keys, press } = await askedOn('uri');
+    inFront = false;
+    at('moss').focus();
+    keys.poll();
+    at('uri').focus();
+    inFront = true;
+    press('Down');
+    expect(focused()).toBe('uri');
+    asks[0].resolve('unavailable');
+    await settle();
+    expect(keyboardOpen()).toBe(true);
+  });
+
+  it('is given up as the window gains the focus with the focus off the field [sws-8.1]', async () => {
+    const { keys, press } = await askedOn('uri');
+    inFront = false;
+    at('moss').focus();
+    keys.poll();
+    inFront = true;
+    keys.poll();
+    press('Down');
+    expect(focused()).toBe('newWorld');
+  });
+
+  it('is given up when the focus leaves the field under an open overlay [sws-8.1]', async () => {
+    let open = false;
+    const { asks, keys } = await askedOn('uri', { overlayOpen: () => open });
+    open = true;
+    at('db').focus();
+    keys.poll();
+    at('uri').focus();
+    asks[0].resolve('unavailable');
+    await settle();
+    expect(keyboardOpen()).toBe(false);
+  });
+
+  it.each<{ label: string; end: (ask: Held<KeyboardAnswer>) => void }>([
+    { label: 'answer of unavailable', end: (ask) => ask.resolve('unavailable') },
+    { label: 'rejection', end: (ask) => ask.reject(new Error('refused (test)')) },
+  ])('a press on the read after the late $label of a request given up acts [sws-8.1]', async ({
+    end,
+  }) => {
+    const { asks, keys, press } = await askedOn('uri');
+    at('moss').focus();
+    keys.poll();
+    end(asks[0]);
+    await settle();
+    press('Down');
+    expect(focused()).toBe('newWorld');
+  });
+
+  it.each<{ label: string; end: (ask: Held<KeyboardAnswer>) => void }>([
+    { label: 'answer of unavailable', end: (ask) => ask.resolve('unavailable') },
+    { label: 'answer of closed', end: (ask) => ask.resolve('closed') },
+    { label: 'answer of busy', end: (ask) => ask.resolve('busy') },
+    { label: 'rejection', end: (ask) => ask.reject(new Error('refused (test)')) },
+  ])('the late $label of a request given up ends no later one [sws-8.1]', async ({ end }) => {
+    const { show, asks, keys, press } = await askedOn('uri');
+    at('db').focus();
+    keys.poll();
+    press('A');
+    expect(show).toHaveBeenCalledTimes(2);
+    end(asks[0]);
+    await settle();
+    expect(keyboardOpen()).toBe(false);
+    press('Down');
+    expect(focused(), 'the second is pending').toBe('db');
+    asks[1].resolve('unavailable');
+    await settle();
+    expect(keyboardOpen()).toBe(true);
+  });
+});
+
+/** The shells that draw no keyboard. */
+const NO_SHELL_KEYBOARD: { label: string; showKeyboard: RigOptions['showKeyboard'] }[] = [
+  { label: 'answers unavailable', showKeyboard: () => Promise.resolve('unavailable') },
+  {
+    label: 'rejects',
+    showKeyboard: () => Promise.reject(new Error('refused (test)')),
+  },
+  {
+    label: 'throws',
+    showKeyboard: () => {
+      throw new Error('refused (test)');
+    },
+  },
+  { label: 'is missing', showKeyboard: undefined },
+];
+
+describe('pad keys: how a request for the shell`s keyboard ends', () => {
+  it.each(
+    NO_SHELL_KEYBOARD,
+  )('the page`s own keyboard opens when the verb $label, and takes the next press [sws-8.1]', async ({
+    showKeyboard,
+  }) => {
+    const { field } = await pageWithField('db');
+    const { press } = padRig(fakePad(), { showKeyboard });
+    press('A');
+    await settle();
+    expect(keyboardOpen()).toBe(true);
+    expect(cursor()).toBe('q');
+    press('Right');
+    expect(cursor()).toBe('w');
+    press('A');
+    expect(field.value).toBe('w');
+    expect(focused()).toBe('db');
+  });
+
+  it('with no verb the page`s keyboard opens in the read that lets go of A, not before [sws-8.1]', async () => {
+    await pageWithField('uri');
+    const { hold, letGo } = padRig();
+    hold('A');
+    expect(keyboardOpen()).toBe(false);
+    letGo('A');
+    expect(keyboardOpen()).toBe(true);
+  });
+
+  it.each([
+    { where: 'in front', front: true },
+    { where: 'without the focus', front: false },
+  ])('unavailable opens nothing once the focus has left the field, in a window $where [sws-8.1]', async ({
+    front,
+  }) => {
+    const { asks, keys } = await askedOn('uri');
+    inFront = front;
+    at('db').focus();
+    asks[0].resolve('unavailable');
+    await settle();
+    keys.poll();
+    expect(keyboardOpen()).toBe(false);
+  });
+
+  it('B pressed since the last read is no press on the keyboard that unavailable opens [sws-8.1]', async () => {
+    const { pad, asks, keys, press, letGo } = await askedOn('uri');
+    setButton(pad, 'B', true);
+    asks[0].resolve('unavailable');
+    await settle();
+    keys.poll();
+    expect(keyboardOpen()).toBe(true);
+    letGo('B');
+    press('B');
+    expect(keyboardOpen(), 'control: pressed again').toBe(false);
+  });
+
+  it('A held as unavailable opens the keyboard types nothing, nor does its release [sws-8.1]', async () => {
+    const { field, asks, keys, hold, letGo, press } = await askedOn('uri');
+    hold('A');
+    asks[0].resolve('unavailable');
+    await settle();
+    keys.poll();
+    letGo('A');
+    expect(keyboardOpen()).toBe(true);
+    expect(field.value).toBe('');
+    press('A');
+    expect(field.value, 'control: pressed again').toBe('q');
+  });
+
+  describe.each(['closed', 'busy'] as const)('on the answer %s', (answer) => {
+    it('nothing opens and the text stays [sws-8.1]', async () => {
+      const { field, show, asks, keys } = await askedOn('uri');
+      field.value = 'Dew Point';
+      asks[0].resolve(answer);
+      await settle();
+      settlingReads(() => keys.poll());
+      expect(keyboardOpen()).toBe(false);
+      expect(field.value).toBe('Dew Point');
+      expect(show).toHaveBeenCalledTimes(1);
+    });
+
+    it('B pressed since the last read and still held closes nothing when it is let go [sws-8.1]', async () => {
+      const { pad, close, asks, keys, letGo, press } = await askedOn('uri');
+      setButton(pad, 'B', true);
+      asks[0].resolve(answer);
+      await settle();
+      settlingReads(() => keys.poll(), SETTLING_READS + 5);
+      letGo('B');
+      expect(close).not.toHaveBeenCalled();
+      press('B');
+      expect(close, 'control: pressed again').toHaveBeenCalledTimes(1);
+    });
+
+    it('B down on a pad listed again 20 reads later closes nothing when it is let go [sws-8.1]', async () => {
+      const { pad, close, asks, keys, list, letGo, press } = await askedOn('uri');
+      list();
+      keys.poll();
+      asks[0].resolve(answer);
+      await settle();
+      settlingReads(() => keys.poll(), 20);
+      setButton(pad, 'B', true);
+      list(pad);
+      settlingReads(() => keys.poll(), 15);
+      letGo('B');
+      expect(close).not.toHaveBeenCalled();
+      press('B');
+      expect(close, 'control: pressed again').toHaveBeenCalledTimes(1);
+    });
+
+    it('a press on read 30 after it does nothing, nor does its release [sws-8.1]', async () => {
+      const { asks, keys, press } = await askedOn('uri');
+      asks[0].resolve(answer);
+      await settle();
+      settlingReads(() => keys.poll(), SETTLING_READS - 1);
+      press('Down');
+      expect(focused()).toBe('uri');
+      press('Down');
+      expect(focused(), 'control: pressed again').toBe('db');
+    });
+
+    it('a press on read 31 after it acts [sws-8.1]', async () => {
+      const { asks, keys, press } = await askedOn('uri');
+      asks[0].resolve(answer);
+      await settle();
+      settlingReads(() => keys.poll());
+      press('Down');
+      expect(focused()).toBe('db');
+    });
+
+    /** The answer given under an open overlay, and more than the settling reads made under it. The
+     *  browser lists no pad meanwhile when `listed` is false. */
+    async function answeredUnderOverlay(listed: boolean) {
+      let open = false;
+      const asked = await askedOn('uri', { overlayOpen: () => open });
+      open = true;
+      if (!listed) asked.list();
+      asked.keys.poll();
+      asked.asks[0].resolve(answer);
+      await settle();
+      settlingReads(() => asked.keys.poll(), SETTLING_READS + 5);
+      const closeOverlay = (): void => {
+        open = false;
+      };
+      return { ...asked, closeOverlay };
+    }
+
+    it('B down on a pad listed again 20 reads after the overlay closed closes nothing when it is let go [sws-8.1]', async () => {
+      const { pad, close, keys, list, letGo, press, closeOverlay } =
+        await answeredUnderOverlay(false);
+      closeOverlay();
+      settlingReads(() => keys.poll(), 20);
+      setButton(pad, 'B', true);
+      list(pad);
+      settlingReads(() => keys.poll(), 15);
+      letGo('B');
+      expect(close).not.toHaveBeenCalled();
+      press('B');
+      expect(close, 'control: pressed again').toHaveBeenCalledTimes(1);
+    });
+
+    it('a press on read 30 after the overlay closed does nothing, nor does its release [sws-8.1]', async () => {
+      const { keys, press, closeOverlay } = await answeredUnderOverlay(true);
+      closeOverlay();
+      settlingReads(() => keys.poll(), SETTLING_READS - 1);
+      press('Down');
+      expect(focused()).toBe('uri');
+      press('Down');
+      expect(focused(), 'control: pressed again').toBe('db');
+    });
+
+    it('a press on read 31 after the overlay closed acts [sws-8.1]', async () => {
+      const { keys, press, closeOverlay } = await answeredUnderOverlay(true);
+      closeOverlay();
+      settlingReads(() => keys.poll());
+      press('Down');
+      expect(focused()).toBe('db');
+    });
+
+    it('late, to a request given up: B down on a pad listed again 5 reads later closes nothing when it is let go [sws-8.1]', async () => {
+      const { pad, close, asks, keys, list, letGo, press } = await askedOn('uri');
+      at('moss').focus();
+      list();
+      keys.poll();
+      asks[0].resolve(answer);
+      await settle();
+      settlingReads(() => keys.poll(), 5);
+      setButton(pad, 'B', true);
+      list(pad);
+      settlingReads(() => keys.poll());
+      letGo('B');
+      expect(close).not.toHaveBeenCalled();
+      press('B');
+      expect(close, 'control: pressed again').toHaveBeenCalledTimes(1);
+    });
+  });
+});
+
+describe('pad keys: the read that lets go of A on a text field ends there', () => {
+  /** Another change of a button in that read, on the pad that holds A (0) or on a second one. */
+  const CHANGES: { change: string; on: 0 | 1; button: VButton; down: boolean }[] = [
+    { change: 'Down pressed', on: 0, button: 'Down', down: true },
+    { change: 'Down pressed on a second pad', on: 1, button: 'Down', down: true },
+    { change: 'B let go', on: 0, button: 'B', down: false },
+    { change: 'B let go on a second pad', on: 1, button: 'B', down: false },
+  ];
+
+  /** A held on the address field, then let go in one read with the other change. */
+  async function changedInOneRead(
+    { on, button, down }: (typeof CHANGES)[number],
+    options: RigOptions = {},
+  ) {
+    const page = await pageWithField('uri');
+    const pads = [fakePad(0), fakePad(1)];
+    const rig = padRig(pads[0], options);
+    rig.list(...pads);
+    rig.keys.poll();
+    setButton(pads[on], button, !down);
+    rig.hold('A');
+    setButton(pads[on], button, down);
+    rig.letGo('A');
+    return { ...page, ...rig };
+  }
+
+  it.each(CHANGES)('$change as the shell is asked acts nowhere [sws-8.1]', async (change) => {
+    const { show } = shellKeyboard();
+    const { close, keys } = await changedInOneRead(change, { showKeyboard: show });
+    keys.poll();
+    expect(show).toHaveBeenCalledTimes(1);
+    expect(focused()).toBe('uri');
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it.each(
+    CHANGES,
+  )('$change as the page`s keyboard opens acts nowhere [sws-8.1]', async (change) => {
+    const { close, keys } = await changedInOneRead(change);
+    keys.poll();
+    expect(keyboardOpen()).toBe(true);
+    expect(cursor()).toBe('q');
+    expect(focused()).toBe('uri');
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('a button held as the page`s keyboard opens acts once released and pressed again [sws-8.1]', async () => {
+    const { letGo, press } = await changedInOneRead(CHANGES[0]);
+    letGo('Down');
+    expect(cursor()).toBe('q');
+    press('Down');
+    expect(cursor()).toBe('a');
+  });
+
+  it('the stick pushed as the page`s keyboard opens moves its cursor only once centred and pushed again [sws-8.1]', async () => {
+    await pageWithField('uri');
+    const { pad, keys, hold, letGo, stick } = padRig();
+    hold('A');
+    pad.axes[1] = 1;
+    letGo('A');
+    keys.poll();
+    expect(keyboardOpen()).toBe(true);
+    expect(cursor()).toBe('q');
+    stick(1, 1);
+    stick(1, 0);
+    expect(cursor(), 'rolled to the right').toBe('q');
+    stick(0, 0);
+    stick(1, 0);
+    expect(cursor(), 'centred, then pushed').toBe('w');
+    expect(focused()).toBe('uri');
+  });
+});
+
+describe('pad keys: while the page`s own keyboard is open', () => {
+  it.each(TEXT_FIELDS)('the pad types in and deletes from %s [sws-8.1]', async (name) => {
+    const { field, hold, letGo, press } = await typingOn(name);
+    hold('A');
+    expect(field.value).toBe('q');
+    letGo('A');
+    expect(field.value, 'its release').toBe('q');
+    press('Y');
+    press('Right');
+    press('A');
+    expect(field.value).toBe('q w');
+    press('X');
+    expect(field.value).toBe('q ');
+    expect(focused()).toBe(name);
+  });
+
+  it.each([
+    { button: 'Up', to: '1' },
+    { button: 'Down', to: 'a' },
+    { button: 'Left', to: 'p' },
+    { button: 'Right', to: 'w' },
+  ] as const)('$button moves over its keys and not the focus [sws-8.1]', async ({ button, to }) => {
+    const { press } = await typingOn('uri');
+    const heard = vi.fn();
+    startPage().addEventListener('keydown', heard);
+    press(button);
+    expect(cursor()).toBe(to);
+    expect(focused()).toBe('uri');
+    expect(heard).not.toHaveBeenCalled();
+  });
+
+  it('B closes it, keeps the text and is no Escape; the next B is [sws-8.1]', async () => {
+    const { field, close, hold, letGo, press } = await typingOn('uri');
+    press('A');
+    hold('B');
+    expect(keyboardOpen()).toBe(false);
+    expect(field.value).toBe('q');
+    letGo('B');
+    expect(close).not.toHaveBeenCalled();
+    press('B');
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(focused()).toBe('uri');
+  });
+
+  it('Start closes it and creates the typed world once [sws-8.1]', async () => {
+    const { create, hold, letGo, press } = await typingOn('newWorld');
+    press('A');
+    hold('Start');
+    expect(keyboardOpen()).toBe(false);
+    expect(create.mock.calls).toEqual([['q']]);
+    await settle();
+    letGo('Start');
+    await settle();
+    expect(create, 'its release').toHaveBeenCalledTimes(1);
+    expect(keyboardOpen()).toBe(false);
+  });
+
+  it.each([
+    'uri',
+    'db',
+  ] as const)('Start on %s joins the typed address once [sws-8.1]', async (name) => {
+    const { openWorld, hold, letGo } = await typingOn(name);
+    at<HTMLInputElement>('uri').value = TYPED.uri;
+    at<HTMLInputElement>('db').value = TYPED.db;
+    hold('Start');
+    expect(keyboardOpen()).toBe(false);
+    expect(openWorld.mock.calls).toEqual([[TYPED]]);
+    await settle();
+    letGo('Start');
+    await settle();
+    expect(openWorld, 'its release').toHaveBeenCalledTimes(1);
+  });
+
+  it('Start on the server password joins that server with it once [sws-8.1]', async () => {
+    const { openWorld, press } = await typingOn('doorField');
+    press('A');
+    press('Start');
+    await settle();
+    expect(openWorld.mock.calls).toEqual([[STORED, 'q']]);
+  });
+
+  it('Start on the friends password closes it, keeps the text and opens nothing to friends [sws-8.1]', async () => {
+    const { field, friends, hold, letGo, press } = await typingOn('hostField');
+    // With a rule chosen and a password typed, the panel's own button would open the world.
+    at<HTMLInputElement>('ruleGuarded').checked = true;
+    press('A');
+    hold('Start');
+    await settle();
+    expect(keyboardOpen()).toBe(false);
+    expect(field.value).toBe('q');
+    expect(friends.open).not.toHaveBeenCalled();
+    letGo('Start');
+    await settle();
+    expect(friends.open, 'its release').not.toHaveBeenCalled();
+  });
+
+  it('an A in the read where the focus has left the field closes it and types nothing [sws-8.1]', async () => {
+    const { field, hold, letGo } = await typingOn('uri');
+    at('db').focus();
+    hold('A');
+    expect(keyboardOpen()).toBe(false);
+    letGo('A');
+    expect(keyboardOpen(), 'its release').toBe(false);
+    expect([field.value, at<HTMLInputElement>('db').value]).toEqual(['', '']);
+  });
+
+  it.each([
+    { change: 'removed', front: true, apply: (panel: HTMLElement) => panel.replaceChildren() },
+    { change: 'removed', front: false, apply: (panel: HTMLElement) => panel.replaceChildren() },
+    {
+      change: 'hidden',
+      front: true,
+      // The rule a browser gives the hidden attribute, which the test's DOM does not.
+      apply: (panel: HTMLElement) => {
+        panel.hidden = true;
+        panel.style.display = 'none';
+      },
+    },
+    {
+      change: 'hidden',
+      front: false,
+      apply: (panel: HTMLElement) => {
+        panel.hidden = true;
+        panel.style.display = 'none';
+      },
+    },
+  ])('it closes when its panel is $change, the window in front: $front [sws-8.1]', async ({
+    front,
+    apply,
+  }) => {
+    const { keys } = await typingOn('hostField');
+    inFront = front;
+    keys.poll();
+    expect(keyboardOpen(), 'control: shown').toBe(true);
+    apply(document.querySelector<HTMLElement>('#friends')!);
+    keys.poll();
+    expect(keyboardOpen()).toBe(false);
+  });
+
+  it.each([
+    'the overlay is open',
+    'the window lacks the focus',
+  ] as const)('the pad does nothing on it while %s, and it stays open [sws-8.1]', async (reason) => {
+    let away = false;
+    const overlayOpen = (): boolean => reason === 'the overlay is open' && away;
+    const { field, press } = await typingOn('uri', { overlayOpen });
+    const leave = (on: boolean): void => {
+      away = on;
+      inFront = !(reason === 'the window lacks the focus' && on);
+    };
+    leave(true);
+    for (const button of ['A', 'Right', 'B', 'Start'] as const) press(button);
+    expect(keyboardOpen()).toBe(true);
+    expect(cursor()).toBe('q');
+    expect(field.value).toBe('');
+    leave(false);
+    press('A');
+    expect(field.value, 'control: back').toBe('q');
+  });
+
+  it('shows the words of the game`s catalog and the glyphs of the default pad table [sws-8.1]', async () => {
+    await typingOn('newWorld');
+    const glyphOf = (el: Element | null): string =>
+      el?.querySelector('.mr-chip-key')?.textContent ?? '';
+    const wordOf = (el: Element | null): string =>
+      (el?.textContent ?? '').slice(glyphOf(el).length).trim();
+    const keyNamed = (name: string) =>
+      document.querySelector<HTMLElement>(`.mr-keys [data-key="${name}"]`);
+    const hint = document.querySelector('.mr-keys-hint');
+    const glyph = (button: VButton): string => padGlyph(padIndex(button));
+
+    expect([glyphOf(hint), wordOf(hint)]).toEqual([glyph('A'), t('pad.keys.type')]);
+    const words = {
+      shift: t('pad.keys.shift'),
+      page: t('pad.keys.symbols'),
+      space: t('pad.keys.space'),
+      delete: t('pad.keys.delete'),
+      done: t('chrome.chip.done'),
+      close: t('chrome.chip.close'),
+    };
+    for (const [name, word] of Object.entries(words)) {
+      expect(wordOf(keyNamed(name)), name).toBe(word);
+    }
+    const glyphs = {
+      space: glyph('Y'),
+      left: glyph('LB'),
+      right: glyph('RB'),
+      delete: glyph('X'),
+      done: glyph('Start'),
+      close: glyph('B'),
+    };
+    for (const [name, expected] of Object.entries(glyphs)) {
+      expect(glyphOf(keyNamed(name)), name).toBe(expected);
+    }
+    keyNamed('page')?.click();
+    expect(wordOf(keyNamed('page')), 'on the symbols').toBe(t('pad.keys.letters'));
+  });
+});
+
+describe('pad keys: what is typed stays in its field', () => {
+  /** A text that no key, label or world of the page holds. */
+  const TYPED_TEXT = 'zq7#zq7';
+
+  /** Every element but `field` whose text, value or attributes hold that text. */
+  function leaks(field: Element): string[] {
+    const holds = (el: Element): boolean =>
+      [
+        el.textContent ?? '',
+        String((el as HTMLInputElement).value ?? ''),
+        ...Array.from(el.attributes, (attribute) => attribute.value),
+      ].some((text) => text.includes(TYPED_TEXT));
+    return [...document.querySelectorAll('*')]
+      .filter((el) => el !== field && holds(el))
+      .map((el) => el.outerHTML);
+  }
+
+  it.each(
+    PASSWORD_FIELDS,
+  )('typing on the page`s keyboard shows %s nowhere but masked in the field [sws-8.2]', async (name) => {
+    const { field, press } = await typingOn(name);
+    field.value = TYPED_TEXT;
+    for (const button of ['A', 'Down', 'A', 'B'] as const) {
+      press(button);
+      expect(leaks(field), `after ${button}`).toEqual([]);
+      expect(field.type).toBe('password');
+    }
+    expect(field.value).toHaveLength(TYPED_TEXT.length + 2);
+    expect(keyboardOpen()).toBe(false);
+  });
+
+  it.each(
+    TEXT_FIELDS,
+  )('typing in %s writes nothing to the console, whatever the verb does [sws-8.2]', async (name) => {
+    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => {}),
+    );
+    for (const { label, showKeyboard } of NO_SHELL_KEYBOARD) {
+      const { field } = await pageWithField(name);
+      const { press } = padRig(fakePad(), { showKeyboard });
+      press('A');
+      await settle();
+      press('A');
+      press('B');
+      expect(field.value, `the verb ${label}`).toBe('q');
+    }
+    expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
+  });
+});
+
 describe('pad keys: what the console is told', () => {
   it('pads that cannot be read on any read are reported once, and no read throws', () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -1281,5 +2050,27 @@ describe('pad keys: mounted on a window', () => {
     open = false;
     press('Down');
     expect(focused()).toBe('moss');
+  });
+
+  it('asks for the shell`s keyboard through the verb it was given [sws-8.1]', async () => {
+    await pageWithField('uri');
+    const { win, frame, press } = standInWindow();
+    const { show } = shellKeyboard();
+    mountPadKeys(win, () => false, show);
+    settlingReads(frame);
+    press('A');
+    expect(show.mock.calls).toStrictEqual([[RECT]]);
+    expect(keyboardOpen()).toBe(false);
+  });
+
+  it('opens the page`s own keyboard when it was given no verb [sws-8.1]', async () => {
+    const { field } = await pageWithField('uri');
+    const { win, frame, press } = standInWindow();
+    mountPadKeys(win);
+    settlingReads(frame);
+    press('A');
+    expect(keyboardOpen()).toBe(true);
+    press('A');
+    expect(field.value).toBe('q');
   });
 });
