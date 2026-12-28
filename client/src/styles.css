@@ -1177,8 +1177,10 @@
   top: 0;
   bottom: auto;
 }
+/* A narrow window wraps the row of words, so Done and Close stay on it. */
 .mr-keys-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.25em;
   width: min(48em, 100%);
 }
@@ -1194,6 +1196,9 @@
 .mr-key.is-on {
   font-weight: bold;
   text-decoration: underline;
+}
+.mr-keys .mr-chip-key {
+  margin-left: 0;
 }
 /* The cursor: the inverted fill of a menu's active row. */
 .mr-key.is-active {
