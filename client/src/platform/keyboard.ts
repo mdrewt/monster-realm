@@ -13,9 +13,10 @@
 import { readShellHost } from './shellHost';
 
 /**
- * What a shell answers a request for its keyboard. `closed`: the keyboard was shown and the
- * request has ended. `unavailable`: the shell drew none. `busy`: an earlier request is pending or
- * the shell's overlay is open, so a keyboard of the shell's may still be drawn.
+ * What a shell answers a request for its keyboard. `closed`: the shell took the request and it has
+ * ended (Steam can take one and draw nothing). `unavailable`: the shell drew none. `busy`: an
+ * earlier request is pending or the shell's overlay is open, so a keyboard of the shell's may still
+ * be drawn.
  */
 export type KeyboardAnswer = 'closed' | 'unavailable' | 'busy';
 

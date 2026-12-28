@@ -36,9 +36,9 @@ export interface OverlayWatchDeps {
  *
  * While `typing()` holds, a key press closes nothing: Steam reports its on-screen keyboard as an
  * open overlay, and what that keyboard types reaches the page as key presses. An overlay that was
- * told open while `typing()` held is that keyboard, which can outlast the request it was drawn for
- * (the shell gives a request up after a bound): no key press closes it, until the shell says it
- * closed. A pointer press closes it either way: a click on that keyboard's keys goes to the page
+ * told open while `typing()` held is taken for that keyboard (Steam does not say which of the two
+ * opened), which can outlast the request it was drawn for (the shell gives a request up after a
+ * bound): no key press closes it, until the shell says it closed. A pointer press closes it either way: a click on that keyboard's keys goes to the page
  * and takes the focus from the field.
  */
 export function watchOverlay({
@@ -48,7 +48,7 @@ export function watchOverlay({
   typing,
 }: OverlayWatchDeps): () => boolean {
   let open = created;
-  /** The open overlay is the keyboard a request of this window asked for. */
+  /** The open overlay is taken for the keyboard a request of this window asked for. */
   let keyboard = false;
   told((message) => {
     open = message === true;

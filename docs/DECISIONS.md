@@ -2819,7 +2819,8 @@ end-to-end run keeps the binding's shape, the callback's registration included, 
 `keyup`, and nothing Electron or the page reports changes with the overlay. While registered on the running
 client, Steam's callback reported every opening and closing seen on Windows (2026-12-26) across three builds,
 by key, click and API and for Steam's floating keyboard; the build chosen here reported four in the probe and
-more in the app (2026-12-27), all by key, and its keyboard fix was never run. The window messages Steam's
+more in the app (2026-12-27 and 2026-12-28), by key and for Steam's keyboard, and its keyboard fix was
+never run. The window messages Steam's
 overlay sends tell the two apart as well, but missed one closing of 20, exist on Windows only and are nothing
 Valve documents. With the published binary, or with the callback alone added, the process aborts when Steam is
 started again after Steam has gone (a script under Node on Windows) and when the callback pump runs with no
@@ -2836,8 +2837,8 @@ native module of the project's own in place of `steamworks.js`, and with it one 
 two apps; a second Steam library in the app's process; closing Steam's floating keyboard from the app, for
 which this binding has no call, until the patch gains one and the designs are scored again; and counting on a
 callback registered before a second `init`, which reports nothing afterwards. What would reopen this entry: a
-pad run in which Steam's keyboard must be closed by the app (in the one made, Enter and the player's own
-dismissal each closed it); the patched build aborting in the Electron app
+pad run in which Steam's keyboard must be closed by the app (in the two made Enter closed it, and in the
+first the player's own dismissal did too); the patched build aborting in the Electron app
 after Steam has gone, where the module does not; a finished module that costs no more to keep than the patch;
 or the callback working beside Steam on Linux or the Steam Deck with one crate version and not the other.
 
@@ -2878,13 +2879,16 @@ The record: `docs/local-play.md` section 2, "What a pad looks like to the page u
 **Decision.** A press of A on a focused text field asks Steam for its keyboard first. Where Steam is not
 running, declines, or its call throws, and in a browser, the page opens a keyboard of its own over the field
 (`client/src/ui/padKeyboard.ts`). The two are never drawn together: the answer `busy`, and a promise of
-Steam's that rejects, may leave Steam's keyboard up and open nothing. The page's keyboard edits the field it is open over and leaves the focus
-there, and its Done dispatches the Enter a player types, so no view has code for it.
+Steam's that rejects, may leave Steam's keyboard up and open nothing. Steam can also accept and draw nothing,
+which the app cannot tell from a drawn keyboard at the call: then neither opens (seen in Big Picture mode from
+the library, as a non-Steam shortcut, no pad held). The page's keyboard edits the field it is open over and
+leaves the focus there, and its Done dispatches the Enter a player types, so no view has code for it.
 
 **Why.** Steam draws its floating keyboard only in Big Picture mode and on a Steam Deck. In desktop mode it
-declines, in a start from the Steam library as in one outside it; without Steam and in a browser there is none. The operator wants every text field of the game
-usable with a pad alone (2026-12-27), and a rule that sends such a player to a real keyboard breaks that.
-Steam's stays first where it draws, because it has the player's own layout and languages.
+declines, in a start from the Steam library as in one outside it; without Steam and in a browser there is
+none. The operator wants every text field of the game usable with a pad alone (2026-12-27), and a rule that
+sends such a player to a real keyboard breaks that. Steam's stays first where it draws, because it has the
+player's own layout and languages.
 
 **Rules out.** A text field that a pad can reach and cannot type in; a view with a typing path of its own for
 the pad; the page's keyboard taking the focus, or being drawn over Steam's; an import of the store, the
@@ -2892,9 +2896,10 @@ catalog or a shell module in `padKeyboard.ts`, which is written for pages that h
 two other ways to a keyboard as a route for desktop mode: `showGamepadTextInput` answers `null` at once and
 draws nothing, and the address `steam://open/keyboard` draws nothing either once the app has started Steam's
 API, and gives the foreground to a window of Steam's, which the game did not always get back (2026-12-28, from
-the library, no pad held). The
-keyboard holds printable ASCII and the accented letters of French: a third language whose letters it lacks
-needs them added. What would reopen this entry: Steam drawing its keyboard in desktop mode.
+the library, no pad held). The keyboard holds printable ASCII and the accented letters of French: a third
+language whose letters it lacks needs them added. What would reopen this entry: Steam drawing its keyboard in
+desktop mode; or a player's own start, with a pad held or from the game's own library entry, in which Steam
+accepts and draws nothing, which needs a rule for a request that no overlay report follows.
 
 The measurements: `docs/local-play.md` section 2, "Steam's floating keyboard over the game's page".
 

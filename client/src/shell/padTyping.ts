@@ -41,7 +41,7 @@ export interface PadTyping {
  * `typeHere` opens the page's own keyboard over the field, with no request pending: at once when
  * `show` asked no shell or threw; and at an answer of `'unavailable'` or a rejection, if the
  * request was not given up and the field still holds the focus. `'closed'` and `'busy'` open
- * nothing: the shell's keyboard was shown, or may still be drawn.
+ * nothing: the shell took a request, so its keyboard may have been shown or still be drawn.
  */
 export function createPadTyping(show: AskShell, typeHere: (field: HTMLElement) => void): PadTyping {
   let routing = false;
