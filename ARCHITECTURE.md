@@ -1896,7 +1896,9 @@ build path starts an attempt there: the reconnect timer, the first boot, `reconn
 `continueAnonymously`. An attempt replaces what came before: it cancels a pending rebuild timer,
 supersedes the previous build, closes its socket and wipes the store, so every attempt starts from
 an empty store; over a connected link that freezes input at once (`onReconnectAttempt` moves every
-state, `connected` included, to `reconnecting`). On a refused page or after pagehide it does nothing. Each attempt has a
+state, `connected` included, to `reconnecting`). On a refused page or after pagehide it does nothing.
+An attempt started while an earlier one's OIDC ask is unanswered shares that ask (`sharedRenewal`),
+since the issuer revokes a session whose refresh token it sees twice. Each attempt has a
 watchdog of `RECONNECT_ATTEMPT_TIMEOUT_MS` (30 s) from its start, credential resolve included. An
 attempt that has neither applied its base subscription nor ended another way by then is superseded,
 its socket closed and its rows wiped, counted as one failed attempt (one rung), a rebuild scheduled,

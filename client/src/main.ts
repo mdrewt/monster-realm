@@ -670,19 +670,17 @@ async function main(): Promise<void> {
     mountViews({ privacyView: privacySection });
     // The session-lifecycle overlay (registry-external). Its actions drive
     // the pure sessionModel; a confirmed continue-anonymously routes to conn.continueAnonymously().
+    // Retry and the confirmed Yes each start a connection attempt, so they need the connection
+    // object and not a live link: under the terminal the link is always frozen.
     const sessionHandlers: SessionViewHandlers = {
       onContinueRequested: () => applySession({ kind: 'continue-anonymously-requested' }),
       onContinueConfirmed: () =>
         applySession({
           kind: 'continue-anonymously-confirmed',
-          hasLiveConnection: conn !== undefined && !conn.linkFrozen(),
+          hasConnection: conn !== undefined,
         }),
       onConfirmCancelled: () => applySession({ kind: 'confirm-cancelled' }),
-      onRetry: () =>
-        applySession({
-          kind: 'retry-requested',
-          hasLiveConnection: conn !== undefined && !conn.linkFrozen(),
-        }),
+      onRetry: () => applySession({ kind: 'retry-requested', hasConnection: conn !== undefined }),
     };
     mountViews({ sessionView: new SessionViewClass(sessionHandlers) });
     // The rename form (Profile's Name section): its own Enter (and submit click) commits through

@@ -5975,9 +5975,11 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     gateAt = 1000;
     gateTick();
   }
-  /** The connection raises the expired terminal: its state, then its callback. No frame runs. */
+  /** The connection raises the expired terminal: its state, then its callback. The link is frozen
+   *  while it is up, as the real connection answers. No frame runs. */
   function raiseTerminal(): void {
     H.sessionState = 'expired';
+    H.frozen = true;
     const expire = opts.onSessionExpired;
     if (expire === undefined) throw new Error('onSessionExpired was not wired by main.ts');
     expire();
@@ -5986,9 +5988,10 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     );
     expect(activeId(), 'precondition: Retry is focused').toBe(RETRY);
   }
-  /** The connection lifts the terminal: a connect. No frame runs. */
+  /** The connection lifts the terminal: a connect, which unfreezes the link. No frame runs. */
   function liftTerminal(): void {
     H.sessionState = 'hidden';
+    H.frozen = false;
     opts.onReady(H.identity);
     expect(rootOf('session-overlay').style.display, 'precondition: the terminal is gone').toBe(
       'none',

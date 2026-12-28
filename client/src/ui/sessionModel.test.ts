@@ -10,7 +10,7 @@
 //             No timer, no elapsed time, no automatic escape hatch.
 //   AUTH-56 — the decline / continue-anonymously confirmation requires a DISTINCT second
 //             step whose copy names the irreversible consequence.
-//   AUTH-59 — a retry or continue-anonymously action attempted with no live connection
+//   AUTH-59 — a retry or continue-anonymously action attempted with no connection object
 //             surfaces the SAME visible feedback as an ordinary disconnected action, and
 //             is never silently discarded.
 //
@@ -24,12 +24,11 @@
 // healModel.test.ts / renameModel.ts: the decision core is exported and unit-tested; the
 // DOM shell (`sessionView.ts`) is coverage-excluded and only binds this core to elements.
 //
-// ★ WHAT `hasLiveConnection` MEANS HERE, stated because it reads backwards at first
-//   glance: it is "main.ts holds a `Connection` to act on" (`conn !== undefined`), NOT "a
-//   DbConnection is live". The whole premise of this overlay is that no DbConnection was
+// ★ WHAT `hasConnection` MEANS: main.ts holds a `Connection` to act on (`conn !== undefined`),
+//   NOT "a DbConnection is live". The whole premise of this overlay is that no DbConnection was
 //   built, so requiring one would make the affordance unreachable. What AUTH-59 is about
-//   is the window before `connect()` has returned / after teardown, where the button has
-//   nowhere to send the action — and where silently doing nothing is the bug.
+//   is the window before `connect()` has returned, where the button has nowhere to send the
+//   action — and where silently doing nothing is the bug.
 //
 // NO `new RegExp(...)` anywhere (Semgrep `detect-non-literal-regexp`, banned repo-wide).
 
@@ -82,18 +81,18 @@ function stateOf(
   return { state, confirmPending, feedback };
 }
 
-/** Every event the vocabulary can produce, including both `hasLiveConnection` values for
+/** Every event the vocabulary can produce, including both `hasConnection` values for
  *  the two that carry one. Used to drive the exhaustive AUTH-49 / AUTH-59 sweeps. */
 const ALL_EVENTS: readonly SessionEvent[] = [
   { kind: 'session-expired' },
   { kind: 'auth-service-unreachable' },
   { kind: 'connected' },
   { kind: 'continue-anonymously-requested' },
-  { kind: 'continue-anonymously-confirmed', hasLiveConnection: true },
-  { kind: 'continue-anonymously-confirmed', hasLiveConnection: false },
+  { kind: 'continue-anonymously-confirmed', hasConnection: true },
+  { kind: 'continue-anonymously-confirmed', hasConnection: false },
   { kind: 'confirm-cancelled' },
-  { kind: 'retry-requested', hasLiveConnection: true },
-  { kind: 'retry-requested', hasLiveConnection: false },
+  { kind: 'retry-requested', hasConnection: true },
+  { kind: 'retry-requested', hasConnection: false },
 ];
 
 /** Every reachable model state, for the exhaustive sweeps. */
@@ -208,7 +207,7 @@ describe('sessionModel AUTH-49: connecting anonymously requires an explicit, con
     );
   });
 
-  it('★★ BITES (exhaustive): the continue-anonymously EFFECT is emitted ONLY by a confirmed action on an armed, showing state with a live connection', () => {
+  it('★★ BITES (exhaustive): the continue-anonymously EFFECT is emitted ONLY by a confirmed action on an armed, showing state with a connection object', () => {
     // THE LOAD-BEARING SWEEP. Quantified over every (model state x event) pair the
     // vocabulary can produce, so no single-path implementation can satisfy it by accident.
     //
@@ -219,7 +218,7 @@ describe('sessionModel AUTH-49: connecting anonymously requires an explicit, con
     //       player clicked, it was not this).
     //   (c) the effect firing when `confirmPending` is false — an unarmed confirm event,
     //       i.e. a stray keypress reaching the handler.
-    //   (d) the effect firing with no live connection — AUTH-59 requires feedback there,
+    //   (d) the effect firing with no connection object — AUTH-59 requires feedback there,
     //       not a silently-dropped effect.
     let emitted = 0;
     for (const state of ALL_MODEL_STATES) {
@@ -231,7 +230,7 @@ describe('sessionModel AUTH-49: connecting anonymously requires an explicit, con
         expect(state.confirmPending, JSON.stringify({ state, event })).toBe(true);
         expect(state.state, JSON.stringify({ state, event })).not.toBe('hidden');
         expect(
-          (event as { hasLiveConnection?: boolean }).hasLiveConnection,
+          (event as { hasConnection?: boolean }).hasConnection,
           JSON.stringify({ state, event }),
         ).toBe(true);
       }
@@ -257,7 +256,7 @@ describe('sessionModel AUTH-49: connecting anonymously requires an explicit, con
     for (const state of SHOWING_STATES) {
       const step = sessionStep(stateOf(state, false), {
         kind: 'continue-anonymously-confirmed',
-        hasLiveConnection: true,
+        hasConnection: true,
       });
       expect(step.effect, `from ${state}`).toBe('none');
       expect(step.next.state).toBe(state);
@@ -283,7 +282,7 @@ describe('sessionModel AUTH-49: connecting anonymously requires an explicit, con
     // actually applies.
     const step = sessionStep(stateOf('expired', true), {
       kind: 'continue-anonymously-confirmed',
-      hasLiveConnection: true,
+      hasConnection: true,
     });
     expect(step.effect).toBe('continue-anonymously');
     expect(step.next.state, 'the overlay stays until `connected` arrives').toBe('expired');
@@ -297,7 +296,7 @@ describe('sessionModel AUTH-49: connecting anonymously requires an explicit, con
     for (const state of SHOWING_STATES) {
       const step = sessionStep(stateOf(state), {
         kind: 'retry-requested',
-        hasLiveConnection: true,
+        hasConnection: true,
       });
       expect(step.effect, `from ${state}`).toBe('retry-connect');
       expect(step.next.state).toBe(state);
@@ -374,10 +373,10 @@ describe('sessionModel AUTH-56: the confirmation is a DISTINCT second step namin
 });
 
 // ---------------------------------------------------------------------------
-// AUTH-59 — no live connection: same visible feedback, never silently dropped.
+// AUTH-59 — no connection object: same visible feedback, never silently dropped.
 // ---------------------------------------------------------------------------
 
-describe('sessionModel AUTH-59: an action with no live connection surfaces the ordinary disconnected feedback', () => {
+describe('sessionModel AUTH-59: an action with no connection object surfaces the ordinary disconnected feedback', () => {
   it('★★ BITES: the feedback string is EXACTLY the repo-wide disconnected line, sourced from the i18n catalog (chrome.feedback.disconnected)', () => {
     // slice 21r-b: "the SAME visible feedback as an ordinary disconnected action" now names
     // ONE catalog key shared by careAction.ts/main.ts/sessionModel.ts, not three independently
@@ -387,23 +386,23 @@ describe('sessionModel AUTH-59: an action with no live connection surfaces the o
     expect(DISCONNECTED_FEEDBACK_EN).toBe('disconnected — try again');
   });
 
-  it('★★ BITES: BOTH actions produce that SAME feedback when no connection exists — and neither emits an effect', () => {
+  it('★★ BITES: BOTH actions produce that SAME feedback when the page holds no connection object — and neither emits an effect', () => {
     // "the same visible feedback" is a sameness claim, so it is asserted as one: the two
     // action paths must not drift into two different strings (which is what happens the
     // moment each handler writes its own).
     //
-    // WRONG IMPL KILLED: `if (!hasLiveConnection) return { next: state, effect: 'none' }` —
+    // WRONG IMPL KILLED: `if (!hasConnection) return { next: state, effect: 'none' }` —
     // structurally correct, feedback-free, and the button does nothing at all with no
     // explanation. That is the "silently discard" AUTH-59 names.
     const feedbacks = new Set<string | undefined>();
     for (const state of SHOWING_STATES) {
       const confirmStep = sessionStep(stateOf(state, true), {
         kind: 'continue-anonymously-confirmed',
-        hasLiveConnection: false,
+        hasConnection: false,
       });
       const retryStep = sessionStep(stateOf(state), {
         kind: 'retry-requested',
-        hasLiveConnection: false,
+        hasConnection: false,
       });
       for (const [label, step] of [
         ['continue-anonymously', confirmStep],
@@ -416,7 +415,7 @@ describe('sessionModel AUTH-59: an action with no live connection surfaces the o
     }
     expect(
       [...feedbacks],
-      'every no-live-connection action must surface the SAME line, not one per handler — ' +
+      'every no-connection-object action must surface the SAME line, not one per handler — ' +
         'sourced from the catalog (chrome.feedback.disconnected), not a hardcoded literal',
     ).toEqual([DISCONNECTED_FEEDBACK_EN]);
   });
@@ -426,7 +425,7 @@ describe('sessionModel AUTH-59: an action with no live connection surfaces the o
     // it would force the player back through step one for a click that never happened.
     const step = sessionStep(stateOf('expired', true), {
       kind: 'continue-anonymously-confirmed',
-      hasLiveConnection: false,
+      hasConnection: false,
     });
     expect(step.next.confirmPending).toBe(true);
     expect(step.next.state).toBe('expired');
@@ -440,7 +439,7 @@ describe('sessionModel AUTH-59: an action with no live connection surfaces the o
   it('★ BITES: a SUCCESSFUL action clears any stale feedback (kills a sticky disconnected line)', () => {
     const step = sessionStep(stateOf('expired', true, SAMPLE_FEEDBACK), {
       kind: 'continue-anonymously-confirmed',
-      hasLiveConnection: true,
+      hasConnection: true,
     });
     expect(step.effect).toBe('continue-anonymously');
     expect(
@@ -523,16 +522,16 @@ describe('sessionModel × i18n (21r-b): overlay copy and disconnected feedback r
 
   it('★★ BITES: under fr, a dropped continue-anonymously / retry action surfaces CATALOG_FR chrome.feedback.disconnected, not the English line', () => {
     // AUTH-59's "same visible feedback" line, in French. WRONG IMPL KILLED: sessionStep's
-    // two no-live-connection arms (sessionModel.ts:96/108) still writing the hardcoded English
+    // two no-connection-object arms still writing the hardcoded English
     // literal regardless of locale.
     setLocale('fr');
     const confirmStep = sessionStep(stateOf('expired', true), {
       kind: 'continue-anonymously-confirmed',
-      hasLiveConnection: false,
+      hasConnection: false,
     });
     const retryStep = sessionStep(stateOf('unreachable'), {
       kind: 'retry-requested',
-      hasLiveConnection: false,
+      hasConnection: false,
     });
     expect(confirmStep.next.feedback).toBe(FR['chrome.feedback.disconnected']);
     expect(retryStep.next.feedback).toBe(FR['chrome.feedback.disconnected']);
@@ -778,7 +777,7 @@ describe('sessionModel: purity and totality', () => {
 // ---------------------------------------------------------------------------
 
 describe('ctl-8k red-team: reducer pins', () => {
-  it('retry-requested with a live connection clears stale feedback, emits retry-connect and leaves the state and the armed flag as they were', () => {
+  it('retry-requested with a connection object clears stale feedback, emits retry-connect and leaves the state and the armed flag as they were', () => {
     // WRONG IMPL KILLED: a retry that keeps the "disconnected" line on screen after the retry was
     // delivered (the player would read a stale failure beside a working retry); a retry that
     // disarms or re-arms the confirmation.
@@ -786,7 +785,7 @@ describe('ctl-8k red-team: reducer pins', () => {
       for (const armed of [false, true]) {
         const step = sessionStep(stateOf(state, armed, SAMPLE_FEEDBACK), {
           kind: 'retry-requested',
-          hasLiveConnection: true,
+          hasConnection: true,
         });
         expect(step.effect, `${state} armed=${armed}`).toBe('retry-connect');
         expect(step.next.feedback, `${state} armed=${armed}: stale feedback cleared`).toBe(
@@ -798,16 +797,16 @@ describe('ctl-8k red-team: reducer pins', () => {
     }
   });
 
-  it('retry-requested while armed leaves the confirmation armed, with or without a live connection', () => {
+  it('retry-requested while armed leaves the confirmation armed, with or without a connection object', () => {
     // WRONG IMPL KILLED: a retry that spends the confirmation (a Retry click would silently drop
     // the guest confirmation the player was part-way through).
     for (const state of SHOWING_STATES) {
-      for (const hasLiveConnection of [true, false]) {
+      for (const hasConnection of [true, false]) {
         const step = sessionStep(stateOf(state, true), {
           kind: 'retry-requested',
-          hasLiveConnection,
+          hasConnection,
         });
-        expect(step.next.confirmPending, `${state} live=${hasLiveConnection}`).toBe(true);
+        expect(step.next.confirmPending, `${state} connection=${hasConnection}`).toBe(true);
         expect(step.next.state).toBe(state);
       }
     }

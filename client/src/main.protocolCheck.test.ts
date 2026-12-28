@@ -18,8 +18,8 @@
  * client's content version is the wasm pkg's `content_version` export (`H.contentVersion`).
  *
  * The session-overlay case runs on the recording connection: a session terminal cannot be reached
- * over the real connection from this page (its continue and retry actions need a live link), so it
- * raises the two terminals through the options main.ts handed `connect()`.
+ * over the real connection from this page (its sign-in is off), so it raises the two terminals
+ * through the options main.ts handed `connect()`.
  *
  * Harness: main.targetKindGate.test.ts's whole-page boot (vi.resetModules + a fresh import per
  * boot, window / document listeners recorded and detached in teardown after a `pagehide` ends the
