@@ -2925,9 +2925,9 @@ same connections but changes what the windows already rely on: in
 Chromium 156 a navigation to an address off the list fails inside the network stack, before
 `will-frame-navigate`, and leaves the window on Chromium's error page instead of where it was, and a
 redirect inside the page's own origin is refused. The header has no parameter for navigations. The
-list that matches everything leaves both as they were and still blocks WebRTC. Chromium's source
-calls the header a prototype whose shape may change, so the guard is a test that watches sockets and
-not the header's text.
+list that matches everything leaves both as they were and still blocks WebRTC, and the operator
+chose it (monster-realm#1157). Chromium's source calls the header a prototype whose shape may
+change, so the guard is a test that watches sockets and not the header's text.
 
 **Rules out.** Counting on this header for which address a page may reach; a test of the WebRTC
 block that reads the header and watches no listener; `webrtc=allow`; a narrower list without the

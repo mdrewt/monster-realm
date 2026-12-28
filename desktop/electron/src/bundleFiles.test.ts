@@ -97,6 +97,12 @@ describe('listBundleFiles', () => {
     expect(() => listBundleFiles(dir)).toThrow(refusal(file));
   });
 
+  it('[rb-181.2] throws naming the whole name when only its directory is refused', () => {
+    const dir = bundle(['index.html', 'a b/x.js']);
+    expect(core.bundle_file_refusal('x.js')).toBeUndefined();
+    expect(() => listBundleFiles(dir)).toThrow(refusal('a b/x.js'));
+  });
+
   it('[rb-181.2] throws for the first refused name in sorted order', () => {
     const dir = bundle(['a+b.js', 'Z.map', 'index.html']);
     expect(() => listBundleFiles(dir)).toThrow(refusal('Z.map'));
