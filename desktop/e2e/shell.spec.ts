@@ -1436,6 +1436,8 @@ test('[rb-181.1] a peer connection opened in the launcher, the game page or a fr
       game: rtcArrivals(targets.game),
       frame: rtcArrivals(targets.frame),
     };
+    // The windows' `disable_non_proxied_udp` handling policy already keeps UDP from the page, so
+    // the UDP count is 0 with the header and without it: the TCP counts tell the two apart.
     const nothing = { tcpServer: 0, tcpCandidate: 0, udp: 0 };
     expect(
       arrivals,
@@ -1446,4 +1448,27 @@ test('[rb-181.1] a peer connection opened in the launcher, the game page or a fr
     const listeners = Object.values(targets).flatMap((t) => [t.tcpServer, t.tcpCandidate, t.udp]);
     await Promise.all(listeners.map((listener) => listener.close()));
   }
+});
+
+// Holds which shell sends the header; that the header stops a peer connection is held by the test
+// above, which watches listeners. Read from the game page alone: the launcher's policy has
+// `connect-src 'none'`, so that page cannot fetch its own document.
+test("[rb-181.1] the Electron app's game page is served under the connection allowlist, and the Tauri app's under none", async () => {
+  test.setTimeout(60_000);
+  const wanted = shellDriver().shell === 'electron' ? '("*://*:*");redirects=allow' : null;
+  const before = playerIdentities('allowlist: players before');
+  const dir = freshUserDataDir();
+  try {
+    await withApp(dir, async (app) => {
+      const game = await openWorld(app, 'allowlist');
+      await joinedIdentity(before, 'allowlist');
+      const header = await game.evaluate<string | null>(
+        `fetch('/index.html').then((r) => r.headers.get('connection-allowlist'))`,
+      );
+      expect(header, "allowlist: the game page's header").toBe(wanted);
+    });
+  } finally {
+    removeDir(dir);
+  }
+  await expectNoPlayerLeft(before, 'allowlist');
 });
