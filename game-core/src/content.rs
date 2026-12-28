@@ -1738,10 +1738,7 @@ pub const STATUS_KIND_ALL: [StatusKind; 5] = [
 /// The a11y token key for a status condition.
 ///
 /// EXHAUSTIVE, no wildcard arm: a new `StatusKind` variant is a COMPILE error
-/// here. Note that `game-core/src/combat/ability.rs` documents a new
-/// `StatusEffect` variant as requiring a `StatusKind::matches` update, but that
-/// function's false arm absorbs any new `StatusEffect`, so this is in practice
-/// the first site that forces the author to think about the pair.
+/// here.
 #[must_use]
 pub const fn status_token_key(kind: StatusKind) -> &'static str {
     match kind {

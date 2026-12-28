@@ -61,32 +61,20 @@ impl BattleMonster {
     }
 }
 
-/// Why a checked swap was rejected (game-core-internal; never stored/sent — no serde/SpacetimeType).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SwapError {
-    /// `idx` is past the end of `team` (also covers an empty team).
-    OutOfBounds,
-    /// The target slot's monster has fainted (`current_hp == 0`).
-    Fainted,
-}
-
 /// One side of the battle: the active slot index and the full team roster.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "spacetimedb", derive(spacetimedb::SpacetimeType))]
 pub struct BattleSide {
     /// Index into `team` for the currently-active monster (u32 for SpacetimeType).
-    /// Established by [`BattleSide::with_lead`] at construction and mutated ONLY
-    /// by [`BattleSide::set_active`] thereafter — those two are the whole
-    /// sanctioned surface.
+    /// Established by [`BattleSide::with_lead`] at construction; no rule moves it
+    /// afterwards.
     pub active: u32,
     pub team: Vec<BattleMonster>,
 }
 
 impl BattleSide {
     /// Build a side from `team`, seating the FIRST non-fainted member as the
-    /// active lead. This is the second sanctioned way to establish
-    /// `active`, alongside [`BattleSide::set_active`]: `set_active` is
-    /// the mid-battle swap mutator, `with_lead` is the construction-time selector.
+    /// active lead.
     ///
     /// Returns `None` when `team` is empty or every member has fainted. That
     /// `None` IS the "this side has a conscious member" precondition — callers
@@ -108,39 +96,6 @@ impl BattleSide {
     pub fn active_monster(&self) -> &BattleMonster {
         &self.team[self.active as usize]
     }
-
-    /// Mutably borrow the currently-active monster.
-    pub fn active_monster_mut(&mut self) -> &mut BattleMonster {
-        &mut self.team[self.active as usize]
-    }
-
-    /// The index of the first non-fainted member that is NOT the current active.
-    #[must_use]
-    pub fn next_conscious_index(&self) -> Option<u32> {
-        self.team
-            .iter()
-            .enumerate()
-            .find(|(i, m)| *i as u32 != self.active && !m.is_fainted())
-            .map(|(i, _)| i as u32)
-    }
-
-    /// Set the active slot to `idx`, rejecting illegal swaps (reject-not-clamp).
-    /// The checked way to change `active`: it never leaves `active` on an out-of-range
-    /// or fainted slot. Bounds is checked BEFORE the fainted index, so an
-    /// out-of-range index can never panic-index `team[idx]`.
-    /// Returns `Err(SwapError::OutOfBounds)` if `idx as usize >= team.len()`,
-    /// `Err(SwapError::Fainted)` if the target is fainted, else sets `active` and returns `Ok(())`.
-    /// On any `Err`, `active` is left unchanged.
-    pub fn set_active(&mut self, idx: u32) -> Result<(), SwapError> {
-        if idx as usize >= self.team.len() {
-            return Err(SwapError::OutOfBounds);
-        }
-        if self.team[idx as usize].is_fainted() {
-            return Err(SwapError::Fainted);
-        }
-        self.active = idx;
-        Ok(())
-    }
 }
 
 /// High-level outcome of the battle; `Ongoing` until a terminal condition.
@@ -161,7 +116,7 @@ pub struct BattleState {
     pub side_b: BattleSide,
     pub outcome: BattleOutcome,
     pub turn_number: u16,
-    /// Active field weather — ticks down each turn and clears on expiry.
+    /// Active field weather. No rule sets it or counts it down.
     /// `#[serde(default)]` ensures additive schema compat:
     /// old `battle.state` rows deserialise `weather = None`.
     #[serde(default)]
@@ -184,10 +139,8 @@ pub enum Effectiveness {
     SuperEffective,
 }
 
-/// Atomic event of the 1v1 rules. `tick_status` emits `StatusCured`; the weather rules
-/// of `combat` emit `Faint`, `Switch`, `BattleEnd`, `WeatherDamage` and `WeatherExpired`.
-/// Nothing emits `Damage`, `Miss`, `StatusApplied`, `StatusDamage`, `ActionBlocked` or
-/// `WeatherSet`.
+/// Atomic event of the 1v1 rules. `tick_status` emits `StatusCured`; nothing emits any
+/// other variant.
 ///
 /// DO NOT add `SpacetimeType` here — `BattleEvent` is transient (a return value
 /// only, never stored in a table). Adding it would make new variants a

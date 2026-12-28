@@ -1761,8 +1761,8 @@ flip. One engine per path keeps the battle guards, the settlement funnel and the
 single-sourced, and compiling the old engine through the flip let the client keep typechecking so
 the purge could delete the client side first. A 1v1 rule no production path calls reads as a second
 engine, and every change to a stored battle type has to carry it. The entry-ability and weather
-functions take the 1v1 active-slot state, which the grid has no equivalent of, so a depth wave could
-use them only as a test oracle for one-line formulas. The wave states its rule on the tactical state
+functions took the 1v1 active-slot state, which the grid has no equivalent of, so a depth wave could
+have used them only as a test oracle for one-line formulas. The wave states its rule on the tactical state
 from the values its plan records, and the damage formula already carries the Rain and Sun modifier
 through its weather parameter.
 

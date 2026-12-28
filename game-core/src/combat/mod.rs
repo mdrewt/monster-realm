@@ -13,7 +13,7 @@
 //! - `type_chart` — `TypeChart` lookup struct
 //! - `damage`     — damage formula (`calc_damage`) and accuracy check
 //! - `status`     — the end-of-turn status tick: Sleep counts down, Freeze thaws (exhaustive match)
-//! - `ability`    — passive per-species ability rules
+//! - `ability`    — passive per-species ability data (`AbilityEffect`, `StatusKind`)
 //! - `xp`         — XP reward and level-up (`battle_xp_reward`, `apply_xp_gain`)
 //! - `pvp`        — pure PvP orchestration rules: the forfeit outcome and the challenge TTL
 
@@ -34,9 +34,7 @@ pub mod weather;
 pub mod weather_tests;
 pub mod xp;
 
-pub use ability::{
-    apply_ability_modifiers, apply_entry_ability, AbilityEffect, AbilityStore, StatusKind,
-};
+pub use ability::{AbilityEffect, StatusKind};
 pub use damage::{accuracy_check, calc_damage};
 pub use pvp::{is_challenge_stale, pvp_forfeit_outcome, CHALLENGE_TTL_MS};
 pub use status::{tick_status, BattleStatusStore, StatusVariance};
