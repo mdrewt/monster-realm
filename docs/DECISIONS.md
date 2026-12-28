@@ -2212,7 +2212,8 @@ only its own entity, or gives the assertion up to the owner; none asserts a bare
 or carries one in its title. A hand table that says what each member should be (its tier, its battle
 policy, its adapter, its name) is expected behaviour: it stays hand-written, typed `Record<K, _>`
 where the registry has a key type. The subscription batch is read from what the connection sends and
-is not exported for a test.
+is not exported for a test: its one hand-written list is `client/test-util/baseBatch.ts`, and the
+owner and every test of the whole batch in `net/connection.runtime.test.ts` compare with that list.
 
 **Why.** A count cannot say which member changed and survives a swap; a roster can, so the roster is
 the one literal worth keeping. The compiler holds the `Record` tables total, but not the
@@ -2222,7 +2223,7 @@ is sent.
 
 **Rules out.** Leaving the duplicate counts: a stale count still says nothing about which member
 changed. A shared constants module for tests: a second copy of every registry, and not a check. No
-roster at all: nothing would notice a thirtieth subscription query. Rebuilding a per-member table,
+roster at all: nothing would notice an added subscription query. Rebuilding a per-member table,
 or the subscription expectation, from the product value it checks. A tally that adds one per pass of
 a loop over the registry, or that counts whether another test ran.
 
