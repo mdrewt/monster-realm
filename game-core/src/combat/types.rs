@@ -66,8 +66,8 @@ impl BattleMonster {
 #[cfg_attr(feature = "spacetimedb", derive(spacetimedb::SpacetimeType))]
 pub struct BattleSide {
     /// Index into `team` for the currently-active monster (u32 for SpacetimeType).
-    /// Established by [`BattleSide::with_lead`] at construction; no rule moves it
-    /// afterwards.
+    /// [`BattleSide::with_lead`] chooses it when a side is built from a team; no rule
+    /// moves it afterwards.
     pub active: u32,
     pub team: Vec<BattleMonster>,
 }

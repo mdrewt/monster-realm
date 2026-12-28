@@ -471,10 +471,8 @@ pub mod resolver_attacks {
 
         assert!(
             result.is_err(),
-            "M7b-5b: BattleSide::active_monster with active=99 on a 1-element team \
-         should panic with out-of-bounds. The swap_active reducer MUST validate \
-         team_index < party_monster_ids.len() before writing state. \
-         Without this check, a malicious client can crash the module reducer."
+            "M7b-5b: with `active` written as 99 on a 1-element team, active_monster() \
+         must panic on the out-of-range index: a direct write to the field checks no bounds."
         );
     }
 
@@ -1007,8 +1005,9 @@ pub mod resolver_findings {
     // would grant that monster XP twice.
     //
     // write_back_battle_results (server-module/src/battle.rs) credits XP once per
-    // team slot, and each credit reads the live monster row. With
-    // party_monster_ids = [42, 42]:
+    // conscious team slot of side A when side A wins (a fainted member is skipped),
+    // and each credit reads the live monster row. With
+    // party_monster_ids = [42, 42] and both slots conscious:
     //
     //   i=0: read monster_id=42 (xp=1000), gain 200 → write xp=1200
     //   i=1: read monster_id=42 (xp=1200), gain 200 → write xp=1400

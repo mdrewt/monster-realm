@@ -441,15 +441,14 @@ pub mod content_wiring {
     }
 
     // ---------------------------------------------------------------------------
-    // ability store resolves correctly from content
+    // each ability id resolves to its effect in the embedded content
     // ---------------------------------------------------------------------------
 
     /// ability_id=1 resolves to `StatusImmunity { immune_to: Burn }`.
     ///
     /// Kills: a content author who sets the wrong effect on ability id=1 (e.g.
-    /// `EntryHeal` instead of `StatusImmunity`), or mixes up ability IDs. The
-    /// wiring path uses `build_ability_store` to resolve id→effect; this test
-    /// pins that the id→effect mapping is correct in the embedded content.
+    /// `EntryHeal` instead of `StatusImmunity`), or mixes up ability IDs. This
+    /// test pins that the id→effect mapping is correct in the embedded content.
     #[test]
     fn content_driven_ability_store_resolves_flame_body() {
         let abilities = load_abilities().expect("abilities must load");
