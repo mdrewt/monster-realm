@@ -2911,10 +2911,10 @@ would reverse this entry. Packaged as a plain tree it loads it, on Windows and o
 Electron app sets and the Tauri app does not. Chromium blocks WebRTC in a page whose response carried
 the header without `webrtc=allow`, and the header is sent for that alone: its one pattern matches
 every address and `redirects=allow` keeps redirects followed, so it refuses no request. Which address
-a page may reach stays the policy's `connect-src`. The desktop spec's `[rb-181.1]`
+a page may reach stays the policy's `connect-src`. The desktop spec's peer-connection test
 (`desktop/e2e/shell.spec.ts`) is what holds this: it opens peer connections in the launcher page, the
 game page and a frame of it, naming TCP and UDP listeners the test owns, and fails when anything
-arrives.
+arrives. A second test there holds which app sends the header.
 
 **Why.** `connect-src` does not govern WebRTC. Without the header a script in either page reaches any
 TCP address it names as a TURN server or as a remote peer's candidate, from the page or from a frame
@@ -2936,9 +2936,10 @@ measured in WebView2 (in Chromium a value that does not parse leaves the page un
 world).
 
 A script that opens a peer connection in a frame ends the page's process, and the app then closes
-the game window and shows the launcher: no page of ours opens one. If an Electron upgrade makes
-`[rb-181.1]` fail, the other route is a proxy on the window's session that refuses every address but
-the world's; it would stand in for the proxy the player's system sets, and it is not built.
+the game window and shows the launcher: no page of ours opens one. If an Electron upgrade makes the
+peer-connection test fail, the other route is a proxy on the window's session that refuses every
+address but the world's; it would stand in for the proxy the player's system sets, and it is not
+built.
 
 ## The host gate is the only door to a bundled host; its rules are TypeScript in the shell that runs it
 
