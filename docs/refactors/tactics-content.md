@@ -444,7 +444,8 @@ the two values on.
 
 `calc_damage` keeps taking a `&SkillDef`. Narrowing it to the two values it reads would remove
 `skill_def_of` and the literal in `dmg_ref`, at the price of a new signature for a rule the
-client and the server share and of 29 call sites, most of them in tests. The fold does not need it, so this design does not ask for it.
+client and the server share and of 29 call sites, most of them in tests. The fold does not need
+it, so this design does not ask for it.
 
 ### 4.5 What this design leaves as it is
 
