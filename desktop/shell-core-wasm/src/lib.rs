@@ -120,9 +120,63 @@ pub fn official_document(uri: &str, db: &str) -> Result<String, JsError> {
     shell_core::official_document(uri, db).map_err(refused)
 }
 
+/// What a scheme answers a request with: the status, the index in the file list of the file to
+/// send, and the headers in order as name, value, name, value.
 #[wasm_bindgen]
-pub fn external_allowed(url: &str) -> bool {
-    shell_core::external_allowed(url)
+pub struct Answer {
+    #[wasm_bindgen(readonly)]
+    pub status: u16,
+    #[wasm_bindgen(readonly)]
+    pub file: Option<u32>,
+    #[wasm_bindgen(readonly, getter_with_clone)]
+    pub headers: Vec<String>,
+}
+
+/// `shell_core::answer_request` for the site these arguments describe: its scheme, its host, the
+/// names it may serve, its policy (`undefined` from JavaScript is none) and whether its responses
+/// carry the connection allowlist.
+#[wasm_bindgen]
+pub fn answer_request(
+    method: &str,
+    url: &str,
+    scheme: &str,
+    host: &str,
+    files: Vec<String>,
+    policy: Option<String>,
+    allowlist: bool,
+) -> Answer {
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let site = shell_core::Site {
+        scheme,
+        host,
+        files: &files,
+        policy: policy.as_deref(),
+        allowlist,
+    };
+    let answer = shell_core::answer_request(method, url, &site);
+    Answer {
+        status: answer.status,
+        file: answer.file.and_then(|index| u32::try_from(index).ok()),
+        headers: answer
+            .headers
+            .into_iter()
+            .flat_map(|(name, value)| [name.to_owned(), value])
+            .collect(),
+    }
+}
+
+/// `since_last_ms` is a JavaScript number (`undefined`: no address was handed over yet). It is
+/// converted as `as` converts: a fraction is dropped, and a time that is not a number or that ran
+/// backwards counts as none passed, so the address is refused.
+#[wasm_bindgen]
+pub fn external_open_allowed(url: &str, since_last_ms: Option<f64>) -> bool {
+    shell_core::external_open_allowed(url, since_last_ms.map(|since| since as u64))
+}
+
+/// The refusal's reason, or `undefined`.
+#[wasm_bindgen]
+pub fn bundle_file_refusal(name: &str) -> Option<String> {
+    shell_core::bundle_file_refusal(name).map(|refusal| refusal.reason().to_owned())
 }
 
 /// The refusal's reason, or `undefined`. `byte_len` is a `u64` (a BigInt in JavaScript), so no

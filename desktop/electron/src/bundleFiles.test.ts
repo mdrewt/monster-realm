@@ -1,10 +1,24 @@
 // listBundleFiles: the served file list is every file of the bundle, and a name the scheme could
 // not serve safely stops the shell instead of being skipped.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { listBundleFiles } from './bundleFiles';
+import * as core from './core';
+
+interface BundleFileCase {
+  readonly name: string;
+  readonly file: string;
+  readonly expect: string | null;
+}
+
+/** The crate's cases, without the two names no file can have. */
+const CASES = (
+  JSON.parse(
+    readFileSync(new URL('../../shell-core/vectors/bundle_file.json', import.meta.url), 'utf8'),
+  ) as BundleFileCase[]
+).filter(({ file }) => file !== '' && file !== '..');
 
 const made: string[] = [];
 
@@ -69,5 +83,35 @@ describe('listBundleFiles', () => {
     const dir = bundle(['index.html', bad]);
     const base = bad.split('/').pop() ?? bad;
     expect(() => listBundleFiles(dir)).toThrow(base);
+  });
+
+  /** The message for a name the crate refuses. */
+  const refusal = (file: string): Error =>
+    new Error(`bundle file ${JSON.stringify(file)}: ${core.bundle_file_refusal(file)}`);
+
+  it.each(
+    CASES.filter((c) => c.expect !== null),
+  )("[rb-181.2] throws the crate's reason for $name", ({ file, expect: reason }) => {
+    const dir = bundle(['index.html', file]);
+    expect(core.bundle_file_refusal(file)).toBe(reason);
+    expect(() => listBundleFiles(dir)).toThrow(refusal(file));
+  });
+
+  it('[rb-181.2] throws naming the whole name when only its directory is refused', () => {
+    const dir = bundle(['index.html', 'a b/x.js']);
+    expect(core.bundle_file_refusal('x.js')).toBeUndefined();
+    expect(() => listBundleFiles(dir)).toThrow(refusal('a b/x.js'));
+  });
+
+  it('[rb-181.2] throws for the first refused name in sorted order', () => {
+    const dir = bundle(['a+b.js', 'Z.map', 'index.html']);
+    expect(() => listBundleFiles(dir)).toThrow(refusal('Z.map'));
+  });
+
+  it('[rb-181.2] lists a bundle of names the crate accepts whole', () => {
+    const files = CASES.filter((c) => c.expect === null).map((c) => c.file);
+    expect(files).toContain('shell-config.js');
+    expect(files.map((file) => core.bundle_file_refusal(file))).toEqual(files.map(() => undefined));
+    expect(listBundleFiles(bundle(files))).toEqual([...files].sort());
   });
 });

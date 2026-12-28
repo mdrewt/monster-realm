@@ -155,7 +155,7 @@ describe('openExternalHandler', () => {
     'file:///etc/passwd',
     '',
   ])('[lpw-11.3] refuses %j, which is off the allow-list', (url) => {
-    expect(core.external_allowed(url)).toBe(false);
+    expect(core.external_open_allowed(url, undefined)).toBe(false);
     const rig = externalRig();
     expect(rig.handler(true, url)).toBe(false);
     expect(rig.open).not.toHaveBeenCalled();
@@ -194,6 +194,41 @@ describe('openExternalHandler', () => {
     rig.at(10_001);
     expect(rig.handler(true, STORE_URL)).toBe(true);
     expect(rig.open.mock.calls).toEqual([[STORE_URL]]);
+  });
+
+  /** What the handler answers a trusted caller for the store page at each time. */
+  const answersAt = (rig: ReturnType<typeof externalRig>, times: readonly number[]): boolean[] =>
+    times.map((ms) => {
+      rig.at(ms);
+      return rig.handler(true, STORE_URL);
+    });
+
+  it('[rb-181.2] refuses at 999 ms and hands over at 1000 ms after the first', () => {
+    const rig = externalRig();
+    expect(answersAt(rig, [10_000, 10_999, 11_000])).toEqual([true, false, true]);
+    expect(rig.open.mock.calls).toEqual([[STORE_URL], [STORE_URL]]);
+  });
+
+  it('[rb-181.2] counts the gap from the last hand-over, not from the first', () => {
+    const rig = externalRig();
+    expect(answersAt(rig, [10_000, 11_000, 11_999, 12_000])).toEqual([true, true, false, true]);
+    expect(rig.open).toHaveBeenCalledTimes(3);
+  });
+
+  it('[rb-181.2] refuses while the clock reads earlier than at the last hand-over', () => {
+    const rig = externalRig();
+    expect(answersAt(rig, [10_000, 9_999, 5_000, 11_000])).toEqual([true, false, false, true]);
+    expect(rig.open).toHaveBeenCalledTimes(2);
+  });
+
+  it('[rb-181.2] never hands over an off-list address, which starts no gap', () => {
+    const rig = externalRig();
+    expect(rig.handler(true, 'https://example.com/')).toBe(false);
+    expect(answersAt(rig, [10_001])).toEqual([true]);
+    rig.at(11_001);
+    expect(rig.handler(true, 'https://example.com/')).toBe(false);
+    expect(answersAt(rig, [11_002])).toEqual([true]);
+    expect(rig.open.mock.calls).toEqual([[STORE_URL], [STORE_URL]]);
   });
 });
 

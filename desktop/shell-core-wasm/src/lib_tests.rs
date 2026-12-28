@@ -1,9 +1,14 @@
 //! The world password's hash against answers another Argon2id implementation gave (Node's
 //! `crypto.argon2Sync`: 19456 KiB, 2 passes, 1 lane, a 32-byte tag), and the inputs it refuses.
-//! Then the policy exports against `shell-core`'s own answers. A `JsError` cannot be made outside
-//! wasm, so their refusals are tested through the wasm build (desktop/electron/src/core.test.ts).
+//! Then the exports that convert what crosses to JavaScript (the policies, the official document,
+//! a scheme's answer, the time since the last opened address, a bundle name's refusal) against
+//! `shell-core`'s own answers. A `JsError` cannot be made outside wasm, so the refusals of the
+//! exports that throw are tested through the wasm build (desktop/electron/src/core.test.ts).
 
-use crate::{argon2id, content_security_policy, official_document, telemetry_origin};
+use crate::{
+    answer_request, argon2id, bundle_file_refusal, content_security_policy, external_open_allowed,
+    official_document, telemetry_origin, Answer,
+};
 
 const PASSWORD: &[u8] = b"correct horse battery staple";
 
@@ -94,4 +99,118 @@ fn lpw_16_4_telemetry_origin_is_the_cores_answer() {
         telemetry_origin(ENDPOINT).ok().as_deref(),
         Some(endpoint().as_str())
     );
+}
+
+const SITE_FILES: [&str; 2] = ["index.html", "assets/a.js"];
+
+/// The export's answer to a GET of `url` at the game scheme's host `app`, once it is known to be
+/// the core's: the same status, file index and headers, flattened in order.
+fn cores_answer(url: &str, policy: Option<&str>, allowlist: bool) -> Answer {
+    let core = shell_core::answer_request(
+        "GET",
+        url,
+        &shell_core::Site {
+            scheme: "mr",
+            host: "app",
+            files: &SITE_FILES,
+            policy,
+            allowlist,
+        },
+    );
+    let got = answer_request(
+        "GET",
+        url,
+        "mr",
+        "app",
+        SITE_FILES.map(str::to_owned).to_vec(),
+        policy.map(str::to_owned),
+        allowlist,
+    );
+    let file = core
+        .file
+        .map(|index| u32::try_from(index).expect("a small index"));
+    let headers: Vec<String> = core
+        .headers
+        .into_iter()
+        .flat_map(|(name, value)| [name.to_owned(), value])
+        .collect();
+    assert_eq!(got.status, core.status, "{url}");
+    assert_eq!(got.file, file, "{url}");
+    assert_eq!(got.headers, headers, "{url}");
+    got
+}
+
+/// Whether the flat list has the allowlist header's name where a name goes.
+fn has_allowlist(answer: &Answer) -> bool {
+    answer
+        .headers
+        .chunks(2)
+        .any(|pair| pair[0] == "Connection-Allowlist")
+}
+
+#[test]
+fn rb_181_2_answer_request_serves_as_the_core_does() {
+    for allowlist in [false, true] {
+        let answer = cores_answer("mr://app/assets/a.js", Some("game-policy"), allowlist);
+        assert_eq!((answer.status, answer.file), (200, Some(1)));
+        assert_eq!(has_allowlist(&answer), allowlist);
+    }
+}
+
+#[test]
+fn rb_181_2_answer_request_refuses_as_the_core_does() {
+    for allowlist in [false, true] {
+        let answer = cores_answer("mr://app/missing.js", Some("game-policy"), allowlist);
+        assert_eq!((answer.status, answer.file), (404, None));
+        assert_eq!(has_allowlist(&answer), allowlist);
+    }
+}
+
+#[test]
+fn rb_181_2_answer_request_without_a_policy_answers_as_the_core_does() {
+    for allowlist in [false, true] {
+        let answer = cores_answer("mr://app/index.html", None, allowlist);
+        assert_eq!((answer.status, answer.file), (404, None));
+        assert_eq!(has_allowlist(&answer), allowlist);
+    }
+}
+
+#[test]
+fn rb_181_2_external_open_saturates_the_time_since_the_last() {
+    for (since_last_ms, allowed) in [
+        (None, true),
+        (Some(0.0), false),
+        (Some(999.0), false),
+        (Some(999.9), false),
+        (Some(1000.0), true),
+        (Some(-1.0), false),
+        (Some(-5000.0), false),
+        (Some(f64::NAN), false),
+        (Some(f64::INFINITY), true),
+        (Some(f64::NEG_INFINITY), false),
+    ] {
+        assert_eq!(
+            external_open_allowed("https://store.steampowered.com/", since_last_ms),
+            allowed,
+            "{since_last_ms:?}"
+        );
+        assert!(
+            !external_open_allowed("https://evil.example/", since_last_ms),
+            "off the list, {since_last_ms:?}"
+        );
+    }
+}
+
+#[test]
+fn rb_181_2_bundle_file_refusal_gives_the_cores_reason() {
+    for (name, refused) in [
+        ("assets/a-1.js", false),
+        ("shell-config.js", false),
+        ("a b.js", true),
+        ("notes.map", true),
+    ] {
+        let reason = shell_core::bundle_file_refusal(name).map(|r| r.reason().to_owned());
+        assert_eq!(reason.is_some(), refused, "{name}");
+        assert_eq!(bundle_file_refusal(name), reason, "{name}");
+    }
 }

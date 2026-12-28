@@ -2903,6 +2903,44 @@ nothing the crate decides. If the crate is ported to TypeScript, the vectors are
 would reverse this entry. Packaged as a plain tree it loads it, on Windows and on Linux
 (`docs/local-play.md` section 2); no start of an app packed into an archive exists yet.
 
+## The Electron app stops WebRTC with a `Connection-Allowlist` header that lists every address
+
+**Decision.** Every response of the Electron app's two schemes carries
+`Connection-Allowlist: ("*://*:*");redirects=allow`. The text is `shell-core`'s
+`connection_allowlist()`, and `answer_request` adds it for a site whose `allowlist` is set, which the
+Electron app sets and the Tauri app does not. Chromium blocks WebRTC in a page whose response carried
+the header without `webrtc=allow`, and the header is sent for that alone: its one pattern matches
+every address and `redirects=allow` keeps redirects followed, so it refuses no request. Which address
+a page may reach stays the policy's `connect-src`. The desktop spec's peer-connection test
+(`desktop/e2e/shell.spec.ts`) is what holds this: it opens peer connections in the launcher page, the
+game page and a frame of it, naming TCP and UDP listeners the test owns, and fails when anything
+arrives. A second test there holds which app sends the header.
+
+**Why.** `connect-src` does not govern WebRTC. Without the header a script in either page reaches any
+TCP address it names as a TURN server or as a remote peer's candidate, from the page or from a frame
+it makes, and has the names it gives looked up (measured, `docs/local-play.md` section 2); the
+windows' `disable_non_proxied_udp` stops UDP only, a policy's `webrtc 'block'` is not held, and
+Electron has no switch for WebRTC. A list of the page's origin and the world's addresses stops the
+same connections but changes what the windows already rely on: in
+Chromium 156 a navigation to an address off the list fails inside the network stack, before
+`will-frame-navigate`, and leaves the window on Chromium's error page instead of where it was, and a
+redirect inside the page's own origin is refused. The header has no parameter for navigations. The
+list that matches everything leaves both as they were and still blocks WebRTC, and the operator
+chose it (monster-realm#1157). Chromium's source calls the header a prototype whose shape may
+change, so the guard is a test that watches sockets and not the header's text.
+
+**Rules out.** Counting on this header for which address a page may reach; a test of the WebRTC
+block that reads the header and watches no listener; `webrtc=allow`; a narrower list without the
+navigation and redirect cases measured again; sending the header from the Tauri app before it is
+measured in WebView2 (in Chromium a value that does not parse leaves the page unable to reach its
+world).
+
+A script that opens a peer connection in a frame ends the page's process, and the app then closes
+the game window and shows the launcher: no page of ours opens one. If an Electron upgrade makes the
+peer-connection test fail, the other route is a proxy on the window's session that refuses every
+address but the world's; it would stand in for the proxy the player's system sets, and it is not
+built.
+
 ## The host gate is the only door to a bundled host; its rules are TypeScript in the shell that runs it
 
 **Decision.** A world the desktop shell hosts runs in a `spacetimedb-standalone` child process that

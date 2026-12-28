@@ -6,7 +6,31 @@
 import { createRequire } from 'node:module';
 import { Worker } from 'node:worker_threads';
 
+/** What a scheme answers a request with, held by the wasm build until `free` is called. */
+export interface CoreAnswer {
+  readonly status: number;
+  /** The index in the site's file list of the file to send; `undefined`: none. */
+  readonly file: number | undefined;
+  /** The response headers in order, as name, value, name, value. Each read copies the list. */
+  readonly headers: string[];
+  free(): void;
+}
+
 export interface ShellCore {
+  /** The answer to `method url` on the site of `scheme` at `host` that may serve `files` under
+   *  `policy` (`undefined`: it answers nothing); `allowlist`: its responses carry the connection
+   *  allowlist. */
+  answer_request(
+    method: string,
+    url: string,
+    scheme: string,
+    host: string,
+    files: string[],
+    policy: string | undefined,
+    allowlist: boolean,
+  ): CoreAnswer;
+  /** Why a bundle file named `name` stops the start, or `undefined`. */
+  bundle_file_refusal(name: string): string | undefined;
   /** The index in `files` of the file a scheme serves for `path`; `undefined`: answer 404. */
   served_file(path: string, files: string[]): number | undefined;
   content_type(name: string): string | undefined;
@@ -30,7 +54,10 @@ export interface ShellCore {
    *  that is not `wss:` to a host other than this computer, and a database name outside
    *  `[A-Za-z0-9_-]`. */
   official_document(uri: string, db: string): string;
-  external_allowed(url: string): boolean;
+  /** Whether `url` is handed to the system browser: it is on the shell's allow-list, and the last
+   *  address was handed over long enough ago (`since_last_ms`; `undefined`: none was yet). A time
+   *  that is not a number or is negative counts as none passed. */
+  external_open_allowed(url: string, since_last_ms?: number): boolean;
   /** Why a save is refused, or `undefined`. */
   saved_file_refusal(name: string, mime_type: string, byte_len: bigint): string | undefined;
   game_scheme(): string;
@@ -47,6 +74,8 @@ const PACKAGE = '../../shell-core-wasm/pkg/shell_core_wasm.js';
 const core: ShellCore = load(PACKAGE);
 
 export const {
+  answer_request,
+  bundle_file_refusal,
   served_file,
   content_type,
   world_origin,
@@ -57,7 +86,7 @@ export const {
   private_document,
   pinned_document,
   official_document,
-  external_allowed,
+  external_open_allowed,
   saved_file_refusal,
   game_scheme,
   launcher_scheme,

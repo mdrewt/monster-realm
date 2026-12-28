@@ -122,6 +122,10 @@ pub struct Site<'a> {
     pub host: &'a str,
     pub files: &'a [&'a str],
     pub policy: Option<&'a str>,
+    /// Whether its responses carry `connection_allowlist`. A shell asks for it only where its
+    /// pages run in a Chromium the shell itself ships, the one webview the header's effect is
+    /// measured in (`docs/local-play.md` section 2).
+    pub allowlist: bool,
 }
 
 /// What a scheme answers a request with: the status, the index in the site's file list of the
@@ -137,8 +141,8 @@ pub struct Answer {
 /// the address is on the site's scheme at its host exactly (no port, no userinfo, no other letter
 /// case), and `served_file` names a file for the path: the address after the host, up to its
 /// query or fragment, undecoded. Every answer carries the policy (the launcher's when the site
-/// has none), `X-Content-Type-Options: nosniff` and the `Permissions-Policy`; a 200 also its
-/// `Content-Type`.
+/// has none), `X-Content-Type-Options: nosniff` and the `Permissions-Policy`; every answer of a
+/// site that asks for it, the `Connection-Allowlist`; a 200 also its `Content-Type`.
 pub fn answer_request(method: &str, url: &str, site: &Site<'_>) -> Answer {
     let mut answer = Answer {
         status: 404,
@@ -153,6 +157,11 @@ pub fn answer_request(method: &str, url: &str, site: &Site<'_>) -> Answer {
             ("Permissions-Policy", permissions_policy().to_owned()),
         ],
     };
+    if site.allowlist {
+        answer
+            .headers
+            .push(("Connection-Allowlist", connection_allowlist().to_owned()));
+    }
     if method != "GET" || site.policy.is_none() {
         return answer;
     }
@@ -369,6 +378,17 @@ pub fn permissions_policy() -> &'static str {
      hid=(), idle-detection=(), local-fonts=(), magnetometer=(), microphone=(), midi=(), \
      payment=(), publickey-credentials-get=(), screen-wake-lock=(), serial=(), sync-xhr=(), \
      usb=(), window-management=(), xr-spatial-tracking=()"
+}
+
+/// The `Connection-Allowlist` a page is served under where its webview reads the header: what
+/// keeps the page from sending anything through WebRTC, which no directive of a policy governs.
+/// A page under the header opens no peer connection unless the header says `webrtc=allow`, and
+/// that rule is all it is sent for. Its list admits every address and `redirects=allow` lets a
+/// redirect through, so which address a page reaches stays `connect-src`'s answer, and a
+/// navigation still arrives at the shell's own refusal: under a list of the world's addresses
+/// alone the webview fails the navigation itself and shows its error page.
+pub fn connection_allowlist() -> &'static str {
+    "(\"*://*:*\");redirects=allow"
 }
 
 #[derive(Serialize)]

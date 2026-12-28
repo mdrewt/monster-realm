@@ -18,7 +18,7 @@ import type {
 import { worldEntryFromValue } from '../../launcher/src/worldEntry';
 import {
   content_security_policy,
-  external_allowed,
+  external_open_allowed,
   pinned_document,
   private_document,
   saved_file_refusal,
@@ -50,20 +50,19 @@ export function senderIs(
   );
 }
 
-/** How long after one address was opened the next is refused, so a page cannot fill the
- *  player's browser with tabs. */
-const OPEN_EXTERNAL_GAP_MS = 1000;
-
-/** `openExternal`: opens `url` only when it is on the shell's allow-list. */
+/** `openExternal`: opens `url` only when `external_open_allowed` says so: it is on the shell's
+ *  allow-list, and the last address was not opened too short a time ago, so a page cannot fill
+ *  the player's browser with tabs. */
 export function openExternalHandler(deps: {
   open(url: string): void;
   now(): number;
 }): (trusted: boolean, url: unknown) => boolean {
   let lastOpened: number | undefined;
   return (trusted, url) => {
-    if (!trusted || typeof url !== 'string' || !external_allowed(url)) return false;
+    if (!trusted || typeof url !== 'string') return false;
     const now = deps.now();
-    if (lastOpened !== undefined && now - lastOpened < OPEN_EXTERNAL_GAP_MS) return false;
+    const sinceLast = lastOpened === undefined ? undefined : now - lastOpened;
+    if (!external_open_allowed(url, sinceLast)) return false;
     lastOpened = now;
     deps.open(url);
     return true;

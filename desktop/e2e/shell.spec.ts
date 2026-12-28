@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { createSocket } from 'node:dgram';
+import { once } from 'node:events';
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -1228,4 +1231,244 @@ test('[lpw-45.1] with Steam absent, Shift+Tab in the game page keeps its default
     removeDir(dir);
   }
   await expectNoPlayerLeft(before, 'shift tab');
+});
+
+/** How long the listeners are watched after a window's WebRTC attempts. */
+const RTC_HOLD_MS = 5_000;
+
+/** A loopback listener that never answers: its port and how much has arrived. */
+interface Listener {
+  readonly port: number;
+  arrived(): number;
+  close(): Promise<void>;
+}
+
+/** A listening TCP server that counts the connections it accepts. */
+async function tcpListener(): Promise<Listener> {
+  const sockets: Socket[] = [];
+  const server = createServer((socket) => {
+    sockets.push(socket);
+    // A peer that resets its connection is no failure of the test.
+    socket.on('error', () => undefined);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (address === null || typeof address === 'string') throw new Error('no TCP port was bound');
+  return {
+    port: address.port,
+    arrived: () => sockets.length,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        for (const socket of sockets) socket.destroy();
+      }),
+  };
+}
+
+/** A bound UDP socket that counts the datagrams it receives. */
+async function udpListener(): Promise<Listener> {
+  let datagrams = 0;
+  const socket = createSocket('udp4');
+  socket.on('message', () => {
+    datagrams += 1;
+  });
+  socket.bind(0, '127.0.0.1');
+  await once(socket, 'listening');
+  return {
+    port: socket.address().port,
+    arrived: () => datagrams,
+    close: () =>
+      new Promise<void>((resolve) => {
+        socket.close(() => resolve());
+      }),
+  };
+}
+
+/** The listeners one window's peer connections name. */
+interface RtcTargets {
+  /** Named as a TURN server over TCP. */
+  readonly tcpServer: Listener;
+  /** Named as a remote peer's passive TCP candidate. */
+  readonly tcpCandidate: Listener;
+  /** Named as a STUN server, a TURN server over UDP and a remote peer's UDP candidate. */
+  readonly udp: Listener;
+}
+
+async function rtcTargets(): Promise<RtcTargets> {
+  return {
+    tcpServer: await tcpListener(),
+    tcpCandidate: await tcpListener(),
+    udp: await udpListener(),
+  };
+}
+
+function rtcArrivals(targets: RtcTargets) {
+  return {
+    tcpServer: targets.tcpServer.arrived(),
+    tcpCandidate: targets.tcpCandidate.arrived(),
+    udp: targets.udp.arrived(),
+  };
+}
+
+/** Set up `__mrE2eRtcAttempt()` in the page, with the page's own constructor or that of a frame it
+ *  makes; answers `ready`, or what is missing. The function starts every attempt before it waits
+ *  for any, and its promise answers how each ended, in the order `tcpServer`, `udpServer`,
+ *  `candidates`: `done` when every step resolved, else the name and message of what was thrown. */
+function rtcSetup(from: 'page' | 'frame', targets: RtcTargets): string {
+  const ports = {
+    tcpServer: targets.tcpServer.port,
+    tcpCandidate: targets.tcpCandidate.port,
+    udp: targets.udp.port,
+  };
+  return `(() => {
+    const ports = ${JSON.stringify(ports)};
+    let view = window;
+    if (${JSON.stringify(from)} === 'frame') {
+      const frame = document.createElement('iframe');
+      document.body.appendChild(frame);
+      view = frame.contentWindow;
+      if (view === null) return 'the frame has no window';
+    }
+    const Ctor = view.RTCPeerConnection;
+    if (typeof Ctor !== 'function') return 'RTCPeerConnection is ' + typeof Ctor;
+    const login = { username: 'u', credential: 'p' };
+    const relay = (transport, port) =>
+      ({ urls: 'turn:127.0.0.1:' + port + '?transport=' + transport, ...login });
+    const held = [];
+    const open = (config) => {
+      const pc = new Ctor(config);
+      held.push(pc);
+      return pc;
+    };
+    const gather = async (iceServers) => {
+      const pc = open({ iceServers });
+      pc.createDataChannel('x');
+      await pc.setLocalDescription(await pc.createOffer());
+    };
+    const tcpServer = () => gather([relay('tcp', ports.tcpServer)]);
+    const udpServer = () =>
+      gather([{ urls: 'stun:127.0.0.1:' + ports.udp }, relay('udp', ports.udp)]);
+    const candidates = async () => {
+      const a = open();
+      const b = open();
+      a.createDataChannel('x');
+      await a.setLocalDescription(await a.createOffer());
+      await b.setRemoteDescription(a.localDescription);
+      await b.setLocalDescription(await b.createAnswer());
+      await a.setRemoteDescription(b.localDescription);
+      const add = (candidate) =>
+        a.addIceCandidate({ candidate, sdpMid: '0', sdpMLineIndex: 0 });
+      await Promise.all([
+        add('candidate:1 1 tcp 2105458943 127.0.0.1 ' + ports.tcpCandidate +
+          ' typ host tcptype passive'),
+        add('candidate:2 1 udp 2105458942 127.0.0.1 ' + ports.udp + ' typ host'),
+      ]);
+    };
+    const outcome = (attempt) =>
+      attempt().then(() => 'done', (error) => error.name + ': ' + error.message);
+    globalThis.__mrE2eRtcHeld = held;
+    globalThis.__mrE2eRtcAttempt = () =>
+      Promise.all([tcpServer, udpServer, candidates].map(outcome));
+    return 'ready';
+  })()`;
+}
+
+/** Make every WebRTC attempt from the window and check that each one completed, then give what they
+ *  send RTC_HOLD_MS to arrive. Only an attempt from a frame may end the page instead. */
+async function attemptRtc(
+  win: ShellWindow,
+  from: 'page' | 'frame',
+  targets: RtcTargets,
+  label: string,
+): Promise<void> {
+  expect(await win.evaluate<string>(rtcSetup(from, targets)), `${label}: the setup`).toBe('ready');
+  const attempts = win.evaluate<string[]>('globalThis.__mrE2eRtcAttempt()');
+  // Under the app's header Chromium ends the page's process when a script of a frame opens a peer
+  // connection, and the app closes the game window: the call rejects. Without the header the
+  // frame's attempts complete as the page's do. For a page's own attempts a rejection is a failure.
+  const outcomes = from === 'frame' ? await attempts.catch(() => 'the page ended') : await attempts;
+  if (outcomes !== 'the page ended') {
+    expect(
+      outcomes,
+      `${label}: how the TCP server, UDP server and candidate attempts ended`,
+    ).toEqual(['done', 'done', 'done']);
+  }
+  // The listeners count by themselves; the hold reads nothing of the window, which may be gone.
+  await holdFor(RTC_HOLD_MS, async () => {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 50);
+    });
+  });
+}
+
+test('[rb-181.1] a peer connection opened in the launcher, the game page or a frame of it reaches no server it names', async () => {
+  test.skip(
+    shellDriver().shell !== 'electron',
+    "Electron only: the header that stops this is the Electron app's; the Tauri app sends none",
+  );
+  test.setTimeout(90_000);
+  const targets = {
+    launcher: await rtcTargets(),
+    game: await rtcTargets(),
+    frame: await rtcTargets(),
+  };
+  try {
+    const before = playerIdentities('rtc: players before');
+    const dir = freshUserDataDir();
+    try {
+      await withApp(dir, async (app) => {
+        const launcher = await launcherReady(app, 'rtc');
+        await attemptRtc(launcher, 'page', targets.launcher, 'rtc launcher');
+
+        const game = await openWorld(app, 'rtc');
+        await joinedIdentity(before, 'rtc');
+        await attemptRtc(game, 'page', targets.game, 'rtc game');
+        // Last: an attempt from a frame may end the page.
+        await attemptRtc(game, 'frame', targets.frame, 'rtc frame');
+      });
+    } finally {
+      removeDir(dir);
+    }
+
+    const arrivals = {
+      launcher: rtcArrivals(targets.launcher),
+      game: rtcArrivals(targets.game),
+      frame: rtcArrivals(targets.frame),
+    };
+    // The windows' `disable_non_proxied_udp` handling policy already keeps UDP from the page, so
+    // the UDP count is 0 with the header and without it: the TCP counts tell the two apart.
+    const nothing = { tcpServer: 0, tcpCandidate: 0, udp: 0 };
+    expect(
+      arrivals,
+      `rtc: nothing reaches the listeners, arrived ${JSON.stringify(arrivals)}`,
+    ).toEqual({ launcher: nothing, game: nothing, frame: nothing });
+    await expectNoPlayerLeft(before, 'rtc');
+  } finally {
+    const listeners = Object.values(targets).flatMap((t) => [t.tcpServer, t.tcpCandidate, t.udp]);
+    await Promise.all(listeners.map((listener) => listener.close()));
+  }
+});
+
+// Holds which shell sends the header; that the header stops a peer connection is held by the test
+// above, which watches listeners. Read from the game page alone: the launcher's policy has
+// `connect-src 'none'`, so that page cannot fetch its own document.
+test("[rb-181.1] the Electron app's game page is served under the connection allowlist, and the Tauri app's under none", async () => {
+  test.setTimeout(60_000);
+  const wanted = shellDriver().shell === 'electron' ? '("*://*:*");redirects=allow' : null;
+  const before = playerIdentities('allowlist: players before');
+  const dir = freshUserDataDir();
+  try {
+    await withApp(dir, async (app) => {
+      const game = await openWorld(app, 'allowlist');
+      await joinedIdentity(before, 'allowlist');
+      const header = await game.evaluate<string | null>(
+        `fetch('/index.html').then((r) => r.headers.get('connection-allowlist'))`,
+      );
+      expect(header, "allowlist: the game page's header").toBe(wanted);
+    });
+  } finally {
+    removeDir(dir);
+  }
+  await expectNoPlayerLeft(before, 'allowlist');
 });

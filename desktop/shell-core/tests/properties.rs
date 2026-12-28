@@ -3,7 +3,9 @@
 use proptest::prelude::*;
 use serde::Deserialize;
 use shell_core::official_document;
-use shell_core::{answer_request, document_script, Site, GAME_SCHEME};
+use shell_core::{
+    answer_request, connection_allowlist, document_script, Answer, Site, GAME_SCHEME,
+};
 use shell_core::{
     content_security_policy, content_type, private_document, saved_file_refusal, served_file,
     world_origin, SAVED_FILE_MAX_BYTES,
@@ -494,16 +496,72 @@ fn script_json(script: &str) -> Result<String, TestCaseError> {
         .map_err(|e| TestCaseError::fail(format!("{literal:?} is not a JSON string: {e}")))
 }
 
-/// The game scheme's answer to a GET of `path` at Tauri's host.
-fn status_and_file(path: &str, names: &[&str], policy: Option<&str>) -> (u16, Option<usize>) {
+/// The game scheme's answer to `method` of `path` at Tauri's host.
+fn game_answer(
+    method: &str,
+    path: &str,
+    names: &[&str],
+    policy: Option<&str>,
+    allowlist: bool,
+) -> Answer {
     let site = Site {
         scheme: GAME_SCHEME,
         host: "localhost",
         files: names,
         policy,
+        allowlist,
     };
-    let answer = answer_request("GET", &format!("{GAME_SCHEME}://localhost{path}"), &site);
+    answer_request(method, &format!("{GAME_SCHEME}://localhost{path}"), &site)
+}
+
+/// The status and file of the game scheme's answer to a GET of `path`.
+fn status_and_file(path: &str, names: &[&str], policy: Option<&str>) -> (u16, Option<usize>) {
+    let answer = game_answer("GET", path, names, policy, false);
     (answer.status, answer.file)
+}
+
+/// A site's policy, or none.
+fn site_policy() -> impl Strategy<Value = Option<String>> {
+    prop::option::of("[a-z' -]{1,12}")
+}
+
+fn method() -> impl Strategy<Value = &'static str> {
+    prop::sample::select(vec!["GET", "POST"])
+}
+
+proptest! {
+    /// Every answer of a site that asks carries the allowlist once, right after the permissions policy.
+    #[test]
+    fn rb_181_1_an_asking_site_answers_with_one_allowlist_after_the_permissions_policy(
+        (files, path) in site_and_path(),
+        policy in site_policy(),
+        method in method(),
+    ) {
+        let names: Vec<&str> = files.iter().map(String::as_str).collect();
+        let answer = game_answer(method, &path, &names, policy.as_deref(), true);
+        let sent: Vec<&str> = answer.headers.iter().map(|(name, _)| *name).collect();
+        let count = sent.iter().filter(|name| **name == "Connection-Allowlist").count();
+        prop_assert_eq!(count, 1, "{:?}", sent);
+        let before = sent.iter().position(|name| *name == "Permissions-Policy");
+        let next = before
+            .and_then(|at| answer.headers.get(at + 1))
+            .map(|(name, value)| (*name, value.as_str()));
+        prop_assert_eq!(next, Some(("Connection-Allowlist", connection_allowlist())), "{:?}", sent);
+    }
+
+    /// A site that does not ask gives the same answer without that one header.
+    #[test]
+    fn rb_181_1_a_site_that_does_not_ask_answers_the_same_without_the_allowlist(
+        (files, path) in site_and_path(),
+        policy in site_policy(),
+        method in method(),
+    ) {
+        let names: Vec<&str> = files.iter().map(String::as_str).collect();
+        let mut expected = game_answer(method, &path, &names, policy.as_deref(), true);
+        expected.headers.retain(|(name, _)| *name != "Connection-Allowlist");
+        let plain = game_answer(method, &path, &names, policy.as_deref(), false);
+        prop_assert_eq!(plain, expected);
+    }
 }
 
 proptest! {
