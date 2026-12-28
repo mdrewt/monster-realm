@@ -340,22 +340,3 @@ fn f13_multilevel_jump_xp_math() {
          multi-level jumps are accepted behavior"
     );
 }
-
-// ---------------------------------------------------------------------------
-// FINDING 14 (LOW): #[non_exhaustive] on BattleEvent does NOT protect
-//   within-crate code. Within game-core, exhaustive matches on BattleEvent
-//   compile fine today. When M14 adds new variants, within-crate matches
-//   that lack a wildcard arm will still compile (no error) but will fail
-//   to handle the new variant. Cross-crate consumers DO get a compile error.
-//   The risk is silent logic gaps in game-core's own battle resolution code.
-// ---------------------------------------------------------------------------
-
-// FINDING 14:
-// #[non_exhaustive] on BattleEvent only protects EXTERNAL crates. Within
-// game-core, exhaustive matches compile without a wildcard arm even after M14
-// adds new variants — silent logic gap risk.
-//
-// Convention (enforced by code review, not the compiler):
-//   All internal matches on BattleEvent MUST include explicit wildcard arms
-//   (`_ => {}`) from day one to avoid silent gaps when M14 adds variants.
-//   The #[non_exhaustive] attribute gates only external consumers.

@@ -179,7 +179,7 @@ pub mod chip_and_damage {
     // ===========================================================================
 
     /// Kills: an impl where weather_attack_modifier returns (1,1) for Rain+Water
-    /// (produces 5 instead of 7, failing the > check);
+    /// (produces 2 instead of 3, failing the > check);
     /// or an impl that applies the weather modifier before variance
     /// (would produce different but still incorrect amounts).
     #[test]

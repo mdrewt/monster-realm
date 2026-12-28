@@ -1,13 +1,11 @@
-//! Battle core: `BattleSide`/`BattleOutcome`/`BattleEvent` shapes, malformed
+//! Battle core: `BattleSide`/`BattleOutcome` shapes, malformed
 //! side states, the damage-roll range, and XP / write-back arithmetic. One
 //! nested module per facet; each keeps its own fixtures.
 
 pub mod core_types {
     //! Battle core type shapes: u32 slot indices, `Fled` outcome, serde round trip.
 
-    use crate::combat::types::{
-        BattleEvent, BattleMonster, BattleOutcome, BattleSide, BattleState, SideId,
-    };
+    use crate::combat::types::{BattleMonster, BattleOutcome, BattleSide, BattleState};
     use crate::monster::types::{Affinity, StatBlock};
 
     // ---------------------------------------------------------------------------
@@ -114,30 +112,6 @@ pub mod core_types {
     }
 
     // ---------------------------------------------------------------------------
-    // TEST 4: BattleEvent::Switch.new_active is u32
-    //
-    // Kills: an impl that leaves Switch.new_active as usize. The struct literal
-    // and destructure bind to u32 — type mismatch is a compile error.
-    // ---------------------------------------------------------------------------
-
-    #[test]
-    fn battle_event_switch_new_active_is_u32() {
-        // Construct with explicit u32. Fails to compile if new_active is usize.
-        let ev = BattleEvent::Switch {
-            side: SideId::SideA,
-            new_active: 1u32,
-        };
-
-        // Destructure and bind new_active to u32 local.
-        let BattleEvent::Switch { side, new_active } = ev else {
-            panic!("not a Switch variant");
-        };
-        let _: u32 = new_active;
-        assert_eq!(new_active, 1u32);
-        assert_eq!(side, SideId::SideA);
-    }
-
-    // ---------------------------------------------------------------------------
     // TEST 7: BattleState still round-trips through serde with u32 active
     //
     // Kills: a serde impl that serializes `active: u32` as a platform-width
@@ -226,7 +200,8 @@ pub mod resolver_attacks {
     // FINDING M7b-1 (CRITICAL): No double-battle guard — a player can start two
     // simultaneous battles.
     //
-    // Attack: call start_battle twice before the first battle completes.
+    // Attack: call the reducer that starts a battle twice before the first battle
+    // completes.
     //
     // Impact: a player with two live battle rows can finish both, earning
     // double XP from a single set of monsters. The
@@ -255,13 +230,13 @@ pub mod resolver_attacks {
         );
 
         // This MUST NOT happen — the server reducer must enforce:
-        //   "player may not start_battle if they already have a battle row
+        //   "player may not start a battle if they already have a battle row
         //    with outcome == Ongoing"
         // Without this guard, the player earns XP from BOTH battles.
         assert!(
             level_after_second.as_u8() >= level_after_first.as_u8(),
             "M7b-1: Two simultaneous battles grant DOUBLE XP. \
-         start_battle MUST query the battle table for any existing row \
+         The battle start MUST query the battle table for any existing row \
          WHERE player_identity = ctx.sender AND outcome = Ongoing \
          and return Err if one is found."
         );
@@ -695,31 +670,6 @@ pub mod resolver_attacks {
     }
 
     // ===========================================================================
-    // FINDING M7b-10 (MEDIUM): The plan states #[non_exhaustive] is added to
-    // BattleEvent to allow M14 to add new variants. However, the battle table
-    // stores BattleState as a SpacetimeDB column using SpacetimeType derive.
-    // BattleEvent is NOT stored in the battle table (only BattleState is), but
-    // SpacetimeType is being added to BattleEvent per the plan.
-    //
-    // PROBLEM: SpacetimeType derive and #[non_exhaustive] are INCOMPATIBLE for
-    // deserialization. When a client compiled against an older schema (without the
-    // new variant) receives a BattleEvent with the new variant tag, the client's
-    // deserializer will panic or return an error — it does not know the new tag.
-    //
-    // This is a forward-compatibility hazard: the plan's goal of "M14 can add new
-    // variants without breaking exhaustive matches" is ONLY true for Rust pattern
-    // matching, NOT for the SpacetimeType wire format. Adding a new BattleEvent
-    // variant in M14 with existing clients breaks those clients.
-    //
-    // ===========================================================================
-
-    // gap closed (type-level): BattleEvent does NOT derive SpacetimeType.
-    // It is transient (never stored in a table). Deriving SpacetimeType would make
-    // new variants a breaking wire-format change for old clients.
-    // No runtime assertion is possible for a compile-time derivation absence;
-    // the type definition is the enforcement.
-
-    // ===========================================================================
     // FINDING M7b-11 (MEDIUM): XP reward formula uses loser's base_stat_total,
     // but BattleMonster does not store species base stats — only derived stats.
     // The XP formula needs the LOSER'S SPECIES base stat total (BST), but
@@ -1040,7 +990,7 @@ pub mod resolver_findings {
             "R-13: Duplicate monster_id in party_monster_ids grants double XP. \
          Expected single grant: {expected_single_grant} XP. \
          Actual double grant: {actual_double_grant} XP. \
-         start_battle MUST validate: party_monster_ids has no duplicates. \
+         The battle start MUST validate: party_monster_ids has no duplicates. \
          Use a HashSet check: if party_monster_ids len != HashSet(ids) len → reject."
         );
     }

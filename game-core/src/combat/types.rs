@@ -454,34 +454,6 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Serde round-trips
-    // -----------------------------------------------------------------------
-
-    /// Kills: a serde impl that drops fields or changes the variant encoding.
-    #[test]
-    fn battle_event_damage_serde_round_trip() {
-        let ev = BattleEvent::Damage {
-            side: SideId::SideA,
-            amount: 42,
-            effectiveness: Effectiveness::SuperEffective,
-        };
-        let s = ron::to_string(&ev).unwrap();
-        let back: BattleEvent = ron::from_str(&s).unwrap();
-        assert_eq!(ev, back);
-    }
-
-    /// Kills: a serde impl that forgets the `non_exhaustive` pattern or drops variants.
-    #[test]
-    fn battle_event_miss_serde_round_trip() {
-        let ev = BattleEvent::Miss {
-            side: SideId::SideB,
-        };
-        let s = ron::to_string(&ev).unwrap();
-        let back: BattleEvent = ron::from_str(&s).unwrap();
-        assert_eq!(ev, back);
-    }
-
-    // -----------------------------------------------------------------------
     // Property tests
     // -----------------------------------------------------------------------
 
