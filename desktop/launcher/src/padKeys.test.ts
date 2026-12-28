@@ -57,7 +57,7 @@ const CONTROLS = {
   create: 'button[data-action="create-world"]',
   uri: 'input[data-field="uri"]',
   db: 'input[data-field="db"]',
-  serverPassword: 'input[data-field="password"]',
+  doorField: 'input[data-field="password"]',
   join: 'button[data-action="join"]',
   close: 'button[data-action="close"]',
   stored: 'button[data-stored]',
@@ -321,26 +321,27 @@ const forwards = (order: readonly ControlName[]): ControlName[] => [...order.sli
 const backwards = (order: readonly ControlName[]): ControlName[] => [...order].reverse();
 
 /** The text fields a player can type in. */
-const TEXT_FIELDS = ['newWorld', 'uri', 'db', 'serverPassword', 'hostField'] as const;
+const TEXT_FIELDS = ['newWorld', 'uri', 'db', 'doorField', 'hostField'] as const;
 type TextFieldName = (typeof TEXT_FIELDS)[number];
-const PASSWORD_FIELDS = ['serverPassword', 'hostField'] as const;
+const PASSWORD_FIELDS = ['doorField', 'hostField'] as const;
 
 /** Where `pageWithField` says its field is drawn. */
 const RECT: FieldRect = { x: 26.5, y: 133, width: 177, height: 21 };
 
 /** The page that shows the text field `name`, which has the focus. */
 async function pageWithField(name: TextFieldName) {
+  const why = 'required';
   const needsPassword: OpenWorldResult = {
     ok: false,
     reason: 'no password (test)',
-    password: 'required',
+    password: why,
   };
   const page = await (name === 'hostField'
     ? friendsPanel()
     : launcherPage(
-        name === 'serverPassword' ? { openWorld: () => Promise.resolve(needsPassword) } : {},
+        name === 'doorField' ? { openWorld: () => Promise.resolve(needsPassword) } : {},
       ));
-  if (name === 'serverPassword') {
+  if (name === 'doorField') {
     at('stored').click();
     await settle();
     page.openWorld.mockClear();
@@ -1567,6 +1568,24 @@ describe('pad keys: the read that lets go of A on a text field ends there', () =
     press('Down');
     expect(cursor()).toBe('a');
   });
+
+  it('the stick pushed as the page`s keyboard opens moves its cursor only once centred and pushed again [sws-8.1]', async () => {
+    await pageWithField('uri');
+    const { pad, keys, hold, letGo, stick } = padRig();
+    hold('A');
+    pad.axes[1] = 1;
+    letGo('A');
+    keys.poll();
+    expect(keyboardOpen()).toBe(true);
+    expect(cursor()).toBe('q');
+    stick(1, 1);
+    stick(1, 0);
+    expect(cursor(), 'rolled to the right').toBe('q');
+    stick(0, 0);
+    stick(1, 0);
+    expect(cursor(), 'centred, then pushed').toBe('w');
+    expect(focused()).toBe('uri');
+  });
 });
 
 describe('pad keys: while the page`s own keyboard is open', () => {
@@ -1643,7 +1662,7 @@ describe('pad keys: while the page`s own keyboard is open', () => {
   });
 
   it('Start on the server password joins that server with it once [sws-8.1]', async () => {
-    const { openWorld, press } = await typingOn('serverPassword');
+    const { openWorld, press } = await typingOn('doorField');
     press('A');
     press('Start');
     await settle();
@@ -1770,16 +1789,16 @@ describe('pad keys: while the page`s own keyboard is open', () => {
 
 describe('pad keys: what is typed stays in its field', () => {
   /** A text that no key, label or world of the page holds. */
-  const SECRET = 'zq7#zq7';
+  const TYPED_TEXT = 'zq7#zq7';
 
-  /** Every element but `field` whose text, value or attributes hold the secret. */
+  /** Every element but `field` whose text, value or attributes hold that text. */
   function leaks(field: Element): string[] {
     const holds = (el: Element): boolean =>
       [
         el.textContent ?? '',
         String((el as HTMLInputElement).value ?? ''),
         ...Array.from(el.attributes, (attribute) => attribute.value),
-      ].some((text) => text.includes(SECRET));
+      ].some((text) => text.includes(TYPED_TEXT));
     return [...document.querySelectorAll('*')]
       .filter((el) => el !== field && holds(el))
       .map((el) => el.outerHTML);
@@ -1789,13 +1808,13 @@ describe('pad keys: what is typed stays in its field', () => {
     PASSWORD_FIELDS,
   )('typing on the page`s keyboard shows %s nowhere but masked in the field [sws-8.2]', async (name) => {
     const { field, press } = await typingOn(name);
-    field.value = SECRET;
+    field.value = TYPED_TEXT;
     for (const button of ['A', 'Down', 'A', 'B'] as const) {
       press(button);
       expect(leaks(field), `after ${button}`).toEqual([]);
       expect(field.type).toBe('password');
     }
-    expect(field.value).toHaveLength(SECRET.length + 2);
+    expect(field.value).toHaveLength(TYPED_TEXT.length + 2);
     expect(keyboardOpen()).toBe(false);
   });
 

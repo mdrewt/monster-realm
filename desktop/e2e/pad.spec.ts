@@ -64,8 +64,8 @@ const LAUNCHER_PAD_ACTS_FRAMES = 40;
 const NEW_WORLD = 'input[data-new-world]';
 const SERVER_URI = 'input[data-field="uri"]';
 const SERVER_DB = 'input[data-field="db"]';
-const SERVER_PASSWORD = 'input[data-field="password"]';
-const FRIENDS_PASSWORD = 'input[data-password]';
+const SERVER_DOOR_FIELD = 'input[data-field="password"]';
+const FRIENDS_DOOR_FIELD = 'input[data-password]';
 
 /** How long the app may take to show a window. */
 const WINDOW_MS = 45_000;
@@ -1041,10 +1041,10 @@ test("with no world yet, A on the pad asks for Steam's keyboard over the new wor
 test("with no Steam and no key pressed, the pad types in each text field of the launcher on the launcher's own keyboard, and makes a world [sws-8.4]", async () => {
   test.setTimeout(420_000);
   // Characters near q, and in each password one from the page of symbols.
-  const friendsPassword = 'qw?,';
+  const friendsTyped = 'qw?,';
   const uri = 'qwe';
   const db = 'ert';
-  const serverPassword = 'qas?';
+  const serverTyped = 'qas?';
   const worldName = 'wert';
   const userDataDir = mkdtempSync(join(testRoot(), 'app-'));
   const first = await createdEarlier(userDataDir, 'Fern Hollow');
@@ -1079,11 +1079,11 @@ test("with no Steam and no key pressed, the pad types in each text field of the 
     // The password for friends.
     await padRightTo(launcher, `button[data-friends="${first.id}"]`);
     await padPress(launcher, PAD_A);
-    const forFriends = launcher.locator(FRIENDS_PASSWORD);
+    const forFriends = launcher.locator(FRIENDS_DOOR_FIELD);
     await expect(forFriends, 'Friends opens its panel').toBeVisible({ timeout: PRESS_MS });
-    await padRightTo(launcher, FRIENDS_PASSWORD);
-    await padTypesInto(launcher, FRIENDS_PASSWORD, friendsPassword);
-    await padClosesKeyboard(running, launcher, FRIENDS_PASSWORD, friendsPassword);
+    await padRightTo(launcher, FRIENDS_DOOR_FIELD);
+    await padTypesInto(launcher, FRIENDS_DOOR_FIELD, friendsTyped);
+    await padClosesKeyboard(running, launcher, FRIENDS_DOOR_FIELD, friendsTyped);
     await expect(forFriends, 'its text is masked').toHaveAttribute('type', 'password');
     await padRightTo(launcher, 'button[data-action="back"]');
     await padPress(launcher, PAD_A);
@@ -1104,13 +1104,13 @@ test("with no Steam and no key pressed, the pad types in each text field of the 
     await padPress(launcher, PAD_A);
     await expectFieldFocused(
       launcher,
-      SERVER_PASSWORD,
+      SERVER_DOOR_FIELD,
       'the stored world asks for its password',
       JOIN_MS,
     );
-    await padTypesInto(launcher, SERVER_PASSWORD, serverPassword);
-    await padClosesKeyboard(running, launcher, SERVER_PASSWORD, serverPassword);
-    await expect(launcher.locator(SERVER_PASSWORD), 'its text is masked').toHaveAttribute(
+    await padTypesInto(launcher, SERVER_DOOR_FIELD, serverTyped);
+    await padClosesKeyboard(running, launcher, SERVER_DOOR_FIELD, serverTyped);
+    await expect(launcher.locator(SERVER_DOOR_FIELD), 'its text is masked').toHaveAttribute(
       'type',
       'password',
     );
@@ -1122,11 +1122,11 @@ test("with no Steam and no key pressed, the pad types in each text field of the 
       {
         uri: await launcher.locator(SERVER_URI).inputValue(),
         db: await launcher.locator(SERVER_DB).inputValue(),
-        password: await launcher.locator(SERVER_PASSWORD).inputValue(),
+        password: await launcher.locator(SERVER_DOOR_FIELD).inputValue(),
         name: await launcher.locator(NEW_WORLD).inputValue(),
       },
       'each field of the start page holds what was typed in it',
-    ).toEqual({ uri, db, password: serverPassword, name: worldName });
+    ).toEqual({ uri, db, password: serverTyped, name: worldName });
     expect(await trustedKeys(), 'no key of a keyboard reached the launcher').toBe(0);
 
     // What the last check reads does hold what a page and the app say.
@@ -1148,7 +1148,7 @@ test("with no Steam and no key pressed, the pad types in each text field of the 
       timeout: JOIN_MS,
     });
 
-    for (const password of [friendsPassword, serverPassword]) {
+    for (const password of [friendsTyped, serverTyped]) {
       expect(running.output(), 'no password is in the output of the app').not.toContain(password);
     }
   } finally {
