@@ -2781,7 +2781,8 @@ plan, seeds, link traces and lanes. O is the build the night ran on with the wat
 draws remotes with the adaptive delay. W1 is the first night's watcher (`db32b1a7`). W2 is the
 build the night ran on with the watcher on: W1 with the server's back-dating of a late held step (harness slice
 `wr261204-y6`) and the 20 ms flat buffer (`wr261204-y7`). Each row's figures stand beside the
-bound its criterion sets (harness spec `M-weekly-review-2026-12-04`; the criterion's number is
+bound its criterion sets (harness spec `M-weekly-review-2026-12-04`, in the harness's git history
+at `e47f9f5`; the criterion's number is
 given with each table), and beside the movement design's model figure where it has one.
 
 **Verdicts.**

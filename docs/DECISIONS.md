@@ -988,7 +988,10 @@ input changes. Drawing
 those moves on the server's timeline removes the guess for every move the watcher is told of, and
 one implied step is the least continuation that keeps a held walk moving between ticks: its cost
 when wrong is one tile walked back (`docs/remote-timeline.md`, "The watcher",
-has the four recorded CI row streams replayed through it). Pure, with the clock and the feed
+has the four recorded CI row streams replayed through it). The operator ruled what that draws
+(decision issue <https://github.com/mdrewt/monster-realm/issues/972>): a held key means the player
+wants to walk smoothly, so rows that arrive in bursts are drawn as a steady walk, and a player who
+lets go between steps is drawn with the pauses. Pure, with the clock and the feed
 injected, so its millisecond bounds are proved on an injected clock and the two-browser tests
 assert only the flow (harness `standards/testing-tdd.md`, Determinism). It became the default by the
 operator's ruling (the movement design's ruling M11, 2026-12-20 and 2026-12-21), weighted by
@@ -1110,7 +1113,9 @@ walker. No comparison the night is judged on reads how long a stand lasts, so th
 walk-backs and the longer stand at a turn, the two kinds ruling M11 ranks first, are not weighed
 against each other by it. Each night's walks replayed at the other buffer have the longer
 stands at 80 ms, on 20 to 140 ms less firmly (the replay draws more placed steps there than
-either night recorded). On the even links at 30 Hz the watcher places the walker in
+either night recorded). The operator, shown the longer stands, kept 80 ms (decision issue
+<https://github.com/mdrewt/monster-realm/issues/1078>: "Keep 80 ms and merge"). On the even
+links at 30 Hz the watcher places the walker in
 71 of 360 walks of the door and encounter rows, where the confirmation night has none, and 1.65
 points more of a walk's straight moves are drawn compressed. The compressed-move bound (B6) is
 not met in eight cells, five of which the confirmation night met. A build with another buffer
