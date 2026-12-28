@@ -1,13 +1,13 @@
 //! The shared vector files (../vectors), run against the native crate. The electron package runs
 //! the files of the functions the wasm build exports against that build
-//! (desktop/electron/src/core.test.ts); answer_request, bundle_file, document_script,
-//! external_open, overlay_open and steam_app_id are run here only.
+//! (desktop/electron/src/core.test.ts); document_script, external, overlay_open and steam_app_id
+//! are run here only.
 
 use serde_json::Value;
 use shell_core::official_document;
 use shell_core::{
-    answer_request, bundle_file_refusal, document_script, external_open_allowed, Site,
-    OPEN_EXTERNAL_GAP_MS,
+    answer_request, bundle_file_refusal, connection_allowlist, document_script,
+    external_open_allowed, Site, OPEN_EXTERNAL_GAP_MS,
 };
 use shell_core::{
     content_security_policy, content_type, external_allowed, launcher_policy, permissions_policy,
@@ -320,8 +320,15 @@ fn lpw_45_1_document_script_vectors() {
     });
 }
 
+/// The connection allowlist is the exact text that admits every address and every redirect.
+#[test]
+fn rb_181_1_connection_allowlist_is_the_exact_text() {
+    assert_eq!(connection_allowlist(), r#"("*://*:*");redirects=allow"#);
+}
+
 /// A scheme answers only a GET on its own scheme and host with a listed file, and every answer
-/// carries the policy headers in order, plus the file's type when it is served.
+/// carries the policy headers in order, plus the connection allowlist when the site asks for it
+/// and the file's type when it is served.
 #[test]
 fn lpw_45_1_answer_request_vectors() {
     check_all(include_str!("../vectors/answer_request.json"), |case| {
@@ -331,11 +338,17 @@ fn lpw_45_1_answer_request_vectors() {
             .iter()
             .map(|f| f.as_str().ok_or("a file name is not text"))
             .collect::<Result<Vec<&str>, _>>()?;
+        let allowlist = match &case["allowlist"] {
+            Value::Null => false,
+            Value::Bool(asked) => *asked,
+            other => return Err(format!("malformed allowlist {other}")),
+        };
         let site = Site {
             scheme: text(case, "scheme")?,
             host: text(case, "host")?,
             files: files.as_slice(),
             policy: nullable_text(case, "policy")?,
+            allowlist,
         };
         let answer = answer_request(text(case, "method")?, text(case, "url")?, &site);
         let expect = &case["expect"];
@@ -360,6 +373,9 @@ fn lpw_45_1_answer_request_vectors() {
             ("X-Content-Type-Options", "nosniff".to_owned()),
             ("Permissions-Policy", permissions_policy().to_owned()),
         ];
+        if let Some(allowlist) = nullable_text(expect, "allowlist")? {
+            headers.push(("Connection-Allowlist", allowlist.to_owned()));
+        }
         if let Some(content_type) = nullable_text(expect, "content_type")? {
             headers.push(("Content-Type", content_type.to_owned()));
         }

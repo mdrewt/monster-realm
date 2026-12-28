@@ -122,6 +122,96 @@ describe('answerRequest headers', () => {
   });
 });
 
+/** The header text that admits every address and every redirect. */
+const ALLOWLIST = '("*://*:*");redirects=allow';
+
+const REQUESTS = [
+  { label: 'a game page', method: 'GET', url: 'mr://app/', site: GAME, status: 200 },
+  {
+    label: 'a game script with a query',
+    method: 'GET',
+    url: 'mr://app/assets/a.js?v=1',
+    site: GAME,
+    status: 200,
+  },
+  {
+    label: 'a missing game file',
+    method: 'GET',
+    url: 'mr://app/missing.js',
+    site: GAME,
+    status: 404,
+  },
+  { label: 'another host', method: 'GET', url: 'mr://etc/index.html', site: GAME, status: 404 },
+  { label: 'a POST', method: 'POST', url: 'mr://app/index.html', site: GAME, status: 404 },
+  {
+    label: 'a site with no policy',
+    method: 'GET',
+    url: 'mr://app/index.html',
+    site: NO_POLICY,
+    status: 404,
+  },
+  {
+    label: 'a launcher file',
+    method: 'GET',
+    url: 'mr-shell://app/launcher.js',
+    site: LAUNCHER,
+    status: 200,
+  },
+  {
+    label: 'a missing launcher file',
+    method: 'GET',
+    url: 'mr-shell://app/missing.js',
+    site: LAUNCHER,
+    status: 404,
+  },
+];
+
+/** The crate's answer for `site` at the app's host with the allowlist, its file by name. */
+function crateAnswer(method: string, url: string, site: SchemeSite) {
+  const answer = core.answer_request(
+    method,
+    url,
+    site.scheme,
+    'app',
+    [...site.files],
+    site.policy,
+    true,
+  );
+  const { status, file, headers: flat } = answer;
+  answer.free();
+  const headers: Record<string, string> = {};
+  for (let i = 0; i < flat.length; i += 2) headers[String(flat[i])] = String(flat[i + 1]);
+  return { status, file: file === undefined ? undefined : site.files[file], headers };
+}
+
+describe('answerRequest and the crate', () => {
+  it.each(REQUESTS)('[rb-181.1] the answer to $label carries the connection allowlist', ({
+    method,
+    url,
+    site,
+    status,
+  }) => {
+    const answer = answerRequest(method, url, site);
+    expect(answer.status).toBe(status);
+    expect(answer.headers['Connection-Allowlist']).toBe(ALLOWLIST);
+  });
+
+  it.each(REQUESTS)("[rb-181.2] the answer to $label is the crate's", ({
+    method,
+    url,
+    site,
+    status,
+  }) => {
+    const answer = answerRequest(method, url, site);
+    expect(answer.status).toBe(status);
+    expect({
+      status: answer.status,
+      file: answer.status === 200 ? answer.file : undefined,
+      headers: answer.headers,
+    }).toEqual(crateAnswer(method, url, site));
+  });
+});
+
 describe('answerRequest on the launcher site', () => {
   it.each([
     'mr-shell://app/assets/a.js',

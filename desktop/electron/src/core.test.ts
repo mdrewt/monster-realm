@@ -100,9 +100,32 @@ interface OfficialDocumentCase extends NamedCase {
   readonly db: string;
   readonly expect: { readonly document: string } | { readonly refused: string };
 }
-interface ExternalCase extends NamedCase {
+interface AnswerRequestCase extends NamedCase {
+  readonly method: string;
   readonly url: string;
+  readonly scheme: string;
+  readonly host: string;
+  readonly files: string[];
+  readonly policy: string | null;
+  /** Whether the site asks for the allowlist header; absent is no. */
+  readonly allowlist?: boolean;
+  readonly expect: {
+    readonly status: number;
+    readonly file: string | null;
+    readonly content_type: string | null;
+    readonly csp: string;
+    /** The allowlist header's text; absent is no such header. */
+    readonly allowlist?: string | null;
+  };
+}
+interface ExternalOpenCase extends NamedCase {
+  readonly url: string;
+  readonly since_last_ms: number | null;
   readonly expect: boolean;
+}
+interface BundleFileCase extends NamedCase {
+  readonly file: string;
+  readonly expect: string | null;
 }
 interface SavedFileCase extends NamedCase {
   readonly file_name: string;
@@ -213,8 +236,45 @@ describe('shell-core vectors through the wasm build', () => {
     });
   });
 
-  it('[lpw-11.3] external_allowed admits only the store page', () => {
-    expectAllPass<ExternalCase>('external', (c) => same(c.expect, core.external_allowed(c.url)));
+  it('[rb-181.2] answer_request answers the status, the listed file and every header in order', () => {
+    expectAllPass<AnswerRequestCase>('answer_request', (c) => {
+      const answer = core.answer_request(
+        c.method,
+        c.url,
+        c.scheme,
+        c.host,
+        [...c.files],
+        c.policy ?? undefined,
+        c.allowlist ?? false,
+      );
+      const { status, file, headers } = answer;
+      answer.free();
+      const { allowlist, content_type } = c.expect;
+      const expected = [
+        ['Content-Security-Policy', c.expect.csp],
+        ['X-Content-Type-Options', 'nosniff'],
+        ['Permissions-Policy', core.permissions_policy()],
+        ...(typeof allowlist === 'string' ? [['Connection-Allowlist', allowlist]] : []),
+        ...(content_type === null ? [] : [['Content-Type', content_type]]),
+      ].flat();
+      return (
+        same(c.expect.status, status) ??
+        same(c.expect.file ?? undefined, file === undefined ? undefined : c.files[file]) ??
+        same(JSON.stringify(expected), JSON.stringify(headers))
+      );
+    });
+  });
+
+  it('[rb-181.2] external_open_allowed admits only the store page, a second after the last', () => {
+    expectAllPass<ExternalOpenCase>('external_open', (c) =>
+      same(c.expect, core.external_open_allowed(c.url, c.since_last_ms ?? undefined)),
+    );
+  });
+
+  it('[rb-181.2] bundle_file_refusal gives the first failing reason, or none', () => {
+    expectAllPass<BundleFileCase>('bundle_file', (c) =>
+      same(c.expect ?? undefined, core.bundle_file_refusal(c.file)),
+    );
   });
 
   it('[lpw-11.3] saved_file_refusal gives the first failing reason, or none', () => {
@@ -229,7 +289,7 @@ describe('shell-core vectors through the wasm build', () => {
 
 describe('the client store link', () => {
   it('[lpw-11.3] the store page the client opens is allowed out of the shell', () => {
-    expect(core.external_allowed(OWNERSHIP_STORE_URL)).toBe(true);
+    expect(core.external_open_allowed(OWNERSHIP_STORE_URL, undefined)).toBe(true);
   });
 });
 
