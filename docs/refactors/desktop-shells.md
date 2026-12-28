@@ -55,9 +55,9 @@ The client is not moved and not forked. Both apps serve `client/dist`, the produ
 | Is this address acceptable, and why not | `client/src/net/connectionConfig.ts` (`resolveConnectionConfig`), imported by `desktop/launcher/src/worldEntry.ts`; never copied | the main process imports `worldEntry.ts` and resolves again before it opens a world | none: the launcher page and the client page run it (section 3.2) |
 | The address form | `desktop/launcher/` (one page, both shells) | serves it on the launcher scheme | serves it on the launcher scheme |
 | The shell document for a typed address | `shell-core`: `private_document(uri, db)` | hands the result to the game window's preload | puts `document_script`'s text in the game window's initialization script |
-| Which request a scheme answers, and with what type | `shell-core`: `served_file(path, files)`, `content_type(name)` | `protocol.handle` calls them and reads the file | `register_uri_scheme_protocol` calls `answer_request`, which calls them, and returns the embedded file |
-| The response headers | `shell-core`: `world_origin(uri)`, `content_security_policy(origin)`, `launcher_policy()`, the fixed headers | sets them on each response | sends the headers `answer_request` returns |
-| The bridge's functions and their checks | names and argument types in `desktop/launcher/src/bridge.ts`; checks in `shell-core`: `external_allowed(url)`, `saved_file_refusal(name, mime_type, byte_len)` | a preload exposes the functions; `ipcMain` handlers call the checks, then the system browser or a save dialog | an initialization script defines the functions; commands call the checks (`external_open_allowed` for a link), then the system browser or a save dialog |
+| Which request a scheme answers, and with what type | `shell-core`: `served_file(path, files)`, `content_type(name)` | `protocol.handle` calls `answer_request`, which calls them, and reads the file | `register_uri_scheme_protocol` calls `answer_request` and returns the embedded file |
+| The response headers | `shell-core`: `world_origin(uri)`, `content_security_policy(origin)`, `launcher_policy()`, the fixed headers, `connection_allowlist()` | sends the headers `answer_request` returns, the `Connection-Allowlist` among them (`Site.allowlist` set) | sends the headers `answer_request` returns, with no `Connection-Allowlist` (`Site.allowlist` unset) |
+| The bridge's functions and their checks | names and argument types in `desktop/launcher/src/bridge.ts`; checks in `shell-core`: `external_open_allowed(url, since_last_ms)`, `saved_file_refusal(name, mime_type, byte_len)` | a preload exposes the functions; `ipcMain` handlers call the checks, then the system browser or a save dialog | an initialization script defines the functions; commands call the checks, then the system browser or a save dialog |
 | The scheme names | `shell-core` constants | | |
 | End-to-end checks | `desktop/e2e/shell.spec.ts` | `desktop/e2e/electronDriver.ts` | `desktop/e2e/tauriDriver.ts` |
 
@@ -152,12 +152,19 @@ so the functions are available before the app is ready.
   client's constant is not a member.
 - **`answer_request(method, url, site) -> Answer`, `bundle_file_refusal(name)` and
   `external_open_allowed(url, since_last_ms)`.** The status, the file index and the headers a scheme
-  answers a request with (`Site` is the scheme's file list and policy); the refusal of a bundle file
-  name a request could never match or that has no content type, which stops a shell's build; and
-  `external_allowed` plus a one-second gap between two opens (`OPEN_EXTERNAL_GAP_MS`). The Tauri
-  app calls these. Electron's main process keeps its own TypeScript for the request answer, the
-  gap and the bundle-name check, and calls the functions above through the wasm build; the wasm
-  build does not export these three or `document_script`.
+  answers a request with (`Site` is the scheme's file list, its policy and whether its answers
+  carry the `Connection-Allowlist` header); the refusal of a bundle file name a request could never
+  match or that has no content type, which stops a shell's build; and `external_allowed` plus a
+  one-second gap between two opens (`OPEN_EXTERNAL_GAP_MS`). Both apps call these, Electron's main
+  process through the wasm build, which hands `answer_request`'s headers over as one flat list of
+  names and values. The wasm build exports neither `external_allowed`, which no shell calls by
+  itself, nor `document_script`.
+- **`connection_allowlist() -> &str`.** The value of the `Connection-Allowlist` header, which
+  `answer_request` adds for a site that asks: `("*://*:*");redirects=allow`. Chromium blocks WebRTC
+  in a page whose response carries the header without `webrtc=allow`, and that is its whole use
+  here: the one pattern matches every address, so which address a page may reach stays the
+  policy's `connect-src` (`docs/DECISIONS.md`, "The Electron app stops WebRTC with a
+  `Connection-Allowlist` header that lists every address").
 - **`saved_file_refusal(name, mime_type, byte_len) -> Option<Refusal>`.** The name is at most 100
   bytes of `[A-Za-z0-9._-]` that start with a letter or digit and end in `.json`, with a stem that
   is not a Windows device name, so a page cannot have the dialog suggest a name the system would
@@ -171,8 +178,9 @@ because a webview resolves most of them before a handler sees the path), address
 and refusals (among them every kind of address the resolver accepts and this crate refuses),
 origins against policy text, links against the allow-list, saved-file arguments. `cargo nextest`
 runs every file against the crate, and `vitest` runs the files of the functions the wasm build
-exports against that build, which is also the test of Electron's binding (`answer_request.json`,
-`bundle_file.json`, `document_script.json` and `external_open.json` run against the crate only). If the crate is ported to TypeScript, the vectors are the port's oracle.
+exports against that build, which is also the test of Electron's binding (`document_script.json`,
+`external.json`, `overlay_open.json` and `steam_app_id.json` run against the crate only). If the
+crate is ported to TypeScript, the vectors are the port's oracle.
 
 ### 3.2 `desktop/launcher`: the world entry and the shell's page
 
@@ -253,6 +261,7 @@ How each shell meets what the Electron app's spec asks for, by the same names:
 | `window.open` is refused | `setWindowOpenHandler` denies | `on_new_window` denies (measured on Linux: `window.open` returns nothing) |
 | A webview cannot be attached | `webviewTag: false`, and `will-attach-webview` cancelled | the system webviews have no such element; frames are refused by the policy's `default-src 'none'` |
 | Every permission request is refused | `setPermissionRequestHandler` and `setPermissionCheckHandler` answer no | `on_permission_request` answers deny (Tauri's builder exposes it); on Linux the app also denies WebKitGTK's own permission-request signal and switches `enable-webrtc` and `enable-media-stream` off. Measured on Linux (`docs/local-play.md` section 2). On Windows `Notification.requestPermission()` answers `denied` and nothing else was asked; WebRTC is not switched off there (`RTCPeerConnection` exists in the page). Not measured on macOS, in particular the answer with no handler of the system's own |
+| A peer connection reaches no address | every response of both schemes carries `connection_allowlist()`'s header, under which Chromium blocks WebRTC, and the windows set `disable_non_proxied_udp`. Measured on Linux (`docs/local-play.md` section 2): the end-to-end spec opens peer connections in the launcher page, the game page and a frame of it, naming a TCP and a UDP listener it owns, and nothing arrives; a script that opens one in a frame ends the page's process | on Linux `enable-webrtc` is off and the page has no `RTCPeerConnection`. On Windows it has one and the app does nothing about it: it sends no `Connection-Allowlist`, which was not measured in WebView2 |
 | The policy is sent with every response | the headers on each `protocol.handle` response | the headers on each scheme response (Tauri's configured policy applies to its built-in asset protocol only: read, `crates/tauri/src/protocol/tauri.rs`) |
 | A path outside the bundle, and `/shell-config.js`, answer 404 | `served_file` | `served_file`; Tauri's built-in asset protocol is not used, because it answers an unknown path with `index.html` (read, `crates/tauri/src/manager/mod.rs`) |
 | No channel to the page but the bridge's functions | the game preload exposes the bridge and nothing else; handlers check the sender's origin | the capability file above; the page can reach Tauri's `invoke`, and every command but the granted ones is refused by the access check ("not allowed by ACL"). On Linux a capability with no remote entry is enough for a page on the app's custom scheme (measured, `docs/local-play.md` section 2), and on Windows for a page at `http://mr.localhost` (measured, the same section); not measured on macOS, where, if the page does not count as local, the capability names exactly the window's origin as its one remote address |
@@ -527,6 +536,10 @@ Each line names who measures it, where a build depends on the answer.
   from the document it defines); what `window.close()` does; a permission request other than a
   notification's; what a page can send through WebRTC, which the app switches off in WebKitGTK
   alone.
+- The `Connection-Allowlist` header in the Electron app on Windows and macOS, and in any Chromium
+  but that of Electron 45.8.2. Chromium's source calls the feature a prototype whose shape may
+  change, so the spec's peer-connection case is what says, after each Electron upgrade, that the
+  header still does what it is sent for.
 - The Tauri app's save dialog, which no run has driven (the spec stops at the refusals before it).
 - wasm in the main process of an Electron app packed into an archive: the comparison started the
   app packaged as a plain tree, which loads it; no slice packs an archive.
