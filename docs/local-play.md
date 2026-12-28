@@ -780,7 +780,7 @@ there.** The window in front is Windows' `GetForegroundWindow`, read every 40 ms
 The third route takes the game's keys away and draws nothing for it, so it is not one the app may
 use. Before the app has started Steam's API the address does draw a keyboard, in a window of Steam's
 that takes the foreground, and the keys clicked on it did not reach the page (2026-12-27, in a probe
-no longer on the host). Whether Steam answers otherwise with a pad in a hand and in the page's list
+whose files were not kept). Whether Steam answers otherwise with a pad in a hand and in the page's list
 is not measured.
 
 **Big Picture mode from the library** (the same day and app; starts `r01-bigpicture` and
