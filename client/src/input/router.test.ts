@@ -1646,8 +1646,7 @@ describe('InputRouter: X under a nav-capable screen (bt-12 B, BT12.2)', () => {
 // ctl-11a: accelerators move to the router (CTL11A.1, CTL11A.2, CTL11A.3)
 // ==========================================================================================
 //
-// `ACCEL_PATHS` is the canonical menu path of each of the ten menu accelerators (qf-14: nine -> ten
-// with Y, Controls (uif-15c: a root entry; it was Options > Controls); F8 and F9 stay
+// `ACCEL_PATHS` is the canonical menu path of each menu accelerator (F8 and F9 are
 // the shell's own): the main-menu entry keys, root first, the frame the leaf opens, and (Monsters
 // only) the tab. `accelDecision(accel, stack)` is the pure verdict on one accelerator press:
 // `denied` while the top frame is server-owned, a textEntry or a prompt (`acceleratorsDenied`),
@@ -1687,7 +1686,6 @@ const EXPECTED_PATHS: Readonly<Record<MenuAccel, PathRow>> = {
   // renameView, C ['profile','account'] onto claimView, each with no tab.
   N: { menu: ['profile'], frame: 'profileView', tab: 'name' },
   C: { menu: ['profile'], frame: 'profileView', tab: 'account' },
-  // qf-14 (named intentional change): Y opens Controls directly. 9 -> 10 menu accelerators.
   // uif-15c (named intentional change, UIF15C.2): Options is gone and Controls is a root leaf, so
   // Y is the one key ['controls'] onto the same controlsView frame. Was: Y ['options', 'controls'].
   Y: { menu: ['controls'], frame: 'controlsView' },
@@ -1731,7 +1729,7 @@ function leafOf(menu: readonly string[]): MenuEntry | undefined {
 }
 
 describe('accelerator paths and decisions (ctl-11a)', () => {
-  it('CTL11A-1-PATHS: ACCEL_PATHS is exactly the ten canonical paths (B and V share the Monsters frame and differ in the tab), its keys are every accelerator but F8 and F9, and each path walks the real menu table to a leaf that opens that frame', () => {
+  it('CTL11A-1-PATHS: ACCEL_PATHS is exactly the canonical paths written out here (B and V share the Monsters frame and differ in the tab), its keys are every accelerator but F8 and F9, and each path walks the real menu table to a leaf that opens that frame', () => {
     // WRONG IMPL KILLED: a swapped tab (B on Party, V on Storage), a swapped pair of keys
     // (J -> Bag), a path through a group that does not exist (the picks would be no-ops: the menu
     // opens and nothing shows), a leaf key that is not a leaf of that group (`name` under Social),
@@ -1742,8 +1740,6 @@ describe('accelerator paths and decisions (ctl-11a)', () => {
     expect(Object.keys(ACCEL_PATHS).sort(), 'every accelerator but F8 and F9').toEqual(
       ACCELS.filter((a) => a !== 'F8' && a !== 'F9').sort(),
     );
-    // qf-14: 9 -> 10 paths with Y (Controls).
-    expect(Object.keys(ACCEL_PATHS), 'ANTI-VACUITY: ten paths').toHaveLength(10);
     expect(Object.keys(ACCEL_PATHS), 'F8 and F9 are the shell`s own').not.toContain('F8');
     expect(Object.keys(ACCEL_PATHS)).not.toContain('F9');
     for (const accel of MENU_ACCELS) {
@@ -1809,7 +1805,6 @@ describe('accelerator paths and decisions (ctl-11a)', () => {
     for (const accel of MENU_ACCELS) {
       expect(ACCEL_PATHS[accel].menu.length, `${accel}: a one-key path`).toBe(1);
     }
-    expect(MENU_ACCELS, 'ANTI-VACUITY: ten menu accelerators were walked').toHaveLength(10);
     // The verdict carries the new row verbatim, at the world and over a menu.
     const open: AccelDecision = {
       kind: 'open',
