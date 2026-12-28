@@ -1,8 +1,7 @@
 // net-profiles.mjs converts round-trip traces to one-way delays, applies seeded transforms,
 // replays a trace through an in-order lane by time, and checks committed trace files.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 // Read through the namespace so a missing export reds only the tests that call it.
@@ -29,6 +28,7 @@ import {
   transformTrace,
   walkOffsetMs,
 } from './net-profiles.mjs';
+import { tempDir } from './test-temp-dir.mjs';
 
 const header = (over = {}) => ({
   format: 1,
@@ -729,12 +729,12 @@ test('wr261204-y1.6: every committed trace passes the check', () => {
 });
 
 test('wr261204-y1.6: a missing directory holds no files', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'net-profiles-'));
+  const dir = tempDir('net-profiles-');
   assert.deepEqual(checkProfilesDir(join(dir, 'absent')), []);
 });
 
 test('wr261204-y1.6: planted bad files fail by kind beside a good one that passes', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'net-profiles-'));
+  const dir = tempDir('net-profiles-');
   mkdirSync(join(dir, 'sub'));
   writeFileSync(join(dir, 'good.json'), serializeTrace(withHeader(header())));
   for (const [name, , value] of BAD()) {
@@ -843,7 +843,7 @@ test('wr261204-y1.4: step refuses an instant outside the trace', () => {
 
 /** Writes `files` (relative path to text) into a fresh directory and returns its report. */
 function checkFiles(files) {
-  const dir = mkdtempSync(join(tmpdir(), 'net-profiles-'));
+  const dir = tempDir('net-profiles-');
   for (const [rel, body] of Object.entries(files)) {
     const parts = rel.split('/');
     if (parts.length > 1) mkdirSync(join(dir, ...parts.slice(0, -1)), { recursive: true });
@@ -2156,7 +2156,7 @@ test('wr261204-y3.1: loadProfile returns the parsed traces, the window and each 
 });
 
 test('wr261204-y3.1: loadProfile reads the directory it is given', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'net-profiles-'));
+  const dir = tempDir('net-profiles-');
   const up = generateTrace(shortSpec('steady', {}, { durationMs: 2000 }));
   const down = generateTrace(shortSpec('steady', {}, { durationMs: 2000, direction: 'down' }));
   writeFileSync(join(dir, 'step-tuning.up.json'), up);
@@ -2310,7 +2310,7 @@ test('wr261204-y3.1: splitProblems refuses an invalid trace', () => {
 
 /** Writes `files` (path under the directory to text) into a fresh directory. */
 function writeTree(files) {
-  const dir = mkdtempSync(join(tmpdir(), 'net-profiles-'));
+  const dir = tempDir('net-profiles-');
   for (const [rel, body] of Object.entries(files)) {
     const parts = rel.split('/');
     if (parts.length > 1) mkdirSync(join(dir, ...parts.slice(0, -1)), { recursive: true });
@@ -2345,7 +2345,7 @@ test('wr261204-y3.1: recordedSplit puts day-1 one-way files in tuning and day-2 
 });
 
 test('wr261204-y3.1: recordedSplit of a directory without recordings is empty on both sides', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'net-profiles-'));
+  const dir = tempDir('net-profiles-');
   assert.deepEqual(recordedSplit(join(dir, 'absent')), { tuning: [], heldOut: [] });
   assert.deepEqual(recordedSplit(dir), { tuning: [], heldOut: [] });
 });

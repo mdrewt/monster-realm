@@ -1,16 +1,16 @@
 // e2e-lint.mjs: a per-file ratchet on fixed waits and hard-coded ports in client/e2e.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { tempDir } from './test-temp-dir.mjs';
 
 const SCRIPT = join(import.meta.dirname, 'e2e-lint.mjs');
 
 /** A throwaway repo root holding client/e2e/<name> files and an optional baseline. */
 function repo(files, baseline) {
-  const root = mkdtempSync(join(tmpdir(), 'e2e-lint-'));
+  const root = tempDir('e2e-lint-');
   mkdirSync(join(root, 'client', 'e2e'), { recursive: true });
   mkdirSync(join(root, 'scripts'));
   for (const [name, text] of Object.entries(files))
