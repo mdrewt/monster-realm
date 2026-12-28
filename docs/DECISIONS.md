@@ -1753,9 +1753,9 @@ production path calls: the server keeps the write-back, terminal-sweep, faint-pe
 helpers the tactical settlement calls, and game-core's combat module keeps the types stored in the
 battle anchor, the content rows, and the carried rules (the damage formula and accuracy check, the
 type chart, lead selection, the status countdown, the XP rules, and the PvP forfeit and challenge
-rules). A helper or rule only its own tests call is dead code, not a fallback engine;
-`docs/refactors/combat-carried-rules.md` lists what of it is left to remove and in what order. The
-tactical engine calls a carried rule itself; where the rule takes the 1v1 battle state, the engine
+rules). A helper or rule only its own tests call is dead code, not a fallback engine, and is
+removed with those tests; `docs/refactors/combat-carried-rules.md` records the values the removed
+entry-ability and weather rules produced. The tactical engine calls a carried rule itself; where the rule takes the 1v1 battle state, the engine
 states it once in its own module, pinned by tests that hold literal expected values. A test of a
 removed rule goes with it, naming the removed function or the surviving test of the rule it carried;
 a test that executes no product function is no check and goes for that reason.

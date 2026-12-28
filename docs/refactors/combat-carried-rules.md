@@ -1,244 +1,27 @@
 # `game-core/src/combat/`: what stays of the 1v1 battle rules
 
-The tactical engine (`game-core/src/tactics/`) is the only battle engine a player can reach.
-`game-core/src/combat/` still holds part of the 1v1 engine that the tactical engine took over
-from: 20,207 lines at `485e8bca`, of which a production path reaches a small part. This file is
-the plan for the rest. It classes every `pub` item of `combat/`, gives every test of the 1v1
-rules a place, lists the gates that name a function the plan removes, records the values the
-removed weather and ability rules produce, and lists the extractions still to make. The
-decision and what it rules out are in `docs/DECISIONS.md` ("Battles run on one engine at a
-time; the tactical cutover was a flip, not a toggle"). `server-module/src/marshal.rs` and
-`content_cache.rs` hold no 1v1 helper, under `cfg(test)` or otherwise, so the plan has no
-server line.
+The tactical engine (`game-core/src/tactics/`) is the only battle engine a player can reach, and
+`game-core/src/combat/` holds what it took over from the 1v1 engine and nothing else: the types
+stored in a table (`Battle.state`, a content row) and the rules a production path calls. The
+tactical engine calls a carried rule itself (`calc_damage`, `accuracy_check`, `tick_status`); a
+rule whose 1v1 form took the active-slot `BattleState` is stated once in `tactics/`
+(`status_tick_damage`, `status_blocks_turn`, `status_of`), where tests pin it to literal expected
+values. `ARCHITECTURE.md` ("game-core: the rule layer") lists the module's contents, and the
+decision and what it rules out are in `docs/DECISIONS.md` ("Battles run on one engine at a time;
+the tactical cutover was a flip, not a toggle").
 
-Every count and caller in this file is measured at commit `485e8bca`, except the test counts in
-"The tests", which each slice that removes tests brings in line. "Production" is
-Rust outside test files and outside `#[cfg(test)]` items, in `game-core/src`,
-`server-module/src`, `client-wasm/src` and `sim-harness`. Callers are the union of both code
-graphs and a whole-word search of every tracked file.
+The extractions this file planned have all landed: every 1v1 item that only its own tests called
+is removed, with those tests. One thing is left here. The entry-ability and weather rules took
+the 1v1 active-slot state, which the grid has no equivalent of, so they were removed and not
+carried, and the section below records the values they produced. The tactical depth waves build
+their rules from it.
 
-## Rules
-
-1. **`combat/` holds two things.** A type stored in a table (`Battle.state`, a content row),
-   and a rule a production path calls. An item that only its own tests call is removed with
-   those tests.
-2. **A carried rule is called, not copied.** The tactical engine calls `calc_damage`,
-   `accuracy_check` and `tick_status` themselves. Where a rule's signature takes the 1v1
-   `BattleState`, the engine states the rule once in `tactics/` (`status_tick_damage`,
-   `status_blocks_turn`, `status_of`) and tests pin that statement to literal expected values.
-3. **No 1v1 rule stays as the source for a later wave.** The entry-ability and weather
-   functions took the 1v1 active-slot `BattleState`, which the grid has no equivalent of, so
-   the tactical depth waves could not call them. The values they produced are in "Values the
-   removed weather and ability rules produce" below, and the wave's first test asserts those
-   literals. `calc_damage` keeps its `weather` parameter: the Rain and Sun attack modifier is
-   already carried, and the weather wave passes `Some` where the pipeline passes `None`.
-4. **A removed test names what protects the behaviour.** A test family that drives a function
-   with no production caller is removed with that function, and the function is its reason. A
-   family that also asserts a carried rule names the surviving test, by path and name, that
-   fails when the rule breaks. A test that executes no product function is not a check: it is
-   removed for that reason and needs no survivor.
-5. **Stored types change additively.** No extraction renames, reorders or drops a field or
-   variant of `BattleState`, `BattleSide`, `BattleMonster`, `BattleOutcome`, `StatusEffect`,
-   `WeatherEffect` or `StatusKind`. `StatusKind`, `StatusEffect` and the types
-   beside them also stay in `combat/ability.rs` and `combat/types.rs`, for one reason: a test
-   in `game-core/src/content.rs` reads those two files as text. A slice that replaces that test
-   with one that executes lifts the limit.
-
-## Every `pub` item
-
-The classes: **stored** (a type in a table column), **carried** (a rule or type a production
-path outside `combat/` uses, or one a carried rule calls), **unreached** (no production
-caller). No item is classed "source for a deferred wave" (rule 3).
-"Line" is the extraction, under "Extractions, in order", that removes the item.
-
-### `combat/types.rs`
-
-| Item | Class | Production use, or the line that removes it |
-|---|---|---|
-| `StatusEffect` | stored | `BattleMonster.status`; `tactics/` unit status |
-| `BattleMonster` | stored | `Battle.state`; `tactics/resolve.rs` builds one per `calc_damage` call |
-| `BattleMonster::is_fainted` | carried | `server-module` `apply_faint_penalties`, `write_back_battle_results`, `pay_ledger` |
-| `BattleSide` | stored | `Battle.state` |
-| `BattleSide::with_lead` | carried | `server-module` `start_wild_tactical`, `start_pvp_tactical` |
-| `BattleSide::active_monster` | carried | `server-module` `write_back_battle_results` |
-| `BattleOutcome` | stored | `Battle.state`; `tactics/`, `server-module`, `client-wasm` |
-| `BattleState` | stored | `Battle.state` (`server-module/src/schema.rs`) |
-| `SideId` | carried | `pvp_forfeit_outcome`; `server-module` |
-| `Effectiveness` | carried | `calc_damage`'s result; `tactics/events.rs`, `client-wasm` |
-| `BattleEvent` | carried | the type `tick_status` returns; `run_upkeep` discards it; line 7. The server's `battle_event` row type has the same name and is another type |
-
-### `combat/damage.rs`, `combat/type_chart.rs`, `combat/xp.rs`, `combat/pvp.rs`
-
-| Item | Class | Production use, or the line that removes it |
-|---|---|---|
-| `calc_damage` | carried | `tactics/resolve.rs` `damage_pipeline`, `tactics/content.rs` `dmg_ref` |
-| `accuracy_check` | carried | `tactics/resolve.rs` `damage_pipeline`, `client-wasm` `forecast_of` |
-| `TypeChart`, `TypeChart::new`, `TypeChart::effectiveness` | carried | `tactics/`, `server-module/src/tactics.rs`, `client-wasm` |
-| `TypeChart::classify` | carried | `calc_damage` |
-| `base_stat_total` | carried | `server-module` `loser_base_stat_total`, `pay_ledger` |
-| `battle_xp_reward` | carried | `tactics/rewards.rs` `on_unit_defeated`, `server-module` `write_back_battle_results` |
-| `apply_xp_gain`, `level_up_healed_hp` | carried | `server-module` `credit_monster` |
-| `pvp_forfeit_outcome` | carried | `server-module` `apply_pvp_forfeit`, `opponent_wins`, `battle_with_forced_terminal` |
-| `CHALLENGE_TTL_MS`, `is_challenge_stale` | carried | `server-module/src/pvp.rs` |
-
-### `combat/status.rs`
-
-| Item | Class | Production use, or the line that removes it |
-|---|---|---|
-| `tick_status` | carried | `tactics/upkeep.rs` `run_upkeep`; line 7 narrows its signature |
-| `BattleStatusStore`, `BattleStatusStore::new` | carried | `run_upkeep` builds a one-slot store to call `tick_status`; line 7 |
-| `StatusVariance` | carried | `run_upkeep` fills it to pass one thaw roll; line 7 |
-| `pub use super::types::StatusEffect` | unreached | line 7. Only `combat/status_tests.rs` imports `combat::status::StatusEffect`, in four `use` items that line 7 points at `combat::types` |
-
-### `combat/ability.rs`, `combat/weather.rs`
-
-| Item | Class | Production use, or the line that removes it |
-|---|---|---|
-| `StatusKind` | stored | `item.cure_status` (`server-module/src/schema.rs`); `SkillDef.applies_status`, `tactics/resolve.rs` |
-| `AbilityEffect` | carried | `AbilityDef.effect`, `validate_abilities` (`game-core/src/content.rs`) |
-| `WeatherKind` | carried | `SkillDef.sets_weather`, `validate_content` |
-| `WeatherEffect` | stored | `BattleState.weather`; `calc_damage`'s `weather` parameter |
-| `weather_attack_modifier` | carried | `calc_damage` |
-
-### `combat/mod.rs`
-
-The `pub mod` declarations stay. Each `pub use` in `combat/mod.rs`,
-and the `pub use combat::{…}` in `game-core/src/lib.rs`, loses a name in the line that removes
-the item. The four `#[cfg(test)] pub mod` declarations follow their test files.
-
-## The tests
-
-One section per test file the 1v1 rules have. "Stays" lists the tests no line touches. Each
-other row is a family: the line that removes it, its tests, and the removed function or the
-surviving test (rule 4). The compiler confirms every row: a test that names a removed item
-does not build.
-
-### `combat/battle_core_tests.rs` (21 tests)
-
-Stays (20): `battle_side_active_field_is_u32`,
-`battle_side_active_monster_works_with_u32_active`, `battle_outcome_fled_variant_exists`,
-`battle_outcome_fled_is_not_ongoing`, `battle_state_serde_round_trip_with_u32_active`,
-`m7b_1_double_battle_double_xp_arithmetic`, `m7b_2_owner_change_mid_battle_spec_gap`,
-`m7b_4_flee_outcome_variant_exists`,
-`m7b_5_swap_to_fainted_monster_makes_active_monster_fainted`,
-`m7b_5b_swap_to_out_of_bounds_team_index_panics`,
-`m7b_6_public_battlestate_leaks_opponent_derived_stats`,
-`m7b_7_xp_writeback_must_use_live_db_state_not_snapshot`,
-`m7b_8_turnvariance_out_of_range_damage_roll_produces_wrong_damage`,
-`m7b_11_derived_stats_vs_base_stats_xp_inflation`,
-`r03_xp_reward_sensitive_to_winner_level_stale_read`,
-`r04_write_back_partial_success_xp_granted_but_species_missing`,
-`r09_u32_to_usize_cast_in_active_monster_is_safe_on_64bit`,
-`r11_derived_stats_in_public_battle_table_leak_iv_information`,
-`r13_duplicate_party_monster_id_causes_double_xp_grant`,
-`r15_xp_formula_floor_is_1_not_0_even_for_lopsided_levels`.
-
-| Line | Tests | Removed function, or carried rule and surviving test |
-|---|---|---|
-| 7 | `battle_event_switch_new_active_is_u32` | `BattleEvent` |
-
-### `combat/weather_tests.rs` (8 tests)
-
-All stay: `weather_modifier_rain_boosts_water`, `weather_modifier_rain_nerfs_fire`,
-`weather_modifier_sun_boosts_fire`, `weather_modifier_sun_nerfs_water`,
-`weather_modifier_neutral_is_unchanged`, `rain_boosts_water_damage_known_answer`,
-`sun_nerfs_water_damage_known_answer`,
-`rt_w14_valid_01_validate_content_accepts_every_weather_kind`.
-
-### `combat/ability_tests.rs` (13 tests)
-
-All stay: `ears_13_validate_abilities_rejects_duplicate_id`,
-`ears_14_validate_abilities_rejects_entry_heal_denom_below_2`,
-`ears_15_validate_abilities_rejects_dangling_species_ref`,
-`ears_16_validate_abilities_accepts_valid_data`, `ears_17_parse_abilities_parses_core_ron`,
-`ears_18_load_abilities_returns_three_items`,
-`ears_19_species_ability_field_defaults_to_none`,
-`rt_a14_01_sync_content_inner_calls_validate_abilities`,
-`content_flameling_has_flame_body_ability`, `content_sproutlet_has_regeneration_ability`,
-`content_tidalin_has_no_ability`, `content_driven_ability_store_resolves_flame_body`,
-`content_driven_ability_store_resolves_regeneration`.
-
-### `combat/status_tests.rs` (21 tests)
-
-Stays (9): `m14a_status_effect_match_is_exhaustive`,
-`m14b_battle_monster_with_status_serde_round_trip`,
-`m14b_battle_monster_status_field_defaults_to_none`,
-`m14b_serde_default_allows_missing_status_field`,
-`m14b_battle_state_with_status_field_serde_round_trip`,
-`skill_def_applies_status_field_defaults_to_none`,
-`skill_def_applies_status_field_parses_some_burn`,
-`item_def_cure_status_field_defaults_to_none`, `item_def_cure_status_field_parses_some_poison`.
-
-| Line | Tests | Removed function, or carried rule and surviving test |
-|---|---|---|
-| 7 | `m14a_sleep_turns_decrement_each_tick`, `m14a_sleep_cures_when_turns_reach_zero`, `m14a_freeze_thaws_when_roll_ge_80`, `m14a_freeze_persists_when_roll_lt_80`, `rt_s14_02_sleep_zero_turns_remaining_cures_without_underflow` | Stay. Line 7 changes each call to the one-status `tick_status` and keeps each assertion on the status after the tick. Their `StatusCured` event assertions go with `BattleEvent`: no production path reads the event |
-| 7 | `m14b_sleep_cure_on_bench_slot_carries_correct_slot_index`, `m14b_sleep_cure_on_active_slot_carries_slot_zero`, `m14b_freeze_thaw_on_bench_slot_carries_correct_slot_index`, `rt_s14_01_bench_slot_status_cure_carries_correct_slot_index` | `BattleStatusStore` (no production path reads a slot index). The carried part, Sleep counts down and Freeze thaws at 80: the five tests of the row above and `tactics/upkeep_tests.rs` `sleep_counts_down_and_cures_at_one_or_zero_turns_left_bt2_7`, `freeze_thaws_on_a_roll_of_eighty_but_not_seventy_nine_bt2_7` |
-| 7 | `m14b_status_cured_carries_slot_field`, `m14b_status_cured_variant_structure_is_exhaustive`, `status_applied_event_exists` | `BattleEvent` |
-
-### `monster/battle_redteam_tests.rs` (7 tests)
-
-One row per test. **Carried** means the test executes a function that stays, and the test
-stays.
-
-| Test | Disposition |
-|---|---|
-| `f1_damage_chain_order_matters_stab_plus_neutral` | Carried: `calc_damage` (STAB before type before variance). Stays |
-| `f5_xp_gain_at_level_100_must_noop` | Carried: `xp_for_level`, `level_for_xp`. Stays |
-| `f8_type_chart_empty_all_neutral` | Carried: `load_type_chart`. Stays |
-| `f8_validate_content_accepts_illegal_effectiveness` | Carried: `validate_content`. Stays |
-| `f9_validate_content_accepts_zero_power_skill` | Carried: `validate_content`. Stays |
-| `f12_extreme_defense_debuff_approaches_zero` | Carried: `derive_stats`. Stays |
-| `f13_multilevel_jump_xp_math` | Carried: `xp_for_level`, `level_for_xp`. Stays |
-
-### Test modules inside `combat/` product files
-
-| File | Tests | What happens |
-|---|---|---|
-| `types.rs` | 14 | Line 7: `battle_event_*_serde_round_trip` (2). The other 12 stay |
-| `pvp.rs` | 10 | all stay |
-| `damage.rs`, `xp.rs`, `type_chart.rs` | 14, 12, 15 | all stay |
-
-## Gates and pins that name a removed function
-
-| Where | What names it | Line |
-|---|---|---|
-| `game-core/src/content.rs` (test module) | `include_str!("combat/ability.rs")` and `include_str!("combat/types.rs")`: a ban on `serde(skip)` in the files that define `StatusKind` and `StatusEffect` | Stays valid: both files stay and keep those types (rule 5) |
-| `ARCHITECTURE.md` | The `combat` row of the module table and the sentence that names `StatusVariance` among the pre-rolled values | 7 |
-| Module and item docs in `combat/mod.rs`, `ability.rs`, `status.rs`, `types.rs` and `tactics/upkeep.rs` | Text that names a removed item | 7 |
-
-The mutation gate does not block any line. With every test that reaches the pre-turn and
-post-turn status effects, the turn driver with its variance constructors and
-`has_conscious_member`, the swap, failed-recruit and enemy-turn resolvers and the enemy skill
-picker that `485e8bca` holds, filtered out (125 tests), `cargo mutants` over the eight
-`combat/` files that stay tests 216 mutants: 141 caught, 27 unviable, 48 missed, and all 48 are
-in `TurnVariance::from_ctx_random`, `StatusVariance::from_ctx_random` and
-`BattleSide::has_conscious_member`, which `485e8bca` holds and this tree does not.
-With the tests of the entry-ability, weather-chip and active-slot functions filtered out as
-well, all but the nine that name only `StatusKind::matches` or `WeatherEffect::turns_remaining`
-(171 tests), the 75 missed are all in those three functions and in the entry-ability,
-weather-chip and active-slot functions, which this tree does not hold either. No mutant of `calc_damage`, `accuracy_check`,
-`weather_attack_modifier`, `TypeChart`, `tick_status`, `with_lead`, the XP rules or the PvP
-rules depends on a removed test.
-
-## The surviving tests, demonstrated
-
-Each defect below is written into a scratch copy of the tree at `485e8bca` and the tests named
-are run on it, as they stand at that commit. Four tactics tests compare with a 1v1 function
-there: the two that rows 1 and 2 name, and two in `tactics/resolve_tests.rs`. The first three
-rows leave those four out, so they show what the other tests catch without any 1v1 comparison.
-
-| Carried rule | Defect | What fails |
-|---|---|---|
-| Poison and Burn amounts (`tactics/upkeep.rs` `status_tick_damage`) | each of its 7 `cargo mutants` mutants | all 7 caught by `tactics/upkeep_tests.rs` without `status_tick_damage_is_the_carried_dot_for_every_max_hp_bt2_7`; all 7 caught by that test alone |
-| Turn-skip rule (`tactics/queue.rs` `status_blocks_turn`) | each of its 5 mutants | all 5 caught by `tactics/queue_tests.rs` without `status_blocks_turn_matches_the_carried_pre_turn_rule_bt3_5`; all 5 caught by that test alone |
-| When a hit applies a status (`tactics/resolve.rs` `resolve_attack`, `status_of`) | the 6 mutants of the gate and the mapping | 5 caught by `a_status_lands_only_on_a_clean_surviving_hit_bt2_5` alone, 1 unviable; the same by the two `tactics/resolve_tests.rs` tests of the four alone |
-| Sleep counts down, Freeze thaws at 80 (`combat/status.rs` `tick_status`) | each of its 8 mutants | 6 caught by `tactics/upkeep_tests.rs` alone, 2 unviable |
-| The first conscious member leads (`BattleSide::with_lead`) | each of its 3 mutants | 2 caught by the six `with_lead_*` tests in `combat/types.rs` alone, 1 unviable |
-| STAB, then type, then variance (`calc_damage`) | one deferred division in place of the three | 13 fail, among them `combat/damage.rs` `known_answer_fire_vs_plant_level5_power40_var100`, the red-team `f1_damage_chain_order_matters_stab_plus_neutral`, `tactics/golden_tests.rs` `every_bt2_golden_kind_reproduces_its_hand_derived_fixture_values_bt2_5` and `tactics/resolve_tests.rs` `the_pipeline_flanks_then_guards_flooring_each_step_bt2_5` |
-| HP removed never exceeds HP left (`tactics/resolve.rs` `damage_pipeline`) | the `min` dropped and a wrapping subtraction | 21 fail, among them `a_target_results_damage_is_the_hp_actually_removed_bt2_5` and `the_pipeline_never_revives_a_zero_hp_target_bt2_10` |
-| A wild double KO goes to side B (`tactics/outcome.rs` `check_battle_end`) | `SideAWins` in its place | `a_wild_double_wipe_follows_the_fixed_order_ruling_bt2_9`, `a_wild_double_ko_goes_to_side_b_by_the_fixed_order_ruling_bt2_10` |
-| Variance is drawn in `85..=100` (`tactics/resolve.rs` `draw_rolls`) | `80 + draw % 21` | 13 fail, among them `draw_rolls_reads_accuracy_then_variance_and_advances_by_two_bt2_5` and `golden_rolls_are_the_per_target_stream_from_seed_xor_action_seq_bt2_5` |
-| `u64` intermediates in `calc_damage` | the base term computed in wrapping `u32` | **nothing**: all 1,925 `game-core` tests pass. The base term leaves `u32` only for a `power` above 1,560 (the shipped maximum is 70), so this plan adds no test for it |
+Two limits outlive the plan. A stored type (`BattleState`, `BattleSide`, `BattleMonster`,
+`BattleOutcome`, `StatusEffect`, `WeatherEffect`, `StatusKind`) changes additively: no field or
+variant is renamed, reordered or dropped. And `StatusKind` and `StatusEffect` stay in
+`combat/ability.rs` and `combat/types.rs`, because a test in `game-core/src/content.rs` reads
+those two files as text to ban `serde(skip)` in them; a test that executes in its place lifts
+that limit.
 
 ## Values the removed weather and ability rules produce
 
@@ -304,22 +87,3 @@ at 1 or 0 the weather clears. The countdown runs on the setting turn too, so the
 chips at the end of five turns and applies to attacks for the rest of the setting turn and
 the next four. The shipped setters are skills 7 to 10 (Rain Dance, Sunny Slam, Sandblast,
 Hailstrike); `tactics/content.rs` refuses a kit that holds one.
-
-## Extractions, in order
-
-Each is one slice, and the slice for a line deletes that line and that line's rows from the
-tables above. The slice that lands last deletes every section but "Values the removed weather
-and ability rules produce", rewrites this file's opening to say what is left, and takes the
-list of what is being removed out of the decision entry.
-
-- **Order.** Line 7 is the last line and depends on nothing still to land.
-- **Kinds.** A **deletion** removes whole `pub` items with the whole tests that name them; the
-  product code that stays does not change. The **interface change** is line 7.
-- **What a line carries besides its items.** The private helpers, test helpers and imports its
-  deletions leave unused (`cargo clippy --all-targets -D warnings` decides); the `mod`
-  declaration of a deleted file; the `pub use` names in `combat/mod.rs` and `lib.rs`; and
-  every row of "Gates and pins that name a removed function" marked with its number.
-- **Who confirms.** Someone other than the slice's author checks each removed family against
-  "The tests" before the merge.
-
-7. Interface change. `tick_status` becomes `tick_status(status: StatusEffect, freeze_thaw_roll: u8) -> Option<StatusEffect>`, the status after one end-of-round tick, and `run_upkeep` calls it directly. `BattleStatusStore`, `StatusVariance`, `combat::types::BattleEvent` and the `StatusEffect` re-export in `combat/status.rs` go. Test files, edited by a tester: in `combat/status_tests.rs` 5 tests keep their assertions on the status after a tick and lose their event assertions, 7 are removed and four `use` items point at `combat::types`; 1 test goes from `combat/battle_core_tests.rs` and 2 inline from `types.rs`.
