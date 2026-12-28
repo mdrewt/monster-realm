@@ -1,4 +1,5 @@
 import { type ChildProcess, execFileSync } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -9,6 +10,7 @@ import {
   symlinkSync,
 } from 'node:fs';
 import { request as httpRequest } from 'node:http';
+import { createServer as createTlsServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,21 +18,24 @@ import { isDeepStrictEqual } from 'node:util';
 import { _electron, type ElectronApplication, expect, type Page, test } from '@playwright/test';
 import { t } from '../../client/src/ui/i18n/resolver';
 import { navItemId } from '../../client/src/ui/navRender';
+import { STORED_WORLDS_KEY } from '../launcher/src/addressForm';
 import { shellDriver } from './driver';
 import { commandLine, endAll, processesHolding, quit as sharedQuit } from './quit';
 import { writeSteamControl } from './steamRig';
 
-// pad.spec.ts: the Electron app played with a gamepad alone, from the launcher's world list into a
-// world and its main menu, with a gamepad and Steam's on-screen keyboard to name the player and a
-// monster, and with the gamepad alone, no Steam, to name the player on the page's own keyboard. The
-// pad is a fake: an own `navigator.getGamepads` in every page of the app, whose one pad the test
-// sets and clears. Steam is the stand-in of ./steamFake.cjs; its keyboard types nothing, so
-// Playwright's keyboard types what it would. What the presses did is read from the pages, the files
-// under the user-data directory, the world's own host and /proc.
+// pad.spec.ts: the Electron app played with a gamepad, from the launcher into a world and its main
+// menu. A gamepad and Steam's on-screen keyboard name a first world, the player and a monster; the
+// gamepad alone, with no Steam, opens a listed world, types in each text field of the launcher and
+// names the player, on each page's own keyboard. The pad is a fake: an own `navigator.getGamepads`
+// in every page of the app, whose one pad the test sets and clears. Steam is the stand-in of
+// ./steamFake.cjs; its keyboard types nothing, so Playwright's keyboard types what it would. What
+// the presses did is read from the pages, the files under the user-data directory, the world's own
+// host and /proc.
 //
-// The worlds are created in earlier launches, with the keyboard. Every wait polls a predicate with
-// a bound. `afterEach` ends only processes that hold this file's own root, and fails when an app
-// had to be ended by force or left a process. Linux only (/proc).
+// A world a test starts with is created in an earlier launch, with the keyboard. The friend's world
+// that asks for its password is a TLS server in this process with that one answer. Every wait polls
+// a predicate with a bound. `afterEach` ends only processes that hold this file's own root, and
+// fails when an app had to be ended by force or left a process. Linux only (/proc).
 
 test.skip(shellDriver().shell !== 'electron', 'worlds are kept by the Electron app only');
 test.skip(process.platform !== 'linux', 'the processes are read from /proc');
@@ -47,12 +52,20 @@ const PAD_A = 0;
 const PAD_B = 1;
 const PAD_START = 9;
 const PAD_DOWN = 13;
+const PAD_LEFT = 14;
 const PAD_RIGHT = 15;
 const PAD_BUTTONS = 17;
 const PAD_ID = 'mr-fake-pad (STANDARD GAMEPAD)';
 /** The pad acts in the launcher about half a second after the launcher opens: this many animation
  *  frames are past that. */
 const LAUNCHER_PAD_ACTS_FRAMES = 40;
+
+/** The launcher's text fields. */
+const NEW_WORLD = 'input[data-new-world]';
+const SERVER_URI = 'input[data-field="uri"]';
+const SERVER_DB = 'input[data-field="db"]';
+const SERVER_PASSWORD = 'input[data-field="password"]';
+const FRIENDS_PASSWORD = 'input[data-password]';
 
 /** How long the app may take to show a window. */
 const WINDOW_MS = 45_000;
@@ -73,9 +86,12 @@ interface RunningApp {
   readonly userDataDir: string;
   readonly app: ElectronApplication;
   readonly main: ChildProcess;
+  /** What the app has written to stdout and stderr, and its pages to their consoles. */
+  readonly output: () => string;
 }
 
 interface WorldState {
+  readonly name: string;
   readonly lastPlayed: number | null;
   readonly player?: string;
 }
@@ -186,7 +202,15 @@ async function startApp(userDataDir: string, steam?: string): Promise<RunningApp
       ? { args }
       : { args: ['-r', STEAM_FAKE, ...args], env: { ...process.env, MR_E2E_STEAM: steam } },
   );
-  const running = { userDataDir, app, main: app.process() };
+  const main = app.process();
+  let text = '';
+  const keep = (chunk: unknown): void => {
+    text += String(chunk);
+  };
+  main.stdout?.on('data', keep);
+  main.stderr?.on('data', keep);
+  app.context().on('console', (message) => keep(`${message.text()}\n`));
+  const running = { userDataDir, app, main, output: () => text };
   launched.push(running);
   return running;
 }
@@ -248,30 +272,45 @@ async function gameOpens(running: RunningApp, launcher: Page): Promise<Page> {
   return game;
 }
 
+/** The one world on disk that is not in `before`. */
+function newWorld(userDataDir: string, before: readonly string[]): CreatedWorld {
+  const [id, ...others] = worldsOnDisk(userDataDir).filter((n) => !before.includes(n));
+  if (id === undefined || others.length > 0) throw new Error('not one world directory was made');
+  const dir = join(worldsRoot(userDataDir), id);
+  return { id, name: readState({ dir }).name, dir, data: join(dir, 'data') };
+}
+
+async function expectAdmitted(world: CreatedWorld): Promise<void> {
+  await expect
+    .poll(() => readState(world), {
+      message: `${world.name}: the shell admits its player and records it`,
+      timeout: JOIN_MS,
+    })
+    .toMatchObject({ lastPlayed: expect.any(Number), player: expect.any(String) });
+}
+
 /** Create a world with the keyboard in a launch of its own, wait until its player is admitted, and
  *  quit. */
 async function createdEarlier(userDataDir: string, name: string): Promise<CreatedWorld> {
   const running = await startApp(userDataDir);
   const before = worldsOnDisk(userDataDir);
   const launcher = await launcherReady(running);
-  await launcher.locator('input[data-new-world]').focus();
+  await launcher.locator(NEW_WORLD).focus();
   await launcher.keyboard.type(name);
-  // The key closes its own window, so its release may find no page.
+  await enterOpensWorld(launcher);
+  await gameOpens(running, launcher);
+  const world = newWorld(userDataDir, before);
+  await expectAdmitted(world);
+  await quit(running);
+  return world;
+}
+
+/** Press Enter, which opens a world: the key closes its own window, so its release may find no
+ *  page. */
+async function enterOpensWorld(launcher: Page): Promise<void> {
   await launcher.keyboard.press('Enter').catch((error: unknown) => {
     if (!launcher.isClosed()) throw error;
   });
-  await gameOpens(running, launcher);
-  const [id, ...others] = worldsOnDisk(userDataDir).filter((n) => !before.includes(n));
-  if (id === undefined || others.length > 0) throw new Error('not one world directory was made');
-  const dir = join(worldsRoot(userDataDir), id);
-  await expect
-    .poll(() => readState({ dir }), {
-      message: `${name}: the shell admits its player and records it`,
-      timeout: JOIN_MS,
-    })
-    .toMatchObject({ lastPlayed: expect.any(Number), player: expect.any(String) });
-  await quit(running);
-  return { id, name, dir, data: join(dir, 'data') };
 }
 
 // --- The fake pad -----------------------------------------------------------------------------
@@ -387,6 +426,17 @@ async function expectHolds<T>(read: () => Promise<T>, wanted: T, message: string
   expect<unknown>(seen, message).toEqual(wanted);
 }
 
+/** The world is drawn, its player on file has joined it, and nothing is over it. */
+async function expectWorldClear(game: Page, world: CreatedWorld): Promise<void> {
+  await expect(game.locator('canvas.mr-world-canvas'), 'the world is drawn').toBeVisible({
+    timeout: JOIN_MS,
+  });
+  await expect
+    .poll(() => joinedPlayers(world), { message: 'the page joins the world', timeout: JOIN_MS })
+    .toContain(readState(world).player ?? 'no player on file');
+  await expectHolds(() => framesShown(game), [], 'no menu, screen or sheet is over the world');
+}
+
 /** The id of the row under the cursor of the list `frame`, or null while it shows no cursor. */
 const cursorOf = (game: Page, frame: string): Promise<string | null> =>
   game.evaluate<string | null>(
@@ -436,11 +486,11 @@ function keyboardCalls(steam: string): KeyboardCall[] {
   return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as KeyboardCall[]) : [];
 }
 
-/** The call for a single-line keyboard over the field `id`, in the page's device pixels. */
-const callOver = (game: Page, id: string): Promise<KeyboardCall> =>
-  game.evaluate((fieldId) => {
-    const field = document.getElementById(fieldId);
-    if (field === null) throw new Error(`no field ${fieldId}`);
+/** The call for a single-line keyboard over the field `selector`, in the page's device pixels. */
+const callOver = (page: Page, selector: string): Promise<KeyboardCall> =>
+  page.evaluate((wanted) => {
+    const field = document.querySelector(wanted);
+    if (field === null) throw new Error(`no field ${wanted}`);
     const { x, y, width, height } = field.getBoundingClientRect();
     const pixels = (css: number): number => Math.round(css * devicePixelRatio);
     return {
@@ -450,18 +500,30 @@ const callOver = (game: Page, id: string): Promise<KeyboardCall> =>
       width: pixels(width),
       height: pixels(height),
     };
-  }, id);
+  }, selector);
 
-const focusedId = (game: Page): Promise<string | null> =>
-  game.evaluate(() => document.activeElement?.id ?? null);
+/** `selector` when the focused element matches it, else that element's own tag. */
+const focusOf = (page: Page, selector: string): Promise<string> =>
+  page.evaluate((wanted) => {
+    const focused = document.activeElement;
+    if (focused === null) return 'nothing';
+    return focused.matches(wanted) ? wanted : (focused.cloneNode(false) as Element).outerHTML;
+  }, selector);
 
-async function expectFieldFocused(game: Page, id: string, message: string): Promise<void> {
-  await expect.poll(() => focusedId(game), { message, timeout: PRESS_MS }).toBe(id);
+async function expectFieldFocused(
+  page: Page,
+  selector: string,
+  message: string,
+  timeout = PRESS_MS,
+): Promise<void> {
+  await expect.poll(() => focusOf(page, selector), { message, timeout }).toBe(selector);
 }
 
-/** What the game page's bridge answers `overlayOpen()` with. */
-const overlayAnswer = (game: Page): Promise<unknown> =>
-  game.evaluate<unknown>('globalThis.__MR_SHELL_HOST__?.overlayOpen?.()');
+/** What the bridge of the page, the game's or the launcher's, answers `overlayOpen()` with. */
+const overlayAnswer = (page: Page): Promise<unknown> =>
+  page.evaluate<unknown>(
+    '(globalThis.__MR_SHELL_HOST__ ?? globalThis.__MR_LAUNCHER__)?.overlayOpen?.()',
+  );
 
 async function expectOverlay(game: Page, open: boolean, message: string): Promise<void> {
   await expect.poll(() => overlayAnswer(game), { message, timeout: PRESS_MS }).toBe(open);
@@ -498,10 +560,14 @@ const readKeys = (game: Page): Promise<KeysSeen> =>
   });
 
 /** Walk the keyboard's cursor to `key` on the pad, Down to its row and Right to its place, and
- *  press A on it. */
+ *  press A on it. A key of the other page of keys is reached through the key that switches. */
 async function padTypes(game: Page, key: string): Promise<void> {
   const place = (at: KeysSeen): string => `${at.row},${at.col}`;
   let at = await readKeys(game);
+  if (key !== 'page' && !at.rows.some((keys) => keys.includes(key))) {
+    await padTypes(game, 'page');
+    at = await readKeys(game);
+  }
   const limit = at.rows.length + Math.max(...at.rows.map((keys) => keys.length));
   for (let presses = 0; at.rows[at.row]?.[at.col] !== key; presses += 1) {
     if (presses >= limit) throw new Error(`${key}: not reached in ${limit} presses`);
@@ -516,6 +582,123 @@ async function padTypes(game: Page, key: string): Promise<void> {
     at = await readKeys(game);
   }
   await padPress(game, PAD_A);
+}
+
+// --- The launcher's fields ----------------------------------------------------------------------
+
+/** Press Right on the pad until the focus is on `selector`, once through the page's controls at
+ *  most. */
+async function padRightTo(launcher: Page, selector: string): Promise<void> {
+  const limit = await launcher.locator('button, input, select, textarea').count();
+  let at = await focusOf(launcher, selector);
+  for (let presses = 0; at !== selector && presses < limit; presses += 1) {
+    const from = at;
+    await padPress(launcher, PAD_RIGHT);
+    await expect
+      .poll(() => focusOf(launcher, selector), {
+        message: `Right on the pad moves the focus from ${from}`,
+        timeout: PRESS_MS,
+      })
+      .not.toBe(from);
+    at = await focusOf(launcher, selector);
+  }
+  expect(at, `the focus is on ${selector}`).toBe(selector);
+}
+
+/** Open the launcher's own keyboard with A on the focused field `selector` and type `text` on it.
+ *  The keyboard is left open. */
+async function padTypesInto(launcher: Page, selector: string, text: string): Promise<void> {
+  await expectFieldFocused(launcher, selector, `the focus is on ${selector}`);
+  const keyboard = launcher.locator('.mr-keys');
+  expect(await keyboard.count(), `${selector}: the focus alone opens no keyboard`).toBe(0);
+  await padPress(launcher, PAD_A);
+  await expect(keyboard, `A on ${selector} opens the page's own keyboard`).toBeVisible({
+    timeout: PRESS_MS,
+  });
+  for (const key of text) await padTypes(launcher, key);
+  await expect(launcher.locator(selector), `${selector} holds what was typed`).toHaveValue(text, {
+    timeout: PRESS_MS,
+  });
+}
+
+/** Close the launcher's own keyboard with B: the launcher stays, with the focus and the text. */
+async function padClosesKeyboard(
+  running: RunningApp,
+  launcher: Page,
+  selector: string,
+  text: string,
+): Promise<void> {
+  await padPress(launcher, PAD_B);
+  await expect(launcher.locator('.mr-keys'), 'B closes the keyboard').toHaveCount(0, {
+    timeout: PRESS_MS,
+  });
+  await twoFrames(launcher);
+  expect(
+    {
+      launchers: pagesAt(running, LAUNCHER_ORIGIN).length,
+      focus: await focusOf(launcher, selector),
+      text: await launcher.locator(selector).inputValue(),
+    },
+    'B closes the keyboard and nothing else',
+  ).toEqual({ launchers: 1, focus: selector, text });
+}
+
+type KeyCountWindow = Window & { __mrTrustedKeys?: number };
+
+/** Runs in a page before its own scripts: counts the key presses a keyboard makes in it. */
+const countTrustedKeys = (): void => {
+  const holder = window as unknown as KeyCountWindow;
+  let count = 0;
+  holder.__mrTrustedKeys = count;
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (event.isTrusted) count += 1;
+      holder.__mrTrustedKeys = count;
+    },
+    true,
+  );
+};
+
+interface AskingDoor {
+  readonly uri: string;
+  /** The pin an invite to it carries. */
+  readonly fingerprint: string;
+  close(): Promise<void>;
+}
+
+/** A friend's server on loopback whose door answers every knock that it needs the password. */
+async function startAskingDoor(): Promise<AskingDoor> {
+  // Loaded here, so a missing module fails this test alone and never a run of the other shell.
+  const { certificateFingerprint, selfSignedCertificate } = await import(
+    '../electron/src/worldCert'
+  );
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const key = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+  const cert = selfSignedCertificate(key);
+  const fingerprint = certificateFingerprint(cert);
+  if (fingerprint === undefined) throw new Error('the certificate has no fingerprint');
+  const server = createTlsServer({ key, cert }, (request, response) => {
+    request.resume();
+    const knocked = request.method === 'POST' && request.url === '/v1/door';
+    response.writeHead(knocked ? 401 : 500, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({ error: knocked ? 'password-required' : 'not a door' }));
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const at = server.address();
+  if (typeof at !== 'object' || at === null) throw new Error('no port was assigned');
+  return {
+    uri: `wss://127.0.0.1:${at.port}`,
+    fingerprint,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      }),
+  };
 }
 
 // --- Hooks ------------------------------------------------------------------------------------
@@ -633,19 +816,13 @@ test("A on the pad asks for Steam's keyboard over the Name field and over a mons
 
   const game = await gameOpens(running, launcher);
   await padReady(game);
-  await expect(game.locator('canvas.mr-world-canvas'), 'the world is drawn').toBeVisible({
-    timeout: JOIN_MS,
-  });
-  await expect
-    .poll(() => joinedPlayers(world), { message: 'the page joins the world', timeout: JOIN_MS })
-    .toContain(readState(world).player ?? 'no player on file');
-  await expectHolds(() => framesShown(game), [], 'no menu, screen or sheet is over the world');
+  await expectWorldClear(game, world);
 
   // The name.
   await padPress(game, PAD_START);
   await padDownTo(game, 'menu', 'profile');
   await padPress(game, PAD_A);
-  await expectFieldFocused(game, 'rename-input', 'Profile opens with the focus on Name');
+  await expectFieldFocused(game, '#rename-input', 'Profile opens with the focus on Name');
   await expectHolds(
     async () => keyboardCalls(steam),
     [],
@@ -659,7 +836,7 @@ test("A on the pad asks for Steam's keyboard over the Name field and over a mons
       timeout: PRESS_MS,
     })
     .toBe(1);
-  const overName = await callOver(game, 'rename-input');
+  const overName = await callOver(game, '#rename-input');
   expect(keyboardCalls(steam), 'the one call is over the Name field').toEqual([overName]);
   await expectOverlay(game, true, 'the page hears the shown keyboard as an open overlay');
 
@@ -669,10 +846,10 @@ test("A on the pad asks for Steam's keyboard over the Name field and over a mons
     async () => ({
       overlay: await overlayAnswer(game),
       profile: (await framesShown(game)).includes('profile-overlay'),
-      focus: await focusedId(game),
+      focus: await focusOf(game, '#rename-input'),
       typed: await game.locator('#rename-input').inputValue(),
     }),
-    { overlay: true, profile: true, focus: 'rename-input', typed: playerName.slice(0, 1) },
+    { overlay: true, profile: true, focus: '#rename-input', typed: playerName.slice(0, 1) },
     'after a typed key the pad still does nothing in the page',
   );
   await game.keyboard.type(playerName.slice(1));
@@ -705,7 +882,7 @@ test("A on the pad asks for Steam's keyboard over the Name field and over a mons
   expect(keyboardCalls(steam), 'nothing asked on the way').toEqual([overName]);
 
   await padPress(game, PAD_A);
-  await expectFieldFocused(game, 'monsters-nickname-input', 'Nickname opens its field focused');
+  await expectFieldFocused(game, '#monsters-nickname-input', 'Nickname opens its field focused');
   await expect
     .poll(() => keyboardCalls(steam).length, {
       message: "opening the nickname field asks for Steam's keyboard",
@@ -714,7 +891,7 @@ test("A on the pad asks for Steam's keyboard over the Name field and over a mons
     .toBe(2);
   expect(keyboardCalls(steam), 'the second call is over the nickname field').toEqual([
     overName,
-    await callOver(game, 'monsters-nickname-input'),
+    await callOver(game, '#monsters-nickname-input'),
   ]);
   await expectOverlay(game, true, 'the page hears the second keyboard as an open overlay');
   await game.keyboard.type(nickname);
@@ -748,18 +925,12 @@ test("with no Steam, A on the pad over the Name field opens the page's own keybo
 
   const game = await gameOpens(running, launcher);
   await padReady(game);
-  await expect(game.locator('canvas.mr-world-canvas'), 'the world is drawn').toBeVisible({
-    timeout: JOIN_MS,
-  });
-  await expect
-    .poll(() => joinedPlayers(world), { message: 'the page joins the world', timeout: JOIN_MS })
-    .toContain(readState(world).player ?? 'no player on file');
-  await expectHolds(() => framesShown(game), [], 'no menu, screen or sheet is over the world');
+  await expectWorldClear(game, world);
 
   await padPress(game, PAD_START);
   await padDownTo(game, 'menu', 'profile');
   await padPress(game, PAD_A);
-  await expectFieldFocused(game, 'rename-input', 'Profile opens with the focus on Name');
+  await expectFieldFocused(game, '#rename-input', 'Profile opens with the focus on Name');
   const keyboard = game.locator('.mr-keys');
   expect(await keyboard.count(), 'the focus alone opens no keyboard').toBe(0);
 
@@ -781,4 +952,201 @@ test("with no Steam, A on the pad over the Name field opens the page's own keybo
     })
     .toEqual([[playerName]]);
   expect(await framesShown(game), 'Profile is still open').toContain('profile-overlay');
+});
+
+test("with no world yet, A on the pad asks for Steam's keyboard over the new world's name in the launcher, and what it types makes the world, which Start finds at its main menu [sws-8.3]", async () => {
+  test.setTimeout(420_000);
+  const worldName = 'Marlow Fen';
+  const zoom = 1.25;
+  const userDataDir = mkdtempSync(join(testRoot(), 'app-'));
+  const steam = join(mkdtempSync(join(testRoot(), 'steam-')), 'control.json');
+  setKeyboard(steam, true);
+
+  // The keys of this test are only what Steam's keyboard would type.
+  const running = await startApp(userDataDir, steam);
+  await running.app.context().addInitScript(fakePadScript, FAKE_PAD);
+  const launcher = await launcherReady(running);
+  // The launcher's own scale, so a call at any other scale is over another rectangle.
+  const unzoomed = await launcher.evaluate(() => devicePixelRatio);
+  await running.app.evaluate(({ BrowserWindow }, by) => {
+    for (const { webContents } of BrowserWindow.getAllWindows()) {
+      webContents.setZoomFactor(webContents.getZoomFactor() * by);
+    }
+  }, zoom);
+  await expect
+    .poll(() => launcher.evaluate(() => devicePixelRatio), {
+      message: 'the launcher is zoomed',
+      timeout: PRESS_MS,
+    })
+    .toBeCloseTo(unzoomed * zoom, 3);
+  await padReady(launcher);
+  await frames(launcher, LAUNCHER_PAD_ACTS_FRAMES);
+
+  await expectFieldFocused(launcher, SERVER_URI, 'the launcher opens on the address');
+  await padPress(launcher, PAD_LEFT);
+  await padPress(launcher, PAD_LEFT);
+  await expectFieldFocused(launcher, NEW_WORLD, "Left twice reaches the new world's name");
+  expect(keyboardCalls(steam), 'the focus arriving there asks for no keyboard').toEqual([]);
+
+  await padPress(launcher, PAD_A);
+  await expect
+    .poll(() => keyboardCalls(steam).length, {
+      message: "A on the new world's name asks for Steam's keyboard",
+      timeout: PRESS_MS,
+    })
+    .toBe(1);
+  expect(keyboardCalls(steam), 'the one call is over that field').toEqual([
+    await callOver(launcher, NEW_WORLD),
+  ]);
+  await expectOverlay(launcher, true, 'the launcher hears the shown keyboard as an open overlay');
+
+  await launcher.keyboard.type(worldName.slice(0, 1));
+  await padPress(launcher, PAD_B);
+  await expectHolds(
+    async () => ({
+      launchers: pagesAt(running, LAUNCHER_ORIGIN).length,
+      overlay: await overlayAnswer(launcher),
+      focus: await focusOf(launcher, NEW_WORLD),
+      typed: await launcher.locator(NEW_WORLD).inputValue(),
+      ownKeyboards: await launcher.locator('.mr-keys').count(),
+    }),
+    {
+      launchers: 1,
+      overlay: true,
+      focus: NEW_WORLD,
+      typed: worldName.slice(0, 1),
+      ownKeyboards: 0,
+    },
+    'after a typed key the pad still does nothing in the launcher',
+  );
+  await launcher.keyboard.type(worldName.slice(1));
+  await enterOpensWorld(launcher);
+  setKeyboard(steam, false);
+
+  const game = await gameOpens(running, launcher);
+  const world = newWorld(userDataDir, []);
+  expect(world.name, 'the world has the typed name').toBe(worldName);
+  await expectOverlay(game, false, 'no overlay is over the game');
+  await padReady(game);
+  await expectAdmitted(world);
+  await expectWorldClear(game, world);
+
+  await padPress(game, PAD_START);
+  await expect
+    .poll(() => framesShown(game), { message: 'Start opens the main menu', timeout: PRESS_MS })
+    .toEqual(['menu-overlay']);
+  await expect(game.locator('#menu-overlay .mr-frame-title'), "the menu's title").toHaveText(
+    t('menu.title'),
+  );
+});
+
+test("with no Steam and no key pressed, the pad types in each text field of the launcher on the launcher's own keyboard, and makes a world [sws-8.4]", async () => {
+  test.setTimeout(420_000);
+  // Characters near q, and in each password one from the page of symbols.
+  const friendsPassword = 'qw?,';
+  const uri = 'qwe';
+  const db = 'ert';
+  const serverPassword = 'qas?';
+  const worldName = 'wert';
+  const userDataDir = mkdtempSync(join(testRoot(), 'app-'));
+  const first = await createdEarlier(userDataDir, 'Fern Hollow');
+
+  const door = await startAskingDoor();
+  try {
+    // From here on the fake pad is the only input.
+    const running = await startApp(userDataDir);
+    await running.app.context().addInitScript(fakePadScript, FAKE_PAD);
+    await running.app.context().addInitScript(countTrustedKeys);
+    const launcher = await launcherReady(running);
+    await launcher.evaluate(({ key, value }) => localStorage.setItem(key, value), {
+      key: STORED_WORLDS_KEY,
+      value: JSON.stringify([{ uri: door.uri, db: 'fern', fingerprint: door.fingerprint }]),
+    });
+    await launcher.reload();
+    await launcherReady(running);
+    await expectFocusOn(launcher, first, 'the list appears');
+    await padReady(launcher);
+    await frames(launcher, LAUNCHER_PAD_ACTS_FRAMES);
+
+    // The password for friends.
+    await padRightTo(launcher, `button[data-friends="${first.id}"]`);
+    await padPress(launcher, PAD_A);
+    const forFriends = launcher.locator(FRIENDS_PASSWORD);
+    await expect(forFriends, 'Friends opens its panel').toBeVisible({ timeout: PRESS_MS });
+    await padRightTo(launcher, FRIENDS_PASSWORD);
+    await padTypesInto(launcher, FRIENDS_PASSWORD, friendsPassword);
+    await padClosesKeyboard(running, launcher, FRIENDS_PASSWORD, friendsPassword);
+    await expect(forFriends, 'its text is masked').toHaveAttribute('type', 'password');
+    await padRightTo(launcher, 'button[data-action="back"]');
+    await padPress(launcher, PAD_A);
+    await expect(launcher.locator(NEW_WORLD), 'Back shows the start page').toBeVisible({
+      timeout: PRESS_MS,
+    });
+
+    // The address.
+    await padRightTo(launcher, SERVER_URI);
+    await padTypesInto(launcher, SERVER_URI, uri);
+    await padClosesKeyboard(running, launcher, SERVER_URI, uri);
+    await padRightTo(launcher, SERVER_DB);
+    await padTypesInto(launcher, SERVER_DB, db);
+    await padClosesKeyboard(running, launcher, SERVER_DB, db);
+
+    // The server's password: typing an address takes its field away, so it comes after them.
+    await padRightTo(launcher, 'button[data-stored]');
+    await padPress(launcher, PAD_A);
+    await expectFieldFocused(
+      launcher,
+      SERVER_PASSWORD,
+      'the stored world asks for its password',
+      JOIN_MS,
+    );
+    await padTypesInto(launcher, SERVER_PASSWORD, serverPassword);
+    await padClosesKeyboard(running, launcher, SERVER_PASSWORD, serverPassword);
+    await expect(launcher.locator(SERVER_PASSWORD), 'its text is masked').toHaveAttribute(
+      'type',
+      'password',
+    );
+
+    // The new world's name.
+    await padRightTo(launcher, NEW_WORLD);
+    await padTypesInto(launcher, NEW_WORLD, worldName);
+    expect(
+      {
+        uri: await launcher.locator(SERVER_URI).inputValue(),
+        db: await launcher.locator(SERVER_DB).inputValue(),
+        password: await launcher.locator(SERVER_PASSWORD).inputValue(),
+        name: await launcher.locator(NEW_WORLD).inputValue(),
+      },
+      'each field of the start page holds what was typed in it',
+    ).toEqual({ uri, db, password: serverPassword, name: worldName });
+    expect(
+      await launcher.evaluate(() => (window as unknown as KeyCountWindow).__mrTrustedKeys),
+      'no key of a keyboard reached the launcher',
+    ).toBe(0);
+
+    // What the last check reads does hold what a page and the app say.
+    await launcher.evaluate(() => console.info('mr-e2e-page-said'));
+    await running.app.evaluate(() => console.error('mr-e2e-app-said'));
+    for (const said of ['mr-e2e-page-said', 'mr-e2e-app-said']) {
+      await expect
+        .poll(running.output, { message: `the output holds ${said}`, timeout: PRESS_MS })
+        .toContain(said);
+    }
+
+    await padPress(launcher, PAD_START);
+    const game = await gameOpens(running, launcher);
+    const made = newWorld(userDataDir, [first.id]);
+    expect(made.name, 'the new world has the typed name').toBe(worldName);
+    expect(processesHolding(made.data), "the new world's host runs").toHaveLength(1);
+    expect(processesHolding(first.data), 'the first world has no host').toEqual([]);
+    await expect(game.locator('canvas.mr-world-canvas'), 'the world is drawn').toBeVisible({
+      timeout: JOIN_MS,
+    });
+
+    for (const password of [friendsPassword, serverPassword]) {
+      expect(running.output(), 'no password is in the output of the app').not.toContain(password);
+    }
+  } finally {
+    await door.close();
+  }
 });
