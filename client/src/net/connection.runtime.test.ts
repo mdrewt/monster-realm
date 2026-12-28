@@ -3255,6 +3255,83 @@ describe('connect(): every reconnect attempt ends, and a starting attempt supers
     expect(H.builds, 'continueAnonymously builds').toHaveLength(1);
   });
 
+  // --- attempts share the credential ask in flight -------------------------------------------
+
+  it('two reconnectNow from a parked session-expired make one credential ask, and its token builds once [rb-180 C1.1]', async () => {
+    const settleRenewal = wdDeferredRenewals();
+    const { handle } = await wdStart();
+    settleRenewal[0]({ kind: 'no-session' });
+    await settle();
+    expect(handle.sessionState(), 'precondition: parked on session-expired').toBe('expired');
+    handle.reconnectNow();
+    handle.reconnectNow();
+    await settle();
+    expect(H.renewCalls, 'one ask for the two attempts').toBe(2);
+    settleRenewal[1]({ kind: 'ok', token: 'acct-jwt' });
+    await settle();
+    expect(H.builds.map((b) => b.token)).toEqual(['acct-jwt']);
+  });
+
+  it('an ask that hangs past its attempt`s watchdog is forgotten: the next attempt asks anew, and the old ask settling late builds nothing and leaves the newer ask shared [rb-180 C1.1]', async () => {
+    const settleRenewal = wdDeferredRenewals();
+    const { opts, handle } = await wdStart();
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS);
+    await npExpectNextAttemptAfter(2000, () => H.renewCalls);
+    settleRenewal[0]({ kind: 'ok', token: 'late-jwt' });
+    await settle();
+    expect(H.builds, 'the old ask builds nothing').toHaveLength(0);
+    handle.reconnectNow();
+    handle.reconnectNow();
+    await settle();
+    expect(H.renewCalls, 'both join the newer ask').toBe(2);
+    settleRenewal[1]({ kind: 'ok', token: 'acct-jwt' });
+    await settle();
+    expect(H.builds.map((b) => b.token)).toEqual(['acct-jwt']);
+  });
+
+  it('an attempt that joined a hanging ask forgets it at its own watchdog too: the next attempt asks anew [rb-180 C1.1]', async () => {
+    wdDeferredRenewals();
+    const { opts, handle } = await wdStart();
+    await vi.advanceTimersByTimeAsync(20_000);
+    handle.reconnectNow();
+    await settle();
+    expect(H.renewCalls, 'the second attempt joined the first ask').toBe(1);
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS);
+    await npExpectNextAttemptAfter(2000, () => H.renewCalls);
+  });
+
+  it('a transient-error two attempts share counts once: a parked session-expired stays, the ladder asks again, and that ask`s transient-error shows unreachable [rb-180 C1.1]', async () => {
+    const settleRenewal = wdDeferredRenewals();
+    const { handle } = await wdStart();
+    settleRenewal[0]({ kind: 'no-session' });
+    await settle();
+    handle.reconnectNow();
+    handle.reconnectNow();
+    await settle();
+    expect(H.renewCalls, 'one ask for the two attempts').toBe(2);
+    settleRenewal[1]({ kind: 'transient-error' });
+    await settle();
+    expect(handle.sessionState(), 'one silent answer is not yet unreachable').toBe('expired');
+    await npExpectNextAttemptAfter(2000, () => H.renewCalls);
+    settleRenewal[2]({ kind: 'transient-error' });
+    await settle();
+    expect(handle.sessionState(), 'the second one is').toBe('unreachable');
+  });
+
+  it('the attempt a bfcache restore starts joins the ask still in flight, and its token builds once [rb-180 C1.1]', async () => {
+    const settleRenewal = wdDeferredRenewals();
+    const { opts } = await wdStart();
+    window.dispatchEvent(new Event('pagehide'));
+    lpw4OwnPageShow()(Object.assign(new Event('pageshow'), { persisted: true }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(H.renewCalls, 'one ask for the two attempts').toBe(1);
+    settleRenewal[0]({ kind: 'ok', token: 'acct-jwt' });
+    await settle();
+    expect(H.builds.map((b) => b.token)).toEqual(['acct-jwt']);
+    // The restore disarmed the first attempt's watchdog, so this expiry is the new attempt's.
+    await wdExpectTimeoutAfter(opts, RECONNECT_ATTEMPT_TIMEOUT_MS, npBuild(0));
+  });
+
   it('a protocol refusal ends the attempt: several budgets later there is no timeout, no build, and its socket closed exactly once [rb-154 C1.1]', async () => {
     // WRONG IMPL KILLED: a watchdog left armed by the refusal (a timeout reported on a refused
     // page, its socket closed twice).

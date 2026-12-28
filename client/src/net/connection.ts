@@ -41,6 +41,7 @@ import {
   decideConnectCredential,
   decideShellCredential,
   mayReachOidc,
+  type RenewalOutcome,
   type ShellAccountOutcome,
   type SignInMode,
   shellAccountOutcome,
@@ -398,6 +399,10 @@ export function connect(opts: ConnectionOptions): Connection {
   // (NOT per build/attempt): a per-attempt copy resets on every reconnect and defeats each one.
   let isReturnLegAttempt = false; // set once from the OIDC return leg below; SINGLE-USE (D12)
   let consecutiveTransientErrors = 0; // AUTH_SERVICE_TRANSIENT_THRESHOLD's counter (D17)
+  // The OIDC ask in flight, which every attempt started meanwhile shares: the issuer spends a
+  // refresh token on use and revokes the session when it sees that token again, so a second ask
+  // beside the first would end it. The newest attempt's watchdog forgets an ask that hangs.
+  let pendingRenewal: Promise<RenewalOutcome> | undefined;
   // Set by continueAnonymously(), and kept for the page's life in every mode but `'shell'`, where
   // startSignIn() clears it.
   let forcedAnon = false;
@@ -1572,15 +1577,29 @@ export function connect(opts: ConnectionOptions): Connection {
     if (!attemptGateOpen || oidc === undefined) {
       return { kind: 'anon', token: auth.tokenForNextAttempt() };
     }
-    const outcome = await oidc.renewOrExchange();
-    consecutiveTransientErrors =
-      outcome.kind === 'transient-error' ? consecutiveTransientErrors + 1 : 0;
+    const gen = buildGen;
+    const outcome = await sharedRenewal(oidc);
+    // Only the attempt that acts on a shared answer counts it.
+    if (gen === buildGen) {
+      consecutiveTransientErrors =
+        outcome.kind === 'transient-error' ? consecutiveTransientErrors + 1 : 0;
+    }
     return decideConnectCredential(
       outcome,
       wasEverAuthenticated(globalThis, opts.uri, opts.db),
       consecutiveTransientErrors,
       auth.tokenForNextAttempt(),
     );
+  }
+
+  /** The answer of the OIDC ask in flight, or of a new one. */
+  function sharedRenewal(client: OidcClient): Promise<RenewalOutcome> {
+    if (pendingRenewal !== undefined) return pendingRenewal;
+    const ask = client.renewOrExchange().finally(() => {
+      if (pendingRenewal === ask) pendingRenewal = undefined;
+    });
+    pendingRenewal = ask;
+    return ask;
   }
 
   /** What the desktop shell answers this attempt's ask for the account token. Total: no verb, a
@@ -1622,6 +1641,7 @@ export function connect(opts: ConnectionOptions): Connection {
       // Neither applied nor failed in its budget: the attempt is over. Superseding it first makes
       // anything its credential or its socket reports later a stale event.
       supersede();
+      pendingRenewal = undefined;
       failAttempt();
       opts.onError('connect', 'connection attempt timed out');
     }, RECONNECT_ATTEMPT_TIMEOUT_MS);
