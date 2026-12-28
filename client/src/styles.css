@@ -1152,6 +1152,55 @@
   color: var(--mr-frame-fg);
 }
 
+/* The page's own keyboard for a pad (ui/padKeyboard.ts): a bar across the window, above every frame
+ * and the status line and below the toast. It is laid out in em, and the font is capped by the
+ * window's height, so at any text size it covers less than half the window and a field on one half
+ * can be shown beside it on the other. */
+.mr-keys {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 128;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25em;
+  padding: 0.5em;
+  font: min(1rem, 2.8vh) / 1.6 monospace;
+  color: var(--mr-frame-fg);
+  background: var(--mr-frame-bg);
+  border: var(--mr-border-width) solid var(--mr-frame-border);
+  user-select: none;
+}
+.mr-keys--top {
+  top: 0;
+  bottom: auto;
+}
+.mr-keys-row {
+  display: flex;
+  gap: 0.25em;
+  width: min(48em, 100%);
+}
+.mr-key {
+  flex: 1 1 0;
+  min-width: max-content;
+  text-align: center;
+  white-space: nowrap;
+  cursor: pointer;
+  border: var(--mr-border-thin) solid var(--mr-frame-border);
+  border-radius: 0.1875em;
+}
+.mr-key.is-on {
+  font-weight: bold;
+  text-decoration: underline;
+}
+/* The cursor: the inverted fill of a menu's active row. */
+.mr-key.is-active {
+  color: var(--mr-frame-bg);
+  background: var(--mr-frame-fg);
+}
+
 /*
  * Pointer and touch (ctl-15, input/pointerSource.ts). The world canvas takes every touch gesture
  * (no browser pan or zoom under a long-press); a frame body still scrolls vertically by touch. The

@@ -214,6 +214,23 @@ export const CATALOG_EN: Catalog = Object.freeze({
   // @desc: Keycap label of a controller button with no printed label; {n} is the button's number.
   // One short word plus the number. input/padGlyphs.ts
   'pad.button': (p) => `Button ${p.n}`,
+  // @desc: On the on-screen keyboard a controller types on: what the A button does to the key under
+  // the cursor (it types that key), after the button's glyph. One short word. shell/padTyping.ts
+  'pad.keys.type': 'Type',
+  // @desc: Key of the on-screen keyboard: the next letter is a capital. One short word, as printed
+  // on a keyboard. shell/padTyping.ts
+  'pad.keys.shift': 'Shift',
+  // @desc: Key of the on-screen keyboard: shows the punctuation and symbol keys. One short word.
+  // shell/padTyping.ts
+  'pad.keys.symbols': 'Symbols',
+  // @desc: Key of the on-screen keyboard: goes back from the symbols to the letters. One short word.
+  // shell/padTyping.ts
+  'pad.keys.letters': 'Letters',
+  // @desc: Key of the on-screen keyboard: types a space. One short word. shell/padTyping.ts
+  'pad.keys.space': 'Space',
+  // @desc: Key of the on-screen keyboard: deletes the character before the caret. One short word.
+  // shell/padTyping.ts
+  'pad.keys.delete': 'Delete',
   // @desc: Name of the D-pad Up button in Controls (a row label). One short word.
   // ui/controlsModel.ts
   'controls.button.up': 'Up',
@@ -589,11 +606,12 @@ export const CATALOG_EN: Catalog = Object.freeze({
   // @desc: Heading of the session overlay shown when the sign-in service cannot be reached.
   // sessionModel.ts:127
   'chrome.session.unreachable.title': 'Sign-in service unavailable',
-  // @desc: Body text of the sign-in-unavailable overlay; reassures the player and offers continuing as
-  // a guest meanwhile.
+  // @desc: Body text of the sign-in-unavailable overlay; reassures the player and offers the
+  // overlay's two buttons by name: the quoted labels must match session.retry and
+  // chrome.session.continue. Nothing is retried until the player presses Retry.
   // sessionModel.ts:128
   'chrome.session.unreachable.body':
-    'We could not reach the sign-in service. Your account is safe — the game keeps retrying in the background, or you can continue as a guest for now.',
+    'We could not reach the sign-in service. Your account is safe. Choose Retry to try again, or Continue as guest to play without your account for now.',
   // @desc: Button on the session overlay that starts continuing as a guest (a confirmation step
   // follows). Short, fits a button.
   // sessionModel.ts:130

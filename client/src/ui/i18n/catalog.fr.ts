@@ -220,6 +220,23 @@ export const CATALOG_FR: Catalog = Object.freeze({
   // @desc: Keycap label of a controller button with no printed label; {n} is the button's number.
   // One short word plus the number. input/padGlyphs.ts
   'pad.button': (p) => `Bouton ${p.n}`,
+  // @desc: On the on-screen keyboard a controller types on: what the A button does to the key under
+  // the cursor (it types that key), after the button's glyph. One short word. shell/padTyping.ts
+  'pad.keys.type': 'Saisir',
+  // @desc: Key of the on-screen keyboard: the next letter is a capital. One short word, as printed
+  // on a keyboard. shell/padTyping.ts
+  'pad.keys.shift': 'Maj',
+  // @desc: Key of the on-screen keyboard: shows the punctuation and symbol keys. One short word.
+  // shell/padTyping.ts
+  'pad.keys.symbols': 'Symboles',
+  // @desc: Key of the on-screen keyboard: goes back from the symbols to the letters. One short word.
+  // shell/padTyping.ts
+  'pad.keys.letters': 'Lettres',
+  // @desc: Key of the on-screen keyboard: types a space. One short word. shell/padTyping.ts
+  'pad.keys.space': 'Espace',
+  // @desc: Key of the on-screen keyboard: deletes the character before the caret. One short word.
+  // shell/padTyping.ts
+  'pad.keys.delete': 'Effacer',
   // @desc: Name of the D-pad Up button in Controls (a row label). One short word.
   // ui/controlsModel.ts
   'controls.button.up': 'Haut',
@@ -600,11 +617,12 @@ export const CATALOG_FR: Catalog = Object.freeze({
   // @desc: Heading of the session overlay shown when the sign-in service cannot be reached.
   // sessionModel.ts:127
   'chrome.session.unreachable.title': 'Service de connexion indisponible',
-  // @desc: Body text of the sign-in-unavailable overlay; reassures the player and offers continuing as
-  // a guest meanwhile.
+  // @desc: Body text of the sign-in-unavailable overlay; reassures the player and offers the
+  // overlay's two buttons by name: the quoted labels must match session.retry and
+  // chrome.session.continue. Nothing is retried until the player presses Retry.
   // sessionModel.ts:128
   'chrome.session.unreachable.body':
-    'Impossible de joindre le service de connexion. Votre compte est en sécurité — le jeu réessaie en arrière-plan, ou vous pouvez continuer en tant qu’invité pour l’instant.',
+    'Impossible de joindre le service de connexion. Votre compte est en sécurité. Choisissez « Réessayer » pour une nouvelle tentative, ou « Continuer en tant qu’invité » pour jouer sans votre compte pour l’instant.',
   // @desc: Button on the session overlay that starts continuing as a guest (a confirmation step
   // follows). Short, fits a button.
   // sessionModel.ts:130
