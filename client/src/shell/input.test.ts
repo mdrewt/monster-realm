@@ -2952,6 +2952,40 @@ describe('shell/input: a page with no keyboard to ask for', () => {
     tickRouter(m);
     expect(ops()).toEqual([MOVE_DOWN, MOVE_DOWN]);
   });
+
+  it('in a browser page an A whose routing opens the keyboard and then throws lets go of a direction the pad held: it repeats no more [sws-10.3]', async () => {
+    const m = await freshUnder(BROWSER_DOCUMENT);
+    windowFocus(true);
+    const { askForKeyboard } = await import('./padTyping');
+    const { button, field, ops } = openFieldScreen(m);
+    button.focus();
+    // The screen ask ends the Monsters line first, and an error there surfaces from the poll (the
+    // screen host catches one of the view).
+    let opens = false;
+    const box = {
+      clearOutcome: (): void => {
+        if (!opens) return;
+        opens = false;
+        field.focus();
+        askForKeyboard(field);
+        throw new Error('route failed');
+      },
+    };
+    m.views.mountViews({ boxView: box as unknown as ViewHandles['boxView'] });
+    padFrame(m, padIndex('Down'), true);
+    clock.now += REPEAT_DELAY_MS;
+    tickRouter(m);
+    expect(ops(), 'precondition: the held direction repeats').toEqual([MOVE_DOWN, MOVE_DOWN]);
+    opens = true;
+    expect(() => padFrame(m, padIndex('A'), true)).toThrow('route failed');
+    for (let frame = 0; frame < 3; frame += 1) {
+      clock.now += REPEAT_DELAY_MS;
+      tickRouter(m);
+      m.input.pollPad();
+    }
+    expect(keysShown(), 'the keyboard is open').toBe(true);
+    expect(ops()).toEqual([MOVE_DOWN, MOVE_DOWN]);
+  });
 });
 
 describe('shell/input: what opens the page`s own keyboard', () => {
@@ -3219,6 +3253,33 @@ describe('shell/input: a press while the page`s own keyboard is open', () => {
     expect(m.inputState.lastSource, 'precondition: a key was pressed last').toBe('keys');
     padFrame(m, index, true);
     expect(m.inputState.lastSource).toBe('pad');
+  });
+
+  it.each<{ name: string; index: number }>([
+    { name: 'an accelerator', index: FREE_INDEX },
+    { name: 'a button', index: padIndex('Down') },
+  ])('$name makes the pad the source and clears the hover mark [sws-10.3]', async ({ index }) => {
+    const { m } = await openKeys();
+    const { source, hover } = pointer(m);
+    m.input.mountPointerSource(source);
+    m.inputState.noteInputSource('keys');
+    m.input.pollPad();
+    expect([m.inputState.lastSource, hover()], 'control: no press').toEqual(['keys', true]);
+    padFrame(m, index, true);
+    expect([m.inputState.lastSource, hover()]).toEqual(['pad', false]);
+    expect(keysShown(), 'the keyboard is open').toBe(true);
+  });
+
+  it('a release alone leaves the source and the hover mark; the next press changes both [sws-10.3]', async () => {
+    const { m } = await openKeys();
+    padFrame(m, padIndex('Down'), true);
+    const { source, hover } = pointer(m);
+    m.input.mountPointerSource(source);
+    m.inputState.noteInputSource('keys');
+    padFrame(m, padIndex('Down'), false);
+    expect([m.inputState.lastSource, hover()]).toEqual(['keys', true]);
+    padFrame(m, padIndex('Down'), true);
+    expect([m.inputState.lastSource, hover()], 'control: a press').toEqual(['pad', false]);
   });
 });
 

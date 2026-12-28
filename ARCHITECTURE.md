@@ -2363,7 +2363,8 @@ runs commands and `applyStack` applies stack changes. `ui/overlayRegistry.ts` st
 which overlay may open over which (`canOpen`), its accessibility metadata (`OVERLAY_A11Y`) and
 which are visible. Frames are built from `ui/frame.ts` and `ui/navRender.ts` inside
 `#game-screen`'s frame layer. The hint bar (`ui/hintBarModel.ts`, `ui/hintBar.ts`) is generated
-from the context table, the live bindings and the catalog. How to Play (`ui/helpModel.ts`,
+from the context table, the live bindings and the catalog, and shows no chip while the page's own
+keyboard is open. How to Play (`ui/helpModel.ts`,
 `ui/screens/helpScreen.ts`, `ui/helpView.ts`) is catalog copy: an Introduction, ending in a Report a
 problem row, and an Encyclopedia of the game's terms, whose entries open as the ContextSheet's detail
 variant in the same frame. At

@@ -2874,9 +2874,9 @@ The record: `docs/local-play.md` section 2, "What a pad looks like to the page u
 ## Where Steam draws no keyboard, a pad types on the page's own
 
 **Decision.** A press of A on a focused text field asks Steam for its keyboard first. Where Steam is not
-running, declines or fails, and in a browser, the page opens a keyboard of its own over the field
-(`client/src/ui/padKeyboard.ts`). The two are never drawn together: the answer `busy`, which means Steam's
-may still be up, opens nothing. The page's keyboard edits the field it is open over and leaves the focus
+running, declines, or its call throws, and in a browser, the page opens a keyboard of its own over the field
+(`client/src/ui/padKeyboard.ts`). The two are never drawn together: the answer `busy`, and a promise of
+Steam's that rejects, may leave Steam's keyboard up and open nothing. The page's keyboard edits the field it is open over and leaves the focus
 there, and its Done dispatches the Enter a player types, so no view has code for it.
 
 **Why.** Steam draws its floating keyboard only in Big Picture mode and on a Steam Deck, and declines in

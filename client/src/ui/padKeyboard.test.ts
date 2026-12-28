@@ -315,6 +315,7 @@ describe('padKeyboard: placement', () => {
     ['the top, where the bottom covers it', 600, 621, 720, true],
     ['the top, where the bottom covers a part', 500, 560, 720, true],
     ['the bottom, covering less than the top', 20, 190, 300, false],
+    ['the bottom, covering as much as the top', 70, 230, 300, false],
     ['the top, covering less than the bottom', 110, 280, 300, true],
   ])('is drawn along %s [sws-10.1]', (_label, top, bottom, windowHeight, up) => {
     placed(top, bottom, windowHeight);
@@ -426,6 +427,7 @@ describe('padKeyboard: typing and editing', () => {
     { label: 'A types at the end', button: 'A', from: ['abcd', 4, 4], to: ['abcdq', 5] },
     { label: 'A replaces a selection', button: 'A', from: ['abcd', 1, 3], to: ['aqd', 2] },
     { label: 'A replaces the whole text', button: 'A', from: ['abcd', 0, 4], to: ['q', 1] },
+    { label: 'A types over the same letter', button: 'A', from: ['q', 0, 1], to: ['q', 1] },
     { label: 'Y types a space', button: 'Y', from: ['abcd', 2, 2], to: ['ab cd', 3] },
     { label: 'Y replaces a selection', button: 'Y', from: ['abcd', 1, 3], to: ['a d', 2] },
     { label: 'X deletes in the middle', button: 'X', from: ['abcd', 2, 2], to: ['acd', 1] },
@@ -522,6 +524,26 @@ describe('padKeyboard: typing and editing', () => {
     expect(inputs).toHaveLength(count);
   });
 
+  it('a text longer than maxLength can be deleted from [sws-10.2]', () => {
+    const { keyboard, field, inputs } = openRig({ max: 3, value: 'abcdef' });
+    expect(field.value, 'precondition: the text is over the limit').toBe('abcdef');
+    tap(keyboard, 'X');
+    expect(field.value).toBe('abcde');
+    expect(inputs).toEqual(['deleteContentBackward:']);
+  });
+
+  // happy-dom lays nothing out, so the widths are given here.
+  it('typing and a caret move scroll the field so that the caret is in its middle [sws-10.2]', () => {
+    const { keyboard, field } = openRig({ value: 'abcdefghi', start: 4 });
+    Object.defineProperty(field, 'scrollWidth', { configurable: true, value: 400 });
+    Object.defineProperty(field, 'clientWidth', { configurable: true, value: 100 });
+    tap(keyboard, 'A');
+    expect([field.value, caretOf(field)]).toEqual(['abcdqefghi', [5, 5]]);
+    expect(field.scrollLeft, 'the caret after 5 of 10').toBe(150);
+    tap(keyboard, 'RB');
+    expect(field.scrollLeft, 'the caret after 6 of 10').toBe(190);
+  });
+
   it('an input listener that rewrites the value keeps its text, and typing goes on [sws-10.2]', () => {
     const { keyboard, field, inputs } = openRig({ value: 'ab' });
     field.addEventListener('input', () => {
@@ -608,6 +630,16 @@ describe('padKeyboard: Shift', () => {
     expect(cursor()).toBe('q');
     tap(keyboard, 'A');
     expect(field.value).toBe('Qq');
+  });
+
+  it('a capital typed over the same capital turns it off [sws-10.2]', () => {
+    const { keyboard, field, inputs } = openRig({ value: 'Q', start: 0, end: 1 });
+    pressKey(keyboard, 'shift');
+    expect(shiftIsOn(), 'control: it is on').toBe(true);
+    pressKey(keyboard, 'Q');
+    expect(shiftIsOn()).toBe(false);
+    expect(field.value).toBe('Q');
+    expect(inputs).toEqual(['insertText:Q']);
   });
 
   it.each<{ label: string; act: (keyboard: PadKeyboard) => void; text: string }>([
@@ -726,6 +758,16 @@ describe('padKeyboard: Done and Close', () => {
     keyboard.open(other);
     expect(keyboard.isOpen(), 'and over the same field').toBe(true);
   });
+
+  it('opened over another field while it is open, it closes once and types there [sws-10.1]', () => {
+    const { keyboard, field, closed } = openRig({ value: 'ab' });
+    const other = addField({ value: 'xy', start: 1 });
+    keyboard.open(other);
+    expect(document.querySelectorAll('.mr-keys')).toHaveLength(1);
+    expect(closed).toHaveBeenCalledTimes(1);
+    tap(keyboard, 'A');
+    expect([field.value, other.value]).toEqual(['ab', 'xqy']);
+  });
 });
 
 describe('padKeyboard: a check closes it', () => {
@@ -753,6 +795,10 @@ describe('padKeyboard: a check closes it', () => {
     {
       label: 'the field is invisible',
       act: (field) => field.style.setProperty('visibility', 'hidden'),
+    },
+    {
+      label: 'the field is collapsed',
+      act: (field) => field.style.setProperty('visibility', 'collapse'),
     },
     {
       label: 'the frame is invisible',

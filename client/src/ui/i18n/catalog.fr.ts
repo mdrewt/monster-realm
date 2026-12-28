@@ -51,8 +51,9 @@ export const CATALOG_FR: Catalog = Object.freeze({
   // @desc: Hint-bar chip verb for B inside a sheet or a frame: go back one level. One short word
   // (at most 12 characters). hintBarModel.ts (#hint-bar)
   'chrome.chip.back': 'Retour',
-  // @desc: Hint-bar chip verb for Start while a frame is open: close every frame. One short word
-  // (at most 12 characters). hintBarModel.ts (#hint-bar)
+  // @desc: Hint-bar chip verb for Start while a frame is open: close every frame. Also the key of
+  // the page's own keyboard that closes it and keeps the text. One short word (at most 12
+  // characters). hintBarModel.ts (#hint-bar), shell/padTyping.ts
   'chrome.chip.close': 'Fermer',
   // @desc: Hint-bar chip verb for Y in the world while a trade or challenge request waits: open
   // that request's Accept / Decline / View sheet. One short word. hintBarModel.ts (#hint-bar)
@@ -60,8 +61,9 @@ export const CATALOG_FR: Catalog = Object.freeze({
   // @desc: Hint-bar chip verb for B in the world while a notice shows: hide the newest notice (the
   // error toast or the request banner). One short word. hintBarModel.ts (#hint-bar)
   'chrome.chip.dismiss': 'Masquer',
-  // @desc: Hint-bar chip verb for Start while typing in a text field: stop typing. One short
-  // word. hintBarModel.ts (#hint-bar)
+  // @desc: Hint-bar chip verb for Start while typing in a text field: stop typing. Also the key of
+  // the page's own keyboard that closes it and commits the field. One short word.
+  // hintBarModel.ts (#hint-bar), shell/padTyping.ts
   'chrome.chip.done': 'Terminé',
   // bt-11 (BT11.6): the tactical battle's hint-bar verbs (ui/hintBarModel.ts, given the shell's hint).
   // @desc: Verb on the X button chip in the hint bar during a tactical battle: toggles the purple

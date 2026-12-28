@@ -1154,8 +1154,8 @@
 
 /* The page's own keyboard for a pad (ui/padKeyboard.ts): a bar across the window, above every frame
  * and the status line and below the toast. It is laid out in em, and the font is capped by the
- * window's height, so at any text size it covers less than half the window and a field on one half
- * can be shown beside it on the other. */
+ * window's height, and by its width in a narrow one where the row of words wraps, so at any text
+ * size it covers less than half the window's height. */
 .mr-keys {
   position: fixed;
   left: 0;
@@ -1167,7 +1167,7 @@
   align-items: center;
   gap: 0.25em;
   padding: 0.5em;
-  font: min(1rem, 2.8vh) / 1.6 monospace;
+  font: min(1rem, 2.8vh, 4.5vw) / 1.6 monospace;
   color: var(--mr-frame-fg);
   background: var(--mr-frame-bg);
   border: var(--mr-border-width) solid var(--mr-frame-border);
