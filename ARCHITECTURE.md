@@ -1809,9 +1809,10 @@ update, and one that stores a higher number needs a newer game; only the same nu
 admits. That refusal is the protocol refusal (the same end of the connection, the same two
 lines), and an admitted connection is judged again whenever the `config` row changes, only
 toward refusal. Once both checks admit, the connection subscribes to the public tables it renders (never the
-drain-only `trade_offer`) and the owner-scoped views in one batch, the base set of 30
-queries. `player` is in it, world-wide. `character` is not: it is the one public table
-written on every step, so the connection holds it as query sets of their own, one for
+drain-only `trade_offer`) and the owner-scoped views in one batch, the base set. The tests hold it
+query by query (`client/test-util/baseBatch.ts`); toward a `local` or `private` target it also has
+`my_world_account` and `my_world_move`. `player` is in it, world-wide. `character` is not: it is the
+one public table written on every step, so the connection holds it as query sets of their own, one for
 the own row (`WHERE entity_id = …`) and one per wanted zone (`WHERE zone_id = …`). A zone's
 set also holds that zone's `move_event` query, so a zone's events are subscribed and
 released with its rows.
