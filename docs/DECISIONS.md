@@ -2803,7 +2803,8 @@ has gone. The app registers the callback after every successful start of Steam, 
 after a failed ticket included, and says closed at every start, so a start with no callback or no Steam reads
 closed (`desktop/electron/src/steam.ts` `initSteam`). The state is `overlaySignal.ts`'s; each window's preload
 answers the bridge's `overlayOpen()` from it, and as closed once a key or pointer press reaches the page, until
-the next report of open (`client/src/platform/overlay.ts` `watchOverlay`). CI
+the next report of open; when the open overlay is Steam's keyboard, only a pointer press counts
+(`client/src/platform/overlay.ts` `watchOverlay`). CI
 builds the binding with cargo on a Windows runner and a Linux runner, from the pinned source and the binding's
 own lock file, and loads each build with no Steam client running, as the app's main process would.
 `cargo audit` checks that lock file with two `serde_json` advisories ignored: both need JSON text to be
@@ -2871,6 +2872,27 @@ page lists twice with Steam Input on, or whose press also arrives as a key (an e
 Steam's default that gives another result; or the game's own app id with an action set of its own.
 
 The record: `docs/local-play.md` section 2, "What a pad looks like to the page under Steam".
+
+## Where Steam draws no keyboard, a pad types on the page's own
+
+**Decision.** A press of A on a focused text field asks Steam for its keyboard first. Where Steam is not
+running, declines, or its call throws, and in a browser, the page opens a keyboard of its own over the field
+(`client/src/ui/padKeyboard.ts`). The two are never drawn together: the answer `busy`, and a promise of
+Steam's that rejects, may leave Steam's keyboard up and open nothing. The page's keyboard edits the field it is open over and leaves the focus
+there, and its Done dispatches the Enter a player types, so no view has code for it.
+
+**Why.** Steam draws its floating keyboard only in Big Picture mode and on a Steam Deck, and declines in
+desktop mode; without Steam and in a browser there is none. The operator wants every text field of the game
+usable with a pad alone (2026-12-27), and a rule that sends such a player to a real keyboard breaks that.
+Steam's stays first where it draws, because it has the player's own layout and languages.
+
+**Rules out.** A text field that a pad can reach and cannot type in; a view with a typing path of its own for
+the pad; the page's keyboard taking the focus, or being drawn over Steam's; an import of the store, the
+catalog or a shell module in `padKeyboard.ts`, which is written for pages that have none of them. The
+keyboard holds printable ASCII and the accented letters of French: a third language whose letters it lacks
+needs them added. What would reopen this entry: Steam drawing its keyboard in desktop mode.
+
+The measurements: `docs/local-play.md` section 2, "Steam's floating keyboard over the game's page".
 
 ## A desktop shell's rules are one Rust crate; Electron's main process runs it as wasm
 

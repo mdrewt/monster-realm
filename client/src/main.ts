@@ -186,7 +186,7 @@ import {
   noticeInput,
   requestLine,
 } from './shell/notices';
-import { askForKeyboard } from './shell/padTyping';
+import { askForKeyboard, padKeyboard } from './shell/padTyping';
 import { screenCtx, unbindForReconnect } from './shell/screenContext';
 import {
   acknowledgeQuest,
@@ -1267,8 +1267,9 @@ async function main(): Promise<void> {
       const notices = buildNotices(noticeInput());
       const atWorld = contextStack.length === 1 && contextStack[0].kind === 'world';
       const bannerRequest = atWorld ? notices.find((n) => n.kind === 'request') : undefined;
+      // The page's own keyboard shows its own buttons, and the frame's do nothing while it is open.
       hintBarView?.render(
-        hintChips(contextStack, chip, notices, pending),
+        padKeyboard.isOpen() ? [] : hintChips(contextStack, chip, notices, pending),
         bannerRequest?.kind === 'request' ? requestLine(bannerRequest) : null,
       );
       lastFrameErrorMessage = null;

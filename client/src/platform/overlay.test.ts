@@ -231,11 +231,11 @@ describe('overlayOpen', () => {
 
 describe('watchOverlay: while a keyboard request is pending', () => {
   /** A watch created open, whose keyboard request is pending until the test says otherwise. */
-  function watchTyping() {
+  function watchTyping(open = true, pending = true) {
     const listeners: ((message: unknown) => void)[] = [];
-    const request = { pending: true };
+    const request = { pending };
     const answer = watchOverlay({
-      open: true,
+      open,
       told: (listener) => {
         listeners.push(listener);
       },
@@ -293,5 +293,85 @@ describe('watchOverlay: while a keyboard request is pending', () => {
     const { answer } = watch(true);
     window.dispatchEvent(keydown());
     expect(answer()).toBe(false);
+  });
+
+  /** An overlay told open while a request was pending, whose request then ended with no report. */
+  function watchPastTheBound() {
+    const watched = watchTyping(false, true);
+    watched.tell(true);
+    watched.request.pending = false;
+    return watched;
+  }
+
+  it('an overlay that opened for the keyboard stays open at every key after its request ended [sws-10.5]', () => {
+    const { answer } = watchPastTheBound();
+    expect(answer(), 'the end of the request').toBe(true);
+    window.dispatchEvent(keydown());
+    expect(answer(), 'first key').toBe(true);
+    window.dispatchEvent(keydown(true));
+    window.dispatchEvent(keydown());
+    expect(answer(), 'later keys').toBe(true);
+  });
+
+  it.each<{ name: string; close: (tell: (message: unknown) => void) => void }>([
+    { name: 'a pointer press', close: () => window.dispatchEvent(pointerdown()) },
+    { name: 'a message false', close: (tell) => tell(false) },
+    { name: 'a message undefined', close: (tell) => tell(undefined) },
+    { name: "a message 'true'", close: (tell) => tell('true') },
+  ])('$name closes the keyboard`s overlay after its request ended, and a key closes the next opening [sws-10.5]', ({
+    close,
+  }) => {
+    const { answer, tell } = watchPastTheBound();
+    window.dispatchEvent(keydown());
+    expect(answer(), 'a key leaves it open').toBe(true);
+    close(tell);
+    expect(answer(), 'closed').toBe(false);
+    tell(true);
+    expect(answer(), 'the next opening').toBe(true);
+    window.dispatchEvent(keydown());
+    expect(answer(), 'a key closes the next opening').toBe(false);
+  });
+
+  it('a second message true after the request ended leaves it the keyboard`s [sws-10.5]', () => {
+    const { answer, tell } = watchPastTheBound();
+    tell(true);
+    window.dispatchEvent(keydown());
+    expect(answer(), 'a key').toBe(true);
+    window.dispatchEvent(pointerdown());
+    expect(answer(), 'control: a pointer press').toBe(false);
+  });
+
+  it('a second message true while a request is pending makes an open overlay the keyboard`s [sws-10.5]', () => {
+    const { answer, tell, request } = watchTyping(false, false);
+    tell(true);
+    request.pending = true;
+    tell(true);
+    request.pending = false;
+    window.dispatchEvent(keydown());
+    expect(answer()).toBe(true);
+  });
+
+  it('an overlay that opened with no request pending closes on a key once a later request has ended [sws-10.5]', () => {
+    const { answer, tell, request } = watchTyping(false, false);
+    tell(true);
+    request.pending = true;
+    window.dispatchEvent(keydown());
+    expect(answer(), 'a key while the request is pending').toBe(true);
+    request.pending = false;
+    window.dispatchEvent(keydown(true));
+    expect(answer(), 'an OS repeat is no press').toBe(true);
+    window.dispatchEvent(keydown());
+    expect(answer(), 'a key after it').toBe(false);
+  });
+
+  it('a request that ended before the overlay opened does not make that opening the keyboard`s [sws-10.5]', () => {
+    const { answer, tell, request } = watchTyping(false, true);
+    window.dispatchEvent(keydown());
+    expect(answer(), 'a pending request opens nothing').toBe(false);
+    request.pending = false;
+    tell(true);
+    expect(answer(), 'told open').toBe(true);
+    window.dispatchEvent(keydown());
+    expect(answer(), 'a key').toBe(false);
   });
 });

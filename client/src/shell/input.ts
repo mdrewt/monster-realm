@@ -1,8 +1,9 @@
 // shell/input — presses into the game: the keydown handler (`handleKeyDown`), the keyup handler
 // (`handleKeyUp`), the pad poll of each frame (`pollPad`, which also works the session terminal
-// and feeds a waiting Pad cell of Controls, asks the shell for its on-screen keyboard when A is
-// pressed on a focused text field, and leaves the pad alone while that request is pending, the
-// shell's overlay is open or, in the desktop shell, the window is not in front), what the window
+// and feeds a waiting Pad cell of Controls, asks for an on-screen keyboard when A is pressed on a
+// focused text field, hands the pad to the page's own keyboard while that is open, and leaves the
+// pad alone while a request to the shell is pending, the shell's overlay is open or, in the desktop
+// shell, the window is not in front), what the window
 // gaining the focus does to held input (`padWindowFocused`), the pointer's press path (`pointerPress`,
 // `pointerTop`), the router's context and the effects it applies (`routeCtx`,
 // `applyRouterEffect`) and the Controls capture seam (`controlsCapture`,
@@ -85,7 +86,13 @@ import {
 import { worldPort } from './interact';
 import { applyMenuStep, menuState, openMenu, profileSectionOf, signInGateView } from './menu';
 import { jump, releaseIfLetGo, releaseOnFocusLoss, sendIntent } from './movement';
-import { askForKeyboard, duringPadPress, keyboardPending } from './padTyping';
+import {
+  askForKeyboard,
+  duringPadPress,
+  keyboardPending,
+  letGoOfPad,
+  padKeyboard,
+} from './padTyping';
 import { screenCtx } from './screenContext';
 import { toastControls } from './screens';
 import { identity, sessionGateBlocks } from './session';
@@ -548,22 +555,17 @@ const terminalPhase = (): TerminalPhase => {
 /** The terminal's phase at the last pad poll. */
 let padPhase: TerminalPhase = 'closed';
 
-// Read the pad and owe nothing for what it holds: each held button and stick direction acts only
-// once released and pressed again.
-const letGoOfPad = (): void => {
-  pad.poll();
-  pad.releaseAll();
-};
-
 // The session terminal has opened, closed, armed or disarmed its confirm step since the last poll:
 // this frame only records the new phase, then lets everything held go (the pad is read first), so a
 // button held through the change acts only once released and pressed again. A close lets only the
-// pad go: a key pressed since is a press of the game's.
+// pad go: a key pressed since is a press of the game's. A terminal that comes up covers the field of
+// the page's own keyboard, which closes.
 const letGoAtPhaseChange = (phase: TerminalPhase): void => {
   padPhase = phase;
   if (phase === 'closed') {
     letGoOfPad();
   } else {
+    padKeyboard.close();
     releaseAllInput();
   }
 };
@@ -603,10 +605,22 @@ const pollPadCell = (capture: PadTarget): void => {
   settleControlsCapture(padCaptureStep(padBindings, capture, read), applyPadBindings);
 };
 
-// A press of A with an editable text field focused, whichever view owns the field: the shell is
-// asked for its keyboard over it, and the press is the keyboard's (true). The focus is read as the
-// edge is reached, before anything routes it, so a press that opens a screen which then focuses a
-// field asks nothing.
+// The pad while the page's own keyboard is open: every edge is the keyboard's and none routes, and
+// an accelerator does nothing. What closes the keyboard lets go of the pad (`padKeyboard`'s
+// `closed`), so the press that closed it acts nowhere else. The source is noted again after the
+// press: Done's Enter reaches the page's key listeners as a key press does.
+const pollKeyboardPad = (): void => {
+  const { edges, accels } = pad.poll();
+  if (accels.length === 0 && !edges.some((edge) => edge.down)) return;
+  pointerSource?.keyPressed();
+  padKeyboard.press(edges);
+  noteInputSource('pad');
+};
+
+// A press of A with an editable text field focused, whichever view owns the field: a keyboard is
+// asked for over it, the shell's or else the page's own, and the press is the keyboard's (true).
+// The focus is read as the edge is reached, before anything routes it, so a press that opens a
+// screen which then focuses a field asks nothing.
 const askForField = (edge: ButtonEdge): boolean => {
   if (edge.button !== 'A' || !edge.down) return false;
   const focused = document.activeElement;
@@ -622,12 +636,12 @@ const askForField = (edge: ButtonEdge): boolean => {
 // so the press owes no release that could end another source's hold and acts only once released and
 // pressed again. A release alone still routes, as a keyup does. Inside the game screen a pad press
 // is a button press even with a text field focused, but for A: a press of A that finds an editable
-// text field focused asks the shell for its keyboard over that field (`askForField`) and routes
+// text field focused asks for a keyboard over that field (`askForField`) and routes
 // nowhere. A press clears the pointer's hover mark and heals stale focus first, as a key press
 // does; the edges route before the accelerators, inside `duringPadPress`, so a row whose A opens a
-// field can ask too. An edge that starts a capture or leaves a keyboard request pending ends the
-// poll: no later edge or accelerator routes, and everything held is let go, so a button pressed in
-// that same frame is a press of neither.
+// field can ask too. An edge that starts a capture, leaves a keyboard request pending or opens the
+// page's own keyboard ends the poll: no later edge or accelerator routes, and everything held is
+// let go, so a button pressed in that same frame is a press of neither.
 const pollGamePad = (capture: SlotTarget | null): void => {
   const { edges, accels } = pad.poll();
   const pressed = accels.length > 0 || edges.some((edge) => edge.down);
@@ -648,12 +662,13 @@ const pollGamePad = (capture: SlotTarget | null): void => {
   }
   pointerSource?.keyPressed();
   if (focusInsideHiddenSubtree()) worldCanvasEl?.focus();
-  const ended = (): boolean => controlsCapture() !== null || keyboardPending();
+  const ended = (): boolean =>
+    controlsCapture() !== null || keyboardPending() || padKeyboard.isOpen();
   try {
     if (edges.length > 0) duringPadPress(() => pressEdges(edges, ended, askForField));
   } finally {
-    // A capture or a keyboard request began: the edges the stop dropped owe releases, so
-    // everything held is let go, even when an edge's routing threw.
+    // A capture or a keyboard began: the edges the stop dropped owe releases, so everything held
+    // is let go, even when an edge's routing threw.
     if (ended()) releaseAllInput();
   }
   if (ended()) return;
@@ -689,13 +704,16 @@ export const padWindowFocused = (): void => {
   if (DESKTOP_SHELL) releaseOnFocusLoss();
 };
 
-// The pad's turn in each animation frame. The gate is asked before anything reads the pad: on the
-// frame it first says the pad is elsewhere everything held is let go and the owed release is sent,
-// and on each later such frame the pad alone is read and let go, so nothing pressed meanwhile
-// routes, works the terminal or feeds a capture. Otherwise one part takes the turn: the frame that
-// finds the session terminal's phase changed lets go, a terminal that is up is worked by the pad, a
-// waiting Pad cell of Controls is fed, and otherwise the pad plays the game.
+// The pad's turn in each animation frame. The page's own keyboard looks after itself first, whoever
+// holds the pad: a field that can take no typing closes it. The gate is asked before anything reads
+// the pad for a press: on the frame it first says the pad is elsewhere everything held is let go and
+// the owed release is sent, and on each later such frame the pad alone is read and let go, so
+// nothing pressed meanwhile routes, types, works the terminal or feeds a capture. Otherwise one part
+// takes the turn: the frame that finds the session terminal's phase changed lets go, a terminal that
+// is up is worked by the pad, the page's own keyboard while open is, a waiting Pad cell of Controls
+// is fed, and otherwise the pad plays the game.
 export const pollPad = (): void => {
+  padKeyboard.check();
   const gate = padGate.read();
   if (gate.elsewhere) {
     if (gate.began) releaseOnFocusLoss();
@@ -709,6 +727,10 @@ export const pollPad = (): void => {
   }
   if (phase !== 'closed') {
     pollTerminalPad(phase);
+    return;
+  }
+  if (padKeyboard.isOpen()) {
+    pollKeyboardPad();
     return;
   }
   const capture = controlsCapture();

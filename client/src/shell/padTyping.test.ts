@@ -1,8 +1,11 @@
 // @vitest-environment happy-dom
 // Pad typing: a pad press, and nothing else, asks a shell for its keyboard over a field; the
 // request is pending until the shell answers or the field loses the focus while its window keeps
-// it. The game's own instance is imported afresh per test, so no request outlives its test.
+// it. A shell that shows none leaves the field to the page's own keyboard. The game's own instance
+// is imported afresh per test, so neither a request nor an open keyboard outlives its test.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PAD_DEFAULT_BINDINGS } from '../input/padBindings';
+import { padGlyph } from '../input/padGlyphs';
 import type { FieldRect, KeyboardAnswer } from '../platform/keyboard';
 import { SHELL_HOST_GLOBAL } from '../platform/shellHost';
 import { createPadTyping } from './padTyping';
@@ -49,7 +52,8 @@ function addField(rect: FieldRect = RECT): HTMLInputElement {
   return field;
 }
 
-/** Pad typing over a shell whose every answer the test gives by hand. */
+/** Pad typing over a shell whose every answer the test gives by hand. `typeHere` records the fields
+ *  handed to the page's own keyboard, `pendingThen` whether a request was pending at each call. */
 function rig() {
   const asked: Request[] = [];
   const show = vi.fn((_field: FieldRect): Promise<KeyboardAnswer> | undefined => {
@@ -57,7 +61,11 @@ function rig() {
     asked.push(request);
     return request.promise;
   });
-  const typing = createPadTyping(show);
+  const pendingThen: boolean[] = [];
+  const typeHere = vi.fn((_field: HTMLElement): void => {
+    pendingThen.push(typing.pending());
+  });
+  const typing = createPadTyping(show, typeHere);
   const field = addField();
   field.focus();
   const padAsks = (target: HTMLElement): void => {
@@ -65,16 +73,28 @@ function rig() {
       typing.askForKeyboard(target);
     });
   };
-  return { asked, show, typing, field, padAsks };
+  return { asked, show, typing, typeHere, pendingThen, field, padAsks };
 }
 
-/** The ways a shell ends a request. */
-const ENDS: { label: string; end: (request: Request) => void }[] = [
-  { label: 'the answer closed', end: (request) => request.resolve('closed') },
+interface End {
+  readonly label: string;
+  readonly end: (request: Request) => void;
+}
+
+/** The ways a shell ends a request for which it showed no keyboard. */
+const NOT_SHOWN: End[] = [
   { label: 'the answer unavailable', end: (request) => request.resolve('unavailable') },
-  { label: 'the answer busy', end: (request) => request.resolve('busy') },
   { label: 'a rejection', end: (request) => request.reject(new Error('refused (test)')) },
 ];
+
+/** The answers of a shell whose keyboard was shown, or may still be. */
+const SHOWN: End[] = [
+  { label: 'the answer closed', end: (request) => request.resolve('closed') },
+  { label: 'the answer busy', end: (request) => request.resolve('busy') },
+];
+
+/** The ways a shell ends a request. */
+const ENDS: End[] = [...SHOWN, ...NOT_SHOWN];
 
 beforeEach(() => {
   windowFocus(true);
@@ -83,6 +103,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   document.body.replaceChildren();
+  localStorage.clear();
   delete (globalThis as Record<string, unknown>)[SHELL_HOST_GLOBAL];
 });
 
@@ -275,7 +296,7 @@ describe('createPadTyping: how a request ends', () => {
 describe('createPadTyping: where no keyboard is shown', () => {
   it('nothing is pending, at once, when no shell offers a keyboard [sws-7.2]', () => {
     const show = vi.fn((_field: FieldRect): Promise<KeyboardAnswer> | undefined => undefined);
-    const typing = createPadTyping(show);
+    const typing = createPadTyping(show, () => undefined);
     const field = addField();
     field.focus();
     const pending = typing.duringPadPress(() => {
@@ -294,7 +315,7 @@ describe('createPadTyping: where no keyboard is shown', () => {
     const show = vi.fn((_field: FieldRect): Promise<KeyboardAnswer> | undefined => {
       throw new Error('refused (test)');
     });
-    const typing = createPadTyping(show);
+    const typing = createPadTyping(show, () => undefined);
     const field = addField();
     field.focus();
     expect(() => {
@@ -314,6 +335,158 @@ describe('createPadTyping: where no keyboard is shown', () => {
     end(asked[0]);
     await nextTurn();
     expect(field.value, 'answered').toBe('Ada');
+  });
+});
+
+describe('createPadTyping: a field left to the page`s own keyboard', () => {
+  it.each<{ label: string; show: (field: FieldRect) => undefined }>([
+    { label: 'answers nothing', show: () => undefined },
+    {
+      label: 'throws',
+      show: () => {
+        throw new Error('refused (test)');
+      },
+    },
+  ])('a shell that $label hands the field over once, inside the pad press, with nothing pending [sws-10.1]', ({
+    show,
+  }) => {
+    const pendingThen: boolean[] = [];
+    const typeHere = vi.fn((_field: HTMLElement): void => {
+      pendingThen.push(typing.pending());
+    });
+    const typing = createPadTyping(show, typeHere);
+    const field = addField();
+    field.focus();
+    const callsInside = typing.duringPadPress(() => {
+      typing.askForKeyboard(field);
+      return typeHere.mock.calls.length;
+    });
+    expect(callsInside, 'inside the pad press').toBe(1);
+    expect(typeHere.mock.calls).toEqual([[field]]);
+    expect(typeHere.mock.calls[0][0], 'the very field').toBe(field);
+    expect(pendingThen).toEqual([false]);
+  });
+
+  it.each(NOT_SHOWN)('$label hands the field over once, with nothing pending [sws-10.1]', async ({
+    end,
+  }) => {
+    const { asked, typeHere, pendingThen, field, padAsks } = rig();
+    padAsks(field);
+    await nextTurn();
+    expect(typeHere, 'unanswered').not.toHaveBeenCalled();
+    end(asked[0]);
+    await nextTurn();
+    expect(typeHere).toHaveBeenCalledTimes(1);
+    expect(typeHere.mock.calls[0][0]).toBe(field);
+    expect(pendingThen).toEqual([false]);
+  });
+
+  it.each(SHOWN)('$label hands nothing over [sws-10.1]', async ({ end }) => {
+    const { asked, typing, typeHere, field, padAsks } = rig();
+    padAsks(field);
+    end(asked[0]);
+    await nextTurn();
+    expect(typing.pending(), 'precondition: answered').toBe(false);
+    expect(typeHere).not.toHaveBeenCalled();
+    padAsks(field);
+    asked[1].resolve('unavailable');
+    await nextTurn();
+    expect(typeHere, 'control: unavailable').toHaveBeenCalledTimes(1);
+  });
+
+  it.each(
+    NOT_SHOWN,
+  )('$label hands nothing over once another field holds the focus [sws-10.1]', async ({ end }) => {
+    const { asked, typeHere, field, padAsks } = rig();
+    padAsks(field);
+    const other = addField(OTHER_RECT);
+    other.focus();
+    end(asked[0]);
+    await nextTurn();
+    expect(typeHere).not.toHaveBeenCalled();
+    padAsks(other);
+    end(asked[1]);
+    await nextTurn();
+    expect(typeHere.mock.calls.length, 'control: the focused field').toBe(1);
+    expect(typeHere.mock.calls[0][0]).toBe(other);
+  });
+
+  it('unavailable hands nothing over when the field lost the focus in a window that lacks it [sws-10.1]', async () => {
+    const { asked, typeHere, field, padAsks } = rig();
+    const focus = windowFocus(true);
+    padAsks(field);
+    focus.has = false;
+    field.blur();
+    asked[0].resolve('unavailable');
+    await nextTurn();
+    expect(typeHere).not.toHaveBeenCalled();
+    field.focus();
+    padAsks(field);
+    asked[1].resolve('unavailable');
+    await nextTurn();
+    expect(typeHere, 'control: the field focused').toHaveBeenCalledTimes(1);
+  });
+
+  it('unavailable hands the field over while the window lacks the focus and the field keeps it [sws-10.1]', async () => {
+    const { asked, typeHere, field, padAsks } = rig();
+    const focus = windowFocus(true);
+    padAsks(field);
+    focus.has = false;
+    asked[0].resolve('unavailable');
+    await nextTurn();
+    expect(typeHere).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(
+    NOT_SHOWN,
+  )('$label to a request given up hands nothing over, the focus back on its field [sws-10.1]', async ({
+    end,
+  }) => {
+    const { asked, typing, typeHere, field, padAsks } = rig();
+    padAsks(field);
+    addField(OTHER_RECT).focus();
+    expect(typing.pending(), 'precondition: given up').toBe(false);
+    field.focus();
+    end(asked[0]);
+    await nextTurn();
+    expect(typeHere).not.toHaveBeenCalled();
+    padAsks(field);
+    end(asked[1]);
+    await nextTurn();
+    expect(typeHere, 'control: a request still pending').toHaveBeenCalledTimes(1);
+  });
+
+  it.each(
+    NOT_SHOWN,
+  )('$label to a request given up hands nothing over while a newer one for the same field is pending [sws-10.1]', async ({
+    end,
+  }) => {
+    const { asked, typing, typeHere, field, padAsks } = rig();
+    padAsks(field);
+    addField(OTHER_RECT).focus();
+    expect(typing.pending(), 'precondition: given up').toBe(false);
+    field.focus();
+    padAsks(field);
+    end(asked[0]);
+    await nextTurn();
+    expect(typeHere).not.toHaveBeenCalled();
+    expect(typing.pending(), 'the newer one').toBe(true);
+    end(asked[1]);
+    await nextTurn();
+    expect(typeHere, 'control: its own answer').toHaveBeenCalledTimes(1);
+  });
+
+  it('an ask outside a pad press hands nothing over [sws-10.1]', () => {
+    const typeHere = vi.fn((_field: HTMLElement): void => undefined);
+    const typing = createPadTyping(() => undefined, typeHere);
+    const field = addField();
+    field.focus();
+    typing.askForKeyboard(field);
+    expect(typeHere).not.toHaveBeenCalled();
+    typing.duringPadPress(() => {
+      typing.askForKeyboard(field);
+    });
+    expect(typeHere, 'control: a pad press').toHaveBeenCalledTimes(1);
   });
 });
 
@@ -379,5 +552,112 @@ describe('the game`s pad typing, over the page global', () => {
     padAsks();
     expect(showKeyboard).toHaveBeenCalledTimes(1);
     expect(m.keyboardPending()).toBe(true);
+  });
+
+  it.each<{ label: string; bridge: object | undefined }>([
+    { label: 'no bridge', bridge: undefined },
+    { label: 'a bridge without the verb', bridge: { saveFile: () => 'saved' } },
+    {
+      label: 'a verb that answers unavailable',
+      bridge: { showKeyboard: () => Promise.resolve('unavailable') },
+    },
+    {
+      label: 'a verb that rejects',
+      bridge: { showKeyboard: () => Promise.reject(new Error('refused (test)')) },
+    },
+    {
+      label: 'a verb that throws',
+      bridge: {
+        showKeyboard: () => {
+          throw new Error('refused (test)');
+        },
+      },
+    },
+  ])('$label: the page`s own keyboard opens, the text of the field as it was [sws-10.1]', async ({
+    bridge,
+  }) => {
+    if (bridge !== undefined) setBridge(bridge);
+    const { m, field, padAsks } = await game();
+    field.value = 'Ada';
+    expect(m.padKeyboard.isOpen(), 'before').toBe(false);
+    padAsks();
+    await nextTurn();
+    expect(m.padKeyboard.isOpen()).toBe(true);
+    expect(field.value).toBe('Ada');
+    expect(document.activeElement, 'the field keeps the focus').toBe(field);
+    expect(m.keyboardPending()).toBe(false);
+  });
+
+  it.each([
+    'closed',
+    'busy',
+  ])('a verb that answers %s opens no keyboard of the page`s [sws-10.1]', async (answer) => {
+    setBridge({ showKeyboard: () => Promise.resolve(answer) });
+    const { m, padAsks } = await game();
+    padAsks();
+    await nextTurn();
+    expect(m.keyboardPending(), 'precondition: answered').toBe(false);
+    expect(m.padKeyboard.isOpen()).toBe(false);
+    setBridge({ showKeyboard: () => Promise.resolve('unavailable') });
+    padAsks();
+    await nextTurn();
+    expect(m.padKeyboard.isOpen(), 'control: unavailable').toBe(true);
+  });
+
+  /** The key of the open keyboard that `data-key` names. */
+  function keyNamed(name: string): HTMLElement {
+    const key = document.querySelector<HTMLElement>(`.mr-key[data-key="${name}"]`);
+    if (key === null) throw new Error(`no key ${name}`);
+    return key;
+  }
+
+  /** The glyph the key shows, or null. */
+  const glyphOf = (name: string): string | null =>
+    keyNamed(name).querySelector('.mr-chip-key')?.textContent ?? null;
+
+  const hintText = (): string => document.querySelector('.mr-keys-hint')?.textContent ?? '';
+
+  it.each([
+    'en',
+    'fr',
+  ])('its words are the catalog`s, in the current locale %s [sws-10.1]', async (locale) => {
+    const { padAsks } = await game();
+    const { setLocale, t } = await import('../ui/i18n/resolver');
+    setLocale(locale);
+    padAsks();
+    expect(hintText()).toContain(t('pad.keys.type'));
+    expect(keyNamed('shift').textContent).toContain(t('pad.keys.shift'));
+    expect(keyNamed('space').textContent).toContain(t('pad.keys.space'));
+    expect(keyNamed('delete').textContent).toContain(t('pad.keys.delete'));
+    expect(keyNamed('done').textContent).toContain(t('chrome.chip.done'));
+    expect(keyNamed('close').textContent).toContain(t('chrome.chip.close'));
+    expect(keyNamed('page').textContent, 'on the letters').toContain(t('pad.keys.symbols'));
+    keyNamed('page').click();
+    expect(keyNamed('page').textContent, 'on the symbols').toContain(t('pad.keys.letters'));
+  });
+
+  it('its glyphs are the pad`s, the last press a key`s [sws-10.1]', async () => {
+    const { padAsks } = await game();
+    const { noteInputSource } = await import('./inputState');
+    noteInputSource('keys');
+    padAsks();
+    expect(hintText()).toContain(padGlyph(0));
+    expect(['space', 'left', 'right', 'delete', 'done', 'close'].map(glyphOf)).toEqual(
+      [3, 4, 5, 2, 9, 1].map(padGlyph),
+    );
+  });
+
+  it('its glyphs follow a changed pad table, and a button with no binding shows none [sws-10.1]', async () => {
+    const { padAsks } = await game();
+    const { applyPadBindings } = await import('./inputState');
+    applyPadBindings({
+      buttons: { ...PAD_DEFAULT_BINDINGS.buttons, A: [10], Y: [11], X: [] },
+      accels: PAD_DEFAULT_BINDINGS.accels,
+    });
+    padAsks();
+    expect(hintText()).toContain(padGlyph(10));
+    expect(glyphOf('space')).toBe(padGlyph(11));
+    expect(glyphOf('delete')).toBeNull();
+    expect(glyphOf('close'), 'control: a button left as it is').toBe(padGlyph(1));
   });
 });

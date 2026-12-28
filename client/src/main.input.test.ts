@@ -6783,7 +6783,7 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
 
   it('with a text field focused inside the game screen a pad Up and Start are still button presses [gp-2.7]', async () => {
     // WRONG IMPL KILLED: the keydown's typing and ownership branch applied to the pad (a focused
-    // field would leave the pad dead). A is the one exception: the [sws-7.1] case below.
+    // field would leave the pad dead). A is the one exception: the next case.
     await bootReady();
     usePad();
     seedWorld(1000);
@@ -6803,7 +6803,7 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     expect(stack(), 'Start opens the menu').toEqual(PAD_MENU);
   });
 
-  it('with a text field focused inside the game screen a pad A talks to nobody and the field keeps the focus; with a checkbox focused there it talks [sws-7.1]', async () => {
+  it('with a text field focused inside the game screen a pad A talks to nobody, the field keeps the focus and the page`s own keyboard opens, which B closes; with a checkbox focused there A talks [sws-10.1]', async () => {
     // A on an editable text field is the keyboard's; the checkbox proves the field is the cause.
     await bootReady();
     usePad();
@@ -6820,11 +6820,40 @@ describe('main.ts gamepad (runtime)', { sequential: true }, () => {
     padTap(PADI.A, 1100);
     expect(talkCalls(), 'on the text field: A talks to nobody').toBe(0);
     expect(document.activeElement, 'and the field keeps the focus').toBe(field);
+    expect(document.querySelector('.mr-keys'), 'the keyboard is up').not.toBeNull();
 
+    padTap(PADI.B, 1150);
+    expect(document.querySelector('.mr-keys'), 'B closed it').toBeNull();
     checkbox.focus();
     expect(document.activeElement, 'precondition: the checkbox has focus').toBe(checkbox);
     padTap(PADI.A, 1200);
     expect(talkCalls(), 'control: on the checkbox A talks').toBe(1);
+    expect(document.querySelector('.mr-keys'), 'and opens no keyboard').toBeNull();
+  });
+
+  it('while the page`s own keyboard is open the hint bar shows no chip; once closed it shows them again [sws-10.3]', async () => {
+    const chips = (): Array<string | null> =>
+      [...document.querySelectorAll('#hint-bar [data-button]')].map((el) =>
+        el.getAttribute('data-button'),
+      );
+    await bootReady();
+    usePad();
+    seedWorld(1000);
+    frame(1005);
+    const field = document.createElement('input');
+    field.type = 'text';
+    gameScreen().appendChild(field);
+    field.focus();
+    // B does nothing at the world; the chips are the pad's from here on.
+    padTap(PADI.B, 1050);
+    const before = chips();
+    expect(before, 'precondition: the world shows its chips').toContain('Start');
+    padTap(PADI.A, 1100);
+    expect(document.querySelector('.mr-keys'), 'precondition: the keyboard is up').not.toBeNull();
+    expect(chips()).toEqual([]);
+    padTap(PADI.B, 1200);
+    expect(document.querySelector('.mr-keys'), 'precondition: the keyboard is closed').toBeNull();
+    expect(chips()).toEqual(before);
   });
 
   it('a pad press with focus stranded in a hidden subtree moves focus to the world canvas, and a pad press or accelerator clears the pointer`s hover mark [gp-2.7]', async () => {
