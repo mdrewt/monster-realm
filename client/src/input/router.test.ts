@@ -1686,7 +1686,6 @@ const EXPECTED_PATHS: Readonly<Record<MenuAccel, PathRow>> = {
   // renameView, C ['profile','account'] onto claimView, each with no tab.
   N: { menu: ['profile'], frame: 'profileView', tab: 'name' },
   C: { menu: ['profile'], frame: 'profileView', tab: 'account' },
-  // Y opens Controls directly.
   // uif-15c (named intentional change, UIF15C.2): Options is gone and Controls is a root leaf, so
   // Y is the one key ['controls'] onto the same controlsView frame. Was: Y ['options', 'controls'].
   Y: { menu: ['controls'], frame: 'controlsView' },

@@ -523,7 +523,7 @@ describe('mainMenu — pick, view model and inert buttons', () => {
     }
   });
 
-  it('UIF15C.1 menuViewModel names ONE frame, titled Menu with no breadcrumb, listing every root row with their English labels, and resolves labels at call time', () => {
+  it('UIF15C.1 menuViewModel names ONE frame, titled Menu with no breadcrumb, listing the root rows with their English labels, and resolves labels at call time', () => {
     // LEGACY BEHAVIOUR REPLACED: the per-level frame ids / titles / breadcrumbs (the Options level
     // was 'menuOptions', titled Options, crumbs ['Menu']).
     // WRONG IMPL KILLED: a frame id other than 'menu' on any state (a 'menuOptions' left behind, or

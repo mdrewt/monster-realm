@@ -592,7 +592,7 @@ describe('press counts from the world over the pure models (ctl-11b, CTL11B.2)',
   it('the Controls accelerator Y reaches the root Controls row in 4 presses from the world, within the bound, landing on controlsView [QF14-3-REACH-MANIFEST]', () => {
     // uif-15c (named intentional change, UIF15C.3): Y is the root leaf ['controls'], Start, Up, Up,
     // A = 4. Was: Options > Controls, Start, Up, Up (wrap to Options), A, Down (Controls), A = 6.
-    // WRONG IMPL KILLED: a router with no Y path (every CTL11B-2 case above would silently skip
+    // WRONG IMPL KILLED: a router with no Y path (the CTL11B-2 property above would silently skip
     // it), a Y path naming a menu leaf that does not exist (the search throws) or one whose leaf
     // opens another frame (the stack check), and a menu grown so Controls passes the bound.
     expect(MENU_ACCELS, 'Y (Controls) is a menu accelerator').toContain('Y');

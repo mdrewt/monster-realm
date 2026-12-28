@@ -301,7 +301,7 @@ describe('MenuView — construction', () => {
     view.render(rootVm());
     const rows = Array.from(document.querySelectorAll<HTMLElement>('[id^="menu-root-"]'));
     expect(rows.map((r) => r.id)).toEqual(ROOT_KEYS.map((k) => `menu-root-${k}`));
-    expect(rows.length, 'ANTI-VACUITY: every root row is painted').toBe(ROOT_KEYS.length);
+    expect(rows.length, 'every root row is painted').toBe(ROOT_KEYS.length);
     expect(rows[rows.length - 1]?.id, 'Close is last').toBe('menu-root-close');
     expect(rows.map((r) => r.textContent)).toEqual(ROOT_LABELS);
     for (const el of Array.from(document.querySelectorAll<HTMLElement>('[id]'))) {
@@ -465,7 +465,7 @@ describe('MenuView — render', () => {
     // a sub-list that leaves the root's rows behind.
     const { view } = newView();
     view.render(rootVm());
-    expect(optionEls().length, 'ANTI-VACUITY: the root paints every row').toBe(ROOT_KEYS.length);
+    expect(optionEls().length, 'the root paints every row').toBe(ROOT_KEYS.length);
     view.render(profileVm());
     // uif-16b (named intentional change): the sub-list fixture; 3 -> 2 rows.
     expect(optionEls().map((o) => o.dataset.navKey)).toEqual(['help', 'controls']);

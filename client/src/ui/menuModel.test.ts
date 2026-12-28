@@ -238,7 +238,6 @@ describe('MENU_ENTRIES', () => {
         leaves.push({ path: root.key, target: (root as unknown as { target?: unknown }).target });
       }
     }
-    // Every root row but Close is a leaf.
     expect(leaves.length, 'ANTI-VACUITY: every root row but Close').toBe(ROOT_KEYS.length - 1);
     for (const { path: p, target } of leaves) {
       expect(target, `${p} opens something`).toBeTypeOf('string');
