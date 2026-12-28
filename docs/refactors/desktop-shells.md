@@ -203,10 +203,10 @@ TypeScript, the vectors are the port's oracle.
 - **`bridge.ts`** declares the two page globals a shell sets and the types of their functions.
   The launcher's: `openWorld(entry, password)`; in the Electron app also `worlds` (`list`,
   `create`, `open`, `remove`, `telemetry`, and under `friends`: `hosted`, `status`, `open`,
-  `close`, `copyInvite`), `official` (`offered`, `open`) and `overlayOpen()`. The game page's
-  shell bridge: `openExternal(url)` and `saveFile(file)`; in the Electron app also
-  `accountToken()`, `overlayOpen()` and, in a build that names an account service for worlds,
-  `worldTicket()`. `overlayOpen()` is the one function a preload answers itself, from what the
+  `close`, `copyInvite`), `official` (`offered`, `open`), `overlayOpen()` and
+  `showKeyboard(field)`. The game page's shell bridge: `openExternal(url)` and `saveFile(file)`; in
+  the Electron app also `accountToken()`, `overlayOpen()`, `showKeyboard(field)` and, in a build
+  that names an account service for worlds, `worldTicket()`. `overlayOpen()` is the one function a preload answers itself, from what the
   main process told its window. Functions and plain data only.
 
 **Where the resolver runs.** In Electron: in the launcher page, again in the main process before
@@ -237,7 +237,7 @@ Both shells open two kinds of window and never load one kind's page in the other
 |---|---|---|
 | Scheme | `mr-shell` | `mr` |
 | Page | `desktop/launcher/dist` | `client/dist` |
-| Page global | the launcher bridge (`openWorld`; in the Electron app also `worlds`, `official` and `overlayOpen`) | the shell document and the shell bridge |
+| Page global | the launcher bridge (`openWorld`; in the Electron app also `worlds`, `official`, `overlayOpen` and `showKeyboard`) | the shell document and the shell bridge |
 | Created | at start, and again when the game window closes; it is closed while a world is open, so its process costs a weaker machine nothing during play | when a world is opened, with that world's document and policy fixed for the window's life |
 
 The two schemes are two origins, so the launcher's storage and the game page's (which holds the

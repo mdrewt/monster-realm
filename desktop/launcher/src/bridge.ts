@@ -101,7 +101,8 @@ export interface LauncherBridge {
   /** Present only in a shell whose build can name an official server. */
   readonly official?: OfficialBridge;
   /** Whether Steam's overlay is open, as the shell last told this window; a key or pointer press
-   *  the page gets makes it closed until the shell next says it opened. The preload answers it
+   *  the page gets makes it closed until the shell next says it opened, but for a key press while
+   *  the overlay is the keyboard this page asked for (`showKeyboard`). The preload answers it
    *  itself. Present only in the Electron app, where it says closed while Steam reports nothing. */
   overlayOpen?(): boolean;
   /** Ask Steam for its on-screen keyboard clear of `field`, a rectangle in CSS pixels of the page.

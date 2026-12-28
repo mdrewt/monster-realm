@@ -869,20 +869,22 @@ One press is one move: a held direction does not repeat.
 In the launcher and in the game a pad types in any text field, so a first world needs no keyboard.
 A on the field asks Steam for its keyboard, and where Steam draws none the page opens its own
 (`client/src/ui/padKeyboard.ts`), in a browser and in the Tauri app too. Each page asks for its own
-fields, and the app holds one request at a time for both. After Steam's keyboard the launcher acts on
-nothing for 30 reads, so the B that closed it is not the launcher's Escape. The page's own keyboard:
+fields, and the app holds one request at a time for both. Once Steam's keyboard has gone the launcher
+acts on nothing for 30 reads, so that the B that closed it is not the launcher's Escape. The page's own
+keyboard:
 
 | On the pad, on the page's own keyboard | What happens |
 | --- | --- |
 | The D-pad or the left stick | The cursor moves one key, wrapping at the ends; a held direction does not repeat |
 | A | The key under the cursor. Shift holds for one character. Symbols swaps the letters for the symbols, and Letters swaps them back |
 | X, Y, LB, RB | Deletes the character before the caret, types a space, moves the caret left or right |
-| Start | Done: the keyboard closes and the field is committed, as Enter does |
+| Start | Done: the keyboard closes and the field is committed, as Enter does. Enter commits nothing in the password field of the launcher's friends panel: its button sends it |
 | B | The keyboard closes and the text stays |
 
 These are the default buttons, which the launcher always has; in the game the keyboard follows the
-player's pad table and shows its glyphs. The mouse and touch press its keys, and a real keyboard goes on typing in the field. It is drawn along the
-bottom of the window, or along the top when the field is under it.
+player's pad table and shows its glyphs. The mouse and touch press its keys, and a real keyboard goes
+on typing in the field. It is drawn along the bottom of the window, or along the top when the field is
+under it.
 
 **Only the window in front acts on the pad.** The launcher can stand beside the game's window as a
 hosted world's friends window, and the Gamepad API gives every page the same pad. In the desktop

@@ -78,19 +78,20 @@ const KEYBOARD_WORDS: PadKeyboardWords = {
  *
  * The keyboard is the shell's where `showKeyboard` answers for one: it is handed the field's
  * rectangle, and the request is pending until the answer, or until a read finds that the field has
- * lost the focus while the window has it. The request is then given up, and its answer does nothing.
+ * lost the focus while the window has it. The request is then given up, and its answer opens nothing.
  * On `'unavailable'`, a rejection or a throw, and at once with no `showKeyboard`, the page's own
  * keyboard opens over the field, if the field still has the focus. `'closed'` and `'busy'` open
  * nothing. While the page's own keyboard is open every press is its own. The read that asks for a
  * keyboard, opens one or closes one ends there, with everything held let go.
  *
  * While the page does not have the focus, a request is pending, or the shell's overlay is open, no
- * press acts. Everything held is let go on each of the first `SETTLE_READS` reads, as a request is
- * answered and on the `SETTLE_READS` reads after an answer of `'closed'` or `'busy'`, on each read
- * where no press acts, and when the window gains the focus (`windowFocused`), so a button the pad
- * source sees down at any of those moments acts only once released and pressed again, and its
- * release does nothing. A pad that goes away with a button down has let go of it: its A presses and
- * its B is Escape.
+ * press acts. After an answer of `'closed'` or `'busy'`, to a request given up too, neither does one
+ * on the `SETTLE_READS` reads from the first at which none of the three holds. Everything held is let
+ * go on each read where no press acts, on each of the first `SETTLE_READS` reads, as `'unavailable'`
+ * arrives, and when the window gains the focus (`windowFocused`), so a button the pad source sees
+ * down at any of those moments acts only once released and pressed again, and its release does
+ * nothing. A pad that goes away with a button down has let go of it: its A presses and its B is
+ * Escape.
  */
 export function createPadKeys({
   doc,
@@ -114,6 +115,8 @@ export function createPadKeys({
   let armed: Control | null = null;
   /** The reads still to come that act on nothing. */
   let settling = SETTLE_READS;
+  /** A keyboard of the shell's may have taken the pad: it settles once it is this window's again. */
+  let settleNext = false;
   const line = doc.createElement('p');
   line.dataset.padStatus = '';
   line.setAttribute('role', 'alert');
@@ -169,11 +172,13 @@ export function createPadKeys({
     const request = { field };
     asked = request;
     const ended = (answer: KeyboardAnswer): void => {
+      const shown = answer !== 'unavailable';
+      if (shown) settleNext = true;
       if (asked !== request) return;
       asked = null;
+      if (shown) return;
       letGo();
-      if (answer !== 'unavailable') settling = SETTLE_READS;
-      else if (doc.activeElement === field) keyboard.open(field);
+      if (doc.activeElement === field) keyboard.open(field);
     };
     const { x, y, width, height } = field.getBoundingClientRect();
     // Asked inside the promise, so a verb that throws is a rejection.
@@ -233,7 +238,12 @@ export function createPadKeys({
     poll: () => {
       // First, whoever holds the pad: a field that can take no typing closes its keyboard.
       keyboard.check();
-      if (settling > 0 || gate.read().elsewhere) {
+      const { elsewhere } = gate.read();
+      if (settleNext && !elsewhere) {
+        settleNext = false;
+        settling = SETTLE_READS;
+      }
+      if (settling > 0 || elsewhere) {
         settling = Math.max(0, settling - 1);
         letGo();
         return;

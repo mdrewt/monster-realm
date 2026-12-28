@@ -365,10 +365,10 @@ function shellKeyboard() {
 }
 
 /** A request for the shell's keyboard over the field `name`, not yet answered. */
-async function askedOn(name: TextFieldName) {
+async function askedOn(name: TextFieldName, options: RigOptions = {}) {
   const page = await pageWithField(name);
   const shell = shellKeyboard();
-  const rig = padRig(fakePad(), { showKeyboard: shell.show });
+  const rig = padRig(fakePad(), { ...options, showKeyboard: shell.show });
   rig.press('A');
   expect(shell.show).toHaveBeenCalledTimes(1);
   return { ...page, ...shell, ...rig };
@@ -1253,6 +1253,33 @@ describe('pad keys: A on a text field asks the shell for its keyboard', () => {
     expect(focused()).toBe('newWorld');
   });
 
+  it('is given up when the focus leaves the field under an open overlay [sws-8.1]', async () => {
+    let open = false;
+    const { asks, keys } = await askedOn('uri', { overlayOpen: () => open });
+    open = true;
+    at('db').focus();
+    keys.poll();
+    at('uri').focus();
+    asks[0].resolve('unavailable');
+    await settle();
+    expect(keyboardOpen()).toBe(false);
+  });
+
+  it.each<{ label: string; end: (ask: Held<KeyboardAnswer>) => void }>([
+    { label: 'answer of unavailable', end: (ask) => ask.resolve('unavailable') },
+    { label: 'rejection', end: (ask) => ask.reject(new Error('refused (test)')) },
+  ])('a press on the read after the late $label of a request given up acts [sws-8.1]', async ({
+    end,
+  }) => {
+    const { asks, keys, press } = await askedOn('uri');
+    at('moss').focus();
+    keys.poll();
+    end(asks[0]);
+    await settle();
+    press('Down');
+    expect(focused()).toBe('newWorld');
+  });
+
   it.each<{ label: string; end: (ask: Held<KeyboardAnswer>) => void }>([
     { label: 'answer of unavailable', end: (ask) => ask.resolve('unavailable') },
     { label: 'answer of closed', end: (ask) => ask.resolve('closed') },
@@ -1418,6 +1445,72 @@ describe('pad keys: how a request for the shell`s keyboard ends', () => {
       press('Down');
       expect(focused()).toBe('db');
     });
+
+    /** The answer given under an open overlay, and more than the settling reads made under it. The
+     *  browser lists no pad meanwhile when `listed` is false. */
+    async function answeredUnderOverlay(listed: boolean) {
+      let open = false;
+      const asked = await askedOn('uri', { overlayOpen: () => open });
+      open = true;
+      if (!listed) asked.list();
+      asked.keys.poll();
+      asked.asks[0].resolve(answer);
+      await settle();
+      settlingReads(() => asked.keys.poll(), SETTLING_READS + 5);
+      const closeOverlay = (): void => {
+        open = false;
+      };
+      return { ...asked, closeOverlay };
+    }
+
+    it('B down on a pad listed again 20 reads after the overlay closed closes nothing when it is let go [sws-8.1]', async () => {
+      const { pad, close, keys, list, letGo, press, closeOverlay } =
+        await answeredUnderOverlay(false);
+      closeOverlay();
+      settlingReads(() => keys.poll(), 20);
+      setButton(pad, 'B', true);
+      list(pad);
+      settlingReads(() => keys.poll(), 15);
+      letGo('B');
+      expect(close).not.toHaveBeenCalled();
+      press('B');
+      expect(close, 'control: pressed again').toHaveBeenCalledTimes(1);
+    });
+
+    it('a press on read 30 after the overlay closed does nothing, nor does its release [sws-8.1]', async () => {
+      const { keys, press, closeOverlay } = await answeredUnderOverlay(true);
+      closeOverlay();
+      settlingReads(() => keys.poll(), SETTLING_READS - 1);
+      press('Down');
+      expect(focused()).toBe('uri');
+      press('Down');
+      expect(focused(), 'control: pressed again').toBe('db');
+    });
+
+    it('a press on read 31 after the overlay closed acts [sws-8.1]', async () => {
+      const { keys, press, closeOverlay } = await answeredUnderOverlay(true);
+      closeOverlay();
+      settlingReads(() => keys.poll());
+      press('Down');
+      expect(focused()).toBe('db');
+    });
+
+    it('late, to a request given up: B down on a pad listed again 5 reads later closes nothing when it is let go [sws-8.1]', async () => {
+      const { pad, close, asks, keys, list, letGo, press } = await askedOn('uri');
+      at('moss').focus();
+      list();
+      keys.poll();
+      asks[0].resolve(answer);
+      await settle();
+      settlingReads(() => keys.poll(), 5);
+      setButton(pad, 'B', true);
+      list(pad);
+      settlingReads(() => keys.poll());
+      letGo('B');
+      expect(close).not.toHaveBeenCalled();
+      press('B');
+      expect(close, 'control: pressed again').toHaveBeenCalledTimes(1);
+    });
   });
 });
 
@@ -1555,6 +1648,21 @@ describe('pad keys: while the page`s own keyboard is open', () => {
     press('Start');
     await settle();
     expect(openWorld.mock.calls).toEqual([[STORED, 'q']]);
+  });
+
+  it('Start on the friends password closes it, keeps the text and opens nothing to friends [sws-8.1]', async () => {
+    const { field, friends, hold, letGo, press } = await typingOn('hostField');
+    // With a rule chosen and a password typed, the panel's own button would open the world.
+    at<HTMLInputElement>('ruleGuarded').checked = true;
+    press('A');
+    hold('Start');
+    await settle();
+    expect(keyboardOpen()).toBe(false);
+    expect(field.value).toBe('q');
+    expect(friends.open).not.toHaveBeenCalled();
+    letGo('Start');
+    await settle();
+    expect(friends.open, 'its release').not.toHaveBeenCalled();
   });
 
   it('an A in the read where the focus has left the field closes it and types nothing [sws-8.1]', async () => {
