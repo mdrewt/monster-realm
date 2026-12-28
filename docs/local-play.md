@@ -775,7 +775,7 @@ there.** The window in front is Windows' `GetForegroundWindow`, read every 40 ms
 | --- | --- | --- | --- |
 | `showFloatingGamepadTextInput`, asked through the bridge | `false` after 1 ms, so the bridge answered `unavailable` | Nothing (capture difference 0) | The game's throughout |
 | `showGamepadTextInput`, which the project's build of the binding exposes beside it | `null` after 1 ms: no dialog and no text | Nothing (capture difference 0) | The game's throughout |
-| The address `steam://open/keyboard`, with the field's place on the screen, then the game's window shown, moved to the top and given the focus | No answer: Windows took the address | Nothing (capture difference 0.11, no new visible window of Steam's) | **A window of Steam's took it** 87 and 62 ms after the address was handed over. When the app asked for it back 4 s later the game's window had it in the second start and did not in the first, where Electron's `isFocused()` said `true` all the same |
+| The address `steam://open/keyboard`, with the field's place on the screen, then the game's window shown, moved to the top and given the focus | No answer: Windows took the address | Nothing (capture difference 0.11, no new visible window of Steam's, of any size, 4 s after) | **A window of Steam's took it** 87 and 62 ms after the address was handed over. When the app asked for it back 4 s later the game's window had it in the second start and did not in the first, where Electron's `isFocused()` said `true` all the same |
 
 The third route takes the game's keys away and draws nothing for it, so it is not one the app may
 use. Before the app has started Steam's API the address does draw a keyboard, in a window of Steam's
@@ -4976,7 +4976,8 @@ shortcut to `C:\dev\mr-sws2\probe\mr-sws2-probe.exe`, which is a directory link 
 started with `steam://rungameid/`, nobody pressed Play, and nothing of Steam's library was written.
 The three routes were asked in one start each time, in the table's order. A route has drawn
 something when an unbroken run of at least 100 rows changed between two captures of the window's
-client area, or when a process of Steam's has a new visible window. The scripts sent no key of
+client area, or when a process of Steam's has a new visible
+window of at least 500 by 150 pixels (of any size in the starts named here). The scripts sent no key of
 Windows but Shift+Tab, twice each in `r01-bigpicture` and `r02-bigpicture`, and a tap of Alt where the
 game's window was to be brought back to the front between two steps. `operator-sitting.ps1
 -Simulate` runs the operator's own steps with a mocked pad and keys of the debugging port: it tests
