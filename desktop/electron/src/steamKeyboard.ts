@@ -32,12 +32,13 @@ const inRange = (value: unknown): value is number =>
  * `showKeyboard`: asks Steam for its floating keyboard over a field. In this order, and without
  * calling Steam, it answers
  *
- * - `'unavailable'` to a caller that is not its page, and to anything but four finite numbers
+ * - `'unavailable'` to a caller that is not `trusted`, and to anything but four finite numbers
  *   from 0 to 100000;
  * - `'busy'` while an earlier request is pending, or while the overlay was last reported open:
  *   Steam's keyboard may be drawn, and a page must not draw a keyboard of its own over it;
- * - `'unavailable'` while the app holds no Steam client, while the page's scale cannot be read,
- *   and for a rectangle that leaves 32 bits once it is in device pixels.
+ * - `'unavailable'` while the app holds no Steam client, while the asking page's `scale` (its
+ *   device pixels per CSS pixel) cannot be read, and for a rectangle that leaves 32 bits once it is
+ *   in device pixels.
  *
  * Otherwise Steam is asked once, with each number multiplied by the scale and rounded, and the
  * request is pending. A call that throws, and a promise that resolves anything but `true` (Steam
@@ -50,8 +51,6 @@ const inRange = (value: unknown): value is number =>
 export function showKeyboardHandler(deps: {
   /** Steam's utilities of the client the app holds, or `undefined` while it holds none. */
   steam(): SteamClient['utils'] | undefined;
-  /** Device pixels per CSS pixel in the asking window's page. */
-  scale(): number;
   /** Called once, as the handler is built, with the listener every report of the overlay's state
    *  is to reach. */
   overlay(listener: (open: boolean) => void): void;
@@ -59,6 +58,7 @@ export function showKeyboardHandler(deps: {
   dismissed(): void;
 }): (
   trusted: boolean,
+  scale: () => number,
   x: unknown,
   y: unknown,
   width: unknown,
@@ -71,7 +71,7 @@ export function showKeyboardHandler(deps: {
     overlayOpen = open === true;
     if (!overlayOpen) end?.('closed');
   });
-  return async (trusted, x, y, width, height) => {
+  return async (trusted, scale, x, y, width, height) => {
     if (!trusted || !inRange(x) || !inRange(y) || !inRange(width) || !inRange(height)) {
       return 'unavailable';
     }
@@ -79,9 +79,10 @@ export function showKeyboardHandler(deps: {
     let shown: Promise<boolean>;
     try {
       const steam = deps.steam();
-      const scale = deps.scale();
-      if (steam === undefined || !Number.isFinite(scale) || scale <= 0) return 'unavailable';
-      const pixels = [x, y, width, height].map((value) => Math.round(value * scale));
+      if (steam === undefined) return 'unavailable';
+      const ratio = scale();
+      if (!Number.isFinite(ratio) || ratio <= 0) return 'unavailable';
+      const pixels = [x, y, width, height].map((value) => Math.round(value * ratio));
       if (pixels.some((value) => value > INT32_MAX)) return 'unavailable';
       const [left = 0, top = 0, wide = 0, high = 0] = pixels;
       shown = steam.showFloatingGamepadTextInput(SINGLE_LINE, left, top, wide, high);

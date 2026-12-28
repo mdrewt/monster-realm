@@ -54,6 +54,7 @@ import {
   FRIENDS_HOSTED_CHANNEL,
   FRIENDS_OPEN_CHANNEL,
   FRIENDS_STATUS_CHANNEL,
+  LAUNCHER_KEYBOARD_CHANNEL,
   OFFICIAL_OFFERED_CHANNEL,
   OFFICIAL_OPEN_CHANNEL,
   OPEN_EXTERNAL_CHANNEL,
@@ -279,6 +280,13 @@ function joinOverlay(win: BrowserWindow): void {
   const seat = overlay.join((open) => win.webContents.send(OVERLAY_CHANNEL, open));
   win.webContents.on('did-finish-load', seat.loaded);
   win.on('closed', seat.leave);
+}
+
+/** The `devicePixelRatio` of the page in `win`: its display's scale times its zoom. No window has
+ *  none. */
+function pageScale(win: BrowserWindow | undefined): number {
+  if (win === undefined) return Number.NaN;
+  return screen.getDisplayMatching(win.getBounds()).scaleFactor * win.webContents.getZoomFactor();
 }
 
 function readAppId(): string | undefined {
@@ -1089,14 +1097,9 @@ function main(): void {
   }
   // Only the client of the app's start shows a keyboard: a Steam that was started after the app
   // is connected without the overlay's drawing, which the keyboard is part of.
+  // Both pages ask the one handler, which holds the one pending request.
   const showKeyboard = showKeyboardHandler({
     steam: () => steam?.utils,
-    // The page's `devicePixelRatio`: its display's scale times its zoom.
-    scale: () =>
-      gameWindow === undefined
-        ? 1
-        : screen.getDisplayMatching(gameWindow.getBounds()).scaleFactor *
-          gameWindow.webContents.getZoomFactor(),
     // Joined as a window is, and never leaving: the handler hears every report for as long as
     // the app runs.
     overlay: (listener) => {
@@ -1107,10 +1110,15 @@ function main(): void {
   ipcMain.handle(
     SHOW_KEYBOARD_CHANNEL,
     (event, x: unknown, y: unknown, width: unknown, height: unknown) =>
-      showKeyboard(fromGame(event), x, y, width, height),
+      showKeyboard(fromGame(event), () => pageScale(gameWindow), x, y, width, height),
   );
   const fromLauncher = (event: IpcMainInvokeEvent): boolean =>
     senderIs(event, launcherWindow, LAUNCHER);
+  ipcMain.handle(
+    LAUNCHER_KEYBOARD_CHANNEL,
+    (event, x: unknown, y: unknown, width: unknown, height: unknown) =>
+      showKeyboard(fromLauncher(event), () => pageScale(launcherWindow), x, y, width, height),
+  );
   ipcMain.handle(OPEN_WORLD_CHANNEL, (event, value: unknown, password: unknown) =>
     openPrivateWorld(fromLauncher(event), value, password),
   );
