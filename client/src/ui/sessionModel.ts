@@ -51,14 +51,16 @@ export const SESSION_EVENT_KINDS: readonly SessionEventKind[] = [
   'retry-requested',
 ];
 
+/** `hasConnection`: the page holds a `Connection` to start an attempt on. It says nothing of the
+ *  link, which is frozen for as long as a terminal shows. */
 export type SessionEvent =
   | { readonly kind: 'session-expired' }
   | { readonly kind: 'auth-service-unreachable' }
   | { readonly kind: 'connected' }
   | { readonly kind: 'continue-anonymously-requested' }
-  | { readonly kind: 'continue-anonymously-confirmed'; readonly hasLiveConnection: boolean }
+  | { readonly kind: 'continue-anonymously-confirmed'; readonly hasConnection: boolean }
   | { readonly kind: 'confirm-cancelled' }
-  | { readonly kind: 'retry-requested'; readonly hasLiveConnection: boolean };
+  | { readonly kind: 'retry-requested'; readonly hasConnection: boolean };
 
 export type SessionEffect = 'none' | 'continue-anonymously' | 'retry-connect';
 
@@ -89,10 +91,10 @@ export function sessionStep(state: SessionModelState, event: SessionEvent): Sess
       if (state.state === 'hidden') return { next: state, effect: 'none' };
       return { next: { ...state, confirmPending: true }, effect: 'none' };
     case 'continue-anonymously-confirmed': {
-      // The effect is emitted ONLY by a confirmed action on an armed, showing state with a live
+      // The effect is emitted ONLY by a confirmed action on an armed, showing state with a
       // connection to act on (AUTH-49). Anything else is inert or surfaces feedback (AUTH-59).
       if (state.state === 'hidden' || !state.confirmPending) return { next: state, effect: 'none' };
-      if (!event.hasLiveConnection) {
+      if (!event.hasConnection) {
         // AUTH-59: not silently dropped — the same disconnected line, and the confirmation stays
         // ARMED so the player can retry the exact click that could not be delivered.
         return { next: { ...state, feedback: t('chrome.feedback.disconnected') }, effect: 'none' };
@@ -106,7 +108,7 @@ export function sessionStep(state: SessionModelState, event: SessionEvent): Sess
     case 'confirm-cancelled':
       return { next: { ...state, confirmPending: false }, effect: 'none' };
     case 'retry-requested':
-      if (!event.hasLiveConnection) {
+      if (!event.hasConnection) {
         return { next: { ...state, feedback: t('chrome.feedback.disconnected') }, effect: 'none' };
       }
       return { next: { ...state, feedback: undefined }, effect: 'retry-connect' };

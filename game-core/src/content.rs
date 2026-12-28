@@ -107,9 +107,8 @@ pub struct Species {
 // M14c content types — ability definitions
 // ===========================================================================
 
-/// A passive ability definition — an id, a display name, and the runtime effect.
-/// The `effect` field drives content-data-driven ability resolution; no code
-/// changes are needed when a new ability is added to the registry (data, not code).
+/// A passive ability definition — an id, a display name, and the effect it names.
+/// The `effect` field is content data: no rule in this crate applies it to a battle.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct AbilityDef {
     pub id: u32,
@@ -126,7 +125,8 @@ pub struct SkillDef {
     pub power: u16,
     pub accuracy: u8,
     pub pp: u8,
-    /// If `Some`, this skill sets the field weather to the given kind on use.
+    /// If `Some`, the weather kind this skill names. No rule reads it to set the field
+    /// weather, and `tactics::content` refuses a kit that holds such a skill.
     /// `#[serde(default)]` keeps existing RON files valid (additive).
     #[serde(default)]
     pub sets_weather: Option<WeatherKind>,
@@ -1738,10 +1738,7 @@ pub const STATUS_KIND_ALL: [StatusKind; 5] = [
 /// The a11y token key for a status condition.
 ///
 /// EXHAUSTIVE, no wildcard arm: a new `StatusKind` variant is a COMPILE error
-/// here. Note that `game-core/src/combat/ability.rs` documents a new
-/// `StatusEffect` variant as requiring a `StatusKind::matches` update, but that
-/// function's false arm absorbs any new `StatusEffect`, so this is in practice
-/// the first site that forces the author to think about the pair.
+/// here.
 #[must_use]
 pub const fn status_token_key(kind: StatusKind) -> &'static str {
     match kind {

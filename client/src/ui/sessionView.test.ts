@@ -90,12 +90,12 @@ const UNREACHABLE: SessionModelState = sessionStep(SESSION_INITIAL, {
 }).next;
 const arm = (state: SessionModelState): SessionModelState =>
   sessionStep(state, { kind: 'continue-anonymously-requested' }).next;
-/** The confirm click that found no live connection: still armed, now carrying the disconnected line. */
+/** The confirm click on a page with no connection object: still armed, now carrying the
+ *  disconnected line. */
 const armedWithFeedback = (state: SessionModelState): SessionModelState =>
-  sessionStep(arm(state), { kind: 'continue-anonymously-confirmed', hasLiveConnection: false })
-    .next;
+  sessionStep(arm(state), { kind: 'continue-anonymously-confirmed', hasConnection: false }).next;
 const withFeedback = (state: SessionModelState): SessionModelState =>
-  sessionStep(state, { kind: 'retry-requested', hasLiveConnection: false }).next;
+  sessionStep(state, { kind: 'retry-requested', hasConnection: false }).next;
 
 /** A hand-built view model: every label a DISTINCT sentinel, so a swapped wiring fails. */
 function vmOf(overrides: Partial<SessionViewModel> = {}): SessionViewModel {

@@ -780,7 +780,11 @@ describe('take removes a record and gives its payload only while it is live', ()
     test('every record is given to exactly one of them acs-14.3', async () => {
       const path = join(tempDir(), 'account.sqlite');
       const store = open(path);
-      const ids = Array.from({ length: 200 }, (_, i) => `ticket-${i}`);
+      // Few records, so that the race ends inside the store's 5 s limit on waiting for the lock, up
+      // to about 30 ms a disk sync. Each take that removes a record is a commit of its own,
+      // about four syncs, and waiting racers are not queued, so one can wait until the other
+      // has finished.
+      const ids = Array.from({ length: 40 }, (_, i) => `ticket-${i}`);
       for (const id of ids) await store.adapter(MODEL).upsert(id, TICKET, 60);
 
       const flag = new SharedArrayBuffer(4);
