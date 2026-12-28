@@ -34,7 +34,7 @@ pub mod passive_system {
         }
     }
 
-    /// Build a minimal valid Species with ability=None.
+    /// Build a minimal valid Species with the given ability id.
     fn make_species(id: u32, ability: Option<u32>) -> Species {
         Species {
             id,
@@ -101,7 +101,7 @@ pub mod passive_system {
         assert!(
         result.is_err(),
         "TEETH (EARS-14a): validate_abilities must reject EntryHeal{{denom:1}}; \
-         denom=1 grants a free full-heal on entry — an impl that only rejects denom==0 passes 1 through"
+         denom=1 describes a full heal, which is invalid content — an impl that only rejects denom==0 passes 1 through"
     );
 
         let abilities_denom_0 = vec![make_ability_def(1, AbilityEffect::EntryHeal { denom: 0 })];
@@ -109,7 +109,7 @@ pub mod passive_system {
         assert!(
             result_0.is_err(),
             "TEETH (EARS-14b): validate_abilities must also reject EntryHeal{{denom:0}}; \
-         denom=0 would cause division-by-zero or unconditional full-heal"
+         denom=0 describes no fraction of max_hp, so it is invalid content"
         );
 
         // denom=2 is exactly the threshold — must be accepted.
@@ -335,23 +335,22 @@ pub mod passive_hardening {
     //! Passive ability hardening: the server content sync validates abilities.
 
     // ===========================================================================
-    // validate_abilities is NOT called from sync_content_inner.
+    // The server's content sync validates abilities.
     //
-    // `sync_content_inner` calls validate_content, validate_encounters,
-    // validate_evolution_fusion, validate_npc_content, and validate_shops — but
-    // NOT validate_abilities. This means a content author can publish species rows
-    // with dangling ability ids (e.g., `ability: Some(99)` where id=99 does not
-    // exist in the abilities registry) and the server will accept it without error.
+    // `sync_content_inner` calls `validate_abilities` before any DB write, so a
+    // species row with a dangling ability id (e.g., `ability: Some(99)` where id=99
+    // does not exist in the abilities registry) or an ability with an invalid
+    // `denom` is refused at content sync.
     //
-    // This test gates that the word "validate_abilities" appears in the
-    // sync_content_inner source body.
+    // This test holds that the server module's content source names
+    // `validate_abilities`.
     // ===========================================================================
 
-    /// RT-A14-01: pins that sync_content_inner calls validate_abilities.
+    /// Reads the server module's content source as text and holds that it names
+    /// `validate_abilities`.
     ///
-    /// Kills: an impl of sync_content_inner that omits validate_abilities, allowing
-    /// dangling species ability references or invalid denom values to slip through
-    /// to the live server without rejection.
+    /// It does not hold that the function is called: a source that imports
+    /// `validate_abilities` without calling it still passes.
     #[test]
     fn rt_a14_01_sync_content_inner_calls_validate_abilities() {
         let src = include_str!("../../../server-module/src/content.rs");
@@ -362,10 +361,7 @@ pub mod passive_hardening {
          in sync_content_inner (the validate phase, before any DB write). \
          Without this call, invalid species ability references (dangling ids, \
          denom < 2 in a crafted ability def) can reach the live server without \
-         rejection. Current source does NOT contain 'validate_abilities'. \
-         Fix: add `validate_abilities(&abilities, &species)` to the validate \
-         phase of sync_content_inner, following the validate_shops / \
-         validate_evolution_fusion precedent."
+         rejection."
         );
     }
 }
@@ -384,8 +380,8 @@ pub mod content_wiring {
     ///
     /// Kills: a species RON that omits the `ability` field on Flameling (the field
     /// defaults to `None` via `#[serde(default)]`, leaving ability_id unset).
-    /// A content author who forgets `ability: Some(1)` would leave Flameling unable
-    /// to use its defining trait. This test makes the assignment mandatory.
+    /// A content author who forgets `ability: Some(1)` would leave the Flameling row
+    /// naming no ability. This test makes the assignment mandatory.
     #[test]
     fn content_flameling_has_flame_body_ability() {
         let species = load_species().expect("species must load");
@@ -405,7 +401,7 @@ pub mod content_wiring {
     /// Sproutlet (id=3) must have ability_id=3 (Regeneration).
     ///
     /// Kills: omitting `ability: Some(3)` in the Sproutlet RON entry; the field
-    /// would default to `None` and EntryHeal would never fire for Sproutlet in game.
+    /// would default to `None` and the species row would name no ability.
     #[test]
     fn content_sproutlet_has_regeneration_ability() {
         let species = load_species().expect("species must load");
@@ -418,7 +414,7 @@ pub mod content_wiring {
             Some(3),
             "TEETH (14.5c-1b): Sproutlet must have ability_id=3 (Regeneration); \
          the species RON must include `ability: Some(3)`. \
-         A missing entry causes EntryHeal to never fire for Sproutlet."
+         A missing entry causes ability to default to None."
         );
     }
 
@@ -471,7 +467,7 @@ pub mod content_wiring {
 
     /// ability_id=3 resolves to `EntryHeal { denom: 4 }`.
     ///
-    /// Kills: wrong denom (e.g. denom=8 would halve the heal) or wrong effect kind.
+    /// Kills: an ability row that holds a wrong denom (e.g. 8) or the wrong effect kind.
     #[test]
     fn content_driven_ability_store_resolves_regeneration() {
         let abilities = load_abilities().expect("abilities must load");

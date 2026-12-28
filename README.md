@@ -39,10 +39,10 @@ individuals, evolving them, and climbing the ranked ladder.
 ### What exists today
 
 From the code: tile movement across zones with warps; NPCs with dialogue, quests,
-shops and heal points; wild encounters and turn-based battles (statuses, abilities,
-weather); recruiting; raising (care, training, essence); evolution along an authored
-graph; an economy with a wallet, shops and selling; player-to-player trading; PvP
-challenges with an Elo leaderboard; a main menu and help overlay; English and French
+shops and heal points; wild encounters and turn-based battles with status effects;
+recruiting; raising (care, training, essence); evolution along an authored graph; an
+economy with a wallet, shops and selling; player-to-player trading; PvP challenges
+with an Elo leaderboard; a main menu and help overlay; English and French
 UI strings; and account deletion and data export. Sign-in and guest-to-account claims
 are implemented but inactive until an identity provider is deployed (see
 [`ops/auth/README.md`](ops/auth/README.md)). Art is placeholder.
