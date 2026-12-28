@@ -19,9 +19,9 @@
 #    is killed for real by `eg3_load_evolution_paths_returns_the_authored_graph`
 #    (game-core/src/content.rs) plus the exact-shape pin T2 in
 #    game-core/tests/eg3_evolution_graph.rs. Retired in the two places its own
-#    self-expiry instructions named: this entry and the canary test. The list is
-#    back to THREE permanent, equivalent-by-construction exclusions
-#    (entries 1-3; later entries are listed below, each with its own proof).
+#    self-expiry instructions named: this entry and the canary test. The
+#    permanent, equivalent-by-construction exclusions among the first four are
+#    entries 1 and 3 (later entries are listed below, each with its own proof).
 #
 # 5. Five `tiled_import` dev-tool JSON parser mutants that never terminate:
 #    a. The four `pos += 1` -> `pos *= 1` ones (Parser::skip_whitespace, Parser::parse_number x3):

@@ -10,7 +10,8 @@
 use serde::{Deserialize, Serialize};
 
 // ===========================================================================
-// StatusKind — payload-free discriminant for immunity checks
+// StatusKind — payload-free discriminant for immunity checks. A test in
+// `crate::content` reads this file as text to ban `serde(skip)`, so it stays here.
 // ===========================================================================
 
 /// Payload-free discriminant for status immunity.
@@ -40,8 +41,7 @@ pub enum StatusKind {
 /// A passive ability's game effect. Exhaustive — do NOT add `#[non_exhaustive]`.
 ///
 /// A new variant forces a compile-time exhaustive-`match` update at every
-/// resolution site (OCP gate). Every site must handle every variant;
-/// this is intentional and differs from `BattleEvent` which IS `#[non_exhaustive]`.
+/// resolution site (OCP gate). Every site must handle every variant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AbilityEffect {
     /// Complete immunity to a specific status condition.

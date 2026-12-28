@@ -8,10 +8,10 @@
 //! Wild battles never Surge. Status values are carried M14: Poison max_hp/8 and Burn max_hp/16
 //! (both min 1) are stated once, in [`status_tick_damage`], and `upkeep_tests` pins them to
 //! literal amounts and to literal sums over every max_hp. Duration expiry (Sleep counting down,
-//! Freeze thawing on a roll ≥ 80) CALLS the carried `combat::status::tick_status` through a
-//! scratch one-slot store, by value, so no second copy of that rule exists.
+//! Freeze thawing on a roll ≥ 80) CALLS the carried `combat::status::tick_status`, by value, so
+//! no second copy of that rule exists.
 
-use crate::combat::status::{tick_status, BattleStatusStore, StatusVariance};
+use crate::combat::status::tick_status;
 use crate::combat::types::{BattleOutcome, StatusEffect};
 
 use super::outcome::{end_battle, settle, BattleEndHow, StepSnapshot};
@@ -119,18 +119,7 @@ pub fn run_upkeep(state: &mut TacticalState, t: &TacticsTuning) -> Vec<TacticalE
             | StatusEffect::Paralysis
             | StatusEffect::Sleep { .. } => 0,
         };
-        let mut store = BattleStatusStore::new(1, 0);
-        store.side_a[0] = Some(status);
-        let variance = StatusVariance {
-            action_skip_roll_a: 0,
-            action_skip_roll_b: 0,
-            freeze_thaw_roll_a: thaw_roll,
-            freeze_thaw_roll_b: 0,
-            sleep_wake_roll_a: 0,
-            sleep_wake_roll_b: 0,
-        };
-        let _ = tick_status(&mut store, &variance);
-        let after = store.side_a[0];
+        let after = tick_status(status, thaw_roll);
         if after != Some(status) {
             if let Some(unit) = state.unit_mut(id) {
                 unit.status = after;
