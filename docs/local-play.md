@@ -822,7 +822,8 @@ while Steam's keyboard may be drawn, and here it was.
 - The three routes, and the library start in Big Picture mode, with a pad in the page's list.
 
 The script for that sitting is
-`C:\dev\mr-sws11\tools\operator-sitting.ps1`.
+`C:\dev\mr-sws11\tools\operator-sitting.ps1`,
+asked for in monster-realm#1164.
 
 ### The overlay's state: five designs scored
 
