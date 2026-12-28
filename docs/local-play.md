@@ -625,12 +625,12 @@ the character did not walk (a01 also installed its page log too early); g01, in 
 went on asking the closed game's page. None reached the overlay.
 
 **Not measured.** One start of the app with its launcher beside its game: which of the two windows
-the overlay draws over. A pad of any kind. A physical keyboard or mouse: every key was synthesized,
-and a held key's repeats were sent 30 a second. Steam shutting down while the overlay is open. A
-build that names an account service, which starts Steam again at the next sign-in. The native
-module as CI builds it. The overlay in a start from the Steam library in desktop mode (in Big Picture
-mode it opened and was reported: "Big Picture mode from the library", below). The Tauri app. Linux, the Steam Deck and
-macOS.
+the overlay draws over. A pad of any kind. A physical keyboard or mouse: every key was
+synthesized, and a held key's repeats were sent 30 a second. Steam shutting down while the overlay
+is open. A build that names an account service, which starts Steam again at the next sign-in. The
+native module as CI builds it. The overlay in a start from the Steam library in desktop mode (in
+Big Picture mode it opened and was reported: "Big Picture mode from the library", below). The
+Tauri app. Linux, the Steam Deck and macOS.
 
 ### Steam's floating keyboard over the game's page
 

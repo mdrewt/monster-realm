@@ -15,7 +15,8 @@ import type { SteamClient } from './steam';
  *  It is there so that a closing nothing reports, or a request Steam accepts and draws nothing
  *  for, cannot hold a request for the rest of the run. A keyboard still drawn when it passes reads
  *  to the page as gone, but the page's pause goes on until the overlay is reported closed or the
- *  pointer presses (`client/src/platform/overlay.ts`), and this handler answers `'busy'` until the overlay is reported closed. */
+ *  pointer presses (`client/src/platform/overlay.ts`), and this handler answers `'busy'`
+ *  until the overlay is reported closed. */
 export const KEYBOARD_BOUND_MS = 120_000;
 
 /** The largest coordinate, in CSS pixels, a page may send. */

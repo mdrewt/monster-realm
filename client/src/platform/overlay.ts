@@ -38,8 +38,8 @@ export interface OverlayWatchDeps {
  * open overlay, and what that keyboard types reaches the page as key presses. An overlay that was
  * told open while `typing()` held is taken for that keyboard (Steam does not say which of the two
  * opened), which can outlast the request it was drawn for (the shell gives a request up after a
- * bound): no key press closes it, until the shell says it closed. A pointer press closes it either way: a click on that keyboard's keys goes to the page
- * and takes the focus from the field.
+ * bound): no key press closes it, until the shell says it closed. A pointer press closes it either
+ * way: a click on that keyboard's keys goes to the page and takes the focus from the field.
  */
 export function watchOverlay({
   open: created,
