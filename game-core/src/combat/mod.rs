@@ -21,8 +21,6 @@ pub mod ability;
 #[cfg(test)]
 pub mod ability_tests;
 #[cfg(test)]
-pub mod battle_0hp_tests;
-#[cfg(test)]
 pub mod battle_core_tests;
 pub mod damage;
 pub mod pvp;

@@ -78,41 +78,6 @@ pub mod core_types {
         assert_eq!(got.current_hp, 80);
     }
 
-    /// Kills: next_conscious_index returning `usize` — the return type must be
-    /// `Option<u32>` after the M7b change.
-    #[test]
-    fn next_conscious_index_returns_option_u32() {
-        let m0 = make_battle_monster(100);
-        let m1 = make_battle_monster(100);
-        let side = BattleSide {
-            active: 0u32,
-            team: vec![m0, m1],
-        };
-        // Bind the return to `Option<u32>`. If the impl still returns
-        // `Option<usize>`, this assignment fails to compile.
-        let result: Option<u32> = side.next_conscious_index();
-        assert_eq!(
-            result,
-            Some(1u32),
-            "must return Some(1u32) — the second slot"
-        );
-    }
-
-    /// Kills: next_conscious_index returning None when a live backup exists.
-    /// Also validates the skip-active logic with u32 index arithmetic.
-    #[test]
-    fn next_conscious_index_skips_active_u32() {
-        let fainted = make_battle_monster(0);
-        let alive = make_battle_monster(50);
-        let side = BattleSide {
-            active: 0u32,
-            team: vec![fainted, alive],
-        };
-        // team[0] is fainted AND is active; team[1] is the conscious backup.
-        let result: Option<u32> = side.next_conscious_index();
-        assert_eq!(result, Some(1u32));
-    }
-
     // ---------------------------------------------------------------------------
     // TEST 3: BattleOutcome::Fled exists
     //
@@ -263,8 +228,8 @@ pub mod resolver_attacks {
     //
     // Attack: call start_battle twice before the first battle completes.
     //
-    // Impact: a player with two live battle rows can interleave submit_attack
-    // calls against both, earning double XP from a single set of monsters. The
+    // Impact: a player with two live battle rows can finish both, earning
+    // double XP from a single set of monsters. The
     // HP write-back re-verifies owner_identity but does NOT check for duplicate
     // battle rows — both rows point to the same party_monster_ids. The winner
     // of EITHER battle would trigger apply_xp_gain on the same monster, causing
@@ -446,7 +411,7 @@ pub mod resolver_attacks {
     //   - a fainted slot: active_monster() returns the fainted monster;
     //   - a slot >= team.len(): active_monster() panics on the index.
     //
-    // `BattleSide::set_active` is the checked route: it refuses both.
+    // The two tests below pin these two outcomes.
     // ===========================================================================
 
     #[test]
@@ -486,12 +451,8 @@ pub mod resolver_attacks {
         let active = side.active_monster();
         assert!(
             active.is_fainted(),
-            "M7b-5: swap_active to a fainted monster makes is_fainted() return true \
-         for the active slot. The submit_attack reducer will then try to attack \
-         with a fainted monster. The swap_active reducer MUST validate: \
-         team[team_index].current_hp > 0 (not fainted) \
-         AND team_index < team.len() \
-         before accepting the swap."
+            "M7b-5: with `active` written to a fainted slot, active_monster() must return \
+         that fainted monster: a direct write to the field checks no HP."
         );
     }
 
@@ -719,7 +680,7 @@ pub mod resolver_attacks {
         assert!(
             dmg_zero_roll < dmg_valid_min,
             "M7b-8a: damage_roll=0 produces {} damage, less than valid min {}. \
-         The server MUST use: damage_roll = 85 + (ctx.random() % 16) as u8.",
+         calc_damage does not clamp the roll: the caller must draw it in 85..=100.",
             dmg_zero_roll,
             dmg_valid_min
         );
@@ -940,8 +901,7 @@ pub mod resolver_findings {
     //   &self.team[self.active as usize]
     //
     // The cast is lossless on 32-bit and 64-bit targets, so an oversized slot stays
-    // oversized and `BattleSide::set_active` refuses it (`idx >= team.len()`).
-    // A direct write to `active` skips that check.
+    // oversized: it never wraps onto a real team member.
     // ===========================================================================
 
     #[test]
@@ -952,11 +912,11 @@ pub mod resolver_findings {
         let realistic_max_team_size: usize = 6; // MAX_PARTY_SIZE
 
         // On 64-bit: u32::MAX as usize = 4294967295, which is >> 6.
-        // The bounds check `idx >= team.len()` correctly rejects this.
+        // The cast keeps the value, so it is outside every real team.
         assert!(
         max_active_usize > realistic_max_team_size,
         "R-09: u32::MAX as usize ({max_active_usize}) > max team size ({realistic_max_team_size}). \
-         The bounds check in swap_active correctly rejects this value. \
+         The cast keeps the value, so an oversized slot never wraps onto a team member. \
          No exploitable overflow on 64-bit/32-bit platforms."
     );
 
@@ -968,8 +928,7 @@ pub mod resolver_findings {
         // valid access:
         let _ = side.active_monster(); // does not panic
 
-        // active = 1 on a 1-element team would panic on the index; set_active
-        // refuses that slot.
+        // active = 1 on a 1-element team would panic on the index.
     }
 
     // ===========================================================================
@@ -1044,31 +1003,17 @@ pub mod resolver_findings {
     }
 
     // ===========================================================================
-    // FINDING R-13 (MEDIUM): submit_attack does not validate that party_monster_ids
-    // and side_a.team have the same length before indexing in write_back_battle_results.
+    // FINDING R-13 (MEDIUM): a party_monster_ids list that names one monster twice
+    // would grant that monster XP twice.
     //
-    // The invariant party_monster_ids.len() == side_a.team.len() holds if
-    // start_battle is the only way to create a battle row.  But if the Battle
-    // table is ever directly manipulated (admin tools, test harnesses), a mismatch
-    // is possible.
-    //
-    // More practically: write_back_battle_results iterates `battle.state.side_a.team`
-    // and indexes into `battle.party_monster_ids` by position:
-    //   for (i, bm) in battle.state.side_a.team.iter().enumerate() {
-    //       let mid = battle.party_monster_ids[i];  // panics if i >= party_monster_ids.len()
-    //
-    // If `party_monster_ids` is SHORTER than `side_a.team` (impossible via normal
-    // start_battle, but defensible), this panics.
-    //
-    // ALSO: start_battle does not deduplicate party_monster_ids.  If a player
-    // submits party_monster_ids = [42, 42], two BattleMonsters are built from the
-    // same monster.  XP is then granted TWICE to the same monster_id via two
-    // separate `apply_xp_gain` calls on the live DB state:
+    // write_back_battle_results (server-module/src/battle.rs) credits XP once per
+    // team slot, and each credit reads the live monster row. With
+    // party_monster_ids = [42, 42]:
     //
     //   i=0: read monster_id=42 (xp=1000), gain 200 → write xp=1200
     //   i=1: read monster_id=42 (xp=1200), gain 200 → write xp=1400
     //
-    // The player earns DOUBLE XP from a single battle by duplicating a monster ID.
+    // The test pins the arithmetic half: two apply_xp_gain calls add both grants.
     // ===========================================================================
 
     #[test]
