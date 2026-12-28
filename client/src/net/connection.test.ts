@@ -18,6 +18,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
+import { baseBatchQueries } from '../../test-util/baseBatch';
 import { writeAuthKind } from './authToken';
 import { claimCode } from './claimCode';
 import { type ConnectionOptions, connect, shouldRejoinAfterAccountChange } from './connection';
@@ -895,48 +896,6 @@ describe('E1-JOIN Connection.join() surfaces failures', () => {
   });
 });
 
-/** The 30 queries of the base batch for the player whose identity hex is `hex`, in issue order. */
-function baseBatchQueries(hex: string): string[] {
-  const whole = (tables: string[]): string[] => tables.map((table) => `SELECT * FROM ${table}`);
-  return [
-    ...whole([
-      'player',
-      'my_monster_pub',
-      'species_row',
-      'my_battle',
-      'skill_row',
-      'my_inventory',
-      'item_row',
-      'evolution_path',
-      'my_conversation',
-      'my_player_quest',
-      'heal_location_row',
-      'npc',
-      'zone_def',
-      'shop_row',
-      'shop_item_row',
-      'my_wallet',
-      'battle_challenge',
-    ]),
-    // `profile` is read as the leaderboard_top members (a join) plus the own row.
-    'SELECT profile.* FROM profile JOIN leaderboard_top ON profile.identity = leaderboard_top.identity',
-    `SELECT * FROM profile WHERE identity = 0x${hex}`,
-    ...whole([
-      'my_account',
-      'my_export_bundle',
-      'my_pending_evolution_notices',
-      'my_tactical_battle',
-      'my_battle_units',
-      'my_battle_queue',
-      'my_battle_deploy',
-      'my_battle_clock',
-      'my_battle_events',
-      'my_formation',
-      'my_trade_session',
-    ]),
-  ];
-}
-
 /** What one subscribe call was handed. */
 type IssuedQuery = SubRec['query'];
 
@@ -1021,11 +980,11 @@ describe('ts-4.4 connect() subscribes no trade_offer and wires no handler on it'
     vi.useRealTimers();
   });
 
-  it('ts-4.4 the subscription batch is exactly the 30 queries below, none naming trade_offer, none an unfiltered character query, and no row handler is registered on the trade_offer table; before it the protocol gate subscribes exactly the bare string SELECT * FROM module_info, which the batch does not repeat [lpw-4.3]', async () => {
+  it('ts-4.4 the subscription batch is exactly the hand-written base list, none naming trade_offer, none an unfiltered character query, and no row handler is registered on the trade_offer table; before it the protocol gate subscribes exactly the bare string SELECT * FROM module_info, which the batch does not repeat [lpw-4.3]', async () => {
     // WRONG IMPL KILLED: `SELECT * FROM trade_offer` kept (every public offer reaches the
     // client); it swapped for another table (the exact set); a duplicate (the sorted list);
     // the query dropped but the trade_offer onInsert / onUpdate / onDelete handlers kept.
-    // The gate query put inside the base array (then no gate and a 31-query batch); the
+    // The gate query put inside the base array (then no gate and a longer batch); the
     // gate as a one-string array; a second gate; another table or text for the gate.
     const { b } = await bootAnon(makeOpts());
     expect(
@@ -1059,7 +1018,6 @@ describe('ts-4.4 connect() subscribes no trade_offer and wires no handler on it'
       'the base batch never names config',
     ).toEqual([]);
     const want = baseBatchQueries(ID.toHexString());
-    expect(want).toHaveLength(30);
     expect([...(b.queries ?? [])].sort()).toEqual([...want].sort());
     // `character` is written on every step of every player, so the base set never carries it
     // whole; the world scope subscribes the own row and each wanted zone as sets of their own.

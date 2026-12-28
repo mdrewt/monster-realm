@@ -17,6 +17,7 @@ import {
   type MockInstance,
   vi,
 } from 'vitest';
+import { baseBatchQueries } from '../../test-util/baseBatch';
 import {
   RECONNECT_ATTEMPT_TIMEOUT_MS,
   RECONNECT_BASE_DELAY_MS,
@@ -461,49 +462,6 @@ const URI = 'ws://test.invalid';
 const DB = 'mr-test';
 const ID = { toHexString: () => 'cd'.repeat(32) };
 
-/** The 30 queries of a non-world build's base batch for the player whose identity hex is `hex`,
- *  in issue order. */
-function baseBatchQueries(hex: string): string[] {
-  const whole = (tables: string[]): string[] => tables.map((table) => `SELECT * FROM ${table}`);
-  return [
-    ...whole([
-      'player',
-      'my_monster_pub',
-      'species_row',
-      'my_battle',
-      'skill_row',
-      'my_inventory',
-      'item_row',
-      'evolution_path',
-      'my_conversation',
-      'my_player_quest',
-      'heal_location_row',
-      'npc',
-      'zone_def',
-      'shop_row',
-      'shop_item_row',
-      'my_wallet',
-      'battle_challenge',
-    ]),
-    // `profile` is read as the leaderboard_top members (a join) plus the own row.
-    'SELECT profile.* FROM profile JOIN leaderboard_top ON profile.identity = leaderboard_top.identity',
-    `SELECT * FROM profile WHERE identity = 0x${hex}`,
-    ...whole([
-      'my_account',
-      'my_export_bundle',
-      'my_pending_evolution_notices',
-      'my_tactical_battle',
-      'my_battle_units',
-      'my_battle_queue',
-      'my_battle_deploy',
-      'my_battle_clock',
-      'my_battle_events',
-      'my_formation',
-      'my_trade_session',
-    ]),
-  ];
-}
-
 function makeOpts(): ConnectionOptions & Record<string, ReturnType<typeof vi.fn>> {
   return {
     uri: URI,
@@ -887,18 +845,16 @@ describe('connect() credential wiring (runtime)', { sequential: true }, () => {
   // qf-15 (QF15.1): the zone cue names the destination zone from the `zone_def` content table. It
   // is a REGULAR public table with a primary key (`zone_id`), so unlike the PK-less views above it
   // is fed row by row (heal_location_row's idiom) and onUpdate DOES fire.
-  it('the one subscription batch includes the public zone_def table exactly once and adds no other query, 30 in all [QF15-1-SUBSCRIBE-ZONE-DEF]', async () => {
+  it('the one subscription batch includes the public zone_def table exactly once and adds no other query [QF15-1-SUBSCRIBE-ZONE-DEF]', async () => {
     // WRONG IMPL KILLED: no subscription (the client never receives a zone name and the cue stays
     // silent forever); a duplicate entry or a query for a table nobody named riding along in the
-    // batch (the length pin); a second subscription call of any shape, a second base batch or a
+    // batch (the list equality); a second subscription call of any shape, a second base batch or a
     // world-scope set the plan does not name for this build, which holds no own row (the list of
     // every subscribe call); a second protocol gate or content check (their lists); the table
     // spelled differently (`zoneDef`, `zone_defs`); `character` in the base set (every step of
     // every player in the world would reach every client).
-    // The 30: 21 base queries (the two `profile` queries among them: the leaderboard_top join
-    // and the own row, SR4B.3), zone_def, the seven tactical views (BT12-1-SUBSCRIBE-SEVEN pins
-    // which seven) and `my_trade_session` (TS3-SUBSCRIBE-SESSION-VIEW). Not among them:
-    // `trade_offer` (TS4-4-NO-TRADE-OFFER) and `character` (the world scope's sets).
+    // Not in the batch: `trade_offer` (TS4-4-NO-TRADE-OFFER) and `character` (the world scope's
+    // sets).
     const opts = makeOpts();
     connect(opts);
     await settle();
@@ -909,10 +865,6 @@ describe('connect() credential wiring (runtime)', { sequential: true }, () => {
       queries.filter((q) => q === 'SELECT * FROM zone_def'),
       'zone_def is subscribed once',
     ).toHaveLength(1);
-    expect(
-      queries,
-      'the 21 base queries, zone_def, the seven tactical views and my_trade_session',
-    ).toHaveLength(30);
     expect(queries, 'the base batch, query by query').toEqual(baseBatchQueries(ID.toHexString()));
     expect(
       queries.filter((q) => /\bcharacter\b/.test(q)),
@@ -1228,9 +1180,9 @@ describe('connect(): the tactical views (bt-12, BT12.1)', { sequential: true }, 
     vi.useRealTimers();
   });
 
-  it('the one subscription batch names each of the seven owner-scoped tactical views exactly once and no private battle table, 30 queries in all [BT12-1-SUBSCRIBE-SEVEN]', async () => {
+  it('the one subscription batch names each of the seven owner-scoped tactical views exactly once and no private battle table [BT12-1-SUBSCRIBE-SEVEN]', async () => {
     // WRONG IMPL KILLED: a view left out (its rows never reach the client: the deploy panel or the
-    // results never show); a view subscribed twice (the length pin); the PRIVATE table subscribed
+    // results never show); a view subscribed twice (its own count); the PRIVATE table subscribed
     // instead of its view (`battle_unit`, `player_formation`: a private table errors the WHOLE
     // batch and onApplied never fires — every session would hang); a view spelled differently
     // (`my_battle_unit`, `myFormation`).
@@ -1246,9 +1198,6 @@ describe('connect(): the tactical views (bt-12, BT12.1)', { sequential: true }, 
       queries.filter((q) => BT12_PRIVATE_TABLES.some((table) => q.endsWith(` ${table}`))),
       'no private battle table is subscribed',
     ).toEqual([]);
-    // The 22 non-tactical queries (no `trade_offer`, no `character`; the two `profile` queries,
-    // SR4B.3), the seven, my_trade_session.
-    expect(queries, 'the 22 non-tactical queries, the seven, my_trade_session').toHaveLength(30);
     expect(
       queries.filter((q) => /\bcharacter\b/.test(q)),
       'no base query reads `character`: the world scope subscribes it by own row and by zone',
@@ -1517,16 +1466,15 @@ describe('connect(): the trade session view (ts-3)', { sequential: true }, () =>
     vi.useRealTimers();
   });
 
-  it('the one subscription batch names my_trade_session exactly once and never the private trade_session, 30 queries in all [TS3-SUBSCRIBE-SESSION-VIEW]', async () => {
+  it('the one subscription batch names my_trade_session exactly once and never the private trade_session [TS3-SUBSCRIBE-SESSION-VIEW]', async () => {
     // WRONG IMPL KILLED: the view left out (the editor and the Trades rows never see a session);
     // the PRIVATE table subscribed (it errors the whole batch: onApplied never fires and every
-    // session hangs); the view subscribed twice; another query riding along (the length pin).
+    // session hangs); the view subscribed twice.
     await bt12Connect();
     const queries = H.builds[0].queries ?? [];
     expect(queries.filter((q) => q === 'SELECT * FROM my_trade_session')).toHaveLength(1);
     expect(queries, 'never the private table').not.toContain('SELECT * FROM trade_session');
     expect(queries.filter((q) => q.endsWith(' trade_session'))).toEqual([]);
-    expect(queries).toHaveLength(30);
     expect(
       queries.filter((q) => /\bcharacter\b/.test(q)),
       'no base query reads `character`: the world scope subscribes it by own row and by zone',
@@ -6060,7 +6008,7 @@ describe('connect(): the protocol gate before the subscription set (lpw-4)', {
       row: { id: 0, protocol: 4, minClientProtocol: 1 },
     },
   ]) {
-    it(`opens the 30-query base set only after the gate admits ${label}, then joins, fires onReady and unfreezes the link [lpw-4.3]`, async () => {
+    it(`opens the base set only after the gate admits ${label}, then joins, fires onReady and unfreezes the link [lpw-4.3]`, async () => {
       // WRONG IMPL KILLED: the base set opened with the gate (before any verdict); a newer
       // server refused although the client meets its floor; equality refused; the base set
       // changed by the gate.
@@ -6077,7 +6025,7 @@ describe('connect(): the protocol gate before the subscription set (lpw-4)', {
       expect(b.subs, 'admitted: the base set, one subscribe').toHaveLength(1);
       const base = b.subs[0]?.query;
       expect(Array.isArray(base), 'the base set is a list').toBe(true);
-      expect(base as readonly string[], 'of 30 queries').toHaveLength(30);
+      expect(base, 'the base set, query by query').toEqual(baseBatchQueries(ID.toHexString()));
       expect(
         (base as readonly string[]).filter((q) => q.includes('module_info')),
         'none naming module_info',
@@ -6139,7 +6087,7 @@ describe('connect(): the protocol gate before the subscription set (lpw-4)', {
     expect(b1.subs, 'and nothing else before its verdict').toEqual([]);
     lpw4Apply(b1);
     expect(b1.subs, 'admitted: the base set').toHaveLength(1);
-    expect(b1.subs[0]?.query as readonly string[]).toHaveLength(30);
+    expect(b1.subs[0]?.query).toEqual(baseBatchQueries(ID.toHexString()));
     expect(opts.onReconnect, 'not before the base set applies').not.toHaveBeenCalled();
     b1.onApplied?.();
     expect(opts.onReconnect).toHaveBeenCalledTimes(1);
@@ -6366,8 +6314,8 @@ function ccOpenHeld(b: BuildRec, rows: ConfigRow[], token: string): void {
   expect(lpw4Reducers(b), 'no reducer before the content verdict').toBe(0);
 }
 
-/** Admit `b` over its default matching row: the content gate, then exactly one base set of 30
- *  queries; once that applies, joined once, the link live, no side said, nothing closed. */
+/** Admit `b` over its default matching row: the content gate, then exactly one base set; once that
+ *  applies, joined once, the link live, no side said, nothing closed. */
 function ccAdmitFully(
   opts: ConnectionOptions,
   handle: Lpw4Handle,
@@ -6377,7 +6325,7 @@ function ccAdmitFully(
   b.onConnect?.(conn0(b), ID, token);
   ccGate(b);
   expect(b.subs, 'admitted: one subscribe, the base set').toHaveLength(1);
-  expect(b.subs[0]?.query as readonly string[], 'of 30 queries').toHaveLength(30);
+  expect(b.subs[0]?.query, 'query by query').toEqual(baseBatchQueries(ID.toHexString()));
   b.onApplied?.();
   expect(b.joinGame, 'joined once').toHaveBeenCalledTimes(1);
   expect(handle.linkFrozen(), 'the link is live').toBe(false);
@@ -6535,7 +6483,7 @@ describe('connect(): the content check after the protocol gate', { sequential: t
 
   // --------------------------------------------------------------------------- admitted
   for (const client of [1, 29]) {
-    it(`opens the 30-query base set once after equal content ${client}, then joins, fires onReady and unfreezes the link [wr261204-h.1]`, async () => {
+    it(`opens the base set once after equal content ${client}, then joins, fires onReady and unfreezes the link [wr261204-h.1]`, async () => {
       // WRONG IMPL KILLED: equality refused; the client's number ignored (a fixed expected
       // value); the base set opened twice; the config query put inside the base set.
       const opts = ccOpts(client);
@@ -6547,7 +6495,7 @@ describe('connect(): the content check after the protocol gate', { sequential: t
       expect(b.subs, 'admitted: the base set, one subscribe').toHaveLength(1);
       const base = b.subs[0]?.query;
       expect(Array.isArray(base), 'the base set is a list').toBe(true);
-      expect(base as readonly string[], 'of 30 queries').toHaveLength(30);
+      expect(base, 'the base set, query by query').toEqual(baseBatchQueries(ID.toHexString()));
       expect(
         (base as readonly string[]).filter((q) => /\bconfig\b/.test(q)),
         'none naming config',
@@ -7430,23 +7378,27 @@ describe('connect(): the world account gate', { sequential: true }, () => {
   // --- the base batch -------------------------------------------------------------------------
 
   for (const kind of ['local', 'private'] as const) {
-    it(`the base batch toward a ${kind} target holds my_world_account and my_world_move once each, 32 queries in all [lpw-24.2]`, async () => {
+    it(`the base batch toward a ${kind} target holds my_world_account and my_world_move once each [lpw-24.2]`, async () => {
       const { opts } = wgOpts(kind);
       const { b } = await wgBoot(opts, { account: [wgAccount()] });
       const queries = b.queries ?? [];
       expect(queries.filter((q) => q === 'SELECT * FROM my_world_account')).toHaveLength(1);
       expect(queries.filter((q) => q === 'SELECT * FROM my_world_move')).toHaveLength(1);
-      expect(queries).toHaveLength(32);
+      expect(queries).toEqual([
+        ...baseBatchQueries(ID.toHexString()),
+        'SELECT * FROM my_world_account',
+        'SELECT * FROM my_world_move',
+      ]);
     });
   }
 
   for (const kind of ['official', 'test'] as const) {
-    it(`the base batch toward a ${kind} target holds neither world view, 30 queries in all [lpw-24.8]`, async () => {
+    it(`the base batch toward a ${kind} target holds neither world view [lpw-24.8]`, async () => {
       const { opts } = wgOpts(kind);
       const { b } = await wgBoot(opts);
       const queries = b.queries ?? [];
       expect(queries.filter((q) => q.includes('my_world_'))).toEqual([]);
-      expect(queries).toHaveLength(30);
+      expect(queries).toEqual(baseBatchQueries(ID.toHexString()));
     });
   }
 
