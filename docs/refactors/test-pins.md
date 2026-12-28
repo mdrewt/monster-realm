@@ -1,12 +1,11 @@
 # Test pins: one owner per shared fact
 
-A fact that one product registry holds (the menu's root rows, the help entries) is
-written out as a literal by many client tests, so a slice that adds one menu row or help entry
-edits test files outside the module it changes. This file is the plan for giving each such fact
-one owner. It names each fact, the product value it comes from, the test
-that owns its literal, what every other assertion of it becomes, and the slices still to make. The
-decision and what it rules out are in `docs/DECISIONS.md` ("Each client registry has one test that
-states its members").
+A fact that one product registry holds (the help entries) is written out as a literal by several
+client tests, so a slice that adds one help entry edits test files outside the module it changes.
+This file is the plan for giving each such fact one owner. It names each fact, the product value it
+comes from, the test that owns its literal, what every other assertion of it becomes, and the slice
+still to make. The decision and what it rules out are in `docs/DECISIONS.md` ("Each client registry
+has one test that states its members").
 
 Paths are under `client/src/`. A test is named by its file and the opening words of its title,
 enough to match one test in that file. Counts are those of commit `485e8bca`.
@@ -43,14 +42,12 @@ enough to match one test in that file. Counts are those of commit `485e8bca`.
 | Fact | Literal sites |
 |---|---|
 | Help entries (16) | 5 sites in `main.help.test.ts`, 4 in `ui/helpView.test.ts`, 4 in `ui/helpModel.test.ts` |
-| Menu root rows (8) | the same eight-key array written out in five test files, and the numbers 8 and 7 at 15 sites in five |
 
 A build run may add a pin file to its own file list when a measurement proves the need and no
 unmerged slice holds the file. That spares the spec author the list and leaves the rest:
 
-- **The edits.** A menu row or a help entry moves every site of its row above. An overlay whose
-  shell is in `client/index.html` moves the count of static shells in
-  `ui/overlayA11yWiring.test.ts`.
+- **The edits.** A help entry moves every site of its row above. An overlay whose shell is in
+  `client/index.html` moves the count of static shells in `ui/overlayA11yWiring.test.ts`.
 - **The serialization.** Two slices that name the same test file never run together, and a run
   that needs a file an unmerged slice holds stops. Every slice that adds a command names
   `ui/contextStack.test.ts`.
@@ -124,46 +121,6 @@ order": ordered equality with a hand-written list. Its title loses the count.
 | `main.help.test.ts` › "clicking the Select chip opens the same two-tab Help" | 16 rows | derive: `ENTRY_KEYS.length` |
 | `ui/screens/helpScreen.test.ts` › "UIF14.1 HELP_LAYOUT is a tabs layout" | the Encyclopedia's items equal `ENTRY_KEYS` | already derived. The title loses its count |
 
-### Menu root rows
-
-**Product value.** `MENU_ENTRIES` in `ui/menuModel.ts`, in display order.
-
-**Owner.** `ui/menuModel.test.ts` › "UIF15C.1 CTL5-1-ENTRIES": the root keys equal `ROOT_KEYS`, a
-hand-written list, in order.
-
-**Protected:** keyboard reachability (the press counts follow the order). **Defect to
-re-create.** Swap two entries of `MENU_ENTRIES`; the owner goes red.
-
-| Test | Asserts of this fact | Disposition |
-|---|---|---|
-| `ui/menuModel.test.ts` › "UIF15C.1 CTL5-1-ENTRIES" | the root has 8 rows, twice | delete both; survivor: the same test's equality with `ROOT_KEYS` |
-| `ui/menuModel.test.ts` › "UIF16B.1 the root Profile row is an open leaf" | the seven root leaves, written out | derive: `ROOT_KEYS` without `close` |
-| `ui/menuModel.test.ts` › "CTL10B-2-MENU-NO-INITIATE" | the table has 7 leaves | derive: `ROOT_KEYS.length - 1` |
-| `ui/screens/mainMenuScreen.test.ts`, module scope | its own `ROOT_KEYS`, the eight keys | derive: the keys of `MENU_ENTRIES`. The tests that compare a layout or a label table with it then prove the screen follows the model |
-| `ui/screens/mainMenuScreen.test.ts` › "CTL5-2-A-OPENS-CHILD" | 7 distinct targets; a tally of 7 presses, one per pass | the distinctness check: derive (`OTHER_KEYS.length`). The tally: delete; survivor: the owner |
-| `ui/screens/mainMenuScreen.test.ts` › "UIF15C.3 every OTHER remembered cursor" | its list of the keys but Close has 7 members | delete (rule 4); survivor: the owner |
-| `ui/menuView.test.ts`, module scope | its own `ROOT_KEYS` | derive: the keys of `MENU_ENTRIES` |
-| `ui/menuView.test.ts` › "constructing a second view over the same shared markup", › "UIF15C.1 the real root paints exactly eight", › "MV-VIS-03", › "MV-RENDER-REPLACES" and › "MV-A11Y-OPTION-01" | the view painted 8 rows (seven sites) | derive: `ROOT_KEYS.length`. The second title loses its count |
-| `main.menu.test.ts`, module scope | its own `ROOT_KEYS` | derive: the keys of `MENU_ENTRIES` |
-| `main.menu.test.ts` › "UIF15B.5 every root leaf" | a tally of 7 leaves driven, one per pass | delete; survivor: the owner |
-| `ui/reachability.test.ts` › "UIF15C.3 the bound of 7 presses holds" | its own list of the eight keys; the search reaches 7 leaves; a tally of `8 * 17` cells, one per pass | the list derives (the keys of `MENU_ENTRIES`). The 7: derive (the entries of `MENU_ENTRIES` that open a frame). The tally: delete; survivor: the owner. The title keeps its 7, the press bound, and loses its row count |
-
-### Menu accelerators
-
-**Product value.** The keys of `ACCEL_PATHS` in `input/router.ts`.
-
-**Owner.** `input/router.test.ts` › "CTL11A-1-PATHS": `ACCEL_PATHS` equals a hand-written table of
-every path. Its title loses the count.
-
-**Protected:** keyboard reachability. **Defect to re-create.** Add an eleventh accelerator path;
-the owner goes red.
-
-| Test | Asserts of this fact | Disposition |
-|---|---|---|
-| `input/router.test.ts` › "CTL11A-1-PATHS" | `ACCEL_PATHS` has 10 keys | delete; survivor: the same test's equality with its path table |
-| `input/router.test.ts` › "UIF15C.2 Y is the one-key path" | its list of menu accelerators has 10 members | delete (rule 4); survivor: the owner |
-| `ui/reachability.test.ts` › "the hand-written MENU_ACCELS manifest is exactly the menu accelerators" | `MENU_ACCELS` equals the keys of `ACCEL_PATHS`, lists none twice and has 10 | `MENU_ACCELS` derives (the keys of `ACCEL_PATHS`); the equality, the duplicate check and the count: delete; survivor: the owner. Its Controls-path assertions stay. The title loses its count |
-
 ## Pins that read source text
 
 Each row is a test of a shared fact that reads source, and why it stays. A source read that no
@@ -204,11 +161,9 @@ registry's count from any other title in the files it edits, and rewrites the co
 make false (a note that a list is hand-written, a count in a comment). The slice for a line
 deletes that line, and the slice that deletes the last line deletes this file.
 
-7. Menu root rows and accelerators: `client/src/ui/menuModel.test.ts`, `client/src/ui/screens/mainMenuScreen.test.ts`, `client/src/ui/menuView.test.ts`, `client/src/main.menu.test.ts`, `client/src/ui/reachability.test.ts`, `client/src/input/router.test.ts`.
 8. Help entries: `client/src/ui/helpModel.test.ts`, `client/src/ui/helpView.test.ts`, `client/src/main.help.test.ts`, `client/src/ui/screens/helpScreen.test.ts`.
 
-Lines 7 and 8 each edit a `client/src/main.*.test.ts` file; neither runs beside a slice that claims
-those files.
+Line 8 edits `client/src/main.help.test.ts` and does not run beside a slice that claims that file.
 
 A title that loses a count is checked against the open acceptance ledgers before it changes: a
 ledger that selects a test by its title would select nothing afterwards.
