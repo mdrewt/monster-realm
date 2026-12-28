@@ -2222,10 +2222,11 @@ when a member is added, dropped or reordered by accident, and what a client subs
 is sent.
 
 **Rules out.** Leaving the duplicate counts: a stale count still says nothing about which member
-changed. A shared constants module for tests: a second copy of every registry, and not a check. No
-roster at all: nothing would notice an added subscription query. Rebuilding a per-member table,
-or the subscription expectation, from the product value it checks. A tally that adds one per pass of
-a loop over the registry, or that counts whether another test ran.
+changed. A shared constants module for tests: a second copy of every registry, and not a check (the
+batch's list is the one exception, because the batch is not exported and a test of all of it has
+nothing to derive from). No roster at all: nothing would notice an added subscription query.
+Rebuilding a per-member table, or the subscription expectation, from the product value it checks. A
+tally that adds one per pass of a loop over the registry, or that counts whether another test ran.
 
 `docs/refactors/test-pins.md` lists the facts whose duplicates are still to go.
 

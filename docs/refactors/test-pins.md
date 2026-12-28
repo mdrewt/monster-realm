@@ -1,9 +1,9 @@
 # Test pins: one owner per shared fact
 
-A fact that one product registry holds (the menu's root rows, the menu accelerators, the help
-entries) is written out as a literal by many client tests, so a slice that adds one menu row,
-accelerator or help entry edits test files outside the module it changes. This file is the plan for
-giving each such fact one owner. It names each fact, the product value it comes from, the test
+A fact that one product registry holds (the menu's root rows, the help entries) is
+written out as a literal by many client tests, so a slice that adds one menu row or help entry
+edits test files outside the module it changes. This file is the plan for giving each such fact
+one owner. It names each fact, the product value it comes from, the test
 that owns its literal, what every other assertion of it becomes, and the slices still to make. The
 decision and what it rules out are in `docs/DECISIONS.md` ("Each client registry has one test that
 states its members").
