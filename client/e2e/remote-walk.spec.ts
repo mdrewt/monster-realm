@@ -873,7 +873,9 @@ interface EndHook {
   characters: { entityId: string; zoneId: number; tileX: number; tileY: number }[];
   rendered: { entityId: string; x: number; y: number }[];
 }
-type EndWindow = { __game: () => EndHook };
+type EndWindow = {
+  __game: () => EndHook & { why: (id: string) => { watcher: object | null } | null };
+};
 
 /** One watcher frame: where it draws the walker (null when it does not) and its row for it. */
 interface EndFrame {
@@ -887,6 +889,10 @@ const HOLD_INTO_WALL_MS = 600;
 /** The warp source in zone 0 the warp walk ends on. */
 const WARP_FROM: Tile = { x: 1, y: 5 };
 const SPAWN: Tile = { x: CORRIDOR_MIN_X, y: CORRIDOR_Y };
+/** The fewest distinct positions between tiles that show the watcher drew a walk. */
+const MIN_BETWEEN = 3;
+/** The most walks one test takes to see MIN_BETWEEN positions in one of them. */
+const MAX_END_WALKS = 3;
 
 const endSnap = (p: Page): Promise<EndHook> =>
   p.evaluate(() => {
@@ -1039,11 +1045,33 @@ const fractionalCount = (along: readonly { t: number; v: number }[]): number =>
       .map((p) => p.v.toFixed(6)),
   ).size;
 
+/** Takes walks, each in a browser of its own, until the watcher has drawn one between tiles
+ *  (MIN_BETWEEN distinct positions or more), MAX_END_WALKS at most, and fails when it drew none so.
+ *  `walk` checks what the watcher must never draw, on every walk, and returns the drawn distances.
+ *  On a starved machine a walk can show too few frames to judge by: the watcher misses frames, or
+ *  falls two tiles behind and then rightly puts the walker on its tile. */
+async function walksSeen(
+  walk: (browser: Browser) => Promise<{ t: number; v: number }[]>,
+): Promise<void> {
+  const seen: number[] = [];
+  while (seen.length < MAX_END_WALKS && !seen.some((n) => n >= MIN_BETWEEN)) {
+    const browser = await chromium.launch();
+    try {
+      seen.push(fractionalCount(await walk(browser)));
+    } finally {
+      await browser.close();
+    }
+  }
+  expect(
+    Math.max(...seen),
+    `ANTI-VACUITY: the watcher drew the walker between tiles (${MIN_BETWEEN} distinct positions or more) in one of ${MAX_END_WALKS} walks: ${seen.join(', ')}`,
+  ).toBeGreaterThanOrEqual(MIN_BETWEEN);
+}
+
 test.describe('remote walk end — the watcher draws a walk that stops at a wall or a warp', () => {
   test('a remote that walks into a wall and keeps its key down is drawn ending on the tile its own screen shows, never past it and never backward [wr261204-y2.13]', async () => {
     test.setTimeout(120_000);
-    const browser = await chromium.launch();
-    try {
+    await walksSeen(async (browser) => {
       const { walker, watcher } = await twoPlayers(browser);
       const w0 = await endSnap(walker);
       const walkerId = w0.ownEntityId;
@@ -1121,22 +1149,16 @@ test.describe('remote walk end — the watcher draws a walk that stops at a wall
           `${JSON.stringify(last)}`,
       ).toBe(true);
       expect(
-        fractionalCount(along),
-        'ANTI-VACUITY: the watcher drew the walker between tiles (3 distinct positions or more)',
-      ).toBeGreaterThanOrEqual(3);
-      expect(
         frames.filter((f) => f.t > releaseAt && f.drawn !== null).length,
         "ANTI-VACUITY: the watcher sampled a frame after the walker's release",
       ).toBeGreaterThanOrEqual(1);
-    } finally {
-      await browser.close();
-    }
+      return along;
+    });
   });
 
   test('a remote that walks onto a warp tile leaves the watching screen, never drawn past the warp tile and never backward [wr261204-y2.13]', async () => {
     test.setTimeout(120_000);
-    const browser = await chromium.launch();
-    try {
+    await walksSeen(async (browser) => {
       const { walker, watcher } = await twoPlayers(browser);
       const w0 = await endSnap(walker);
       const walkerId = w0.ownEntityId;
@@ -1155,7 +1177,18 @@ test.describe('remote walk end — the watcher draws a walk that stops at a wall
       expect(warp.to_zone, 'precondition: the warp on (1,5) leads into another zone').not.toBe(
         w0.map.zone_id,
       );
+      // A watcher reads the server's clock from the updates of characters' rows, and nobody has
+      // moved yet: with no reading it puts the walker on its first tile and draws nothing between
+      // (1,1) and it. One step east and back gives it readings before the walk it is judged on.
+      expect(await walkPath(walker, ['East', 'West'], 'one step east and back')).toBe('arrived');
       await drawnAtRest(watcher, walkerId, SPAWN);
+      expect(
+        await watcher.evaluate(
+          (id: string) => (window as unknown as EndWindow).__game().why(id)?.watcher ?? null,
+          walkerId,
+        ),
+        "precondition: the watcher draws the walker on a reading of the server's clock",
+      ).not.toBeNull();
 
       await recordEnd(watcher, walkerId);
       // The walker's window keeps focus for the whole hold: a blur releases held keys.
@@ -1196,12 +1229,7 @@ test.describe('remote walk end — the watcher draws a walk that stops at a wall
         frames[frames.length - 1]?.drawn,
         "the walker has left the watcher's drawn entities at the last sampled frame",
       ).toBeNull();
-      expect(
-        fractionalCount(along),
-        'ANTI-VACUITY: the watcher drew the walker between tiles (3 distinct positions or more)',
-      ).toBeGreaterThanOrEqual(3);
-    } finally {
-      await browser.close();
-    }
+      return along;
+    });
   });
 });
