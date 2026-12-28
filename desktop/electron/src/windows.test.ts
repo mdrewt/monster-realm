@@ -8,6 +8,7 @@ import {
   hardenSession,
   launcherWindowOptions,
   OVERLAY_OPEN_ARG,
+  onScreen,
   SHELL_DOC_ARG,
 } from './windows';
 
@@ -150,6 +151,26 @@ describe('window options', () => {
   it('a launcher window created while the overlay is closed is handed no argument [sws-6.5]', () => {
     expect(launcherWindowOptions(PRELOAD, false)).toStrictEqual(launcherWindowOptions(PRELOAD));
     expect(launcherWindowOptions(PRELOAD).webPreferences).not.toHaveProperty('additionalArguments');
+  });
+});
+
+describe('the window under Big Picture', () => {
+  const windows = [gameWindowOptions(PRELOAD, DOC), launcherWindowOptions(PRELOAD)];
+
+  it.each(['SteamTenfoot', 'SteamGamepadUI'])('%s=1 makes either window full screen', (name) => {
+    for (const options of windows) {
+      expect(onScreen(options, { [name]: '1' })).toStrictEqual({ ...options, fullscreen: true });
+    }
+  });
+
+  it.each([
+    ['no Steam', {}],
+    ['a desktop library start', { SteamClientLaunch: '1', SteamEnv: '1', SteamAppId: '480' }],
+    ['the names with no 1', { SteamTenfoot: '0', SteamGamepadUI: '' }],
+    ['a Steam Deck, which names itself in its desktop mode too', { SteamDeck: '1' }],
+  ])('%s leaves either window as it was', (_name, env) => {
+    // `toStrictEqual`: an explicit `fullscreen: false` would take macOS's full-screen button away.
+    for (const options of windows) expect(onScreen(options, env)).toStrictEqual(options);
   });
 });
 

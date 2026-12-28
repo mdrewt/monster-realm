@@ -114,7 +114,13 @@ import {
   pinSession,
   toPinnedServer,
 } from './tlsPin';
-import { gameWindowOptions, hardenContents, hardenSession, launcherWindowOptions } from './windows';
+import {
+  gameWindowOptions,
+  hardenContents,
+  hardenSession,
+  launcherWindowOptions,
+  onScreen,
+} from './windows';
 import { ensureWorldCert, nameByCertificate, withWorldCert } from './worldCert';
 import { knock } from './worldDoor';
 import {
@@ -318,7 +324,10 @@ function openLauncher(): void {
   }
   const win = createWindow(
     LAUNCHER,
-    launcherWindowOptions(join(__dirname, 'launcherPreload.cjs'), overlay.open()),
+    onScreen(
+      launcherWindowOptions(join(__dirname, 'launcherPreload.cjs'), overlay.open()),
+      process.env,
+    ),
   );
   joinOverlay(win);
   launcherWindow = win;
@@ -389,11 +398,14 @@ function openGame(opened: OpenedAddress, keepLauncher = false): BrowserWindow {
   const pinned = opened.pin === undefined ? undefined : pinnedSession(opened.pin);
   const win = createWindow(
     GAME,
-    gameWindowOptions(
-      preload,
-      opened.documentJson,
-      opened.pin === undefined ? undefined : pinPartition(opened.pin),
-      overlay.open(),
+    onScreen(
+      gameWindowOptions(
+        preload,
+        opened.documentJson,
+        opened.pin === undefined ? undefined : pinPartition(opened.pin),
+        overlay.open(),
+      ),
+      process.env,
     ),
   );
   joinOverlay(win);
