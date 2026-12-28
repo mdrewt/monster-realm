@@ -2881,14 +2881,18 @@ running, declines, or its call throws, and in a browser, the page opens a keyboa
 Steam's that rejects, may leave Steam's keyboard up and open nothing. The page's keyboard edits the field it is open over and leaves the focus
 there, and its Done dispatches the Enter a player types, so no view has code for it.
 
-**Why.** Steam draws its floating keyboard only in Big Picture mode and on a Steam Deck, and declines in
-desktop mode; without Steam and in a browser there is none. The operator wants every text field of the game
+**Why.** Steam draws its floating keyboard only in Big Picture mode and on a Steam Deck. In desktop mode it
+declines, in a start from the Steam library as in one outside it; without Steam and in a browser there is none. The operator wants every text field of the game
 usable with a pad alone (2026-12-27), and a rule that sends such a player to a real keyboard breaks that.
 Steam's stays first where it draws, because it has the player's own layout and languages.
 
 **Rules out.** A text field that a pad can reach and cannot type in; a view with a typing path of its own for
 the pad; the page's keyboard taking the focus, or being drawn over Steam's; an import of the store, the
-catalog or a shell module in `padKeyboard.ts`, which is written for pages that have none of them. The
+catalog or a shell module in `padKeyboard.ts`, which is written for pages that have none of them; and Steam's
+two other ways to a keyboard as a route for desktop mode: `showGamepadTextInput` answers `null` at once and
+draws nothing, and the address `steam://open/keyboard` draws nothing either once the app has started Steam's
+API, and gives the foreground to a window of Steam's, which the game did not always get back (2026-12-28, from
+the library, no pad held). The
 keyboard holds printable ASCII and the accented letters of French: a third language whose letters it lacks
 needs them added. What would reopen this entry: Steam drawing its keyboard in desktop mode.
 
