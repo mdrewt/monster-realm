@@ -491,9 +491,10 @@ call sites), so the table orders them one after another.
 1. **A test builds a skill in one place.** Adds `game-core/src/fixtures.rs` with
    `fixtures::skill`, the `fixtures` feature in `game-core/Cargo.toml`, and the feature on a
    `game-core` dev-dependency in `server-module/Cargo.toml`. The test literals of `SkillDef`
-   that the extractions of `docs/refactors/combat-carried-rules.md` left (48 in 12 files at the
-   commit above) become calls of it. It shows that the release module and `client-wasm` are built
-   without the feature (`cargo tree -e normal,build -e features`, which leaves dev edges out).
+   that the extractions of `docs/refactors/combat-carried-rules.md` left, of the 48 in 12 files
+   at the commit above, become calls of it. It shows that the release module and `client-wasm`
+   are built without the feature (`cargo tree -e normal,build -e features`, which leaves dev
+   edges out).
 2. **The monster rules take the species id and base stats they read.** `evolve`,
    `build_monster` and `roll_starter` (section 4.3); 54 call sites in 14 files, the server's
    four in `evolution.rs`, `movement.rs` and `tactics.rs`.

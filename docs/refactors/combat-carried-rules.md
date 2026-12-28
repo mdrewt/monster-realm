@@ -2,11 +2,11 @@
 
 The tactical engine (`game-core/src/tactics/`) is the only battle engine a player can reach, and
 `game-core/src/combat/` holds what it took over from the 1v1 engine: the types stored in
-`Battle.state` or used by content and by the carried rules, and the rules a production path
-calls. The tactical engine calls a carried rule itself (`calc_damage`, `accuracy_check`,
-`tick_status`); a rule whose 1v1 form took the active-slot `BattleState` is stated once in
-`tactics/` (`status_tick_damage`, `status_blocks_turn`, `status_of`), where tests pin it to
-literal expected values. `ARCHITECTURE.md` ("game-core: the rule layer") lists the module's contents, and the
+`Battle.state` or used by content and by the carried rules, and the rules a production path calls.
+The tactical engine calls a carried rule itself (`calc_damage`, `accuracy_check`, `tick_status`);
+a rule whose 1v1 form took the active-slot `BattleState` is stated once in `tactics/`
+(`status_tick_damage`, `status_blocks_turn`, `status_of`), where tests pin it to literal expected
+values. `ARCHITECTURE.md` ("game-core: the rule layer") lists the module's contents, and the
 decision and what it rules out are in `docs/DECISIONS.md` ("Battles run on one engine at a time;
 the tactical cutover was a flip, not a toggle").
 
