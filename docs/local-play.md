@@ -860,15 +860,17 @@ table. The launcher is another origin and cannot read that table, so it uses the
 | --- | --- |
 | Up, Down (the D-pad or the left stick), as pressed | The page gets that arrow key at the focused control, so the world list and the address form move the focus as they do for the key. Where no page handles the arrow (the friends panel, the official server's button), the focus takes the step of the next row |
 | Left, Right, as pressed | The focus goes to the previous or next control of the page that is shown and enabled, in document order, wrapping at the ends. This is how a world's Delete and Friends buttons are reached |
-| A, as it is let go | The control A was pressed on is pressed once, if it still has the focus: a button, a checkbox or a radio is clicked, a list takes its next option (after the last, the first), a text field is left alone |
+| A, as it is let go | The control A was pressed on is pressed once, if it still has the focus: a button, a checkbox or a radio is clicked, a list takes its next option (after the last, the first), an editable text field gets a keyboard (below) |
 | A on a world's Delete button | No box opens. A line beside the world says `Deleting a world needs a mouse or a keyboard.` until the next press of a button the pad table binds. The shell asks before it deletes in a box of the operating system's, which a pad cannot answer |
 | B, as it is let go | Escape at the focused control, with what Escape does there: from the world list or the address form the launcher closes (unless the world list is waiting for the shell), which ends the app when no world is open; the friends panel, the official server's button and a page with the focus on nothing handle no Escape |
 
-One press is one move: a held direction does not repeat. A pad cannot type in the launcher, so a
-first world still needs a keyboard for its name.
+One press is one move: a held direction does not repeat.
 
-In the game a pad types in any text field. A on the field asks Steam for its keyboard, and where
-Steam draws none the page opens its own (`client/src/ui/padKeyboard.ts`), in a browser too:
+In the launcher and in the game a pad types in any text field, so a first world needs no keyboard.
+A on the field asks Steam for its keyboard, and where Steam draws none the page opens its own
+(`client/src/ui/padKeyboard.ts`), in a browser and in the Tauri app too. Each page asks for its own
+fields, and the app holds one request at a time for both. After Steam's keyboard the launcher acts on
+nothing for 30 reads, so the B that closed it is not the launcher's Escape. The page's own keyboard:
 
 | On the pad, on the page's own keyboard | What happens |
 | --- | --- |
@@ -878,8 +880,8 @@ Steam draws none the page opens its own (`client/src/ui/padKeyboard.ts`), in a b
 | Start | Done: the keyboard closes and the field is committed, as Enter does |
 | B | The keyboard closes and the text stays |
 
-These are the default buttons; the keyboard follows the player's pad table and shows its glyphs. The
-mouse and touch press its keys, and a real keyboard goes on typing in the field. It is drawn along the
+These are the default buttons, which the launcher always has; in the game the keyboard follows the
+player's pad table and shows its glyphs. The mouse and touch press its keys, and a real keyboard goes on typing in the field. It is drawn along the
 bottom of the window, or along the top when the field is under it.
 
 **Only the window in front acts on the pad.** The launcher can stand beside the game's window as a

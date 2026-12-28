@@ -645,16 +645,14 @@ async function padClosesKeyboard(
 
 type KeyCountWindow = Window & { __mrTrustedKeys?: number };
 
-/** Runs in a page before its own scripts: counts the key presses a keyboard makes in it. */
+/** Runs in a loaded page: counts, from then on, the key presses a keyboard makes in it. */
 const countTrustedKeys = (): void => {
   const holder = window as unknown as KeyCountWindow;
-  let count = 0;
-  holder.__mrTrustedKeys = count;
+  holder.__mrTrustedKeys = 0;
   window.addEventListener(
     'keydown',
     (event) => {
-      if (event.isTrusted) count += 1;
-      holder.__mrTrustedKeys = count;
+      if (event.isTrusted) holder.__mrTrustedKeys = (holder.__mrTrustedKeys ?? 0) + 1;
     },
     true,
   );
@@ -1053,10 +1051,8 @@ test("with no Steam and no key pressed, the pad types in each text field of the 
 
   const door = await startAskingDoor();
   try {
-    // From here on the fake pad is the only input.
     const running = await startApp(userDataDir);
     await running.app.context().addInitScript(fakePadScript, FAKE_PAD);
-    await running.app.context().addInitScript(countTrustedKeys);
     const launcher = await launcherReady(running);
     await launcher.evaluate(({ key, value }) => localStorage.setItem(key, value), {
       key: STORED_WORLDS_KEY,
@@ -1065,6 +1061,18 @@ test("with no Steam and no key pressed, the pad types in each text field of the 
     await launcher.reload();
     await launcherReady(running);
     await expectFocusOn(launcher, first, 'the list appears');
+
+    // The count sees a real key, then starts again from 0.
+    const trustedKeys = (): Promise<number | undefined> =>
+      launcher.evaluate(() => (window as unknown as KeyCountWindow).__mrTrustedKeys);
+    await launcher.evaluate(countTrustedKeys);
+    await launcher.keyboard.press('Shift');
+    expect(await trustedKeys(), 'a real key is counted').toBe(1);
+    await launcher.evaluate(() => {
+      (window as unknown as KeyCountWindow).__mrTrustedKeys = 0;
+    });
+
+    // From here on the fake pad is the only input.
     await padReady(launcher);
     await frames(launcher, LAUNCHER_PAD_ACTS_FRAMES);
 
@@ -1119,10 +1127,7 @@ test("with no Steam and no key pressed, the pad types in each text field of the 
       },
       'each field of the start page holds what was typed in it',
     ).toEqual({ uri, db, password: serverPassword, name: worldName });
-    expect(
-      await launcher.evaluate(() => (window as unknown as KeyCountWindow).__mrTrustedKeys),
-      'no key of a keyboard reached the launcher',
-    ).toBe(0);
+    expect(await trustedKeys(), 'no key of a keyboard reached the launcher').toBe(0);
 
     // What the last check reads does hold what a page and the app say.
     await launcher.evaluate(() => console.info('mr-e2e-page-said'));

@@ -72,9 +72,9 @@ const KEYBOARD_WORDS: PadKeyboardWords = {
  * A acts as it is let go, on the control it was pressed on, and only if that control still has the
  * focus and is still shown and enabled: a button, a checkbox or a radio is clicked once, a list
  * takes its next option (after the last, the first), and an editable text field gets a keyboard
- * (below). A world's Delete button is not clicked: a line beside its row says what deleting needs, until the next
- * press of a button the pad table binds. B, as it is let go, is a `keydown` of Escape at the
- * focused element.
+ * (below). A world's Delete button is not clicked: a line beside its row says what deleting needs,
+ * until the next press of a button the pad table binds. B, as it is let go, is a `keydown` of
+ * Escape at the focused element.
  *
  * The keyboard is the shell's where `showKeyboard` answers for one: it is handed the field's
  * rectangle, and the request is pending until the answer, or until a read finds that the field has
@@ -87,10 +87,10 @@ const KEYBOARD_WORDS: PadKeyboardWords = {
  * While the page does not have the focus, a request is pending, or the shell's overlay is open, no
  * press acts. Everything held is let go on each of the first `SETTLE_READS` reads, as a request is
  * answered and on the `SETTLE_READS` reads after an answer of `'closed'` or `'busy'`, on each read
- * where no press acts, and when the window gains the focus (`windowFocused`), so a
- * button the pad source sees down at any of those moments acts only once released and pressed
- * again, and its release does nothing. A pad that goes away with a button down has let go of it:
- * its A presses and its B is Escape.
+ * where no press acts, and when the window gains the focus (`windowFocused`), so a button the pad
+ * source sees down at any of those moments acts only once released and pressed again, and its
+ * release does nothing. A pad that goes away with a button down has let go of it: its A presses and
+ * its B is Escape.
  */
 export function createPadKeys({
   doc,
