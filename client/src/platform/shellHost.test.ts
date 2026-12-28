@@ -1,6 +1,6 @@
 // The shell bridge as the client reads it: only the host's own `__MR_SHELL_HOST__`, read once,
-// and only its own `openExternal`, `saveFile`, `accountToken`, `worldTicket` and `overlayOpen`
-// functions; anything else on it is left out.
+// and only its own `openExternal`, `saveFile`, `accountToken`, `worldTicket`, `overlayOpen` and
+// `showKeyboard` functions; anything else on it is left out.
 import { describe, expect, it } from 'vitest';
 import { readShellHost, SHELL_HOST_GLOBAL } from './shellHost';
 
