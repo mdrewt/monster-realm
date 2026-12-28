@@ -2732,7 +2732,6 @@ describe('shell/input: the poll that asks for the keyboard', () => {
 describe('shell/input: a keyboard request ends', () => {
   it.each([
     'closed',
-    'unavailable',
     'busy',
   ])('answered %s, a fresh press acts on the next frame [sws-7.3]', async (value) => {
     const m = await freshUnder(DESKTOP_DOCUMENT);
@@ -2749,7 +2748,6 @@ describe('shell/input: a keyboard request ends', () => {
 
   it.each([
     'closed',
-    'unavailable',
     'busy',
   ])('answered %s, the A still held since the ask asks again only once released and pressed again [sws-7.3]', async (value) => {
     const m = await freshUnder(DESKTOP_DOCUMENT);
@@ -2857,25 +2855,67 @@ describe('shell/input: a keyboard request ends', () => {
   });
 });
 
+// --- the page's own keyboard ---------------------------------------------------------------------
+
+/** The `data-key` of the key under the cursor of the page's own keyboard; null while it is closed. */
+const keysCursor = (): string | null =>
+  document.querySelector('.mr-keys .mr-key.is-active')?.getAttribute('data-key') ?? null;
+
+/** Whether the page's own keyboard is drawn. */
+const keysShown = (): boolean => document.querySelector('.mr-keys') !== null;
+
+/** Press the pad's `button` for one frame and release it for the next. */
+function padTap(m: Loaded, button: VButton): void {
+  padFrame(m, padIndex(button), true);
+  padFrame(m, padIndex(button), false);
+}
+
+/** The page's own keyboard opened with the pad over the field of an open screen, in a page whose
+ *  shell shows none; nothing is held. The caret stands after the second letter of `Kip`. */
+async function openKeys(doc: ShellDocument = BROWSER_DOCUMENT) {
+  const m = await freshUnder(doc);
+  const focus = windowFocus(true);
+  mountMenuAndControls(m);
+  const screen = openFieldScreen(m);
+  padTap(m, 'A');
+  expect(keysCursor(), 'precondition: the keyboard is open').toBe('q');
+  screen.field.setSelectionRange(2, 2);
+  return { m, focus, ...screen };
+}
+
+/** Move the cursor from `q` to the key `target` of the last row. */
+function toLastRow(m: Loaded, target: 'done' | 'close'): void {
+  padTap(m, 'Up');
+  padTap(m, 'Up');
+  padTap(m, 'Left');
+  if (target === 'done') padTap(m, 'Left');
+  expect(keysCursor(), 'precondition: the cursor').toBe(target);
+}
+
 describe('shell/input: a page with no keyboard to ask for', () => {
   it.each<{ name: string; bridge: object | undefined }>([
     { name: 'no bridge', bridge: undefined },
     { name: 'a bridge without showKeyboard', bridge: { overlayOpen: () => false } },
-  ])('with $name, A on the field does not reach the screen, and B down in the same poll closes the frame [sws-7.2]', async ({
+  ])('with $name, A on the field opens the page`s own keyboard at once and reaches no screen; B down in the same poll closes neither it nor the frame [sws-10.1]', async ({
     bridge,
   }) => {
     const m = await freshUnder(BROWSER_DOCUMENT);
     windowFocus(true);
     if (bridge !== undefined) setBridge(bridge);
-    const { ops } = openFieldScreen(m);
+    const { field, ops } = openFieldScreen(m);
     setPad(padIndex('A'), true);
     setPad(padIndex('B'), true);
     m.input.pollPad();
+    expect(keysCursor()).toBe('q');
+    m.input.pollPad();
+    m.input.pollPad();
+    expect(keysShown(), 'B still held').toBe(true);
+    expect(field.value, 'A still held').toBe('Kip');
     expect(ops()).toEqual([]);
-    expect(m.frames.upperIds()).toEqual([]);
+    expect(m.frames.upperIds()).toEqual(['profileView']);
   });
 
-  it('in a browser page an accelerator down in the same poll as A on the field runs [sws-7.2]', async () => {
+  it('in a browser page an accelerator down in the same poll as A on the field does not run [sws-10.3]', async () => {
     const m = await freshUnder(BROWSER_DOCUMENT);
     windowFocus(true);
     mountMenuAndControls(m);
@@ -2883,28 +2923,425 @@ describe('shell/input: a page with no keyboard to ask for', () => {
     setPad(padIndex('A'), true);
     setPad(FREE_INDEX, true);
     m.input.pollPad();
-    expect(m.frames.upperIds()).toEqual(['menuView', 'controlsView']);
+    m.input.pollPad();
+    expect(keysShown()).toBe(true);
+    expect(m.frames.upperIds()).toEqual(['profileView']);
   });
 
-  it('in a browser page the press after A acts on the next frame, A still held [sws-7.2]', async () => {
+  it('in a browser page the press after A works the keyboard on the next frame, A still held [sws-10.3]', async () => {
     const m = await freshUnder(BROWSER_DOCUMENT);
     windowFocus(true);
     const { ops } = openFieldScreen(m);
     padFrame(m, padIndex('A'), true);
+    padFrame(m, padIndex('Down'), true);
+    expect(keysCursor()).toBe('a');
+    expect(ops()).toEqual([]);
+  });
+
+  it('in a browser page the A that opens the keyboard lets go of a direction the pad held: it repeats no more [sws-10.3]', async () => {
+    const m = await freshUnder(BROWSER_DOCUMENT);
+    windowFocus(true);
+    const { ops } = openFieldScreen(m);
+    padFrame(m, padIndex('Down'), true);
+    clock.now += REPEAT_DELAY_MS;
+    tickRouter(m);
+    expect(ops(), 'precondition: the held direction repeats').toEqual([MOVE_DOWN, MOVE_DOWN]);
+    clock.now += REPEAT_PERIOD_MS;
+    padFrame(m, padIndex('A'), true);
+    expect(keysShown(), 'precondition: the keyboard is open').toBe(true);
+    tickRouter(m);
+    expect(ops()).toEqual([MOVE_DOWN, MOVE_DOWN]);
+  });
+});
+
+describe('shell/input: what opens the page`s own keyboard', () => {
+  it('answered unavailable, the keyboard is open and the next frames are its own: a fresh press moves its cursor and not the screen [sws-10.1]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { answer } = keyboardBridge();
+    const { ops } = openFieldScreen(m);
+    padTap(m, 'A');
+    expect(keysShown(), 'unanswered').toBe(false);
+    await answer('unavailable');
+    m.input.pollPad();
+    expect(keysCursor()).toBe('q');
+    padFrame(m, padIndex('Down'), true);
+    expect(keysCursor()).toBe('a');
+    expect(ops()).toEqual([]);
+  });
+
+  it('answered unavailable, the A still held since the ask types only once released and pressed again [sws-10.1]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard, answer } = keyboardBridge();
+    const { field } = openFieldScreen(m);
+    padFrame(m, padIndex('A'), true);
+    m.input.pollPad();
+    await answer('unavailable');
+    m.input.pollPad();
+    m.input.pollPad();
+    padFrame(m, padIndex('A'), false);
+    expect(field.value, 'still held, then released').toBe('Kip');
+    field.setSelectionRange(3, 3);
+    padFrame(m, padIndex('A'), true);
+    expect(field.value).toBe('Kipq');
+    expect(showKeyboard, 'and it asks the shell nothing').toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { name: 'alone', also: [] },
+    { name: 'with B down in the same poll', also: [padIndex('B')] },
+    { name: 'with the D-pad Down in the same poll', also: [padIndex('Down')] },
+  ])('in a browser page a row opened by A on the pad $name opens it over the field [sws-10.1]', async ({
+    also,
+  }) => {
+    const m = await freshUnder(BROWSER_DOCUMENT);
+    windowFocus(true);
+    const { askForKeyboard } = await import('./padTyping');
+    const screen = openFieldScreen(m, (op) => {
+      if (op.kind !== 'activate') return;
+      screen.field.focus();
+      askForKeyboard(screen.field);
+    });
+    screen.button.focus();
+    setPad(padIndex('A'), true);
+    for (const index of also) setPad(index, true);
+    m.input.pollPad();
+    m.input.pollPad();
+    expect(keysCursor()).toBe('q');
+    expect(screen.field.value).toBe('Kip');
+    expect(screen.ops(), 'the row was opened').toEqual([ACTIVATE]);
+    expect(m.frames.upperIds()).toEqual(['profileView']);
+  });
+
+  it.each<{ name: string; act: (m: Loaded, field: HTMLElement) => void }>([
+    { name: 'Enter in the field', act: (_m, field) => press('Enter', field) },
+    { name: 'the pointer`s A', act: (m) => m.input.pointerPress('A') },
+  ])('in a browser page $name reaches the screen and opens none; A on the pad opens it [sws-10.1]', async ({
+    act,
+  }) => {
+    const m = await freshUnder(BROWSER_DOCUMENT);
+    windowFocus(true);
+    const { field, ops } = openFieldScreen(m);
+    act(m, field);
+    m.input.pollPad();
+    expect(ops()).toEqual([ACTIVATE]);
+    expect(keysShown()).toBe(false);
+    padFrame(m, padIndex('A'), true);
+    expect(keysShown(), 'control: the pad').toBe(true);
+  });
+});
+
+describe('shell/input: a press while the page`s own keyboard is open', () => {
+  interface Pressed {
+    /** The key under the cursor after the press; null: the press closed the keyboard. */
+    readonly cursor: string | null;
+    /** The field's text and caret after it, `Ki|p` before it. */
+    readonly text: string;
+    readonly caret: number;
+  }
+  const PRESSED: Record<VButton, Pressed> = {
+    Up: { cursor: '1', text: 'Kip', caret: 2 },
+    Down: { cursor: 'a', text: 'Kip', caret: 2 },
+    Left: { cursor: 'p', text: 'Kip', caret: 2 },
+    Right: { cursor: 'w', text: 'Kip', caret: 2 },
+    A: { cursor: 'q', text: 'Kiqp', caret: 3 },
+    B: { cursor: null, text: 'Kip', caret: 2 },
+    X: { cursor: 'q', text: 'Kp', caret: 1 },
+    Y: { cursor: 'q', text: 'Ki p', caret: 3 },
+    LB: { cursor: 'q', text: 'Kip', caret: 1 },
+    RB: { cursor: 'q', text: 'Kip', caret: 3 },
+    Start: { cursor: null, text: 'Kip', caret: 2 },
+    Select: { cursor: 'q', text: 'Kip', caret: 2 },
+  };
+
+  it.each(
+    VBUTTONS,
+  )('%s acts on the keyboard and is not routed to the screen; with the keyboard closed it is [sws-10.3]', async (button) => {
+    const { m, field, button: other } = await openKeys();
+    const { padKeyboard } = await import('./padTyping');
+    const route = vi.spyOn(m.inputState.inputRouter, 'route');
+    padTap(m, button);
+    const { cursor, text, caret } = PRESSED[button];
+    expect(keysCursor()).toBe(cursor);
+    expect(field.value).toBe(text);
+    expect(field.selectionStart).toBe(caret);
+    // Done's Enter at the field is the A of the commit.
+    expect(route.mock.calls.map(([edge]) => edge)).toEqual(
+      button === 'Start' ? [{ button: 'A', down: true }] : [],
+    );
+    expect(m.frames.upperIds()).toEqual(['profileView']);
+
+    padKeyboard.close();
+    other.focus();
+    route.mockClear();
+    route.mockReturnValue({ consumed: false, effects: [] });
+    padFrame(m, padIndex(button), true);
+    expect(
+      route.mock.calls.map(([edge]) => edge),
+      'control: closed',
+    ).toEqual([{ button, down: true }]);
+  });
+
+  it('an accelerator does nothing; once the keyboard is closed it opens its screen [sws-10.3]', async () => {
+    const { m, field } = await openKeys();
+    padFrame(m, FREE_INDEX, true);
+    m.input.pollPad();
+    padFrame(m, FREE_INDEX, false);
+    expect(m.frames.upperIds()).toEqual(['profileView']);
+    expect(keysCursor()).toBe('q');
+    expect(field.value).toBe('Kip');
+    padTap(m, 'B');
+    padFrame(m, FREE_INDEX, true);
+    expect(m.frames.upperIds(), 'control: closed').toEqual(['menuView', 'controlsView']);
+  });
+
+  it('an accelerator down in the poll whose B closes the keyboard does not run [sws-10.3]', async () => {
+    const { m } = await openKeys();
+    setPad(padIndex('B'), true);
+    setPad(FREE_INDEX, true);
+    m.input.pollPad();
+    m.input.pollPad();
+    expect(keysShown(), 'precondition: B closed it').toBe(false);
+    expect(m.frames.upperIds()).toEqual(['profileView']);
+    padFrame(m, FREE_INDEX, false);
+    padFrame(m, FREE_INDEX, true);
+    expect(m.frames.upperIds(), 'control: pressed again').toEqual(['menuView', 'controlsView']);
+  });
+
+  it('B closes the keyboard and keeps the text; still held it does nothing, pressed again it closes the frame [sws-10.3]', async () => {
+    const { m, field } = await openKeys();
+    padTap(m, 'A');
+    padFrame(m, padIndex('B'), true);
+    expect(keysShown()).toBe(false);
+    m.input.pollPad();
+    m.input.pollPad();
+    padFrame(m, padIndex('B'), false);
+    expect(m.frames.upperIds(), 'still held, then released').toEqual(['profileView']);
+    expect(field.value).toBe('Kiqp');
+    padFrame(m, padIndex('B'), true);
+    expect(m.frames.upperIds()).toEqual([]);
+  });
+
+  it('Start closes the keyboard; still held it does nothing, pressed again it reaches the screen [sws-10.3]', async () => {
+    const { m } = await openKeys();
+    padFrame(m, padIndex('Start'), true);
+    expect(keysShown()).toBe(false);
+    m.input.pollPad();
+    m.input.pollPad();
+    padFrame(m, padIndex('Start'), false);
+    expect(m.frames.upperIds(), 'still held, then released').toEqual(['profileView']);
+    padFrame(m, padIndex('Start'), true);
+    expect(m.frames.upperIds()).toEqual([]);
+  });
+
+  it('A on Close closes the keyboard; still held it does nothing, pressed again it opens it again [sws-10.3]', async () => {
+    const { m, field, ops } = await openKeys();
+    toLastRow(m, 'close');
+    padFrame(m, padIndex('A'), true);
+    expect(keysShown()).toBe(false);
+    m.input.pollPad();
+    m.input.pollPad();
+    padFrame(m, padIndex('A'), false);
+    expect(keysShown(), 'still held, then released').toBe(false);
+    expect(ops()).toEqual([]);
+    expect(field.value).toBe('Kip');
+    padFrame(m, padIndex('A'), true);
+    expect(keysCursor()).toBe('q');
+  });
+
+  it('B down in the poll whose A on Close closes the keyboard does not close the frame, until pressed again [sws-10.3]', async () => {
+    const { m } = await openKeys();
+    toLastRow(m, 'close');
+    setPad(padIndex('A'), true);
+    setPad(padIndex('B'), true);
+    m.input.pollPad();
+    m.input.pollPad();
+    expect(keysShown()).toBe(false);
+    padFrame(m, padIndex('B'), false);
+    expect(m.frames.upperIds()).toEqual(['profileView']);
+    padFrame(m, padIndex('B'), true);
+    expect(m.frames.upperIds(), 'control: pressed again').toEqual([]);
+  });
+
+  it.each<{ name: string; index: number; prepare: (m: Loaded) => void }>([
+    { name: 'Start', index: padIndex('Start'), prepare: () => undefined },
+    { name: 'A on Done', index: padIndex('A'), prepare: (m) => toLastRow(m, 'done') },
+  ])('$name closes the keyboard and sends the field one Enter; the screen gets that commit alone [sws-10.3]', async ({
+    index,
+    prepare,
+  }) => {
+    const { m, field, ops } = await openKeys();
+    prepare(m);
+    const keys: { key: string; code: string; open: boolean }[] = [];
+    field.addEventListener('keydown', (e) => {
+      keys.push({ key: e.key, code: e.code, open: keysShown() });
+    });
+    padFrame(m, index, true);
+    m.input.pollPad();
+    padFrame(m, index, false);
+    expect(keys).toEqual([{ key: 'Enter', code: 'Enter', open: false }]);
+    expect(ops()).toEqual([ACTIVATE]);
+    expect(m.frames.upperIds()).toEqual(['profileView']);
+    expect(keysShown()).toBe(false);
+  });
+
+  it('with A moved to another pad button, that button types and the default one does nothing [sws-10.3]', async () => {
+    const m = await freshUnder(BROWSER_DOCUMENT);
+    windowFocus(true);
+    m.inputState.applyPadBindings({
+      buttons: { ...PAD_DEFAULT_BINDINGS.buttons, A: [FREE_INDEX] },
+      accels: PAD_DEFAULT_BINDINGS.accels,
+    });
+    const { field } = openFieldScreen(m);
+    padFrame(m, FREE_INDEX, true);
+    padFrame(m, FREE_INDEX, false);
+    expect(keysCursor(), 'it opened the keyboard').toBe('q');
+    field.setSelectionRange(3, 3);
+    padFrame(m, padIndex('A'), true);
+    padFrame(m, padIndex('A'), false);
+    expect(field.value, 'the default A').toBe('Kip');
+    padFrame(m, FREE_INDEX, true);
+    expect(field.value).toBe('Kipq');
+  });
+
+  it.each<{ name: string; index: number }>([
+    { name: 'a move of the cursor', index: padIndex('Down') },
+    { name: 'a typed key', index: padIndex('A') },
+    { name: 'a B that closes it', index: padIndex('B') },
+    { name: 'a Done, whose Enter the page notes as a key,', index: padIndex('Start') },
+  ])('after $name the keycaps are the pad`s [sws-10.3]', async ({ index }) => {
+    const { m, field } = await openKeys();
+    const noteKeys = (): void => m.inputState.noteInputSource('keys');
+    window.addEventListener('keydown', noteKeys, true);
+    cleanups.push(() => window.removeEventListener('keydown', noteKeys, true));
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', bubbles: true }));
+    expect(m.inputState.lastSource, 'precondition: a key was pressed last').toBe('keys');
+    padFrame(m, index, true);
+    expect(m.inputState.lastSource).toBe('pad');
+  });
+});
+
+describe('shell/input: the page`s own keyboard and what else holds a direction', () => {
+  it.each<{ name: string; letGo: (m: Loaded) => void }>([
+    {
+      name: 'let go while it is open',
+      letGo: (m) => padFrame(m, padIndex('Down'), false),
+    },
+    {
+      name: 'let go after B closed it',
+      letGo: (m) => {
+        padTap(m, 'B');
+        padFrame(m, padIndex('Down'), false);
+      },
+    },
+  ])('a direction pressed on the pad while it is open, $name, leaves a key`s hold of it repeating [sws-10.3]', async ({
+    letGo,
+  }) => {
+    const { m, ops } = await openKeys();
+    padFrame(m, padIndex('Down'), true);
+    expect(keysCursor(), 'precondition: the keyboard took the press').toBe('a');
+    press('ArrowDown');
+    expect(ops(), 'precondition: the key reached the screen').toEqual([MOVE_DOWN]);
+    letGo(m);
+    clock.now += REPEAT_DELAY_MS;
+    tickRouter(m);
+    expect(ops()).toEqual([MOVE_DOWN, MOVE_DOWN]);
+  });
+});
+
+describe('shell/input: the field of the page`s own keyboard is lost', () => {
+  it.each<{ name: string; lose: (screen: { frame: HTMLElement; field: HTMLElement }) => void }>([
+    { name: 'loses the focus', lose: () => el('world').focus() },
+    {
+      name: 'is in a frame that is hidden',
+      lose: ({ frame }) => {
+        frame.style.display = 'none';
+      },
+    },
+    { name: 'is removed', lose: ({ field }) => field.remove() },
+  ])('the field $name: the keyboard closes on the next frame, a press first read in it acts nowhere and the next one acts in the screen [sws-10.3]', async ({
+    lose,
+  }) => {
+    const { m, frame, field, ops } = await openKeys();
+    m.input.pollPad();
+    expect(keysShown(), 'control: a frame with the field focused').toBe(true);
+    lose({ frame, field });
+    padFrame(m, padIndex('Down'), true);
+    expect(keysShown()).toBe(false);
+    expect(field.value, 'the text is kept').toBe('Kip');
+    m.input.pollPad();
+    padFrame(m, padIndex('Down'), false);
+    expect(ops()).toEqual([]);
     padFrame(m, padIndex('Down'), true);
     expect(ops()).toEqual([MOVE_DOWN]);
   });
 
-  it('in a browser page A lets go of nothing: a direction the pad holds still repeats [sws-7.2]', async () => {
-    const m = await freshUnder(BROWSER_DOCUMENT);
-    windowFocus(true);
-    const { ops } = openFieldScreen(m);
-    padFrame(m, padIndex('Down'), true);
-    padFrame(m, padIndex('A'), true);
+  it('the field removed while the shell`s overlay is open closes the keyboard [sws-10.3]', async () => {
+    const { m, field } = await openKeys(DESKTOP_DOCUMENT);
+    overlay(true);
     m.input.pollPad();
-    clock.now += REPEAT_DELAY_MS;
-    tickRouter(m);
-    expect(ops()).toEqual([MOVE_DOWN, MOVE_DOWN]);
+    m.input.pollPad();
+    expect(keysShown(), 'control: the overlay alone').toBe(true);
+    field.remove();
+    m.input.pollPad();
+    expect(keysShown()).toBe(false);
+  });
+});
+
+describe('shell/input: the page`s own keyboard while the pad is elsewhere', () => {
+  it.each<{ name: string; leave: (focus: { has: boolean }) => () => void }>([
+    {
+      name: 'the shell`s overlay is open',
+      leave: () => {
+        const state = overlay(true);
+        return () => {
+          state.open = false;
+        };
+      },
+    },
+    {
+      name: 'the desktop window lacks the focus',
+      leave: (focus) => {
+        focus.has = false;
+        return () => {
+          focus.has = true;
+        };
+      },
+    },
+  ])('it stays open and types nothing while $name; a button held through the end acts only once pressed again [sws-10.3]', async ({
+    leave,
+  }) => {
+    const { m, focus, field, ops } = await openKeys(DESKTOP_DOCUMENT);
+    const comeBack = leave(focus);
+    m.input.pollPad();
+    padTap(m, 'A');
+    padFrame(m, padIndex('A'), true);
+    expect(keysCursor()).toBe('q');
+    expect(field.value).toBe('Kip');
+    comeBack();
+    m.input.pollPad();
+    m.input.pollPad();
+    padFrame(m, padIndex('A'), false);
+    expect(field.value, 'still held, then released').toBe('Kip');
+    expect(keysCursor()).toBe('q');
+    padFrame(m, padIndex('A'), true);
+    expect(field.value).toBe('Kiqp');
+    expect(ops()).toEqual([]);
+  });
+
+  it('the session terminal coming up closes it, and the pad then works the terminal [sws-10.3]', async () => {
+    const { m, field } = await openKeys();
+    const rows = { applyRowOp: vi.fn() };
+    m.views.mountViews({ sessionView: rows as unknown as ViewHandles['sessionView'] });
+    m.input.pollPad();
+    expect(keysShown(), 'control: no terminal').toBe(true);
+    m.link.state = 'expired';
+    m.input.pollPad();
+    expect(keysShown()).toBe(false);
+    padFrame(m, padIndex('A'), true);
+    expect(rows.applyRowOp.mock.calls).toEqual([[sessionPadOp('A')]]);
+    expect(field.value).toBe('Kip');
   });
 });
 

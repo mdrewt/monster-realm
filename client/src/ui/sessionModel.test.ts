@@ -462,9 +462,7 @@ describe('sessionModel × i18n (21r-b): overlay copy and disconnected feedback r
     setLocale('en');
   });
 
-  it('★ BITES: under en, buildSessionViewModel renders the pre-migration literals byte-identically (sessionModel.ts:124-134)', () => {
-    // Regression net, not a red gate: these six literals must stay byte-identical to what
-    // sessionModel.ts hardcoded pre-migration once it is rewired to t()/CATALOG_EN.
+  it('★ BITES: under en, buildSessionViewModel renders the exact English copy of both terminals', () => {
     const expired = buildSessionViewModel(stateOf('expired', true));
     expect(expired.title).toBe('Session expired');
     expect(expired.body).toBe(
@@ -480,8 +478,8 @@ describe('sessionModel × i18n (21r-b): overlay copy and disconnected feedback r
     const unreachable = buildSessionViewModel(stateOf('unreachable', true));
     expect(unreachable.title).toBe('Sign-in service unavailable');
     expect(unreachable.body).toBe(
-      'We could not reach the sign-in service. Your account is safe — the game keeps ' +
-        'retrying in the background, or you can continue as a guest for now.',
+      'We could not reach the sign-in service. Your account is safe. Choose Retry to try again, ' +
+        'or Continue as guest to play without your account for now.',
     );
     expect(unreachable.primaryActionLabel).toBe('Continue as guest');
     expect(unreachable.confirmPrompt).toBe(
@@ -518,6 +516,16 @@ describe('sessionModel × i18n (21r-b): overlay copy and disconnected feedback r
     expect(expired.confirmPrompt).not.toBe(EN['chrome.session.confirmPrompt']);
     expect(unreachable.title).not.toBe(EN['chrome.session.unreachable.title']);
     expect(unreachable.body).not.toBe(EN['chrome.session.unreachable.body']);
+  });
+
+  it.each([
+    'en',
+    'fr',
+  ])('under %s, the unreachable body names both labels the terminal shows [sws-10.6]', (locale) => {
+    setLocale(locale);
+    const vm = buildSessionViewModel(stateOf('unreachable'));
+    expect(vm.body, 'Retry').toContain(vm.retryLabel);
+    expect(vm.body, 'Continue as guest').toContain(vm.primaryActionLabel);
   });
 
   it('★★ BITES: under fr, a dropped continue-anonymously / retry action surfaces CATALOG_FR chrome.feedback.disconnected, not the English line', () => {
