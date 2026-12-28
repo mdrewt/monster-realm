@@ -1,8 +1,9 @@
 // shell/input — presses into the game: the keydown handler (`handleKeyDown`), the keyup handler
 // (`handleKeyUp`), the pad poll of each frame (`pollPad`, which also works the session terminal
-// and feeds a waiting Pad cell of Controls, and leaves the pad alone while the shell's overlay is
-// open or, in the desktop shell, the window is not in front), what the window gaining the focus
-// does to held input (`padWindowFocused`), the pointer's press path (`pointerPress`,
+// and feeds a waiting Pad cell of Controls, asks the shell for its on-screen keyboard when A is
+// pressed on a focused text field, and leaves the pad alone while that request is pending, the
+// shell's overlay is open or, in the desktop shell, the window is not in front), what the window
+// gaining the focus does to held input (`padWindowFocused`), the pointer's press path (`pointerPress`,
 // `pointerTop`), the router's context and the effects it applies (`routeCtx`,
 // `applyRouterEffect`) and the Controls capture seam (`controlsCapture`,
 // `cancelControlsCapture`). Only this module assigns the world canvas,
@@ -27,6 +28,7 @@ import {
   ACCEL_PATHS,
   type AccelPath,
   accelDecision,
+  isEditableTextField,
   type MenuAccel,
   outsideGameScreen,
   ownership,
@@ -83,6 +85,7 @@ import {
 import { worldPort } from './interact';
 import { applyMenuStep, menuState, openMenu, profileSectionOf, signInGateView } from './menu';
 import { jump, releaseIfLetGo, releaseOnFocusLoss, sendIntent } from './movement';
+import { askForKeyboard, duringPadPress, keyboardPending } from './padTyping';
 import { screenCtx } from './screenContext';
 import { toastControls } from './screens';
 import { identity, sessionGateBlocks } from './session';
@@ -312,15 +315,20 @@ let paintWorldPrompt: (() => void) | null = null;
 // later ones (a release among them would otherwise leave its direction held); the first error is
 // rethrown once every edge has routed.
 // `stop`, read after each edge, ends the routing early: the later edges are not routed, and the
-// caller owes the release of whatever they held.
-const pressEdges = (edges: readonly ButtonEdge[], stop?: () => boolean): boolean => {
+// caller owes the release of whatever they held. An edge `take` answers true for is the caller's:
+// it is not routed.
+const pressEdges = (
+  edges: readonly ButtonEdge[],
+  stop?: () => boolean,
+  take?: (edge: ButtonEdge) => boolean,
+): boolean => {
   if (sessionGateBlocks()) return false;
   syncStack();
   try {
     let failure: { readonly err: unknown } | undefined;
     for (const edge of edges) {
       try {
-        routeEdge(edge);
+        if (take?.(edge) !== true) routeEdge(edge);
       } catch (err) {
         failure ??= { err };
       }
@@ -595,17 +603,31 @@ const pollPadCell = (capture: PadTarget): void => {
   settleControlsCapture(padCaptureStep(padBindings, capture, read), applyPadBindings);
 };
 
+// A press of A with an editable text field focused, whichever view owns the field: the shell is
+// asked for its keyboard over it, and the press is the keyboard's (true). The focus is read as the
+// edge is reached, before anything routes it, so a press that opens a screen which then focuses a
+// field asks nothing.
+const askForField = (edge: ButtonEdge): boolean => {
+  if (edge.button !== 'A' || !edge.down) return false;
+  const focused = document.activeElement;
+  if (!(focused instanceof HTMLElement) || !isEditableTextField(focused)) return false;
+  askForKeyboard(focused);
+  return true;
+};
+
 // The pad in the game: its edges and accelerators, with no terminal up and no Pad cell waiting.
 // `capture` is the Controls slot that waits for a key, or null. A press is ignored, as a key press
 // is, while focus is outside the game screen, and also while Controls waits for a key; inside the
 // game screen a press of B also ends that capture unchanged. Everything held is let go in each case,
 // so the press owes no release that could end another source's hold and acts only once released and
 // pressed again. A release alone still routes, as a keyup does. Inside the game screen a pad press
-// is a button press even with a text field focused (a pad cannot type). A press clears the pointer's
-// hover mark and heals stale focus first, as a key press does; the edges route before the
-// accelerators. An edge that starts a capture ends the poll: no later edge or accelerator routes,
-// and everything held is let go, so a button pressed in that same frame is not a press of the
-// capture's.
+// is a button press even with a text field focused, but for A: a press of A that finds an editable
+// text field focused asks the shell for its keyboard over that field (`askForField`) and routes
+// nowhere. A press clears the pointer's hover mark and heals stale focus first, as a key press
+// does; the edges route before the accelerators, inside `duringPadPress`, so a row whose A opens a
+// field can ask too. An edge that starts a capture or leaves a keyboard request pending ends the
+// poll: no later edge or accelerator routes, and everything held is let go, so a button pressed in
+// that same frame is a press of neither.
 const pollGamePad = (capture: SlotTarget | null): void => {
   const { edges, accels } = pad.poll();
   const pressed = accels.length > 0 || edges.some((edge) => edge.down);
@@ -626,15 +648,15 @@ const pollGamePad = (capture: SlotTarget | null): void => {
   }
   pointerSource?.keyPressed();
   if (focusInsideHiddenSubtree()) worldCanvasEl?.focus();
-  const capturing = (): boolean => controlsCapture() !== null;
+  const ended = (): boolean => controlsCapture() !== null || keyboardPending();
   try {
-    if (edges.length > 0) pressEdges(edges, capturing);
+    if (edges.length > 0) duringPadPress(() => pressEdges(edges, ended, askForField));
   } finally {
-    // A capture began: the edges the stop dropped owe releases, so everything held is let go, even
-    // when an edge's routing threw.
-    if (capturing()) releaseAllInput();
+    // A capture or a keyboard request began: the edges the stop dropped owe releases, so
+    // everything held is let go, even when an edge's routing threw.
+    if (ended()) releaseAllInput();
   }
-  if (capturing()) return;
+  if (ended()) return;
   if (accels.length === 0) return;
   // The edges' press path, else the frame, has just synced the stack; the sync after is a
   // keydown's, so whatever an accelerator closed is off the stack at once.
@@ -645,13 +667,17 @@ const pollGamePad = (capture: SlotTarget | null): void => {
   }
 };
 
-// Whether the pad is another window's or the shell's overlay's to read. In the desktop shell the
-// launcher can stand beside the game, and one press must act in one of them: a window that is not
-// in front leaves the pad alone. A browser tab reads the pad whether or not it has the focus. An
-// open overlay of the shell's takes the pad wherever the bridge says so (`platform/overlay.ts`),
-// which a browser tab's never does.
+// Whether the pad is another window's, the shell's keyboard's or the shell's overlay's to read. In
+// the desktop shell the launcher can stand beside the game, and one press must act in one of them:
+// a window that is not in front leaves the pad alone. A browser tab reads the pad whether or not
+// it has the focus. A keyboard the shell was asked for takes the pad until the shell answers or
+// the field loses the focus (`padTyping.ts`); it stands before the overlay, because the gate stops
+// at the first reason that holds and this one must be asked on every frame of a focused window to
+// see the focus leave. An open overlay of the shell's takes the pad wherever the bridge says so
+// (`platform/overlay.ts`). Neither ever holds in a browser tab.
 const padGate = createPadGate([
   ...(DESKTOP_SHELL ? [() => !document.hasFocus()] : []),
+  keyboardPending,
   overlayOpen,
 ]);
 

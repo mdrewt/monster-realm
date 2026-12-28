@@ -566,7 +566,14 @@ test("[rb-176.1] the page of a pinned world is answered a ticket issued for the 
         ANSWER_MS,
       ),
       `${label}: the verbs of the bridge`,
-    ).toEqual(['accountToken', 'openExternal', 'overlayOpen', 'saveFile', 'worldTicket']);
+    ).toEqual([
+      'accountToken',
+      'openExternal',
+      'overlayOpen',
+      'saveFile',
+      'showKeyboard',
+      'worldTicket',
+    ]);
 
     const first = await askWorldTicket(game, label);
     expect(shown(first), `${label}: a ticket and nothing beside it`).toEqual({

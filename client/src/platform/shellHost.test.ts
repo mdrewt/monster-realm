@@ -1,6 +1,6 @@
 // The shell bridge as the client reads it: only the host's own `__MR_SHELL_HOST__`, read once,
-// and only its own `openExternal`, `saveFile`, `accountToken`, `worldTicket` and `overlayOpen`
-// functions; anything else on it is left out.
+// and only its own `openExternal`, `saveFile`, `accountToken`, `worldTicket`, `overlayOpen` and
+// `showKeyboard` functions; anything else on it is left out.
 import { describe, expect, it } from 'vitest';
 import { readShellHost, SHELL_HOST_GLOBAL } from './shellHost';
 
@@ -183,6 +183,31 @@ describe('readShellHost', () => {
       value: Object.assign(Object.create({ overlayOpen }) as object, { saveFile }),
     },
   ])('leaves out an overlayOpen that $label, and keeps the verb beside it [sws-6.3]', ({
+    value,
+  }) => {
+    expect(Reflect.ownKeys(readShellHost(hostWith(value)))).toEqual(['saveFile']);
+  });
+});
+
+describe('readShellHost: the keyboard verb', () => {
+  const showKeyboard = (): unknown => 'closed';
+
+  it('answers the showKeyboard verb as the same function, alone and beside another [sws-7.1]', () => {
+    const alone = readShellHost(hostWith({ showKeyboard }));
+    expect(Reflect.ownKeys(alone)).toEqual(['showKeyboard']);
+    expect(alone.showKeyboard).toBe(showKeyboard);
+    const both = readShellHost(hostWith({ saveFile, showKeyboard }));
+    expect(Reflect.ownKeys(both).sort()).toEqual(['saveFile', 'showKeyboard']);
+    expect(both.showKeyboard).toBe(showKeyboard);
+  });
+
+  it.each([
+    { label: 'is not a function', value: { saveFile, showKeyboard: 'closed' } },
+    {
+      label: 'is only inherited',
+      value: Object.assign(Object.create({ showKeyboard }) as object, { saveFile }),
+    },
+  ])('leaves out a showKeyboard that $label, and keeps the verb beside it [sws-7.1]', ({
     value,
   }) => {
     expect(Reflect.ownKeys(readShellHost(hostWith(value)))).toEqual(['saveFile']);

@@ -55,6 +55,9 @@ export interface SteamControl {
   readonly overlay: boolean;
   /** Where a ticket is fetched; without it the client gives none. */
   readonly tickets?: string;
+  /** Whether Steam has an on-screen keyboard to show; none when omitted. One that is shown closes
+   *  once this is no longer true. */
+  readonly keyboard?: boolean;
 }
 
 /** Write the control file `file`, renamed into place: the app never reads half a file. */

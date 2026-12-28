@@ -6655,3 +6655,55 @@ describe('BoxView uif-7: the Summary is a page (UIF7.4)', () => {
     expect(partyGridOf(parent).style.display, 'and the Party grid is hidden').toBe('none');
   });
 });
+
+describe('BoxView sws-7: the nickname row tells of its opening', () => {
+  it('a paint that opens the row hands its field over once, already prefilled and focused [sws-7.1]', async () => {
+    const seen: { focused: boolean; value: string }[] = [];
+    const opened = vi.fn((field: HTMLElement): void => {
+      seen.push({
+        focused: document.activeElement === field,
+        value: (field as HTMLInputElement).value,
+      });
+    });
+    const { view, root } = c8bOpen({ onNicknameOpened: opened });
+    await s4FlushMacrotask();
+    view.paint(c8bRow(C8B_KIP, 1));
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(opened.mock.calls[0]?.[0]).toBe(root.querySelector('#monsters-nickname-input'));
+    expect(seen).toEqual([{ focused: true, value: C8B_KIP.nickname }]);
+  });
+
+  it('a repaint of the same open and a refresh hand nothing over; the next open does [sws-7.1]', async () => {
+    const opened = vi.fn<(field: HTMLElement) => void>();
+    const { view } = c8bOpen({ onNicknameOpened: opened });
+    await s4FlushMacrotask();
+    view.paint(c8bRow(C8B_KIP, 1));
+    view.paint(c8bRow(C8B_KIP, 1));
+    view.refresh(c8bParty(), c8bBox());
+    expect(opened).toHaveBeenCalledTimes(1);
+    view.paint(c8bRow(C8B_KIP, 2));
+    expect(opened).toHaveBeenCalledTimes(2);
+  });
+
+  it('a paint with no typing row, before an open or closing one, hands nothing over [sws-7.1]', async () => {
+    const opened = vi.fn<(field: HTMLElement) => void>();
+    const { view } = c8bOpen({ onNicknameOpened: opened });
+    await s4FlushMacrotask();
+    const noRow = (): MonstersPaint =>
+      c8bPaint({ tab: 'party', activeKey: '100', sheet: c8bSheet(C8B_KIP, 'nickname') });
+    view.paint(noRow());
+    expect(opened).not.toHaveBeenCalled();
+    view.paint(c8bRow(C8B_KIP, 1));
+    view.paint(noRow());
+    expect(opened, 'only the open').toHaveBeenCalledTimes(1);
+  });
+
+  it('without the callback the row opens prefilled and focused [sws-7.1]', async () => {
+    const { view, root } = c8bOpen();
+    await s4FlushMacrotask();
+    expect(() => view.paint(c8bRow(C8B_KIP, 1))).not.toThrow();
+    const field = c8bInput(root);
+    expect(field?.value).toBe(C8B_KIP.nickname);
+    expect(document.activeElement).toBe(field);
+  });
+});

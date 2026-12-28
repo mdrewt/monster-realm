@@ -15,13 +15,17 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { _electron, type ElectronApplication, expect, type Page, test } from '@playwright/test';
 import { t } from '../../client/src/ui/i18n/resolver';
+import { navItemId } from '../../client/src/ui/navRender';
 import { shellDriver } from './driver';
 import { commandLine, endAll, processesHolding, quit as sharedQuit } from './quit';
+import { writeSteamControl } from './steamRig';
 
 // pad.spec.ts: the Electron app played with a gamepad alone, from the launcher's world list into a
-// world and its main menu. The pad is a fake: an own `navigator.getGamepads` in every page of the
-// app, whose one pad the test sets and clears. What the presses did is read from the pages, the
-// files under the user-data directory and /proc.
+// world and its main menu, and with a gamepad and Steam's on-screen keyboard to name the player and
+// a monster. The pad is a fake: an own `navigator.getGamepads` in every page of the app, whose one
+// pad the test sets and clears. Steam is the stand-in of ./steamFake.cjs; its keyboard types
+// nothing, so Playwright's keyboard types what it would. What the presses did is read from the
+// pages, the files under the user-data directory, the world's own host and /proc.
 //
 // The worlds are created in earlier launches, with the keyboard. Every wait polls a predicate with
 // a bound. `afterEach` ends only processes that hold this file's own root, and fails when an app
@@ -31,6 +35,7 @@ test.skip(shellDriver().shell !== 'electron', 'worlds are kept by the Electron a
 test.skip(process.platform !== 'linux', 'the processes are read from /proc');
 
 const MAIN = fileURLToPath(new URL('../electron/dist/main.cjs', import.meta.url));
+const STEAM_FAKE = fileURLToPath(new URL('./steamFake.cjs', import.meta.url));
 /** Where the built app looks for its host. */
 const HOST_BINARY = join(dirname(MAIN), 'host', 'spacetimedb-standalone');
 const APP_ORIGIN = 'mr://app';
@@ -38,6 +43,7 @@ const LAUNCHER_ORIGIN = 'mr-shell://app';
 
 /** The standard mapping's button indices. */
 const PAD_A = 0;
+const PAD_B = 1;
 const PAD_START = 9;
 const PAD_DOWN = 13;
 const PAD_BUTTONS = 17;
@@ -116,9 +122,9 @@ function readState({ dir }: Pick<CreatedWorld, 'dir'>): WorldState {
   return JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8')) as WorldState;
 }
 
-/** The identities joined to the open world, as its own host answers its owner. Asked with
- *  `node:http`: a host may listen on a port that `fetch` refuses. */
-function joinedPlayers({ id, dir, data }: CreatedWorld): Promise<string> {
+/** What the open world's own host answers its owner for `sql`. Asked with `node:http`: a host may
+ *  listen on a port that `fetch` refuses. */
+function ownerSql({ id, dir, data }: CreatedWorld, sql: string): Promise<string> {
   const args = commandLine(processesHolding(data)[0] ?? 0);
   const listen = args[args.indexOf('--listen-addr') + 1] ?? '';
   const [, host, port] = /^(127\.0\.0\.1):(\d+)$/.exec(listen) ?? [];
@@ -145,22 +151,39 @@ function joinedPlayers({ id, dir, data }: CreatedWorld): Promise<string> {
         response.on('error', reject);
         response.on('end', () => {
           if (response.statusCode === 200) resolve(text);
-          else reject(new Error(`the joined players: HTTP ${response.statusCode} ${text}`));
+          else reject(new Error(`${sql}: HTTP ${response.statusCode} ${text}`));
         });
       },
     );
     asked.on('error', reject);
     asked.setTimeout(REQUEST_MS, () => {
-      asked.destroy(new Error(`the joined players: no answer within ${REQUEST_MS} ms`));
+      asked.destroy(new Error(`${sql}: no answer within ${REQUEST_MS} ms`));
     });
-    asked.end('SELECT identity FROM player');
+    asked.end(sql);
   });
+}
+
+/** The identities joined to the open world. */
+const joinedPlayers = (world: CreatedWorld): Promise<string> =>
+  ownerSql(world, 'SELECT identity FROM player');
+
+/** The rows `sql` selects in the open world. */
+async function ownerRows(world: CreatedWorld, sql: string): Promise<unknown[][]> {
+  const [result] = JSON.parse(await ownerSql(world, sql)) as { rows: unknown[][] }[];
+  if (result === undefined) throw new Error(`${sql}: no result`);
+  return result.rows;
 }
 
 // --- The app ----------------------------------------------------------------------------------
 
-async function startApp(userDataDir: string): Promise<RunningApp> {
-  const app = await _electron.launch({ args: [MAIN, `--user-data-dir=${userDataDir}`] });
+/** `steam`: the control file of the stand-in Steam the app is started with; none when omitted. */
+async function startApp(userDataDir: string, steam?: string): Promise<RunningApp> {
+  const args = [MAIN, `--user-data-dir=${userDataDir}`];
+  const app = await _electron.launch(
+    steam === undefined
+      ? { args }
+      : { args: ['-r', STEAM_FAKE, ...args], env: { ...process.env, MR_E2E_STEAM: steam } },
+  );
   const running = { userDataDir, app, main: app.process() };
   launched.push(running);
   return running;
@@ -362,6 +385,92 @@ async function expectHolds<T>(read: () => Promise<T>, wanted: T, message: string
   expect<unknown>(seen, message).toEqual(wanted);
 }
 
+/** The id of the row under the cursor of the list `frame`, or null while it shows no cursor. */
+const cursorOf = (game: Page, frame: string): Promise<string | null> =>
+  game.evaluate<string | null>(
+    `document.querySelector('[id^="${navItemId(frame, null, '')}"][aria-selected="true"]')?.id ?? null`,
+  );
+
+/** Press Down on the pad until the cursor of the list `frame` is on `key`, once round the list at
+ *  most. */
+async function padDownTo(game: Page, frame: string, key: string): Promise<void> {
+  const wanted = navItemId(frame, null, key);
+  await expect
+    .poll(() => cursorOf(game, frame), { message: `${frame} has a cursor`, timeout: PRESS_MS })
+    .not.toBeNull();
+  const rows = await game.locator(`[id^="${navItemId(frame, null, '')}"]`).count();
+  let at = await cursorOf(game, frame);
+  for (let presses = 0; at !== wanted && presses < rows; presses += 1) {
+    const from = at;
+    await padPress(game, PAD_DOWN);
+    await expect
+      .poll(() => cursorOf(game, frame), {
+        message: `${frame}: Down on the pad moves the cursor from ${from}`,
+        timeout: PRESS_MS,
+      })
+      .not.toBe(from);
+    at = await cursorOf(game, frame);
+  }
+  expect(at, `${frame}: the cursor is on ${key}`).toBe(wanted);
+}
+
+// --- Steam's keyboard ---------------------------------------------------------------------------
+
+interface KeyboardCall {
+  readonly mode: number;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** Steam runs, and has a keyboard to show or takes it away. */
+const setKeyboard = (steam: string, keyboard: boolean): void =>
+  writeSteamControl(steam, { running: true, overlay: false, keyboard });
+
+/** Every call for Steam's keyboard the app has made (./steamFake.cjs). */
+function keyboardCalls(steam: string): KeyboardCall[] {
+  const file = `${steam}.keyboard`;
+  return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as KeyboardCall[]) : [];
+}
+
+/** The call for a single-line keyboard over the field `id`, in the page's device pixels. */
+const callOver = (game: Page, id: string): Promise<KeyboardCall> =>
+  game.evaluate((fieldId) => {
+    const field = document.getElementById(fieldId);
+    if (field === null) throw new Error(`no field ${fieldId}`);
+    const { x, y, width, height } = field.getBoundingClientRect();
+    const pixels = (css: number): number => Math.round(css * devicePixelRatio);
+    return {
+      mode: 0,
+      x: pixels(x),
+      y: pixels(y),
+      width: pixels(width),
+      height: pixels(height),
+    };
+  }, id);
+
+const focusedId = (game: Page): Promise<string | null> =>
+  game.evaluate(() => document.activeElement?.id ?? null);
+
+async function expectFieldFocused(game: Page, id: string, message: string): Promise<void> {
+  await expect.poll(() => focusedId(game), { message, timeout: PRESS_MS }).toBe(id);
+}
+
+/** What the game page's bridge answers `overlayOpen()` with. */
+const overlayAnswer = (game: Page): Promise<unknown> =>
+  game.evaluate<unknown>('globalThis.__MR_SHELL_HOST__?.overlayOpen?.()');
+
+async function expectOverlay(game: Page, open: boolean, message: string): Promise<void> {
+  await expect.poll(() => overlayAnswer(game), { message, timeout: PRESS_MS }).toBe(open);
+}
+
+/** Steam takes the shown keyboard away, and the page hears that the overlay closed. */
+async function closeKeyboard(steam: string, game: Page): Promise<void> {
+  setKeyboard(steam, false);
+  await expectOverlay(game, false, 'the page hears that the keyboard has gone');
+}
+
 // --- Hooks ------------------------------------------------------------------------------------
 
 test.beforeAll(() => {
@@ -452,4 +561,122 @@ test('on the pad alone, Down and A in the launcher open the second world with no
   await expect(game.locator('#menu-overlay .mr-frame-title'), "the menu's title").toHaveText(
     t('menu.title'),
   );
+});
+
+test("A on the pad asks for Steam's keyboard over the Name field and over a monster's nickname, and what it types is saved on the server [sws-7.6]", async () => {
+  test.setTimeout(420_000);
+  const playerName = 'Marlow';
+  const nickname = 'Biscuit';
+  const userDataDir = mkdtempSync(join(testRoot(), 'app-'));
+  const world = await createdEarlier(userDataDir, 'Fern Hollow');
+
+  // From here on the keys are only what Steam's keyboard would type.
+  const steam = join(testRoot(), 'steam-keyboard.json');
+  setKeyboard(steam, true);
+  const running = await startApp(userDataDir, steam);
+  await running.app.context().addInitScript(fakePadScript, FAKE_PAD);
+  const launcher = await launcherReady(running);
+  await expectFocusOn(launcher, world, 'the list appears');
+  await padReady(launcher);
+  await frames(launcher, LAUNCHER_PAD_ACTS_FRAMES);
+  await setButton(launcher, PAD_A, true);
+  await twoFrames(launcher);
+  // The release opens the world, which closes this window.
+  await setButton(launcher, PAD_A, false);
+
+  const game = await gameOpens(running, launcher);
+  await padReady(game);
+  await expect(game.locator('canvas.mr-world-canvas'), 'the world is drawn').toBeVisible({
+    timeout: JOIN_MS,
+  });
+  await expect
+    .poll(() => joinedPlayers(world), { message: 'the page joins the world', timeout: JOIN_MS })
+    .toContain(readState(world).player ?? 'no player on file');
+  await expectHolds(() => framesShown(game), [], 'no menu, screen or sheet is over the world');
+
+  // The name.
+  await padPress(game, PAD_START);
+  await padDownTo(game, 'menu', 'profile');
+  await padPress(game, PAD_A);
+  await expectFieldFocused(game, 'rename-input', 'Profile opens with the focus on Name');
+  await expectHolds(
+    async () => keyboardCalls(steam),
+    [],
+    'the focus arriving on Name asks for no keyboard',
+  );
+
+  await padPress(game, PAD_A);
+  await expect
+    .poll(() => keyboardCalls(steam).length, {
+      message: "A on Name asks for Steam's keyboard",
+      timeout: PRESS_MS,
+    })
+    .toBe(1);
+  const overName = await callOver(game, 'rename-input');
+  expect(keyboardCalls(steam), 'the one call is over the Name field').toEqual([overName]);
+  await expectOverlay(game, true, 'the page hears the shown keyboard as an open overlay');
+
+  await game.keyboard.type(playerName.slice(0, 1));
+  await padPress(game, PAD_B);
+  await expectHolds(
+    async () => ({
+      overlay: await overlayAnswer(game),
+      profile: (await framesShown(game)).includes('profile-overlay'),
+      focus: await focusedId(game),
+      typed: await game.locator('#rename-input').inputValue(),
+    }),
+    { overlay: true, profile: true, focus: 'rename-input', typed: playerName.slice(0, 1) },
+    'after a typed key the pad still does nothing in the page',
+  );
+  await game.keyboard.type(playerName.slice(1));
+  await game.keyboard.press('Enter');
+  await closeKeyboard(steam, game);
+  await expect
+    .poll(() => ownerRows(world, 'SELECT name FROM player'), {
+      message: "the server saves the player's name",
+      timeout: JOIN_MS,
+    })
+    .toEqual([[playerName]]);
+
+  // The pad is the page's again.
+  await twoFrames(game);
+  await padPress(game, PAD_B);
+  await expect
+    .poll(() => framesShown(game), { message: 'B closes Profile alone', timeout: PRESS_MS })
+    .toEqual(['menu-overlay']);
+
+  // The nickname.
+  setKeyboard(steam, true);
+  await padDownTo(game, 'menu', 'monsters');
+  await padPress(game, PAD_A);
+  await expect(
+    game.locator('#monsters-panel [data-nav-key][aria-current="true"]:not([data-empty])'),
+    'Monsters opens with the cursor on the starter',
+  ).toBeVisible({ timeout: PRESS_MS });
+  await padPress(game, PAD_A);
+  await padDownTo(game, 'monstersSheet', 'nickname');
+  expect(keyboardCalls(steam), 'nothing asked on the way').toEqual([overName]);
+
+  await padPress(game, PAD_A);
+  await expectFieldFocused(game, 'monsters-nickname-input', 'Nickname opens its field focused');
+  await expect
+    .poll(() => keyboardCalls(steam).length, {
+      message: "opening the nickname field asks for Steam's keyboard",
+      timeout: PRESS_MS,
+    })
+    .toBe(2);
+  expect(keyboardCalls(steam), 'the second call is over the nickname field').toEqual([
+    overName,
+    await callOver(game, 'monsters-nickname-input'),
+  ]);
+  await expectOverlay(game, true, 'the page hears the second keyboard as an open overlay');
+  await game.keyboard.type(nickname);
+  await game.keyboard.press('Enter');
+  await closeKeyboard(steam, game);
+  await expect
+    .poll(() => ownerRows(world, 'SELECT nickname FROM monster'), {
+      message: "the server saves the monster's nickname",
+      timeout: JOIN_MS,
+    })
+    .toEqual([[nickname]]);
 });

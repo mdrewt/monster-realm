@@ -1,0 +1,115 @@
+// Steam's on-screen keyboard for a page's text field: the check behind the bridge's
+// `showKeyboard`. A page sends a field's rectangle in CSS pixels; the handler checks the four
+// numbers, converts them to the pixels Steam counts in, and asks Steam for its floating keyboard
+// in single-line mode. One request is pending at a time, across every page that asks.
+//
+// Steam's own answer is no usable end (docs/local-play.md section 2, "Steam's floating keyboard
+// over the game's page"): its promise is not known to settle at every closing, and it rejects
+// while the keyboard is still drawn. So a request ends at the first of three things: Steam's
+// promise resolving, the overlay reported closed, and a bound.
+
+import type { KeyboardAnswer } from '../../../client/src/platform/keyboard';
+import type { SteamClient } from './steam';
+
+/** How long a request may stay pending with neither an answer of Steam's nor a closed overlay.
+ *  It is there so that a closing nothing reports cannot hold the pad for the rest of the run. A
+ *  keyboard still drawn when it passes reads to the page as gone: the next key typed on it ends
+ *  the overlay's pause there, and this handler answers `'busy'` until the overlay is reported
+ *  closed. */
+export const KEYBOARD_BOUND_MS = 120_000;
+
+/** The largest coordinate, in CSS pixels, a page may send. */
+const FIELD_MAX = 100_000;
+/** The binding takes 32-bit integers. */
+const INT32_MAX = 2_147_483_647;
+/** The binding's `FloatingGamepadTextInputMode.SingleLine`: Enter closes the keyboard. */
+const SINGLE_LINE = 0;
+
+const inRange = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= FIELD_MAX;
+
+/**
+ * `showKeyboard`: asks Steam for its floating keyboard over a field. In this order, and without
+ * calling Steam, it answers
+ *
+ * - `'unavailable'` to a caller that is not its page, and to anything but four finite numbers
+ *   from 0 to 100000;
+ * - `'busy'` while an earlier request is pending, or while the overlay was last reported open:
+ *   Steam's keyboard may be drawn, and a page must not draw a keyboard of its own over it;
+ * - `'unavailable'` while the app holds no Steam client, while the page's scale cannot be read,
+ *   and for a rectangle that leaves 32 bits once it is in device pixels.
+ *
+ * Otherwise Steam is asked once, with each number multiplied by the scale and rounded, and the
+ * request is pending. A call that throws, and a promise that resolves anything but `true` (Steam
+ * declined), answer `'unavailable'`. A promise that resolves `true` (the keyboard was shown and
+ * has gone) answers `'closed'`, and `dismissed` is then told, so the overlay's pause ends with the
+ * request and does not wait for Steam's own report that the overlay closed. The overlay reported
+ * closed, and `KEYBOARD_BOUND_MS` passing, answer `'closed'` too. A promise that rejects ends nothing: a second call of Steam's
+ * rejects the first while the keyboard stays up. The handler never rejects.
+ */
+export function showKeyboardHandler(deps: {
+  /** Steam's utilities of the client the app holds, or `undefined` while it holds none. */
+  steam(): SteamClient['utils'] | undefined;
+  /** Device pixels per CSS pixel in the asking window's page. */
+  scale(): number;
+  /** Called once, as the handler is built, with the listener every report of the overlay's state
+   *  is to reach. */
+  overlay(listener: (open: boolean) => void): void;
+  /** Steam said the keyboard has gone: every window is to read the overlay as closed. */
+  dismissed(): void;
+}): (
+  trusted: boolean,
+  x: unknown,
+  y: unknown,
+  width: unknown,
+  height: unknown,
+) => Promise<KeyboardAnswer> {
+  /** Ends the pending request with an answer; `undefined`: none is pending. */
+  let end: ((answer: KeyboardAnswer) => void) | undefined;
+  let overlayOpen = false;
+  deps.overlay((open) => {
+    overlayOpen = open === true;
+    if (!overlayOpen) end?.('closed');
+  });
+  return async (trusted, x, y, width, height) => {
+    if (!trusted || !inRange(x) || !inRange(y) || !inRange(width) || !inRange(height)) {
+      return 'unavailable';
+    }
+    if (end !== undefined || overlayOpen) return 'busy';
+    let shown: Promise<boolean>;
+    try {
+      const steam = deps.steam();
+      const scale = deps.scale();
+      if (steam === undefined || !Number.isFinite(scale) || scale <= 0) return 'unavailable';
+      const pixels = [x, y, width, height].map((value) => Math.round(value * scale));
+      if (pixels.some((value) => value > INT32_MAX)) return 'unavailable';
+      const [left = 0, top = 0, wide = 0, high = 0] = pixels;
+      shown = steam.showFloatingGamepadTextInput(SINGLE_LINE, left, top, wide, high);
+    } catch {
+      return 'unavailable';
+    }
+    return new Promise<KeyboardAnswer>((answer) => {
+      const ending = (how: KeyboardAnswer): void => {
+        if (end !== ending) return;
+        end = undefined;
+        clearTimeout(bound);
+        answer(how);
+      };
+      const bound = setTimeout(() => ending('closed'), KEYBOARD_BOUND_MS);
+      end = ending;
+      shown.then(
+        (gone) => {
+          const pending = end === ending;
+          ending(gone === true ? 'closed' : 'unavailable');
+          if (!pending || gone !== true) return;
+          try {
+            deps.dismissed();
+          } catch {
+            // The windows' state is the signal's to keep; the caller has its answer.
+          }
+        },
+        () => undefined,
+      );
+    });
+  };
+}

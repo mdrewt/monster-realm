@@ -26,6 +26,7 @@ import {
   Menu,
   protocol,
   type Session,
+  screen,
   session,
   shell,
 } from 'electron';
@@ -59,6 +60,7 @@ import {
   OPEN_WORLD_CHANNEL,
   OVERLAY_CHANNEL,
   SAVE_FILE_CHANNEL,
+  SHOW_KEYBOARD_CHANNEL,
   WORLD_TICKET_CHANNEL,
   WORLDS_CREATE_CHANNEL,
   WORLDS_LIST_CHANNEL,
@@ -97,6 +99,7 @@ import { APP_HOST } from './origin';
 import { createOverlaySignal } from './overlaySignal';
 import { isTokenShaped, nodeConnect, openOwnerSession } from './publish';
 import { initSteam, type SteamBinding, type SteamClient, steamTickets } from './steam';
+import { showKeyboardHandler } from './steamKeyboard';
 import {
   type AccountSession,
   boundedFetch,
@@ -906,10 +909,8 @@ function main(): void {
   }
   // Steam before any window: the overlay hooks the process that presents the frames.
   const loadSteam = (): SteamBinding => require('steamworks.js') as SteamBinding;
-  const account = accountSession(
-    initSteam({ appIdText: readAppId(), load: loadSteam, onOverlay: overlay.report }),
-    loadSteam,
-  );
+  const steam = initSteam({ appIdText: readAppId(), load: loadSteam, onOverlay: overlay.report });
+  const account = accountSession(steam, loadSteam);
 
   // Standard and secure, so each scheme is an origin with storage that persists.
   const privileges = { standard: true, secure: true, supportFetchAPI: true, stream: true };
@@ -1086,6 +1087,28 @@ function main(): void {
     // Whatever the page sent with the call is not read.
     ipcMain.handle(WORLD_TICKET_CHANNEL, (event) => worldTicket(fromGame(event)));
   }
+  // Only the client of the app's start shows a keyboard: a Steam that was started after the app
+  // is connected without the overlay's drawing, which the keyboard is part of.
+  const showKeyboard = showKeyboardHandler({
+    steam: () => steam?.utils,
+    // The page's `devicePixelRatio`: its display's scale times its zoom.
+    scale: () =>
+      gameWindow === undefined
+        ? 1
+        : screen.getDisplayMatching(gameWindow.getBounds()).scaleFactor *
+          gameWindow.webContents.getZoomFactor(),
+    // Joined as a window is, and never leaving: the handler hears every report for as long as
+    // the app runs.
+    overlay: (listener) => {
+      overlay.join(listener);
+    },
+    dismissed: () => overlay.report(false),
+  });
+  ipcMain.handle(
+    SHOW_KEYBOARD_CHANNEL,
+    (event, x: unknown, y: unknown, width: unknown, height: unknown) =>
+      showKeyboard(fromGame(event), x, y, width, height),
+  );
   const fromLauncher = (event: IpcMainInvokeEvent): boolean =>
     senderIs(event, launcherWindow, LAUNCHER);
   ipcMain.handle(OPEN_WORLD_CHANNEL, (event, value: unknown, password: unknown) =>

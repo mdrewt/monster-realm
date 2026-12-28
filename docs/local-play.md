@@ -729,6 +729,27 @@ Valve's SDK 1.65 (`Readme.txt`, read on 2026-12-26) say of the floating keyboard
 only implemented in the Steam Deck UI", which fits what was seen, and no page read says whether a
 library start in desktop mode differs.
 
+**The built app's own request** (2026-12-27; start `r01` of `C:\dev\mr-sws7\tools\run7.mjs`
+on the host, section 7, "The keyboard in the app"). The Electron app built at `dc053647`, with
+the Hardened build of the binding, was started outside Steam as app 480 with Steam signed in and
+in desktop mode. No pad was held and the page listed none. It made a new world and joined it.
+With Profile's Name field holding the focus (`#rename-input`, rows 133 to 154 of a drawn area of
+720 rows, `devicePixelRatio` 1), and then with a monster's nickname field holding it
+(`#monsters-nickname-input`, rows 94 to 115), the script asked the page's bridge for the keyboard
+over the field's rectangle; no pad press made the request. `showKeyboard` answered `unavailable`
+both times, nothing was drawn, `overlayOpen()` stayed `false`, and the field kept the focus and
+its text. That is the handler's answer to a call Steam declines, as Steam does in desktop mode
+(k01, k02). In a window of 720 rows both fields lie in the top zone and outside the bottom one.
+
+**Not measured: Steam's keyboard over the built app.** Whether it is shown clear of either
+field, whether what it types lands in the field, whether Backspace corrects it and Enter saves
+it on the server, for the name and for the nickname; whether a pad's A reaches the page of such
+a start and makes the game ask; and the end of a request Steam accepted (the answer `closed`).
+Each needs a pad in a hand and Steam in Big Picture mode. The script for that sitting is
+`C:\dev\mr-sws7\tools\operator-keyboard.ps1`, asked for in monster-realm#1151. No start of
+this app was made with Steam in Big Picture mode, so the script's reading of a shown keyboard
+has never run.
+
 ### The overlay's state: five designs scored
 
 Scored on 2026-12-26 from the two records above, by a judge that wrote none of the five. The rule's
@@ -4818,6 +4839,25 @@ overlay-state probes with the extended-key flag added for the arrow keys. It rea
 window in front is the app's; the cursor did not move during the starts kept. A capture is the
 window's client area as the desktop shows it, and a difference is the mean absolute difference of
 two captures reduced to 96 by 54, per colour channel.
+
+**The keyboard in the app (section 2).** The app's tree, the scripts and each start's files are
+in `C:\dev\mr-sws7` on the same Windows host; the scripts' source is the harness's
+`memory/projects/gates/sws-7.probe`, and none of it is in this repository. The tree is laid out
+as for the overlay in the app, above, from `just desktop-build open_join` at `dc053647`.
+`tools\run7.mjs` makes one start with a new profile directory and a debugging port: it drives
+the launcher's form through that port, brings the game's page to Profile's Name field and to a
+monster's nickname row with keys of that port (none of Windows), installs a log in the page (key,
+input and focus events, and per animation frame each change of `overlayOpen()`, of the focused
+element and of a standard pad's A), and shows the hand one step at a time in a yellow box it
+adds at the top right of the page. In its `rehearse` mode it waits five seconds and asks the
+bridge for the keyboard itself; in its `operator` mode it waits 25 seconds for a pad's A to show
+a keyboard, asks itself if none came, and then waits for `q`, `w`, `e`, Backspace and Enter. It
+reads the rows a keyboard covers from two captures of the window's client area (the longest
+unbroken run of rows in which more than half the pixels changed), compares the server's text
+with the expected one over the host's HTTP API with the world's owner token, and writes a
+summary in which a text is given by its length and by whether it is the expected one.
+`tools\operator-keyboard.ps1` puts Steam into Big Picture mode, makes one `operator` start and
+takes Steam out of that mode again.
 
 **Pad probe (section 2).** Run on 2026-12-27 on the same Windows host (the display at 144 Hz).
 The starts without a pad were driven from WSL2: the Steam client (`steam.exe` 11.36.18.21) was

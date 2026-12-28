@@ -3,6 +3,7 @@
 // preload, a Tauri initialization script); the checks behind them run in the shell's process.
 
 import type { SavedFile } from '../../../client/src/platform/handoff';
+import type { FieldRect, KeyboardAnswer } from '../../../client/src/platform/keyboard';
 import type { WorldEntry } from './worldEntry';
 
 /** The launcher page's global: an own, non-writable property the shell sets in the launcher
@@ -132,6 +133,11 @@ export interface ShellBridge {
   worldTicket?(): Promise<WorldTicketResult>;
   /** Steam's overlay over this window: `LauncherBridge.overlayOpen`, for the game page. */
   overlayOpen?(): boolean;
+  /** Ask Steam for its on-screen keyboard clear of `field`, a rectangle in CSS pixels of the
+   *  page. `closed`: it was shown and the request has ended. `unavailable`: Steam drew none.
+   *  `busy`: an earlier request is pending or the overlay is open, so Steam's keyboard may be
+   *  drawn. Present only in the Electron app. */
+  showKeyboard?(field: FieldRect): Promise<KeyboardAnswer>;
 }
 
 /** What the shell answers a game page that asks for its player's account token. */

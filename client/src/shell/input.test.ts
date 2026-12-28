@@ -12,14 +12,20 @@
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, type Mock, vi } from 'vitest';
 import { moveInputToSdk, type WasmDirection } from '../convert/convert';
 import { DEFAULT_BINDINGS } from '../input/bindings';
-import { dpadDir, type VButton } from '../input/buttons';
+import { dpadDir, VBUTTONS, type VButton } from '../input/buttons';
 import { PAD_DEFAULT_BINDINGS } from '../input/padBindings';
 import type { PointerSource, PointerTop } from '../input/pointerSource';
-import type { RouteContext, RouterEffect } from '../input/router';
+import {
+  REPEAT_DELAY_MS,
+  REPEAT_PERIOD_MS,
+  type RouteContext,
+  type RouterEffect,
+} from '../input/router';
 import { SHELL_CONFIG_GLOBAL, type ShellDocument } from '../net/shellDocument';
 import type { StoreBattle, StoreBattleMonster } from '../net/store';
 import { SHELL_HOST_GLOBAL } from '../platform/shellHost';
 import type { CaptureTarget } from '../ui/controlsModel';
+import type { RowOp } from '../ui/screens/profileScreen';
 import { sessionPadOp } from '../ui/sessionModel';
 import { createToast, type ToastChrome } from '../ui/toast';
 import type { ViewHandles } from './views';
@@ -2130,5 +2136,836 @@ describe('shell/input: a bridge that does not say the overlay is open', () => {
     overlay(true);
     m.input.pollPad();
     expect(m.inputState.held.isHeld(NORTH), 'control: open').toBe(false);
+  });
+});
+
+// --- the pad and the shell's keyboard ------------------------------------------------------------
+
+const FIELD_RECT = { x: 40, y: 120, width: 320, height: 28 };
+const MOVE_DOWN: RowOp = { kind: 'move', delta: 1 };
+const ACTIVATE: RowOp = { kind: 'activate' };
+
+/** A bridge whose `showKeyboard` stays unanswered until the test answers it; `more` are the
+ *  bridge's other members. */
+function keyboardBridge(more: object = {}) {
+  let settle: (answer: unknown) => void = () => undefined;
+  const showKeyboard = vi.fn(
+    (_field: unknown): Promise<unknown> =>
+      new Promise<unknown>((resolve) => {
+        settle = resolve;
+      }),
+  );
+  setBridge({ ...more, showKeyboard });
+  const answer = async (value: unknown): Promise<void> => {
+    settle(value);
+    await macrotask();
+  };
+  return { showKeyboard, answer };
+}
+
+/** A focused text field in `parent` (the game screen by default), drawn at `FIELD_RECT`. */
+function focusField(parent: HTMLElement = el('game-screen')): HTMLInputElement {
+  const field = document.createElement('input');
+  field.type = 'text';
+  field.value = 'Kip';
+  vi.spyOn(field, 'getBoundingClientRect').mockReturnValue(FIELD_RECT as DOMRect);
+  parent.append(field);
+  field.focus();
+  expect(document.activeElement, 'fixture: the field is focused').toBe(field);
+  return field;
+}
+
+/** Profile on top with a recording view that knows of no field: a button and a focused text field
+ *  stand in its frame. An A that reaches the screen is an `ACTIVATE` in `ops`; `onOp` is what the
+ *  screen then does. */
+function openFieldScreen(m: Loaded, onOp: (op: RowOp) => void = () => undefined) {
+  const frame = document.createElement('div');
+  const button = document.createElement('button');
+  frame.append(button);
+  el('game-screen').append(frame);
+  const profile = Object.assign(fakeView(), { applyRowOp: vi.fn(onOp) });
+  m.frames.openFrame(
+    'profileView',
+    m.frames.frameOpenOf(() => profile),
+    () => profile.show(),
+  );
+  expect(m.frames.upperIds(), 'fixture: Profile is the top frame').toEqual(['profileView']);
+  const field = focusField(frame);
+  const ops = (): RowOp[] => profile.applyRowOp.mock.calls.map(([op]) => op);
+  return { frame, button, field, ops };
+}
+
+/** One frame with the pad button `index` down or up. */
+function padFrame(m: Loaded, index: number, down: boolean): void {
+  setPad(index, down);
+  m.input.pollPad();
+}
+
+/** The keyboard asked for over `field` as a routed pad press asks, whatever frame is on top. */
+async function askDirectly(field: HTMLElement): Promise<void> {
+  const { askForKeyboard, duringPadPress } = await import('./padTyping');
+  duringPadPress(() => {
+    askForKeyboard(field);
+  });
+}
+
+/** The frame loop's router tick: the repeats that are due. */
+function tickRouter(m: Loaded): void {
+  for (const effect of m.inputState.inputRouter.tick(m.input.routeCtx())) {
+    m.input.applyRouterEffect(effect);
+  }
+}
+
+describe('shell/input: what asks for the keyboard', () => {
+  it('A on the pad with a text field focused asks once, with the field`s rectangle [sws-7.1]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    openFieldScreen(m);
+    padFrame(m, padIndex('A'), true);
+    m.input.pollPad();
+    m.input.pollPad();
+    expect(showKeyboard.mock.calls, 'A held over later polls too').toEqual([[FIELD_RECT]]);
+  });
+
+  it('the A that asks does not reach the screen; A off the field does [sws-7.1]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard, answer } = keyboardBridge();
+    const { button, ops } = openFieldScreen(m);
+    padFrame(m, padIndex('A'), true);
+    padFrame(m, padIndex('A'), false);
+    expect(ops()).toEqual([]);
+    await answer('closed');
+    button.focus();
+    padFrame(m, padIndex('A'), true);
+    expect(ops(), 'control: off the field').toEqual([ACTIVATE]);
+    expect(showKeyboard, 'and that press asked nothing').toHaveBeenCalledTimes(1);
+  });
+
+  it('B on the pad with a text field focused asks nothing and closes the frame [sws-7.1]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    openFieldScreen(m);
+    padFrame(m, padIndex('B'), true);
+    expect(m.frames.upperIds()).toEqual([]);
+    expect(showKeyboard).not.toHaveBeenCalled();
+  });
+
+  it('A on the pad with a text field outside the game screen focused asks nothing [sws-7.1]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    const { ops } = openFieldScreen(m);
+    el('outside').focus();
+    expect(document.activeElement, 'precondition').toBe(el('outside'));
+    padFrame(m, padIndex('A'), true);
+    expect(showKeyboard).not.toHaveBeenCalled();
+    expect(ops()).toEqual([]);
+  });
+
+  it('Enter in the field presses A in the screen and asks nothing [sws-7.1]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    const { field, ops } = openFieldScreen(m);
+    press('Enter', field);
+    expect(ops(), 'the screen got A').toEqual([ACTIVATE]);
+    expect(showKeyboard).not.toHaveBeenCalled();
+  });
+
+  it('the pointer`s A with the field focused reaches the screen and asks nothing [sws-7.1]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    const { ops } = openFieldScreen(m);
+    m.input.pointerPress('A');
+    expect(ops(), 'the screen got A').toEqual([ACTIVATE]);
+    expect(showKeyboard).not.toHaveBeenCalled();
+  });
+
+  it('a field focused while A is held asks nothing, neither then nor at the release of A [sws-7.1]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    const { button, field } = openFieldScreen(m);
+    button.focus();
+    padFrame(m, padIndex('A'), true);
+    field.focus();
+    m.input.pollPad();
+    padFrame(m, padIndex('A'), false);
+    expect(showKeyboard).not.toHaveBeenCalled();
+    padFrame(m, padIndex('A'), true);
+    expect(showKeyboard, 'control: a press on the field').toHaveBeenCalledTimes(1);
+  });
+
+  it('A released over the field in the poll that presses another button asks nothing [sws-7.1]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    const { button, field, ops } = openFieldScreen(m);
+    button.focus();
+    padFrame(m, padIndex('A'), true);
+    field.focus();
+    setPad(padIndex('A'), false);
+    padFrame(m, padIndex('Down'), true);
+    expect(showKeyboard).not.toHaveBeenCalled();
+    expect(ops()).toEqual([ACTIVATE, MOVE_DOWN]);
+  });
+
+  it('an A that opens a screen which focuses a field asks nothing; the next A asks [sws-7.1]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    const { button, field } = openFieldScreen(m, (op) => {
+      if (op.kind === 'activate') m.screens.openControls();
+    });
+    const controls = fakeControls();
+    controls.show.mockImplementation(() => {
+      controls.visible = true;
+      field.focus();
+    });
+    m.views.mountViews({ controlsView: controls as unknown as ViewHandles['controlsView'] });
+    button.focus();
+    padFrame(m, padIndex('A'), true);
+    expect(m.frames.upperIds(), 'the press opened it').toEqual(['profileView', 'controlsView']);
+    expect(document.activeElement, 'and it focused the field').toBe(field);
+    expect(showKeyboard).not.toHaveBeenCalled();
+    padFrame(m, padIndex('A'), false);
+    padFrame(m, padIndex('A'), true);
+    expect(showKeyboard, 'control: the next A').toHaveBeenCalledTimes(1);
+  });
+
+  it('an A read after a direction that moved the focus onto the field asks, both in one poll [sws-7.1]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    const screen = openFieldScreen(m, (op) => {
+      if (op.kind === 'move') screen.field.focus();
+    });
+    screen.button.focus();
+    // A poll reads its buttons by index, so the two trade places to put Down ahead of A.
+    m.inputState.applyPadBindings({
+      buttons: {
+        ...PAD_DEFAULT_BINDINGS.buttons,
+        A: PAD_DEFAULT_BINDINGS.buttons.Down,
+        Down: PAD_DEFAULT_BINDINGS.buttons.A,
+      },
+      accels: PAD_DEFAULT_BINDINGS.accels,
+    });
+    setPad(padIndex('A'), true);
+    setPad(padIndex('Down'), true);
+    m.input.pollPad();
+    expect(screen.ops()).toEqual([MOVE_DOWN]);
+    expect(showKeyboard.mock.calls).toEqual([[FIELD_RECT]]);
+  });
+
+  it('a poll that holds only a release asks nothing, whatever the release reaches [sws-7.1]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    const { askForKeyboard } = await import('./padTyping');
+    const field = focusField();
+    padFrame(m, padIndex('Up'), true);
+    const letGo = vi.spyOn(m.inputState.held, 'release').mockImplementation(() => {
+      askForKeyboard(field);
+    });
+    padFrame(m, padIndex('Up'), false);
+    expect(letGo, 'the release was routed').toHaveBeenCalledTimes(1);
+    expect(showKeyboard).not.toHaveBeenCalled();
+  });
+
+  it('a screen a pad accelerator opens asks nothing as it opens [sws-7.1]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    const { askForKeyboard } = await import('./padTyping');
+    const field = focusField();
+    mountMenuAndControls(m);
+    const controls = fakeControls();
+    controls.show.mockImplementation(() => {
+      controls.visible = true;
+      askForKeyboard(field);
+    });
+    m.views.mountViews({ controlsView: controls as unknown as ViewHandles['controlsView'] });
+    padFrame(m, FREE_INDEX, true);
+    expect(m.frames.upperIds(), 'the accelerator opened it').toEqual(['menuView', 'controlsView']);
+    expect(showKeyboard).not.toHaveBeenCalled();
+  });
+
+  // Every pad button but A, which asks, and B, which has its own test above.
+  const OTHER_BUTTONS = VBUTTONS.filter((button) => button !== 'A' && button !== 'B');
+
+  it.each(OTHER_BUTTONS)('%s with a text field focused asks nothing [sws-7.1]', async (button) => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    const { field } = openFieldScreen(m);
+    expect(m.inputState.lastSource, 'precondition: no pad press yet').toBe('keys');
+    padFrame(m, padIndex(button), true);
+    expect(m.inputState.lastSource, 'the pad press was read').toBe('pad');
+    expect(showKeyboard).not.toHaveBeenCalled();
+    padFrame(m, padIndex(button), false);
+    field.focus();
+    padFrame(m, padIndex('A'), true);
+    expect(showKeyboard.mock.calls, 'control: A on the same field').toEqual([[FIELD_RECT]]);
+  });
+});
+
+describe('shell/input: a row whose A opens a field', () => {
+  /** A screen with a button focused, whose A puts the focus on its field and then tells of the
+   *  opening through a callback wired to `askForKeyboard`, as the nickname row of Monsters does. */
+  async function openRowScreen(m: Loaded) {
+    const { askForKeyboard } = await import('./padTyping');
+    const screen = openFieldScreen(m, (op) => {
+      if (op.kind !== 'activate') return;
+      screen.field.focus();
+      askForKeyboard(screen.field);
+    });
+    screen.button.focus();
+    return screen;
+  }
+
+  it('opened by A on the pad it asks once, with the field`s rectangle [sws-7.1]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    const { ops } = await openRowScreen(m);
+    padFrame(m, padIndex('A'), true);
+    expect(ops(), 'the row was opened').toEqual([ACTIVATE]);
+    expect(showKeyboard.mock.calls).toEqual([[FIELD_RECT]]);
+  });
+
+  it('opened by Enter it asks nothing [sws-7.1]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    const { ops } = await openRowScreen(m);
+    press('Enter');
+    expect(ops(), 'the row was opened').toEqual([ACTIVATE]);
+    expect(showKeyboard).not.toHaveBeenCalled();
+  });
+
+  it('opened by the pointer it asks nothing [sws-7.1]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    const { ops } = await openRowScreen(m);
+    m.input.pointerPress('A');
+    expect(ops(), 'the row was opened').toEqual([ACTIVATE]);
+    expect(showKeyboard).not.toHaveBeenCalled();
+  });
+
+  it('the poll that opened it ends there: B down in it does not close the frame [sws-7.2]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    await openRowScreen(m);
+    setPad(padIndex('A'), true);
+    setPad(padIndex('B'), true);
+    m.input.pollPad();
+    expect(showKeyboard).toHaveBeenCalledTimes(1);
+    expect(m.frames.upperIds()).toEqual(['profileView']);
+  });
+});
+
+describe('shell/input: which focused elements A asks for', () => {
+  const ELEMENT_RECT = { x: 12, y: 300, width: 90, height: 22 };
+
+  const input = (type?: string): HTMLInputElement => {
+    const made = document.createElement('input');
+    if (type !== undefined) made.setAttribute('type', type);
+    return made;
+  };
+
+  /** Profile open, naming no field, with `made` appended to its frame beside its other field. */
+  function focusAdded(m: Loaded, made: HTMLElement) {
+    const screen = openFieldScreen(m);
+    vi.spyOn(made, 'getBoundingClientRect').mockReturnValue(ELEMENT_RECT as DOMRect);
+    screen.frame.append(made);
+    made.focus();
+    expect(document.activeElement, 'fixture: the element is focused').toBe(made);
+    return screen;
+  }
+
+  it.each<{ name: string; make: () => HTMLElement }>([
+    ...['text', 'search', 'email', 'password', 'tel', 'url', 'number'].map((type) => ({
+      name: `an input of type ${type}`,
+      make: () => input(type),
+    })),
+    { name: 'an input with no type', make: () => input() },
+    { name: 'a textarea', make: () => document.createElement('textarea') },
+  ])('$name added to an open screen: A asks once, with its rectangle [sws-7.8]', async ({
+    make,
+  }) => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    focusAdded(m, make());
+    padFrame(m, padIndex('A'), true);
+    expect(showKeyboard.mock.calls).toEqual([[ELEMENT_RECT]]);
+  });
+
+  // `once` is done to the element after it took the focus: a disabled one cannot take it.
+  it.each<{ name: string; make: () => HTMLElement; once?: (made: HTMLElement) => void }>([
+    {
+      name: 'a read-only input',
+      make: () => Object.assign(input('text'), { readOnly: true }),
+    },
+    {
+      name: 'an input disabled while focused',
+      make: () => input('text'),
+      once: (made) => made.setAttribute('disabled', ''),
+    },
+    {
+      name: 'a read-only textarea',
+      make: () => Object.assign(document.createElement('textarea'), { readOnly: true }),
+    },
+    { name: 'a checkbox', make: () => input('checkbox') },
+    { name: 'a range', make: () => input('range') },
+    { name: 'an input of type button', make: () => input('button') },
+    { name: 'a button', make: () => document.createElement('button') },
+  ])('$name added to an open screen: A asks nothing and reaches the screen [sws-7.8]', async ({
+    make,
+    once,
+  }) => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    const made = make();
+    const { field, ops } = focusAdded(m, made);
+    once?.(made);
+    expect(document.activeElement, 'precondition: still focused').toBe(made);
+    padFrame(m, padIndex('A'), true);
+    expect(showKeyboard).not.toHaveBeenCalled();
+    expect(ops()).toEqual([ACTIVATE]);
+    padFrame(m, padIndex('A'), false);
+    field.focus();
+    padFrame(m, padIndex('A'), true);
+    expect(showKeyboard.mock.calls, 'control: the editable field').toEqual([[FIELD_RECT]]);
+  });
+});
+
+describe('shell/input: while a keyboard request is pending', () => {
+  it.each<{ name: string; index: number; acted: RowOp[]; asked: number; opened: string[] }>([
+    { name: 'A', index: padIndex('A'), acted: [], asked: 2, opened: ['profileView'] },
+    { name: 'B', index: padIndex('B'), acted: [], asked: 1, opened: [] },
+    {
+      name: 'the D-pad Down',
+      index: padIndex('Down'),
+      acted: [MOVE_DOWN],
+      asked: 1,
+      opened: ['profileView'],
+    },
+    {
+      name: 'an accelerator',
+      index: FREE_INDEX,
+      acted: [],
+      asked: 1,
+      opened: ['menuView', 'controlsView'],
+    },
+  ])('a press of $name does nothing and leaves the keycaps` source; once it is answered it acts [sws-7.2]', async ({
+    index,
+    acted,
+    asked,
+    opened,
+  }) => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard, answer } = keyboardBridge();
+    mountMenuAndControls(m);
+    const { ops } = openFieldScreen(m);
+    padFrame(m, padIndex('A'), true);
+    expect(showKeyboard, 'precondition: asked').toHaveBeenCalledTimes(1);
+    padFrame(m, padIndex('A'), false);
+    m.inputState.noteInputSource('keys');
+
+    padFrame(m, index, true);
+    m.input.pollPad();
+    padFrame(m, index, false);
+    expect(ops()).toEqual([]);
+    expect(m.frames.upperIds()).toEqual(['profileView']);
+    expect(showKeyboard).toHaveBeenCalledTimes(1);
+    expect(m.inputState.lastSource).toBe('keys');
+
+    await answer('closed');
+    m.input.pollPad();
+    padFrame(m, index, true);
+    expect(ops(), 'control: answered').toEqual(acted);
+    expect(showKeyboard, 'control: answered, A asks again').toHaveBeenCalledTimes(asked);
+    expect(m.frames.upperIds(), 'control: answered').toEqual(opened);
+    expect(m.inputState.lastSource, 'control: answered').toBe('pad');
+  });
+
+  it('a pad press does not work the session terminal; once the request is answered it does [sws-7.2]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard, answer } = keyboardBridge();
+    const rows = { applyRowOp: vi.fn() };
+    m.views.mountViews({ sessionView: rows as unknown as ViewHandles['sessionView'] });
+    await askDirectly(focusField());
+    expect(showKeyboard, 'precondition: asked').toHaveBeenCalledTimes(1);
+    m.link.state = 'expired';
+    m.input.pollPad();
+    m.input.pollPad();
+    padFrame(m, padIndex('A'), true);
+    padFrame(m, padIndex('A'), false);
+    expect(rows.applyRowOp).not.toHaveBeenCalled();
+    await answer('closed');
+    m.input.pollPad();
+    padFrame(m, padIndex('A'), true);
+    expect(rows.applyRowOp.mock.calls, 'control: answered').toEqual([[sessionPadOp('A')]]);
+  });
+
+  it('a pad press is not taken by a waiting Pad cell of Controls; once the request is answered it is [sws-7.2]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard, answer } = keyboardBridge();
+    const controls = openControls(m);
+    controls.capturing = PAD_CELL;
+    await askDirectly(focusField());
+    expect(showKeyboard, 'precondition: asked').toHaveBeenCalledTimes(1);
+    m.input.pollPad();
+    padFrame(m, padIndex('A'), true);
+    padFrame(m, padIndex('A'), false);
+    expect(m.inputState.padBindings.buttons.Up).toEqual(PAD_DEFAULT_BINDINGS.buttons.Up);
+    expect(m.input.controlsCapture(), 'the cell still waits').toEqual(PAD_CELL);
+    expect(m.inputState.lastSource).toBe('keys');
+    await answer('closed');
+    m.input.pollPad();
+    padFrame(m, padIndex('A'), true);
+    expect(m.inputState.padBindings.buttons.Up, 'control: answered').toEqual(
+      PAD_DEFAULT_BINDINGS.buttons.A,
+    );
+  });
+
+  it('a direction held on the keyboard is let go, and its release sent once, on the first frame of the request [sws-7.2]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    keyboardBridge();
+    press('ArrowRight');
+    m.input.pollPad();
+    expect(m.inputState.held.isHeld(EAST), 'precondition: held before the ask').toBe(true);
+    expect(releases(m), 'precondition: nothing released').toEqual([]);
+    await askDirectly(focusField());
+    m.input.pollPad();
+    expect(m.inputState.held.isHeld(EAST)).toBe(false);
+    expect(releases(m)).toEqual([{}]);
+    m.input.pollPad();
+    release('ArrowRight');
+    expect(releases(m), 'neither a later frame nor the keyup sends a second release').toEqual([{}]);
+  });
+
+  it('a direction held on the pad is let go, and its release sent once, on the first frame of the request [sws-7.2]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    keyboardBridge();
+    padFrame(m, padIndex('Up'), true);
+    m.input.pollPad();
+    expect(m.inputState.held.isHeld(NORTH), 'precondition: held before the ask').toBe(true);
+    await askDirectly(focusField());
+    m.input.pollPad();
+    expect(m.inputState.held.isHeld(NORTH)).toBe(false);
+    expect(releases(m)).toEqual([{}]);
+    padFrame(m, padIndex('Up'), false);
+    expect(releases(m), 'letting the button go sends no second release').toEqual([{}]);
+  });
+
+  it('Enter in the field still presses A in the screen, and asks for no second keyboard [sws-7.2]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    const { field, ops } = openFieldScreen(m);
+    padFrame(m, padIndex('A'), true);
+    padFrame(m, padIndex('A'), false);
+    expect(showKeyboard, 'precondition: asked').toHaveBeenCalledTimes(1);
+    press('Enter', field);
+    expect(ops()).toEqual([ACTIVATE]);
+    expect(showKeyboard).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('shell/input: the poll that asks for the keyboard', () => {
+  it('ends there: B down in the same poll as A does not close the frame [sws-7.2]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    openFieldScreen(m);
+    setPad(padIndex('A'), true);
+    setPad(padIndex('B'), true);
+    m.input.pollPad();
+    expect(showKeyboard).toHaveBeenCalledTimes(1);
+    expect(m.frames.upperIds()).toEqual(['profileView']);
+  });
+
+  it('ends there: an accelerator down in the same poll as A does not run [sws-7.2]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    mountMenuAndControls(m);
+    openFieldScreen(m);
+    setPad(padIndex('A'), true);
+    setPad(FREE_INDEX, true);
+    m.input.pollPad();
+    expect(showKeyboard).toHaveBeenCalledTimes(1);
+    expect(m.frames.upperIds()).toEqual(['profileView']);
+  });
+
+  it('lets go of a direction the pad held: it repeats no more, from that frame on [sws-7.2]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    const { ops } = openFieldScreen(m);
+    padFrame(m, padIndex('Down'), true);
+    clock.now += REPEAT_DELAY_MS;
+    tickRouter(m);
+    expect(ops(), 'precondition: the held direction repeats').toEqual([MOVE_DOWN, MOVE_DOWN]);
+    clock.now += REPEAT_PERIOD_MS;
+    padFrame(m, padIndex('A'), true);
+    expect(showKeyboard, 'precondition: asked').toHaveBeenCalledTimes(1);
+    tickRouter(m);
+    expect(ops()).toEqual([MOVE_DOWN, MOVE_DOWN]);
+  });
+});
+
+describe('shell/input: a keyboard request ends', () => {
+  it.each([
+    'closed',
+    'unavailable',
+    'busy',
+  ])('answered %s, a fresh press acts on the next frame [sws-7.3]', async (value) => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard, answer } = keyboardBridge();
+    const { ops } = openFieldScreen(m);
+    padFrame(m, padIndex('A'), true);
+    padFrame(m, padIndex('A'), false);
+    expect(showKeyboard, 'precondition: asked').toHaveBeenCalledTimes(1);
+    await answer(value);
+    padFrame(m, padIndex('Down'), true);
+    expect(ops()).toEqual([MOVE_DOWN]);
+  });
+
+  it.each([
+    'closed',
+    'unavailable',
+    'busy',
+  ])('answered %s, the A still held since the ask asks again only once released and pressed again [sws-7.3]', async (value) => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard, answer } = keyboardBridge();
+    openFieldScreen(m);
+    padFrame(m, padIndex('A'), true);
+    m.input.pollPad();
+    await answer(value);
+    m.input.pollPad();
+    m.input.pollPad();
+    expect(showKeyboard, 'still held: nothing').toHaveBeenCalledTimes(1);
+    padFrame(m, padIndex('A'), false);
+    expect(showKeyboard, 'its release: nothing').toHaveBeenCalledTimes(1);
+    padFrame(m, padIndex('A'), true);
+    expect(showKeyboard).toHaveBeenCalledTimes(2);
+  });
+
+  it('a button pressed during the request and still held at the answer acts only once released and pressed again [sws-7.3]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard, answer } = keyboardBridge();
+    const { ops } = openFieldScreen(m);
+    padFrame(m, padIndex('A'), true);
+    expect(showKeyboard, 'precondition: asked').toHaveBeenCalledTimes(1);
+    padFrame(m, padIndex('A'), false);
+    padFrame(m, padIndex('Down'), true);
+    await answer('closed');
+    m.input.pollPad();
+    m.input.pollPad();
+    padFrame(m, padIndex('Down'), false);
+    expect(ops(), 'still held, then released: nothing').toEqual([]);
+    padFrame(m, padIndex('Down'), true);
+    expect(ops()).toEqual([MOVE_DOWN]);
+  });
+
+  it('the field loses the focus in a window that keeps it: the pad acts from the next frame, the request unanswered [sws-7.3]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    const { ops } = openFieldScreen(m);
+    padFrame(m, padIndex('A'), true);
+    expect(showKeyboard, 'precondition: asked').toHaveBeenCalledTimes(1);
+    padFrame(m, padIndex('A'), false);
+    el('world').focus();
+    padFrame(m, padIndex('Down'), true);
+    expect(ops()).toEqual([MOVE_DOWN]);
+  });
+
+  it('a focus the field lost under an open overlay ends the request: once the overlay closes the pad acts, the focus back on the field [sws-7.3]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const state = { open: false };
+    const { showKeyboard } = keyboardBridge({ overlayOpen: () => state.open });
+    const { field, ops } = openFieldScreen(m);
+    padFrame(m, padIndex('A'), true);
+    expect(showKeyboard, 'precondition: asked').toHaveBeenCalledTimes(1);
+    state.open = true;
+    padFrame(m, padIndex('A'), false);
+    el('world').focus();
+    padFrame(m, padIndex('Down'), true);
+    expect(ops(), 'the overlay still holds the pad').toEqual([]);
+    padFrame(m, padIndex('Down'), false);
+    field.focus();
+    state.open = false;
+    m.input.pollPad();
+    padFrame(m, padIndex('Down'), true);
+    expect(ops()).toEqual([MOVE_DOWN]);
+  });
+
+  it('a focus the field lost while the window lacks it ends nothing: back in front with the field focused, the pad is still paused [sws-7.3]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    const focus = windowFocus(true);
+    const { answer } = keyboardBridge();
+    const { field, ops } = openFieldScreen(m);
+    padFrame(m, padIndex('A'), true);
+    padFrame(m, padIndex('A'), false);
+    focus.has = false;
+    el('world').focus();
+    m.input.pollPad();
+    m.input.pollPad();
+    field.focus();
+    focus.has = true;
+    m.input.pollPad();
+    padFrame(m, padIndex('Down'), true);
+    padFrame(m, padIndex('Down'), false);
+    expect(ops()).toEqual([]);
+    await answer('closed');
+    padFrame(m, padIndex('Down'), true);
+    expect(ops(), 'control: answered').toEqual([MOVE_DOWN]);
+  });
+
+  it('answered unavailable, the field keeps its text and its focus [sws-7.3]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard, answer } = keyboardBridge();
+    const { field } = openFieldScreen(m);
+    const text = field.value;
+    padFrame(m, padIndex('A'), true);
+    expect(showKeyboard, 'precondition: asked').toHaveBeenCalledTimes(1);
+    await answer('unavailable');
+    m.input.pollPad();
+    expect(field.value).toBe(text);
+    expect(document.activeElement).toBe(field);
+  });
+});
+
+describe('shell/input: a page with no keyboard to ask for', () => {
+  it.each<{ name: string; bridge: object | undefined }>([
+    { name: 'no bridge', bridge: undefined },
+    { name: 'a bridge without showKeyboard', bridge: { overlayOpen: () => false } },
+  ])('with $name, A on the field does not reach the screen, and B down in the same poll closes the frame [sws-7.2]', async ({
+    bridge,
+  }) => {
+    const m = await freshUnder(BROWSER_DOCUMENT);
+    windowFocus(true);
+    if (bridge !== undefined) setBridge(bridge);
+    const { ops } = openFieldScreen(m);
+    setPad(padIndex('A'), true);
+    setPad(padIndex('B'), true);
+    m.input.pollPad();
+    expect(ops()).toEqual([]);
+    expect(m.frames.upperIds()).toEqual([]);
+  });
+
+  it('in a browser page an accelerator down in the same poll as A on the field runs [sws-7.2]', async () => {
+    const m = await freshUnder(BROWSER_DOCUMENT);
+    windowFocus(true);
+    mountMenuAndControls(m);
+    openFieldScreen(m);
+    setPad(padIndex('A'), true);
+    setPad(FREE_INDEX, true);
+    m.input.pollPad();
+    expect(m.frames.upperIds()).toEqual(['menuView', 'controlsView']);
+  });
+
+  it('in a browser page the press after A acts on the next frame, A still held [sws-7.2]', async () => {
+    const m = await freshUnder(BROWSER_DOCUMENT);
+    windowFocus(true);
+    const { ops } = openFieldScreen(m);
+    padFrame(m, padIndex('A'), true);
+    padFrame(m, padIndex('Down'), true);
+    expect(ops()).toEqual([MOVE_DOWN]);
+  });
+
+  it('in a browser page A lets go of nothing: a direction the pad holds still repeats [sws-7.2]', async () => {
+    const m = await freshUnder(BROWSER_DOCUMENT);
+    windowFocus(true);
+    const { ops } = openFieldScreen(m);
+    padFrame(m, padIndex('Down'), true);
+    padFrame(m, padIndex('A'), true);
+    m.input.pollPad();
+    clock.now += REPEAT_DELAY_MS;
+    tickRouter(m);
+    expect(ops()).toEqual([MOVE_DOWN, MOVE_DOWN]);
+  });
+});
+
+describe('shell/input: the poll that starts a Controls capture', () => {
+  it('ends there: B down in the same poll as A does not end the capture [sws-7.2]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    openControls(m);
+    expect(m.input.controlsCapture(), 'precondition: nothing waits').toBeNull();
+    setPad(padIndex('A'), true);
+    setPad(padIndex('B'), true);
+    m.input.pollPad();
+    expect(m.input.controlsCapture()).not.toBeNull();
+  });
+
+  it('a B pressed in that poll ends the capture only once released and pressed again [sws-7.2]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    openControls(m);
+    setPad(padIndex('A'), true);
+    setPad(padIndex('B'), true);
+    m.input.pollPad();
+    m.input.pollPad();
+    padFrame(m, padIndex('B'), false);
+    expect(m.input.controlsCapture(), 'still held, then released: nothing').not.toBeNull();
+    padFrame(m, padIndex('B'), true);
+    expect(m.input.controlsCapture()).toBeNull();
+  });
+
+  it('lets go of a direction the pad held: after the capture it does not repeat [sws-7.2]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const controls = openControls(m);
+    padFrame(m, padIndex('Down'), true);
+    clock.now += REPEAT_DELAY_MS;
+    controls.paint.mockClear();
+    tickRouter(m);
+    expect(controls.paint, 'precondition: the held direction repeats').toHaveBeenCalledTimes(1);
+    padFrame(m, padIndex('A'), true);
+    expect(m.input.controlsCapture(), 'precondition: the capture waits').not.toBeNull();
+    m.input.cancelControlsCapture();
+    controls.paint.mockClear();
+    clock.now += REPEAT_DELAY_MS;
+    tickRouter(m);
+    expect(controls.paint).not.toHaveBeenCalled();
+  });
+
+  it('a direction pressed in that poll owes no release: letting it go leaves a key`s hold of it repeating [sws-7.2]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const controls = openControls(m);
+    setPad(padIndex('A'), true);
+    setPad(padIndex('Down'), true);
+    m.input.pollPad();
+    expect(m.input.controlsCapture(), 'precondition: the capture waits').not.toBeNull();
+    m.input.cancelControlsCapture();
+    press('ArrowDown');
+    padFrame(m, padIndex('Down'), false);
+    controls.paint.mockClear();
+    clock.now += REPEAT_DELAY_MS;
+    tickRouter(m);
+    expect(controls.paint).toHaveBeenCalledTimes(1);
   });
 });

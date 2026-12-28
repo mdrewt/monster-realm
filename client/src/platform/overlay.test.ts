@@ -228,3 +228,70 @@ describe('overlayOpen', () => {
     expect(overlayOpen()).toBe(false);
   });
 });
+
+describe('watchOverlay: while a keyboard request is pending', () => {
+  /** A watch created open, whose keyboard request is pending until the test says otherwise. */
+  function watchTyping() {
+    const listeners: ((message: unknown) => void)[] = [];
+    const request = { pending: true };
+    const answer = watchOverlay({
+      open: true,
+      told: (listener) => {
+        listeners.push(listener);
+      },
+      presses: window,
+      typing: () => request.pending,
+    });
+    const tell = (message: unknown): void => {
+      expect(listeners, 'the watch listens once, at once').toHaveLength(1);
+      listeners[0](message);
+    };
+    return { answer, tell, request };
+  }
+
+  it('a key press leaves it open, each time [sws-7.2]', () => {
+    const { answer } = watchTyping();
+    window.dispatchEvent(keydown());
+    expect(answer(), 'first key').toBe(true);
+    window.dispatchEvent(keydown());
+    expect(answer(), 'second key').toBe(true);
+  });
+
+  it('a pointer press closes it [sws-7.2]', () => {
+    const { answer } = watchTyping();
+    window.dispatchEvent(pointerdown());
+    expect(answer()).toBe(false);
+  });
+
+  it('whether a request is pending is asked at each key press [sws-7.2]', () => {
+    const { answer, tell, request } = watchTyping();
+    window.dispatchEvent(keydown());
+    expect(answer(), 'pending').toBe(true);
+    request.pending = false;
+    expect(answer(), 'the end of the request is no press').toBe(true);
+    window.dispatchEvent(keydown());
+    expect(answer(), 'pending no more').toBe(false);
+    tell(true);
+    request.pending = true;
+    window.dispatchEvent(keydown());
+    expect(answer(), 'pending again').toBe(true);
+  });
+
+  it('a message false still closes it, and a message true opens it again [sws-7.2]', () => {
+    const { answer, tell } = watchTyping();
+    tell(false);
+    expect(answer()).toBe(false);
+    window.dispatchEvent(keydown());
+    expect(answer(), 'a key press does not open it').toBe(false);
+    tell(true);
+    expect(answer()).toBe(true);
+    window.dispatchEvent(keydown());
+    expect(answer(), 'open again, still typing').toBe(true);
+  });
+
+  it('a watch told of no keyboard closes on a key press, as before [sws-7.2]', () => {
+    const { answer } = watch(true);
+    window.dispatchEvent(keydown());
+    expect(answer()).toBe(false);
+  });
+});

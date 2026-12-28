@@ -1,6 +1,6 @@
 // The Steamworks binding: initialise Steam, enable its overlay, hear when the overlay opens and
-// closes, and ask Steam for the ticket the account service exchanges. The app runs without Steam
-// when it is absent.
+// closes, and ask Steam for the ticket the account service exchanges. Its on-screen keyboard is
+// asked for in ./steamKeyboard. The app runs without Steam when it is absent.
 
 /** A Steam ticket for a web API: its bytes, and the call that ends it. */
 export interface SteamTicket {
@@ -16,6 +16,17 @@ export interface SteamClient {
   /** Steam's callbacks. A registration reports until the binding's next `init`. */
   readonly callback: {
     register(callback: number, handler: (payload: unknown) => void): unknown;
+  };
+  readonly utils: {
+    /** Show Steam's floating keyboard clear of a rectangle of the window's drawn area, in device
+     *  pixels. `false` at once: Steam declined. `true`: it was shown and has been dismissed. */
+    showFloatingGamepadTextInput(
+      mode: number,
+      x: number,
+      y: number,
+      width: number,
+      height: number,
+    ): Promise<boolean>;
   };
 }
 

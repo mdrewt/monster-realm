@@ -209,6 +209,10 @@ export type OutcomeLine = (message: string, kind: 'ok' | 'error') => boolean;
 export interface BoxViewCallbacks {
   /** Called with the nickname field's text when the Monsters screen commits it (CTL8B.3). */
   readonly onSetNickname: (monsterId: bigint, nickname: string) => void;
+  /** Called with the nickname field at each new open of the typing row, once the field is
+   *  prefilled and has the focus: a pad that opened the row has no keys to type with, and the
+   *  caller asks for an on-screen keyboard (shell/padTyping.ts). */
+  readonly onNicknameOpened?: (field: HTMLElement) => void;
   /** Unread since qf-8 (QF8.1): the cards' To Box / To Party buttons that called it were a
    *  mouse-only duplicate of the Monsters sheet's Move row (ui/screens/monstersScreen.ts, the
    *  `move` arm, by D-pad and by pointer) and are deleted. main.ts still passes it. */
@@ -565,6 +569,7 @@ export class BoxView {
       this.#prefilled = row.card.nickname;
       this.#input.value = row.card.nickname;
       this.#input.focus();
+      this.#callbacks.onNicknameOpened?.(this.#input);
     }
 
     const line =

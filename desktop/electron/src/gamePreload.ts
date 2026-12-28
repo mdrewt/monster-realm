@@ -2,10 +2,12 @@
 // bridge before any page script runs. It runs sandboxed, so it has `contextBridge` and
 // `ipcRenderer` and nothing of Node; neither object crosses to the page, only the document's
 // plain data and the bridge's functions. One function it answers itself: `overlayOpen`, from the
-// window's arguments and the main process's messages.
+// window's arguments and the main process's messages. Of what a page hands `showKeyboard`, four
+// finite numbers and nothing else go to the main process.
 
 import { contextBridge, ipcRenderer } from 'electron';
 import { SHELL_CONFIG_GLOBAL } from '../../../client/src/net/shellDocument';
+import { keyboardRequests } from '../../../client/src/platform/keyboard';
 import { watchOverlay } from '../../../client/src/platform/overlay';
 import { SHELL_HOST_GLOBAL } from '../../../client/src/platform/shellHost';
 import type { ShellBridge } from '../../launcher/src/bridge';
@@ -14,6 +16,7 @@ import {
   OPEN_EXTERNAL_CHANNEL,
   OVERLAY_CHANNEL,
   SAVE_FILE_CHANNEL,
+  SHOW_KEYBOARD_CHANNEL,
   WORLD_TICKET_CHANNEL,
 } from './channels';
 import { OVERLAY_OPEN_ARG, SHELL_DOC_ARG } from './windows';
@@ -27,6 +30,10 @@ if (argument !== undefined) {
   contextBridge.exposeInMainWorld(SHELL_CONFIG_GLOBAL, document);
 }
 
+const keyboard = keyboardRequests((x, y, width, height) =>
+  ipcRenderer.invoke(SHOW_KEYBOARD_CHANNEL, x, y, width, height),
+);
+
 const bridge: ShellBridge = {
   openExternal: (url) => ipcRenderer.invoke(OPEN_EXTERNAL_CHANNEL, url),
   saveFile: (file) => ipcRenderer.invoke(SAVE_FILE_CHANNEL, file),
@@ -39,6 +46,9 @@ const bridge: ShellBridge = {
       ipcRenderer.on(OVERLAY_CHANNEL, (_event, open: unknown) => listener(open));
     },
     presses: window,
+    // What Steam's keyboard types reaches the page as key presses, with the overlay still open.
+    typing: keyboard.pending,
   }),
+  showKeyboard: keyboard.show,
 };
 contextBridge.exposeInMainWorld(SHELL_HOST_GLOBAL, bridge);
