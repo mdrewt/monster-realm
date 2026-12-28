@@ -13,7 +13,8 @@ use super::weather::WeatherEffect;
 
 // ===========================================================================
 // Status effects (defined here, beside BattleMonster.status, which stores one;
-// status.rs holds the rule that ticks them)
+// status.rs holds the rule that ticks them). A test in `crate::content` reads this
+// file as text to ban `serde(skip)`, so `StatusEffect` stays in this file.
 // ===========================================================================
 
 /// A per-monster status condition. Exhaustive `match` required at every

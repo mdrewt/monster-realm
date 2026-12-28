@@ -10,7 +10,8 @@
 use serde::{Deserialize, Serialize};
 
 // ===========================================================================
-// StatusKind — payload-free discriminant for immunity checks
+// StatusKind — payload-free discriminant for immunity checks. A test in
+// `crate::content` reads this file as text to ban `serde(skip)`, so it stays here.
 // ===========================================================================
 
 /// Payload-free discriminant for status immunity.

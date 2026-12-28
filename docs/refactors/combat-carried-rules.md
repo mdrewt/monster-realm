@@ -1,9 +1,9 @@
 # `game-core/src/combat/`: what stays of the 1v1 battle rules
 
 The tactical engine (`game-core/src/tactics/`) is the only battle engine a player can reach, and
-`game-core/src/combat/` holds what it took over from the 1v1 engine and nothing else: the types
-stored in a table (`Battle.state`, a content row) and the rules a production path calls. The
-tactical engine calls a carried rule itself (`calc_damage`, `accuracy_check`, `tick_status`); a
+`game-core/src/combat/` holds what it took over from the 1v1 engine: the types stored in
+`Battle.state` or used by content and by the carried rules, and the rules a production path
+calls. The tactical engine calls a carried rule itself (`calc_damage`, `accuracy_check`, `tick_status`); a
 rule whose 1v1 form took the active-slot `BattleState` is stated once in `tactics/`
 (`status_tick_damage`, `status_blocks_turn`, `status_of`), where tests pin it to literal expected
 values. `ARCHITECTURE.md` ("game-core: the rule layer") lists the module's contents, and the
@@ -16,12 +16,12 @@ the 1v1 active-slot state, which the grid has no equivalent of, so they were rem
 carried, and the section below records the values they produced. The tactical depth waves build
 their rules from it.
 
-Two limits outlive the plan. A stored type (`BattleState`, `BattleSide`, `BattleMonster`,
+Two limits hold for what stays. A stored type (`BattleState`, `BattleSide`, `BattleMonster`,
 `BattleOutcome`, `StatusEffect`, `WeatherEffect`, `StatusKind`) changes additively: no field or
-variant is renamed, reordered or dropped. And `StatusKind` and `StatusEffect` stay in
-`combat/ability.rs` and `combat/types.rs`, because a test in `game-core/src/content.rs` reads
-those two files as text to ban `serde(skip)` in them; a test that executes in its place lifts
-that limit.
+variant is renamed, reordered or dropped (`docs/DECISIONS.md`, "Schema changes are additive").
+And `StatusKind` and `StatusEffect` stay in `combat/ability.rs` and `combat/types.rs`, because a
+test in `game-core/src/content.rs` reads those two files as text to ban `serde(skip)` in them; a
+test that executes in its place lifts that limit. The comment above each type says so too.
 
 ## Values the removed weather and ability rules produce
 

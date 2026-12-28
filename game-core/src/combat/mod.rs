@@ -12,7 +12,7 @@
 //! - `types`      — value objects (`BattleMonster`, `BattleState`, `StatusEffect`, …)
 //! - `type_chart` — `TypeChart` lookup struct
 //! - `damage`     — damage formula (`calc_damage`) and accuracy check
-//! - `status`     — the end-of-turn status tick: Sleep counts down, Freeze thaws (exhaustive match)
+//! - `status`     — the end-of-round status tick: Sleep counts down, Freeze thaws (exhaustive match)
 //! - `ability`    — passive per-species ability data (`AbilityEffect`, `StatusKind`)
 //! - `xp`         — XP reward and level-up (`battle_xp_reward`, `apply_xp_gain`)
 //! - `pvp`        — pure PvP orchestration rules: the forfeit outcome and the challenge TTL

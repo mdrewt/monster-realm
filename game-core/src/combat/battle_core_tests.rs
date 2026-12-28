@@ -200,8 +200,7 @@ pub mod resolver_attacks {
     // FINDING M7b-1 (CRITICAL): No double-battle guard — a player can start two
     // simultaneous battles.
     //
-    // Attack: call the reducer that starts a battle twice before the first battle
-    // completes.
+    // Attack: start a second battle before the first completes.
     //
     // Impact: a player with two live battle rows can finish both, earning
     // double XP from a single set of monsters. The

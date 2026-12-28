@@ -346,11 +346,11 @@ pub mod passive_hardening {
     // `validate_abilities`.
     // ===========================================================================
 
-    /// RT-A14-01: pins that sync_content_inner calls validate_abilities.
+    /// Reads the server module's content source as text and holds that it names
+    /// `validate_abilities`.
     ///
-    /// Kills: an impl of sync_content_inner that omits validate_abilities, allowing
-    /// dangling species ability references or invalid denom values to slip through
-    /// to the live server without rejection.
+    /// It does not hold that the function is called: a source that imports
+    /// `validate_abilities` without calling it still passes.
     #[test]
     fn rt_a14_01_sync_content_inner_calls_validate_abilities() {
         let src = include_str!("../../../server-module/src/content.rs");

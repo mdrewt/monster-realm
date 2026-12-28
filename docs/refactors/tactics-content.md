@@ -90,10 +90,10 @@ functions exist only to build one of these types for the tests around them, and 
 every field. 88 literals are in `game-core` and 10 in `server-module` (6 of those in its tests);
 `client-wasm` and `sim-harness` hold none.
 
-Of the 48 test literals of `SkillDef`, 37 are in files of `game-core/src/combat/` and
-`game-core/src/monster/` that the extractions of `docs/refactors/combat-carried-rules.md` edited
-after that commit, and 9 of those are in files they deleted whole (`combat/ai.rs`,
-`combat/resolve.rs`, `combat/battle_0hp_tests.rs`).
+At that commit, 37 of the 48 test literals of `SkillDef` were in files of
+`game-core/src/combat/` and `game-core/src/monster/` that the extractions of
+`docs/refactors/combat-carried-rules.md` have edited since, and 9 of those were in files they
+deleted whole (`combat/ai.rs`, `combat/resolve.rs`, `combat/battle_0hp_tests.rs`).
 
 A test also builds these types from RON text: 39 calls of `parse_skills`, `parse_items`,
 `parse_species_parts`, `parse_zones_parts`, `parse_encounters_parts`, `parse_skills_parts` and
@@ -444,8 +444,7 @@ the two values on.
 
 `calc_damage` keeps taking a `&SkillDef`. Narrowing it to the two values it reads would remove
 `skill_def_of` and the literal in `dmg_ref`, at the price of a new signature for a rule the
-client and the server share and of 29 call sites, most of them in tests the combat plan
-removed after that commit. The fold does not need it, so this design does not ask for it.
+client and the server share and of 29 call sites, most of them in tests. The fold does not need it, so this design does not ask for it.
 
 ### 4.5 What this design leaves as it is
 
@@ -490,11 +489,10 @@ call sites), so the table orders them one after another.
 
 1. **A test builds a skill in one place.** Adds `game-core/src/fixtures.rs` with
    `fixtures::skill`, the `fixtures` feature in `game-core/Cargo.toml`, and the feature on a
-   `game-core` dev-dependency in `server-module/Cargo.toml`. The 48 test literals of `SkillDef`
-   in 12 files become calls of it. It shows that the release module and `client-wasm` are built
+   `game-core` dev-dependency in `server-module/Cargo.toml`. The test literals of `SkillDef`
+   that the extractions of `docs/refactors/combat-carried-rules.md` left (48 in 12 files at the
+   commit above) become calls of it. It shows that the release module and `client-wasm` are built
    without the feature (`cargo tree -e normal,build -e features`, which leaves dev edges out).
-   Every extraction of `docs/refactors/combat-carried-rules.md` has landed, so it converts the
-   literals those left and waits on none of them.
 2. **The monster rules take the species id and base stats they read.** `evolve`,
    `build_monster` and `roll_starter` (section 4.3); 54 call sites in 14 files, the server's
    four in `evolution.rs`, `movement.rs` and `tactics.rs`.
