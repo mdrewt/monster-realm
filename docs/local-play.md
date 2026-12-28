@@ -867,6 +867,21 @@ table. The launcher is another origin and cannot read that table, so it uses the
 One press is one move: a held direction does not repeat. A pad cannot type in the launcher, so a
 first world still needs a keyboard for its name.
 
+In the game a pad types in any text field. A on the field asks Steam for its keyboard, and where
+Steam draws none the page opens its own (`client/src/ui/padKeyboard.ts`), in a browser too:
+
+| On the pad, on the page's own keyboard | What happens |
+| --- | --- |
+| The D-pad or the left stick | The cursor moves one key, wrapping at the ends; a held direction does not repeat |
+| A | The key under the cursor. Shift holds for one character. Symbols swaps the letters for the symbols, and Letters swaps them back |
+| X, Y, LB, RB | Deletes the character before the caret, types a space, moves the caret left or right |
+| Start | Done: the keyboard closes and the field is committed, as Enter does |
+| B | The keyboard closes and the text stays |
+
+These are the default buttons; the keyboard follows the player's pad table and shows its glyphs. The
+mouse and touch press its keys, and a real keyboard goes on typing in the field. It is drawn along the
+bottom of the window, or along the top when the field is under it.
+
 **Only the window in front acts on the pad.** The launcher can stand beside the game's window as a
 hosted world's friends window, and the Gamepad API gives every page the same pad. In the desktop
 shell each window therefore asks `document.hasFocus()` before it reads the pad

@@ -4,8 +4,8 @@
 //
 // The caller owns the pad. It hands `press` the pad's edges ahead of whatever else reads them,
 // calls `check` on every animation frame, and lets go of the pad in `closed`, so the press that
-// closed the keyboard acts nowhere else. Two bundles import this module, so it imports no shell
-// module, no store and no catalog: the caller hands it the words and the button glyphs it shows.
+// closed the keyboard acts nowhere else. It imports no shell module, no store and no catalog, so a
+// page that has none of them can use it: the caller hands it the words and the button glyphs.
 // At import it touches no document.
 
 import type { ButtonEdge, VButton } from '../input/buttons';
@@ -222,22 +222,17 @@ export function createPadKeyboard(deps: PadKeyboardDeps): PadKeyboard {
     deps.closed();
   };
 
-  const moveTo = (s: Session, row: number, col: number): void => {
-    s.row = row;
-    s.col = col;
-  };
-
   /** Up or Down: the key at the same share of the width in the row above or below. */
   const moveRow = (s: Session, by: 1 | -1): void => {
     const count = PAGES[s.page].length + 1;
-    const row = (s.row + by + count) % count;
     const from = rowKeys(s, s.row).length;
-    moveTo(s, row, Math.floor(((s.col + 0.5) / from) * rowKeys(s, row).length));
+    s.row = (s.row + by + count) % count;
+    s.col = Math.floor(((s.col + 0.5) / from) * rowKeys(s, s.row).length);
   };
 
   const moveCol = (s: Session, by: 1 | -1): void => {
     const count = rowKeys(s, s.row).length;
-    moveTo(s, s.row, (s.col + by + count) % count);
+    s.col = (s.col + by + count) % count;
   };
 
   const stepCaret = ({ field }: Session, by: 1 | -1): void => {
@@ -328,7 +323,8 @@ export function createPadKeyboard(deps: PadKeyboardDeps): PadKeyboard {
     const row = key?.parentElement;
     if (session !== s || key === null || row === null || row === undefined) return;
     const rows = [...s.root.querySelectorAll('.mr-keys-row')];
-    moveTo(s, rows.indexOf(row), [...row.children].indexOf(key));
+    s.row = rows.indexOf(row);
+    s.col = [...row.children].indexOf(key);
     pressKey(s);
     if (session === s) paint(s);
   };
