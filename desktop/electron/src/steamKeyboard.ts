@@ -4,15 +4,18 @@
 // in single-line mode. One request is pending at a time, across every page that asks.
 //
 // Steam's own answer is no usable end (docs/local-play.md section 2, "Steam's floating keyboard
-// over the game's page"): its promise may stay unsettled while the keyboard is long gone, and it
-// rejects while the keyboard is still drawn. So a request ends at the first of three things:
-// Steam's promise resolving, the overlay reported closed, and a bound.
+// over the game's page"): its promise is not known to settle at every closing, and it rejects
+// while the keyboard is still drawn. So a request ends at the first of three things: Steam's
+// promise resolving, the overlay reported closed, and a bound.
 
 import type { KeyboardAnswer } from '../../../client/src/platform/keyboard';
 import type { SteamClient } from './steam';
 
 /** How long a request may stay pending with neither an answer of Steam's nor a closed overlay.
- *  A name typed on a pad takes well under it. */
+ *  It is there so that a closing nothing reports cannot hold the pad for the rest of the run. A
+ *  keyboard still drawn when it passes reads to the page as gone: the next key typed on it ends
+ *  the overlay's pause there, and this handler answers `'busy'` until the overlay is reported
+ *  closed. */
 export const KEYBOARD_BOUND_MS = 120_000;
 
 /** The largest coordinate, in CSS pixels, a page may send. */
@@ -39,9 +42,9 @@ const inRange = (value: unknown): value is number =>
  * Otherwise Steam is asked once, with each number multiplied by the scale and rounded, and the
  * request is pending. A call that throws, and a promise that resolves anything but `true` (Steam
  * declined), answer `'unavailable'`. A promise that resolves `true` (the keyboard was shown and
- * has gone) answers `'closed'`, and `dismissed` is then told, since Steam's own report that the
- * overlay closed does not always come. The overlay reported closed, and `KEYBOARD_BOUND_MS`
- * passing, answer `'closed'` too. A promise that rejects ends nothing: a second call of Steam's
+ * has gone) answers `'closed'`, and `dismissed` is then told, so the overlay's pause ends with the
+ * request and does not wait for Steam's own report that the overlay closed. The overlay reported
+ * closed, and `KEYBOARD_BOUND_MS` passing, answer `'closed'` too. A promise that rejects ends nothing: a second call of Steam's
  * rejects the first while the keyboard stays up. The handler never rejects.
  */
 export function showKeyboardHandler(deps: {

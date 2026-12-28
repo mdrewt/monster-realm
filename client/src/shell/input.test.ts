@@ -12,7 +12,7 @@
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, type Mock, vi } from 'vitest';
 import { moveInputToSdk, type WasmDirection } from '../convert/convert';
 import { DEFAULT_BINDINGS } from '../input/bindings';
-import { dpadDir, type VButton } from '../input/buttons';
+import { dpadDir, VBUTTONS, type VButton } from '../input/buttons';
 import { PAD_DEFAULT_BINDINGS } from '../input/padBindings';
 import type { PointerSource, PointerTop } from '../input/pointerSource';
 import {
@@ -2392,6 +2392,24 @@ describe('shell/input: what asks for the keyboard', () => {
     padFrame(m, FREE_INDEX, true);
     expect(m.frames.upperIds(), 'the accelerator opened it').toEqual(['menuView', 'controlsView']);
     expect(showKeyboard).not.toHaveBeenCalled();
+  });
+
+  // Every pad button but A, which asks, and B, which has its own test above.
+  const OTHER_BUTTONS = VBUTTONS.filter((button) => button !== 'A' && button !== 'B');
+
+  it.each(OTHER_BUTTONS)('%s with a text field focused asks nothing [sws-7.1]', async (button) => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { showKeyboard } = keyboardBridge();
+    const { field } = openFieldScreen(m);
+    expect(m.inputState.lastSource, 'precondition: no pad press yet').toBe('keys');
+    padFrame(m, padIndex(button), true);
+    expect(m.inputState.lastSource, 'the pad press was read').toBe('pad');
+    expect(showKeyboard).not.toHaveBeenCalled();
+    padFrame(m, padIndex(button), false);
+    field.focus();
+    padFrame(m, padIndex('A'), true);
+    expect(showKeyboard.mock.calls, 'control: A on the same field').toEqual([[FIELD_RECT]]);
   });
 });
 

@@ -1,7 +1,9 @@
 // The Steam overlay's state in the main process: open or closed, as Steam's callback last
 // reported it, and the windows that are told. A window gets the state of the moment it is created
 // in its arguments (./windows) and every report after that as a message; its preload answers the
-// bridge's `overlayOpen` from the newest. Closed until Steam says otherwise.
+// bridge's `overlayOpen` from the newest. Closed until Steam says otherwise. The keyboard's handler
+// (./steamKeyboard) hears every report too: it joins as a window does, with a function that takes
+// the state.
 //
 // PURE: no import and no Electron object. A window is the function that sends it a state.
 
