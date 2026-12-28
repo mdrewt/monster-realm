@@ -27,8 +27,8 @@ graphs and a whole-word search of every tracked file.
    `BattleState`, the engine states the rule once in `tactics/` (`status_tick_damage`,
    `status_blocks_turn`, `status_of`) and tests pin that statement to literal expected values.
 3. **No 1v1 rule stays as the source for a later wave.** The entry-ability and weather
-   functions take the 1v1 active-slot `BattleState`, which the grid has no equivalent of, so
-   the tactical depth waves cannot call them. The values they produce are in "Values the
+   functions took the 1v1 active-slot `BattleState`, which the grid has no equivalent of, so
+   the tactical depth waves could not call them. The values they produced are in "Values the
    removed weather and ability rules produce" below, and the wave's first test asserts those
    literals. `calc_damage` keeps its `weather` parameter: the Rain and Sun attack modifier is
    already carried, and the weather wave passes `Some` where the pipeline passes `None`.
@@ -61,8 +61,6 @@ caller). No item is classed "source for a deferred wave" (rule 3).
 | `BattleSide` | stored | `Battle.state` |
 | `BattleSide::with_lead` | carried | `server-module` `start_wild_tactical`, `start_pvp_tactical` |
 | `BattleSide::active_monster` | carried | `server-module` `write_back_battle_results` |
-| `BattleSide::active_monster_mut`, `next_conscious_index`, `set_active` | unreached | line 6 (in this tree only functions line 6 removes call them) |
-| `SwapError` | unreached | line 6 |
 | `BattleOutcome` | stored | `Battle.state`; `tactics/`, `server-module`, `client-wasm` |
 | `BattleState` | stored | `Battle.state` (`server-module/src/schema.rs`) |
 | `SideId` | carried | `pvp_forfeit_outcome`; `server-module` |
@@ -97,20 +95,16 @@ caller). No item is classed "source for a deferred wave" (rule 3).
 | Item | Class | Production use, or the line that removes it |
 |---|---|---|
 | `StatusKind` | stored | `item.cure_status` (`server-module/src/schema.rs`); `SkillDef.applies_status`, `tactics/resolve.rs` |
-| `StatusKind::matches` | unreached | line 6 (the ability functions are its only callers) |
 | `AbilityEffect` | carried | `AbilityDef.effect`, `validate_abilities` (`game-core/src/content.rs`) |
-| `AbilityStore`, `AbilityStore::new`, `apply_entry_ability`, `apply_ability_modifiers` | unreached | line 6 |
 | `WeatherKind` | carried | `SkillDef.sets_weather`, `validate_content` |
 | `WeatherEffect` | stored | `BattleState.weather`; `calc_damage`'s `weather` parameter |
 | `weather_attack_modifier` | carried | `calc_damage` |
-| `WeatherEffect::from_kind`, `WeatherEffect::kind`, `WeatherEffect::turns_remaining`, `WEATHER_DEFAULT_TURNS` | unreached | line 6 |
-| `sandstorm_immune`, `hail_immune`, `apply_weather_damage`, `tick_weather` | unreached | line 6 |
 
 ### `combat/mod.rs`
 
 The `pub mod` declarations stay. Each `pub use` in `combat/mod.rs`,
 and the `pub use combat::{…}` in `game-core/src/lib.rs`, loses a name in the line that removes
-the item. The five `#[cfg(test)] pub mod` declarations follow their test files.
+the item. The four `#[cfg(test)] pub mod` declarations follow their test files.
 
 ## The tests
 
@@ -119,7 +113,7 @@ other row is a family: the line that removes it, its tests, and the removed func
 surviving test (rule 4). The compiler confirms every row: a test that names a removed item
 does not build.
 
-### `combat/battle_core_tests.rs` (23 tests)
+### `combat/battle_core_tests.rs` (21 tests)
 
 Stays (20): `battle_side_active_field_is_u32`,
 `battle_side_active_monster_works_with_u32_active`, `battle_outcome_fled_variant_exists`,
@@ -141,34 +135,19 @@ Stays (20): `battle_side_active_field_is_u32`,
 
 | Line | Tests | Removed function, or carried rule and surviving test |
 |---|---|---|
-| 6 | `next_conscious_index_returns_option_u32`, `next_conscious_index_skips_active_u32` | `BattleSide::next_conscious_index` |
 | 7 | `battle_event_switch_new_active_is_u32` | `BattleEvent` |
 
-### `combat/battle_0hp_tests.rs` (1 test)
+### `combat/weather_tests.rs` (8 tests)
 
-Nothing stays; line 6 deletes the file.
-
-| Line | Tests | Removed function, or carried rule and surviving test |
-|---|---|---|
-| 6 | `entry_ability_fires_on_the_real_lead_not_on_the_corpse` | `apply_entry_ability` |
-
-### `combat/weather_tests.rs` (23 tests)
-
-Stays (8): `weather_modifier_rain_boosts_water`, `weather_modifier_rain_nerfs_fire`,
+All stay: `weather_modifier_rain_boosts_water`, `weather_modifier_rain_nerfs_fire`,
 `weather_modifier_sun_boosts_fire`, `weather_modifier_sun_nerfs_water`,
 `weather_modifier_neutral_is_unchanged`, `rain_boosts_water_damage_known_answer`,
 `sun_nerfs_water_damage_known_answer`,
 `rt_w14_valid_01_validate_content_accepts_every_weather_kind`.
 
-| Line | Tests | Removed function, or carried rule and surviving test |
-|---|---|---|
-| 6 | `sandstorm_chips_non_earth`, `hail_chips_non_water`, `chip_amount_floor_1`, `weather_chip_faint_cascade`, `weather_chip_floor_at_tiny_hp`, `sandstorm_immune_earth`, `hail_immune_water`, `rain_has_no_chip`, `sun_has_no_chip` | `apply_weather_damage` |
-| 6 | `weather_ticks_down`, `weather_expires`, `weather_tick_preserves_weather_until_zero` | `tick_weather` |
-| 6 | `weather_effect_from_kind_constructs_correctly`, `immunity_functions_return_correct_results`, `weather_default_turns_is_five` | `WeatherEffect::from_kind`, `sandstorm_immune`, `hail_immune`, `WEATHER_DEFAULT_TURNS` |
+### `combat/ability_tests.rs` (13 tests)
 
-### `combat/ability_tests.rs` (36 tests)
-
-Stays (13): `ears_13_validate_abilities_rejects_duplicate_id`,
+All stay: `ears_13_validate_abilities_rejects_duplicate_id`,
 `ears_14_validate_abilities_rejects_entry_heal_denom_below_2`,
 `ears_15_validate_abilities_rejects_dangling_species_ref`,
 `ears_16_validate_abilities_accepts_valid_data`, `ears_17_parse_abilities_parses_core_ron`,
@@ -178,12 +157,6 @@ Stays (13): `ears_13_validate_abilities_rejects_duplicate_id`,
 `content_flameling_has_flame_body_ability`, `content_sproutlet_has_regeneration_ability`,
 `content_tidalin_has_no_ability`, `content_driven_ability_store_resolves_flame_body`,
 `content_driven_ability_store_resolves_regeneration`.
-
-| Line | Tests | Removed function, or carried rule and surviving test |
-|---|---|---|
-| 6 | `ears_4_entry_heal_restores_hp`, `ears_5_entry_heal_does_not_overheal`, `ears_6_entry_heal_skips_fainted_monster`, `ears_7_entry_heal_skips_full_hp_monster`, `ears_8_entry_ability_status_immunity_clears_matching`, `ears_9_entry_ability_status_immunity_keeps_non_matching`, `ears_10_entry_ability_none_is_noop`, `ears_20_entry_heal_minimum_heal_is_1`, `rt_a14_02_undersized_ability_store_silently_skips_entry_heal`, `rt_a14_03_denom_1_triggers_debug_assert_precondition`, `sproutlet_regeneration_heals_on_entry`, `rt_d6b_ko_auto_switch_does_not_call_entry_ability_entry_heal`, `boundary_full_hp_no_heal`, `boundary_one_below_full_hp_heals` | `apply_entry_ability` |
-| 6 | `ears_11_modifiers_clears_immunity_matching_status`, `ears_12_modifiers_keeps_non_matching_status`, `rt_a14_05_ability_modifiers_does_not_heal_entry_heal_ability`, `flameling_flame_body_clears_burn_via_modifiers`, `rt_d6a_ko_auto_switch_does_not_call_entry_ability_status_immunity` | `apply_ability_modifiers` |
-| 6 | `ears_1_status_kind_matches_true`, `ears_2_status_kind_matches_false_wrong_variant`, `ears_3_status_kind_sleep_matches_any_turns_remaining`, `ears_21_status_kind_matches_full_truth_table` | `StatusKind::matches` |
 
 ### `combat/status_tests.rs` (21 tests)
 
@@ -221,20 +194,17 @@ stays.
 
 | File | Tests | What happens |
 |---|---|---|
-| `types.rs` | 22 | Line 6: `next_conscious_index_*` (3), `set_active_*` (6). Line 7: `battle_event_*_serde_round_trip` (2). The other 11 stay |
+| `types.rs` | 14 | Line 7: `battle_event_*_serde_round_trip` (2). The other 12 stay |
 | `pvp.rs` | 10 | all stay |
-| `weather.rs` | 5 | line 6 (`WeatherEffect::turns_remaining`) |
 | `damage.rs`, `xp.rs`, `type_chart.rs` | 14, 12, 15 | all stay |
 
 ## Gates and pins that name a removed function
 
 | Where | What names it | Line |
 |---|---|---|
-| `.cargo/mutants.toml` | Entry 2 and its `exclude_re` row, pinned to `ability.rs:170:60` in `apply_entry_ability`. A line that changes the line count of `ability.rs` above line 170 re-pins it in the same slice | 6 removes it |
 | `game-core/src/content.rs` (test module) | `include_str!("combat/ability.rs")` and `include_str!("combat/types.rs")`: a ban on `serde(skip)` in the files that define `StatusKind` and `StatusEffect` | Stays valid: both files stay and keep those types (rule 5) |
-| `ARCHITECTURE.md` | The `combat` row of the module table (abilities, weather) and the sentence that names `StatusVariance` among the pre-rolled values | each line corrects the row; 7 corrects the sentence |
-| `docs/DECISIONS.md` ("Reject, don't clamp") | `BattleSide::set_active` and `SwapError` as an example in code | 6 |
-| Module and item docs in `combat/mod.rs`, `ability.rs`, `status.rs`, `types.rs`, `weather.rs`, `tactics/upkeep.rs`, and comments at `game-core/src/content.rs` (the doc of `status_token_key` names `StatusKind::matches`) and `game-core/src/world.rs` (`SwapError`) | Text that names a removed item | The line that removes the item |
+| `ARCHITECTURE.md` | The `combat` row of the module table and the sentence that names `StatusVariance` among the pre-rolled values | 7 |
+| Module and item docs in `combat/mod.rs`, `ability.rs`, `status.rs`, `types.rs` and `tactics/upkeep.rs` | Text that names a removed item | 7 |
 
 The mutation gate does not block any line. With every test that reaches the pre-turn and
 post-turn status effects, the turn driver with its variance constructors and
@@ -243,9 +213,10 @@ picker that `485e8bca` holds, filtered out (125 tests), `cargo mutants` over the
 `combat/` files that stay tests 216 mutants: 141 caught, 27 unviable, 48 missed, and all 48 are
 in `TurnVariance::from_ctx_random`, `StatusVariance::from_ctx_random` and
 `BattleSide::has_conscious_member`, which `485e8bca` holds and this tree does not.
-With the tests of line 6 filtered out as well, all but the nine that name only
-`StatusKind::matches` or `WeatherEffect::turns_remaining` (171 tests), the 75 missed are all in
-those three functions and in functions line 6 removes. No mutant of `calc_damage`, `accuracy_check`,
+With the tests of the entry-ability, weather-chip and active-slot functions filtered out as
+well, all but the nine that name only `StatusKind::matches` or `WeatherEffect::turns_remaining`
+(171 tests), the 75 missed are all in those three functions and in the entry-ability,
+weather-chip and active-slot functions, which this tree does not hold either. No mutant of `calc_damage`, `accuracy_check`,
 `weather_attack_modifier`, `TypeChart`, `tick_status`, `with_lead`, the XP rules or the PvP
 rules depends on a removed test.
 
@@ -341,7 +312,7 @@ tables above. The slice that lands last deletes every section but "Values the re
 and ability rules produce", rewrites this file's opening to say what is left, and takes the
 list of what is being removed out of the decision entry.
 
-- **Order.** Line 6 depends on nothing. Line 7 needs line 6.
+- **Order.** Line 7 is the last line and depends on nothing still to land.
 - **Kinds.** A **deletion** removes whole `pub` items with the whole tests that name them; the
   product code that stays does not change. The **interface change** is line 7.
 - **What a line carries besides its items.** The private helpers, test helpers and imports its
@@ -351,5 +322,4 @@ list of what is being removed out of the decision entry.
 - **Who confirms.** Someone other than the slice's author checks each removed family against
   "The tests" before the merge.
 
-6. Deletion. `apply_entry_ability`, `apply_ability_modifiers`, `AbilityStore`, `StatusKind::matches`, `apply_weather_damage`, `tick_weather`, `sandstorm_immune`, `hail_immune`, `WEATHER_DEFAULT_TURNS`, `WeatherEffect::from_kind`, `WeatherEffect::kind`, `WeatherEffect::turns_remaining`, `BattleSide::active_monster_mut`, `BattleSide::next_conscious_index`, `BattleSide::set_active` and `SwapError` go, with entry 2 of `.cargo/mutants.toml`. Test files: `combat/battle_0hp_tests.rs` (deleted), 23 tests in `combat/ability_tests.rs`, 15 in `combat/weather_tests.rs`, 2 in `combat/battle_core_tests.rs`, and the inline tests named above in `types.rs` and `weather.rs`.
 7. Interface change. `tick_status` becomes `tick_status(status: StatusEffect, freeze_thaw_roll: u8) -> Option<StatusEffect>`, the status after one end-of-round tick, and `run_upkeep` calls it directly. `BattleStatusStore`, `StatusVariance`, `combat::types::BattleEvent` and the `StatusEffect` re-export in `combat/status.rs` go. Test files, edited by a tester: in `combat/status_tests.rs` 5 tests keep their assertions on the status after a tick and lose their event assertions, 7 are removed and four `use` items point at `combat::types`; 1 test goes from `combat/battle_core_tests.rs` and 2 inline from `types.rs`.

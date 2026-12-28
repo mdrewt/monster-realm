@@ -61,32 +61,20 @@ impl BattleMonster {
     }
 }
 
-/// Why a checked swap was rejected (game-core-internal; never stored/sent — no serde/SpacetimeType).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SwapError {
-    /// `idx` is past the end of `team` (also covers an empty team).
-    OutOfBounds,
-    /// The target slot's monster has fainted (`current_hp == 0`).
-    Fainted,
-}
-
 /// One side of the battle: the active slot index and the full team roster.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "spacetimedb", derive(spacetimedb::SpacetimeType))]
 pub struct BattleSide {
     /// Index into `team` for the currently-active monster (u32 for SpacetimeType).
-    /// Established by [`BattleSide::with_lead`] at construction and mutated ONLY
-    /// by [`BattleSide::set_active`] thereafter — those two are the whole
-    /// sanctioned surface.
+    /// [`BattleSide::with_lead`] chooses it when a side is built from a team; no rule
+    /// moves it afterwards.
     pub active: u32,
     pub team: Vec<BattleMonster>,
 }
 
 impl BattleSide {
     /// Build a side from `team`, seating the FIRST non-fainted member as the
-    /// active lead. This is the second sanctioned way to establish
-    /// `active`, alongside [`BattleSide::set_active`]: `set_active` is
-    /// the mid-battle swap mutator, `with_lead` is the construction-time selector.
+    /// active lead.
     ///
     /// Returns `None` when `team` is empty or every member has fainted. That
     /// `None` IS the "this side has a conscious member" precondition — callers
@@ -108,39 +96,6 @@ impl BattleSide {
     pub fn active_monster(&self) -> &BattleMonster {
         &self.team[self.active as usize]
     }
-
-    /// Mutably borrow the currently-active monster.
-    pub fn active_monster_mut(&mut self) -> &mut BattleMonster {
-        &mut self.team[self.active as usize]
-    }
-
-    /// The index of the first non-fainted member that is NOT the current active.
-    #[must_use]
-    pub fn next_conscious_index(&self) -> Option<u32> {
-        self.team
-            .iter()
-            .enumerate()
-            .find(|(i, m)| *i as u32 != self.active && !m.is_fainted())
-            .map(|(i, _)| i as u32)
-    }
-
-    /// Set the active slot to `idx`, rejecting illegal swaps (reject-not-clamp).
-    /// The checked way to change `active`: it never leaves `active` on an out-of-range
-    /// or fainted slot. Bounds is checked BEFORE the fainted index, so an
-    /// out-of-range index can never panic-index `team[idx]`.
-    /// Returns `Err(SwapError::OutOfBounds)` if `idx as usize >= team.len()`,
-    /// `Err(SwapError::Fainted)` if the target is fainted, else sets `active` and returns `Ok(())`.
-    /// On any `Err`, `active` is left unchanged.
-    pub fn set_active(&mut self, idx: u32) -> Result<(), SwapError> {
-        if idx as usize >= self.team.len() {
-            return Err(SwapError::OutOfBounds);
-        }
-        if self.team[idx as usize].is_fainted() {
-            return Err(SwapError::Fainted);
-        }
-        self.active = idx;
-        Ok(())
-    }
 }
 
 /// High-level outcome of the battle; `Ongoing` until a terminal condition.
@@ -161,7 +116,7 @@ pub struct BattleState {
     pub side_b: BattleSide,
     pub outcome: BattleOutcome,
     pub turn_number: u16,
-    /// Active field weather — ticks down each turn and clears on expiry.
+    /// Active field weather. No rule sets it or counts it down.
     /// `#[serde(default)]` ensures additive schema compat:
     /// old `battle.state` rows deserialise `weather = None`.
     #[serde(default)]
@@ -184,10 +139,8 @@ pub enum Effectiveness {
     SuperEffective,
 }
 
-/// Atomic event of the 1v1 rules. `tick_status` emits `StatusCured`; the weather rules
-/// of `combat` emit `Faint`, `Switch`, `BattleEnd`, `WeatherDamage` and `WeatherExpired`.
-/// Nothing emits `Damage`, `Miss`, `StatusApplied`, `StatusDamage`, `ActionBlocked` or
-/// `WeatherSet`.
+/// Atomic event of the 1v1 rules. `tick_status` emits `StatusCured`; nothing emits any
+/// other variant.
 ///
 /// DO NOT add `SpacetimeType` here — `BattleEvent` is transient (a return value
 /// only, never stored in a table). Adding it would make new variants a
@@ -327,184 +280,24 @@ mod tests {
         assert_eq!(side.active_monster().affinity, Affinity::Water);
     }
 
-    /// Kills: an impl where `next_conscious_index` returns the active index itself.
-    #[test]
-    fn next_conscious_index_skips_active() {
-        let m0 = make_battle_monster(Affinity::Fire, 10, 30);
-        let m1 = make_battle_monster(Affinity::Water, 10, 30);
-        let side = BattleSide {
-            active: 0,
-            team: vec![m0, m1],
-        };
-        let idx = side.next_conscious_index();
-        assert_eq!(idx, Some(1), "should skip the active slot");
-    }
-
-    /// Kills: an impl that returns fainted members as candidates.
-    #[test]
-    fn next_conscious_index_skips_fainted_members() {
-        let m0 = make_battle_monster(Affinity::Fire, 10, 30);
-        let m1 = make_battle_monster(Affinity::Water, 0, 30); // fainted
-        let m2 = make_battle_monster(Affinity::Plant, 20, 30);
-        let side = BattleSide {
-            active: 0,
-            team: vec![m0, m1, m2],
-        };
-        let idx = side.next_conscious_index();
-        assert_eq!(
-            idx,
-            Some(2),
-            "must skip fainted member 1, return conscious member 2"
-        );
-    }
-
-    /// Kills: an impl that returns `Some` even when no backup is available.
-    #[test]
-    fn next_conscious_index_none_when_only_active_is_left() {
-        let m = make_battle_monster(Affinity::Fire, 10, 30);
-        let side = make_battle_side(m);
-        assert_eq!(
-            side.next_conscious_index(),
-            None,
-            "solo team has no next conscious member"
-        );
-    }
-
-    // -----------------------------------------------------------------------
-    // BattleSide::set_active — checked swap legality
-    //
-    // Contract (parse-don't-validate, reject-not-clamp):
-    //   - Err(SwapError::OutOfBounds) if `idx as usize >= team.len()` (incl. empty)
-    //   - else Err(SwapError::Fainted) if `team[idx].is_fainted()`
-    //   - else set `active = idx`, return Ok(())
-    //   - bounds is checked BEFORE the fainted index; on ANY Err, `active` is unchanged.
-    // -----------------------------------------------------------------------
-
-    /// Kills: a setter that fails to actually move `active` on the Ok path, or
-    /// that rejects a legal conscious target.
-    #[test]
-    fn set_active_ok_moves_active_to_conscious_member() {
-        let m0 = make_battle_monster(Affinity::Fire, 10, 30);
-        let m1 = make_battle_monster(Affinity::Water, 10, 30);
-        let mut side = BattleSide {
-            active: 0,
-            team: vec![m0, m1],
-        };
-        let res = side.set_active(1);
-        assert_eq!(
-            res,
-            Ok(()),
-            "swapping to a conscious in-range slot must succeed"
-        );
-        assert_eq!(
-            side.active, 1,
-            "active must move to the requested slot on Ok"
-        );
-    }
-
-    /// Kills: a setter using `idx > len` (off-by-one) instead of `idx >= len`, or
-    /// one that mutates `active` before/despite returning an OutOfBounds error.
-    #[test]
-    fn set_active_out_of_bounds_at_len_rejects_and_leaves_active_unchanged() {
-        let m0 = make_battle_monster(Affinity::Fire, 10, 30);
-        let m1 = make_battle_monster(Affinity::Water, 10, 30);
-        let mut side = BattleSide {
-            active: 0,
-            team: vec![m0, m1],
-        };
-        let res = side.set_active(2); // len == 2 → first invalid index
-        assert_eq!(
-            res,
-            Err(SwapError::OutOfBounds),
-            "idx == team.len() must be OutOfBounds (reject, not clamp)"
-        );
-        assert_eq!(
-            side.active, 0,
-            "TEETH: active must be UNCHANGED on an OutOfBounds error"
-        );
-    }
-
-    /// Kills: a setter that panics or wraps on a huge index (e.g. `idx as usize`
-    /// arithmetic) instead of returning OutOfBounds.
-    #[test]
-    fn set_active_u32_max_rejects_without_panic() {
-        let m0 = make_battle_monster(Affinity::Fire, 10, 30);
-        let m1 = make_battle_monster(Affinity::Water, 10, 30);
-        let mut side = BattleSide {
-            active: 0,
-            team: vec![m0, m1],
-        };
-        let res = side.set_active(u32::MAX);
-        assert_eq!(
-            res,
-            Err(SwapError::OutOfBounds),
-            "u32::MAX index must be OutOfBounds, no panic"
-        );
-        assert_eq!(side.active, 0, "active unchanged on OutOfBounds");
-    }
-
-    /// Kills: a setter that indexes the (empty) team before the bounds check, which
-    /// would panic instead of returning OutOfBounds.
-    #[test]
-    fn set_active_empty_team_rejects_without_panic() {
-        let mut side = BattleSide {
-            active: 0,
-            team: vec![],
-        };
-        let res = side.set_active(0);
-        assert_eq!(
-            res,
-            Err(SwapError::OutOfBounds),
-            "set_active(0) on an empty team must be OutOfBounds, not a panic"
-        );
-        assert_eq!(side.active, 0, "active unchanged on OutOfBounds");
-    }
-
-    /// Kills: a setter that ignores the fainted check (or checks the wrong slot),
-    /// or that mutates `active` despite returning Fainted.
-    #[test]
-    fn set_active_fainted_target_rejects_and_leaves_active_unchanged() {
-        let conscious = make_battle_monster(Affinity::Fire, 10, 30);
-        let fainted = make_battle_monster(Affinity::Water, 0, 30); // hp 0 → fainted
-        let mut side = BattleSide {
-            active: 0,
-            team: vec![conscious, fainted],
-        };
-        let res = side.set_active(1); // slot 1 is fainted
-        assert_eq!(
-            res,
-            Err(SwapError::Fainted),
-            "swapping to a fainted member must be rejected as Fainted"
-        );
-        assert_eq!(
-            side.active, 0,
-            "TEETH: active must be UNCHANGED on a Fainted error"
-        );
-    }
-
-    /// Order-pinning: bounds is checked BEFORE the fainted index. With every
-    /// in-range slot fainted, a large OOB index must still return OutOfBounds
-    /// (NOT Fainted, NOT a panic) — proving the bounds check precedes the
-    /// `team[idx]` fainted-index access.
+    /// With `active` at 1, `active_monster` returns the whole second member.
     ///
-    /// Kills: a setter that checks `team[idx].is_fainted()` before bounds (would
-    /// panic on the OOB index) or that returns Fainted for an out-of-range idx.
+    /// Kills: an impl that returns the first member for every slot in range
+    /// (`&self.team[0]`).
     #[test]
-    fn set_active_bounds_checked_before_fainted_index() {
-        let f0 = make_battle_monster(Affinity::Fire, 0, 30); // fainted
-        let f1 = make_battle_monster(Affinity::Water, 0, 30); // fainted
-        let mut side = BattleSide {
-            active: 0,
-            team: vec![f0, f1],
+    fn active_monster_returns_the_second_member_when_active_is_one() {
+        let first = make_battle_monster(Affinity::Fire, 10, 30);
+        let mut second = make_battle_monster(Affinity::Water, 20, 30);
+        second.species_id = 2;
+        let side = BattleSide {
+            active: 1,
+            team: vec![first, second.clone()],
         };
-        let res = side.set_active(99); // far out of bounds
         assert_eq!(
-            res,
-            Err(SwapError::OutOfBounds),
-            "TEETH: bounds must be checked before the fainted index — an OOB idx \
-             yields OutOfBounds, never Fainted, never a panic"
+            side.active_monster(),
+            &second,
+            "active 1 must read the second member, not the first"
         );
-        assert_eq!(side.active, 0, "active unchanged on OutOfBounds");
     }
 
     // -----------------------------------------------------------------------
@@ -516,7 +309,7 @@ mod tests {
     //   - `None` when the team is empty OR every member is fainted
     //   - `team` is returned UNMODIFIED — never sorted, rotated or filtered
     //
-    // The second sanctioned way to establish `active` alongside `set_active`.
+    // `with_lead` chooses `active` when a side is built from a team.
     // Vacuity ban: every test below asserts the EXACT index —
     // `assert!(!side.active_monster().is_fainted())` is true for ANY impl that
     // picks ANY conscious slot and is therefore banned as a sole assertion.
@@ -525,8 +318,8 @@ mod tests {
     /// EARS E1: a conscious slot-0 monster stays the lead.
     ///
     /// Kills: an impl that unconditionally scans for a *later* conscious slot
-    /// (e.g. reusing `next_conscious_index`, which skips `active` and would
-    /// return 1 here), and any impl that returns `None` for a healthy team.
+    /// (e.g. a search that starts after slot 0, which would return 1 here), and
+    /// any impl that returns `None` for a healthy team.
     #[test]
     fn with_lead_selects_slot_zero_when_lead_is_conscious() {
         let m0 = make_battle_monster(Affinity::Fire, 10, 30);
@@ -536,7 +329,7 @@ mod tests {
         assert_eq!(
             side.active, 0,
             "TEETH (E1): with a conscious slot 0 the lead must be index 0; \
-             an impl delegating to next_conscious_index would return 1"
+             an impl whose search starts after slot 0 would return 1"
         );
     }
 

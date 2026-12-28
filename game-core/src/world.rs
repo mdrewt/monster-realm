@@ -33,9 +33,8 @@ pub const PARTY_SLOT_NONE: u8 = 255;
 
 /// Why a party-slot assignment was rejected (pure; never stored or sent on wire).
 ///
-/// Mirrors the `SwapError` pattern (`combat/types.rs`) — a typed error
-/// with `Display` so the reducer can log and convert to `String` without losing
-/// context.
+/// A typed error with `Display` so the reducer can log and convert to `String`
+/// without losing context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotError {
     /// `slot` is neither a valid party index (`0..PARTY_SIZE`) nor `PARTY_SLOT_NONE`.
