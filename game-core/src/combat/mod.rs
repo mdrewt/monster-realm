@@ -9,7 +9,7 @@
 //! in another crate is the desync bug.
 //!
 //! # Module layout
-//! - `types`      — value objects (`BattleMonster`, `BattleState`, `BattleEvent`, …)
+//! - `types`      — value objects (`BattleMonster`, `BattleState`, `StatusEffect`, …)
 //! - `type_chart` — `TypeChart` lookup struct
 //! - `damage`     — damage formula (`calc_damage`) and accuracy check
 //! - `status`     — the end-of-turn status tick: Sleep counts down, Freeze thaws (exhaustive match)
@@ -37,11 +37,10 @@ pub mod xp;
 pub use ability::{AbilityEffect, StatusKind};
 pub use damage::{accuracy_check, calc_damage};
 pub use pvp::{is_challenge_stale, pvp_forfeit_outcome, CHALLENGE_TTL_MS};
-pub use status::{tick_status, BattleStatusStore, StatusVariance};
+pub use status::tick_status;
 pub use type_chart::TypeChart;
 pub use types::{
-    BattleEvent, BattleMonster, BattleOutcome, BattleSide, BattleState, Effectiveness, SideId,
-    StatusEffect,
+    BattleMonster, BattleOutcome, BattleSide, BattleState, Effectiveness, SideId, StatusEffect,
 };
 pub use weather::{WeatherEffect, WeatherKind};
 pub use xp::{apply_xp_gain, base_stat_total, battle_xp_reward};

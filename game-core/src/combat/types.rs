@@ -6,14 +6,14 @@
 use serde::{Deserialize, Serialize};
 
 use crate::monster::types::{Affinity, StatBlock};
-// WeatherEffect is defined in weather.rs (sibling module); used in BattleState.weather
-// and BattleEvent::WeatherSet. No circular type dependency: BattleState → WeatherEffect
-// is one-way; WeatherEffect does not contain BattleState.
+// WeatherEffect is defined in weather.rs (sibling module); used in BattleState.weather.
+// No circular type dependency: BattleState → WeatherEffect is one-way; WeatherEffect does
+// not contain BattleState.
 use super::weather::WeatherEffect;
 
 // ===========================================================================
-// Status effects (moved here from status.rs to avoid circular import with
-// BattleMonster.status — status.rs re-exports this for backward-compat)
+// Status effects (defined here, beside BattleMonster.status, which stores one;
+// status.rs holds the rule that ticks them)
 // ===========================================================================
 
 /// A per-monster status condition. Exhaustive `match` required at every
@@ -137,72 +137,6 @@ pub enum Effectiveness {
     NotVeryEffective,
     Neutral,
     SuperEffective,
-}
-
-/// Atomic event of the 1v1 rules. `tick_status` emits `StatusCured`; nothing emits any
-/// other variant.
-///
-/// DO NOT add `SpacetimeType` here — `BattleEvent` is transient (a return value
-/// only, never stored in a table). Adding it would make new variants a
-/// breaking wire-format change for old clients.
-#[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum BattleEvent {
-    Damage {
-        side: SideId,
-        amount: u16,
-        effectiveness: Effectiveness,
-    },
-    Faint {
-        side: SideId,
-    },
-    Switch {
-        side: SideId,
-        new_active: u32,
-    },
-    BattleEnd {
-        winner: SideId,
-    },
-    Miss {
-        side: SideId,
-    },
-    /// A status condition applied to the monster at `slot` on the given side by a
-    /// skill with `applies_status`. The tactical engine reports an applied status as
-    /// `TacticalEvent::StatusApplied`.
-    StatusApplied {
-        side: SideId,
-        /// Team slot index of the targeted monster.
-        slot: u32,
-        status: StatusEffect,
-    },
-    /// Damage applied at end of turn by Poison (`max_hp/8`) or Burn (`max_hp/16`).
-    StatusDamage {
-        side: SideId,
-        amount: u16,
-    },
-    /// A side's action was skipped due to Paralysis, Sleep, or Freeze.
-    ActionBlocked {
-        side: SideId,
-    },
-    /// A status condition expired naturally (Sleep reached 0 turns, Freeze thawed).
-    /// `slot` is the team-index of the monster whose status was cured (RT-S14-01 fix).
-    StatusCured {
-        side: SideId,
-        /// Team slot index that was cured — distinguishes bench cures from active-slot cures.
-        slot: u32,
-    },
-    /// Weather was set by a skill or ability. Carries the new weather state
-    /// (including `turns_remaining`) so the client can display the weather banner.
-    WeatherSet {
-        weather: WeatherEffect,
-    },
-    /// End-of-turn chip damage dealt by Sandstorm or Hail to a non-immune active monster.
-    WeatherDamage {
-        side: SideId,
-        amount: u16,
-    },
-    /// The active weather expired (turns_remaining reached 0 after tick).
-    WeatherExpired,
 }
 
 // ===========================================================================
