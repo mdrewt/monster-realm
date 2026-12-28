@@ -118,6 +118,10 @@ interface AnswerRequestCase extends NamedCase {
     readonly allowlist?: string | null;
   };
 }
+interface ExternalCase extends NamedCase {
+  readonly url: string;
+  readonly expect: boolean;
+}
 interface ExternalOpenCase extends NamedCase {
   readonly url: string;
   readonly since_last_ms: number | null;
@@ -268,6 +272,12 @@ describe('shell-core vectors through the wasm build', () => {
   it('[rb-181.2] external_open_allowed admits only the store page, a second after the last', () => {
     expectAllPass<ExternalOpenCase>('external_open', (c) =>
       same(c.expect, core.external_open_allowed(c.url, c.since_last_ms ?? undefined)),
+    );
+  });
+
+  it('[rb-181.2] external_open_allowed admits only the listed address when none was opened yet', () => {
+    expectAllPass<ExternalCase>('external', (c) =>
+      same(c.expect, core.external_open_allowed(c.url, undefined)),
     );
   });
 

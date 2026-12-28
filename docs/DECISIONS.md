@@ -2933,11 +2933,12 @@ not the header's text.
 block that reads the header and watches no listener; `webrtc=allow`; a narrower list without the
 navigation and redirect cases measured again; sending the header from the Tauri app before it is
 measured in WebView2 (in Chromium a value that does not parse leaves the page unable to reach its
-world). A script that opens a peer connection in a frame ends the page's process, and the app then
-closes the game window and shows the launcher: no page of ours opens one. If an Electron upgrade
-makes `[rb-181.1]` fail, the other route is a proxy on the window's session that refuses every
-address but the world's; it would stand in for the proxy the player's system sets, and it is not
-built.
+world).
+
+A script that opens a peer connection in a frame ends the page's process, and the app then closes
+the game window and shows the launcher: no page of ours opens one. If an Electron upgrade makes
+`[rb-181.1]` fail, the other route is a proxy on the window's session that refuses every address but
+the world's; it would stand in for the proxy the player's system sets, and it is not built.
 
 ## The host gate is the only door to a bundled host; its rules are TypeScript in the shell that runs it
 

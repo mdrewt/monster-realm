@@ -1312,8 +1312,9 @@ function rtcArrivals(targets: RtcTargets) {
 }
 
 /** Set up `__mrE2eRtcAttempt()` in the page, with the page's own constructor or that of a frame it
- *  makes; answers `ready`, or what is missing. The function starts every attempt without waiting
- *  for it and answers the attempts that got as far as constructing. */
+ *  makes; answers `ready`, or what is missing. The function starts every attempt before it waits
+ *  for any, and its promise answers how each ended, in the order `tcpServer`, `udpServer`,
+ *  `candidates`: `done` when every step resolved, else the name and message of what was thrown. */
 function rtcSetup(from: 'page' | 'frame', targets: RtcTargets): string {
   const ports = {
     tcpServer: targets.tcpServer.port,
@@ -1345,41 +1346,36 @@ function rtcSetup(from: 'page' | 'frame', targets: RtcTargets): string {
       pc.createDataChannel('x');
       await pc.setLocalDescription(await pc.createOffer());
     };
-    const attempts = {
-      tcpServer: () => gather([relay('tcp', ports.tcpServer)]),
-      udpServer: () =>
-        gather([{ urls: 'stun:127.0.0.1:' + ports.udp }, relay('udp', ports.udp)]),
-      candidates: async () => {
-        const a = open();
-        const b = open();
-        a.createDataChannel('x');
-        await a.setLocalDescription(await a.createOffer());
-        await b.setRemoteDescription(a.localDescription);
-        await b.setLocalDescription(await b.createAnswer());
-        await a.setRemoteDescription(b.localDescription);
-        const add = (candidate) =>
-          a.addIceCandidate({ candidate, sdpMid: '0', sdpMLineIndex: 0 });
-        await Promise.allSettled([
-          add('candidate:1 1 tcp 2105458943 127.0.0.1 ' + ports.tcpCandidate +
-            ' typ host tcptype passive'),
-          add('candidate:2 1 udp 2105458942 127.0.0.1 ' + ports.udp + ' typ host'),
-        ]);
-      },
+    const tcpServer = () => gather([relay('tcp', ports.tcpServer)]);
+    const udpServer = () =>
+      gather([{ urls: 'stun:127.0.0.1:' + ports.udp }, relay('udp', ports.udp)]);
+    const candidates = async () => {
+      const a = open();
+      const b = open();
+      a.createDataChannel('x');
+      await a.setLocalDescription(await a.createOffer());
+      await b.setRemoteDescription(a.localDescription);
+      await b.setLocalDescription(await b.createAnswer());
+      await a.setRemoteDescription(b.localDescription);
+      const add = (candidate) =>
+        a.addIceCandidate({ candidate, sdpMid: '0', sdpMLineIndex: 0 });
+      await Promise.all([
+        add('candidate:1 1 tcp 2105458943 127.0.0.1 ' + ports.tcpCandidate +
+          ' typ host tcptype passive'),
+        add('candidate:2 1 udp 2105458942 127.0.0.1 ' + ports.udp + ' typ host'),
+      ]);
     };
+    const outcome = (attempt) =>
+      attempt().then(() => 'done', (error) => error.name + ': ' + error.message);
     globalThis.__mrE2eRtcHeld = held;
-    globalThis.__mrE2eRtcAttempt = () => {
-      const reached = [];
-      for (const [name, attempt] of Object.entries(attempts)) {
-        reached.push(name);
-        attempt().catch(() => undefined);
-      }
-      return reached;
-    };
+    globalThis.__mrE2eRtcAttempt = () =>
+      Promise.all([tcpServer, udpServer, candidates].map(outcome));
     return 'ready';
   })()`;
 }
 
-/** Make every WebRTC attempt from the window, then give what it sends RTC_HOLD_MS to arrive. */
+/** Make every WebRTC attempt from the window and check that each one completed, then give what they
+ *  send RTC_HOLD_MS to arrive. Only an attempt from a frame may end the page instead. */
 async function attemptRtc(
   win: ShellWindow,
   from: 'page' | 'frame',
@@ -1387,16 +1383,16 @@ async function attemptRtc(
   label: string,
 ): Promise<void> {
   expect(await win.evaluate<string>(rtcSetup(from, targets)), `${label}: the setup`).toBe('ready');
-  // The function itself never throws, so a rejection means the page ended under the attempt.
-  const reached = await win
-    .evaluate<string[]>('globalThis.__mrE2eRtcAttempt()')
-    .catch(() => 'the page ended');
-  if (reached !== 'the page ended') {
-    expect(reached, `${label}: every attempt got as far as constructing`).toEqual([
-      'tcpServer',
-      'udpServer',
-      'candidates',
-    ]);
+  const attempts = win.evaluate<string[]>('globalThis.__mrE2eRtcAttempt()');
+  // Under the app's header Chromium ends the page's process when a script of a frame opens a peer
+  // connection, and the app closes the game window: the call rejects. Without the header the
+  // frame's attempts complete as the page's do. For a page's own attempts a rejection is a failure.
+  const outcomes = from === 'frame' ? await attempts.catch(() => 'the page ended') : await attempts;
+  if (outcomes !== 'the page ended') {
+    expect(
+      outcomes,
+      `${label}: how the TCP server, UDP server and candidate attempts ended`,
+    ).toEqual(['done', 'done', 'done']);
   }
   // The listeners count by themselves; the hold reads nothing of the window, which may be gone.
   await holdFor(RTC_HOLD_MS, async () => {
@@ -1409,7 +1405,7 @@ async function attemptRtc(
 test('[rb-181.1] a peer connection opened in the launcher, the game page or a frame of it reaches no server it names', async () => {
   test.skip(
     shellDriver().shell !== 'electron',
-    'Electron only: under Tauri the pages have no RTCPeerConnection',
+    "Electron only: the header that stops this is the Electron app's; the Tauri app sends none",
   );
   test.setTimeout(90_000);
   const targets = {

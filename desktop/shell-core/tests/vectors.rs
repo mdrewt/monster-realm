@@ -1,7 +1,7 @@
 //! The shared vector files (../vectors), run against the native crate. The electron package runs
 //! the files of the functions the wasm build exports against that build
-//! (desktop/electron/src/core.test.ts); document_script, external, overlay_open and steam_app_id
-//! are run here only.
+//! (desktop/electron/src/core.test.ts); document_script, overlay_open and steam_app_id are run
+//! here only.
 
 use serde_json::Value;
 use shell_core::official_document;

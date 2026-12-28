@@ -154,11 +154,11 @@ so the functions are available before the app is ready.
   `external_open_allowed(url, since_last_ms)`.** The status, the file index and the headers a scheme
   answers a request with (`Site` is the scheme's file list, its policy and whether its answers
   carry the `Connection-Allowlist` header); the refusal of a bundle file name a request could never
-  match or that has no content type, which stops a shell's build; and `external_allowed` plus a
-  one-second gap between two opens (`OPEN_EXTERNAL_GAP_MS`). Both apps call these, Electron's main
-  process through the wasm build, which hands `answer_request`'s headers over as one flat list of
-  names and values. The wasm build exports neither `external_allowed`, which no shell calls by
-  itself, nor `document_script`.
+  match or that has no content type, which stops the Tauri app's build and the Electron app's
+  start; and `external_allowed` plus a one-second gap between two opens (`OPEN_EXTERNAL_GAP_MS`).
+  Both apps call these, Electron's main process through the wasm build, which hands
+  `answer_request`'s headers over as one flat list of names and values. The wasm build exports
+  neither `external_allowed`, which no shell calls by itself, nor `document_script`.
 - **`connection_allowlist() -> &str`.** The value of the `Connection-Allowlist` header, which
   `answer_request` adds for a site that asks: `("*://*:*");redirects=allow`. Chromium blocks WebRTC
   in a page whose response carries the header without `webrtc=allow`, and that is its whole use
@@ -179,8 +179,8 @@ and refusals (among them every kind of address the resolver accepts and this cra
 origins against policy text, links against the allow-list, saved-file arguments. `cargo nextest`
 runs every file against the crate, and `vitest` runs the files of the functions the wasm build
 exports against that build, which is also the test of Electron's binding (`document_script.json`,
-`external.json`, `overlay_open.json` and `steam_app_id.json` run against the crate only). If the
-crate is ported to TypeScript, the vectors are the port's oracle.
+`overlay_open.json` and `steam_app_id.json` run against the crate only). If the crate is ported to
+TypeScript, the vectors are the port's oracle.
 
 ### 3.2 `desktop/launcher`: the world entry and the shell's page
 

@@ -176,8 +176,9 @@ fn respond(
         host: monster_realm_desktop::APP_HOST,
         files: names,
         policy,
-        // The header's effect is measured in Electron's Chromium alone; under WebView2, which the
-        // machine supplies and updates, it is not, and one a Chromium cannot read refuses the world.
+        // The header's effect is measured in Electron's Chromium alone, not under WebView2, which
+        // the machine supplies and updates; a value Chromium cannot parse leaves the page unable
+        // to reach its world.
         allowlist: false,
     };
     let answer = answer_request(request.method().as_str(), &request.uri().to_string(), &site);
