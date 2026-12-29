@@ -2337,9 +2337,9 @@ created with, the shell's messages, and the page's own key and pointer presses, 
 until the shell next says it opened. A key press does not close it while the page's request for
 the shell's keyboard is pending (`platform/keyboard.ts` `keyboardRequests`, which the preload
 answers `showKeyboard` through): the keys are then the keyboard's own typing, and Steam reports
-its keyboard as the overlay. An overlay that opened during such a request is that keyboard, and
-no key press closes it after the request has ended either. Each window holds its own request as a
-reason too (the game's is in `shell/padTyping.ts`).
+its keyboard as the overlay. An overlay that opened during such a request is taken for that
+keyboard, and no key press closes it after the request has ended either. Each window holds its own
+request as a reason too (the game's is in `shell/padTyping.ts`).
 A hint-bar chip presses its button. The mouse hovering a row moves the cursor there. All three
 hand button edges to `input/router.ts`, which decides walking, menu navigation or a screen button
 from the context on top. Two clicks skip the router: a main-menu row (the menu's own pick) and the

@@ -396,7 +396,7 @@ every key and click was synthesized with `SendInput`.
 | --- | --- | --- | --- |
 | Published | `steamworks.js` 0.4.0 from npm: the binary the app loaded when this was measured, and the one it keeps on macOS | `steam_api64.dll` 08.97.99.70 | Not built: the package's own binary (1,754,112 bytes) |
 | Patched | The same source at `fa6c6af` with `GameOverlayActivated` added to its list of callbacks: four lines in `src/api/callback.rs`. It keeps that source's pin of `steamworks-rs` at `fbb79635` | The same file | 33 s on the Windows host, downloads included (rustc 1.99.0); 17 s on Linux with the sources already there (36 crates, rustc 1.96.0); 1,691,648 bytes on Windows |
-| Hardened | The Patched source with two more edits: the closure that reports the floating keyboard's dismissal does not unwrap its send (`src/api/utils.rs`), and `run_callbacks` does nothing while there is no client (`src/lib.rs`) | The same file | With the sources already there: 19 s on the Windows host (39 crates), 20 s on Linux (36 crates); 1,691,648 bytes on Windows. It ran in i03, i04, f01 and the app's own starts ("The overlay opening in the app") only, none of which shows a keyboard: its keyboard edit was never exercised. Its three edits are `desktop/electron/steamworks/binding.patch`, and the app loads this build on Linux and Windows (below) |
+| Hardened | The Patched source with two more edits: the closure that reports the floating keyboard's dismissal does not unwrap its send (`src/api/utils.rs`), and `run_callbacks` does nothing while there is no client (`src/lib.rs`) | The same file | With the sources already there: 19 s on the Windows host (39 crates), 20 s on Linux (36 crates); 1,691,648 bytes on Windows. It ran in i03, i04, f01 and the app's own starts ("The overlay opening in the app", "Steam's floating keyboard over the game's page"). The app's later starts show a keyboard; none shows a dismissal reported after its request had ended, which is the case its keyboard edit is for. Its three edits are `desktop/electron/steamworks/binding.patch`, and the app loads this build on Linux and Windows (below) |
 | Own | A native module of 176 lines of Rust over the `steamworks` crate 0.13.1 (`steamworks-sys` 0.13.0), the version the Tauri app pins, through `napi` 2.16.17. It starts Steam and starts it again, runs its callbacks 30 times a second, asks for a Web API ticket and reports its length, reports the overlay's callback, and shows and dismisses the floating keyboard | `steam_api64.dll` 10.51.08.25 | With the sources already there: 9.4 s on the Windows host (35 crates), 8.0 s on Linux (33 crates); 351,232 bytes on Windows. The build times, the Linux load and every start before i01 are of the same module without its start-again call (164 lines; 347,648 bytes on Windows) |
 
 The build times are not like for like: only the Patched build on Windows includes its downloads.
@@ -625,11 +625,12 @@ the character did not walk (a01 also installed its page log too early); g01, in 
 went on asking the closed game's page. None reached the overlay.
 
 **Not measured.** One start of the app with its launcher beside its game: which of the two windows
-the overlay draws over. A pad of any kind. A physical keyboard or mouse: every key was synthesized,
-and a held key's repeats were sent 30 a second. Steam shutting down while the overlay is open. A
-build that names an account service, which starts Steam again at the next sign-in. The native
-module as CI builds it. A start from the Steam library. The Tauri app. Linux, the Steam Deck and
-macOS.
+the overlay draws over. A pad of any kind. A physical keyboard or mouse: every key was
+synthesized, and a held key's repeats were sent 30 a second. Steam shutting down while the overlay
+is open. A build that names an account service, which starts Steam again at the next sign-in. The
+native module as CI builds it. The overlay in a start from the Steam library in desktop mode (in
+Big Picture mode it opened and was reported: "Big Picture mode from the library", below). The
+Tauri app. Linux, the Steam Deck and macOS.
 
 ### Steam's floating keyboard over the game's page
 
@@ -651,7 +652,7 @@ focus.
 | Does it take the focus | No. `document.activeElement` stays the field, `document.hasFocus()` and the window's `isFocused()` stay true, and the window in front stays the app's | k03, k05 |
 | Does a key of the keyboard pressed with the mouse or a touch type into the field | **No, and the press goes to the page instead.** A mouse click and a long press on a key give the page `pointerdown`, `mousedown` and `click` on its own element under that key, and the field loses the focus. A synthesized touch gives `pointerdown`, `pointerup` and `click` with `pointerType: "touch"` on that element, and the field keeps the focus. Nothing is typed either way, and the keyboard stays up, also after a click beside it | k04 (mouse), p02 (touch) |
 | What a key from `SendInput` does while it is shown | A letter and Backspace reach the page as they do without the keyboard: `keydown` (`key: "x"`, `code: "KeyX"`), `beforeinput` and `input` (`insertText`), `keyup`; Backspace gives `deleteContentBackward`. Shift+Tab gives the page `keydown` for Shift and `keyup` for Tab and Shift; no overlay panel is drawn (no pixel of the capture changes) and no callback arrives | k05 |
-| The events for a letter, an accented letter, Backspace and Enter typed on the keyboard with a pad, their `code`, and whether Enter closes it | **Trusted key events, and Enter closes it.** A letter, five times of five: `keydown`, `keypress` and `keyup` (`key: "q"`, `code: "KeyQ"`, `keyCode` 81 at the `keydown` and the `keyup`, 113 at the `keypress`), all within 2 ms. An accented letter: `keydown` and `keypress` with `key: "é"` and an empty `code`, `keyCode` 231 at the `keydown` and 233 at the `keypress`, and no `keyup`. Backspace: `keydown` and `keyup` with the `key` and `code` of a keyboard's, and no `keypress`. Enter, pressed once: `keydown`, `keypress` and `keyup` with the `key` and `code` of a keyboard's; the dismissal callback came 20 ms after that `keyup`, the overlay's `active: false` 34 ms later, and the capture is the page's again (difference 1.07). **Into a field: not measured.** Every event's target was the canvas, so there is no `beforeinput` and no `input` to report | op-pad (Own) |
+| The events for a letter, an accented letter, Backspace and Enter typed on the keyboard with a pad, their `code`, and whether Enter closes it | **Trusted key events, and Enter closes it.** A letter, five times of five: `keydown`, `keypress` and `keyup` (`key: "q"`, `code: "KeyQ"`, `keyCode` 81 at the `keydown` and the `keyup`, 113 at the `keypress`), all within 2 ms. An accented letter: `keydown` and `keypress` with `key: "é"` and an empty `code`, `keyCode` 231 at the `keydown` and 233 at the `keypress`, and no `keyup`. Backspace: `keydown` and `keyup` with the `key` and `code` of a keyboard's, and no `keypress`. Enter, pressed once: `keydown`, `keypress` and `keyup` with the `key` and `code` of a keyboard's; the dismissal callback came 20 ms after that `keyup`, the overlay's `active: false` 34 ms later, and the capture is the page's again (difference 1.07). **Into a field: not in this run; the built app has it ("The operator's sitting with the built app", below).** Every event's target was the canvas, so there is no `beforeinput` and no `input` to report | op-pad (Own) |
 | What a closing by the player reports | The overlay's `active: false` and the dismissal callback in the same millisecond, 3.2 s after the operator was asked to close the keyboard with the pad. No key event reached the page, and the capture is the page's again (difference 1.39). Seen once, with the Own module: what the Published binding's promise does then was not measured | op-pad (Own) |
 | When does the promise of the Published binding's code settle, and does it always | It had not settled 10.2 s after the call, when Steam was told to leave Big Picture mode, and settled `true` 0.9 s after that: the one closing seen with that code. An Escape key from `SendInput` does not close the keyboard (capture difference 20.83 afterwards). Asked to minimise through Electron's `minimize()` while the keyboard was up, the window did not minimise (no `minimize` event, `isMinimized()` false), so what minimising does was not measured. **Whether it always settles is not established**: a second call rejects the first (next row), and what the promise does at a closing by the player was not measured | k06 |
 | A second call while it is shown | The Own module's raw call answers `true` again, one keyboard stays, and no second callback comes. With the Published binding's code the first call's promise **rejects** with `Error: Panic in async function` as the second call is made; the app keeps running, and the second promise settles as above | k05, k06 |
@@ -674,7 +675,8 @@ rows of the window with pad glyphs on its keys. While the operator typed the pag
 event, every key event had the canvas as its target, and the field's value read `""` at each of
 five readings. That empty value is no failure of the keyboard: nothing had the focus to take the
 text. Whether a focused field gets the text, with `beforeinput` and `input`, needs a start that
-has joined a world and puts the focus on the field before it asks for the keyboard.
+has joined a world and puts the focus on the field before it asks for the keyboard: the operator's
+sitting with the built app, below, is one.
 
 **Where the keyboard goes.** It has two places, the bottom of the window and the top, and it keeps
 the place it last had in that start. Its drawn body is 517 to 519 rows of physical pixels at both
@@ -714,20 +716,17 @@ source and was not isolated by a second start. In every other dismissal, 328 ove
 the starts, the module's raw call with handles it keeps was followed by the callback. The revision
 the Published binding pins has no such removal (read in its source).
 
-**Not measured.** Text typed with a pad into a field that has the focus, with its `beforeinput`
-and `input` events, and Backspace and Enter acting on that text; a keyboard closed after a
-declined call; and what the Published binding's promise does when the player closes the
-keyboard. A pad synthesized with Windows' input injection showed in none of the four XInput slots
-while it was created, pressed and released, the page's `navigator.getGamepads()` did not list it,
-and no pixel of the keyboard's picture changed. The script the operator ran is
-`C:\dev\mr-sws1\tools\operator-pad.ps1`. Also not measured: a start from the Steam library, in
-either mode; Windows' display scaling at 150%; the horizontal axis of the rectangle; the nickname
-row on Monsters; the launcher's fields, and the keyboard with two windows of the app open; the
-keyboard with the app fullscreen or minimised; a physical keyboard or mouse; Linux, the Steam
-Deck and macOS. The release notes in
-Valve's SDK 1.65 (`Readme.txt`, read on 2026-12-26) say of the floating keyboard "Currently this is
-only implemented in the Steam Deck UI", which fits what was seen, and no page read says whether a
-library start in desktop mode differs.
+**Not measured with the probe.** Text typed with a pad into a field that has the focus (the built
+app's sitting, below, has it); a keyboard closed after a declined call; and what the Published
+binding's promise does when the player closes the keyboard. A pad synthesized with Windows' input
+injection showed in none of the four XInput slots while it was created, pressed and released, the
+page's `navigator.getGamepads()` did not list it, and no pixel of the keyboard's picture changed.
+The script the operator ran is `C:\dev\mr-sws1\tools\operator-pad.ps1`. Also not measured: Windows'
+display scaling at 150%; the horizontal axis of the rectangle; the keyboard with two windows of the
+app open; the keyboard with the app minimised; a physical keyboard or mouse; Linux, the Steam Deck
+and macOS. The release notes in Valve's SDK 1.65 (`Readme.txt`, read on 2026-12-26) say of the
+floating keyboard "Currently this is only implemented in the Steam Deck UI", which fits what was
+seen; a library start in desktop mode does not differ ("Three routes in desktop mode", below).
 
 **The built app's own request** (2026-12-27; start `r01` of `C:\dev\mr-sws7\tools\run7.mjs`
 on the host, section 7, "The keyboard in the app"). The Electron app built at `dc053647`, with
@@ -741,14 +740,90 @@ both times, nothing was drawn, `overlayOpen()` stayed `false`, and the field kep
 its text. That is the handler's answer to a call Steam declines, as Steam does in desktop mode
 (k01, k02). In a window of 720 rows both fields lie in the top zone and outside the bottom one.
 
-**Not measured: Steam's keyboard over the built app.** Whether it is shown clear of either
-field, whether what it types lands in the field, whether Backspace corrects it and Enter saves
-it on the server, for the name and for the nickname; whether a pad's A reaches the page of such
-a start and makes the game ask; and the end of a request Steam accepted (the answer `closed`).
-Each needs a pad in a hand and Steam in Big Picture mode. The script for that sitting is
-`C:\dev\mr-sws7\tools\operator-keyboard.ps1`, asked for in monster-realm#1151. No start of
-this app was made with Steam in Big Picture mode, so the script's reading of a shown keyboard
-has never run.
+**The operator's sitting with the built app** (2026-12-27, monster-realm#1151; start
+`op-20261227T2214` of the same script, the app built at `dc053647`, started outside Steam with Steam
+in Big Picture mode, a pad in the operator's hand). **Steam's keyboard types into a focused field of
+the built app, and Enter closes it.** The page listed no pad, as in the pad probe's start outside
+Steam, so the script made both requests through the bridge. That the keys were pressed with the pad
+is the operator's account; the log shows the key events alone.
+
+| | Profile's Name | A monster's nickname |
+| --- | --- | --- |
+| The field's rows, of 720 | 133 to 154 | 94 to 115 |
+| The keyboard's rows, from two captures | 194 to 718: clear of the field | 194 to 718: clear of the field |
+| What was typed | q, w, e, one more key that added a character, Enter | q, w, e, Backspace, Enter |
+| What the page got | For each letter trusted `keydown`, `keypress`, `beforeinput` and `input` (`insertText`) and `keyup`, all with the field as target | The same, and for Backspace `keydown`, `beforeinput` and `input` (`deleteContentBackward`) and `keyup` |
+| After Enter | The overlay was reported closed 39 ms after its `keydown` | The same, 22 ms after |
+| The request's answer | `closed` | `closed` |
+| What was saved | The name, by the capture taken after it: "qwe" | "qw", read from the world's server |
+
+Backspace was not pressed on Name. The field held four characters before Enter and the capture shows
+three; which key the fourth was is not logged. The script printed "not read" for the keyboard's
+rows, because its colour threshold (30) missed dark keys over a dark page; the rows above are the
+same two captures compared with a threshold of 6.
+
+**Three routes in desktop mode** (2026-12-28; starts `r01-desktop` and `r02-desktop` of
+`C:\dev\mr-sws11`, section 7, "The keyboard in the app"). The app built at `3b7e0f91` was started
+from the operator's Steam library, as app 480, with Steam in desktop mode; its parent process was
+`steam.exe`, and in the second start, where it was read, Steam's overlay library was loaded in the
+app's process. Nobody was at the machine and the page listed no pad. Profile's Name field held the
+focus and each route was asked once in each start, by the script. **None shows a keyboard, so the
+app has no route of Steam's in desktop mode, and the page's own keyboard is the one a pad gets
+there.** The window in front is Windows' `GetForegroundWindow`, read every 40 ms.
+
+| Route | What Steam answered | What was drawn | The window in front |
+| --- | --- | --- | --- |
+| `showFloatingGamepadTextInput`, asked through the bridge | `false` after 1 ms, so the bridge answered `unavailable` | Nothing (capture difference 0) | The game's throughout |
+| `showGamepadTextInput`, which the project's build of the binding exposes beside it | `null` after 1 ms: no dialog and no text | Nothing (capture difference 0) | The game's throughout |
+| The address `steam://open/keyboard`, with the field's place on the screen, then the game's window shown, moved to the top and given the focus | No answer: Windows took the address | Nothing (capture difference 0.11, no new visible window of Steam's, of any size, 4 s after) | **A window of Steam's took it** 87 and 62 ms after the address was handed over. When the app asked for it back 4 s later the game's window had it in the second start and did not in the first, where Electron's `isFocused()` said `true` all the same |
+
+The third route takes the game's keys away and draws nothing for it, so it is not one the app may
+use. Before the app has started Steam's API the address does draw a keyboard, in a window of Steam's
+that takes the foreground, and the keys clicked on it did not reach the page (2026-12-27, in a probe
+whose files were not kept). Whether Steam answers otherwise with a pad in a hand and in the page's list
+is not measured.
+
+**Big Picture mode from the library** (the same day and app; starts `r01-bigpicture` and
+`r02-bigpicture`, and beside them `r01-bigpicture-outside` and `r02-bigpicture-outside`; no pad).
+The app's window filled the screen, 3440 by 1440. The script asked through the bridge with Name
+(rows 281 to 302) in focus.
+
+| | Started outside Steam | Started from the library |
+| --- | --- | --- |
+| Starts | 2 | 2, and a first try of the script |
+| Steam's keyboard | Drawn, rows 915 to 1439: clear of the field. The overlay was reported open 75 and 16 ms after the call | **Not drawn**, for the 8 s watched (2.5 s in the first try): capture difference 0, and no overlay was reported |
+| The call | Accepted, unsettled | Accepted, unsettled: Steam does not say that it draws nothing |
+| Steam's overlay by Shift+Tab | Not tried | Drawn, and reported open and then closed, in the two starts it was tried in; its closing ended the request |
+
+So in such a library start a press of A on a text field would open no keyboard, Steam's or the
+page's. The pad is held until the field loses the focus, the overlay is opened and closed, or 120 s
+have passed. Losing the focus frees the pad only: the app still holds the request, so A on another
+field, in the next window too, is answered `busy` and opens nothing until one of the other two. That
+was seen in `r01-bigpicture` and in the first try: the game's window was closed, and the launcher's
+request was answered `busy` with nothing drawn. In `r01-bigpicture` the first call's promise was
+still unsettled after the overlay had closed, and rejected with "Panic in async function" as the
+second call was made. What makes the difference between the two starts is not established. The
+library entry is a non-Steam shortcut whose program starts Steam's API as app 480, which the game's
+own entry will not be; and no pad was held.
+
+**The window that asked goes while Steam's keyboard is up** (`r01-bigpicture-outside`,
+`r02-bigpicture-outside`). The game's window was closed 2.7 s after the keyboard was asked for. The
+launcher came back 0.4 s later. **The keyboard was still drawn, over the launcher's window**, in the
+capture about 3 s after the closing, and Steam reported no closing in 15 s. The launcher read
+`overlayOpen()` as true, and its own request was answered `busy`: that is what the handler answers
+while Steam's keyboard may be drawn, and here it was.
+
+**Not measured over the built app:**
+
+- Backspace on Name, typed on Steam's keyboard.
+- A pad's A making the game or the launcher ask Steam, in either mode.
+- A hand's typing in the launcher: on the page's own keyboard, on Steam's, or on the one a closed
+  game window leaves up.
+- The three routes, and the library start in Big Picture mode, with a pad in the page's list.
+
+The script for that sitting is
+`C:\dev\mr-sws11\tools\operator-sitting.ps1`,
+asked for in monster-realm#1164.
 
 ### The overlay's state: five designs scored
 
@@ -835,7 +910,10 @@ and i05, in which the Own module's second start over its first ended the process
   would rest on code nobody has run against the Own module's 330 measured dismissals. The
   operator's pad run reads it once each way, with the Own module: Enter closed the keyboard and
   so did the player, and Steam reported both ("Steam's floating keyboard over the game's page").
-  So the app does not have to close it, and the order stands on this point.
+  So the app does not have to close it, and the order stands on this point. One case is open: a
+  keyboard whose window has closed stays drawn over the next one ("The window that asked goes while
+  Steam's keyboard is up", in the same section), and whether the player can close it there was not
+  tried.
 - Without it: the Hardened build aborting in the Electron app after Steam has gone, where the Own
   module does not. Only the Node script made a second start after Steam had gone; the app with the
   Hardened build, which made none, ran on ("The overlay opening in the app").
@@ -867,8 +945,10 @@ table. The launcher is another origin and cannot read that table, so it uses the
 One press is one move: a held direction does not repeat.
 
 In the launcher and in the game a pad types in any text field, so a first world needs no keyboard.
-A on the field asks Steam for its keyboard, and where Steam draws none the page opens its own
-(`client/src/ui/padKeyboard.ts`), in a browser and in the Tauri app too. Each page asks for its own
+A on the field asks Steam for its keyboard, and where Steam declines or is absent the page opens its
+own (`client/src/ui/padKeyboard.ts`), in a browser and in the Tauri app too. Steam can also accept
+and draw nothing, and then neither opens: seen in Big Picture mode from the library, without a pad
+("Big Picture mode from the library", above). Each page asks for its own
 fields, and the app holds one request at a time for both. Once Steam's keyboard has gone the launcher
 acts on nothing for 30 reads, so that the B that closed it is not the launcher's Escape. The page's own
 keyboard:
@@ -4884,6 +4964,24 @@ with the expected one over the host's HTTP API with the world's owner token, and
 summary in which a text is given by its length and by whether it is the expected one.
 `tools\operator-keyboard.ps1` puts Steam into Big Picture mode, makes one `operator` start and
 takes Steam out of that mode again.
+
+The starts of 2026-12-28 are in `C:\dev\mr-sws11`, from `just desktop-build open_join` at
+`3b7e0f91` (source: the harness's `memory/projects/gates/sws-11.probe`). The app's own files are
+unchanged. Its `package.json` names another first file, which sets the debugging port and the profile
+directory that a library entry cannot pass, writes each call of Steam's keyboard with its answer
+and each report of the overlay, asks the second and third routes when the script says so, and then
+runs the app's `main.cjs`. A text that comes back from Steam is kept as its length and as whether
+it is the one asked for. A library start is the operator's entry `mr-sws2-probe`, a non-Steam
+shortcut to `C:\dev\mr-sws2\probe\mr-sws2-probe.exe`, which is a directory link to this app; it is
+started with `steam://rungameid/`, nobody pressed Play, and nothing of Steam's library was written.
+The three routes were asked in one start each time, in the table's order. A route has drawn
+something when an unbroken run of at least 100 rows changed between two captures of the window's
+client area, or when a process of Steam's has a new visible
+window of at least 500 by 150 pixels (of any size in the starts named here). The scripts sent no key of
+Windows but Shift+Tab, twice each in `r01-bigpicture` and `r02-bigpicture`, and a tap of Alt where the
+game's window was to be brought back to the front between two steps. `operator-sitting.ps1
+-Simulate` runs the operator's own steps with a mocked pad and keys of the debugging port: it tests
+the script, and none of its output is recorded here.
 
 **Pad probe (section 2).** Run on 2026-12-27 on the same Windows host (the display at 144 Hz).
 The starts without a pad were driven from WSL2: the Steam client (`steam.exe` 11.36.18.21) was
