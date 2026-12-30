@@ -20,11 +20,11 @@ import type { SteamClient } from './steam';
  *  is then asked once in a run; the project's own build reports it (../steamworks). */
 export const KEYBOARD_DRAWN_WAIT_MS = 1_000;
 
-/** How long a request may stay pending under an open overlay with no answer of Steam's.
- *  It is there so that a closing nothing reports cannot hold a request for the rest of the run. A keyboard still drawn when it passes reads
- *  to the page as gone, but the page's pause goes on until the overlay is reported closed or the
- *  pointer presses (`client/src/platform/overlay.ts`), and this handler answers `'busy'`
- *  until the overlay is reported closed. */
+/** How long a request may stay pending under an open overlay with no answer of Steam's. It is there
+ *  so that a closing nothing reports cannot hold a request for the rest of the run. A keyboard still
+ *  drawn when it passes reads to the page as gone, but the page's pause goes on until the overlay is
+ *  reported closed or the pointer presses (`client/src/platform/overlay.ts`), and this handler
+ *  answers `'busy'` until the overlay is reported closed. */
 export const KEYBOARD_BOUND_MS = 120_000;
 
 /** The largest coordinate, in CSS pixels, a page may send. */

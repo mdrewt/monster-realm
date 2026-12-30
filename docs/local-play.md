@@ -961,15 +961,14 @@ table. The launcher is another origin and cannot read that table, so it uses the
 
 One press is one move: a held direction does not repeat.
 
-In the launcher and in the game a pad types in any text field, so a first world needs no keyboard.
-A on the field asks Steam for its keyboard, and where Steam declines or is absent the page opens its
+In the launcher and in the game a pad types in any text field, so a first world needs no keyboard. A
+on the field asks Steam for its keyboard, and where Steam declines or is absent the page opens its
 own (`client/src/ui/padKeyboard.ts`), in a browser and in the Tauri app too. Steam can also accept
 and draw nothing, as in Big Picture mode from the library ("Big Picture mode from the library",
 above): the page's own keyboard then opens 1 second after the press. From then on it opens at once,
-until Steam's overlay has been open. Each page asks for its own
-fields, and the app holds one request at a time for both. Once Steam's keyboard has gone the launcher
-acts on nothing for 30 reads, so that the B that closed it is not the launcher's Escape. The page's own
-keyboard:
+until Steam's overlay has been open. Each page asks for its own fields, and the app holds one
+request at a time for both. Once Steam's keyboard has gone the launcher acts on nothing for 30
+reads, so that the B that closed it is not the launcher's Escape. The page's own keyboard:
 
 | On the pad, on the page's own keyboard | What happens |
 | --- | --- |

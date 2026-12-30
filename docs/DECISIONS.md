@@ -2798,8 +2798,8 @@ has gone. The app registers the callback after every successful start of Steam, 
 after a failed ticket included, and says closed at every start, so a start with no callback or no Steam reads
 closed (`desktop/electron/src/steam.ts` `initSteam`). The state is `overlaySignal.ts`'s; each window's preload
 answers the bridge's `overlayOpen()` from it, and as closed once a key or pointer press reaches the page, until
-the next report of open; when the overlay opened during the page's request for Steam's keyboard, only a pointer press counts
-(`client/src/platform/overlay.ts` `watchOverlay`). CI
+the next report of open; when the overlay opened during the page's request for Steam's keyboard, only a
+pointer press counts (`client/src/platform/overlay.ts` `watchOverlay`). CI
 builds the binding with cargo on a Windows runner and a Linux runner, from the pinned source and the binding's
 own lock file, and loads each build with no Steam client running, as the app's main process would.
 `cargo audit` checks that lock file with two `serde_json` advisories ignored: both need JSON text to be
@@ -2886,34 +2886,36 @@ pending, the page opens none, because Steam's may be up. A keyboard Steam draws 
 of two: Steam's is drawn over the page's own, the open overlay holds the pad, both type into the same field,
 and a new request opens nothing until Steam's has closed, after which Steam is asked again. The first key
 Steam's types reads to the page as an overlay that has gone, so a pad the page still sees works the page's
-keyboard from then on. The page's keyboard edits the field it is open over and leaves the focus there, and its Done dispatches the Enter a player types, so no view has code for it. Only a
-press asks for a keyboard: A on a focused field, or the pad press that opens the nickname row.
+keyboard from then on. The page's keyboard edits the field it is open over and leaves the focus there, and its
+Done dispatches the Enter a player types, so no view has code for it. Only a press asks for a keyboard: A on a
+focused field, or the pad press that opens the nickname row.
 
 **Why.** Steam draws its floating keyboard only in Big Picture mode and on a Steam Deck. In desktop mode it
 declines, in a start from the Steam library as in one outside it; without Steam and in a browser there is
 none. In Big Picture mode from the library, as a non-Steam shortcut, it accepted and drew nothing, with a pad
 in the page's list (2026-12-30) as without one. Where it drew, the overlay was reported open 16 to 75 ms after
-the call (four calls of the app on one Windows machine), so 1 second is over ten times the slowest. The operator wants every text field of the game usable with a pad alone (2026-12-27), and a rule that
-sends such a player to a real keyboard breaks that. Steam's stays first where it draws, because it has the
-player's own layout and languages.
+the call (four calls of the app on one Windows machine), so 1 second is over ten times the slowest. The
+operator wants every text field of the game usable with a pad alone (2026-12-27), and a rule that sends such a
+player to a real keyboard breaks that. Steam's stays first where it draws, because it has the player's own
+layout and languages.
 
 **Rules out.** A text field that a pad can reach and cannot type in; a view with a typing path of its own for
-the pad; the page's keyboard taking the focus, or opening while Steam's overlay is open; an import of the store, the
-catalog or a shell module in `padKeyboard.ts`, which is written for pages that have none of them; a keyboard
-that opens because a field got the focus (Profile focuses Name as it opens); leaving a pad to the operating
-system's keyboard: Windows 11's touch keyboard has a pad layout the player must choose, and no Linux desktop
-was found to offer one a pad can work; and Steam's two other ways to a keyboard as a route for desktop mode:
-`showGamepadTextInput` answers `null` at once and draws nothing, and the address `steam://open/keyboard` draws
-nothing either once the app has started Steam's API, and gives the foreground to a window of Steam's, which
-the game did not always get back (2026-12-28 and 2026-12-30, from the library, the second with a pad held). The keyboard holds printable
-ASCII and the accented letters of French: a third language whose letters it lacks needs them added. It has no
-prediction, no language's own layout and no input method (Japanese, Chinese, Korean); Steam's keyboard has
-those where it draws. A Steam binding that reports no overlay (the published one, which macOS keeps) makes
-every drawn keyboard read as undrawn: both are up at the first request, and Steam is not asked again in that
-run. What would reopen this entry: Steam drawing its keyboard in desktop mode; a start in which the overlay is
-reported open later than 1 second after the call (a Steam Deck is not measured); a shipped system whose
-binding reports no overlay and whose Steam does draw; or a start from the game's own library entry in which
-Steam does otherwise than from the shortcut.
+the pad; the page's keyboard taking the focus, or opening while Steam's overlay is open; an import of the
+store, the catalog or a shell module in `padKeyboard.ts`, which is written for pages that have none of them; a
+keyboard that opens because a field got the focus (Profile focuses Name as it opens); leaving a pad to the
+operating system's keyboard: Windows 11's touch keyboard has a pad layout the player must choose, and no Linux
+desktop was found to offer one a pad can work; and Steam's two other ways to a keyboard as a route for desktop
+mode: `showGamepadTextInput` answers `null` at once and draws nothing, and the address `steam://open/keyboard`
+draws nothing either once the app has started Steam's API, and gives the foreground to a window of Steam's,
+which the game did not always get back (2026-12-28 and 2026-12-30, from the library, the second with a pad
+held). The keyboard holds printable ASCII and the accented letters of French: a third language whose letters
+it lacks needs them added. It has no prediction, no language's own layout and no input method (Japanese,
+Chinese, Korean); Steam's keyboard has those where it draws. A Steam binding that reports no overlay (the
+published one, which macOS keeps) makes every drawn keyboard read as undrawn: both are up at the first
+request, and Steam is not asked again in that run. What would reopen this entry: Steam drawing its keyboard in
+desktop mode; a start in which the overlay is reported open later than 1 second after the call (a Steam Deck
+is not measured); a shipped system whose binding reports no overlay and whose Steam does draw; or a start from
+the game's own library entry in which Steam does otherwise than from the shortcut.
 
 The measurements: `docs/local-play.md` section 2, "Steam's floating keyboard over the game's page".
 
