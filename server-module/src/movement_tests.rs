@@ -6154,6 +6154,58 @@ mod nh {
         );
     }
 
+    /// The starter a first join grants has the stats its species row's base stats derive, at
+    /// full HP, and its public row carries that species row's tier. The base stats are spaced so
+    /// that no two derive the same level-5 stat, whatever the IVs and nature.
+    #[test]
+    fn a_granted_starter_takes_its_stats_and_public_tier_from_the_species_row() {
+        let base = game_core::StatBlock {
+            hp: 40,
+            attack: 100,
+            defense: 200,
+            speed: 400,
+            sp_attack: 800,
+            sp_defense: 1600,
+        };
+        let fx = fixture();
+        let w = ih2_join_world(&fx);
+        let species = fx.table_keyed::<SpeciesRow, u32>("species_row", "id", |r| r.id);
+        assert_eq!(species.remove(crate::STARTER_SPECIES_ID), 1);
+        species.seed(&SpeciesRow {
+            id: crate::STARTER_SPECIES_ID,
+            base_hp: 40,
+            base_attack: 100,
+            base_defense: 200,
+            base_speed: 400,
+            base_sp_attack: 800,
+            base_sp_defense: 1600,
+            tier: 3,
+            ..species1()
+        });
+        assert_eq!(ih2_join(&fx, a(), T0), Ok(()), "the first join completes");
+
+        let monsters = w.monsters.rows();
+        let [m] = monsters.as_slice() else {
+            panic!("one monster is granted, got {}", monsters.len());
+        };
+        let inst = crate::marshal::monster_to_instance(m).expect("the granted row is valid");
+        let want = game_core::derive_stats(&base, &inst.ivs, &inst.evs, &inst.nature, inst.level);
+        assert_eq!(m.stat_hp, want.hp, "hp");
+        assert_eq!(m.stat_attack, want.attack, "attack");
+        assert_eq!(m.stat_defense, want.defense, "defense");
+        assert_eq!(m.stat_speed, want.speed, "speed");
+        assert_eq!(m.stat_sp_attack, want.sp_attack, "sp_attack");
+        assert_eq!(m.stat_sp_defense, want.sp_defense, "sp_defense");
+        assert_eq!(m.current_hp, want.hp, "granted at full HP");
+        let public: Vec<(u64, u8)> = w
+            .pubs
+            .rows()
+            .iter()
+            .map(|p| (p.monster_id, p.tier))
+            .collect();
+        assert_eq!(public, vec![(m.monster_id, 3)], "the public row's tier");
+    }
+
     /// An identity that already owns a party and holds the starter marker joins: no
     /// monster is granted, and `lead_level` is the level of its lowest-slot party
     /// monster. The lead (22, slot 1) has a higher id than the other party monster

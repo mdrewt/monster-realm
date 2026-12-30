@@ -45,31 +45,19 @@ fn convert_seam_round_trips() {
 
 // === M6b tests ===
 
-fn test_species() -> game_core::Species {
-    game_core::Species {
-        id: 1,
-        name: "Flameling".to_string(),
-        base_stats: StatBlock {
-            hp: 45,
-            attack: 49,
-            defense: 49,
-            speed: 65,
-            sp_attack: 65,
-            sp_defense: 45,
-        },
-        affinity: Affinity::Fire,
-        learnable_skill_ids: vec![1, 2],
-        ability: None,
-        // evolution-graph tier. 0 = a base, wild-catchable form.
-        tier: 0,
-    }
-}
+const TEST_BASE_STATS: StatBlock = StatBlock {
+    hp: 45,
+    attack: 49,
+    defense: 49,
+    speed: 65,
+    sp_attack: 65,
+    sp_defense: 45,
+};
 
 /// monster_from_instance flattens a MonsterInstance into the correct columns.
 #[test]
 fn monster_from_instance_flattens_correctly() {
-    let sp = test_species();
-    let inst = roll_starter(42, &sp);
+    let inst = roll_starter(42, 1, &TEST_BASE_STATS);
     let identity = Identity::from_byte_array([0u8; 32]);
     let m = monster_from_instance(identity, &inst, 0);
 
@@ -98,8 +86,7 @@ fn monster_from_instance_flattens_correctly() {
 /// The signature is `pub_from_monster(&Monster, tier: u8)`.
 #[test]
 fn pub_from_monster_omits_hidden_fields() {
-    let sp = test_species();
-    let inst = roll_starter(42, &sp);
+    let inst = roll_starter(42, 1, &TEST_BASE_STATS);
     let identity = Identity::from_byte_array([1u8; 32]);
     let m = monster_from_instance(identity, &inst, PARTY_SLOT_NONE);
     let p = pub_from_monster(&m, 0);
@@ -1518,31 +1505,31 @@ fn pub_from_monster_copies_last_care_at_ms_verbatim_qf3() {
 }
 
 // -------------------------------------------------------------------------
-// species_from_row carries the new tier column
+// base_stats_from_row — the species row's six base columns -> StatBlock
 // -------------------------------------------------------------------------
 
-/// `SpeciesRow.tier` marshals into `game_core::Species.tier`.
-///
-/// Kills: an impl that leaves `tier: 0` on the domain struct (which would make
-/// every tier-monotonicity check pass vacuously against real content).
+/// Each `base_*` column lands on the stat of its own name; six distinct values tell any swap.
 #[test]
-fn eg1_species_from_row_carries_tier() {
-    let mut row = m7b_test_species_row();
-    row.tier = 3;
-
-    let sp = species_from_row(&row).expect("a valid species row marshals");
+fn base_stats_from_row_maps_each_stat_column_to_its_own_stat() {
+    let row = SpeciesRow {
+        base_hp: 11,
+        base_attack: 22,
+        base_defense: 33,
+        base_speed: 44,
+        base_sp_attack: 55,
+        base_sp_defense: 66,
+        ..m7b_test_species_row()
+    };
     assert_eq!(
-        sp.tier, 3,
-        "TEETH(EG1-3): Species.tier must come from SpeciesRow.tier (3); \
-         kills a hardcoded 0"
-    );
-
-    let mut base = m7b_test_species_row();
-    base.tier = 0;
-    assert_eq!(
-        species_from_row(&base).expect("valid").tier,
-        0,
-        "a tier-0 base form marshals as 0 (kills a constant-3 impl)"
+        base_stats_from_row(&row),
+        StatBlock {
+            hp: 11,
+            attack: 22,
+            defense: 33,
+            speed: 44,
+            sp_attack: 55,
+            sp_defense: 66,
+        }
     );
 }
 

@@ -23,7 +23,7 @@
 //! lookup table or `match` ladder that agrees at the pinned boundaries but
 //! drifts from the constants anywhere else is caught.
 
-use crate::content::{EssenceRequirement, EvolutionPath, Species, TrustTier};
+use crate::content::{EssenceRequirement, EvolutionPath, TrustTier};
 use crate::evolution::{
     eligible_evolution_paths, evolve, nutrition_pct_from_ev_total, nutrition_pct_of,
     path_satisfied, quality_time_tier_of, trust_tier_of, unmet_requirement,
@@ -53,22 +53,15 @@ fn lv(n: u8) -> Level {
     Level::new(n).expect("fixture level must be in [1, 100]")
 }
 
-fn species(id: u32, hp: u16, other: u16) -> Species {
-    Species {
-        id,
-        name: format!("Species{id}"),
-        base_stats: StatBlock {
-            hp,
-            attack: other,
-            defense: other,
-            speed: other,
-            sp_attack: other,
-            sp_defense: other,
-        },
-        affinity: Affinity::Fire,
-        learnable_skill_ids: vec![],
-        ability: None,
-        tier: 0,
+/// Base stats of the species the evolve tests evolve into.
+fn target_base() -> StatBlock {
+    StatBlock {
+        hp: 80,
+        attack: 100,
+        defense: 100,
+        speed: 100,
+        sp_attack: 100,
+        sp_defense: 100,
     }
 }
 
@@ -933,10 +926,9 @@ fn eligible_evolution_paths_indices_address_the_input_slice() {
 /// carrying essence through verbatim (the clone-based transform's default).
 #[test]
 fn evolve_zeroes_every_essence_pool() {
-    let source = species(1, 45, 49);
-    let target = species(2, 80, 100);
+    let (source_id, target_id) = (1, 2);
     let seeded = monster(
-        source.id,
+        source_id,
         30,
         [11, 22, 33, 44, 55, 66, 77, 88],
         0,
@@ -949,7 +941,7 @@ fn evolve_zeroes_every_essence_pool() {
         "fixture sanity: all 8 pools start non-zero, so the assertion below is non-vacuous"
     );
 
-    let evolved = evolve(&seeded, &target);
+    let evolved = evolve(&seeded, target_id, &target_base());
 
     assert_eq!(
         evolved.essence, [0u32; 8],
@@ -963,11 +955,10 @@ fn evolve_zeroes_every_essence_pool() {
 /// kills: an over-eager reset that zeroes the history stats alongside essence.
 #[test]
 fn evolve_carries_trust_and_quality_time_verbatim() {
-    let source = species(1, 45, 49);
-    let target = species(2, 80, 100);
-    let seeded = monster(source.id, 30, [5; 8], 17, 3, 240, EVs::zero());
+    let (source_id, target_id) = (1, 2);
+    let seeded = monster(source_id, 30, [5; 8], 17, 3, 240, EVs::zero());
 
-    let evolved = evolve(&seeded, &target);
+    let evolved = evolve(&seeded, target_id, &target_base());
 
     assert_eq!(
         evolved.trust_favorable_count, 17,
@@ -987,10 +978,9 @@ fn evolve_carries_trust_and_quality_time_verbatim() {
 /// kills: any hidden RNG, wall-clock read, or global counter inside evolve.
 #[test]
 fn evolve_is_deterministic() {
-    let source = species(1, 45, 49);
-    let target = species(2, 80, 100);
+    let (source_id, target_id) = (1, 2);
     let m = monster(
-        source.id,
+        source_id,
         30,
         [1, 2, 3, 4, 5, 6, 7, 8],
         9,
@@ -999,8 +989,8 @@ fn evolve_is_deterministic() {
         EVs::zero(),
     );
     assert_eq!(
-        evolve(&m, &target),
-        evolve(&m, &target),
+        evolve(&m, target_id, &target_base()),
+        evolve(&m, target_id, &target_base()),
         "evolve must be byte-identical on repeated calls with the same input"
     );
 }

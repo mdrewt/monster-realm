@@ -412,7 +412,7 @@ fn no_wild_catch_is_evolution_eligible_on_the_spot() {
                     entry.species_id
                 )
             });
-            let caught = build_monster(0, sp, entry.max_level);
+            let caught = build_monster(0, sp.id, &sp.base_stats, entry.max_level);
             let mut eligible = eligible_evolution_paths(&caught, &edges);
             eligible.retain(|&i| {
                 let key = (table.zone_id, entry.species_id, edges[i].edge_id);

@@ -39,7 +39,7 @@ use crate::guards::{
     standing, standing_of_entity, validate_name,
 };
 use crate::marshal::{
-    apply_state, char_state, monster_from_instance, now_ms, pub_from_monster,
+    apply_state, base_stats_from_row, char_state, monster_from_instance, now_ms, pub_from_monster,
     table_from_encounter_row,
 };
 use crate::raising::accrue_quality_time;
@@ -57,8 +57,8 @@ use game_core::{
     effect_due_ms, effect_is_early, encounter_reveal, encounter_step_cost, future_slots,
     input_event, lock_allowance, npc_decide, roll_starter, spawn, stop_event, warp_step,
     ActionState, CharacterState, CostState, Countdown, DatedMove, Direction, EncounterHint,
-    EncounterTable, EventLedger, Millis, MoveEventKind, MoveInput, MoveKind, Mover, Slot,
-    StatBlock, TileMap, TilePos, HELD_TTL_MS, MAX_SLOT_LEAD_MS, STEP_MS,
+    EncounterTable, EventLedger, Millis, MoveEventKind, MoveInput, MoveKind, Mover, Slot, TileMap,
+    TilePos, HELD_TTL_MS, MAX_SLOT_LEAD_MS, STEP_MS,
 };
 use spacetimedb::{Identity, ReducerContext, ScheduleAt, Table};
 use std::sync::Mutex;
@@ -621,24 +621,8 @@ pub(crate) fn join_with_kit(
             log_reject("join_game", me, &e);
             return Err(e);
         };
-        let species_core = game_core::Species {
-            id: species.id,
-            name: species.name.clone(),
-            base_stats: StatBlock {
-                hp: species.base_hp,
-                attack: species.base_attack,
-                defense: species.base_defense,
-                speed: species.base_speed,
-                sp_attack: species.base_sp_attack,
-                sp_defense: species.base_sp_defense,
-            },
-            affinity: species.affinity,
-            learnable_skill_ids: species.learnable_skill_ids.clone(),
-            ability: None,
-            tier: species.tier,
-        };
         let seed: u32 = ctx.random();
-        let inst = roll_starter(seed, &species_core);
+        let inst = roll_starter(seed, species.id, &base_stats_from_row(&species));
         let row = monster_from_instance(me, &inst, 0); // party slot 0
         let inserted = ctx.db.monster().insert(row);
         // FRESH tier: creation site — the species row is in hand.

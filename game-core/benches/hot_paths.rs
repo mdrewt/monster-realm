@@ -104,10 +104,20 @@ fn main() {
         .iter()
         .find(|s| s.id == edge.to_species)
         .expect("the first evolution edge's to_species exists");
-    let evolver = build_monster(3, evolver_species, Level::new(50).expect("valid level"));
+    let evolver = build_monster(
+        3,
+        evolver_species.id,
+        &evolver_species.base_stats,
+        Level::new(50).expect("valid level"),
+    );
 
     let (base, ivs, evs, nature) = {
-        let m = build_monster(5, base_species, Level::new(50).expect("valid level"));
+        let m = build_monster(
+            5,
+            base_species.id,
+            &base_species.base_stats,
+            Level::new(50).expect("valid level"),
+        );
         (base_species.base_stats, m.ivs, m.evs, m.nature)
     };
     let stat_level = Level::new(50).expect("valid level");
@@ -136,8 +146,13 @@ fn main() {
         .find(|m| !m.pvp && m.map.width == 8 && m.map.height == 8)
         .expect("an 8x8 PvE battle map exists")
         .map;
-    let battler_stats =
-        build_monster(9, battler_species, Level::new(50).expect("valid level")).derived_stats;
+    let battler_stats = build_monster(
+        9,
+        battler_species.id,
+        &battler_species.base_stats,
+        Level::new(50).expect("valid level"),
+    )
+    .derived_stats;
     let battler_kit = UnitKit {
         species_id: battler.species_id,
         affinity: battler_species.affinity,
@@ -231,7 +246,13 @@ fn main() {
     });
 
     c.bench_function("evolve", |b| {
-        b.iter(|| evolve(black_box(&evolver), black_box(target_species)))
+        b.iter(|| {
+            evolve(
+                black_box(&evolver),
+                black_box(target_species.id),
+                black_box(&target_species.base_stats),
+            )
+        })
     });
 
     c.bench_function("map_for", |b| {

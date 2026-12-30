@@ -171,7 +171,12 @@ fn stance_row(stance: Stance) -> StanceRow {
 pub(crate) fn party_monster(owner: Identity, (id, species_id, slot, speed): Spec) -> Monster {
     let species = species_def(species_id);
     let seed = u32::try_from(id).expect("fixture monster ids are small");
-    let inst = game_core::build_monster(seed, &species, Level::new(5).expect("5 is a level"));
+    let inst = game_core::build_monster(
+        seed,
+        species.id,
+        &species.base_stats,
+        Level::new(5).expect("5 is a level"),
+    );
     let mut m = monster_from_instance(owner, &inst, slot);
     m.monster_id = id;
     m.stat_hp = 300;
@@ -1722,9 +1727,11 @@ fn pack_of_one_start_inserts_every_row_and_runs_the_chain_to_the_first_player_wi
     assert_eq!(wilds.len(), 1);
     let wu = &wilds[0];
     let car = sidecar(wr.species_id);
+    let wild_species = species_def(wr.species_id);
     let built = game_core::build_monster(
         wr.individuality_seed,
-        &species_def(wr.species_id),
+        wild_species.id,
+        &wild_species.base_stats,
         Level::new(wr.level).expect("a band level is a level"),
     );
     assert_eq!(
@@ -2006,7 +2013,8 @@ fn pack_of_two_start_seats_every_wild_in_the_anchor_side_b_bt12_2() {
             let species = species_def(wr.species_id);
             let built = game_core::build_monster(
                 wr.individuality_seed,
-                &species,
+                species.id,
+                &species.base_stats,
                 Level::new(wr.level).expect("a band level is a level"),
             );
             let want = game_core::BattleMonster {

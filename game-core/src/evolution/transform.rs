@@ -9,28 +9,31 @@
 //! evolution. Trust and Quality-Time are lifetime history and are carried verbatim,
 //! never reset.
 
-use crate::content::Species;
 use crate::monster::rules::derive_stats;
-use crate::monster::types::MonsterInstance;
+use crate::monster::types::{MonsterInstance, StatBlock};
 
-/// Evolve `monster` into `to_species`.
+/// Evolve `monster` into the species `to_species_id`, whose base stats are `base_stats`.
 ///
 /// Carries verbatim: `nickname`, `level`, `xp`, `ivs`, `nature`, `evs`,
 /// `party_slot`, and the three lifetime history stats
 /// (`trust_favorable_count`, `trust_unfavorable_count`,
 /// `quality_time_ticks_total`). Re-derives `derived_stats` from
-/// `to_species.base_stats` (not the source species' base stats). Clamps
+/// `base_stats` (the target's, not the source species'). Clamps
 /// `current_hp` to `new_derived.hp` — damage is preserved when the new max is
 /// higher, but current HP can never exceed the new max HP. Zeroes all 8
 /// essence pools.
 ///
 /// No re-roll of IVs, nature, or EVs.
 #[must_use]
-pub fn evolve(monster: &MonsterInstance, to_species: &Species) -> MonsterInstance {
+pub fn evolve(
+    monster: &MonsterInstance,
+    to_species_id: u32,
+    base_stats: &StatBlock,
+) -> MonsterInstance {
     // Re-derive from the TARGET base stats via the SSOT, carrying the monster's
     // individuality (no re-roll).
     let derived = derive_stats(
-        &to_species.base_stats,
+        base_stats,
         &monster.ivs,
         &monster.evs,
         &monster.nature,
@@ -40,7 +43,7 @@ pub fn evolve(monster: &MonsterInstance, to_species: &Species) -> MonsterInstanc
     // party_slot + the history stats) verbatim; only species, stats, and
     // clamped HP change.
     let mut out = monster.clone();
-    out.species_id = to_species.id;
+    out.species_id = to_species_id;
     out.derived_stats = derived;
     // Transformation, not a heal: preserve damage but never exceed the new max.
     out.current_hp = monster.current_hp.min(derived.hp);
@@ -58,15 +61,17 @@ pub fn evolve(monster: &MonsterInstance, to_species: &Species) -> MonsterInstanc
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::content::Species;
     use crate::monster::rules::{derive_stats, xp_for_level};
     use crate::monster::types::{
-        Affinity, EVs, IVs, Level, MonsterInstance, Nature, NatureKind, StatBlock, Xp,
+        EVs, IVs, Level, MonsterInstance, Nature, NatureKind, StatBlock, Xp,
     };
 
     // -----------------------------------------------------------------------
     // Fixture helpers
     // -----------------------------------------------------------------------
+
+    const SOURCE_ID: u32 = 1;
+    const TARGET_ID: u32 = 2;
 
     fn stat_block(hp: u16, other: u16) -> StatBlock {
         StatBlock {
@@ -79,28 +84,16 @@ mod tests {
         }
     }
 
-    fn species(id: u32, hp: u16, other: u16) -> Species {
-        Species {
-            id,
-            name: format!("Species{id}"),
-            base_stats: stat_block(hp, other),
-            affinity: Affinity::Fire,
-            learnable_skill_ids: vec![],
-            ability: None,
-            tier: 0,
-        }
-    }
-
     /// Build a fully specified `MonsterInstance` for evolve tests (Criterion 8).
     /// Uses DISTINCTIVE non-default values for every carried field.
-    fn distinctive_monster(source_species: &Species) -> MonsterInstance {
+    fn distinctive_monster(source_stats: &StatBlock) -> MonsterInstance {
         let ivs = IVs::new(10, 15, 20, 25, 5, 31).unwrap();
         let nature = Nature::new(NatureKind::Adamant);
         let evs = EVs::new(100, 50, 0, 0, 0, 0).unwrap();
         let level = Level::new(30).unwrap();
-        let derived_stats = derive_stats(&source_species.base_stats, &ivs, &evs, &nature, level);
+        let derived_stats = derive_stats(source_stats, &ivs, &evs, &nature, level);
         MonsterInstance {
-            species_id: source_species.id,
+            species_id: SOURCE_ID,
             nickname: Some("Ember".to_string()),
             level,
             xp: Xp::new(999),
@@ -128,14 +121,14 @@ mod tests {
     #[test]
     fn evolve_carries_all_individuality_and_rederives_from_target() {
         // kills: re-roll, carrying old derived_stats, dropping any carried field
-        let source_sp = species(1, 45, 49);
-        let target_sp = species(2, 80, 100); // different base stats
+        let source_stats = stat_block(45, 49);
+        let target_stats = stat_block(80, 100); // different base stats
 
-        let monster = distinctive_monster(&source_sp);
-        let result = evolve(&monster, &target_sp);
+        let monster = distinctive_monster(&source_stats);
+        let result = evolve(&monster, TARGET_ID, &target_stats);
 
         // species_id changes to the target
-        assert_eq!(result.species_id, target_sp.id, "species_id must be target");
+        assert_eq!(result.species_id, TARGET_ID, "species_id must be target");
 
         // ALL individuality fields carried verbatim
         assert_eq!(
@@ -158,7 +151,7 @@ mod tests {
 
         // derived_stats re-derived from TARGET base stats (not source)
         let expected_derived = derive_stats(
-            &target_sp.base_stats,
+            &target_stats,
             &monster.ivs,
             &monster.evs,
             &monster.nature,
@@ -187,16 +180,16 @@ mod tests {
     #[test]
     fn evolve_clamps_current_hp_when_target_hp_is_lower() {
         // kills: an impl that keeps old current_hp when the new max is lower
-        let source_sp = species(1, 200, 80); // very high HP base
-        let target_sp = species(2, 20, 80); // very low HP base
+        let source_stats = stat_block(200, 80); // very high HP base
+        let target_stats = stat_block(20, 80); // very low HP base
 
         let ivs = IVs::new(0, 0, 0, 0, 0, 0).unwrap();
         let nature = Nature::new(NatureKind::Hardy);
         let evs = EVs::zero();
         let level = Level::new(30).unwrap();
 
-        let source_derived = derive_stats(&source_sp.base_stats, &ivs, &evs, &nature, level);
-        let target_derived = derive_stats(&target_sp.base_stats, &ivs, &evs, &nature, level);
+        let source_derived = derive_stats(&source_stats, &ivs, &evs, &nature, level);
+        let target_derived = derive_stats(&target_stats, &ivs, &evs, &nature, level);
 
         // Verify the fixture is non-vacuous: source HP > target HP
         assert!(
@@ -207,7 +200,7 @@ mod tests {
         );
 
         let monster = MonsterInstance {
-            species_id: source_sp.id,
+            species_id: SOURCE_ID,
             nickname: None,
             level,
             xp: xp_for_level(level),
@@ -223,7 +216,7 @@ mod tests {
             party_slot: None,
         };
 
-        let result = evolve(&monster, &target_sp);
+        let result = evolve(&monster, TARGET_ID, &target_stats);
 
         // CLAMP: current_hp must be the new (lower) derived HP, not the old (higher) value
         assert_eq!(
@@ -251,16 +244,16 @@ mod tests {
     #[test]
     fn evolve_does_not_heal_damaged_monster_when_evolving_up() {
         // kills: an impl that sets current_hp = new derived HP unconditionally
-        let source_sp = species(1, 45, 49); // modest HP
-        let target_sp = species(2, 120, 49); // higher HP
+        let source_stats = stat_block(45, 49); // modest HP
+        let target_stats = stat_block(120, 49); // higher HP
 
         let ivs = IVs::new(15, 15, 15, 15, 15, 15).unwrap();
         let nature = Nature::new(NatureKind::Hardy);
         let evs = EVs::zero();
         let level = Level::new(30).unwrap();
 
-        let source_derived = derive_stats(&source_sp.base_stats, &ivs, &evs, &nature, level);
-        let target_derived = derive_stats(&target_sp.base_stats, &ivs, &evs, &nature, level);
+        let source_derived = derive_stats(&source_stats, &ivs, &evs, &nature, level);
+        let target_derived = derive_stats(&target_stats, &ivs, &evs, &nature, level);
 
         // Verify fixture: target HP must be higher than source HP
         assert!(
@@ -276,7 +269,7 @@ mod tests {
         );
 
         let monster = MonsterInstance {
-            species_id: source_sp.id,
+            species_id: SOURCE_ID,
             nickname: None,
             level,
             xp: xp_for_level(level),
@@ -292,7 +285,7 @@ mod tests {
             party_slot: None,
         };
 
-        let result = evolve(&monster, &target_sp);
+        let result = evolve(&monster, TARGET_ID, &target_stats);
 
         // Damage is preserved: current_hp == pre-evolve current_hp (not healed to full)
         assert_eq!(

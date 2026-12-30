@@ -4,9 +4,11 @@
 //! `build_monster` rolls: determinism, individuality and level postconditions.
 //!
 //! EARS criteria covered:
-//!   A1 — `build_monster` determinism: same (seed, species, level) → identical MonsterInstance.
+//!   A1 — `build_monster` determinism: same (seed, species id, base stats, level) → identical
+//!        MonsterInstance.
 //!   A2 — Exact-wild rebuild: IVs+nature from build_monster == roll_individuality(seed).
-//!   A3 — Backward-compat equivalence: build_monster(seed, sp, Level::new(5)) == roll_starter(seed, sp).
+//!   A3 — Backward-compat equivalence: build_monster(seed, id, stats, Level::new(5)) ==
+//!        roll_starter(seed, id, stats).
 //!   A4 — Full HP + correct xp + zero EVs + default bond + party_slot None.
 //!   A5 — Level-parameterised stat growth: higher level => >= HP.
 //!   A6 — validate_content rejects recruit_bonus > 1000; accepts 0 and 1000.
@@ -14,11 +16,10 @@
 //!
 //! Each test names the wrong implementation it kills.
 
-#[allow(unused_imports)]
-use crate::content::{validate_content, ItemDef, SkillDef, Species};
+use crate::content::{validate_content, ItemDef};
 use crate::monster::rolls::{build_monster, roll_individuality, roll_starter};
 use crate::monster::rules::{derive_stats, xp_for_level};
-use crate::monster::types::{Affinity, EVs, Level, StatBlock, StatKind};
+use crate::monster::types::{EVs, Level, StatBlock, StatKind};
 use crate::taming::rules::RECRUIT_BASE_RATE;
 
 use proptest::prelude::*;
@@ -31,24 +32,14 @@ fn level(v: u8) -> Level {
     Level::new(v).expect("valid level")
 }
 
-fn fixture_species(id: u32) -> Species {
-    Species {
-        id,
-        name: format!("Species{id}"),
-        base_stats: StatBlock {
-            hp: 45,
-            attack: 49,
-            defense: 49,
-            speed: 65,
-            sp_attack: 65,
-            sp_defense: 45,
-        },
-        affinity: Affinity::Fire,
-        learnable_skill_ids: vec![],
-        ability: None,
-        tier: 0,
-    }
-}
+const FIXTURE_STATS: StatBlock = StatBlock {
+    hp: 45,
+    attack: 49,
+    defense: 49,
+    speed: 65,
+    sp_attack: 65,
+    sp_defense: 45,
+};
 
 fn fixture_item(id: u32, recruit_bonus: u16) -> ItemDef {
     ItemDef {
@@ -67,18 +58,17 @@ fn fixture_item(id: u32, recruit_bonus: u16) -> ItemDef {
 
 // ---------------------------------------------------------------------------
 // CRITERION A1 — build_monster determinism
-// Same (seed, species, level) must always produce an identical MonsterInstance.
+// Same (seed, species id, base stats, level) must always produce an identical MonsterInstance.
 // ---------------------------------------------------------------------------
 
 /// Kills: an impl that uses system RNG, wall-clock, or any non-deterministic source.
 /// EARS A1: same inputs → identical output (no side-channel entropy).
 #[test]
 fn build_monster_deterministic_spot_checks() {
-    let sp = fixture_species(1);
     for seed in [0u32, 1, 42, 999, u32::MAX] {
         for lv in [1u8, 5, 50, 100] {
-            let a = build_monster(seed, &sp, level(lv));
-            let b = build_monster(seed, &sp, level(lv));
+            let a = build_monster(seed, 1, &FIXTURE_STATS, level(lv));
+            let b = build_monster(seed, 1, &FIXTURE_STATS, level(lv));
             assert_eq!(
                 a, b,
                 "build_monster must be deterministic; seed={seed}, level={lv}"
@@ -92,17 +82,16 @@ fn build_monster_deterministic_spot_checks() {
 proptest! {
     #[test]
     fn build_monster_deterministic_property(seed in any::<u32>()) {
-        let sp = fixture_species(7);
-        let a = build_monster(seed, &sp, level(5));
-        let b = build_monster(seed, &sp, level(5));
+        let a = build_monster(seed, 7, &FIXTURE_STATS, level(5));
+        let b = build_monster(seed, 7, &FIXTURE_STATS, level(5));
         prop_assert_eq!(a, b, "build_monster must be deterministic for seed={}", seed);
     }
 }
 
 // ---------------------------------------------------------------------------
 // CRITERION A2 — Exact-wild rebuild (the trust invariant)
-// build_monster(seed, sp, lvl).ivs == roll_individuality(seed).0
-// build_monster(seed, sp, lvl).nature == roll_individuality(seed).1
+// build_monster(seed, id, stats, lvl).ivs == roll_individuality(seed).0
+// build_monster(seed, id, stats, lvl).nature == roll_individuality(seed).1
 // This PROVES the recruited wild is the SAME individual that was fought.
 // ---------------------------------------------------------------------------
 
@@ -111,9 +100,8 @@ proptest! {
 /// EARS A2: the individuality embedded in build_monster == roll_individuality(seed).
 #[test]
 fn build_monster_ivs_match_roll_individuality_spot_checks() {
-    let sp = fixture_species(3);
     for seed in [0u32, 1, 42, 999, u32::MAX] {
-        let inst = build_monster(seed, &sp, level(5));
+        let inst = build_monster(seed, 3, &FIXTURE_STATS, level(5));
         let (expected_ivs, expected_nature) = roll_individuality(seed);
         assert_eq!(
             inst.ivs, expected_ivs,
@@ -132,8 +120,7 @@ fn build_monster_ivs_match_roll_individuality_spot_checks() {
 proptest! {
     #[test]
     fn build_monster_individuality_matches_roll_individuality(seed in any::<u32>()) {
-        let sp = fixture_species(2);
-        let inst = build_monster(seed, &sp, level(10));
+        let inst = build_monster(seed, 2, &FIXTURE_STATS, level(10));
         let (expected_ivs, expected_nature) = roll_individuality(seed);
         prop_assert_eq!(
             inst.ivs,
@@ -152,7 +139,7 @@ proptest! {
 
 // ---------------------------------------------------------------------------
 // CRITERION A3 — Backward-compat equivalence with roll_starter
-// build_monster(seed, sp, Level::new(5).unwrap()) == roll_starter(seed, sp)
+// build_monster(seed, id, stats, Level::new(5).unwrap()) == roll_starter(seed, id, stats)
 // for ALL seeds — proves the generalization preserves M7 behavior exactly.
 // ---------------------------------------------------------------------------
 
@@ -161,13 +148,13 @@ proptest! {
 /// EARS A3: build_monster at level 5 is IDENTICAL to roll_starter.
 #[test]
 fn build_monster_at_level_5_equals_roll_starter_spot_checks() {
-    let sp = fixture_species(1);
     for seed in [0u32, 1, 42, 100, 999, u32::MAX] {
-        let from_build = build_monster(seed, &sp, Level::new(5).unwrap());
-        let from_starter = roll_starter(seed, &sp);
+        let from_build = build_monster(seed, 1, &FIXTURE_STATS, Level::new(5).unwrap());
+        let from_starter = roll_starter(seed, 1, &FIXTURE_STATS);
         assert_eq!(
             from_build, from_starter,
-            "build_monster(seed, sp, Level::new(5)) must equal roll_starter(seed, sp); seed={seed}"
+            "build_monster(seed, id, stats, Level::new(5)) must equal \
+             roll_starter(seed, id, stats); seed={seed}"
         );
     }
 }
@@ -177,13 +164,13 @@ fn build_monster_at_level_5_equals_roll_starter_spot_checks() {
 proptest! {
     #[test]
     fn build_monster_at_level_5_equals_roll_starter_property(seed in any::<u32>()) {
-        let sp = fixture_species(1);
-        let from_build = build_monster(seed, &sp, Level::new(5).unwrap());
-        let from_starter = roll_starter(seed, &sp);
+        let from_build = build_monster(seed, 1, &FIXTURE_STATS, Level::new(5).unwrap());
+        let from_starter = roll_starter(seed, 1, &FIXTURE_STATS);
         prop_assert_eq!(
             from_build,
             from_starter,
-            "build_monster(seed, sp, Level::new(5)) must equal roll_starter(seed, sp) for seed={}",
+            "build_monster(seed, id, stats, Level::new(5)) must equal \
+             roll_starter(seed, id, stats) for seed={}",
             seed
         );
     }
@@ -201,10 +188,9 @@ proptest! {
 /// EARS A4: all five postconditions hold at levels 1, 5, 50, 100.
 #[test]
 fn build_monster_postconditions_across_levels() {
-    let sp = fixture_species(1);
     for lv in [1u8, 5, 50, 100] {
         let l = level(lv);
-        let inst = build_monster(42, &sp, l);
+        let inst = build_monster(42, 1, &FIXTURE_STATS, l);
 
         // current_hp must equal derived HP (full HP on grant).
         assert_eq!(
@@ -259,9 +245,8 @@ fn build_monster_postconditions_across_levels() {
 /// of xp_for_level(level) (correct — places at the START of the target level).
 #[test]
 fn build_monster_xp_reflects_level_not_zero() {
-    let sp = fixture_species(1);
     // level 50: xp_for_level(50) = 125000; a monster with xp=0 would be level 1.
-    let inst = build_monster(0, &sp, level(50));
+    let inst = build_monster(0, 1, &FIXTURE_STATS, level(50));
     let expected_xp = xp_for_level(level(50));
     assert_ne!(
         inst.xp.value(),
@@ -288,11 +273,10 @@ fn build_monster_xp_reflects_level_not_zero() {
 /// EARS A5: HP at level 50 must be >= HP at level 5 for the same seed.
 #[test]
 fn build_monster_higher_level_yields_at_least_as_much_hp() {
-    let sp = fixture_species(1);
     let seed = 77u32;
     // Use level bounds we know are valid.
-    let low = build_monster(seed, &sp, level(5));
-    let high = build_monster(seed, &sp, level(50));
+    let low = build_monster(seed, 1, &FIXTURE_STATS, level(5));
+    let high = build_monster(seed, 1, &FIXTURE_STATS, level(50));
 
     assert!(
         high.derived_stats.hp >= low.derived_stats.hp,
@@ -315,14 +299,13 @@ fn build_monster_higher_level_yields_at_least_as_much_hp() {
 /// EARS A5: derived_stats in the returned instance matches derive_stats(..., level).
 #[test]
 fn build_monster_derived_stats_match_expected_formula() {
-    let sp = fixture_species(1);
     // Choose a seed and level; verify stats match calling derive_stats directly.
     let seed = 13u32;
     let l = level(50);
-    let inst = build_monster(seed, &sp, l);
+    let inst = build_monster(seed, 1, &FIXTURE_STATS, l);
     let (expected_ivs, expected_nature) = roll_individuality(seed);
     let expected_stats = derive_stats(
-        &sp.base_stats,
+        &FIXTURE_STATS,
         &expected_ivs,
         &EVs::zero(),
         &expected_nature,
@@ -343,11 +326,10 @@ proptest! {
         seed in any::<u32>(),
         lv in 1u8..=100u8,
     ) {
-        let sp = fixture_species(1);
         let l = Level::new(lv).unwrap();
-        let inst = build_monster(seed, &sp, l);
+        let inst = build_monster(seed, 1, &FIXTURE_STATS, l);
         let (ivs, nature) = roll_individuality(seed);
-        let expected = derive_stats(&sp.base_stats, &ivs, &EVs::zero(), &nature, l);
+        let expected = derive_stats(&FIXTURE_STATS, &ivs, &EVs::zero(), &nature, l);
         prop_assert_eq!(
             inst.derived_stats,
             expected,

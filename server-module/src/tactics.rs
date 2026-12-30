@@ -1555,7 +1555,7 @@ fn materialize(
     for w in &wild_rows {
         let species = content.species(w.species_id)?;
         let level = Level::new(w.level)?;
-        let inst = build_monster(w.individuality_seed, species, level);
+        let inst = build_monster(w.individuality_seed, species.id, &species.base_stats, level);
         let kit = content.unit_kit(w.species_id, w.level, inst.derived_stats)?;
         let stance = content.kit(w.species_id)?.stance;
         let pos = wild_spawn(map, w.wild_index).ok_or_else(|| {
@@ -2139,7 +2139,7 @@ fn wild_anchor_monster(
     seed: u32,
 ) -> Result<BattleMonster, String> {
     let species = content.species(species_id)?;
-    let built = build_monster(seed, species, Level::new(level)?);
+    let built = build_monster(seed, species.id, &species.base_stats, Level::new(level)?);
     Ok(BattleMonster {
         species_id,
         affinity: species.affinity,
