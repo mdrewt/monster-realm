@@ -1723,8 +1723,8 @@ asked nothing and holds no pad. There, and where the shell answers `unavailable`
 keyboard opens over the field (`ui/padKeyboard.ts`, whose instance in the game is `shell/padTyping.ts`
 `padKeyboard`); `busy` opens none, because the shell's may still be drawn. Steam can accept a request
 and draw nothing, so the Electron app answers `unavailable` once a second has passed with no overlay
-reported open, and then at once until one is (`desktop/electron/src/steamKeyboard.ts`). While it is open every
-edge of the pad is its own and none routes. The focus stays in the field: a key edits the value at
+reported open, and then at once until one is (`desktop/electron/src/steamKeyboard.ts`). While the page's
+own keyboard is open every edge of the pad is its own and none routes. The focus stays in the field: a key edits the value at
 the selection and dispatches `input`, Done closes the keyboard and dispatches the `keydown` of
 Enter, and B closes it. It closes by itself, with the text kept, once the field is gone, hidden,
 read-only or disabled, or has lost the focus of a window that has it. Every close lets go of the

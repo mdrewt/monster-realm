@@ -798,13 +798,13 @@ The app's window filled the screen, 3440 by 1440. The script asked through the b
 What tells the two starts apart in the app is the overlay's report, so a request Steam accepts is
 given 1 second for it (`KEYBOARD_DRAWN_WAIT_MS` in `desktop/electron/src/steamKeyboard.ts`): with no
 overlay reported open by then, the page's own keyboard opens. The app of these starts has no such
-wait and held the request for up to 120 s: in `r01-bigpicture` and in the first try the game's window
-was closed, and the launcher's request was answered `busy` with nothing drawn. In `r01-bigpicture` the first call's promise was
-still unsettled after the overlay had closed, and rejected with "Panic in async function" as the
-second call was made. What makes the difference between the two starts is not established. The
-library entry is a non-Steam shortcut whose program starts Steam's API as app 480, which the game's
-own entry will not be. A pad in the page's list makes no difference ("The operator's second
-sitting", below).
+wait and held the request for up to 120 s: in `r01-bigpicture` and in the first try the game's
+window was closed, and the launcher's request was answered `busy` with nothing drawn. In
+`r01-bigpicture` the first call's promise was still unsettled after the overlay had closed, and
+rejected with "Panic in async function" as the second call was made. What makes the difference
+between the two starts is not established. The library entry is a non-Steam shortcut whose program
+starts Steam's API as app 480, which the game's own entry will not be. A pad in the page's list
+makes no difference ("The operator's second sitting", below).
 
 **The window that asked goes while Steam's keyboard is up** (`r01-bigpicture-outside`,
 `r02-bigpicture-outside`). The game's window was closed 2.7 s after the keyboard was asked for. The
@@ -841,7 +841,6 @@ and its Enter closes it ("The operator's second sitting", next).
 
 - A pad's A that makes Steam draw its keyboard: in the starts whose page listed a pad Steam drew none.
 - A start from the game's own library entry.
-
 
 ### The overlay's state: five designs scored
 
@@ -964,11 +963,11 @@ One press is one move: a held direction does not repeat.
 In the launcher and in the game a pad types in any text field, so a first world needs no keyboard. A
 on the field asks Steam for its keyboard, and where Steam declines or is absent the page opens its
 own (`client/src/ui/padKeyboard.ts`), in a browser and in the Tauri app too. Steam can also accept
-and draw nothing, as in Big Picture mode from the library ("Big Picture mode from the library",
-above): the page's own keyboard then opens 1 second after the press. From then on it opens at once,
-until Steam's overlay has been open. Each page asks for its own fields, and the app holds one
-request at a time for both. Once Steam's keyboard has gone the launcher acts on nothing for 30
-reads, so that the B that closed it is not the launcher's Escape. The page's own keyboard:
+and draw nothing ("Big Picture mode from the library", above): the page's own keyboard then opens 1
+second after the request. From then on it opens at once, until Steam's overlay has been open. Each
+page asks for its own fields, and the app holds one request at a time for both. Once Steam's
+keyboard has gone the launcher acts on nothing for 30 reads, so that the B that closed it is not the
+launcher's Escape. The page's own keyboard:
 
 | On the pad, on the page's own keyboard | What happens |
 | --- | --- |

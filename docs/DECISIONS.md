@@ -2882,22 +2882,23 @@ overlay does, which Steam reports open when it draws the keyboard. So a request 
 reported open within 1 second ends there, and the page's own keyboard opens
 (`desktop/electron/src/steamKeyboard.ts`). Until the overlay is next reported open the app then answers both
 windows without asking Steam, so the wait is paid once. While the overlay is open, and while a request is
-pending, the page opens none, because Steam's may be up. A keyboard Steam draws after the wait is the one case
-of two: Steam's is drawn over the page's own, the open overlay holds the pad, both type into the same field,
-and a new request opens nothing until Steam's has closed, after which Steam is asked again. The first key
-Steam's types reads to the page as an overlay that has gone, so a pad the page still sees works the page's
-keyboard from then on. The page's keyboard edits the field it is open over and leaves the focus there, and its
-Done dispatches the Enter a player types, so no view has code for it. Only a press asks for a keyboard: A on a
-focused field, or the pad press that opens the nickname row.
+pending, the page opens none, because Steam's may be up. Two are up in two cases: under a binding that reports
+no overlay (below), and when Steam draws its keyboard after the wait. Steam's is then drawn over the page's
+own and types into the same field. The open overlay holds the pad until Steam's first key, which the page
+reads as the overlay gone; from then on a pad the page still sees works the page's own keyboard too. A new
+request opens nothing until Steam's has closed, and after that Steam is asked again. The page's keyboard edits
+the field it is open over and leaves the focus there, and its Done dispatches the Enter a player types, so no
+view has code for it. Only a press asks for a keyboard: A on a focused field, or the pad press that opens the
+nickname row.
 
 **Why.** Steam draws its floating keyboard only in Big Picture mode and on a Steam Deck. In desktop mode it
 declines, in a start from the Steam library as in one outside it; without Steam and in a browser there is
 none. In Big Picture mode from the library, as a non-Steam shortcut, it accepted and drew nothing, with a pad
 in the page's list (2026-12-30) as without one. Where it drew, the overlay was reported open 16 to 75 ms after
-the call (four calls of the app on one Windows machine), so 1 second is over ten times the slowest. The
-operator wants every text field of the game usable with a pad alone (2026-12-27), and a rule that sends such a
-player to a real keyboard breaks that. Steam's stays first where it draws, because it has the player's own
-layout and languages.
+the call (four calls of the app; 4 to 79 ms over the 335 of the probes, on the same Windows machine), so 1
+second is over ten times the slowest. The operator wants every text field of the game usable with a pad alone
+(2026-12-27), and a rule that sends such a player to a real keyboard breaks that. Steam's stays first where it
+draws, because it has the player's own layout and languages.
 
 **Rules out.** A text field that a pad can reach and cannot type in; a view with a typing path of its own for
 the pad; the page's keyboard taking the focus, or opening while Steam's overlay is open; an import of the

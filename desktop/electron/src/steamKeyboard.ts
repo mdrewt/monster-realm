@@ -14,10 +14,11 @@ import type { KeyboardAnswer } from '../../../client/src/platform/keyboard';
 import type { SteamClient } from './steam';
 
 /** How long after a call Steam accepted the overlay may take to be reported open; with no report by
- *  then Steam has drawn nothing. A drawn keyboard's report came 16, 44, 65 and 75 ms after the call
- *  (four calls on one Windows machine; no Steam Deck was measured). A binding that reports no
- *  overlay (the published one, which macOS keeps) makes a drawn keyboard read as undrawn, and Steam
- *  is then asked once in a run; the project's own build reports it (../steamworks). */
+ *  then Steam has drawn nothing. A drawn keyboard's report came 16, 44, 65 and 75 ms after the app's
+ *  four calls, and 4 to 79 ms after the probes' 335 (docs/local-play.md section 2; one Windows
+ *  machine, no Steam Deck). A binding that reports no overlay (the published one, which macOS keeps)
+ *  makes a drawn keyboard read as undrawn, and Steam is then asked once in a run; the project's own
+ *  build reports it (../steamworks). */
 export const KEYBOARD_DRAWN_WAIT_MS = 1_000;
 
 /** How long a request may stay pending under an open overlay with no answer of Steam's. It is there
