@@ -205,8 +205,9 @@ export const controlsScreen: ScreenAdapter<null, ControlsState, ControlsScreenVi
     }
 
     if (base.confirm !== null) {
-      if (btn.button === 'B')
-        return done('consumed', btn.repeat ? base : { ...base, confirm: null });
+      // Two answers: a held button neither moves between them nor gives one.
+      if (btn.repeat) return done('consumed');
+      if (btn.button === 'B') return done('consumed', { ...base, confirm: null });
       if (btn.button !== 'Up' && btn.button !== 'Down' && btn.button !== 'A') {
         return done('consumed');
       }

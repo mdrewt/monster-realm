@@ -74,6 +74,7 @@ import {
   bindings,
   held,
   inputRouter,
+  installPointerRelease,
   keyboard,
   navHeldCodes,
   noteInputSource,
@@ -81,6 +82,7 @@ import {
   pad,
   padBindings,
   releaseAllInput,
+  releaseHeldInput,
   releaseNavHeld,
 } from './inputState';
 import { worldPort } from './interact';
@@ -348,8 +350,11 @@ const pressEdges = (
   return true;
 };
 
-// One pointer press: the button's down and up edges.
+// One pointer press: the button's down and up edges. None while the shell's overlay is open: a press
+// that reaches the page closes it first, so this one is of a touch that began before it opened, and
+// that `pollPad` lets go on its next frame.
 export const pointerPress = (button: VButton): void => {
+  if (overlayOpen()) return;
   const routed = pressEdges([
     { button, down: true },
     { button, down: false },
@@ -456,6 +461,7 @@ const onKeyDown = (e: KeyboardEvent): void => {
   // (before the menu and the router) so they work under any overlay.
   if (accel === 'F9') {
     downloadBugBundle();
+    noteNavHeld(e.code);
     e.preventDefault();
     return;
   }
@@ -463,6 +469,7 @@ const onKeyDown = (e: KeyboardEvent): void => {
     // Only preventDefault when the overlay is actually visible (non-blocking otherwise).
     if (errorOverlayView?.visible) {
       dismissErrorToast();
+      noteNavHeld(e.code);
       e.preventDefault();
     }
     return;
@@ -476,6 +483,7 @@ const onKeyDown = (e: KeyboardEvent): void => {
     e.target === document.activeElement
   ) {
     stopTyping(e.target);
+    noteNavHeld(e.code);
     e.preventDefault();
     e.stopPropagation();
     return;
@@ -510,6 +518,7 @@ const onKeyDown = (e: KeyboardEvent): void => {
   }
   // An accelerator (ctl-11a): the router decides it over the stack.
   if (accel !== undefined) {
+    noteNavHeld(e.code);
     e.preventDefault();
     runAccel(accel);
     return;
@@ -697,18 +706,21 @@ const padGate = createPadGate([
 ]);
 
 // The game's window gained the focus. A window that is covered or minimised runs no frames, so no
-// poll saw what the pad did meanwhile: in the desktop shell everything held is let go, as when the
-// focus is lost, and a button down now acts only once released and pressed again. In a browser
-// nothing happens.
+// poll saw what the pad did meanwhile: in the desktop shell every button and key held is let go, as
+// when the focus is lost, and a button down now acts only once released and pressed again. A touch
+// goes on: it may be the one that brought the window to the front. In a browser nothing happens.
 export const padWindowFocused = (): void => {
-  if (DESKTOP_SHELL) releaseOnFocusLoss();
+  if (!DESKTOP_SHELL) return;
+  releaseHeldInput();
+  releaseIfLetGo();
 };
 
 // The pad's turn in each animation frame. The page's own keyboard looks after itself first, whoever
 // holds the pad: a field that can take no typing closes it. The gate is asked before anything reads
 // the pad for a press: on the frame it first says the pad is elsewhere everything held is let go and
 // the owed release is sent, and on each later such frame the pad alone is read and let go, so
-// nothing pressed meanwhile routes, types, works the terminal or feeds a capture. Otherwise one part
+// nothing pressed meanwhile routes, types, works the terminal or feeds a capture (and the touch on
+// the screen too while the overlay is open, which can open after another reason began). Otherwise one part
 // takes the turn: the frame that finds the session terminal's phase changed lets go, a terminal that
 // is up is worked by the pad, the page's own keyboard while open is, a waiting Pad cell of Controls
 // is fed, and otherwise the pad plays the game.
@@ -716,8 +728,12 @@ export const pollPad = (): void => {
   padKeyboard.check();
   const gate = padGate.read();
   if (gate.elsewhere) {
-    if (gate.began) releaseOnFocusLoss();
-    else letGoOfPad();
+    if (gate.began) {
+      releaseOnFocusLoss();
+    } else {
+      letGoOfPad();
+      if (overlayOpen()) pointerSource?.letGo();
+    }
     return;
   }
   const phase = terminalPhase();
@@ -750,9 +766,10 @@ export function mountWorldCanvas(el: HTMLElement | null): void {
 }
 
 /** Mount the pointer source `main()` builds over the game screen: a key or pad press clears its
- *  hover mark. */
+ *  hover mark, and letting go of everything held (`releaseAllInput`) ends its touch. */
 export function mountPointerSource(source: PointerSource): void {
   pointerSource = source;
+  installPointerRelease(() => source.letGo());
 }
 
 /** Mount the world prompt's painter `main()` builds: a routed pointer press repaints the world
