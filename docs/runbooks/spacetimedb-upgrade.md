@@ -10,7 +10,7 @@ versions move in lockstep").
 |---|---|
 | Rust `spacetimedb` crate | root `Cargo.toml` (`[workspace.dependencies]`, `spacetimedb = { version = "=<ver>", features = ["unstable"] }`: the pin is exact because cargo uses a `[patch]` entry only when its version matches) |
 | The two patched crates, `spacetimedb` and `spacetimedb-bindings-sys` | `vendor/`: the crates.io packages at the pinned version, `native-host.patch` and `PRISTINE.sha256`, wired by the root `[patch.crates-io]` (re-vendored by "Re-vendor the two patched crates" below) |
-| CLI/host used by CI and nightly | `scripts/ci-tools.sh`: `SPACETIME_VERSION` and `SPACETIME_SHA256` (the sha256 of that release's `spacetime-x86_64-unknown-linux-gnu.tar.gz`); both workflows install from it through `.github/actions/tools` |
+| CLI/host used by CI and nightly | `scripts/ci-tools.sh`: `SPACETIME_VERSION`, `SPACETIME_SHA256` (the sha256 of that release's `spacetime-x86_64-unknown-linux-gnu.tar.gz`) and `SPACETIME_WINDOWS_SHA256` (of its `spacetime-x86_64-pc-windows-msvc.zip`, which the `windows-host` job runs); both workflows install from it through `.github/actions/tools` |
 | Local CLI | `spacetime version install <ver>` then `spacetime version use <ver>`; check with `spacetime --version` |
 | Generated TypeScript bindings | `client/src/module_bindings/` (regenerated, never hand-edited) |
 
@@ -38,8 +38,9 @@ lockstep hop until the SDK ages.
    `bindings-drift` eval compares the committed bindings with a fresh
    `spacetime generate` from the CLI on PATH, so the CLI, CI pins and bindings must
    agree.
-4. **Move the CI pin** (`SPACETIME_VERSION` and `SPACETIME_SHA256` in
-   `scripts/ci-tools.sh`) to the same version, in the same commit.
+4. **Move the CI pin** (`SPACETIME_VERSION`, `SPACETIME_SHA256` and
+   `SPACETIME_WINDOWS_SHA256` in `scripts/ci-tools.sh`) to the same version, in the same
+   commit.
 5. **Run `just ci`.** The schema and type snapshot evals
    (`battle-schema-snapshot`, `spacetime-type-snapshot`) compare Rust source, not the
    encoded schema, so they will not see encoding changes; step 6 covers that.

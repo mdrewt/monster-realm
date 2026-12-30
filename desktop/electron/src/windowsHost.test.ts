@@ -77,7 +77,7 @@ const COMMAND_MS = 60_000;
 const POLL_MS = 100;
 /** When a child this suite started ends by itself, should the suite die before it. */
 const SELF_EXIT_MS = TEST_MS + HOOK_MS;
-/** How often a process that is there is asked about before its identity counts as unknown. */
+/** How many queries about a process that is there may fail before the failure is told. */
 const IDENTIFY_TRIES = 6;
 
 interface Child {
@@ -128,13 +128,19 @@ function isAlive(pid: number): boolean {
   }
 }
 
-/** The identity of `pid`, asked again while the process is there: a cold query may time out. */
+/** The identity of `pid`, or `undefined` when there is no such process. A query that fails is asked
+ *  again, as a cold one may time out; rejects as the last one did when every one failed. */
 async function identified(pid: number): Promise<ProcessIdentity | undefined> {
-  for (let tries = 0; tries < IDENTIFY_TRIES && isAlive(pid); tries++) {
-    const identity = await identifyProcess(pid);
-    if (identity !== undefined) return identity;
+  let failure: unknown;
+  for (let tries = 0; tries < IDENTIFY_TRIES; tries++) {
+    if (!isAlive(pid)) return undefined;
+    try {
+      return await identifyProcess(pid);
+    } catch (error) {
+      failure = error;
+    }
   }
-  return undefined;
+  throw failure;
 }
 
 const sha256Of = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
@@ -467,8 +473,10 @@ describe.skipIf(process.platform !== 'win32')('a world host on Windows', () => {
   }
 
   /** End the hosts this test's worlds left: those their files name, and only while the process is
-   *  this suite's host binary. */
+   *  this suite's host binary. One that cannot be identified is not signalled; it is told of once
+   *  the others have ended. */
   async function stopLeftHosts(): Promise<void> {
+    const failures: unknown[] = [];
     for (const { dir, data } of worlds.splice(0)) {
       const textOf = (path: string): string => (existsSync(path) ? readFileSync(path, 'utf8') : '');
       const pids = new Set([
@@ -477,15 +485,22 @@ describe.skipIf(process.platform !== 'win32')('a world host on Windows', () => {
       ]);
       for (const pid of pids) {
         if (pid === undefined || !Number.isInteger(pid) || pid < 1) continue;
-        const executable = (await identified(pid))?.executable;
-        if (executable === undefined) continue;
-        if (resolve(executable).toLowerCase() !== HOST_BINARY.toLowerCase()) continue;
-        process.kill(pid, 'SIGKILL');
-        await until(
-          () => `the left host ${pid} ends`,
-          () => (isAlive(pid) ? undefined : true),
-        );
+        try {
+          const executable = (await identified(pid))?.executable;
+          if (executable === undefined) continue;
+          if (resolve(executable).toLowerCase() !== HOST_BINARY.toLowerCase()) continue;
+          process.kill(pid, 'SIGKILL');
+          await until(
+            () => `the left host ${pid} ends`,
+            () => (isAlive(pid) ? undefined : true),
+          );
+        } catch (error) {
+          failures.push(error);
+        }
       }
+    }
+    if (failures.length > 0) {
+      throw new Error(`hosts may be left running: ${failures.map(String).join('; ')}`);
     }
   }
 

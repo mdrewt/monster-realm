@@ -28,7 +28,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { copyFile, lstat, mkdir, open, readdir, rename, rm } from 'node:fs/promises';
-import { dirname, join, win32 } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { AccessRule, WorldSummary } from '../../launcher/src/bridge';
 import {
   CHROMIUM_RESTRICTED,
@@ -37,6 +37,7 @@ import {
   nodePorts,
   type OpenSteps,
   parseWorld,
+  systemTool,
   textOf,
   type World,
   WorldRefusal,
@@ -374,12 +375,6 @@ const OWNER_TOKEN: KeptFile = {
   maxBytes: 8192,
 };
 const SID = /S-1-\d+(?:-\d+)+/;
-
-/** A Windows system tool by its full path, so nothing on the search path stands in for it. */
-function systemTool(name: string): string {
-  const root = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? 'C:\\Windows';
-  return win32.join(root, 'System32', `${name}.exe`);
-}
 
 /** The refusal of a kept file that is there and cannot be used. */
 export function keptFileRefusal(file: KeptFile, why: string): WorldRefusal {
