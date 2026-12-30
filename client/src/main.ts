@@ -643,7 +643,7 @@ async function main(): Promise<void> {
     // The menu view only paints and forwards clicks; keys reach the menu through the router.
     mountViews({ menuView: new MenuViewClass({ onInput: handleMenuPointer }) });
     // The guest-claim prompt (Profile's Account section). Its actions drive the pure claimModel;
-    // the AUTHORITATIVE join veto lives in connection.ts's onApplied (G18), so these are UI-only.
+    // the AUTHORITATIVE join veto is decideJoin's (net/joinGate.ts), so these are UI-only.
     const claimHandlers: ClaimViewHandlers = {
       onSignIn: () => void dispatch({ kind: 'claimSignIn' }),
       onJoin: () => void dispatch({ kind: 'claimJoin' }),

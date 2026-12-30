@@ -47,6 +47,7 @@ import {
   shellAccountOutcome,
 } from './credentialDecision';
 import { type SendLogger, wrapReducerLogging } from './devLog';
+import { decideJoin, type JoinStep, needsAccount } from './joinGate';
 import { createOidcClient, type OidcClient } from './oidc';
 import {
   checkContent,
@@ -222,7 +223,8 @@ export interface ConnectionOptions {
   readonly onProtocolMismatch: (side: ProtocolMismatch) => void;
   /** The server admits no player without an account (the official server). An anonymous build
    *  then sends no joinGame. Absent or false, the connection learns the same from the first join
-   *  the server refuses for ownership, and withholds every anonymous join after it. */
+   *  the server refuses for ownership, and withholds every anonymous join after it; a `local` or
+   *  `private` world's refusal teaches it nothing. */
   readonly accountRequired?: boolean;
   /** An anonymous build's join was withheld because the server needs an account. Called on each
    *  such applied snapshot, just before `onReady` / `onReconnect`. */
@@ -278,8 +280,9 @@ export interface Connection {
 const ERR_OWNERSHIP_REQUIRED = 'ownership required';
 
 /** R-rb-128-E1: re-join only on the PendingDeletion -> Active edge. An undefined `prev` (initial
- *  snapshot, post-reset) is onApplied's join. The claim-code veto is onApplied's; it scopes it to
- *  account builds, and only account builds ever carry an account row. */
+ *  snapshot, post-reset) is the applied snapshot's join (`decideJoin`, joinGate.ts). The claim-code
+ *  veto is the same as there; `decideJoin` scopes it to account builds, and only account builds
+ *  ever carry an account row. */
 export function shouldRejoinAfterAccountChange(
   prevStatus: string | undefined,
   nextStatus: string,
@@ -409,7 +412,7 @@ export function connect(opts: ConnectionOptions): Connection {
   // The session terminal state the registry-external overlay reads through sessionState().
   let sessionMode: SessionState = 'hidden';
   // Whether the server admits no player without an account: what the caller said, what the
-  // first ownership refusal of this page taught, or that the desktop shell signs this connection
+  // first ownership refusal of this page taught (never a world's), or that the shell signs it
   // in (it then has no anonymous play, whatever the caller said). It only ever turns on. While it
   // is on an anonymous build sends no joinGame, and a sign-in starts with no claim code.
   let accountRequired = opts.accountRequired === true || opts.signIn === 'shell';
@@ -1084,9 +1087,7 @@ export function connect(opts: ConnectionOptions): Connection {
         // Proxy JSON-stringifies reducer args to the onSend sink, and `code` is a bearer
         // secret (whoever holds it can steal this guest's progress). joinGame's `{name}` is
         // an empty string; a claim code is a secret (AUTH-57 spirit; the G21
-        // scanner can't see this indirect sink — its own residual R4). Assigned first so the
-        // `.reducers.completeGuestClaim({ code })` call stays contiguous (biome breaks a short
-        // receiver's method chain otherwise) — G18 pins that exact needle.
+        // scanner can't see this indirect sink — its own residual R4).
         pendingClaim = c.reducers.completeGuestClaim({ code });
       } catch (err) {
         console.error('[claim] complete_guest_claim threw', err);
@@ -1102,6 +1103,26 @@ export function connect(opts: ConnectionOptions): Connection {
         )
         .catch((err) => console.error('[claim] result handler error', err));
       return code;
+    };
+    // The join gate put the stored claim first. AUTH-53: re-issue complete_guest_claim on THIS
+    // connection's first applied snapshot once the own account row is there — a pre-drop promise
+    // never settles. onClaimPending is a UX notification fired ALONGSIDE the reducer call, never a
+    // substitute for it.
+    // The SDK calls onApplied before it dispatches the snapshot's row callbacks, so an own
+    // account row of this snapshot is in the cache of `conn` (the connection `c` is) and
+    // not yet in the store.
+    const claimAtGate = (c: DbConnection): void => {
+      const code =
+        store.ownAccount(identity) !== undefined || ownAccountCached(conn)
+          ? sendClaim(c)
+          : undefined;
+      if (code !== undefined) {
+        opts.onClaimPending?.(code);
+      } else {
+        // The own row's arrival sends it (sendAwaitedClaim).
+        claim = 'awaiting';
+        opts.onClaimAwaitingAccount?.(); // UX polish only — no join goes out either way (F2)
+      }
     };
     // The own account row reached the store. A claim the gate left waiting goes out now, alone:
     // onClaimPending is the gate's (the caller re-opens its claim prompt from it on a reconnect),
@@ -1182,6 +1203,35 @@ export function connect(opts: ConnectionOptions): Connection {
           handleDrop();
           return;
       }
+      effect satisfies never;
+    };
+    // Carries out what decideJoin (joinGate.ts) answered for an applied snapshot of `c`.
+    const runJoinStep = (c: DbConnection, step: JoinStep): void => {
+      switch (step.kind) {
+        case 'report-move':
+          reportMove(step.movedAtMs);
+          return;
+        case 'first-contact':
+          firstContactSpent = true;
+          runFirstContact(c, false);
+          return;
+        case 'repeat-gate':
+          opts.onWorldGate?.(lastRaised);
+          return;
+        case 'account-required':
+          opts.onAccountRequired?.();
+          return;
+        case 'join':
+          // The idempotent A4 re-join: server on_disconnect deletes the player + character rows
+          // when the identity's LAST live connection ends, so a reconnect must still attempt it.
+          attemptJoin(wrapReducerLogging(c, opts.onSend), opts.onError);
+          return;
+        case 'claim':
+          // The raw connection: a claim code never reaches the reducer-arg logger.
+          claimAtGate(c);
+          return;
+      }
+      step satisfies never;
     };
     // TOTAL: it runs inside row callbacks and a timer, where a throw would break the SDK's
     // dispatch of the rest of the message.
@@ -1252,62 +1302,27 @@ export function connect(opts: ConnectionOptions): Connection {
               // the backoff ladder here (the ONLY attempt reset), and clear any session terminal.
               state = onConnected(state);
               sessionMode = 'hidden';
-              // Join gate, re-evaluated FRESH every applied snapshot. Past a world's own gate
-              // (below), an anonymous build joins
-              // unless the server needs an account (`accountRequired`): then it sends nothing and
-              // says so, and the caller offers sign-in. Otherwise it always joins: the idempotent
-              // A4 re-join (server on_disconnect deletes the player + character rows when the
-              // identity's LAST live connection ends, so a reconnect must still attempt the join).
-              // An account build has ONE veto, the claim code; my_account presence is NEVER
-              // consulted in it (AUTH-52).
+              // Join gate, re-evaluated FRESH every applied snapshot: these are the facts, the rule is
+              // decideJoin's. The claim code is read first, then the world's two rows, which are in
+              // the cache of `conn` by now.
               const codeUnconsumed = claimCode.hasUnconsumed(globalThis, opts.uri, opts.db);
-              const isAccount = credential.kind === 'account';
-              // A world's own gate comes first, from this connection's two rows there, which
-              // are in the cache of `conn` by now as the own account row below is. A character
-              // that plays under another identity sends nothing. A world that does not know
-              // this identity checks the account before the join, when a ticket can be had: the
-              // page's first such snapshot asks by itself, a later one says again what the gate
-              // was last told and waits for `checkIn`. While the last first contact to settle
-              // found no check to pass (`joinsUnchecked`), the join below is the world's to answer.
-              const entry = isWorld
-                ? worldEntryFor({ known: worldKnowsIdentity(conn), movedAtMs: ownMoveTime(conn) })
-                : undefined;
-              if (entry?.kind === 'moved') {
-                reportMove(entry.movedAtMs);
-              } else if (
-                entry?.kind === 'first-contact' &&
-                world !== undefined &&
-                !joinsUnchecked
-              ) {
-                if (firstContactSpent) {
-                  opts.onWorldGate?.(lastRaised);
-                } else {
-                  firstContactSpent = true;
-                  runFirstContact(c, false);
-                }
-              } else if (accountRequired && !isAccount) {
-                opts.onAccountRequired?.();
-              } else if (!isAccount || !codeUnconsumed) {
-                attemptJoin(wrapReducerLogging(c, opts.onSend), opts.onError);
-              } else {
-                // AUTH-53: re-issue complete_guest_claim on THIS connection's first applied snapshot
-                // once the own account row is there — a pre-drop promise never settles. onClaimPending
-                // is a UX notification fired ALONGSIDE the reducer call, never a substitute for it.
-                // The SDK calls this before it dispatches the snapshot's row callbacks, so an own
-                // account row of this snapshot is in the cache of `conn` (the connection `c` is) and
-                // not yet in the store.
-                const code =
-                  store.ownAccount(identity) !== undefined || ownAccountCached(conn)
-                    ? sendClaim(c)
-                    : undefined;
-                if (code !== undefined) {
-                  opts.onClaimPending?.(code);
-                } else {
-                  // The own row's arrival sends it (sendAwaitedClaim).
-                  claim = 'awaiting';
-                  opts.onClaimAwaitingAccount?.(); // UX polish only — the veto above is what makes F2 safe
-                }
-              }
+              runJoinStep(
+                c,
+                decideJoin({
+                  entry: isWorld
+                    ? worldEntryFor({
+                        known: worldKnowsIdentity(conn),
+                        movedAtMs: ownMoveTime(conn),
+                      })
+                    : undefined,
+                  ticketSource: world !== undefined,
+                  joinsUnchecked,
+                  firstContactSpent,
+                  accountRequired,
+                  isAccount: credential.kind === 'account',
+                  codeUnconsumed,
+                }),
+              );
               // The link is live: open the world scope. The first run usually finds no own rows
               // yet (they arrive as row callbacks after this one); each own-row callback runs it
               // again, and the timer runs it while nothing else does.
@@ -1679,6 +1694,11 @@ export function connect(opts: ConnectionOptions): Connection {
     if (credential.kind === 'sign-in-failed') {
       opts.onSignInFailed?.(credential.reason); // routes to claimModel (AUTH-48); falls through to anon
     }
+    // A new kind of credential has its own clause above, or does not compile here.
+    credential satisfies Extract<
+      ConnectCredential,
+      { kind: 'anon' | 'account' | 'sign-in-failed' }
+    >;
     try {
       // RT-01 preserved: build() can still throw synchronously (malformed URI, SDK version check).
       // A first-time sign-in-failed still gets an ANON connection — never `credential` (whose token
@@ -1796,7 +1816,7 @@ export function connect(opts: ConnectionOptions): Connection {
     reconnectNow,
     join: () => {
       if (current === undefined || linkFrozen(state)) return;
-      if (accountRequired && !currentIsAccount) return;
+      if (needsAccount({ accountRequired, isAccount: currentIsAccount })) return;
       attemptJoin(current, opts.onError);
     },
     worldScope: () => scopeSummary(),
