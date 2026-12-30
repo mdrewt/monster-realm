@@ -76,8 +76,8 @@ export const keycap = (button: VButton): string =>
 const navHeld = new Set<string>();
 export const navHeldCodes: ReadonlySet<string> = navHeld;
 
-// The codes of `navHeldCodes` that were let go while their key may still be down: no longer held by
-// the game, but the press they came from was, so its repeats still act on nothing.
+// Codes let go while their key may still be down. The game consumed the press, so its OS repeats must
+// act on nothing.
 const letGoCodes = new Set<string>();
 
 // Stands on `window` while `letGoCodes` holds a code. In the capture phase, because the focus may be

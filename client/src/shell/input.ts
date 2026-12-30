@@ -279,19 +279,18 @@ const endControlsCapture = (): void => {
 
 // The one outcome path of a capture, a key's or a pad button's: a refused press keeps the capture
 // waiting with its reason as a hint on the frame's strip; any other ends it, its line a toast, and
-// a changed table is applied and saved through `apply`. True when the capture ended.
-const settleControlsCapture = <T>(step: CaptureResult<T>, apply: (next: T) => boolean): boolean => {
+// a changed table is applied and saved through `apply`.
+const settleControlsCapture = <T>(step: CaptureResult<T>, apply: (next: T) => boolean): void => {
   if (!step.done) {
     // Ahead of the hint, which is the announcement that must last.
     controlsView?.refreshPrompt();
     route('controls-refused', step.text, (hint) => controlsView?.showHint(hint));
-    return false;
+    return;
   }
   if (step.bindings === undefined) toastControls('controls-cancelled', step.text);
   else if (apply(step.bindings)) toastControls('controls-saved', step.text);
   else toastControls('controls-save-failed', step.text, false);
   endControlsCapture();
-  return true;
 };
 
 // A key pressed while `target` waits for one (CTL12.2): any key is taken, Escape, Enter and
@@ -299,8 +298,9 @@ const settleControlsCapture = <T>(step: CaptureResult<T>, apply: (next: T) => bo
 const captureControlsKey = (target: SlotTarget, e: KeyboardEvent): void => {
   const step = captureStep(bindings, target, e);
   if (step.prevent) e.preventDefault();
-  // The captured key's OS repeats are not presses of its new button.
-  if (settleControlsCapture(step, applyBindings)) noteNavHeld(e.code);
+  settleControlsCapture(step, applyBindings);
+  // The key's OS repeats are not presses of its new button, nor of whatever has the focus next.
+  if (step.prevent) noteNavHeld(e.code);
 };
 
 // The ways out that bind nothing (the Cancel chip, Escape on a Pad cell, the pad's B on a Key cell,
@@ -350,9 +350,8 @@ const pressEdges = (
   return true;
 };
 
-// One pointer press: the button's down and up edges. None while the shell's overlay is open: a press
-// that reaches the page closes it first, so this one is of a touch that began before it opened, and
-// that `pollPad` lets go on its next frame.
+// One pointer press: the button's down and up edges. None while the shell's overlay is open: a touch
+// that began before it opened can still fire until `pollPad` lets it go on the next frame.
 export const pointerPress = (button: VButton): void => {
   if (overlayOpen()) return;
   const routed = pressEdges([
@@ -365,8 +364,10 @@ export const pointerPress = (button: VButton): void => {
 };
 
 // What a click can reach: the canvas only at the bare world base (an open world sheet would take A
-// as Accept or a pick), a row only in a screen or prompt frame.
+// as Accept or a pick), a row only in a screen or prompt frame. Nothing while the shell's overlay is
+// open, so a hover or a wheel then asks for no press that `pointerPress` would drop.
 export const pointerTop = (): PointerTop => {
+  if (overlayOpen()) return 'other';
   const top = contextStack[contextStack.length - 1];
   if (contextStack.length === 1 && top.kind === 'world') {
     return screenHost.sheetOpen ? 'other' : 'world';
@@ -717,23 +718,19 @@ export const padWindowFocused = (): void => {
 
 // The pad's turn in each animation frame. The page's own keyboard looks after itself first, whoever
 // holds the pad: a field that can take no typing closes it. The gate is asked before anything reads
-// the pad for a press: on the frame it first says the pad is elsewhere everything held is let go and
-// the owed release is sent, and on each later such frame the pad alone is read and let go, so
-// nothing pressed meanwhile routes, types, works the terminal or feeds a capture (and the touch on
-// the screen too while the overlay is open, which can open after another reason began). Otherwise one part
-// takes the turn: the frame that finds the session terminal's phase changed lets go, a terminal that
-// is up is worked by the pad, the page's own keyboard while open is, a waiting Pad cell of Controls
-// is fed, and otherwise the pad plays the game.
+// the pad for a press: on the frame it first says the pad is elsewhere, and on every frame of an
+// open overlay (which can open after another reason began), everything held is let go and the owed
+// release is sent. On each other such frame the pad alone is read and let go, so nothing pressed
+// meanwhile routes, types, works the terminal or feeds a capture. Otherwise one part takes the turn:
+// the frame that finds the session terminal's phase changed lets go, a terminal that is up is worked
+// by the pad, the page's own keyboard while open is, a waiting Pad cell of Controls is fed, and
+// otherwise the pad plays the game.
 export const pollPad = (): void => {
   padKeyboard.check();
   const gate = padGate.read();
   if (gate.elsewhere) {
-    if (gate.began) {
-      releaseOnFocusLoss();
-    } else {
-      letGoOfPad();
-      if (overlayOpen()) pointerSource?.letGo();
-    }
+    if (gate.began || overlayOpen()) releaseOnFocusLoss();
+    else letGoOfPad();
     return;
   }
   const phase = terminalPhase();

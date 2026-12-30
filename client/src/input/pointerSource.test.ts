@@ -2396,6 +2396,15 @@ describe('PointerSource: letGo', () => {
     expect(fx.presses).toEqual([]);
   });
 
+  it('a second finger coming down does not end a touch let go: its contextmenu still presses nothing [rb-184 C2.4]', () => {
+    const fx = mount('world');
+    dropTouch(fx, fx.canvas);
+    pointer('pointerdown', fx.canvas, { pointerId: 9, isPrimary: false });
+    fx.clock.advance(1_500);
+    expect(contextMenu(fx.canvas).defaultPrevented).toBe(true);
+    expect(fx.presses).toEqual([]);
+  });
+
   it.each(
     TOUCHES,
   )('the click after the lift of $touch, let go, presses nothing at the bare world [rb-184 C2.4]', ({

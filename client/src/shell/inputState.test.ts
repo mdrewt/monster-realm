@@ -889,6 +889,20 @@ describe('shell/inputState functions', { sequential: true }, () => {
     expectNothingHeld(ns, 'after releaseAllInput');
   });
 
+  it('of two consumed keys let go together, the release of one leaves the repeats of the other cancelled [rb-184 C2.3]', async () => {
+    const ns = await fresh();
+    ns.noteNavHeld('KeyA');
+    ns.noteNavHeld('KeyB');
+    ns.releaseAllInput();
+    ns.releaseNavHeld('KeyA');
+    const repeats = {
+      released: fire('keydown', 'KeyA', { repeat: true }).defaultPrevented,
+      stillDown: fire('keydown', 'KeyB', { repeat: true }).defaultPrevented,
+    };
+    ns.releaseNavHeld('KeyB');
+    expect(repeats).toEqual({ released: false, stillDown: true });
+  });
+
   it('the module reads the table saved in mr.controls when it is imported, and only then', async () => {
     const ns = await fresh(storedTable((raw) => (raw.buttons.A = ['KeyK'])));
     expect(ns.bindings.buttons.A, 'the saved A row was read at import').toEqual(['KeyK']);

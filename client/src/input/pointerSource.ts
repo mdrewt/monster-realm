@@ -14,8 +14,8 @@
 //
 // Right-click and a touch long-press (500 ms within 10 px, with a fill ring) press B, or cancel a
 // remap capture. A touch the shell lets go (`letGo`: the focus went, an overlay opened) presses
-// nothing more, by its timer, its context menu or its click. A mouse moving to new coordinates over a row makes it active (never A) and shows
-// the hover state until the next key press (`keyPressed`).
+// nothing more, by its timer, its context menu or its click. A mouse moving to new coordinates over
+// a row makes it active (never A) and shows the hover state until the next key press (`keyPressed`).
 //
 // An open context sheet (uif-5, UIF5.1-UIF5.3) never blocks a click elsewhere: in the CAPTURE
 // phase, before a native control's own handler, B is pressed until no sheet shows, then the same

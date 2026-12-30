@@ -3462,6 +3462,67 @@ describe('shell/input: a consumed key still down as the overlay opens', () => {
       downloads.restore();
     }
   });
+
+  it('consumed while a keyboard request already holds the pad, its repeats are cancelled in a field that stops its keys and outside the game screen [rb-184 C2.3]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const state = { open: false };
+    const { showKeyboard } = keyboardBridge({ overlayOpen: () => state.open });
+    const { field } = openFieldScreen(m);
+    padFrame(m, padIndex('A'), true);
+    padFrame(m, padIndex('A'), false);
+    expect(showKeyboard, 'precondition: asked').toHaveBeenCalledTimes(1);
+    expect(press('Enter', field).defaultPrevented, 'precondition: consumed').toBe(true);
+    m.input.pollPad();
+    state.open = true;
+    m.input.pollPad();
+    field.addEventListener('keydown', (e) => e.stopPropagation());
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    const repeats = () => ({
+      field: press('Enter', field, { repeat: true }).defaultPrevented,
+      outside: press('Enter', outside, { repeat: true }).defaultPrevented,
+    });
+    const down = repeats();
+    release('Enter', outside);
+    expect(down).toEqual({ field: true, outside: true });
+    expect(repeats(), 'control: released').toEqual({ field: false, outside: false });
+  });
+});
+
+describe('shell/input: a key a Controls capture refused, still down as the focus goes', () => {
+  it('the repeats of a protected key are cancelled until it is released [rb-184 C2.3]', async () => {
+    const m = await fresh();
+    const { releaseOnFocusLoss } = await import('./movement');
+    openControls(m).capturing = KEY_SLOT;
+    // B's only key: binding it to Y would leave B with none.
+    expect(press('Backspace').defaultPrevented, 'precondition: prevented').toBe(true);
+    expect(m.input.controlsCapture(), 'precondition: refused').toEqual(KEY_SLOT);
+    releaseOnFocusLoss();
+    const repeats = () => ({
+      world: press('Backspace', el('world'), { repeat: true }).defaultPrevented,
+      outside: press('Backspace', el('outside'), { repeat: true }).defaultPrevented,
+    });
+    const down = repeats();
+    release('Backspace');
+    expect(down).toEqual({ world: true, outside: true });
+    expect(repeats(), 'control: released').toEqual({ world: false, outside: false });
+  });
+
+  it.each([
+    'Tab',
+    'F5',
+  ])('a reserved %s stays the browser`s, its repeats too [rb-184 C2.3]', async (code) => {
+    const m = await fresh();
+    const { releaseOnFocusLoss } = await import('./movement');
+    openControls(m).capturing = KEY_SLOT;
+    const first = press(code).defaultPrevented;
+    expect(m.input.controlsCapture(), 'precondition: refused').toEqual(KEY_SLOT);
+    releaseOnFocusLoss();
+    const repeat = press(code, el('world'), { repeat: true }).defaultPrevented;
+    release(code);
+    expect({ first, repeat }).toEqual({ first: false, repeat: false });
+  });
 });
 
 /** A mounted real pointer source and a touch on the world, its ring shown. `presses` are the
@@ -3573,6 +3634,59 @@ describe('shell/input: a touch as the focus goes or the overlay opens', () => {
     state.open = false;
     m.input.pointerPress('Up');
     expect(moves(m)).toEqual([FACE_NORTH]);
+  });
+
+  it('pointerTop answers other while the overlay is open, at the world and over a frame, and what is on top once it is closed [rb-184 C2.4]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const state = overlay(false);
+    const both = () => {
+      state.open = true;
+      const open = m.input.pointerTop();
+      state.open = false;
+      return { open, closed: m.input.pointerTop() };
+    };
+    expect(both(), 'the bare world').toEqual({ open: 'other', closed: 'world' });
+    openFieldScreen(m);
+    expect(both(), 'a frame').toEqual({ open: 'other', closed: 'frame' });
+  });
+
+  it('a hover while the overlay is open leaves the row list alive: once it is closed a hover moves the cursor [rb-184 C2.4]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const state = overlay(true);
+    const list = document.createElement('div');
+    list.innerHTML = '<div data-nav-key="a" class="is-active"></div><div data-nav-key="b"></div>';
+    const rows = [...list.children];
+    const cursor = (): number => rows.findIndex((row) => row.classList.contains('is-active'));
+    const { frame } = openFieldScreen(m, (op) => {
+      if (op.kind !== 'move') return;
+      const to = cursor() + op.delta;
+      rows.forEach((row, i) => {
+        row.classList.toggle('is-active', i === to);
+      });
+    });
+    frame.setAttribute('aria-modal', 'true');
+    frame.append(list);
+    // Wired as main.ts wires it.
+    m.input.mountPointerSource(
+      new m.PointerSource(el('game-screen'), () => m.input.worldCanvasEl, {
+        top: m.input.pointerTop,
+        press: m.input.pointerPress,
+        capturing: () => m.input.controlsCapture() !== null,
+        cancelCapture: m.input.cancelControlsCapture,
+      }),
+    );
+    const hoverSecondRow = (clientX: number): void => {
+      rows[1]?.dispatchEvent(
+        new PointerEvent('pointermove', { pointerType: 'mouse', clientX, bubbles: true }),
+      );
+    };
+    hoverSecondRow(5);
+    expect(cursor(), 'the overlay open').toBe(0);
+    state.open = false;
+    hoverSecondRow(6);
+    expect(cursor(), 'the overlay closed').toBe(1);
   });
 });
 
