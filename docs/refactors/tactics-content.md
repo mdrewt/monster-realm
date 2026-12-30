@@ -416,7 +416,7 @@ does not name, and a content retune could change its result.
 
 | Surface | Change |
 | --- | --- |
-| `CONTENT_VERSION` | Rises by one in each of lines 5 to 8, the four that edit `game-core/content/`: from 29 to 33 if nothing else raises it between. Each regenerates `evals/baselines/content-hash.json`. Lines 1 to 4 do not touch it. |
+| `CONTENT_VERSION` | Rises by one in each of lines 5 to 8, the four that edit `game-core/content/`: from 29 to 33 if nothing else raises it between. Each regenerates `evals/baselines/content-hash.json`. Lines 3 and 4 do not touch it. |
 | A database that holds players | At a publish that carries a rise, the owner's `sync_content` runs its write phase once and every tactical battle in progress is closed at its next load (section 1.5). Every value the sync writes equals the value it replaces: no fold line changes a field a table holds, a base stat, or a value the engine reads. A publish that carries all four rises costs this once; a world that holds players takes lines 5 to 8 in one publish. |
 | `species_row` | No column added, removed or re-typed. |
 | `skill_row` | No column added, removed or re-typed. |
