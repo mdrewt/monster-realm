@@ -615,6 +615,7 @@ export class TacticsBattle implements BattleOpsView {
   #atomic<T>(fn: () => T): T {
     const saved = {
       mode: this.#mode,
+      hint: this.#hint,
       clearHoldable: this.#clearHoldable,
       cursor: this.#cursor,
       selected: this.#selected,
@@ -627,6 +628,7 @@ export class TacticsBattle implements BattleOpsView {
       return fn();
     } catch (err) {
       this.#mode = saved.mode;
+      this.#hint = saved.hint;
       this.#clearHoldable = saved.clearHoldable;
       this.#cursor = saved.cursor;
       this.#selected = saved.selected;

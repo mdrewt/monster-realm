@@ -753,6 +753,25 @@ describe('controlsScreen — Reset all (ctl-12b, CTL12B.1)', () => {
       expect(held.state.request).toBeNull();
     }
   });
+
+  it('a held Up or Down leaves the Reset all answer where it is, so the next A gives that answer, and a fresh Up or Down still moves it [rb-184 C2.1]', () => {
+    const onNo = press(walkTo('buttons', 'reset'), 'A').state;
+    const onYes = walk(onNo, ['Up']);
+    const answers = [
+      { from: onNo, item: 'no', other: 'yes', request: null },
+      { from: onYes, item: 'yes', other: 'no', request: { kind: 'reset' } },
+    ] as const;
+    for (const { from, item, other, request } of answers) {
+      for (const move of ['Up', 'Down'] as const) {
+        const held = walk(from, repeatOf(rep(move), 2));
+        expect(held.confirm?.item, `${move} held on ${item}`).toBe(item);
+        const answered = press(held, 'A').state;
+        expect(answered.confirm, `A after ${move} held on ${item} closes`).toBeNull();
+        expect(answered.request, `A after ${move} held on ${item}`).toEqual(request);
+        expect(walk(held, [move]).confirm?.item, `a fresh ${move} on ${item}`).toBe(other);
+      }
+    }
+  });
 });
 
 describe('controlsScreen — Clear (ctl-12b, CTL12B.1, CTL12.7)', () => {

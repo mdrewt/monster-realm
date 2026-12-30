@@ -2238,7 +2238,6 @@ connection carries the returned step out through a switch that does not compile 
 each step. The module also holds the account requirement, which the page's own `join()` shares with
 the snapshot. A new condition on joining at a snapshot is a clause there. A fact the decision has to
 remember between snapshots stays a binding of `connect`, written where its event happens.
-`docs/refactors/client-join.md` lists the slice that brings the code to this shape.
 
 **Why.** Who may join is where the client honours ownership, a private world's own account check
 and a guest's claim. Each change to it (the account requirement, the world's gate, a world with no
@@ -2266,8 +2265,6 @@ private world checks an account itself: a one-use ticket at first contact, then 
 handle" and "Accounts, guest identity and the claim flow" record it. "Code leaves
 `client/src/main.ts` into owner modules under `client/src/shell/`; `main.ts` stays the composition
 root" gives the bindings of `main.ts` module-level owners, and is not extended to `connect`'s.
-
-The facts, the four remedies with a judge's scores, and the slice: `docs/refactors/client-join.md`.
 
 ## Interaction target: the tile in front, then your own tile
 

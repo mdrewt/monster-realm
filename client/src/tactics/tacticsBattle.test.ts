@@ -99,7 +99,7 @@
 // not painted, and the `tactics.menu.forfeit*` / `tactics.players.label` / `tactics.clock.*` keys are
 // absent.
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { VBUTTONS, type VButton } from '../input/buttons';
 import type { EventPayload, QueuedAction } from '../module_bindings/types';
 import { CATALOG_EN } from '../ui/i18n/catalog.en';
@@ -4221,6 +4221,31 @@ describe('TacticsBattle: the controller map (BT11.6)', () => {
     );
     k.shell.render(at(3, 2));
     expect(k.shell.selectedUnitId, 'a foe`s turn leaves it alone').toBe(2);
+  });
+
+  it('an input whose paint throws leaves hint() as it was, and the same input pressed again changes it [rb-184 C2.2]', () => {
+    const k = make();
+    k.shell.render(tacVm('wild'));
+    openMenuAt(k, c(1, 1), 'hint');
+    choose(k, 'move');
+    cursorTo(k, c(2, 1));
+    const before = { ...k.shell.hint() };
+    expect(before.undo, 'fixture: nothing drafted yet').toBe(false);
+
+    // The dock's children are swapped last in a paint, after every rules call.
+    const boom = new Error('the dock paint failed');
+    const swap = vi.spyOn(q(k.root, '.tactics-dock'), 'replaceChildren');
+    swap.mockImplementationOnce(() => {
+      throw boom;
+    });
+    const err = thrown(() => pressA(k));
+    swap.mockRestore();
+    expect(err, 'the paint`s error propagates').toBe(boom);
+    expect(k.shell.hint(), 'the hint of before the input').toEqual(before);
+
+    pressA(k);
+    expect(stripActions(k.root), 'the same A drafts the Move').toEqual(['Move']);
+    expect(k.shell.hint().undo, 'and B now undoes it').toBe(true);
   });
 });
 

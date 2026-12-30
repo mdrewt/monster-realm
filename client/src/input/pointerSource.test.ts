@@ -2308,6 +2308,202 @@ describe('PointerSource — uif-5 round 2 wheel', () => {
   });
 });
 
+// ---------------------------------------------------------------------------------------------
+// letGo: the touch on the screen presses nothing more
+// ---------------------------------------------------------------------------------------------
+
+/** What a touch has done by the time it is let go, and the buttons it pressed until then. */
+const TOUCHES: readonly {
+  readonly touch: string;
+  readonly until: (fx: Fx, el: Element) => void;
+  readonly pressed: readonly VButton[];
+}[] = [
+  { touch: 'a resting touch', until: (fx) => fx.clock.advance(200), pressed: [] },
+  {
+    touch: 'a touch that moved past the slop',
+    until: (_fx, el) => {
+      pointer('pointermove', el, { clientX: 150 });
+    },
+    pressed: [],
+  },
+  {
+    touch: 'a touch whose long-press has fired',
+    until: (fx) => fx.clock.advance(500),
+    pressed: ['B'],
+  },
+];
+
+/** A touch goes down on `el`, `until` runs, and it is let go twice, as a blur and then a hidden
+ *  page do. */
+function dropTouch(
+  fx: Fx,
+  el: Element,
+  until: (fx: Fx, el: Element) => void = (f) => f.clock.advance(200),
+): void {
+  pointer('pointerdown', el);
+  until(fx, el);
+  fx.source.letGo();
+  fx.source.letGo();
+}
+
+describe('PointerSource: letGo', () => {
+  it('letGo during a touch removes its ring, and its timer presses nothing [rb-184 C2.4]', () => {
+    const fx = mount('world');
+    pointer('pointerdown', fx.canvas);
+    fx.clock.advance(499);
+    expect(rings(fx), 'precondition: the ring shows').toBe(1);
+    fx.source.letGo();
+    expect(rings(fx)).toBe(0);
+    fx.clock.advance(5_000);
+    expect(fx.presses).toEqual([]);
+  });
+
+  it.each(
+    TOUCHES,
+  )('the contextmenu of $touch, let go and still down over a second later, is prevented and presses nothing [rb-184 C2.4]', ({
+    until,
+    pressed,
+  }) => {
+    const fx = mount('world');
+    dropTouch(fx, fx.canvas, until);
+    fx.clock.advance(1_500);
+    expect(contextMenu(fx.canvas).defaultPrevented).toBe(true);
+    expect(fx.presses).toEqual(pressed);
+  });
+
+  it.each([
+    'pointerup',
+    'pointercancel',
+  ])('the contextmenu just after the %s of a touch let go is prevented and presses nothing; a right-click over a second later presses B [rb-184 C2.4]', (end) => {
+    const fx = mount('world');
+    dropTouch(fx, fx.canvas);
+    fx.clock.advance(1_500);
+    pointer(end, fx.canvas);
+    fx.clock.advance(500);
+    expect(contextMenu(fx.canvas).defaultPrevented).toBe(true);
+    expect(fx.presses).toEqual([]);
+    fx.clock.advance(1_500);
+    contextMenu(fx.canvas);
+    expect(fx.presses, 'control: later').toEqual(['B']);
+  });
+
+  it('the lift of a second finger does not end a touch let go: its contextmenu still presses nothing [rb-184 C2.4]', () => {
+    const fx = mount('world');
+    dropTouch(fx, fx.canvas);
+    pointer('pointerup', fx.canvas, { pointerId: 9, isPrimary: false });
+    fx.clock.advance(1_500);
+    expect(contextMenu(fx.canvas).defaultPrevented).toBe(true);
+    expect(fx.presses).toEqual([]);
+  });
+
+  it('a second finger coming down does not end a touch let go: its contextmenu still presses nothing [rb-184 C2.4]', () => {
+    const fx = mount('world');
+    dropTouch(fx, fx.canvas);
+    pointer('pointerdown', fx.canvas, { pointerId: 9, isPrimary: false });
+    fx.clock.advance(1_500);
+    expect(contextMenu(fx.canvas).defaultPrevented).toBe(true);
+    expect(fx.presses).toEqual([]);
+  });
+
+  it.each(
+    TOUCHES,
+  )('the click after the lift of $touch, let go, presses nothing at the bare world [rb-184 C2.4]', ({
+    until,
+    pressed,
+  }) => {
+    const fx = mount('world');
+    dropTouch(fx, fx.canvas, until);
+    pointer('pointerup', fx.canvas);
+    expect(click(fx.canvas).defaultPrevented).toBe(true);
+    expect(fx.presses).toEqual(pressed);
+  });
+
+  it.each(
+    TOUCHES,
+  )('the click after the lift of $touch, let go, presses nothing beside an open sheet [rb-184 C2.4]', ({
+    until,
+    pressed,
+  }) => {
+    const fx = mount('frame');
+    const row = item(frameWithSheet(fx, { stuck: true }).base, 2);
+    dropTouch(fx, row, until);
+    pointer('pointerup', row);
+    click(row);
+    expect(fx.presses).toEqual(pressed);
+  });
+
+  it('the click after the lift of a touch on a text field, let go, presses no B beside an open sheet [rb-184 C2.4]', () => {
+    const fx = mount('frame');
+    const { body } = frameWithSheet(fx);
+    const field = document.createElement('input');
+    body.appendChild(field);
+    dropTouch(fx, field);
+    pointer('pointerup', field);
+    click(field);
+    expect(fx.presses).toEqual([]);
+  });
+
+  it('a touch let go that ends in a pointercancel swallows no later click [rb-184 C2.4]', () => {
+    const fx = mount('world');
+    dropTouch(fx, fx.canvas);
+    pointer('pointercancel', fx.canvas);
+    click(fx.canvas);
+    expect(fx.presses).toEqual(['A']);
+  });
+
+  it('a key pressed after the lift of a touch let go ends the swallow: the click it makes acts [rb-184 C2.4]', () => {
+    const fx = mount('world');
+    dropTouch(fx, fx.canvas);
+    pointer('pointerup', fx.canvas);
+    fx.source.keyPressed();
+    click(fx.canvas);
+    expect(fx.presses).toEqual(['A']);
+  });
+
+  it.each([
+    { lift: 'lifted', lifted: true },
+    { lift: 'its lift never seen', lifted: false },
+  ])('after a touch let go, $lift, the next touch taps and the one after long-presses [rb-184 C2.4]', ({
+    lifted,
+  }) => {
+    const fx = mount('world');
+    dropTouch(fx, fx.canvas);
+    if (lifted) pointer('pointerup', fx.canvas);
+    pointer('pointerdown', fx.canvas, { pointerId: 2 });
+    fx.clock.advance(100);
+    pointer('pointerup', fx.canvas, { pointerId: 2 });
+    click(fx.canvas);
+    expect(fx.presses, 'the tap').toEqual(['A']);
+    pointer('pointerdown', fx.canvas, { pointerId: 3 });
+    expect(rings(fx)).toBe(1);
+    fx.clock.advance(500);
+    expect(fx.presses, 'the long-press').toEqual(['A', 'B']);
+  });
+
+  it('a mouse right-click after a touch let go, whose lift was never seen, presses B [rb-184 C2.4]', () => {
+    const fx = mount('world');
+    dropTouch(fx, fx.canvas);
+    fx.clock.advance(1_500);
+    pointer('pointerdown', fx.canvas, { pointerId: 2, pointerType: 'mouse', button: 2 });
+    contextMenu(fx.canvas);
+    expect(fx.presses).toEqual(['B']);
+  });
+
+  it('letGo with no finger down changes nothing: a right-click presses B, a click A, and a fired long-press still swallows its own click [rb-184 C2.4]', () => {
+    const fx = mount('world');
+    fx.source.letGo();
+    contextMenu(fx.canvas);
+    click(fx.canvas);
+    expect(fx.presses).toEqual(['B', 'A']);
+    pointer('pointerdown', fx.canvas);
+    fx.clock.advance(500);
+    pointer('pointerup', fx.canvas);
+    fx.source.letGo();
+    click(fx.canvas);
+    expect(fx.presses, 'the long-press`s own click').toEqual(['B', 'A', 'B']);
+  });
+});
+
 describe('wheelSteps (pure) round 2', () => {
   it('UIF5.4 WHEELSTEPS-UNKNOWN-MODE: a deltaMode other than 0, 1 or 2 is read as pixels', () => {
     // WRONG IMPL KILLED: an unknown mode read as pages or lines (100 would be 100 or 33 notches,
