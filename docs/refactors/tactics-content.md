@@ -13,10 +13,11 @@ build the rest are in section 5.
 
 Sections 1 to 3 describe the code at commit `26e1e085`, and every count in this file is measured
 there, except where a passage names another commit: sections 1.6, 2.2 and 3.4 and lines 3, 4 and 8
-of section 5 are measured at `0c0df251`. "Production" is Rust outside
-`*_tests.rs` files, outside `tests/` directories and outside `#[cfg(test)]` items, in
-`game-core/src`, `server-module/src`, `client-wasm/src` and `sim-harness`. A "struct literal" is
-an expression `Type { … }`; a return type, a pattern and the declaration are not counted.
+of section 5 are measured at `0c0df251`, bar the counts lines 3 and 4 give with the roll per step
+gone. "Production" is Rust outside `*_tests.rs` files, outside `tests/` directories and outside
+`#[cfg(test)]` items, in `game-core/src`, `server-module/src`, `client-wasm/src` and `sim-harness`.
+A "struct literal" is an expression `Type { … }`; a return type, a pattern and the declaration are
+not counted.
 
 ## 1. What exists
 
@@ -168,7 +169,7 @@ the statements of sections 1.2 to 1.5:
 - `EncounterTable` holds `zone_id`, `rates: Vec<KindRate>` (a per-mille rate for each encounter
   kind it lists) and `entries: Vec<EncounterEntry>`. The `encounter` row holds `zone_id`,
   `kind_rates`, a list read by position against `EncounterKind::RATED`, and `entries`.
-- Four rules of `game-core` take a whole table:
+- Five rules of `game-core` took a whole table at that commit. Four remain:
 
 | Rule | Reads | Production callers |
 | --- | --- | --- |
@@ -177,9 +178,8 @@ the statements of sections 1.2 to 1.5:
 | `roll_encounter` | the entries | `resolve_spawn` |
 | `resolve_spawn` | the entries | `tactics.rs` `start_wild_prepared` |
 
-  At that commit there was a fifth, `resolve_encounter`, which rolled a step's encounter behind a
-  per-mille gate, `encounter_triggers`. No production code called either, and both are gone
-  (section 3.4).
+  The fifth, `resolve_encounter`, rolled a step's encounter behind a per-mille gate,
+  `encounter_triggers`. No production code called either, and both are gone (section 3.4).
 - `encounter_step_cost` and `encounter_reveal` take an `Option`, and each returns 0 for `None` and
   for a table with no rates and no entries.
 - The client prices a step by the same rule. `predicted_stop`, `stop_owed` and `stop_bound` replay
@@ -634,10 +634,10 @@ then `CONTENT_VERSION`, `build.rs`, `tactics/content.rs`, `load_test_zones_tests
 
 3. **The encounter rules take the rates and entries they read.** The signatures of section 4.3, in
    `taming/rules.rs`, `taming/types.rs` and `world.rs`, and the server's side of section 4.4. The
-   four rules have 50 call sites in 10 files, counted with the roll per step gone:
-   `encounter_step_cost` 13, `encounter_reveal` 11, `resolve_spawn` 9 and `roll_encounter` 17. Five
+   four rules have 49 call sites in 10 files, counted with the roll per step gone:
+   `encounter_step_cost` 12, `encounter_reveal` 11, `resolve_spawn` 9 and `roll_encounter` 17. Five
    are the server's: `step_cost`, `latest_step_cost`, `published_hint` and `count_down` in
-   `movement.rs`, and `start_wild_prepared` in `tactics.rs`; two are the bench's in `hot_paths.rs`.
+   `movement.rs`, and `start_wild_prepared` in `tactics.rs`; one is the bench's in `hot_paths.rs`.
    A test that passes `None` passes empty lists; `reveal_of_no_table_is_zero_wr261204_l3` in
    `world.rs` then repeats the first assertion of
    `reveal_of_a_table_without_a_positive_rate_is_zero_wr261204_l3` and goes.
