@@ -295,9 +295,9 @@ criteria, each scored 0 to 10 and weighted, total 100:
    names it.
 2. **What the rule layer carries** (weight 2). Code and types that exist to connect data to
    itself; states the types allow that the content forbids.
-3. **Risk to a running world** (weight 2). Schema, wire format, generated bindings, what a database
-   that holds players goes through at the publish, and whether the client and the server can come
-   to compute different answers.
+3. **Risk to a running world** (weight 2). Schema, wire format, generated bindings, what a
+   database that holds players goes through at the publish, and whether the client and the
+   server can come to compute different answers.
 4. **The road there** (weight 1.5). How long the code sits in a half-state, whether each step
    leaves `master` coherent and can be reverted alone. The effort of editing tests is not scored
    (`standards/decisions.md`); whether a behaviour can still be checked at all is.
@@ -440,10 +440,12 @@ first table decides, then the fewer types.
   no encounter path in the budget. **K (47)** keeps, and budgets, the roll per step that the
   countdown's entry rules out.
 - Of the 14 tests that call `resolve_encounter`, six assert the same values of `resolve_spawn`
-  (tried: they pass). The other eight assert the gate. The tests of `encounter_step_cost` assert
-  each fact of it that the game still has but one, that grass is free in a zone that rates sand
-  alone; `a_ron_table_naming_water_and_sand_parses_to_those_kinds_wr261204r_2` asserts it of
-  `rate_of`, the lookup the cost reads. One of the eight,
+  (tried: they pass). The other eight assert the gate. The tests of `encounter_step_cost` hold each
+  fact of it that the game still has, apart from two sets of rates: grass where sand alone is
+  rated, and sand where grass and water are rated. In both, a kind that is not listed costs
+  nothing, which those tests assert for other sets of rates, and
+  `a_ron_table_naming_water_and_sand_parses_to_those_kinds_wr261204r_2` asserts that `rate_of`, the
+  lookup the cost reads, gives grass 0 where water and sand are rated. One of the eight,
   `resolve_encounter_at_rate_1000_is_resolve_spawn`, also asserts something no test that stays
   does: that `resolve_spawn` gives a wild at every seed and every level a band holds. That half
   stays.
@@ -609,12 +611,12 @@ it, so this design does not ask for it.
 Each line is one slice and merges alone. Line 9 is a removal and every other line a refactor:
 nothing a player or a caller of a reducer can observe changes, and `standards/testing-tdd.md`
 ("Behavior-preserving changes") is its proof. Line 4 moves test scaffolding, which is a tester's
-edit. Lines 5 to 8 are the fold. Each of them starts with a characterization test, written by a tester before the
-first production edit, that holds as literals the values the engine reads from the shipped
-content (the 20 kits, looked up by species id, for lines 5 and 6; the item entry for line 7; the
-two zones' pack weights and pools for line 8); it stays green through the move. The slice for a
-line deletes that line and brings `ARCHITECTURE.md` and the decision entry's last sentence in
-line with what it leaves; line 8 deletes this file.
+edit. Lines 5 to 8 are the fold. Each of them starts with a characterization test, written by a
+tester before the first production edit, that holds as literals the values the engine reads from
+the shipped content (the 20 kits, looked up by species id, for lines 5 and 6; the item entry for
+line 7; the two zones' pack weights and pools for line 8); it stays green through the move. The
+slice for a line deletes that line and brings `ARCHITECTURE.md` and the decision entry's last
+sentence in line with what it leaves; line 8 deletes this file.
 
 | Line | After | Kind |
 | --- | --- | --- |
@@ -652,19 +654,20 @@ then `CONTENT_VERSION`, `build.rs`, `tactics/content.rs`, `load_test_zones_tests
    as are the comments that name the removed rules in `grass_encounter_tests.rs`, `rules_tests.rs`,
    `movement_tests.rs` and `tactics_tests.rs`.
 3. **The encounter rules take the rates and entries they read.** The signatures of section 4.3, in
-   `taming/rules.rs`, `taming/types.rs` and `world.rs`, and the server's side of section 4.4. At `0c0df251` the four rules have 45 call sites in 9 files:
-   `encounter_step_cost` 11, `encounter_reveal` 11, `resolve_spawn` 6 and `roll_encounter` 17.
-   Five are the server's: `step_cost`, `latest_step_cost`, `published_hint` and `count_down` in
-   `movement.rs`, and `start_wild_prepared` in `tactics.rs`. Line 9 removes the call in
-   `resolve_encounter`, changes those of the tests it edits and adds the bench's in `hot_paths.rs`.
-   A test that passes `None` passes empty lists; `reveal_of_no_table_is_zero_wr261204_l3` in
-   `world.rs` then repeats the first assertion of
-   `reveal_of_a_table_without_a_positive_rate_is_zero_wr261204_l3` and goes. `table_from_encounter_row` has 8
-   call sites, 7 of them in tests (6 in `marshal_tests.rs`, 1 in `movement_tests.rs`); the three
-   assertions in `marshal_tests.rs` that read the zone id back from its result go, since a
-   `ZoneEncounters` has none. After this
-   line no production code holds an `EncounterTable` literal. `ARCHITECTURE.md` and the comments in
-   `marshal.rs` and `movement.rs` that name `table_from_encounter_row` are brought in line.
+   `taming/rules.rs`, `taming/types.rs` and `world.rs`, and the server's side of section 4.4. At
+   `0c0df251` the four rules have 45 call sites in 9 files: `encounter_step_cost` 11,
+   `encounter_reveal` 11, `resolve_spawn` 6 and `roll_encounter` 17. Five are the server's:
+   `step_cost`, `latest_step_cost`, `published_hint` and `count_down` in `movement.rs`, and
+   `start_wild_prepared` in `tactics.rs`. Line 9 removes the call in `resolve_encounter`, changes
+   those of the tests it edits and adds the bench's in `hot_paths.rs`. A test that passes `None`
+   passes empty lists; `reveal_of_no_table_is_zero_wr261204_l3` in `world.rs` then repeats the
+   first assertion of `reveal_of_a_table_without_a_positive_rate_is_zero_wr261204_l3` and goes.
+   `table_from_encounter_row` has 8 call sites, 7 of them in tests (6 in `marshal_tests.rs`, 1 in
+   `movement_tests.rs`); the three assertions in `marshal_tests.rs` that read the zone id back from
+   its result go, since a `ZoneEncounters` has none. After this line no production code holds an
+   `EncounterTable` literal. The text that describes the replaced functions is brought in line:
+   `ARCHITECTURE.md`, the comment above `table_from_encounter_row` in `marshal.rs`, and the
+   comments in `movement.rs` that name it or a zone's encounter table.
 4. **A test builds a species, an item and an encounter table in one place.** Adds
    `fixtures::species`, `fixtures::item` and `fixtures::encounter_table`. The test literals of
    `Species` and `ItemDef` become calls of them: 7 in 5 files and 10 in 4 files at `0c0df251`. Of
@@ -721,9 +724,10 @@ then `CONTENT_VERSION`, `build.rs`, `tactics/content.rs`, `load_test_zones_tests
    values those rows ship. `tactics_content_zone_finds_the_zone_with_that_id_mutw3` in
    `tactics_tests.rs` is the one test of a lookup by zone id: it goes on to check
    `TacticsContent::encounter`, whose refusal reads `no encounter table for zone N` where
-   `TacticsContent::zone` said `no tactics zone for zone N`. `content_cache_tests.rs`,
-   `tactics_tests.rs`, `tactics_settle_tests.rs` and `pt_d3_tuning.rs` read the pack weights and
-   the pool from the encounter table. `CONTENT_VERSION` rises.
+   `TacticsContent::zone` said `no tactics zone for zone N`. `tactics_tests.rs`,
+   `tactics_settle_tests.rs` and `pt_d3_tuning.rs` read the pack weights and the pool from the
+   encounter table, and the two tests of `cached_tactics_zones` in `content_cache_tests.rs` go with
+   it. `CONTENT_VERSION` rises.
 
 ## 6. What this rules out
 
