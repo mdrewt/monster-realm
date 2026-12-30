@@ -9128,8 +9128,8 @@ fn battle_gc_sweeps_unless_the_battle_is_both_unfinished_and_ongoing_mutw3() {
 
 /// The per-wild species/level roll is seeded from the individuality seed mixed with the spawn
 /// salt: pinned for 12 wilds against values derived outside the module (splitmix64 of
-/// `wild_seed ^ 0x5BA70E5EED11C0DE`, high word, rolled through game-core's `resolve_encounter`
-/// on zone 0's always-trigger table at lead level 5).
+/// `wild_seed ^ 0x5BA70E5EED11C0DE`, high word, rolled through game-core's `resolve_spawn` on
+/// zone 0's table at lead level 5).
 #[test]
 fn the_spawn_roll_seed_mix_pins_the_wild_species_and_levels_of_known_encounters_mutw3() {
     let cases: [(u64, [(u32, u8); 3]); 4] = [

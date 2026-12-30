@@ -101,10 +101,10 @@ pub use tactics::{
     TacticsTuning, TacticsZoneDef,
 };
 pub use taming::{
-    attempt_recruit, draw_budget, encounter_cost, encounter_step_cost, encounter_triggers,
-    predicted_stop, recruit_chance, resolve_encounter, resolve_spawn, roll_encounter, CostState,
-    EncounterContent, EncounterEntry, EncounterHint, EncounterTable, KindRate, Mover,
-    PredictedStop, WildSpawn, MISSING_HP_FACTOR, RECRUIT_BASE_RATE,
+    attempt_recruit, draw_budget, encounter_cost, encounter_step_cost, predicted_stop,
+    recruit_chance, resolve_spawn, roll_encounter, CostState, EncounterContent, EncounterEntry,
+    EncounterHint, EncounterTable, KindRate, Mover, PredictedStop, WildSpawn, MISSING_HP_FACTOR,
+    RECRUIT_BASE_RATE,
 };
 pub use trading::{
     authorize_confirm, authorize_respond, build_swap_plan, check_currency_headroom, check_headroom,

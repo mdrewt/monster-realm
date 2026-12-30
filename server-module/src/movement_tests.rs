@@ -1632,16 +1632,17 @@ mod nh {
     // -----------------------------------------------------------------------
     // bt-16 (BT16.1): the live grass path starts a TACTICAL wild battle.
     //
-    // EARS: WHEN a wild encounter triggers on the live movement path, `movement_tick`
-    // SHALL start a tactical battle (`tactics::start_wild_tactical`) and no 1v1 battle;
-    // the trigger (the zone's Grass rate + level bands, game-core's `resolve_encounter`
-    // on the DB `encounter` row) is unchanged; a refused start is a no-op that charges
-    // the error limiter only for a genuine fault, and never leaves a half-written battle.
+    // EARS: WHEN a player's encounter countdown fires on the live movement path,
+    // `movement_tick` SHALL start a tactical battle (`tactics::start_wild_prepared`) and no
+    // 1v1 battle. The countdown (`count_down`) takes each step's cost from the player's
+    // budget: game-core's `encounter_step_cost`, from the rates and level bands of the DB
+    // `encounter` row. A refused start starts nothing, charges the error limiter only for a
+    // genuine fault, and never leaves a half-written battle.
     //
     // Fixture: the tactical world (`tactics_tests::world` — every table the tactical
     // writer reads or writes, the content-version config and the shipped encounter rows)
     // plus the two indexes `movement_tick` reads (`player.entity_id`, `character.zone_id`).
-    // Zone 0's `encounter` row is replaced by the case's one-entry table, so the TRIGGER is
+    // Zone 0's `encounter` row is replaced by the case's one-entry table, so a step's COST is
     // the test's while the pack / map / wild rolls stay the writer's (from content). The
     // walker's party is the tactics fixture's sturdy level-5 species-1 monster 11, so a
     // one-monster party rolls pack 1 (the pack is clamped to the conscious party).

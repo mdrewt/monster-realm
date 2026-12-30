@@ -1,19 +1,23 @@
 // Cosmetic doc-formatting lint only (Rust 1.96 `doc_overindented_list_items` fires
 // on the 5-space EARS list below); suppressing it changes NO test assertion.
 #![allow(clippy::doc_overindented_list_items)]
-//! Grass-encounter spine: grass tiles, stepping onto grass and encounter
-//! resolution (pure game-core surface).
+//! Encounter spine: grass tiles, the encounter kind a step enters, the wild a
+//! battle spawns and the cost of wading (pure game-core surface).
 //!
 //! EARS criteria covered:
 //!   - "WHEN a player character enters a NEW grass tile (position actually changed
 //!      onto grass — not standing still in grass, not bumping a wall while facing
 //!      grass) THE SYSTEM SHALL [trigger]" → section B (`encounter_step_kind`).
-//!   - "WHEN a grass step is rolled THE SYSTEM SHALL decide an encounter via
-//!      encounter_triggers(roll) and, if triggered, pick a species by the weighted,
-//!      level-ranged EncounterTable for that zone — deterministic for a given seed."
-//!      → section C (`resolve_encounter`).
+//!   - "WHEN a wild is spawned THE SYSTEM SHALL pick its species by the weighted,
+//!      level-ranged EncounterTable for that zone, and its level within that
+//!      species' band — deterministic for a given seed." → section C
+//!      (`resolve_spawn`).
 //!   - The map's tall-grass tile layer (`TileKind::TallGrass`, walkable; `is_grass`
 //!      bounds-safe; serde rides along) → section A.
+//!   - Each terrain class's encounter kind, and the rate a table lists for a kind
+//!      → section D (`encounter_kind_at`, `encounter_step_kind`, `rate_of`).
+//!   - What a step onto shallow water costs on the shipped maps and tables →
+//!      section E (`encounter_step_cost`).
 //!
 //! Each test names the wrong implementation it kills.
 
@@ -378,45 +382,18 @@ fn encounter_step_kind_wall_blocked_does_not_fire() {
 }
 
 // ===========================================================================
-// SECTION C — resolve_encounter (the core trigger DECISION; pure/total/det, R-J)
+// SECTION C — resolve_spawn (the wild a battle starts with; pure/total/det, R-J)
 // ===========================================================================
 
-use crate::taming::resolve_encounter;
+use crate::taming::resolve_spawn;
 
-/// EARS: rate-0 table never triggers — `resolve_encounter` returns `None` for ALL
-/// seeds (the cheap probability gate fires first).
-/// Kills: an impl that skips the `encounter_triggers` gate and always rolls a
-/// species (would spawn wilds in a rate-0 zone).
-#[test]
-fn resolve_encounter_rate_zero_is_always_none() {
-    let table = make_table(0, 0, vec![make_entry(1, 10, 1, 100)]);
-    for seed in [0u32, 1, 7, 42, 999, 123_456, u32::MAX] {
-        assert_eq!(
-            resolve_encounter(&table, EncounterKind::Grass, seed, level(5)),
-            None,
-            "rate-0 zone must never trigger; seed={seed}"
-        );
-    }
-}
-
-proptest! {
-    /// EARS (property witness): rate-0 ⇒ `None` for arbitrary seeds.
-    /// Kills: any impl whose gate is probabilistic-but-not-zero-respecting.
-    #[test]
-    fn resolve_encounter_rate_zero_none_for_all_seeds(seed in any::<u32>()) {
-        let table = make_table(0, 0, vec![make_entry(1, 10, 1, 100)]);
-        prop_assert_eq!(resolve_encounter(&table, EncounterKind::Grass, seed, level(5)), None);
-    }
-}
-
-/// EARS: at rate 1000 a populated, level-eligible table ALWAYS triggers; the
-/// chosen `species_id` is one of the table's eligible entries, the spawned `level`
-/// lies within that chosen entry's [min_level, max_level], and within the player's
-/// eligible band.
-/// Kills: an impl that returns `None` at rate 1000, picks an out-of-table species,
+/// EARS: a populated, level-eligible table ALWAYS gives a wild; the chosen
+/// `species_id` is one of the table's eligible entries and the spawned `level` lies
+/// within that chosen entry's [min_level, max_level].
+/// Kills: an impl that returns `None` for some seed, picks an out-of-table species,
 /// or rolls a level outside the entry's band.
 #[test]
-fn resolve_encounter_rate_max_always_some_within_bands() {
+fn resolve_spawn_always_some_within_bands() {
     // Two eligible entries for player level 5; their level bands are [3,7] and
     // [4,9]; both contain level 5.
     let e1 = make_entry(11, 50, 3, 7);
@@ -425,8 +402,8 @@ fn resolve_encounter_rate_max_always_some_within_bands() {
     let pl = level(5);
 
     for seed in 0u32..256 {
-        let w = resolve_encounter(&table, EncounterKind::Grass, seed, pl)
-            .unwrap_or_else(|| panic!("rate-1000 must always trigger; seed={seed}"));
+        let w = resolve_spawn(&table, seed, pl)
+            .unwrap_or_else(|| panic!("a level a band holds must give a wild; seed={seed}"));
         assert!(
             w.species_id == 11 || w.species_id == 22,
             "spawned species {} must be one of the eligible entries [11,22]; seed={seed}",
@@ -447,12 +424,12 @@ fn resolve_encounter_rate_max_always_some_within_bands() {
     }
 }
 
-/// EARS: the encounter decision is deterministic for a given seed (and the seed
-/// matters — different seeds CAN differ).
+/// EARS: the spawn is deterministic for a given seed (and the seed matters —
+/// different seeds CAN differ).
 /// Kills: an impl that uses a non-seed RNG (non-deterministic), or that ignores
 /// the seed entirely (constant output).
 #[test]
-fn resolve_encounter_is_deterministic_and_seed_sensitive() {
+fn resolve_spawn_is_deterministic_and_seed_sensitive() {
     let table = make_table(
         0,
         1000,
@@ -462,18 +439,15 @@ fn resolve_encounter_is_deterministic_and_seed_sensitive() {
 
     // Determinism: same inputs → identical result.
     for seed in [0u32, 3, 17, 99, 5000, u32::MAX] {
-        let a = resolve_encounter(&table, EncounterKind::Grass, seed, pl);
-        let b = resolve_encounter(&table, EncounterKind::Grass, seed, pl);
-        assert_eq!(a, b, "resolve_encounter must be deterministic; seed={seed}");
+        let a = resolve_spawn(&table, seed, pl);
+        let b = resolve_spawn(&table, seed, pl);
+        assert_eq!(a, b, "resolve_spawn must be deterministic; seed={seed}");
     }
 
     // Seed-sensitivity: across a span of seeds, at least two distinct results must
     // appear (species choice and/or level differ) — proves the seed is consumed.
     let results: std::collections::BTreeSet<(u32, u8)> = (0u32..512)
-        .filter_map(|s| {
-            resolve_encounter(&table, EncounterKind::Grass, s, pl)
-                .map(|w| (w.species_id, w.level.as_u8()))
-        })
+        .filter_map(|s| resolve_spawn(&table, s, pl).map(|w| (w.species_id, w.level.as_u8())))
         .collect();
     assert!(
         results.len() >= 2,
@@ -482,12 +456,11 @@ fn resolve_encounter_is_deterministic_and_seed_sensitive() {
     );
 }
 
-/// EARS: a player level outside ALL entries' bands ⇒ no eligible species ⇒ `None`,
-/// even at rate 1000 (the level-range filter overrides the trigger).
-/// Kills: an impl that triggers an encounter with an out-of-band species (or
-/// panics on an empty eligible set) when the rate gate passes.
+/// EARS: a player level outside ALL entries' bands ⇒ no eligible species ⇒ `None`.
+/// Kills: an impl that spawns an out-of-band species, or panics on an empty
+/// eligible set.
 #[test]
-fn resolve_encounter_no_eligible_species_is_none() {
+fn resolve_spawn_no_eligible_species_is_none() {
     // All entries are for low levels; the player is level 50 — none eligible.
     let table = make_table(
         0,
@@ -496,9 +469,9 @@ fn resolve_encounter_no_eligible_species_is_none() {
     );
     for seed in [0u32, 1, 42, 9999, u32::MAX] {
         assert_eq!(
-            resolve_encounter(&table, EncounterKind::Grass, seed, level(50)),
+            resolve_spawn(&table, seed, level(50)),
             None,
-            "no level-eligible species → None even at rate 1000; seed={seed}"
+            "no level-eligible species → None; seed={seed}"
         );
     }
 }
@@ -509,7 +482,7 @@ fn resolve_encounter_no_eligible_species_is_none() {
 /// Kills: an impl that picks uniformly (ignores weight) — with a 9:1 weight ratio
 /// a uniform impl would split ~50/50 and fail the inequality.
 #[test]
-fn resolve_encounter_weighting_favors_heavier_species() {
+fn resolve_spawn_weighting_favors_heavier_species() {
     // species 1 weight 9, species 2 weight 1 — both eligible for level 5, both
     // bands single-level so the level-pick cannot mask the species split.
     let heavy = make_entry(1, 9, 5, 5);
@@ -521,10 +494,10 @@ fn resolve_encounter_weighting_favors_heavier_species() {
     let mut light_count = 0u32;
     const N: u32 = 4000;
     for seed in 0..N {
-        match resolve_encounter(&table, EncounterKind::Grass, seed, pl) {
+        match resolve_spawn(&table, seed, pl) {
             Some(w) if w.species_id == 1 => heavy_count += 1,
             Some(w) if w.species_id == 2 => light_count += 1,
-            other => panic!("unexpected resolve result {other:?} for seed={seed}"),
+            other => panic!("unexpected spawn {other:?} for seed={seed}"),
         }
     }
     // With a 9:1 weight ratio the heavy species should dominate by a wide margin.
@@ -540,15 +513,15 @@ fn resolve_encounter_weighting_favors_heavier_species() {
 }
 
 /// EARS (R-J): the spawned `level` is rolled ACROSS the chosen entry's inclusive
-/// `[min_level, max_level]` band — a single-species, wide-band table at rate 1000
-/// must yield more than one distinct level over a seed sweep, and every level must
-/// stay inside the band.
+/// `[min_level, max_level]` band — a single-species, wide-band table must yield
+/// more than one distinct level over a seed sweep, and every level must stay inside
+/// the band.
 /// Kills: a `level_roll % span` mutated to a constant (e.g. always `min_level`),
 /// which the multi-species seed-sensitivity test cannot catch (species variation
 /// alone satisfies its "≥2 distinct" assertion). Here species is constant, so only
 /// the band pick can produce distinct results.
 #[test]
-fn resolve_encounter_level_varies_across_band() {
+fn resolve_spawn_level_varies_across_band() {
     // ONE species so species_id is constant; a wide band [3,9] so the level pick is
     // the only source of variation.
     let table = make_table(0, 1000, vec![make_entry(1, 1, 3, 9)]);
@@ -556,8 +529,8 @@ fn resolve_encounter_level_varies_across_band() {
     let mut levels = std::collections::BTreeSet::new();
     const N: u32 = 2000;
     for seed in 0..N {
-        let w = resolve_encounter(&table, EncounterKind::Grass, seed, pl)
-            .unwrap_or_else(|| panic!("rate 1000 must always spawn; seed={seed}"));
+        let w = resolve_spawn(&table, seed, pl)
+            .unwrap_or_else(|| panic!("a level a band holds must give a wild; seed={seed}"));
         assert_eq!(
             w.species_id, 1,
             "only species 1 is in the table; seed={seed}"
@@ -576,83 +549,28 @@ fn resolve_encounter_level_varies_across_band() {
     );
 }
 
-/// EARS (R-J / M8d rebuild contract): the `individuality_seed` in the result is a
-/// deterministic function of the INPUT seed (same input seed ⇒ same
-/// individuality_seed) and is a stable sub-roll regardless of which species/level
-/// is picked.
-/// Kills: an impl that derives `individuality_seed` from the species/level outcome
-/// (so it would change if the species pick changed) or from a fresh RNG draw
-/// (non-deterministic) — either breaks M8d's "rebuild THAT exact wild" contract.
-#[test]
-fn resolve_encounter_individuality_seed_is_deterministic_in_input_seed() {
-    // Table A and Table B share a Grass rate but differ in their species pool /
-    // bands, so the species & level OUTCOMES differ — yet for the same input seed
-    // the derived individuality_seed (a fixed sub-roll of the input) must match.
-    let table_a = make_table(0, 1000, vec![make_entry(1, 1, 5, 5)]);
-    let table_b = make_table(0, 1000, vec![make_entry(99, 1, 5, 5)]);
-    let pl = level(5);
-
-    for seed in [0u32, 1, 7, 12345, u32::MAX] {
-        let a = resolve_encounter(&table_a, EncounterKind::Grass, seed, pl)
-            .expect("rate 1000 triggers");
-        let b = resolve_encounter(&table_b, EncounterKind::Grass, seed, pl)
-            .expect("rate 1000 triggers");
-        // Different species outcomes…
-        assert_ne!(a.species_id, b.species_id, "fixture sanity: species differ");
-        // …but the individuality_seed is the same sub-roll of the input seed.
-        assert_eq!(
-            a.individuality_seed, b.individuality_seed,
-            "individuality_seed must be a deterministic sub-roll of the INPUT seed, \
-             independent of the species/level outcome; seed={seed}"
-        );
-        // And it is stable on repeat (pure).
-        let a2 = resolve_encounter(&table_a, EncounterKind::Grass, seed, pl)
-            .expect("rate 1000 triggers");
-        assert_eq!(a.individuality_seed, a2.individuality_seed);
-    }
-}
-
-// ===========================================================================
-// SECTION D — encounter kinds: the per-kind rate, the tile's kind, and the
-// spawn with no trigger gate
-// ===========================================================================
-
-use crate::taming::resolve_spawn;
-
 /// A wide two-species table every level 1..=100 is eligible for.
 fn wide_entries() -> Vec<EncounterEntry> {
     vec![make_entry(1, 3, 1, 100), make_entry(2, 1, 1, 100)]
 }
 
 proptest! {
-    /// At a Grass rate of 1000 the Grass trigger always hits, so the encounter is
-    /// exactly the ungated spawn for every seed and level.
+    /// Every seed gives a wild at every player level a band holds.
+    /// kills: a spawn that some seed or some in-band level leaves with no wild.
     #[test]
-    fn resolve_encounter_at_rate_1000_is_resolve_spawn(seed in any::<u32>(), lv in 1u8..=100) {
+    fn resolve_spawn_gives_a_wild_at_every_seed_and_every_level_a_band_holds(
+        seed in any::<u32>(),
+        lv in 1u8..=100,
+    ) {
         let table = make_table(0, 1000, wide_entries());
-        let ungated = resolve_spawn(&table, seed, level(lv));
-        prop_assert!(ungated.is_some());
-        prop_assert_eq!(
-            resolve_encounter(&table, EncounterKind::Grass, seed, level(lv)),
-            ungated
-        );
-    }
-
-    /// A kind the table does not list, and the `None` kind, never start an encounter.
-    #[test]
-    fn resolve_encounter_unlisted_or_none_kind_is_none(seed in any::<u32>()) {
-        let unlisted = EncounterTable {
-            zone_id: 0,
-            rates: vec![],
-            entries: wide_entries(),
-        };
-        prop_assert_eq!(resolve_encounter(&unlisted, EncounterKind::Grass, seed, level(5)), None);
-        let grass_full = make_table(0, 1000, wide_entries());
-        prop_assert_eq!(resolve_encounter(&grass_full, EncounterKind::None, seed, level(5)), None);
-        // Control: the same table hits for Grass.
-        prop_assert!(resolve_encounter(&grass_full, EncounterKind::Grass, seed, level(5)).is_some());
+        prop_assert!(resolve_spawn(&table, seed, level(lv)).is_some());
     }
 }
+
+// ===========================================================================
+// SECTION D — encounter kinds: the per-kind rate, a tile's kind, and the kind a
+// step enters
+// ===========================================================================
 
 /// `rate_of` returns the listed rate of a kind and 0 for a kind not listed.
 #[test]
@@ -785,54 +703,9 @@ fn encounter_step_kind_onto_shallow_water_is_water_and_standstill_is_none_wr2612
     assert_eq!(encounter_step_kind(water, water, &m), EncounterKind::None);
 }
 
-/// A table listing only the given kinds, each at rate 1000, over `wide_entries`.
-fn always_table(kinds: &[EncounterKind]) -> EncounterTable {
-    EncounterTable {
-        zone_id: 0,
-        rates: kinds
-            .iter()
-            .map(|kind| KindRate {
-                kind: *kind,
-                rate: 1000,
-            })
-            .collect(),
-        entries: wide_entries(),
-    }
-}
-
-proptest! {
-    /// With only Sand rated, Sand's encounter is the ungated spawn and Grass and
-    /// Water start none.
-    /// kills: `resolve_encounter` reading the Grass rate (or any one fixed slot)
-    /// whatever the kind; Water read through Sand's rate.
-    #[test]
-    fn resolve_encounter_reads_the_sand_rate_only_for_sand_wr261204r_2(seed in any::<u32>(), lv in 1u8..=100) {
-        let t = always_table(&[EncounterKind::Sand]);
-        let ungated = resolve_spawn(&t, seed, level(lv));
-        prop_assert!(ungated.is_some());
-        prop_assert_eq!(resolve_encounter(&t, EncounterKind::Sand, seed, level(lv)), ungated);
-        prop_assert_eq!(resolve_encounter(&t, EncounterKind::Grass, seed, level(lv)), None);
-        prop_assert_eq!(resolve_encounter(&t, EncounterKind::Water, seed, level(lv)), None);
-    }
-
-    /// With Grass and Water rated and Sand not, Sand starts none while Water and
-    /// Grass hit.
-    /// kills: an unlisted kind given another kind's rate; Sand read through the
-    /// Water slot.
-    #[test]
-    fn resolve_encounter_unlisted_sand_is_none_beside_rated_kinds_wr261204r_2(seed in any::<u32>(), lv in 1u8..=100) {
-        let t = always_table(&[EncounterKind::Grass, EncounterKind::Water]);
-        let ungated = resolve_spawn(&t, seed, level(lv));
-        prop_assert!(ungated.is_some());
-        prop_assert_eq!(resolve_encounter(&t, EncounterKind::Sand, seed, level(lv)), None);
-        prop_assert_eq!(resolve_encounter(&t, EncounterKind::Water, seed, level(lv)), ungated);
-        prop_assert_eq!(resolve_encounter(&t, EncounterKind::Grass, seed, level(lv)), ungated);
-    }
-}
-
 // ===========================================================================
 // SECTION E — wading: a step onto shallow water lands, and its encounter cost
-// and roll read the zone's Water rate
+// reads the zone's Water rate
 // ===========================================================================
 
 use crate::content::{load_encounters, load_zone_maps};
@@ -964,41 +837,6 @@ fn a_step_onto_zone_1_shallow_water_costs_c_of_the_shipped_water_rate_wr261204u_
     assert!(tiles.len() > 50, "shallow tiles checked: {}", tiles.len());
 }
 
-/// A step onto zone 1's shallow water enters `Water`, and with the shipped table
-/// and a level-5 lead some seeds start an encounter (the ungated spawn) and some
-/// do not.
-/// kills: a water step treated as a kind with no encounter; a Water rate of
-/// 1000 or 0; an encounter that is not the table's spawn.
-#[test]
-fn a_step_onto_zone_1_shallow_water_can_start_an_encounter_wr261204u_2() {
-    let map = shipped_map(1);
-    let table = shipped_table(1);
-    let (from, to) = (TilePos { x: 30, y: 6 }, TilePos { x: 30, y: 7 });
-    assert_eq!(
-        step_to(&map, from, Direction::South),
-        to,
-        "sand (30,6) South lands on (30,7)"
-    );
-    let kind = encounter_step_kind(from, to, &map);
-    assert_eq!(kind, EncounterKind::Water);
-    let (mut hits, mut misses) = (0u32, 0u32);
-    for seed in 0u32..2000 {
-        match resolve_encounter(&table, kind, seed, level(5)) {
-            Some(w) => {
-                assert_eq!(
-                    Some(w),
-                    resolve_spawn(&table, seed, level(5)),
-                    "seed {seed}"
-                );
-                hits += 1;
-            }
-            None => misses += 1,
-        }
-    }
-    assert!(hits >= 1, "some seed starts an encounter");
-    assert!(misses >= 1, "some seed starts none");
-}
-
 /// Zone 0's south-west pond, hand-typed: rows 12..=15.
 const ZONE_0_POND: [(i32, i32); 20] = [
     (4, 12),
@@ -1081,25 +919,4 @@ fn a_step_onto_zone_0s_pond_moves_and_costs_nothing_at_any_lead_wr261204u_2() {
         14_624,
         "control: C(200)"
     );
-}
-
-proptest! {
-    /// A step from (3,12) East lands on zone 0's pond (4,12) and enters `Water`, and
-    /// zone 0's shipped table starts no encounter for it at any seed or level; the
-    /// same table starts a Grass encounter at some seed in 0..200 at level 5.
-    /// kills: zone 0's pond rolling at its Grass rate; the pond left blocking.
-    #[test]
-    fn a_step_onto_zone_0s_pond_never_starts_an_encounter_wr261204u_2(seed in any::<u32>(), lv in 1u8..=100) {
-        let map = shipped_map(0);
-        let table = shipped_table(0);
-        let (from, to) = (TilePos { x: 3, y: 12 }, TilePos { x: 4, y: 12 });
-        prop_assert_eq!(step_to(&map, from, Direction::East), to);
-        let kind = encounter_step_kind(from, to, &map);
-        prop_assert_eq!(kind, EncounterKind::Water);
-        prop_assert_eq!(resolve_encounter(&table, kind, seed, level(lv)), None);
-        prop_assert!(
-            (0u32..200).any(|s| resolve_encounter(&table, EncounterKind::Grass, s, level(5)).is_some()),
-            "control: zone 0's Grass rate starts encounters"
-        );
-    }
 }

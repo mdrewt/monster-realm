@@ -45,12 +45,13 @@ use crate::budgets::Budget;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Six of the hot paths OBS-5 names (plan §6e — every signature verified) and the live tactical
-/// planner (`tactics::plan`).
+/// Five of the hot paths OBS-5 names (plan §6e — every signature verified), the encounter cost
+/// priced on every accepted step (`encounter_step_cost`) and the live tactical planner
+/// (`tactics::plan`).
 const EXPECTED_IDS: [&str; 7] = [
     "apply_move",
     "derive_stats",
-    "resolve_encounter",
+    "encounter_step_cost",
     "evolution_eligible_paths",
     "evolve",
     "map_for",
@@ -82,8 +83,8 @@ fn budgets_covers_exactly_the_named_hot_paths() {
     expected.sort_unstable();
     assert_eq!(
         ids, expected,
-        "BUDGETS must name exactly the ids in EXPECTED_IDS: six of the hot paths from \
-         observability-performance-plan.md §2 and `tactics_plan`"
+        "BUDGETS must name exactly the ids in EXPECTED_IDS: five of the hot paths from \
+         observability-performance-plan.md §2, `encounter_step_cost` and `tactics_plan`"
     );
 
     let mut deduped = ids.clone();

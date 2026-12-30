@@ -20,9 +20,10 @@ use game_core::tactics::{
     load_tactics_tuning, plan, BattleKind, QueuedAction, Side, Stance, TacticalState, UnitKit,
 };
 use game_core::{
-    apply_move, build_monster, derive_stats, eligible_evolution_paths, evolve, load_encounters,
-    load_evolution_paths, load_skills, load_species, load_zone_maps, map_for, resolve_encounter,
-    spawn, ActionState, CharacterState, Direction, EncounterKind, Level, Millis, MoveInput,
+    apply_move, build_monster, derive_stats, eligible_evolution_paths, encounter_step_cost, evolve,
+    load_encounters, load_evolution_paths, load_skills, load_species, load_zone_maps, map_for,
+    spawn, ActionState, CharacterState, CostState, Direction, Level, Millis, MoveInput, Mover,
+    TilePos,
 };
 use std::hint::black_box;
 use std::path::PathBuf;
@@ -83,15 +84,27 @@ fn main() {
 
     let table = encounters
         .iter()
-        .find(|t| !t.entries.is_empty())
-        .expect("an encounter table with entries exists");
-    let enc_level = Level::new(4).expect("4 is a valid level");
-    // A seed that exercises the FULL spawn path (trigger + weighted species
-    // pick + level band), so the bench does not measure the cheap-roll early
-    // return. Deterministic: the first triggering seed is always the same.
-    let enc_seed = (0..100_000u32)
-        .find(|&s| resolve_encounter(table, EncounterKind::Grass, s, enc_level).is_some())
-        .expect("a triggering encounter seed exists in the first 100k");
+        .find(|t| t.zone_id == 0)
+        .expect("zone 0 has an encounter table");
+    // A player's step from floor onto zone 0's tall grass, the lead (level 4) in a band.
+    let price_grass_step = || {
+        encounter_step_cost(
+            black_box(&map),
+            black_box(Some(table)),
+            black_box(TilePos { x: 1, y: 2 }),
+            black_box(TilePos { x: 2, y: 2 }),
+            black_box(false),
+            black_box(Mover::Player),
+            black_box(4),
+            black_box(CostState::default()),
+        )
+    };
+    // The bench must measure a priced step (the band check, the rate, the logarithm), not an
+    // early return of 0.
+    assert!(
+        price_grass_step() > 0,
+        "the benched step onto grass costs something"
+    );
 
     let edge = paths
         .first()
@@ -230,16 +243,7 @@ fn main() {
         })
     });
 
-    c.bench_function("resolve_encounter", |b| {
-        b.iter(|| {
-            resolve_encounter(
-                black_box(table),
-                EncounterKind::Grass,
-                black_box(enc_seed),
-                black_box(enc_level),
-            )
-        })
-    });
+    c.bench_function("encounter_step_cost", |b| b.iter(price_grass_step));
 
     c.bench_function("evolution_eligible_paths", |b| {
         b.iter(|| eligible_evolution_paths(black_box(&evolver), black_box(&paths)))

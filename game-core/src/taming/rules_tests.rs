@@ -1,7 +1,7 @@
-//! Taming rules: encounter triggering, weighted species selection and recruit chance.
+//! Taming rules: weighted species selection, recruit chance and encounter content checks.
 //!
 //! EARS criteria covered:
-//!   Criterion 1 — encounter_triggers + roll_encounter
+//!   Criterion 1 — roll_encounter
 //!   Criterion 2 — recruit_chance (formula, caps, guards)
 //!
 //! Each test is annotated with:
@@ -14,9 +14,7 @@ use crate::content::{
     ItemDef, Species, ZoneDef,
 };
 use crate::monster::types::{Affinity, Level, StatBlock};
-use crate::taming::rules::{
-    attempt_recruit, encounter_triggers, recruit_chance, roll_encounter, MISSING_HP_FACTOR,
-};
+use crate::taming::rules::{attempt_recruit, recruit_chance, roll_encounter, MISSING_HP_FACTOR};
 use crate::taming::types::{EncounterEntry, EncounterTable, KindRate};
 use crate::world::EncounterKind;
 
@@ -80,91 +78,6 @@ fn fixture_zone(id: u32) -> ZoneDef {
         width: 10,
         height: 10,
     }
-}
-
-// ---------------------------------------------------------------------------
-// CRITERION 1 — encounter_triggers
-// Formula: roll % 1000 < threshold
-// ---------------------------------------------------------------------------
-
-/// Kills: an impl that returns true for threshold=0.
-/// EARS C1: threshold=0 means no encounters — any roll must return false.
-#[test]
-fn encounter_triggers_zero_threshold_never_fires() {
-    assert!(!encounter_triggers(0, 0), "threshold 0, roll 0 → false");
-    assert!(!encounter_triggers(999, 0), "threshold 0, roll 999 → false");
-    assert!(
-        !encounter_triggers(u32::MAX, 0),
-        "threshold 0, roll MAX → false"
-    );
-}
-
-/// Kills: an impl that returns false for threshold=1000.
-/// EARS C1: threshold=1000 covers the entire per-mille range — any roll must return true.
-#[test]
-fn encounter_triggers_max_threshold_always_fires() {
-    assert!(encounter_triggers(0, 1000), "threshold 1000, roll 0 → true");
-    assert!(
-        encounter_triggers(999, 1000),
-        "threshold 1000, roll 999 → true"
-    );
-    assert!(
-        encounter_triggers(500, 1000),
-        "threshold 1000, roll 500 → true"
-    );
-    assert!(
-        encounter_triggers(u32::MAX, 1000),
-        "threshold 1000, roll MAX → true"
-    );
-}
-
-/// Kills: an impl with an off-by-one (< vs <=).
-/// EARS C1: roll%1000 == threshold-1 → just inside range → true.
-#[test]
-fn encounter_triggers_boundary_just_below() {
-    // roll % 1000 == 199, threshold == 200 → 199 < 200 → true
-    assert!(
-        encounter_triggers(199, 200),
-        "roll%1000=199, threshold=200 → true (just inside)"
-    );
-    // roll = 1199 → 1199%1000 = 199
-    assert!(
-        encounter_triggers(1199, 200),
-        "roll=1199, roll%1000=199, threshold=200 → true"
-    );
-}
-
-/// Kills: an impl using <= instead of <.
-/// EARS C1: roll%1000 == threshold → exactly at boundary → false.
-#[test]
-fn encounter_triggers_boundary_at_threshold() {
-    // roll % 1000 == 200, threshold == 200 → 200 < 200 is false
-    assert!(
-        !encounter_triggers(200, 200),
-        "roll%1000=200, threshold=200 → false (at boundary)"
-    );
-    // roll = 1200 → 1200%1000 = 200
-    assert!(
-        !encounter_triggers(1200, 200),
-        "roll=1200, roll%1000=200, threshold=200 → false"
-    );
-}
-
-/// Kills: an impl that panics or overflows on u32::MAX.
-/// EARS C1: large rolls must work correctly via modular arithmetic.
-#[test]
-fn encounter_triggers_large_roll_safe() {
-    // u32::MAX % 1000 = 295 (since 4294967295 % 1000 = 295)
-    // threshold 296 → 295 < 296 → true
-    assert!(
-        encounter_triggers(u32::MAX, 296),
-        "roll=u32::MAX (mod 295), threshold=296 → true"
-    );
-    // threshold 295 → 295 < 295 → false
-    assert!(
-        !encounter_triggers(u32::MAX, 295),
-        "roll=u32::MAX (mod 295), threshold=295 → false"
-    );
 }
 
 // ---------------------------------------------------------------------------

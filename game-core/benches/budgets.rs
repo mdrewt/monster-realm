@@ -17,9 +17,9 @@ pub struct Budget {
     pub ceiling_ns: f64,
 }
 
-/// Six of the hot paths OBS-5 names (plan §6e) and the live tactical planner. Ids are the
-/// criterion `bench_function` names verbatim (criterion's dir sanitization is a no-op
-/// for `[a-z0-9_]`).
+/// Five of the hot paths OBS-5 names (plan §6e), the encounter cost of a step and the live
+/// tactical planner. Ids are the criterion `bench_function` names verbatim (criterion's dir
+/// sanitization is a no-op for `[a-z0-9_]`).
 // AM11 provenance, shared conditions for every entry below: measured mean
 // (criterion mean.point_estimate) on 2026-08-08, bench profile
 // (release + overflow-checks, root Cargo.toml), idle WSL2 dev machine,
@@ -39,9 +39,13 @@ pub const BUDGETS: &[Budget] = &[
         ceiling_ns: 100.0,
     },
     Budget {
-        // measured 14.2 ns mean, 2026-08-08 (conditions above); 20x = 284.
-        id: "resolve_encounter",
-        ceiling_ns: 300.0,
+        // A player's step onto zone 0's tall grass, the lead in a band. Measured 258.6 ns mean
+        // on 2026-12-30, same bench settings as above, the lowest of three runs (258.6, 294.5,
+        // 296.2) on a WSL2 machine that was not idle: no Rust build ran, but another program
+        // held about 19 of its 32 threads (apply_move 4.78 ns in that run); 20x = 5172,
+        // rounded up to 5500.
+        id: "encounter_step_cost",
+        ceiling_ns: 5_500.0,
     },
     Budget {
         // measured 14.9 ns mean, 2026-08-08 (conditions above); 20x = 298.
