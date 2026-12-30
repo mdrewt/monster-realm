@@ -5,14 +5,15 @@ tactical battle data stays in registries of its own, keyed by the id of the row 
 describes, or becomes part of that row; and how a test that needs a content row builds one. It
 also decides what the encounter rules take, given that a wild encounter is a countdown (sections
 1.6, 2.2 and 3.4).
-Of it, the skill fixture of section 4.1 is built, and `evolve`, `build_monster` and
-`roll_starter` take a species id and its base stats. The decision and what it rules out are in
-`docs/DECISIONS.md` ("Tactical content is part of the row it describes"). The slices that build
-the rest are in section 5.
+Of it, the skill fixture of section 4.1 is built; `evolve`, `build_monster` and `roll_starter` take
+a species id and its base stats; and `game-core` rolls no encounter for a step, with
+`encounter_step_cost` among the budgeted paths (R2 of section 2.2). The decision and what it rules
+out are in `docs/DECISIONS.md` ("Tactical content is part of the row it describes"). The slices that
+build the rest are in section 5.
 
 Sections 1 to 3 describe the code at commit `26e1e085`, and every count in this file is measured
-there, except where a passage names another commit: sections 1.6, 2.2 and 3.4 and lines 3, 4, 8 and
-9 of section 5 are measured at `0c0df251`. "Production" is Rust outside
+there, except where a passage names another commit: sections 1.6, 2.2 and 3.4 and lines 3, 4 and 8
+of section 5 are measured at `0c0df251`. "Production" is Rust outside
 `*_tests.rs` files, outside `tests/` directories and outside `#[cfg(test)]` items, in
 `game-core/src`, `server-module/src`, `client-wasm/src` and `sim-harness`. A "struct literal" is
 an expression `Type { … }`; a return type, a pattern and the declaration are not counted.
@@ -167,19 +168,20 @@ the statements of sections 1.2 to 1.5:
 - `EncounterTable` holds `zone_id`, `rates: Vec<KindRate>` (a per-mille rate for each encounter
   kind it lists) and `entries: Vec<EncounterEntry>`. The `encounter` row holds `zone_id`,
   `kind_rates`, a list read by position against `EncounterKind::RATED`, and `entries`.
-- Five rules of `game-core` take a whole table:
+- Four rules of `game-core` take a whole table:
 
 | Rule | Reads | Production callers |
 | --- | --- | --- |
 | `encounter_step_cost` | the rate of the kind entered; the level bands of the entries | `movement.rs` `step_cost` and `latest_step_cost`; in `game-core`, `predicted_stop` and `stop_owed` |
 | `encounter_reveal` | the rates | `movement.rs` `count_down` and `published_hint` |
 | `roll_encounter` | the entries | `resolve_spawn` |
-| `resolve_spawn` | the entries | `tactics.rs` `start_wild_prepared`; `resolve_encounter` |
-| `resolve_encounter` | the rate of a kind; the entries | none: 25 calls in `grass_encounter_tests.rs` and 2 in `benches/hot_paths.rs` |
+| `resolve_spawn` | the entries | `tactics.rs` `start_wild_prepared` |
 
+  At that commit there was a fifth, `resolve_encounter`, which rolled a step's encounter behind a
+  per-mille gate, `encounter_triggers`. No production code called either, and both are gone
+  (section 3.4).
 - `encounter_step_cost` and `encounter_reveal` take an `Option`, and each returns 0 for `None` and
-  for a table with no rates and no entries. `encounter_triggers`, the per-mille gate, is called by
-  `resolve_encounter` and by five tests.
+  for a table with no rates and no entries.
 - The client prices a step by the same rule. `predicted_stop`, `stop_owed` and `stop_bound` replay
   it over an `EncounterContent`, which borrows every zone's tile map and the embedded encounter
   tables. `client-wasm` exports the three, and `sim-harness/src/bin/parity_vectors.rs` calls them
@@ -439,14 +441,13 @@ first table decides, then the fewer types.
 - **R1 (78)** guards a path that runs once for each wild, when a battle starts. **R0 (66)** leaves
   no encounter path in the budget. **K (47)** keeps, and budgets, the roll per step that the
   countdown's entry rules out.
-- Of the 14 tests that call `resolve_encounter`, six assert the same values of `resolve_spawn`
-  (tried: they pass). The other eight assert the gate. The tests of `encounter_step_cost` hold each
-  fact of five of them that the game still has. Two more hold facts those tests do not: that grass
-  is free where sand alone is rated, and what each kind costs where grass and water are rated and
-  sand is not. They are written again as cases of `encounter_step_cost`. The last,
-  `resolve_encounter_at_rate_1000_is_resolve_spawn`, also asserts something no test that stays
-  does: that `resolve_spawn` gives a wild at every seed and every level a band holds. That half
-  stays.
+- Of the 14 tests that called `resolve_encounter`, six asserted the same values of `resolve_spawn`
+  (tried: they passed). The other eight asserted the gate. The tests of `encounter_step_cost` hold
+  each fact of five of them that the game still has. Two more held facts those tests did not: that
+  grass is free where sand alone is rated, and what each kind costs where grass and water are rated
+  and sand is not. They are cases of `encounter_step_cost`. The last also asserted something no
+  other test did: that `resolve_spawn` gives a wild at every seed and every level a band holds. That
+  half stays.
 
 | Criterion | Weight | F1 | F2 | F3 |
 | --- | --- | --- | --- | --- |
@@ -560,7 +561,7 @@ does not name, and a content retune could change its result.
 
 | Surface | Change |
 | --- | --- |
-| `CONTENT_VERSION` | Rises by one in each of lines 5 to 8, the four that edit `game-core/content/`: from 32, its value at `0c0df251`, to 36 if nothing else raises it between. Each regenerates `evals/baselines/content-hash.json`. Lines 3, 4 and 9 do not touch it. |
+| `CONTENT_VERSION` | Rises by one in each of lines 5 to 8, the four that edit `game-core/content/`: from 32, its value at `0c0df251`, to 36 if nothing else raises it between. Each regenerates `evals/baselines/content-hash.json`. Lines 3 and 4 do not touch it. |
 | A database that holds players | At a publish that carries a rise, the owner's `sync_content` runs its write phase once and every tactical battle in progress is closed at its next load (section 1.5). Every value the sync writes equals the value it replaces: no fold line changes a field a table holds, a base stat, or a value the engine reads. A publish that carries all four rises costs this once; a world that holds players takes lines 5 to 8 in one publish. |
 | `species_row` | No column added, removed or re-typed. |
 | `skill_row` | No column added, removed or re-typed. |
@@ -569,8 +570,7 @@ does not name, and a content retune could change its result.
 | `encounter` | No column added, removed or re-typed. It keeps its reader. The second schema consolidation takes no change to it from this design, so the spec's clause that it takes the fold's `encounter` change has nothing to take. |
 | Generated bindings, `PROTOCOL_VERSION`, `MIN_CLIENT_PROTOCOL`, the schema baselines | Unchanged. No table, view, reducer or `SpacetimeType` changes. |
 | `client-wasm` exports | None of the 50 at `0c0df251` changes its name, its arguments or the shape of its result. `load_tactics_content` calls `build_kits(&species, &skills)` and stops loading two registries. The module's bytes change with the content it embeds. |
-| `game-core` rules | `encounter_step_cost` takes `rates: &[KindRate]` and `entries: &[EncounterEntry]` where it takes an `Option<&EncounterTable>`; `encounter_reveal` takes the rates; `resolve_spawn` and `roll_encounter` take the entries. Each returns what it returns today for the same values, and two empty slices return what `None` does. `predicted_stop`, `stop_owed` and `stop_bound` keep their signatures and `EncounterContent` its fields: it gains one method, `rates_and_entries(zone_id)`, which gives a zone's two lists, both empty for a zone with no table, and `predicted_stop` and `stop_owed` price a step through it. The rate of a kind is looked up in one function over a slice, `rate_of` in `taming/types.rs`, which `EncounterTable::rate_of` calls; it is public at that path and not re-exported, so that a server test reads the rate of a kind from a row's list by the same lookup. `resolve_encounter` and `encounter_triggers` go. |
-| `game-core` performance budget | `encounter_step_cost` takes the place of `resolve_encounter` among the seven budgeted paths. |
+| `game-core` rules | `encounter_step_cost` takes `rates: &[KindRate]` and `entries: &[EncounterEntry]` where it takes an `Option<&EncounterTable>`; `encounter_reveal` takes the rates; `resolve_spawn` and `roll_encounter` take the entries. Each returns what it returns today for the same values, and two empty slices return what `None` does. `predicted_stop`, `stop_owed` and `stop_bound` keep their signatures and `EncounterContent` its fields: it gains one method, `rates_and_entries(zone_id)`, which gives a zone's two lists, both empty for a zone with no table, and `predicted_stop` and `stop_owed` price a step through it. The rate of a kind is looked up in one function over a slice, `rate_of` in `taming/types.rs`, which `EncounterTable::rate_of` calls; it is public at that path and not re-exported, so that a server test reads the rate of a kind from a row's list by the same lookup. |
 | `game-core` content API | `build_kits` takes two slices. `TacticsRegistries` holds `species`, `skills`, `items`, `encounters`, `battle_maps` and `tuning`. `load_tactics_skills`, `load_tactics_species`, `load_tactics_items`, `load_tactics_zones`, `TacticsZoneDef`, `cover` and ten variants of `TacticsContentError` go: the nine "two sides disagree" variants for skills, species and zones, and `DuplicateItemEntry`. |
 | `game-core/build.rs` | Its registry list goes from eighteen directories to fourteen, one in each of lines 5 to 8. |
 | `server-module/src/content_cache.rs` | The four statics and four accessors of section 1.1 go, one pair in each of lines 5 to 8. |
@@ -606,80 +606,58 @@ it, so this design does not ask for it.
 
 ## 5. The slices that build it
 
-Each line is one slice and merges alone. Line 9 is a removal and every other line a refactor:
-nothing a player or a caller of a reducer can observe changes, and `standards/testing-tdd.md`
-("Behavior-preserving changes") is its proof. Line 4 moves test scaffolding, which is a tester's
-edit. Lines 5 to 8 are the fold. Each of them starts with a characterization test, written by a
-tester before the first production edit, that holds as literals the values the engine reads from
-the shipped content (the 20 kits, looked up by species id, for lines 5 and 6; the item entry for
-line 7; the two zones' pack weights and pools for line 8); it stays green through the move. The
-slice for a line deletes that line and brings `ARCHITECTURE.md` and the decision entry's last
-sentence in line with what it leaves; line 8 deletes this file.
+Each line is one slice, merges alone and is a refactor: nothing a player or a caller of a reducer
+can observe changes, and `standards/testing-tdd.md` ("Behavior-preserving changes") is its proof.
+Line 4 moves test scaffolding, which is a tester's edit. Lines 5 to 8 are the fold. Each of them
+starts with a characterization test, written by a tester before the first production edit, that
+holds as literals the values the engine reads from the shipped content (the 20 kits, looked up by
+species id, for lines 5 and 6; the item entry for line 7; the two zones' pack weights and pools for
+line 8); it stays green through the move. The slice for a line deletes that line and brings
+`ARCHITECTURE.md` and the decision entry's last sentence in line with what it leaves; line 8 deletes
+this file.
 
 | Line | After | Kind |
 | --- | --- | --- |
-| 9 | nothing | removal |
-| 3 | line 9 | refactor |
+| 3 | nothing | refactor |
 | 4 | line 3 | refactor |
 | 5 | line 4 | refactor |
 | 6 | line 5 | refactor |
 | 7 | line 6 | refactor |
 | 8 | line 7 | refactor |
 
-A line keeps its number when another is deleted, and the table gives the order: line 9 comes first.
+A line keeps its number when another is deleted, and the table gives the order: line 3 comes first.
 Each line edits files the next one edits (`game-core/src/taming/rules.rs`, `world.rs`,
 `grass_encounter_tests.rs`, `server-module/src/marshal.rs` and its tests, `movement.rs`,
 `tactics.rs` and its tests, `game-core/benches/hot_paths.rs`, `game-core/tests/pt_d3_tuning.rs`;
 then `CONTENT_VERSION`, `build.rs`, `tactics/content.rs`, `load_test_zones_tests.rs` and the two
 `TacticsRegistries` call sites), so the table orders them one after another.
 
-9. **The roll per step goes.** `resolve_encounter` and `encounter_triggers` leave
-   `game-core/src/taming/rules.rs` and the re-exports in `taming/mod.rs` and
-   `game-core/src/lib.rs`. The comments of `resolve_spawn` and `encounter_sub_rolls` there, which
-   name the trigger's roll as `resolve_encounter`'s, are brought in line. `encounter_sub_rolls`
-   goes on drawing the trigger roll first, and `resolve_spawn` goes on discarding it: without that
-   draw every seed would give another wild, which
-   `the_spawn_roll_seed_mix_pins_the_wild_species_and_levels_of_known_encounters_mutw3` in
-   `server-module/src/tactics_tests.rs` pins. In `grass_encounter_tests.rs`, of the 14 tests that
-   call `resolve_encounter`, six call `resolve_spawn` with the same asserted values and are renamed
-   for it; `resolve_encounter_reads_the_sand_rate_only_for_sand_wr261204r_2` and
-   `resolve_encounter_unlisted_sand_is_none_beside_rated_kinds_wr261204r_2` become cases in
-   `taming/rules_countdown_tests.rs` that price a step onto grass, sand and water under their
-   rates; five go; and `resolve_encounter_at_rate_1000_is_resolve_spawn` keeps its half about
-   `resolve_spawn` (section 3.4). The five tests of `encounter_triggers` in `taming/rules_tests.rs`
-   go. In `game-core/benches/`, `hot_paths.rs`, `budgets.rs` and the `EXPECTED_IDS` of
-   `budget_check_tests.rs` name `encounter_step_cost` in place of `resolve_encounter`; the bench
-   prices a step onto grass, asserts once that it costs something, and its ceiling comes from a
-   measurement the slice makes. The text there that counts six of the paths of the observability
-   plan (`budgets.rs`, and a comment and a message in `budget_check_tests.rs`) is brought in line,
-   as are the comments that name the removed rules in `grass_encounter_tests.rs`, `rules_tests.rs`,
-   `movement_tests.rs` and `tactics_tests.rs`.
 3. **The encounter rules take the rates and entries they read.** The signatures of section 4.3, in
-   `taming/rules.rs`, `taming/types.rs` and `world.rs`, and the server's side of section 4.4. At
-   `0c0df251` the four rules have 45 call sites in 9 files: `encounter_step_cost` 11,
-   `encounter_reveal` 11, `resolve_spawn` 6 and `roll_encounter` 17. Five are the server's:
-   `step_cost`, `latest_step_cost`, `published_hint` and `count_down` in `movement.rs`, and
-   `start_wild_prepared` in `tactics.rs`. Line 9 removes the call in `resolve_encounter`, changes
-   those of the tests it edits and adds the bench's in `hot_paths.rs`. A test that passes `None`
-   passes empty lists; `reveal_of_no_table_is_zero_wr261204_l3` in `world.rs` then repeats the
-   first assertion of `reveal_of_a_table_without_a_positive_rate_is_zero_wr261204_l3` and goes.
+   `taming/rules.rs`, `taming/types.rs` and `world.rs`, and the server's side of section 4.4. The
+   four rules have 50 call sites in 10 files, counted with the roll per step gone:
+   `encounter_step_cost` 13, `encounter_reveal` 11, `resolve_spawn` 9 and `roll_encounter` 17. Five
+   are the server's: `step_cost`, `latest_step_cost`, `published_hint` and `count_down` in
+   `movement.rs`, and `start_wild_prepared` in `tactics.rs`; two are the bench's in `hot_paths.rs`.
+   A test that passes `None` passes empty lists; `reveal_of_no_table_is_zero_wr261204_l3` in
+   `world.rs` then repeats the first assertion of
+   `reveal_of_a_table_without_a_positive_rate_is_zero_wr261204_l3` and goes.
    `table_from_encounter_row` has 8 call sites, 7 of them in tests (6 in `marshal_tests.rs`, 1 in
    `movement_tests.rs`); the three assertions in `marshal_tests.rs` that read the zone id back from
    its result go, since a `ZoneEncounters` has none. After this line no production code holds an
    `EncounterTable` literal. The text that describes the replaced functions is brought in line:
-   `ARCHITECTURE.md`, the comment above `table_from_encounter_row` in `marshal.rs`, and the
-   comments in `movement.rs` that name it or a zone's encounter table.
+   `ARCHITECTURE.md`, the comment above `table_from_encounter_row` in `marshal.rs`, and the comments
+   in `movement.rs` that name it or a zone's encounter table.
 4. **A test builds a species, an item and an encounter table in one place.** Adds
    `fixtures::species`, `fixtures::item` and `fixtures::encounter_table` to
    `game-core/src/fixtures.rs`. The test literals of `Species` and `ItemDef` become calls of them.
    At `0c0df251` there are 7 of `Species` in 5 files (`content.rs`, `combat/ability_tests.rs`,
    `tactics/content_tests.rs`, `tactics/recruit_tests.rs`, `taming/rules_tests.rs`) and 10 of
    `ItemDef` in 4 files (`content.rs`, `monster/rolls_tests.rs`, `tactics/content_tests.rs` and the
-   server's `raising_tests.rs`). Of the 24 test literals of `EncounterTable` there, in 7 files,
-   lines 9 and 3 leave 17 in 6 files (`content.rs`, `world.rs`, `grass_encounter_tests.rs`,
-   `taming/rules_tests.rs`, `taming/rules_countdown_tests.rs` and the server's `marshal_tests.rs`),
-   since a test of a rule then passes lists; 16 of them become calls, and the frozen table of
-   section 4.1 stays a literal.
+   server's `raising_tests.rs`). Of the 22 test literals of `EncounterTable` that the removal of the
+   roll per step left in 7 files, line 3 leaves 17 in 6 files (`content.rs`, `world.rs`,
+   `grass_encounter_tests.rs`, `taming/rules_tests.rs`, `taming/rules_countdown_tests.rs` and the
+   server's `marshal_tests.rs`), since a test of a rule then passes lists; 16 of them become calls,
+   and the frozen table of section 4.1 stays a literal.
 5. **A skill's tier and geometry join its row.** `SkillDef.tactics`; the 15 entries of
    `tactics_skills/` move into the two files of `skills/`; `TacticsSkillDef` loses `skill_id`;
    `build_kits` loses its `tactics_skills` argument and `TacticsRegistries` its field;

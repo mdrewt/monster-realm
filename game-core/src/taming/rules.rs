@@ -1,4 +1,4 @@
-//! Taming rule functions — encounter triggering, weighted species selection,
+//! Taming rule functions — weighted species selection, the wild a battle spawns,
 //! the encounter countdown (a step's cost, the budget draw, the replay over
 //! pending inputs), and recruit-chance arithmetic. All pure and deterministic.
 //!
@@ -17,26 +17,13 @@ use super::types::{
 
 /// Splitmix32-style mixing function (same algorithm as `monster::rolls::splitmix32`
 /// and `lib::tick_seed`). Used to split ONE encounter seed into independent
-/// sub-rolls so a hit/miss outcome never shifts a later draw.
+/// sub-rolls.
 fn splitmix32(state: &mut u32) -> u32 {
     *state = state.wrapping_add(0x9E37_79B9);
     let mut z = *state;
     z = (z ^ (z >> 16)).wrapping_mul(0x85EB_CA6B);
     z = (z ^ (z >> 13)).wrapping_mul(0xC2B2_AE35);
     z ^ (z >> 16)
-}
-
-/// Returns `true` if a step triggers a wild encounter.
-///
-/// `threshold` is per-mille: 0 = never, 1000 = always.
-/// `roll` is a raw u32 from the injected RNG.
-///
-/// Formula: `roll % 1000 < threshold`.
-/// Note: modulo 1000 introduces ~0.007% per-bucket bias on a u32 input —
-/// acceptable for a game probability gate.
-#[must_use]
-pub fn encounter_triggers(roll: u32, threshold: u16) -> bool {
-    roll % 1000 < u32::from(threshold)
 }
 
 /// Select the `species_id` to spawn from `table` given a raw `roll` and the
@@ -78,56 +65,30 @@ pub fn roll_encounter(table: &EncounterTable, roll: u32, player_level: Level) ->
     eligible.last().map(|e| e.species_id)
 }
 
-/// Resolve a step onto an encounter tile of `kind` into a wild spawn. Pure, total,
-/// deterministic. Composes the `encounter_triggers` gate on the zone's rate for
-/// `kind` with `resolve_spawn`.
-///
-/// The trigger roll is the first of the ONE `seed`'s sub-rolls
-/// (`encounter_sub_rolls`); `resolve_spawn` reads the others, so a hit or a miss
-/// never shifts the spawn's draws.
-/// - `!encounter_triggers(trigger_roll, table.rate_of(kind))` → `None` (a rate of 0,
-///   and a kind the table does not list, is always `None`).
-/// - otherwise exactly `resolve_spawn(table, seed, player_level)`.
-#[must_use]
-pub fn resolve_encounter(
-    table: &EncounterTable,
-    kind: EncounterKind,
-    seed: u32,
-    player_level: Level,
-) -> Option<WildSpawn> {
-    let [trigger_roll, ..] = encounter_sub_rolls(seed);
-    if !encounter_triggers(trigger_roll, table.rate_of(kind)) {
-        return None;
-    }
-    resolve_spawn(table, seed, player_level)
-}
-
 /// The sub-rolls of ONE encounter seed, in order: the trigger roll, the species
-/// roll, the level roll and the individuality seed. The single place an
-/// encounter seed is split.
-fn encounter_sub_rolls(seed: u32) -> [u32; 4] {
+/// roll and the level roll. The single place an encounter seed is split.
+///
+/// No rule reads the trigger roll. It is drawn because the other two follow it:
+/// without it every seed would give another wild.
+fn encounter_sub_rolls(seed: u32) -> [u32; 3] {
     let mut state = seed;
     [
-        splitmix32(&mut state),
         splitmix32(&mut state),
         splitmix32(&mut state),
         splitmix32(&mut state),
     ]
 }
 
-/// The wild a triggered encounter spawns. Pure, total, deterministic.
+/// The wild an encounter spawns. Pure, total, deterministic.
 ///
-/// Reads the species roll, the level roll and the individuality seed of the ONE
-/// `seed` (`encounter_sub_rolls`); the trigger roll is `resolve_encounter`'s and
-/// is not read here.
+/// Reads the species roll and the level roll of the ONE `seed`
+/// (`encounter_sub_rolls`) and discards the trigger roll.
 /// - `roll_encounter(table, species_roll, player_level)` → `None` if no eligible
 ///   species (e.g. player out of every band) propagates as `None`.
 /// - The spawned `level` lies within the chosen entry's `[min_level, max_level]`.
-/// - `individuality_seed` is a fixed sub-roll of the INPUT seed, independent of the
-///   species/level outcome.
 #[must_use]
 pub fn resolve_spawn(table: &EncounterTable, seed: u32, player_level: Level) -> Option<WildSpawn> {
-    let [_, species_roll, level_roll, individuality_seed] = encounter_sub_rolls(seed);
+    let [_, species_roll, level_roll] = encounter_sub_rolls(seed);
 
     let species_id = roll_encounter(table, species_roll, player_level)?;
 
@@ -141,11 +102,7 @@ pub fn resolve_spawn(table: &EncounterTable, seed: u32, player_level: Level) -> 
     let level_u8 = lo.saturating_add((level_roll % span) as u8);
     let level = Level::new(level_u8).ok()?;
 
-    Some(WildSpawn {
-        species_id,
-        level,
-        individuality_seed,
-    })
+    Some(WildSpawn { species_id, level })
 }
 
 /// `ln 2` in Q64: `round(ln 2 × 2^64)`.
