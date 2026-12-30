@@ -2,14 +2,17 @@
 
 The design record for lpw-27 (harness spec `M-local-play.spec.md`). It decides whether the
 tactical battle data stays in registries of its own, keyed by the id of the row each entry
-describes, or becomes part of that row; and how a test that needs a content row builds one.
+describes, or becomes part of that row; and how a test that needs a content row builds one. It
+also holds the design record for st-72: what the encounter rules take now that a wild encounter
+is a countdown (sections 1.6, 2.2 and 3.4).
 Of it, the skill fixture of section 4.1 is built, and `evolve`, `build_monster` and
 `roll_starter` take a species id and its base stats. The decision and what it rules out are in
 `docs/DECISIONS.md` ("Tactical content is part of the row it describes"). The slices that build
 the rest are in section 5.
 
-Section 1 describes the code at commit `26e1e085`, and every count in this file is measured
-there. "Production" is Rust outside
+Sections 1 to 3 describe the code at commit `26e1e085`, and every count in this file is measured
+there, except where a passage names another commit: sections 1.6, 2.2 and 3.4 and lines 3, 4, 8 and
+9 of section 5 are measured at `0c0df251`. "Production" is Rust outside
 `*_tests.rs` files, outside `tests/` directories and outside `#[cfg(test)]` items, in
 `game-core/src`, `server-module/src`, `client-wasm/src` and `sim-harness`. A "struct literal" is
 an expression `Type { … }`; a return type, a pattern and the declaration are not counted.
@@ -155,6 +158,39 @@ table leaves the content keeps its row, the trigger keeps firing there, and
   no reward paid. Every content edit costs this, once per publish however many rises the
   publish carries.
 
+### 1.6 A wild encounter at `0c0df251`
+
+A step no longer rolls an encounter: the server spends a budget step by step (`docs/DECISIONS.md`,
+"A wild encounter is a countdown the server spends, not a roll per step"). For the encounter
+table, this is what replaces the statements of sections 1.2 to 1.5:
+
+- `EncounterTable` holds `zone_id`, `rates: Vec<KindRate>` (a per-mille rate for each encounter
+  kind it lists) and `entries: Vec<EncounterEntry>`. The `encounter` row holds `zone_id`,
+  `kind_rates`, a list read by position against `EncounterKind::RATED`, and `entries`.
+- Five rules of `game-core` take a whole table:
+
+| Rule | Reads | Production callers |
+| --- | --- | --- |
+| `encounter_step_cost` | the rate of the kind entered; the level bands of the entries | `movement.rs` `step_cost` and `latest_step_cost`; in `game-core`, `predicted_stop` and `stop_owed` |
+| `encounter_reveal` | the rates | `movement.rs` `count_down` and `published_hint` |
+| `roll_encounter` | the entries | `resolve_spawn` |
+| `resolve_spawn` | the entries | `tactics.rs` `start_wild_prepared`; `resolve_encounter` |
+| `resolve_encounter` | the rate of a kind; the entries | none: 25 calls in `grass_encounter_tests.rs` and 2 in `benches/hot_paths.rs` |
+
+- `encounter_step_cost` and `encounter_reveal` take an `Option`, and each returns 0 for `None` and
+  for a table with no rates and no entries. `encounter_triggers`, the per-mille gate, is called by
+  `resolve_encounter` and by five tests.
+- The client prices a step by the same rule. `predicted_stop`, `stop_owed` and `stop_bound` replay
+  it over an `EncounterContent`, which borrows every zone's tile map and the embedded encounter
+  tables. `client-wasm` exports the three, and `sim-harness/src/bin/parity_vectors.rs` calls them
+  to write the native side of the parity vectors.
+- Production code builds an `EncounterTable` at one site, `marshal.rs` `table_from_encounter_row`,
+  for `movement.rs` `zone_encounter_table`. A zone with no row gives `None`; so does a zone whose
+  row is malformed (more rates than there are kinds, or a level that `Level::new` refuses), which
+  is logged as `encounter_table_error`.
+- The wild start is `start_wild_prepared`. It reads the zone's `TacticsZoneDef` and passes
+  `resolve_spawn` the registry's table; it builds none. `start_wild_tactical` is a test's way in.
+
 ## 2. The alternatives
 
 - **A — fixtures, then the fold.** First, each carried struct that is to gain a field gets one
@@ -206,15 +242,46 @@ zone's encounter table from the same embedded registry in the same call.
   its table, or each test a timestamp whose roll fires on zone 0's shipped rate.
   `tactics.rs::content()` does not run `validate_encounters`, and it answers "this zone has no
   table" and "the content failed to load" with the same error type.
-- **Z3 — `EncounterTable`, with the trigger and its table as they are.** Both fields join
-  `EncounterTable`, as in Z2, and the load-test hook goes. The grass trigger keeps reading the
-  private `encounter` row. `resolve_encounter` reads only a table's rate and entries and
-  `roll_encounter` only its entries, so each takes what it reads, and the server builds no
-  `EncounterTable` from the row. The `encounter` table keeps its three columns and its one
-  reader; no schema, binding or baseline changes, now or at the consolidation, and every test
-  keeps the row
-  it seeds. The trigger and the start keep reading two sources, and the stale row of section 1.4
-  stays until `sync_content` removes such rows.
+- **Z3 — `EncounterTable`, with the server's reader and its table as they are.** Both fields join
+  `EncounterTable`, as in Z2, and the load-test hook goes. The server keeps reading the private
+  `encounter` row for a step. No rule reads a whole encounter table, so each takes what it reads
+  (section 2.2), and the server builds no `EncounterTable` from the row. The `encounter` table
+  keeps its three columns and its one reader; no schema, binding or baseline changes, now or at
+  the consolidation, and every test keeps the row it seeds. The countdown and the start keep
+  reading two sources, and the stale row of section 1.4 stays until `sync_content` removes such
+  rows.
+
+### 2.2 Under Z3, what the encounter rules take
+
+Three questions, each with the alternatives that were scored. The three shapes of the first were
+written out and compiled for `game-core`, `server-module`, `client-wasm` and `sim-harness`.
+
+**What `encounter_step_cost`, `encounter_reveal`, `resolve_spawn` and `roll_encounter` take.**
+
+- **S — slices.** Each rule takes the slices it reads: `encounter_step_cost` the rates and the
+  entries, `encounter_reveal` the rates, `resolve_spawn` and `roll_encounter` the entries. The
+  `Option` goes: a zone with no table is two empty slices. The server holds the two lists it reads
+  from a row in a private struct.
+- **V — a borrowed view.** `game-core` gains a `Copy` struct that borrows a table's rates and
+  entries. All four rules take it, `EncounterTable` lends one, and the server's private struct
+  lends one too.
+- **N — a struct inside the table.** `EncounterTable` holds its rates and entries in an owned
+  struct, the rules take an `Option` of a reference to that struct, and the server builds one from
+  the row. The RON of `encounters/` nests in the same way, because the RON parser refuses a
+  flattened struct.
+
+**What becomes of `resolve_encounter`, its bench and its budget line.**
+
+- **K** keeps the three, with the parameters the first answer gives the rule.
+- **R0** removes the rule and `encounter_triggers`, with the bench and its budget line.
+- **R1** removes both rules, and the bench and the budget line measure `resolve_spawn`.
+- **R2** removes both rules, and the bench and the budget line measure `encounter_step_cost`.
+
+**What `fixtures::encounter_table` takes.**
+
+- **F1** `(zone_id, rates, entries)`, the three fields the struct has at `0c0df251`.
+- **F2** `(zone_id)`, with every other field filled and written over where a test needs it.
+- **F3** `(zone_id, grass_rate, entries)`, with another list of rates written over.
 
 ## 3. The judge's scores
 
@@ -331,11 +398,77 @@ next load after the publish and not at the publish; the item check survives the 
 data on the struct a public table mirrors; under Z3 the conversion of a row's entries stays
 fallible (`Level::new`), so the tick keeps its `encounter_table_error` path.
 
+### 3.4 The encounter rules
+
+A `judge` that wrote none of the shapes scored them from the sketches and the code, without being
+told which the author preferred. The rubrics were set before the scoring, each criterion from 0 to
+10 and each table out of 100.
+
+| Criterion | Weight | S | V | N |
+| --- | --- | --- | --- | --- |
+| 1. The client and the server price a step by one rule | 2.5 | 8 | 9 | 9 |
+| 2. What the rule layer carries | 2.5 | 8 | 5 | 6 |
+| 3. Risk to a running world | 2 | 10 | 10 | 6 |
+| 4. The next field | 2 | 7 | 8 | 7 |
+| 5. The road there | 1 | 9 | 9 | 6 |
+| Total | | 83 | 80 | 69.5 |
+
+- **S (83, first).** Each signature names what its rule reads. A caller could pair one zone's rates
+  with another's entries, and `encounter_step_cost` goes from eight parameters to nine. Three
+  points are a tie under the rubric, broken by criterion 3, which is equal, and then by the fewer
+  types: S adds one, V two.
+- **V (80).** It keeps the two lists together. Three of its four rules take a half they never read,
+  and the view and the server's struct hold the same two fields.
+- **N (69.5).** One owned type serves both sides, but the content files change, so `CONTENT_VERSION`
+  rises and battles in progress close at the publish. "No encounters" has two spellings, `None`
+  and an empty struct. Line 8's two fields would sit outside the struct for no reason but that the
+  row cannot fill them.
+
+| Criterion | Weight | K | R0 | R1 | R2 |
+| --- | --- | --- | --- | --- | --- |
+| a. What the rule layer carries that nothing ships | 4 | 2 | 9 | 9 | 9 |
+| b. The budget guards a path the game runs | 3 | 3 | 1 | 5 | 9 |
+| c. Every behaviour the game has stays checked | 3 | 10 | 9 | 9 | 9 |
+| Total | | 47 | 66 | 78 | 90 |
+
+- **R2 (90, first).** `encounter_step_cost` runs for each accepted input on the server and for each
+  pending input of each replay on the client. One run of the bench at `0c0df251` measured 218 ns
+  for a step onto grass and 12 ns for `resolve_spawn`.
+- **R1 (78)** guards a path that runs once for each wild, when a battle starts. **R0 (66)** leaves
+  no encounter path in the budget. **K (47)** keeps, and budgets, the roll per step that the
+  countdown's entry rules out.
+- Of the 14 tests that call `resolve_encounter`, six assert the same values of `resolve_spawn`
+  (tried: they pass). The other eight assert the gate, and the tests of `encounter_step_cost`
+  assert each fact of it that the game still has. One of the eight,
+  `resolve_encounter_at_rate_1000_is_resolve_spawn`, also asserts something no other test does:
+  that `resolve_spawn` gives a wild at every seed and every level a band holds. That half stays.
+
+| Criterion | Weight | F1 | F2 | F3 |
+| --- | --- | --- | --- | --- |
+| a. A new field is one edit | 4 | 10 | 10 | 10 |
+| b. A test's own values are visible at its call | 3 | 10 | 7 | 8 |
+| c. No hidden value decides a test's result | 3 | 9 | 5 | 7 |
+| Total | | 97 | 76 | 85 |
+
+- **F1 (97, first).** Every call states its rates and its entries. **F3 (85)** is shorter for a
+  table that rates Grass alone, and hides that the number is Grass's. **F2 (76)** lets a test that
+  forgot its rates or its entries pass on the ones the fixture filled in.
+
+The judge also ruled that the removal is a slice of its own, before the signatures change: it
+deletes tests and changes the list of budgeted paths, which a change of interface may not, and
+each can then be reverted alone.
+
+**What would overturn it.** V would come first if `encounter_step_cost` had to read a third thing
+that both the client and the server hold for each zone. `resolve_encounter` would come back only
+with a feature that rolls once for an event, and R1 would beat R2 only if a profile showed
+`resolve_spawn` on a path that runs each tick. F2 would need many tests that read neither a rate
+nor an entry.
+
 ## 4. The chosen design
 
-A, with Z3. The tactical fields become part of the rows they describe, a wild battle's pack
-weights and map pool become part of the zone's encounter table, and a rule that reads one or
-two values of a content struct takes those values.
+A, with Z3, S, R2 and F1. The tactical fields become part of the rows they describe, a wild
+battle's pack weights and map pool become part of the zone's encounter table, and a rule that
+reads one or two values of a content struct takes those values.
 
 ### 4.1 One place where a test builds a row
 
@@ -351,7 +484,7 @@ dev-dependency's feature does not reach that build.
 | `fixtures::skill(id, affinity, power, accuracy)` | `SkillDef` | identity and the three values the damage and accuracy rules read |
 | `fixtures::species(id, affinity, base_stats)` | `Species` | identity, type and base stats |
 | `fixtures::item(id)` | `ItemDef` | identity |
-| `fixtures::encounter_table(zone_id, encounter_rate, entries)` | `EncounterTable` | the three fields the struct has today |
+| `fixtures::encounter_table(zone_id, rates, entries)` | `EncounterTable` | the three fields the struct has at `0c0df251`: `rates` is a `Vec<KindRate>` and `entries` a `Vec<EncounterEntry>` |
 
 Each function fills every other field with a value that the checks of its own row accept, and
 its doc comment spells them. A value that names a row of another registry (a kit's two skill
@@ -360,6 +493,11 @@ writes it over the fixture with struct-update syntax:
 `SkillDef { applies_status: Some(StatusKind::Burn), ..fixtures::skill(1, Affinity::Fire, 40, 100) }`.
 A new field on a carried struct is then an edit to one function, and a test that asserts on the
 field sets it. `ZoneDef` gains no field and gets no fixture.
+
+One test keeps its literal: `zone_0_shipped_encounter_table_is_frozen_wr261204r_4` in
+`game-core/src/world.rs` compares zone 0's shipped table with a frozen one, and a value the fixture
+filled in would not be zone 0's. A field added to `EncounterTable` stops it compiling, and its new
+value is written there by hand.
 
 The 58 per-file functions of section 1.3 either call the fixture or go. The RON texts of
 section 1.3 are not helped by a fixture: each fold line edits the texts of its own type once.
@@ -404,7 +542,8 @@ does not name, and a content retune could change its result.
   `target_filter`) should exist before its rule does is another question, and section 4.5
   leaves it open.
 - `EncounterTable` gains the two fields directly. The `encounter` row keeps its three columns,
-  and `encounter_rows_from_table` goes on writing the zone, the rate and the entries.
+  and `encounter_rows_from_table` goes on writing the zone, a rate for each encounter kind and the
+  entries.
 - `SkillTactics`, `UnitKit` and `SpeciesTactics` keep their fields. They are the engine's view
   of a skill and a battler, and `client-wasm` serialises them. `build_kits(species, skills)`
   still returns one `SpeciesTactics` per species, in the order of `species/` where it follows
@@ -416,7 +555,7 @@ does not name, and a content retune could change its result.
 
 | Surface | Change |
 | --- | --- |
-| `CONTENT_VERSION` | Rises by one in each of lines 5 to 8, the four that edit `game-core/content/`: from 29 to 33 if nothing else raises it between. Each regenerates `evals/baselines/content-hash.json`. Lines 3 and 4 do not touch it. |
+| `CONTENT_VERSION` | Rises by one in each of lines 5 to 8, the four that edit `game-core/content/`: from 32, its value at `0c0df251`, to 36 if nothing else raises it between. Each regenerates `evals/baselines/content-hash.json`. Lines 3, 4 and 9 do not touch it. |
 | A database that holds players | At a publish that carries a rise, the owner's `sync_content` runs its write phase once and every tactical battle in progress is closed at its next load (section 1.5). Every value the sync writes equals the value it replaces: no fold line changes a field a table holds, a base stat, or a value the engine reads. A publish that carries all four rises costs this once; a world that holds players takes lines 5 to 8 in one publish. |
 | `species_row` | No column added, removed or re-typed. |
 | `skill_row` | No column added, removed or re-typed. |
@@ -424,8 +563,9 @@ does not name, and a content retune could change its result.
 | `zone_def` | No column added, removed or re-typed. `ZoneDef` does not change. |
 | `encounter` | No column added, removed or re-typed. It keeps its reader. The second schema consolidation takes no change to it from this design, so the spec's clause that it takes the fold's `encounter` change has nothing to take. |
 | Generated bindings, `PROTOCOL_VERSION`, `MIN_CLIENT_PROTOCOL`, the schema baselines | Unchanged. No table, view, reducer or `SpacetimeType` changes. |
-| `client-wasm` exports | None of the 37 changes its name, its arguments or the shape of its result. `load_tactics_content` calls `build_kits(&species, &skills)` and stops loading two registries. The module's bytes change with the content it embeds. |
-| `game-core` rules | `resolve_encounter` takes an encounter rate and a slice of entries, and `roll_encounter` the slice of entries, where they take a `&EncounterTable`. Each returns what it returns today for the same values. |
+| `client-wasm` exports | None of the 50 at `0c0df251` changes its name, its arguments or the shape of its result. `load_tactics_content` calls `build_kits(&species, &skills)` and stops loading two registries. The module's bytes change with the content it embeds. |
+| `game-core` rules | `encounter_step_cost` takes `rates: &[KindRate]` and `entries: &[EncounterEntry]` where it takes an `Option<&EncounterTable>`; `encounter_reveal` takes the rates; `resolve_spawn` and `roll_encounter` take the entries. Each returns what it returns today for the same values, and two empty slices return what `None` does. `predicted_stop`, `stop_owed` and `stop_bound` keep their signatures and `EncounterContent` its fields: it gains one method, which gives a zone's rates and entries, both empty for a zone with no table, and `predicted_stop` and `stop_owed` price a step through it. The rate of a kind is looked up in one function over a slice, `rate_of` in `taming/types.rs`, which `EncounterTable::rate_of` calls; it is public, so that a server test reads the rate of a kind from a row's list by the same lookup. `resolve_encounter` and `encounter_triggers` go. |
+| `game-core` performance budget | `encounter_step_cost` takes the place of `resolve_encounter` among the seven budgeted paths. |
 | `game-core` content API | `build_kits` takes two slices. `TacticsRegistries` holds `species`, `skills`, `items`, `encounters`, `battle_maps` and `tuning`. `load_tactics_skills`, `load_tactics_species`, `load_tactics_items`, `load_tactics_zones`, `TacticsZoneDef`, `cover` and ten variants of `TacticsContentError` go: the nine "two sides disagree" variants for skills, species and zones, and `DuplicateItemEntry`. |
 | `game-core/build.rs` | Its registry list goes from eighteen directories to fourteen, one in each of lines 5 to 8. |
 | `server-module/src/content_cache.rs` | The four statics and four accessors of section 1.1 go, one pair in each of lines 5 to 8. |
@@ -437,8 +577,8 @@ does not name, and a content retune could change its result.
 | --- | --- |
 | `dmg_ref`, `skill_def_of` | Each fills `tactics` from the `SkillTactics` it is given, which holds the tier and the geometry. No tactical value is invented; the name, the `pp` and the weather they leave empty today stay empty. |
 | `generated_zones` | Unchanged: `ZoneDef` gains no field. |
-| `table_from_encounter_row` | Replaced by `entries_from_encounter_row`, which returns the row's entries and stays fallible. The grass trigger passes `resolve_encounter` the row's rate and those entries. |
-| `start_wild_tactical` | Passes `resolve_encounter` a rate of 1000 and the registry table's entries, so its `EncounterTable` literal goes. From line 8 it reads the pack weights and the map pool from that table where it reads a `TacticsZoneDef` today; `TacticsContent.zones` and `TacticsContent::zone` go. |
+| `table_from_encounter_row` | Replaced by `zone_encounters_from_row`, which returns a `ZoneEncounters`: a struct private to `server-module` that holds the row's `rates` and `entries`. It refuses what `table_from_encounter_row` refuses, and reads the row whole, so a malformed row still costs nothing and reveals nothing. `zone_encounter_table` becomes `zone_encounters` and returns a `ZoneEncounters`, the empty one for a zone with no row or a malformed one; `step_cost`, `latest_step_cost`, `published_hint` and `count_down` pass its lists to the rules. |
+| `start_wild_prepared` | It builds no table at `0c0df251`. It passes `resolve_spawn` the registry table's entries. From line 8 it reads the pack weights and the map pool from that table where it reads a `TacticsZoneDef` today; `TacticsContent.zones` and `TacticsContent::zone` go. |
 
 `rebuild_recruited` keeps taking a `&Species`: its callers hold a registry row, and it passes
 `build_monster` the row's id and base stats.
@@ -450,7 +590,7 @@ it, so this design does not ask for it.
 
 ### 4.5 What this design leaves as it is
 
-- **Two sources for a wild encounter.** The trigger reads the `encounter` row and the start
+- **Two sources for a wild encounter.** The countdown reads the `encounter` row and the start
   reads the registry, and `sync_content` removes no `encounter` row (section 1.4). Removing the
   rows of zones that have left the content, as `sync_content` does for `zone_def`, closes the
   fault under this design. It is a tracked follow-up and no part of the fold.
@@ -461,10 +601,10 @@ it, so this design does not ask for it.
 
 ## 5. The slices that build it
 
-Each line is one slice and merges alone. Every line is a refactor: nothing a player or a
-caller of a reducer can observe changes, and `standards/testing-tdd.md` ("Behavior-preserving
-changes") is its proof. Line 4 moves test scaffolding, which is a tester's edit. Lines 5 to 8
-are the fold. Each of them starts with a characterization test, written by a tester before the
+Each line is one slice and merges alone. Line 9 is a removal and every other line a refactor:
+nothing a player or a caller of a reducer can observe changes, and `standards/testing-tdd.md`
+("Behavior-preserving changes") is its proof. Line 4 moves test scaffolding, which is a tester's
+edit. Lines 5 to 8 are the fold. Each of them starts with a characterization test, written by a tester before the
 first production edit, that holds as literals the values the engine reads from the shipped
 content (the 20 kits, looked up by species id, for lines 5 and 6; the item entry for line 7; the
 two zones' pack weights and pools for line 8); it stays green through the move. The slice for a
@@ -473,28 +613,52 @@ line with what it leaves; line 8 deletes this file.
 
 | Line | After | Kind |
 | --- | --- | --- |
-| 3 | nothing | refactor |
+| 9 | nothing | removal |
+| 3 | line 9 | refactor |
 | 4 | line 3 | refactor |
 | 5 | line 4 | refactor |
 | 6 | line 5 | refactor |
 | 7 | line 6 | refactor |
 | 8 | line 7 | refactor |
 
-A line keeps its number when another is deleted. Each line edits files the next one edits
-(`server-module/src/marshal.rs`, `movement.rs`, `tactics.rs` and its tests,
-`game-core/benches/hot_paths.rs`, `game-core/tests/pt_d3_tuning.rs`; then `CONTENT_VERSION`,
-`build.rs`, `tactics/content.rs`, `load_test_zones_tests.rs` and the two `TacticsRegistries`
+A line keeps its number when another is deleted, and the table gives the order: line 9 comes
+first. Each line edits files the next one edits (`game-core/src/taming/rules.rs`,
+`grass_encounter_tests.rs`, `server-module/src/marshal.rs` and its tests, `movement.rs`,
+`tactics.rs` and its tests, `game-core/benches/hot_paths.rs`,
+`game-core/tests/pt_d3_tuning.rs`; then `CONTENT_VERSION`, `build.rs`, `tactics/content.rs`, `load_test_zones_tests.rs` and the two `TacticsRegistries`
 call sites), so the table orders them one after another.
 
-3. **The encounter rules take the rate and entries they read.** `resolve_encounter`
-   takes both and `roll_encounter` the entries (section 4.3); 34 call sites in 7 files, the
-   server's two being the grass trigger and the spawn roll.
-   `table_from_encounter_row` is replaced by `entries_from_encounter_row`; the `EncounterTable`
-   literal in `start_wild_tactical` goes.
+9. **The roll per step goes.** `resolve_encounter` and `encounter_triggers` leave
+   `game-core/src/taming/rules.rs` and the re-exports in `taming/mod.rs` and `game-core/src/lib.rs`.
+   `encounter_sub_rolls` goes on drawing the trigger roll first, and `resolve_spawn` goes on
+   discarding it: without that draw every seed would give another wild, which
+   `the_spawn_roll_seed_mix_pins_the_wild_species_and_levels_of_known_encounters_mutw3` in
+   `server-module/src/tactics_tests.rs` pins. In `grass_encounter_tests.rs`, of the 14 tests that
+   call `resolve_encounter`, six call `resolve_spawn` with the same asserted values, seven go, and
+   `resolve_encounter_at_rate_1000_is_resolve_spawn` keeps its half about `resolve_spawn` (section
+   3.4). The five tests of `encounter_triggers` in `taming/rules_tests.rs` go. In
+   `game-core/benches/`, `hot_paths.rs`, `budgets.rs` and the `EXPECTED_IDS` of
+   `budget_check_tests.rs` name `encounter_step_cost` in place of `resolve_encounter`; the bench
+   prices a step onto grass, asserts once that it costs something, and its ceiling comes from a
+   measurement the slice makes. The comments in `movement_tests.rs` and `tactics_tests.rs` that name
+   `resolve_encounter` are brought in line.
+3. **The encounter rules take the rates and entries they read.** The signatures of section 4.3, and
+   the server's side of section 4.4. At `0c0df251` the four rules have 45 call sites in 9 files:
+   `encounter_step_cost` 11, `encounter_reveal` 11, `resolve_spawn` 6 and `roll_encounter` 17.
+   Five are the server's: `step_cost`, `latest_step_cost`, `published_hint` and `count_down` in
+   `movement.rs`, and `start_wild_prepared` in `tactics.rs`. Line 9 removes the call in
+   `resolve_encounter` and changes those of the tests it edits. `table_from_encounter_row` has 8
+   call sites, 7 of them in tests (6 in `marshal_tests.rs`, 1 in `movement_tests.rs`); the three
+   assertions in `marshal_tests.rs` that read the zone id back from its result go, since a
+   `ZoneEncounters` has none. After this
+   line no production code holds an `EncounterTable` literal. `ARCHITECTURE.md` names
+   `table_from_encounter_row` and is brought in line.
 4. **A test builds a species, an item and an encounter table in one place.** Adds
    `fixtures::species`, `fixtures::item` and `fixtures::encounter_table`. The test literals of
-   `Species`, `ItemDef` and `EncounterTable` that are left become calls of them (14, 10 and 11
-   at `26e1e085`, in 11, 4 and 5 files).
+   `Species` and `ItemDef` become calls of them: 7 in 5 files and 10 in 4 files at `0c0df251`. Of
+   the 24 test literals of `EncounterTable` there, in 7 files, lines 9 and 3 leave 17 in 6 files,
+   since a test of a rule then passes lists; 16 of them become calls, and the frozen table of
+   section 4.1 stays a literal.
 5. **A skill's tier and geometry join its row.** `SkillDef.tactics`; the 15 entries of
    `tactics_skills/` move into the two files of `skills/`; `TacticsSkillDef` loses `skill_id`;
    `build_kits` loses its `tactics_skills` argument and `TacticsRegistries` its field;
@@ -525,9 +689,9 @@ call sites), so the table orders them one after another.
    `docs/economy-tuning.md` names that directory. `CONTENT_VERSION` rises.
 8. **A zone's pack weights and battle maps join its encounter table.**
    `EncounterTable.pack_weights` and `battle_map_pool`; the two entries of `tactics_zones/` move
-   into `encounters/` (zone 0's rate, weights and entries, which the recruit e2e depends on,
+   into `encounters/` (zone 0's rates, weights and entries, which the recruit e2e depends on,
    stay as they are); `validate_tactics_zones` checks the encounter tables against the maps;
-   `start_wild_tactical` reads the two fields from the table (section 4.4); `TacticsZoneDef`,
+   `start_wild_prepared` reads the two fields from the table (section 4.4); `TacticsZoneDef`,
    `load_tactics_zones`, `DuplicateZoneEntry`, `UnknownZone`, `MissingZoneEntry`, `cover`,
    `cached_tactics_zones`, `load_test_zones::tactics_zones!` and `generated_tactics_zones` go.
    In `.cargo/mutants.toml` the exclusion that names `generated_(zones|zone_maps|tactics_zones)`
@@ -536,19 +700,27 @@ call sites), so the table orders them one after another.
    line. `taming/types.rs` then names `tactics::encounter::PackWeights`. `TacticsRegistries`
    takes the shape of section 4.3, at its call sites in `server-module/src/content.rs` and
    `tactics.rs` and in `load_test_zones_tests.rs`, most of whose tests of the generated
-   tactics rows go with the rows. `content_cache_tests.rs`, `tactics_tests.rs`,
-   `tactics_settle_tests.rs` and `pt_d3_tuning.rs` read the pack weights and the pool from the
-   encounter table. `CONTENT_VERSION` rises.
+   tactics rows go with the rows, and in `tactics/content_tests.rs`. The RON texts of encounter
+   tables in the test module of `content.rs` and in `taming/rules_tests.rs` gain the two keys, and
+   the frozen table of section 4.1 the two values zone 0 ships. `content_cache_tests.rs`,
+   `tactics_tests.rs`, `tactics_settle_tests.rs` and `pt_d3_tuning.rs` read the pack weights and
+   the pool from the encounter table. `CONTENT_VERSION` rises.
 
 ## 6. What this rules out
 
 - A registry of tactical fields keyed by the id of the row they describe. A value that
   describes a skill, a species, an item or a zone's wild encounters is a field of that row.
   An encounter table is a row of its own, not a zone's other half: a zone has one or none, and
-  it is the unit the trigger and the start read.
+  it is the unit the countdown and the start read.
 - A tactical field that RON may omit for a skill, a species or an encounter table. A row
   without it does not parse, so no check has to find the gap.
 - A made-up tactical value in a content struct that production code builds. A rule takes the
   values it reads.
+- An `EncounterTable` built from an `encounter` row, and a type in the rule layer whose only work
+  is to hold a table's rates and entries together for a rule. A zone with no wild encounters is two
+  empty lists, not an `Option`.
+- A function in `game-core` that rolls an encounter for a step, and a performance budget on a path
+  the game does not run.
+- A fixture that gives an encounter table rates or entries its caller did not name.
 - A fixture called from production code, or compiled into a release build.
 - A column on a content table for a field only the engine reads.
