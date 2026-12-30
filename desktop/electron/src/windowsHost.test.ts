@@ -46,6 +46,7 @@ import {
   type WorldPaths,
   withOwner,
   worldSteps,
+  writeOwnerToken,
 } from './worlds';
 
 const SRC = dirname(fileURLToPath(import.meta.url));
@@ -660,6 +661,37 @@ describe.skipIf(process.platform !== 'win32')('a world host on Windows', () => {
         protected: 'True',
         rules: [`${user}|Allow|FullControl|False`],
       });
+    },
+    TEST_MS,
+  );
+
+  it(
+    '[rb-183.C1.2] keeps an owner token for this user alone in a folder that hands down no access',
+    () => {
+      const dir = join(root, 'hands-down-nothing');
+      mkdirSync(dir);
+      const { user } = accessListOf(dir);
+      expect(user, 'PRECONDITION: the user has a SID').toMatch(/^S-1-\d+(-\d+)+$/);
+      execFileSync(
+        join(SYSTEM32, 'icacls.exe'),
+        [dir, '/inheritance:r', '/grant:r', `*${user}:F`],
+        { encoding: 'utf8', timeout: COMMAND_MS, windowsHide: true },
+      );
+      // With nothing to inherit, a new file takes the access list of the process that makes it.
+      const plain = join(dir, 'plain');
+      writeFileSync(plain, '');
+      const others = accessListOf(plain).rules.filter((rule) => !rule.startsWith(`${user}|`));
+      expect(others, 'PRECONDITION: a plain file here is open to others').not.toEqual([]);
+
+      const text = 'the text of a token';
+      writeOwnerToken(dir, text, nodeTokenDeps());
+      const file = join(dir, 'owner-token');
+      expect(accessListOf(file)).toEqual({
+        user,
+        protected: 'True',
+        rules: [`${user}|Allow|FullControl|False`],
+      });
+      expect(readFileSync(file, 'utf8'), 'the token reads back').toBe(text);
     },
     TEST_MS,
   );

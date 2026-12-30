@@ -403,6 +403,9 @@ export function writeForUserAlone(
     if (deps.platform === 'win32') {
       const sid = SID.exec(deps.run(systemTool('whoami'), ['/user', '/fo', 'csv', '/nh']))?.[0];
       if (sid === undefined) throw new Error('no SID');
+      // In a folder that hands down no access, Windows gives a new file entries of its own, for the
+      // system among others, which only a reset takes away.
+      deps.run(systemTool('icacls'), [scratch, '/reset']);
       deps.run(systemTool('icacls'), [scratch, '/inheritance:r', '/grant:r', `*${sid}:F`]);
     }
     const fd = openSync(scratch, 'r+');
