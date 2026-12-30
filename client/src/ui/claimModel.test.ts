@@ -382,7 +382,7 @@ describe('classifyClaimReject (AUTH-54): the four-way taxonomy over the exact ac
     // The parenthetical AUTH-54 gained at finalization is precise: "SHALL NOT auto-retry"
     // means SHALL NOT retry ON A CLIENT-SIDE TIMER (AUTH-55) — it does not conflict with
     // AUTH-53's reconnect-triggered reissue, which fires once per NEW CONNECTION and lives
-    // in connection.ts's `claimAtGate`, not here. So the mechanical form is: this model's
+    // in connection.ts's `sendClaim`, not here. So the mechanical form is: this model's
     // effect alphabet contains nothing that re-issues a claim.
     const allowed = ['none', 'join', 'delete-code-and-permit-join'];
     const seen = new Set<string>();

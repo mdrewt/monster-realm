@@ -2015,8 +2015,8 @@ to the account service itself and sends its in-memory ID token only to `<issuer>
 that offers the bridge's `worldTicket` verb, which `main.ts` builds for the same targets; the
 page holds no token and gives no name), and `worldGateStep`, the pure gate reducer. A connection
 to such a target subscribes `my_world_account` and `my_world_move`, reads its own rows at each
-applied snapshot and, with neither row and a ticket source, runs first contact (a ticket, then
-`check_account(ticket)`) before `join_game` (`decideJoin`); only the page's first snapshot does so
+applied snapshot and, as `decideJoin` rules, with neither row and a ticket source runs first contact
+(a ticket, then `check_account(ticket)`) before `join_game`; only the page's first snapshot does so
 by itself, a later one waits for `Connection.checkIn()`. `buildWorldGateView` (`shell/session.ts`)
 drives the same menu frame's gate mode; with no ticket source the facts are one status line.
 

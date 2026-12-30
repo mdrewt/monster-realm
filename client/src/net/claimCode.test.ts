@@ -354,9 +354,9 @@ describe('claimCode read / hasUnconsumed / clear (AUTH-52/53)', () => {
   });
 
   it('★ BITES: read re-reads storage on EVERY call (kills a module-level memo that survives a clear)', () => {
-    // ADR-0182's anti-pattern #3: connection.ts reads the code FRESH at every applied snapshot
-    // and hands the answer to `decideJoin` (net/joinGate.ts). A memo here would defeat that
-    // from underneath, no matter how correctly connection.ts is wired.
+    // connection.ts reads the code FRESH at every applied snapshot and hands the answer to
+    // `decideJoin` (net/joinGate.ts). A memo here would defeat that from underneath, no matter how
+    // correctly connection.ts is wired.
     const storage = new FakeSessionStorage();
     const host = hostWith(storage);
     const key = claimCodeStorageKey(URI, DB);

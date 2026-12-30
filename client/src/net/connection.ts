@@ -412,9 +412,10 @@ export function connect(opts: ConnectionOptions): Connection {
   // The session terminal state the registry-external overlay reads through sessionState().
   let sessionMode: SessionState = 'hidden';
   // Whether the server admits no player without an account: what the caller said, what the
-  // first ownership refusal of this page taught (never a world's), or that the shell signs it
-  // in (it then has no anonymous play, whatever the caller said). It only ever turns on. While it
-  // is on an anonymous build sends no joinGame, and a sign-in starts with no claim code.
+  // first ownership refusal of this page taught (never a world's), or that the desktop shell signs
+  // this connection in (it then has no anonymous play, whatever the caller said). It only ever
+  // turns on. While it is on an anonymous build sends no joinGame, and a sign-in starts with no
+  // claim code.
   let accountRequired = opts.accountRequired === true || opts.signIn === 'shell';
   // Whether `current` connected with an account token.
   let currentIsAccount = false;
@@ -1694,7 +1695,8 @@ export function connect(opts: ConnectionOptions): Connection {
     if (credential.kind === 'sign-in-failed') {
       opts.onSignInFailed?.(credential.reason); // routes to claimModel (AUTH-48); falls through to anon
     }
-    // A new kind of credential has its own clause above, or does not compile here.
+    // Every kind left here builds. A new kind does not compile until it has a clause above that
+    // returns or, if it builds, a place in this list (and in the guard at the top of build()).
     credential satisfies Extract<
       ConnectCredential,
       { kind: 'anon' | 'account' | 'sign-in-failed' }
