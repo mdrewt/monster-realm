@@ -2068,8 +2068,12 @@ fn a_recruit_success_whose_party_hp_write_back_fails_still_commits_once_and_pays
     assert_eq!(got.len(), 1, "exactly one recruited monster");
     let got = &got[0];
     let species = species_def(wild_row.species_id);
-    let inst =
-        game_core::build_monster(wild_row.individuality_seed, &species, level(wild_row.level));
+    let inst = game_core::build_monster(
+        wild_row.individuality_seed,
+        species.id,
+        &species.base_stats,
+        level(wild_row.level),
+    );
     let mut want = monster_from_instance(a(), &inst, crate::PARTY_SLOT_NONE);
     want.monster_id = got.monster_id;
     assert_eq!(
@@ -2286,7 +2290,12 @@ fn a_seed_forced_recruit_success_rebuilds_the_wild_for_the_owner_and_ends_the_ba
     let got = &got[0];
     let species = species_def(wild_row.species_id);
     let lvl = level(wild_row.level);
-    let inst = game_core::build_monster(wild_row.individuality_seed, &species, lvl);
+    let inst = game_core::build_monster(
+        wild_row.individuality_seed,
+        species.id,
+        &species.base_stats,
+        lvl,
+    );
     let mut want = monster_from_instance(a(), &inst, crate::PARTY_SLOT_NONE);
     want.monster_id = got.monster_id;
     assert_eq!(
@@ -5764,9 +5773,11 @@ fn leveled_row(pre: &Monster, xp_gain: u32, old_max_hp: u16) -> Monster {
 /// the six stats, HP and every essence pool (game-core is the oracle).
 fn assert_evolved_like_the_oracle(run: &LevelUpRun, to_species: u32) {
     let leveled = leveled_row(&run.pre, run.xp_gain, run.old_max_hp);
+    let target = species_def(to_species);
     let want = game_core::evolve(
         &crate::marshal::monster_to_instance(&leveled).expect("the leveled row is a monster"),
-        &species_def(to_species),
+        target.id,
+        &target.base_stats,
     );
     let got = &run.post;
     assert!(

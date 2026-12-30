@@ -1550,11 +1550,14 @@ pub(crate) fn apply_evolution_seam(
     let Some(to_species_row) = db.get_species(path.to_species).cloned() else {
         return Err(format!("target species {} not found", path.to_species));
     };
-    let target = crate::marshal::species_from_row(&to_species_row)?;
 
     // Pure transform: carries individuality, re-derives stats, clamps HP, and
     // zeroes all 8 essence pools.
-    let transformed = game_core::evolve(&instance, &target);
+    let transformed = game_core::evolve(
+        &instance,
+        to_species_row.id,
+        &crate::marshal::base_stats_from_row(&to_species_row),
+    );
 
     m.species_id = transformed.species_id;
     m.level = transformed.level.as_u8();
@@ -2520,7 +2523,7 @@ mod nh {
         ack_evolution_notices, check_and_evolve, erase_evolution_notices, evolve,
         has_evolution_notices, rekey_evolution_notices, MAX_EVOLUTION_CHAIN_STEPS,
     };
-    use crate::marshal::{monster_to_instance, pub_from_monster, species_from_row};
+    use crate::marshal::{base_stats_from_row, monster_to_instance, pub_from_monster};
     use crate::native_host_tests::{fixture, Fixture, Handle};
     use crate::schema::{
         Battle, EssenceRequirementRow, EvolutionPathRow, EvolutionRevealRow, Monster, MonsterPub,
@@ -2807,9 +2810,11 @@ mod nh {
         let w = standard(&fx);
         let m = monster(11, a(), 1);
         w.seed_monster(&m, 0);
+        let target = species(2, 60, 1);
         let expected = game_core::evolve(
             &monster_to_instance(&m).unwrap(),
-            &species_from_row(&species(2, 60, 1)).unwrap(),
+            target.id,
+            &base_stats_from_row(&target),
         );
 
         let got = fx.run_as_at(a(), at(T0), |ctx| evolve(ctx, 11, 2));

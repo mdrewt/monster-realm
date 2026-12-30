@@ -84,28 +84,19 @@ pub fn roll_starter(seed: u32, species: &Species) -> MonsterInstance {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::monster::types::{Affinity, StatBlock, StatKind};
+    use crate::monster::types::{StatBlock, StatKind};
     use proptest::prelude::*;
 
-    /// A fixture species for testing — enough to drive roll_starter.
-    fn test_species() -> Species {
-        Species {
-            id: 1,
-            name: "Flameling".to_string(),
-            base_stats: StatBlock {
-                hp: 45,
-                attack: 49,
-                defense: 49,
-                speed: 65,
-                sp_attack: 65,
-                sp_defense: 45,
-            },
-            affinity: Affinity::Fire,
-            learnable_skill_ids: vec![1, 2],
-            ability: None,
-            tier: 0,
-        }
-    }
+    /// The species id and base stats every roll_starter test passes.
+    const SPECIES_ID: u32 = 1;
+    const BASE_STATS: StatBlock = StatBlock {
+        hp: 45,
+        attack: 49,
+        defense: 49,
+        speed: 65,
+        sp_attack: 65,
+        sp_defense: 45,
+    };
 
     // =======================================================================
     // Example-based tests
@@ -138,7 +129,7 @@ mod tests {
     /// Kills: an impl that uses a different starter level.
     #[test]
     fn roll_starter_creates_level_5() {
-        let m = roll_starter(0, &test_species());
+        let m = roll_starter(0, SPECIES_ID, &BASE_STATS);
         assert_eq!(m.level.as_u8(), 5);
     }
 
@@ -146,7 +137,7 @@ mod tests {
     /// Kills: an impl that gives starters non-zero EVs.
     #[test]
     fn roll_starter_has_zero_evs() {
-        let m = roll_starter(0, &test_species());
+        let m = roll_starter(0, SPECIES_ID, &BASE_STATS);
         assert_eq!(m.evs, EVs::zero());
     }
 
@@ -155,7 +146,7 @@ mod tests {
     /// Kills: an impl that seeds a new monster with non-zero growth state.
     #[test]
     fn roll_starter_has_zero_growth_state() {
-        let m = roll_starter(0, &test_species());
+        let m = roll_starter(0, SPECIES_ID, &BASE_STATS);
         assert_eq!(m.essence, [0u32; 8], "all 8 essence pools must start empty");
         assert_eq!(m.trust_favorable_count, 0);
         assert_eq!(m.trust_unfavorable_count, 0);
@@ -166,7 +157,7 @@ mod tests {
     /// Kills: an impl that forgets to initialize current_hp.
     #[test]
     fn roll_starter_has_full_hp() {
-        let m = roll_starter(0, &test_species());
+        let m = roll_starter(0, SPECIES_ID, &BASE_STATS);
         assert_eq!(m.current_hp, m.derived_stats.get(StatKind::Hp));
     }
 
@@ -174,9 +165,8 @@ mod tests {
     /// Kills: an impl that computes derived_stats with wrong inputs.
     #[test]
     fn roll_starter_derived_matches_derive_stats() {
-        let sp = test_species();
-        let m = roll_starter(99, &sp);
-        let expected = derive_stats(&sp.base_stats, &m.ivs, &m.evs, &m.nature, m.level);
+        let m = roll_starter(99, SPECIES_ID, &BASE_STATS);
+        let expected = derive_stats(&BASE_STATS, &m.ivs, &m.evs, &m.nature, m.level);
         assert_eq!(m.derived_stats, expected);
     }
 
@@ -207,8 +197,7 @@ mod tests {
         /// Kills: an impl that can produce invalid state for certain seeds.
         #[test]
         fn roll_starter_valid_for_all_seeds(seed in any::<u32>()) {
-            let sp = test_species();
-            let m = roll_starter(seed, &sp);
+            let m = roll_starter(seed, SPECIES_ID, &BASE_STATS);
             prop_assert_eq!(m.level.as_u8(), 5);
             prop_assert_eq!(m.evs, EVs::zero());
             prop_assert_eq!(m.essence, [0u32; 8]);
@@ -216,7 +205,7 @@ mod tests {
             prop_assert_eq!(m.trust_unfavorable_count, 0);
             prop_assert_eq!(m.quality_time_ticks_total, 0);
             prop_assert_eq!(m.current_hp, m.derived_stats.get(StatKind::Hp));
-            prop_assert_eq!(m.species_id, sp.id);
+            prop_assert_eq!(m.species_id, SPECIES_ID);
         }
     }
 
