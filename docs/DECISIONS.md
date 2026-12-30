@@ -3263,8 +3263,7 @@ registered in that page's part. A handler nothing else reads is built directly a
 check. A handler two pages share, or one an app event reads, is built in `main` and handed to each
 part that uses it, as the worlds handlers are; each page still has a channel and a line of its own,
 and the handler is told whether its caller is its page. The other layers a function is written
-in, and the Tauri app's commands, keep their shape. `docs/refactors/desktop-bridge.md` lists the
-slice that brings the code to this shape.
+in, and the Tauri app's commands, keep their shape.
 
 **Why.** The registrations are where the shell decides which page may ask its main process for
 what: a link to open, a file to write, an account token, a world's ticket, a world to create or
@@ -3292,8 +3291,8 @@ It amends no recorded decision. "Code leaves `client/src/main.ts` into owner mod
 `client/src/shell/`; `main.ts` stays the composition root" is the client's, and is not extended to
 the shell's `main.ts`: no module-level binding there changes owner.
 
-The facts, the four remedies with a judge's scores, and the slice:
-`docs/refactors/desktop-bridge.md`.
+The facts and the four remedies with a judge's scores: the plan `desktop-bridge.md` under
+`docs/refactors/`, kept in history at `9d172b21`.
 
 ## Local-play budgets are measured medians with stated headroom, on one machine profile
 
