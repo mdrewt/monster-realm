@@ -2815,21 +2815,22 @@ published binary once a release carries the callback and both fixes. The Steam s
 end-to-end run keeps the binding's shape, the callback's registration included, forgotten at each
 `init`, as the binding does.
 
-**Why.** A held direction keeps the character walking while the overlay is open: the page gets no `blur` and no
-`keyup`, and nothing Electron or the page reports changes with the overlay. While registered on the running
+**Why.** A held direction keeps the character walking while the overlay is open: the page gets no `blur` and
+no `keyup`, and nothing Electron or the page reports changes with the overlay. While registered on the running
 client, Steam's callback reported every opening and closing seen on Windows (2026-12-26) across three builds,
 by key, click and API and for Steam's floating keyboard; the build chosen here reported four in the probe and
-more in the app (2026-12-27 and 2026-12-28), by key and for Steam's keyboard, and its keyboard fix was
-never run. The window messages Steam's
-overlay sends tell the two apart as well, but missed one closing of 20, exist on Windows only and are nothing
-Valve documents. With the published binary, or with the callback alone added, the process aborts when Steam is
-started again after Steam has gone (a script under Node on Windows) and when the callback pump runs with no
-client (the same on Linux); neither was tried in the app, where that process is the main one, which also hosts
-the player's world. Five designs were scored by a rule whose weights were fixed before any scoring; this one
-was proposed by an earlier judge, then built, run and scored by another. It is first, narrowly: 85 of 105
-against 81 for a native module of the project's own over the crate the Tauri app pins, whose native code and
-sign-in ticket path would all be the project's to write and keep. The lead is one step on one criterion. No
-build ran beside Steam outside Windows.
+more in the app (2026-12-27 and 2026-12-28), by key and for Steam's keyboard, and its keyboard fix was never
+run. The window messages Steam's overlay sends tell the two apart as well, but missed one closing of 20, exist
+on Windows only and are nothing Valve documents. With the published binary, or with the callback alone added,
+the process aborts when Steam is started again after Steam has gone (a script under Node on Windows) and when
+the callback pump runs with no client (the same on Linux); neither was tried in the app, where that process is
+the main one, which also hosts the player's world. Five designs were scored by a rule whose weights were fixed
+before any scoring; this one was proposed by an earlier judge, then built, run and scored by another. It is
+first, narrowly: 85 of 105 against 81 for a native module of the project's own over the crate the Tauri app
+pins, whose native code and sign-in ticket path would all be the project's to write and keep. The lead is one
+step on one criterion. No build ran beside Steam outside Windows. One cost is accepted: if Steam never reports
+a closing, a player who has only a pad stays paused until Steam next reports one, or until a key or pointer
+press reaches the page (only a pointer press when the overlay is Steam's keyboard).
 
 **Rules out.** Reading the overlay's state from window messages, from focus or visibility events, or from a
 polled Steam call; shipping the published binary, or the callback without the two fixes, on Windows or Linux; a
@@ -2850,8 +2851,11 @@ overlay opened", "Steam's floating keyboard over the game's page", "The overlay'
 **Decision.** In the desktop shell, as in a browser, the game and the launcher read pads from
 `navigator.getGamepads` through `GamepadSource`, and the player's pad table maps what it reads. The app never
 calls the binding's `input` API, so Steam treats it as a game without controller support of its own and
-presents the player's pad as an Xbox pad, with Steam's own remapping in front of the table. Every pad the
-page lists counts: there is no filter for a second pad's echo of a press, and no pad read over the bridge.
+presents the player's pad as an Xbox pad, with Steam's own remapping in front of the table. Every pad the page
+lists counts: there is no filter for a second pad's echo of a press, and no pad read over the bridge. In the
+desktop shell only the window that has the focus acts on the pad. The launcher can stand beside a game window
+and every page is given the same pad, so one press would otherwise act in both. A browser tab reads the pad
+with or without the focus.
 
 **Why.** Steam decides what a game that names no action set is given, and what it gives was measured on the
 Windows host with one pad, a Luna pad that Steam lays out as an Xbox pad (2026-12-27, app 480, a non-Steam
@@ -2882,7 +2886,8 @@ running, declines, or its call throws, and in a browser, the page opens a keyboa
 Steam's that rejects, may leave Steam's keyboard up and open nothing. Steam can also accept and draw nothing,
 which the app cannot tell from a drawn keyboard at the call: then neither opens (seen in Big Picture mode from
 the library, as a non-Steam shortcut, no pad held). The page's keyboard edits the field it is open over and
-leaves the focus there, and its Done dispatches the Enter a player types, so no view has code for it.
+leaves the focus there, and its Done dispatches the Enter a player types, so no view has code for it. Only a
+press asks for a keyboard: A on a focused field, or the pad press that opens the nickname row.
 
 **Why.** Steam draws its floating keyboard only in Big Picture mode and on a Steam Deck. In desktop mode it
 declines, in a start from the Steam library as in one outside it; without Steam and in a browser there is
@@ -2892,14 +2897,18 @@ player's own layout and languages.
 
 **Rules out.** A text field that a pad can reach and cannot type in; a view with a typing path of its own for
 the pad; the page's keyboard taking the focus, or being drawn over Steam's; an import of the store, the
-catalog or a shell module in `padKeyboard.ts`, which is written for pages that have none of them; and Steam's
-two other ways to a keyboard as a route for desktop mode: `showGamepadTextInput` answers `null` at once and
-draws nothing, and the address `steam://open/keyboard` draws nothing either once the app has started Steam's
-API, and gives the foreground to a window of Steam's, which the game did not always get back (2026-12-28, from
-the library, no pad held). The keyboard holds printable ASCII and the accented letters of French: a third
-language whose letters it lacks needs them added. What would reopen this entry: Steam drawing its keyboard in
-desktop mode; or a player's own start, with a pad held or from the game's own library entry, in which Steam
-accepts and draws nothing, which needs a rule for a request that no overlay report follows.
+catalog or a shell module in `padKeyboard.ts`, which is written for pages that have none of them; a keyboard
+that opens because a field got the focus (Profile focuses Name as it opens); leaving a pad to the operating
+system's keyboard: Windows 11's touch keyboard has a pad layout the player must choose, and no Linux desktop
+was found to offer one a pad can work; and Steam's two other ways to a keyboard as a route for desktop mode:
+`showGamepadTextInput` answers `null` at once and draws nothing, and the address `steam://open/keyboard` draws
+nothing either once the app has started Steam's API, and gives the foreground to a window of Steam's, which
+the game did not always get back (2026-12-28, from the library, no pad held). The keyboard holds printable
+ASCII and the accented letters of French: a third language whose letters it lacks needs them added. It has no
+prediction, no language's own layout and no input method (Japanese, Chinese, Korean); Steam's keyboard has
+those where it draws. What would reopen this entry: Steam drawing its keyboard in desktop mode; or a player's
+own start, with a pad held or from the game's own library entry, in which Steam accepts and draws nothing,
+which needs a rule for a request that no overlay report follows.
 
 The measurements: `docs/local-play.md` section 2, "Steam's floating keyboard over the game's page".
 
