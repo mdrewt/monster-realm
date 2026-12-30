@@ -15,11 +15,9 @@
 //             `indexedDB`, no `document.cookie`, no `globalThis`; the host is a PARAMETER.
 //             (oidc.test.ts carries the other half for oidc.ts.)
 //
-// WHY A NAMESPACE OBJECT AND NOT SIX BARE EXPORTS: ADR-0182 D16's join-gate code is pinned
-// by G18 as the contiguous statement
-// `const codeUnconsumed = claimCode.hasUnconsumed(globalThis, opts.uri, opts.db);`, and
-// G14 (plan ADDENDUM §C, F3) bans `import *` in connection.ts. A NAMED export called
-// `claimCode` satisfies both at once.
+// WHY A NAMESPACE OBJECT AND NOT SIX BARE EXPORTS: a caller takes one named import and each
+// call names what it acts on (`claimCode.read(…)`, `claimCode.clear(…)`), and a test can
+// replace one method with `vi.spyOn` (connection.runtime.test.ts does, for `hasUnconsumed`).
 //
 // PURE NODE UNIT TEST — every storage/crypto host is INJECTED, exactly as the 27
 // pre-existing tests in authToken.test.ts do. No DOM, no jsdom, no real sessionStorage.
@@ -356,9 +354,9 @@ describe('claimCode read / hasUnconsumed / clear (AUTH-52/53)', () => {
   });
 
   it('★ BITES: read re-reads storage on EVERY call (kills a module-level memo that survives a clear)', () => {
-    // ADR-0182's anti-pattern #3: the code check is read FRESH inside every `onApplied`.
-    // A memo here would defeat that from underneath, no matter how correctly connection.ts
-    // is wired, and G18's source scan cannot see it.
+    // ADR-0182's anti-pattern #3: connection.ts reads the code FRESH at every applied snapshot
+    // and hands the answer to `decideJoin` (net/joinGate.ts). A memo here would defeat that
+    // from underneath, no matter how correctly connection.ts is wired.
     const storage = new FakeSessionStorage();
     const host = hostWith(storage);
     const key = claimCodeStorageKey(URI, DB);
