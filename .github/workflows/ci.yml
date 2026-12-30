@@ -181,6 +181,17 @@ jobs:
             desktop/launcher/dist
           if-no-files-found: error
           retention-days: 1
+      # What the `windows-host` job tests the app's world host with, uploaded before the end-to-end
+      # runs for the same reason.
+      - run: just desktop-modules
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-world-host
+          path: |
+            target/desktop-modules
+            desktop/shell-core-wasm/pkg
+          if-no-files-found: error
+          retention-days: 1
       # The window under test is sandboxed, and Chromium's sandbox needs unprivileged user
       # namespaces, which this image's AppArmor profile restricts. Allowing them keeps the spec on
       # the window a player gets; `--no-sandbox` would test another one.
@@ -210,8 +221,8 @@ jobs:
   # callback pump of the published binary aborts the process in that case, and the Linux run shows
   # the same check failing on it. The Linux run also audits the lock file the build used.
   #
-  # The tools action's pins are Linux archives, and the install action's script unpacks a .zip with
-  # `unzip`, which the Windows runner's bash does not have. So the Windows runner fetches `just`
+  # The tools action installs no `just` on Windows, and the install action's script unpacks a .zip
+  # with `unzip`, which the Windows runner's bash does not have. So the Windows runner fetches `just`
   # itself, at the version scripts/ci-tools.sh pins and held to the archive's SHA-256. Its recipes
   # here are single `node` commands: the justfile runs a recipe through cmd.exe there.
   steam-binding:
@@ -332,6 +343,32 @@ jobs:
             desktop/tauri/src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
           retention-days: 14
+
+  # The Electron app's own world host on Windows, with no window: a world's host is told from every
+  # other process, stopped and replaced, a world of one module build is opened by another, and the
+  # owner token is read back as its access list has it (desktop/electron/src/windowsHost.test.ts,
+  # which every other system skips). The `desktop` job hands it the two modules and the rules
+  # crate's wasm; the host is the SpacetimeDB release scripts/ci-tools.sh pins.
+  windows-host:
+    needs: desktop
+    # As for `tauri-package`: a failed end-to-end run does not stop this one.
+    if: ${{ !cancelled() }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v6 # v6
+      - uses: actions/setup-node@v7 # v7
+        with:
+          node-version: '24.22.3'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: ./.github/actions/tools
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: desktop-world-host }
+      - run: cd desktop && npm ci --ignore-scripts
+      - run: cd desktop && npx --no-install vitest run electron/src/windowsHost.test.ts --reporter=verbose
 
   observability:
     runs-on: ubuntu-latest

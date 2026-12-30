@@ -8,6 +8,7 @@ import {
 } from 'node:crypto';
 import {
   appendFileSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -44,6 +45,13 @@ const MAIN = fileURLToPath(new URL('../electron/dist/main.cjs', import.meta.url)
 const HOST_BINARY = join(dirname(MAIN), 'host', 'spacetimedb-standalone');
 /** What the build says of the module it embeds. */
 const MODULE_JSON = join(dirname(MAIN), 'module', 'module.json');
+/** A build of the module whose definition is not the embedded one's: it has two more reducers. */
+const OTHER_BUILD = fileURLToPath(
+  new URL('../../target/desktop-modules/dev_reducers.wasm', import.meta.url),
+);
+/** A reducer of both builds, and one of `OTHER_BUILD` alone. */
+const SHARED_REDUCER = 'set_world_access';
+const OTHER_REDUCER = 'grant_bait';
 const APP_ORIGIN = 'mr://app';
 const LAUNCHER_ORIGIN = 'mr-shell://app';
 const REFUSAL_LINE = 'this world could not be opened: ';
@@ -320,6 +328,37 @@ function embeddedOrdinal(): number {
   return ordinal;
 }
 
+const MODULE_FILES = ['module.wasm', 'module.json'] as const;
+/** Where the build's own module files are kept while `OTHER_BUILD` is in their place. */
+let keptModule: string | undefined;
+
+/** Put `OTHER_BUILD` in the place of the module the app embeds, and return its hash. */
+function embedOtherBuild(): string {
+  if (!existsSync(OTHER_BUILD)) {
+    throw new Error(`${OTHER_BUILD} is missing: run \`just desktop-modules\` first`);
+  }
+  const bytes = readFileSync(OTHER_BUILD);
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const described = JSON.parse(readFileSync(MODULE_JSON, 'utf8')) as Record<string, unknown>;
+  const kept = mkdtempSync(join(testRoot(), 'module-'));
+  for (const name of MODULE_FILES) {
+    copyFileSync(join(dirname(MODULE_JSON), name), join(kept, name));
+  }
+  keptModule = kept;
+  writeFileSync(join(dirname(MODULE_JSON), 'module.wasm'), bytes);
+  writeFileSync(MODULE_JSON, JSON.stringify({ ...described, sha256 }));
+  return sha256;
+}
+
+/** Put the build's own module back, if another is in its place. */
+function restoreModule(): void {
+  if (keptModule === undefined) return;
+  for (const name of MODULE_FILES) {
+    copyFileSync(join(keptModule, name), join(dirname(MODULE_JSON), name));
+  }
+  keptModule = undefined;
+}
+
 // --- Tokens and the host --------------------------------------------------------------------
 
 /** The identity a token's payload names, or `undefined` when `text` is no token. */
@@ -404,6 +443,15 @@ function identityIn(cell: unknown): string {
 
 function admissionRows(world: WorldPlace): Promise<unknown[][]> {
   return ownerRows(world, 'SELECT * FROM world_admission');
+}
+
+/** The names of the reducers of the module the open world runs. */
+async function reducersOf({ id, data }: WorldPlace): Promise<string[]> {
+  const path = `/v1/database/world-${id}/schema?version=9`;
+  const answer = await ask(listenAddress(soleHost(data)), 'GET', path);
+  expect(answer.status, `${path}: ${answer.body.slice(0, 300)}`).toBe(200);
+  const { reducers } = JSON.parse(answer.body) as { reducers: { name: string }[] };
+  return reducers.map(({ name }) => name);
 }
 
 /** The identities joined to the open world now. */
@@ -592,7 +640,12 @@ test.afterEach(async () => {
   try {
     await endAll(launched, testRoot(), GONE_MS);
   } finally {
-    for (const dir of userDataDirs.splice(0)) removeDir(dir);
+    try {
+      // Here too, because a test that ran out of time does not finish its body.
+      restoreModule();
+    } finally {
+      for (const dir of userDataDirs.splice(0)) removeDir(dir);
+    }
   }
 });
 
@@ -761,13 +814,25 @@ test('[lpw-13.3] the list shows each world and is worked by the arrow keys, Ente
 test('[lpw-13.4] a world of another module is copied, published over and opened with its data', async () => {
   test.setTimeout(300_000);
   const userDataDir = freshUserDataDir();
-  const world = await createdEarlier(userDataDir, 'Fern Hollow');
+  const otherHash = embedOtherBuild();
+  const creating = await startApp(userDataDir);
+  const { world } = await createWorld(creating, 'Fern Hollow');
+  const reducersBefore = await reducersOf(world);
+  await quit(creating);
+  restoreModule();
+  expect(otherHash, 'PRECONDITION: the app now embeds another build').not.toBe(embeddedHash());
+  expect(readState(world.dir).module, "the other build's module is recorded").toBe(otherHash);
+  expect(reducersBefore, 'the world runs the other build').toEqual(
+    expect.arrayContaining([SHARED_REDUCER, OTHER_REDUCER]),
+  );
   expect(existsSync(world.backup), 'no copy before the upgrade').toBe(false);
-  recordOtherModule(world);
   const dataBefore = snapshot(world.data);
 
   const running = await startApp(userDataDir);
   await openListed(running, world);
+  const reducersAfter = await reducersOf(world);
+  expect(reducersAfter, 'the world runs a module').toContain(SHARED_REDUCER);
+  expect(reducersAfter, 'and it is the embedded one').not.toContain(OTHER_REDUCER);
   const state = readState(world.dir);
   expect(state.module, 'the embedded module is recorded').toBe(embeddedHash());
   expect(state, 'the upgrade is finished').not.toHaveProperty('upgrading');

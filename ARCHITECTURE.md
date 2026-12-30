@@ -2770,7 +2770,9 @@ and `mr_log_breadcrumb` are excluded by name.
 client-typecheck, client-test, client-verify-build, and observability-validate.
 `.github/workflows/ci.yml` runs the same recipes as parallel jobs grouped by
 toolchain (`rust`, `eval`, `client`, `observability`), plus dependency review,
-`cargo audit` and the sharded e2e jobs. Every job takes just, wasm-pack and the SpacetimeDB
+`cargo audit` and the sharded e2e jobs. A Linux job takes just, wasm-pack and the SpacetimeDB
 CLI from `.github/actions/tools`: `scripts/ci-tools.sh` pins each version and archive
 checksum, and the Actions cache serves the installed tools, wasm-pack's own downloads
-and the Playwright browser, so a release-host outage does not fail a job.
+and the Playwright browser, so a release-host outage does not fail a job. On Windows the action
+supplies the SpacetimeDB binaries alone, which `windows-host` runs the Electron app's world host
+with.

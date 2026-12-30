@@ -268,6 +268,20 @@ desktop-build module="": _desktop-unembed wasm desktop-install desktop-steamwork
     # Written this way because bash before 4.4 calls an empty array unset under `set -u`.
     node electron/build.mjs ${embed[@]+"${embed[@]}"}
 
+# Two builds of the server module with different definitions, in target/desktop-modules/:
+# `dev_reducers.wasm` has two reducers `open_join.wasm` has not, and the same tables. The tests that
+# upgrade a world from one build to another take them from there: the worlds spec under
+# `desktop-e2e electron`, and `windowsHost.test.ts`, which CI's `windows-host` job runs.
+desktop-modules:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p target/desktop-modules
+    for feature in dev_reducers open_join; do
+        cargo build -p monster-realm-module --release --target wasm32-unknown-unknown --features "$feature"
+        cp "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/monster_realm_module.wasm" \
+            "target/desktop-modules/$feature.wasm"
+    done
+
 # The standalone server package (docs/hosting.md): the server command, the module it creates and
 # upgrades worlds with, the `spacetimedb-standalone` binary from the directory of the `spacetime`
 # CLI on PATH, the client's production bundle and the rules crate's wasm build, put together in
@@ -321,10 +335,11 @@ world_tickets := "off"
 # again; it needs the `spacetime` CLI and nothing running. The Electron app and the server package
 # are built with the `open_join` module embedded, which the worlds they create in the spec are
 # published with, and with a telemetry endpoint on loopback, where the worlds spec runs its own
-# receiver. The Electron app is also built with an official server of the run's own (the
-# `MR_OFFICIAL_*` values below, all on loopback), which the Steam sign-in spec
-# (`e2e/steam.spec.ts`) starts with the account service and a Steam fake: it needs `cargo` and
-# the ports 14319 and 4455 free, and is skipped under Tauri. The ACME spec (`e2e/acme.spec.ts`)
+# receiver; that spec also upgrades a world made with another build of the module, which
+# `desktop-modules` builds first. The Electron app is also built with an official server of the
+# run's own (the `MR_OFFICIAL_*` values below, all on loopback), which the Steam sign-in spec
+# (`e2e/steam.spec.ts`) starts with the account service and a Steam fake: it needs `cargo` and the
+# ports 14319 and 4455 free, and is skipped under Tauri. The ACME spec (`e2e/acme.spec.ts`)
 # needs `docker`: it copies Pebble, a test certificate authority, out of an image pinned by digest
 # and runs it on loopback; it fails where that cannot be done, and is skipped under Tauri, off
 # Linux and with no address beyond loopback.
@@ -368,7 +383,7 @@ desktop-e2e shell *args:
     env "${built[@]}" MR_WORLD_ISSUER= MR_WORLD_CLIENT_ID= \
         {{quote(just_executable())}} --justfile {{quote(justfile())}} server-package open_join
     case "$shell" in
-        electron) ;;
+        electron) {{quote(just_executable())}} --justfile {{quote(justfile())}} desktop-modules ;;
         tauri)
             for tool in tauri-driver WebKitWebDriver; do
                 command -v "$tool" >/dev/null 2>&1 || { echo "desktop-e2e: no $tool on PATH" >&2; exit 1; }

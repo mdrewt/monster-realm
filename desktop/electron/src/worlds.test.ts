@@ -938,7 +938,7 @@ describe('the owner token file on Windows', () => {
 
   function windows(
     dir: string,
-    answer: (program: string) => string,
+    answer: (program: string, args: readonly string[]) => string,
   ): {
     deps: TokenDeps;
     runs: Run[];
@@ -960,7 +960,7 @@ describe('the owner token file on Windows', () => {
             finalExists: existsSync(join(dir, 'owner-token')),
           });
         }
-        return answer(program);
+        return answer(program, args);
       },
     };
     return { deps, runs, atIcacls };
@@ -972,7 +972,8 @@ describe('the owner token file on Windows', () => {
     const dir = temporaryDirectory();
     const { deps, atIcacls } = windows(dir, answers);
     writeOwnerToken(dir, OWNER_TOKEN, deps);
-    expect(atIcacls).toEqual([{ size: 0, inDirectory: true, finalExists: false }]);
+    const stillEmpty = { size: 0, inDirectory: true, finalExists: false };
+    expect(atIcacls).toEqual([stillEmpty, stillEmpty]);
     expect(readdirSync(dir)).toEqual(['owner-token']);
     expect(readOwnerToken(dir, deps)).toBe(OWNER_TOKEN);
   });
@@ -981,16 +982,18 @@ describe('the owner token file on Windows', () => {
     const dir = temporaryDirectory();
     const { deps, runs } = windows(dir, answers);
     writeOwnerToken(dir, OWNER_TOKEN, deps);
-    expect(runs.map(({ program }) => program)).toEqual(['whoami', 'icacls']);
+    expect(runs.map(({ program }) => program)).toEqual(['whoami', 'icacls', 'icacls']);
     expect(runs[0].args).toEqual(['/user', '/fo', 'csv', '/nh']);
-    expect(runs[1].args.slice(1)).toEqual(['/inheritance:r', '/grant:r', `*${SID}:F`]);
+    expect(runs[1].args.slice(1)).toEqual(['/reset']);
+    expect(runs[2].args.slice(1)).toEqual(['/inheritance:r', '/grant:r', `*${SID}:F`]);
+    expect(runs[2].args[0]).toBe(runs[1].args[0]);
   });
 
-  it('[lpw-13.1] runs both commands from the System32 directory', () => {
+  it('[lpw-13.1] runs every command from the System32 directory', () => {
     const dir = temporaryDirectory();
     const { deps, runs } = windows(dir, answers);
     writeOwnerToken(dir, OWNER_TOKEN, deps);
-    expect(runs).toHaveLength(2);
+    expect(runs).toHaveLength(3);
     for (const { command } of runs) {
       expect(command).toMatch(/^D:\\WinRoot[\\/]System32[\\/](?:whoami|icacls)(?:\.exe)?$/i);
     }
@@ -1000,14 +1003,18 @@ describe('the owner token file on Windows', () => {
     const dir = temporaryDirectory();
     const { deps, runs } = windows(dir, answers);
     writeOwnerToken(dir, OWNER_TOKEN, deps);
-    expect(runs).toHaveLength(2);
+    expect(runs).toHaveLength(3);
     expectNoSecret(JSON.stringify(runs));
   });
 
-  it.each(['whoami', 'icacls'])('[lpw-13.1] leaves no file when %s fails', (failing) => {
+  it.each([
+    ['whoami', '/user'],
+    ['icacls', '/reset'],
+    ['icacls', '/grant:r'],
+  ])('[lpw-13.1] leaves no file when %s %s fails', (failing, flag) => {
     const dir = temporaryDirectory();
-    const { deps } = windows(dir, (program) => {
-      if (program === failing) throw new Error('Access is denied.');
+    const { deps } = windows(dir, (program, args) => {
+      if (program === failing && args.includes(flag)) throw new Error('Access is denied.');
       return answers(program);
     });
     let failure: unknown;

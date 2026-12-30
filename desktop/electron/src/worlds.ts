@@ -28,7 +28,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { copyFile, lstat, mkdir, open, readdir, rename, rm } from 'node:fs/promises';
-import { dirname, join, win32 } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { AccessRule, WorldSummary } from '../../launcher/src/bridge';
 import {
   CHROMIUM_RESTRICTED,
@@ -37,6 +37,7 @@ import {
   nodePorts,
   type OpenSteps,
   parseWorld,
+  systemTool,
   textOf,
   type World,
   WorldRefusal,
@@ -375,12 +376,6 @@ const OWNER_TOKEN: KeptFile = {
 };
 const SID = /S-1-\d+(?:-\d+)+/;
 
-/** A Windows system tool by its full path, so nothing on the search path stands in for it. */
-function systemTool(name: string): string {
-  const root = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? 'C:\\Windows';
-  return win32.join(root, 'System32', `${name}.exe`);
-}
-
 /** The refusal of a kept file that is there and cannot be used. */
 export function keptFileRefusal(file: KeptFile, why: string): WorldRefusal {
   return new WorldRefusal(`the world's ${file.called} cannot be used: ${why}`);
@@ -408,6 +403,9 @@ export function writeForUserAlone(
     if (deps.platform === 'win32') {
       const sid = SID.exec(deps.run(systemTool('whoami'), ['/user', '/fo', 'csv', '/nh']))?.[0];
       if (sid === undefined) throw new Error('no SID');
+      // In a folder that hands down no access, Windows gives a new file entries of its own, for the
+      // system among others, which only a reset takes away.
+      deps.run(systemTool('icacls'), [scratch, '/reset']);
       deps.run(systemTool('icacls'), [scratch, '/inheritance:r', '/grant:r', `*${sid}:F`]);
     }
     const fd = openSync(scratch, 'r+');

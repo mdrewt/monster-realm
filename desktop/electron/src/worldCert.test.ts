@@ -451,7 +451,7 @@ describe('ensureWorldCert on Windows', () => {
 
   function windows(
     dir: string,
-    answer: (program: string) => string = answers,
+    answer: (program: string, args: readonly string[]) => string = answers,
   ): {
     deps: TokenDeps;
     runs: Run[];
@@ -473,7 +473,7 @@ describe('ensureWorldCert on Windows', () => {
             keyExists: existsSync(keyPath(dir)),
           });
         }
-        return answer(program);
+        return answer(program, args);
       },
     };
     return { deps, runs, atIcacls };
@@ -483,7 +483,8 @@ describe('ensureWorldCert on Windows', () => {
     const dir = temporaryDirectory();
     const { deps, atIcacls } = windows(dir);
     const { keyPem } = ensureWorldCert(dir, deps);
-    expect(atIcacls).toEqual([{ size: 0, besideKey: true, keyExists: false }]);
+    const stillEmpty = { size: 0, besideKey: true, keyExists: false };
+    expect(atIcacls).toEqual([stillEmpty, stillEmpty]);
     expect(readFileSync(keyPath(dir), 'utf8')).toBe(keyPem);
     expect(readdirSync(join(dir, 'tls')).sort()).toEqual(['cert.pem', 'key.pem']);
   });
@@ -492,30 +493,34 @@ describe('ensureWorldCert on Windows', () => {
     const dir = temporaryDirectory();
     const { deps, runs } = windows(dir);
     ensureWorldCert(dir, deps);
-    expect(runs.map(({ program }) => program)).toEqual(['whoami', 'icacls']);
+    expect(runs.map(({ program }) => program)).toEqual(['whoami', 'icacls', 'icacls']);
     expect(runs[0].args).toEqual(['/user', '/fo', 'csv', '/nh']);
-    expect(runs[1].args.slice(1)).toEqual(['/inheritance:r', '/grant:r', `*${SID}:F`]);
+    expect(runs[1].args.slice(1)).toEqual(['/reset']);
+    expect(runs[2].args.slice(1)).toEqual(['/inheritance:r', '/grant:r', `*${SID}:F`]);
+    expect(runs[2].args[0]).toBe(runs[1].args[0]);
   });
 
   it('[lpw-18.1] gives the key to no command', () => {
     const dir = temporaryDirectory();
     const { deps, runs } = windows(dir);
     const { keyPem } = ensureWorldCert(dir, deps);
-    expect(runs).toHaveLength(2);
+    expect(runs).toHaveLength(3);
     for (const { args } of runs) expectNoKey(args.join('\n'), keyPem);
   });
 
   it.each([
-    'whoami',
-    'icacls',
-  ])('[lpw-18.1] keeps no key when %s fails, and makes the pair at the next call', (failing) => {
+    ['whoami', '/user'],
+    ['icacls', '/reset'],
+    ['icacls', '/grant:r'],
+  ])('[lpw-18.1] keeps no key when %s %s fails, and makes the pair at the next call', (failing, flag) => {
     const dir = temporaryDirectory();
-    const { deps } = windows(dir, (program) => {
-      if (program === failing) throw new Error('Access is denied.');
+    const { deps } = windows(dir, (program, args) => {
+      if (program === failing && args.includes(flag)) throw new Error('Access is denied.');
       return answers(program);
     });
     refusalOf(() => ensureWorldCert(dir, deps));
-    expect(Object.values(tree(dir)).filter((entry) => !entry.startsWith('directory'))).toEqual([]);
+    const files = Object.values(tree(dir)).filter((entry) => !entry.startsWith('directory'));
+    expect(files).toEqual([]);
     const { keyPem } = ensureWorldCert(dir, windows(dir).deps);
     expect(readFileSync(keyPath(dir), 'utf8')).toBe(keyPem);
   });

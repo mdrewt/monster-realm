@@ -26,7 +26,7 @@ import { readFile, readlink } from 'node:fs/promises';
 import * as http from 'node:http';
 import * as net from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, win32 } from 'node:path';
 import type { OpenedAddress } from './bridgeHandlers';
 import { content_security_policy } from './core';
 import {
@@ -301,7 +301,9 @@ export function macIdentity(stdout: string): ProcessIdentity | undefined {
   return { executable, startedAt: [weekday, month, day, time, year].join(' ') };
 }
 
-const QUERY_MS = 5_000;
+/** How long a query may take: the first PowerShell a busy machine starts can need seconds. Less
+ *  than the app gives a quit (./main `QUIT_STOP_MS`), which may have to wait for one. */
+const QUERY_MS = 10_000;
 
 /** What `command` prints, or `undefined` when it fails or takes too long. */
 function printed(command: string, args: readonly string[]): Promise<string | undefined> {
@@ -316,17 +318,69 @@ function printed(command: string, args: readonly string[]): Promise<string | und
   });
 }
 
-/** How long a process that is exiting is waited for before it is called gone, in polls. */
-const EXITING_POLLS = 200;
-const EXITING_POLL_MS = 10;
+/** What `linuxIdentity` asks of the system. */
+export interface ProcDeps {
+  /** The target of the link at `path`; rejects with the system's error. */
+  readLink(path: string): Promise<string>;
+  /** The text of the file at `path`; rejects with the system's error. */
+  readText(path: string): Promise<string>;
+  sleep(ms: number): Promise<void>;
+  /** Told why a process was given up on. */
+  log(line: string): void;
+}
 
-async function linuxIdentity(pid: number): Promise<ProcessIdentity | undefined> {
-  for (let poll = 0; ; poll++) {
+const PROC: ProcDeps = {
+  readLink: (path) => readlink(path),
+  readText: (path) => readFile(path, 'utf8'),
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  log: (line) => console.error(line),
+};
+
+/** How often a process whose entry could not be read is read again, and how long between. */
+const READ_AGAIN = 200;
+const READ_AGAIN_MS = 10;
+
+const codeOf = (error: unknown): string =>
+  (error as NodeJS.ErrnoException | undefined)?.code ?? messageOf(error);
+
+/** What a read of a process that is gone, or hidden from this user, fails with. */
+const NO_ENTRY: ReadonlySet<string> = new Set(['ENOENT', 'ESRCH', 'EACCES', 'EPERM']);
+
+/** Whether the process of this `/proc/<pid>/status` text runs as this user: its real, effective
+ *  and saved user ids are all this process's. The kernel shows its executable to no other. */
+function runsAsThisUser(status: string): boolean {
+  const ids = /^Uid:\s+(\d+)\s+(\d+)\s+(\d+)/m.exec(status)?.slice(1);
+  return ids?.every((id) => Number(id) === process.geteuid?.()) === true;
+}
+
+/** Whether reading `pid` again could still identify it, asked once a read of it has failed. Not
+ *  one that is gone, finished but not collected by its parent, or another user's. One that is
+ *  exiting could, and has to be waited for: it is gone only once it has let go of its files, or a
+ *  host started in its place would find the lock held. */
+async function worthReadingAgain(pid: number, deps: ProcDeps): Promise<boolean> {
+  try {
+    const stat = await deps.readText(`/proc/${pid}/stat`);
+    const [state] = procFields(stat);
+    if ((state === 'Z' || state === 'X') && !procExiting(stat)) return false;
+    return runsAsThisUser(await deps.readText(`/proc/${pid}/status`));
+  } catch (error) {
+    // Any other failure, as with no file descriptor free, says nothing about the process.
+    return !NO_ENTRY.has(codeOf(error));
+  }
+}
+
+/** The identity of the Linux process `pid`, or `undefined` when it is gone, another user's or
+ *  could not be read for `READ_AGAIN` waits, which is logged. */
+export async function linuxIdentity(
+  pid: number,
+  deps: ProcDeps = PROC,
+): Promise<ProcessIdentity | undefined> {
+  for (let waits = 0; ; waits++) {
     try {
       const [exe, stat, boot] = await Promise.all([
-        readlink(`/proc/${pid}/exe`),
-        readFile(`/proc/${pid}/stat`, 'utf8'),
-        readFile('/proc/sys/kernel/random/boot_id', 'utf8'),
+        deps.readLink(`/proc/${pid}/exe`),
+        deps.readText(`/proc/${pid}/stat`),
+        deps.readText('/proc/sys/kernel/random/boot_id'),
       ]);
       const started = procStartTime(stat);
       if (started === undefined) return undefined;
@@ -334,32 +388,76 @@ async function linuxIdentity(pid: number): Promise<ProcessIdentity | undefined> 
       const executable = exe.endsWith(' (deleted)') ? exe.slice(0, -' (deleted)'.length) : exe;
       // Start times count from the boot, so the boot is part of the time.
       return { executable, startedAt: `${boot.trim()}:${started}` };
-    } catch {
-      // No link: no such process, or one that is exiting. An exiting one is gone only once it
-      // has let go of its files, or a host started in its place would find the lock held.
-      const stat = await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => undefined);
-      if (stat === undefined || !procExiting(stat) || poll >= EXITING_POLLS) return undefined;
-      await new Promise((resolve) => setTimeout(resolve, EXITING_POLL_MS));
+    } catch (error) {
+      if (!(await worthReadingAgain(pid, deps))) return undefined;
+      if (waits === READ_AGAIN) {
+        deps.log(`process ${pid} could not be identified: ${codeOf(error)}`);
+        return undefined;
+      }
+      await deps.sleep(READ_AGAIN_MS);
     }
   }
 }
 
+/** A Windows system tool by its full path, `name` being relative to System32: a bare name would
+ *  also find a program of that name in the current directory or on the search path. */
+export function systemTool(name: string): string {
+  const root = process.env.SystemRoot ?? '';
+  return win32.join(/^[a-z]:\\/i.test(root) ? root : 'C:\\Windows', 'System32', `${name}.exe`);
+}
+
+/** What `windowsProcess` asks of the system. */
+export interface WindowsDeps {
+  /** What the program at `path` prints, or `undefined` when it fails or takes too long. */
+  query(path: string, args: readonly string[]): Promise<string | undefined>;
+  /** Whether a process has this pid now, `pid` being at most `MAX_PID`. */
+  alive(pid: number): boolean;
+}
+
+/** The greatest pid a signal can be sent to: Node refuses a greater one. */
+const MAX_PID = 2 ** 31 - 1;
+
+const WINDOWS: WindowsDeps = {
+  query: printed,
+  alive: (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return codeOf(error) !== 'ESRCH';
+    }
+  },
+};
+
+/** The identity of the Windows process `pid`, or `undefined` when there is none, or one whose
+ *  program Windows does not tell this user, as a system service's. Rejects when the query failed
+ *  while a process has that pid: taking it for gone would leave a host running with nothing
+ *  recording it. */
+export async function windowsProcess(
+  pid: number,
+  deps: WindowsDeps = WINDOWS,
+): Promise<ProcessIdentity | undefined> {
+  if (pid > MAX_PID || !deps.alive(pid)) return undefined;
+  const stdout = await deps.query(systemTool('WindowsPowerShell\\v1.0\\powershell'), [
+    '-NoProfile',
+    '-NonInteractive',
+    '-Command',
+    `$p = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}"; if ($p) { $p.ExecutablePath; $p.CreationDate.ToUniversalTime().Ticks }`,
+  ]);
+  if (stdout !== undefined) return windowsIdentity(stdout);
+  if (!deps.alive(pid)) return undefined;
+  throw new Error(
+    `Windows did not say whether process ${pid} is an earlier host of this world; try again, or restart the computer first`,
+  );
+}
+
 /** The executable and start time of the running process `pid`, or `undefined` when there is no
  *  such process or this system cannot say. Together they tell one process from every other that
- *  ever holds the same pid. */
+ *  ever holds the same pid. Rejects as `windowsProcess` does. */
 export async function identifyProcess(pid: number): Promise<ProcessIdentity | undefined> {
   if (!Number.isInteger(pid) || pid < 1) return undefined;
   if (process.platform === 'linux') return linuxIdentity(pid);
-  if (process.platform === 'win32') {
-    const query = `$p = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}"; if ($p) { $p.ExecutablePath; $p.CreationDate.ToUniversalTime().Ticks }`;
-    const stdout = await printed('powershell.exe', [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      query,
-    ]);
-    return stdout === undefined ? undefined : windowsIdentity(stdout);
-  }
+  if (process.platform === 'win32') return windowsProcess(pid);
   if (process.platform === 'darwin') {
     const stdout = await printed('ps', ['-o', 'lstart=', '-o', 'comm=', '-p', String(pid)]);
     return stdout === undefined ? undefined : macIdentity(stdout);
@@ -792,7 +890,8 @@ export function openWorld(
     step();
     const { pid } = running.host;
     if (typeof pid === 'number') {
-      const identity = await deps.identify(pid);
+      // A host that cannot be identified is opened with no record.
+      const identity = await heard(running, deps.identify(pid));
       if (identity !== undefined && running.exit === undefined) {
         const record: HostRecord = { pid, ...identity };
         writeWholeSync(recordPath, JSON.stringify(record));
@@ -985,7 +1084,8 @@ function isExecutableFile(path: string): boolean {
  *  the system's own error: a replacement that fails aborts the process. */
 function spawnHost(binary: string, args: readonly string[], detached = false): HostChild {
   // stderr goes to a file, not a pipe: a host must not be bound to the life of the shell that
-  // reads it (a shell that died leaves a host the next start stops by its record).
+  // reads it (a shell that died leaves a host the next start stops by its record). On Windows
+  // Node ends a host that is not `detached` with the shell, however the shell ends.
   const logDir = mkdtempSync(join(tmpdir(), 'mr-host-'));
   const logPath = join(logDir, 'stderr');
   const forget = (): void => {

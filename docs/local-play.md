@@ -1586,10 +1586,12 @@ browser's bind.
 **Run:** opening, joining and closing against the Electron app on Linux
 (`desktop/e2e/friends.spec.ts`).
 
-**Not run:** anything on Windows or macOS, the Windows access lists of the key and of the password
-record included. No run used a certificate a public authority issued. That the pin refuses one rests
-on the check function, which never reads Chromium's own verdict, and on an end-to-end run in which
-one self-signed server is refused under another pin (`desktop/e2e/tls.spec.ts`).
+**Not run:** opening, joining and closing on Windows or macOS, and the Windows access lists of the
+key and of the password record: the list read there is the owner token's, which the same function
+writes (CI's `windows-host` job, `desktop/electron/src/windowsHost.test.ts`). No run used a
+certificate a public authority issued. That the pin refuses one rests on the check function, which
+never reads Chromium's own verdict, and on an end-to-end run in which one self-signed server is
+refused under another pin (`desktop/e2e/tls.spec.ts`).
 
 ### The Tauri app on its own schemes
 
