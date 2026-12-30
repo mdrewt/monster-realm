@@ -6,7 +6,8 @@
 // function that changes a table) and `lastSource` (`noteInputSource`); only its functions change
 // `navHeldCodes`; `held`, `pad` and `inputRouter` are used through their own methods. Module scope
 // reads the saved tables from storage and constructs the devices: it registers no listener, writes
-// nothing and reads no Gamepad API (the pad source reads it at each poll).
+// nothing and reads no Gamepad API (the pad source reads it at each poll). The one listener it ever
+// adds stands on `window` while a consumed key that was let go may still be down (`cancelRepeat`).
 
 import { browserStorage, loadBindings, loadPadBindings, saveBindings } from '../input/bindingStore';
 import { type Bindings, DEFAULT_BINDINGS } from '../input/bindings';
@@ -70,10 +71,31 @@ export function noteInputSource(source: InputSource): void {
 export const keycap = (button: VButton): string =>
   keycapFor(lastSource, bindings, padBindings)(button);
 
-// Codes whose press the menu or a nav-capable screen consumed: their OS key-repeats are cancelled
-// until the keyup, so a held Enter that opened a child cannot activate the child's focused button.
+// Codes whose press the game consumed: their OS key-repeats are cancelled until the keyup, so a held
+// Enter that opened a child cannot activate the child's focused button.
 const navHeld = new Set<string>();
 export const navHeldCodes: ReadonlySet<string> = navHeld;
+
+// Codes let go while their key may still be down. The game consumed the press, so its OS repeats must
+// act on nothing.
+const letGoCodes = new Set<string>();
+
+// Stands on `window` while `letGoCodes` holds a code. In the capture phase, because the focus may be
+// anywhere by then, a text field that keeps its keys to itself included.
+const cancelRepeat = (e: KeyboardEvent): void => {
+  if (!letGoCodes.has(e.code)) return;
+  if (e.repeat) {
+    e.preventDefault();
+    e.stopPropagation();
+  } else {
+    forgetLetGo(e.code); // a fresh press: its keyup was never seen
+  }
+};
+
+const forgetLetGo = (code: string): void => {
+  letGoCodes.delete(code);
+  if (letGoCodes.size === 0) window.removeEventListener('keydown', cancelRepeat, true);
+};
 
 /** A press of `code` was consumed: its OS key-repeats are cancelled until it is released. */
 export function noteNavHeld(code: string): void {
@@ -83,18 +105,38 @@ export function noteNavHeld(code: string): void {
 /** The key `code` was released: its next press is a fresh one. */
 export function releaseNavHeld(code: string): void {
   navHeld.delete(code);
+  if (letGoCodes.has(code)) forgetLetGo(code);
 }
 
-// Drop every held button so nothing stays "held" while the page cannot see the keyup. The pad is
-// read once first, so a button pressed since the last frame's poll is latched too: every pad button
-// and stick direction held now acts again only once released and pressed again.
-export const releaseAllInput = (): void => {
+// Ends the touch on the screen: nothing until `shell/input.ts`'s `mountPointerSource` hands in the
+// pointer source's. This module imports no shell module.
+let releasePointer: () => void = () => undefined;
+
+/** `releaseAllInput` ends the touch on the screen through `release`. */
+export function installPointerRelease(release: () => void): void {
+  releasePointer = release;
+}
+
+// Drop every held button and key so nothing stays "held" while the page cannot see the keyup. The
+// pad is read once first, so a button pressed since the last frame's poll is latched too: every pad
+// button and stick direction held now acts again only once released and pressed again. A consumed
+// key acts again only once pressed again: until its keyup its OS repeats stay cancelled.
+export const releaseHeldInput = (): void => {
   keyboard.releaseAll();
   pad.poll();
   pad.releaseAll();
   inputRouter.releaseAll();
+  if (navHeld.size > 0) window.addEventListener('keydown', cancelRepeat, true);
+  for (const code of navHeld) letGoCodes.add(code);
   navHeld.clear();
   held.clear();
+};
+
+/** Drop everything held: the buttons and keys, and the touch on the screen, which presses nothing
+ *  more. */
+export const releaseAllInput = (): void => {
+  releaseHeldInput();
+  releasePointer();
 };
 
 // A remap or a Clear applies at once (CTL12B.2): both tables saved in one record, then every input

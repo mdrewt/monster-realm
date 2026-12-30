@@ -1423,11 +1423,22 @@ each, the router, the held directions, and the key codes of consumed presses, wh
 cancelled. Only it replaces the tables and the keyboard source (`applyTables`, which saves both
 tables in one record and releases everything held first), and the set of codes is read-only to every
 other module: a consumed press is recorded with `noteNavHeld` and its keyup with `releaseNavHeld`.
-`releaseAllInput` lets go of everything held; `main.ts` registers it on `blur` and on a hidden
-`visibilitychange`. `shell/feedback.ts` owns where a message goes: the toast, the world hint, the
-one live-region announcer, the error ring with its overlay, and the session event ring. A sender
-names a `MessageKind` and calls `route` or `reportError`, and `ui/feedbackPolicy.ts` picks the
-channel. Only that module assigns its state, and `main.ts` reaches it through four owner
+`releaseAllInput` lets go of everything held: the keyboard source, the pad source, the router, the
+held directions, the codes of consumed presses and, through the pointer source, the touch on the
+screen, which then presses nothing more. A code let go this way is remembered until its key is
+released or pressed afresh, and a capture listener that stands on `window` meanwhile cancels its OS
+repeats wherever the focus is. The pointer source is out of the module's reach, so `shell/input.ts`
+hands its release in (`installPointerRelease`, from `mountPointerSource`). `releaseAllInput` has
+four callers. `releaseOnFocusLoss` (`shell/movement.ts`), which also sends the owed release, is what
+`main.ts` registers on `blur` and on a hidden `visibilitychange`, and what the pad poll calls on the
+frame its gate finds a reason and on every frame of an open overlay (the gate is told below).
+`letGoAtPhaseChange` (`shell/input.ts`) calls it as the session terminal comes up or changes its
+step, `pollGamePad` (`shell/input.ts`) for a pad press it ignores and for one that began a capture
+or opened a keyboard, and `applyTables` before it replaces the tables. `releaseHeldInput` is the
+same without the touch, for a desktop window that gains the focus. `shell/feedback.ts` owns where a
+message goes: the toast, the world hint, the one live-region announcer, the error ring with its
+overlay, and the session event ring. A sender names a `MessageKind` and calls `route` or
+`reportError`, and `ui/feedbackPolicy.ts` picks the channel. Only that module assigns its state, and `main.ts` reaches it through four owner
 functions: `installHintHost` hands in what the world hint needs from the main menu (whether it is
 the top frame, and a repaint of it), `mountFeedback` mounts the world line and the toast region
 `main()` builds, `pumpAnnouncements` is the frame loop's announcement edge and notice step, and
@@ -1708,12 +1719,14 @@ the selection and dispatches `input`, Done closes the keyboard and dispatches th
 Enter, and B closes it. It closes by itself, with the text kept, once the field is gone, hidden,
 read-only or disabled, or has lost the focus of a window that has it. Every close lets go of the
 pad. The frame on which the gate finds a reason lets go of everything held and sends the owed
-release, and each later such frame reads the pad and lets it go, so no press made meanwhile acts and
-a button still down when the reason ends acts only once released and pressed again. A browser tab
+release, as does every frame of an open overlay, and each other such frame reads the pad and lets it
+go, so no press made meanwhile acts and a button still down when the reason ends acts only once released and pressed again. A browser tab
 has no bridge, so its gate never holds. `padWindowFocused` is what the window gaining the focus
-does: in the desktop shell it lets go of everything held, because a covered or minimised window runs
-no frames and no poll saw the pad meanwhile; in a browser it does nothing. `pointerPress` and
-`pointerTop` are the pointer source's press path and what a click can reach. `routeCtx` builds what
+does: in the desktop shell it lets go of every button and key held, because a covered or minimised
+window runs no frames and no poll saw the pad meanwhile, and leaves a touch alone, because it may be
+the one that brought the window to the front; in a browser it does nothing. `pointerPress` and
+`pointerTop` are the pointer source's press path and what a click can reach: nothing while the
+shell's overlay is open. `routeCtx` builds what
 the router needs to know from the stack, and `applyRouterEffect` applies one of its effects: a
 direction's press or release (the held set and the `Face` intent), a jump, a menu step, or a
 screen's command through `dispatch`. `controlsCapture` and `cancelControlsCapture` are the Controls
@@ -1748,7 +1761,8 @@ the row probe registers its table callbacks, and the subscription probe its subs
 when called.
 
 A lower shell module reaches upward through a port `main.ts` installs, or through the parameter
-object of a frame-loop pump. Five ports are installed. The world hint's host (`installHintHost`,
+object of a frame-loop pump (`shell/input.ts` installs the pointer release of `shell/inputState.ts`
+itself). `main.ts` installs five ports. The world hint's host (`installHintHost`,
 `shell/feedback.ts`), the menu's host (`installMenuHost`, `shell/menu.ts`), each of which throws
 until installed, and the Gamepad API's fault sink (`installPadFaultSink`, `shell/inputState.ts`),
 which logs to the console until installed, are three. The command port

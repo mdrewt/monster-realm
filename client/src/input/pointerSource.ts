@@ -13,8 +13,9 @@
 // containers does nothing rather than activate the wrong one.
 //
 // Right-click and a touch long-press (500 ms within 10 px, with a fill ring) press B, or cancel a
-// remap capture. A mouse moving to new coordinates over a row makes it active (never A) and shows
-// the hover state until the next key press (`keyPressed`).
+// remap capture. A touch the shell lets go (`letGo`: the focus went, an overlay opened) presses
+// nothing more, by its timer, its context menu or its click. A mouse moving to new coordinates over
+// a row makes it active (never A) and shows the hover state until the next key press (`keyPressed`).
 //
 // An open context sheet (uif-5, UIF5.1-UIF5.3) never blocks a click elsewhere: in the CAPTURE
 // phase, before a native control's own handler, B is pressed until no sheet shows, then the same
@@ -61,7 +62,7 @@ const BROWSER_CLOCK: PointerClock = {
   clearTimeout: (h) => window.clearTimeout(h),
 };
 
-/** How long after a touch a `contextmenu` is the touch's own, and a long-press's click may lag. */
+/** How long after a touch a `contextmenu` is the touch's own, and a click to swallow may lag. */
 const TOUCH_GRACE_MS = 1_000;
 const HOVER_CLASS = 'mr-pointer-hover';
 const NATIVE = 'button, input, select, textarea, a, label, [contenteditable]';
@@ -194,7 +195,10 @@ export class PointerSource {
   #track: PressTrack | null = null;
   #timer: number | null = null;
   #ring: HTMLElement | null = null;
-  /** The trailing click of a fired long-press is swallowed until this time. */
+  /** The primary finger on the screen, wherever it went down and whatever became of its track;
+   *  `dropped` once `letGo` ended it. */
+  #finger: { readonly id: number; readonly dropped: boolean } | null = null;
+  /** The trailing click of a fired long-press, or of a dropped finger, is swallowed until then. */
   #swallowUntil = -Infinity;
   /** The last touch down, lift or long-press: a `contextmenu` soon after is the touch's. */
   #lastTouch = -Infinity;
@@ -232,12 +236,21 @@ export class PointerSource {
     gameScreen.addEventListener('pointercancel', (e) => this.#onPointerEnd(e));
   }
 
-  /** A key was pressed: hide the hover state, and let the next mouse move re-seek its row. */
+  /** A key was pressed: hide the hover state, and let the next mouse move re-seek its row. A click
+   *  it makes is no touch's. */
   keyPressed(): void {
+    this.#swallowUntil = -Infinity;
     this.#screen.classList.remove(HOVER_CLASS);
     this.#lastHover = null;
     this.#staleHover = null;
     this.#wheelAcc = 0;
+  }
+
+  /** The finger on the screen presses nothing more: its ring and its timer go now, and its context
+   *  menu and the click after its lift do nothing. A touch or a mouse press after it acts. */
+  letGo(): void {
+    this.#endTrack();
+    if (this.#finger !== null) this.#finger = { id: this.#finger.id, dropped: true };
   }
 
   #onCaptureClick(e: MouseEvent): void {
@@ -368,8 +381,12 @@ export class PointerSource {
   #onContextMenu(e: MouseEvent): void {
     if (e.target instanceof Element && e.target.closest(EDITABLE) !== null) return;
     // The browser's own menu gesture for a touch long-press: the timer already pressed (or will
-    // press) the one B.
-    if (this.#track !== null || this.#clock.now() - this.#lastTouch < TOUCH_GRACE_MS) {
+    // press) the one B, or the finger was dropped and presses none.
+    if (
+      this.#track !== null ||
+      this.#finger?.dropped === true ||
+      this.#clock.now() - this.#lastTouch < TOUCH_GRACE_MS
+    ) {
       e.preventDefault();
       return;
     }
@@ -383,10 +400,12 @@ export class PointerSource {
   #onPointerDown(e: PointerEvent): void {
     this.#swallowUntil = -Infinity;
     if (e.pointerType !== 'touch') {
-      this.#endTrack(); // a touch whose release was never seen
+      this.#finger = null; // a touch whose release was never seen
+      this.#endTrack();
       return;
     }
     if (!e.isPrimary) return;
+    this.#finger = { id: e.pointerId, dropped: false };
     if (e.target instanceof Element && e.target.closest(EDITABLE) !== null) return;
     e.preventDefault();
     this.#endTrack();
@@ -439,6 +458,16 @@ export class PointerSource {
   }
 
   #onPointerEnd(e: PointerEvent): void {
+    if (this.#finger?.id === e.pointerId) {
+      const { dropped } = this.#finger;
+      this.#finger = null;
+      if (dropped) {
+        const now = this.#clock.now();
+        this.#lastTouch = now;
+        if (e.type === 'pointerup') this.#swallowUntil = now + TOUCH_GRACE_MS;
+        return;
+      }
+    }
     if (this.#track === null) return;
     const step = endPress(this.#track, e.pointerId);
     if (step.track !== null) return; // another pointer's release
