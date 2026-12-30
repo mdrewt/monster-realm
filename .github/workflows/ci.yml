@@ -182,7 +182,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       # What the `windows-host` job tests the app's world host with, uploaded before the end-to-end
-      # runs for the same reason. The Electron run below takes the first module from here too.
+      # runs for the same reason.
       - run: just desktop-modules
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

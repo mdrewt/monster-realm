@@ -301,8 +301,9 @@ export function macIdentity(stdout: string): ProcessIdentity | undefined {
   return { executable, startedAt: [weekday, month, day, time, year].join(' ') };
 }
 
-/** How long a query may take: the first PowerShell a busy machine starts can need seconds. */
-const QUERY_MS = 15_000;
+/** How long a query may take: the first PowerShell a busy machine starts can need seconds. Less
+ *  than the app gives a quit (./main `QUIT_STOP_MS`), which may have to wait for one. */
+const QUERY_MS = 10_000;
 
 /** What `command` prints, or `undefined` when it fails or takes too long. */
 function printed(command: string, args: readonly string[]): Promise<string | undefined> {
@@ -409,9 +410,12 @@ export function systemTool(name: string): string {
 export interface WindowsDeps {
   /** What the program at `path` prints, or `undefined` when it fails or takes too long. */
   query(path: string, args: readonly string[]): Promise<string | undefined>;
-  /** Whether a process has this pid now. */
+  /** Whether a process has this pid now, `pid` being at most `MAX_PID`. */
   alive(pid: number): boolean;
 }
+
+/** The greatest pid a signal can be sent to: Node refuses a greater one. */
+const MAX_PID = 2 ** 31 - 1;
 
 const WINDOWS: WindowsDeps = {
   query: printed,
@@ -433,15 +437,18 @@ export async function windowsProcess(
   pid: number,
   deps: WindowsDeps = WINDOWS,
 ): Promise<ProcessIdentity | undefined> {
+  if (pid > MAX_PID || !deps.alive(pid)) return undefined;
   const stdout = await deps.query(systemTool('WindowsPowerShell\\v1.0\\powershell'), [
     '-NoProfile',
     '-NonInteractive',
     '-Command',
-    `$p = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}" -ErrorAction Stop; if ($p) { $p.ExecutablePath; $p.CreationDate.ToUniversalTime().Ticks }`,
+    `$p = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}"; if ($p) { $p.ExecutablePath; $p.CreationDate.ToUniversalTime().Ticks }`,
   ]);
   if (stdout !== undefined) return windowsIdentity(stdout);
   if (!deps.alive(pid)) return undefined;
-  throw new Error(`Windows did not say which program process ${pid} runs; try again`);
+  throw new Error(
+    `Windows did not say whether process ${pid} is an earlier host of this world; try again, or restart the computer first`,
+  );
 }
 
 /** The executable and start time of the running process `pid`, or `undefined` when there is no
@@ -884,7 +891,7 @@ export function openWorld(
     const { pid } = running.host;
     if (typeof pid === 'number') {
       // A host that cannot be identified is opened with no record.
-      const identity = await deps.identify(pid).catch(() => undefined);
+      const identity = await heard(running, deps.identify(pid));
       if (identity !== undefined && running.exit === undefined) {
         const record: HostRecord = { pid, ...identity };
         writeWholeSync(recordPath, JSON.stringify(record));

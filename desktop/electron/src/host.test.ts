@@ -585,23 +585,25 @@ describe('macIdentity', () => {
 
 const LINUX = process.platform === 'linux';
 
+/** A child running `binary`, killed after the test. */
+async function running(binary: string, args: readonly string[]): Promise<ChildProcess> {
+  const child = spawn(binary, args, { stdio: 'ignore' });
+  cleanups.push(() => {
+    child.kill('SIGKILL');
+  });
+  await once(child, 'spawn');
+  return child;
+}
+
+const pidOf = (child: ChildProcess): number => {
+  if (child.pid === undefined) throw new Error('the child has no pid');
+  return child.pid;
+};
+
+/** The arguments that keep a Node process running. */
+const IDLE = ['-e', 'setInterval(() => {}, 1000)'];
+
 describe.skipIf(!LINUX)('identifyProcess on this system', () => {
-  async function running(binary: string, args: readonly string[]): Promise<ChildProcess> {
-    const child = spawn(binary, args, { stdio: 'ignore' });
-    cleanups.push(() => {
-      child.kill('SIGKILL');
-    });
-    await once(child, 'spawn');
-    return child;
-  }
-
-  const pidOf = (child: ChildProcess): number => {
-    if (child.pid === undefined) throw new Error('the child has no pid');
-    return child.pid;
-  };
-
-  const IDLE = ['-e', 'setInterval(() => {}, 1000)'];
-
   it('[lpw-12.5] names the executable and start time of a running process', async () => {
     const pid = pidOf(await running(process.execPath, IDLE));
     const identity = await identifyProcess(pid);
@@ -669,9 +671,15 @@ describe.skipIf(!LINUX)('linuxIdentity', () => {
   const EXITING = statText('R', 4_194_564, 76);
   const ZOMBIE_WITH_THREADS = statText('Z', 4_227_340, 2);
 
-  const statusText = (real: number, effective: number, saved: number, files: number): string =>
+  const statusText = (
+    real: number,
+    effective: number,
+    saved: number,
+    files: number,
+    name = 'my host',
+  ): string =>
     [
-      'Name:\tmy host',
+      `Name:\t${name}`,
       `Pid:\t${PID}`,
       `Uid:\t${real}\t${effective}\t${saved}\t${files}`,
       `Gid:\t${OTHER}\t${OTHER}\t${OTHER}\t${OTHER}`,
@@ -765,6 +773,13 @@ describe.skipIf(!LINUX)('linuxIdentity', () => {
 
   it('[rb-183.C1.3] reads again for a process whose filesystem uid alone is not ours', async () => {
     const status = statusText(OURS, OURS, OURS, OTHER);
+    const { deps, sleeps } = proc(atFirst({ exe: { code: 'EACCES' }, status }));
+    expect(await linuxIdentity(PID, deps)).toEqual(IDENTITY);
+    expect(sleeps).toEqual([10]);
+  });
+
+  it('[rb-183.C1.3] reads again for a process of ours whose name reads as a Uid line', async () => {
+    const status = statusText(OURS, OURS, OURS, OURS, 'Uid:\t0 0 0');
     const { deps, sleeps } = proc(atFirst({ exe: { code: 'EACCES' }, status }));
     expect(await linuxIdentity(PID, deps)).toEqual(IDENTITY);
     expect(sleeps).toEqual([10]);
@@ -873,15 +888,20 @@ describe('windowsProcess', () => {
     readonly queries: readonly { readonly path: string; readonly args: readonly string[] }[];
   }
 
-  /** A system whose query prints `text`, with the processes `living`. */
-  function windows(text: string | undefined, living: readonly number[]): Queries {
+  /** A system whose query prints `text`, with the processes `living` until it was run and `left`
+   *  from then on. */
+  function windows(
+    text: string | undefined,
+    living: readonly number[],
+    left: readonly number[] = living,
+  ): Queries {
     const queries: { path: string; args: readonly string[] }[] = [];
     const deps: WindowsDeps = {
       query: async (path, args) => {
         queries.push({ path, args });
         return text;
       },
-      alive: (pid) => living.includes(pid),
+      alive: (pid) => (queries.length === 0 ? living : left).includes(pid),
     };
     return { deps, queries };
   }
@@ -920,15 +940,68 @@ describe('windowsProcess', () => {
     expect(await windowsProcess(PID, deps)).toBeUndefined();
   });
 
-  it('[rb-183.C1.1] answers undefined when the query failed and the process is gone', async () => {
-    const { deps } = windows(undefined, [PID + 1]);
+  it('[rb-183.C1.1] answers undefined, running no query, for a pid no process holds', async () => {
+    const { deps, queries } = windows(TWO_LINES, [PID + 1]);
     expect(await windowsProcess(PID, deps)).toBeUndefined();
+    expect(queries).toEqual([]);
+  });
+
+  it('[rb-183.C1.1] answers undefined when the query failed and the process went meanwhile', async () => {
+    const { deps, queries } = windows(undefined, [PID, PID + 1], [PID + 1]);
+    expect(await windowsProcess(PID, deps)).toBeUndefined();
+    expect(queries).toHaveLength(1);
   });
 
   it('[rb-183.C1.1] rejects, naming the pid, when the query failed for a live process', async () => {
     const { deps } = windows(undefined, [PID]);
     await expect(windowsProcess(PID, deps)).rejects.toThrow(String(PID));
   });
+
+  it.each([
+    2 ** 31,
+    2 ** 32,
+  ])('[rb-183.C1.1] answers undefined, asking nothing, for the pid %d', async (pid) => {
+    const { deps, queries } = windows(TWO_LINES, [pid]);
+    const alive = vi.fn(deps.alive);
+    expect(await windowsProcess(pid, { ...deps, alive })).toBeUndefined();
+    expect(alive).not.toHaveBeenCalled();
+    expect(queries).toEqual([]);
+  });
+
+  it('[rb-183.C1.1] names the process of the highest pid, 2147483647', async () => {
+    const pid = 2 ** 31 - 1;
+    const { deps } = windows(TWO_LINES, [pid]);
+    expect((await windowsProcess(pid, deps))?.executable).toBe('C:\\My Games\\host.exe');
+  });
+});
+
+/** Whether pid 1 is a process this user may not signal. */
+const INIT_IS_ANOTHERS =
+  LINUX &&
+  process.geteuid?.() !== 0 &&
+  statSync('/proc/1', { throwIfNoEntry: false })?.uid !== process.geteuid?.();
+
+// PowerShell cannot run here, so every query fails and the real look at the process decides.
+describe.skipIf(!LINUX)('windowsProcess on this system', () => {
+  it('[rb-183.C1.1] rejects for a process that runs', async () => {
+    const pid = pidOf(await running(process.execPath, IDLE));
+    await expect(windowsProcess(pid)).rejects.toThrow(String(pid));
+  });
+
+  it('[rb-183.C1.1] answers undefined for a process that has exited', async () => {
+    const child = await running(process.execPath, IDLE);
+    const exited = once(child, 'exit');
+    child.kill('SIGKILL');
+    await exited;
+    expect(await windowsProcess(pidOf(child))).toBeUndefined();
+  });
+
+  it.skipIf(!INIT_IS_ANOTHERS)(
+    "[rb-183.C1.1] rejects for another user's process that runs",
+    async () => {
+      await expect(windowsProcess(1)).rejects.toThrow('process 1 ');
+    },
+  );
 });
 
 // --- openWorld over fake dependencies ---------------------------------------------------------
@@ -1740,6 +1813,50 @@ describe('openWorld, the recorded host', () => {
     const r = rig();
     const opening = open(r, { deps: identifyFails(r, CHILD_PID) });
     expect(await opening.opened).toEqual(WORLD);
+    expect(r.record()).toBeUndefined();
+  });
+});
+
+describe('openWorld, a lookup of its new host that never answers', () => {
+  /** The dependencies of `r`, with an `identify` that stays pending for the new host for good;
+   *  `meanwhile` runs once it was asked. */
+  const identifyStalls = (r: Rig, meanwhile: () => void): HostDeps => ({
+    ...r.deps,
+    identify: (pid) => {
+      if (pid !== CHILD_PID) return r.deps.identify(pid);
+      setImmediate(meanwhile);
+      return new Promise(() => undefined);
+    },
+  });
+
+  it.each([
+    { label: 'stops at SIGTERM', stopsAt: 'SIGTERM' },
+    { label: 'stops only at SIGKILL', stopsAt: 'SIGKILL' },
+  ])('[rb-183.C1.1] close() meanwhile ends the opening of a host that $label', async ({
+    stopsAt,
+  }) => {
+    const r = rig();
+    r.script.onChildSignal = (signal, child) => {
+      if (signal === stopsAt) child.exit(`stopped by ${signal}`);
+    };
+    let closing: Promise<void> | undefined;
+    const deps = identifyStalls(r, () => {
+      closing = opening.close();
+    });
+    const opening = open(r, { deps });
+    await refusalMessage(opening);
+    expect(closing).toBeDefined();
+    await closing;
+    await expectStopped(r, opening);
+  });
+
+  it('[rb-183.C1.1] refuses with what the host said when it exits meanwhile', async () => {
+    const r = rig();
+    const exitText = 'exit code 1: gone early';
+    const opening = open(r, { deps: identifyStalls(r, () => r.child.exit(exitText)) });
+    expect(await refusalMessage(opening)).toContain(exitText);
+    await opening.ended;
+    expect(r.calls('gate.close')).toHaveLength(1);
     expect(r.record()).toBeUndefined();
   });
 });
@@ -2762,9 +2879,9 @@ describe('openWorld, a host or a gate that misbehaves', () => {
     let atClose: string | undefined = 'the gate was not closed';
     const deps: HostDeps = {
       ...r.deps,
-      identify: async (pid) => {
+      // The lookup still answers, and at once: only the exit keeps the record from being written.
+      identify: (pid) => {
         r.child.exit(exitText);
-        await r.deps.sleep(0);
         return r.deps.identify(pid);
       },
       startGate: async (options) => {
