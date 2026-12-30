@@ -563,6 +563,33 @@ fn sand_unlisted_beside_water_and_water_unlisted_beside_sand_cost_nothing_wr2612
     assert_eq!(player_onto(EncounterKind::Sand, only_sand(), 5), 4_055);
 }
 
+/// Where Sand alone is rated a step onto sand costs its rate, and grass and water are
+/// free.
+/// kills: the Sand rate read whatever the tile's kind.
+#[test]
+fn sand_alone_rated_costs_its_rate_and_grass_and_water_are_free_wr261204r_2() {
+    let rates = || vec![kind_rate(EncounterKind::Sand, 60)];
+    assert_eq!(player_onto(EncounterKind::Sand, rates(), 5), 4_055);
+    assert_eq!(player_onto(EncounterKind::Grass, rates(), 5), 0);
+    assert_eq!(player_onto(EncounterKind::Water, rates(), 5), 0);
+}
+
+/// Where Grass and Water are rated and Sand is not, each rated kind costs its own rate
+/// and sand is free.
+/// kills: the Grass rate, or the table's first rate, read whatever the tile's kind.
+#[test]
+fn grass_and_water_rated_cost_their_own_rates_and_sand_is_free_wr261204r_2() {
+    let rates = || {
+        vec![
+            kind_rate(EncounterKind::Grass, 200),
+            kind_rate(EncounterKind::Water, 100),
+        ]
+    };
+    assert_eq!(player_onto(EncounterKind::Grass, rates(), 5), 14_624);
+    assert_eq!(player_onto(EncounterKind::Water, rates(), 5), 6_905);
+    assert_eq!(player_onto(EncounterKind::Sand, rates(), 5), 0);
+}
+
 /// With no table a step onto sand or water costs nothing.
 /// kills: a default rate used when the zone has no table.
 #[test]
