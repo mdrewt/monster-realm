@@ -882,11 +882,12 @@ same at every check, and not a credential.
   row of each.
 - **The client's half.** A connection to a `local` or `private` target subscribes `my_world_account`
   and `my_world_move` and reads its own rows at each applied snapshot, before any join
-  (`client/src/net/worldTicket.ts`, `client/src/net/connection.ts`). A move row sends nothing and
-  the page says the character is playing on another client; an own account row joins with no request
-  to the account service; with neither row and a ticket source it asks for a ticket for the world's
-  name, calls `check_account(ticket)` on the raw connection, and joins only if the
-  world answered that the account owns the game; with no source, or a build that checks no account,
+  (`worldEntryFor`, `client/src/net/worldTicket.ts`); `decideJoin` (`client/src/net/joinGate.ts`)
+  says what they mean for the join, and `client/src/net/connection.ts` carries it out. A move row
+  sends nothing and the page says the character is playing on another client; an own account row
+  joins with no request to the account service; with neither row and a ticket source it asks for a
+  ticket for the world's name, calls `check_account(ticket)` on the raw connection, and joins only
+  if the world answered that the account owns the game; with no source, or a build that checks no account,
   it joins as before. Only the page's first such snapshot runs first contact by itself; a later one
   waits for the player (`Connection.checkIn()`), because an account gets ten tickets a minute across
   every world and a host that drops the link could otherwise draw one per reconnect. A ticket source
@@ -1982,11 +1983,12 @@ excepted: `storageKeys` answers no list when any read throws), and its own answe
 fails: an anonymous connect, no claim code, a transient sign-in error.
 
 A server that admits only players who own the game refuses `join_game` with
-`ownership required`. `connect` sends no `join_game` from an anonymous connection once
-it knows the server needs an account: `main.ts` says so up front for an `official`
-target whose build names an issuer or whose page runs in the desktop shell (`accountRequired`),
-and toward any other target the
-first such refusal teaches it for the rest of the page. It reports a withheld join
+`ownership required`. What a connection does about joining when its snapshot applies is decided by
+`decideJoin` (`net/joinGate.ts`, pure), from facts that `connect` reads; `connect` carries the step
+out. It sends no `join_game` from an anonymous connection once it knows the server needs an
+account: `main.ts` says so up front for an `official` target whose build names an issuer or whose
+page runs in the desktop shell (`accountRequired`), and toward any other target but a `local` or
+`private` world the first such refusal teaches it for the rest of the page. It reports a withheld join
 (`onAccountRequired`) and a refused one (`onOwnershipRefused`, never the error line),
 and its sign-in then starts the OIDC redirect with no claim code (where the desktop shell signs in,
 a fresh attempt instead). `main.ts` feeds both
@@ -2013,10 +2015,10 @@ to the account service itself and sends its in-memory ID token only to `<issuer>
 that offers the bridge's `worldTicket` verb, which `main.ts` builds for the same targets; the
 page holds no token and gives no name), and `worldGateStep`, the pure gate reducer. A connection
 to such a target subscribes `my_world_account` and `my_world_move`, reads its own rows at each
-applied snapshot and, with neither row and a ticket source, runs first contact (a ticket, then
-`check_account(ticket)`) before `join_game`; only the page's first snapshot does so by itself, a
-later one waits for `Connection.checkIn()`. `buildWorldGateView` (`shell/session.ts`) drives the
-same menu frame's gate mode; with no ticket source the facts are one status line.
+applied snapshot and, as `decideJoin` rules, with neither row and a ticket source runs first contact
+(a ticket, then `check_account(ticket)`) before `join_game`; only the page's first snapshot does so
+by itself, a later one waits for `Connection.checkIn()`. `buildWorldGateView` (`shell/session.ts`)
+drives the same menu frame's gate mode; with no ticket source the facts are one status line.
 
 ### Prediction and reconciliation
 
@@ -2549,7 +2551,8 @@ their elements with its `el`.
   stamped. Session and in-flight rows (player, conversation, sessions, battles, trades,
   challenges) are not moved. "Owns no game data" works because `join_game` is a reducer the
   client calls, not part of `on_connect`: on a signed-in connection with an unconsumed claim
-  code stored, `net/connection.ts` skips `join_game` and calls `complete_guest_claim` first.
+  code stored, the client skips `join_game` (`decideJoin`, `net/joinGate.ts`) and calls
+  `complete_guest_claim` first (`net/connection.ts`).
   It joins only once no unconsumed code remains, or the player declines the claim. An
   account that already played before claiming fails the claim with "already has game data".
   A guest that holds its starter flag and owns no monster fails it with "guest has no monster

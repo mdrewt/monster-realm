@@ -573,6 +573,28 @@ describe('connect() credential wiring (runtime)', { sequential: true }, () => {
     expect(H.builds[0].joinGame).toHaveBeenCalledTimes(1);
   });
 
+  it('JOIN-LOGGED: the join of an applied snapshot reaches the onSend logger exactly once, on an anonymous build and on an account build with no stored code', async () => {
+    // WRONG IMPL KILLED: the gate joins on the raw connection (the dev log misses the snapshot's
+    // join); a join sent or logged twice.
+    H.renew = () => Promise.resolve({ kind: 'ok', token: 'acct-jwt' });
+    for (const kind of ['anon', 'account'] as const) {
+      if (kind === 'account') writeAuthKind(globalThis, URI, DB, 'account');
+      const onSend = vi.fn();
+      connect({ ...makeOpts(), onSend } as ConnectionOptions);
+      await settle();
+      const b = H.builds[H.builds.length - 1];
+      expect(b.token, `${kind}: the build under test`).toBe(
+        kind === 'account' ? 'acct-jwt' : undefined,
+      );
+      b.onConnect?.(conn0(b), ID, 'tok');
+      expect(onSend, `${kind}: nothing is sent before the snapshot`).not.toHaveBeenCalled();
+      b.onApplied?.();
+      await settle();
+      expect(onSend.mock.calls, kind).toEqual([['joinGame', [{ name: '' }]]]);
+      window.dispatchEvent(new Event('pagehide'));
+    }
+  });
+
   it('RETRY: a transient outcome never reaches the builder; a second one parks on auth-service-unreachable', async () => {
     writeAuthKind(globalThis, URI, DB, 'account');
     H.renew = () => Promise.resolve({ kind: 'transient-error' });
@@ -7162,6 +7184,29 @@ describe('connect(): the guest claim completes on the own my_account row', {
     expect(b.completeGuestClaim).toHaveBeenCalledTimes(1);
     expect(opts.onClaimPending).toHaveBeenCalledTimes(1);
     expect(opts.onClaimAwaitingAccount).not.toHaveBeenCalled();
+  });
+
+  it('the claim sent from the gate goes on the raw connection: the onSend logger never sees the code', async () => {
+    // WRONG IMPL KILLED: the gate hands the claim the logging wrapper the join goes through (a
+    // bearer secret reaches the dev reducer-arg sink); a join sent beside the claim.
+    const onSend = vi.fn();
+    const { b, code, handle } = await wcBuilt({ ...makeOpts(), onSend } as unknown as ReturnType<
+      typeof makeOpts
+    >);
+    await wcApplied(b, [wcRow()]);
+    expect(b.completeGuestClaim).toHaveBeenCalledTimes(1);
+    expect(b.completeGuestClaim).toHaveBeenCalledWith({ code });
+    expect(b.joinGame).not.toHaveBeenCalled();
+    // The control: a reducer called through the live (wrapped) connection reaches the logger.
+    const live = handle.live() as unknown as {
+      reducers: { joinGame(args: { name: string }): unknown };
+    };
+    live.reducers.joinGame({ name: 'Tester' });
+    expect(onSend.mock.calls, 'onSend is wired: the join is logged').toContainEqual([
+      'joinGame',
+      [{ name: 'Tester' }],
+    ]);
+    expect(JSON.stringify(onSend.mock.calls)).not.toContain(code);
   });
 
   it('a snapshot row of another identity is no account of this player: the gate awaits [wr261127-c.2]', async () => {

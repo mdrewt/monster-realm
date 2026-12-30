@@ -7,7 +7,7 @@
 // (set once at boot) behind `t()`: every player-facing line is resolved at step/projection time,
 // never at module load, which would freeze English. The storage half lives in net/claimCode.ts;
 // this model receives the nudge flag as a boolean INPUT so it stays pure. The AUTHORITATIVE join
-// veto is connection.ts's `.onApplied` (G18); this model is its UI-visible mirror.
+// veto is `decideJoin`'s (net/joinGate.ts); this model is its UI-visible mirror.
 
 import { t, tf } from './i18n/resolver';
 
@@ -157,7 +157,7 @@ export interface ClaimStep {
  *  two causes must not share a line. */
 function joinAction(base: ClaimModelState, hasLiveConnection: boolean): ClaimStep {
   if (!base.joinPermitted) {
-    // AUTH-52's UI-visible half: the authoritative veto is connection.ts's, but a button that
+    // AUTH-52's UI-visible half: the authoritative veto is `decideJoin`'s, but a button that
     // silently does nothing teaches the player the client is broken.
     return { next: { ...base, feedback: t('claim.feedback.veto') }, effect: 'none' };
   }

@@ -382,7 +382,7 @@ describe('classifyClaimReject (AUTH-54): the four-way taxonomy over the exact ac
     // The parenthetical AUTH-54 gained at finalization is precise: "SHALL NOT auto-retry"
     // means SHALL NOT retry ON A CLIENT-SIDE TIMER (AUTH-55) — it does not conflict with
     // AUTH-53's reconnect-triggered reissue, which fires once per NEW CONNECTION and lives
-    // in connection.ts's `.onApplied`, not here. So the mechanical form is: this model's
+    // in connection.ts's `sendClaim`, not here. So the mechanical form is: this model's
     // effect alphabet contains nothing that re-issues a claim.
     const allowed = ['none', 'join', 'delete-code-and-permit-join'];
     const seen = new Set<string>();
@@ -548,8 +548,8 @@ describe('claimModel AUTH-55: no elapsed-time input can unblock joining', () => 
 
 describe('claimModel AUTH-52 / AUTH-59: joining while vetoed, and acting with no live connection', () => {
   it('★★ BITES: a join action while a live code is outstanding does NOT join — and is not silent', () => {
-    // AUTH-52's UI-visible half. The AUTHORITATIVE veto lives in connection.ts's
-    // `.onApplied` (G18) and does not depend on this model — but a button that appears to
+    // AUTH-52's UI-visible half. The AUTHORITATIVE veto is `decideJoin`'s, in
+    // net/joinGate.ts, and does not depend on this model — but a button that appears to
     // do nothing teaches the player the client is broken.
     for (const kind of ['join-requested', 'retry-join-requested'] as const) {
       const step = claimStep(pending(), { kind, hasLiveConnection: true });

@@ -90,7 +90,7 @@ export function renderClaim(): void {
 export function applyClaim(event: ClaimEvent): void {
   const step = claimStep(claimModelState, event);
   claimModelState = step.next;
-  // The AUTHORITATIVE claim-code veto lives in connection.ts's onApplied (G18); here we only mirror
+  // The AUTHORITATIVE claim-code veto is decideJoin's (net/joinGate.ts); here we only mirror
   // the local storage effect so a declined / dead code stops vetoing the next connection's join.
   if (step.effect === 'delete-code-and-permit-join') claimCode.clear(globalThis, URI, DB);
   if (step.effect === 'join') conn?.join();
