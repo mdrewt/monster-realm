@@ -3,11 +3,13 @@
 The design record for lpw-27 (harness spec `M-local-play.spec.md`). It decides whether the
 tactical battle data stays in registries of its own, keyed by the id of the row each entry
 describes, or becomes part of that row; and how a test that needs a content row builds one.
-Of it, the skill fixture of section 4.1 is built. The decision and what it rules out are in
+Of it, the skill fixture of section 4.1 is built, and `evolve`, `build_monster` and
+`roll_starter` take a species id and its base stats. The decision and what it rules out are in
 `docs/DECISIONS.md` ("Tactical content is part of the row it describes"). The slices that build
 the rest are in section 5.
 
-Every count in this file is measured at commit `26e1e085`. "Production" is Rust outside
+Section 1 describes the code at commit `26e1e085`, and every count in this file is measured
+there. "Production" is Rust outside
 `*_tests.rs` files, outside `tests/` directories and outside `#[cfg(test)]` items, in
 `game-core/src`, `server-module/src`, `client-wasm/src` and `sim-harness`. A "struct literal" is
 an expression `Type { … }`; a return type, a pattern and the declaration are not counted.
@@ -423,7 +425,7 @@ does not name, and a content retune could change its result.
 | `encounter` | No column added, removed or re-typed. It keeps its reader. The second schema consolidation takes no change to it from this design, so the spec's clause that it takes the fold's `encounter` change has nothing to take. |
 | Generated bindings, `PROTOCOL_VERSION`, `MIN_CLIENT_PROTOCOL`, the schema baselines | Unchanged. No table, view, reducer or `SpacetimeType` changes. |
 | `client-wasm` exports | None of the 37 changes its name, its arguments or the shape of its result. `load_tactics_content` calls `build_kits(&species, &skills)` and stops loading two registries. The module's bytes change with the content it embeds. |
-| `game-core` rules | `evolve`, `build_monster` and `roll_starter` take a species id and its base stats where they take a `&Species`. `resolve_encounter` takes an encounter rate and a slice of entries, and `roll_encounter` the slice of entries, where they take a `&EncounterTable`. Each returns what it returns today for the same values. |
+| `game-core` rules | `resolve_encounter` takes an encounter rate and a slice of entries, and `roll_encounter` the slice of entries, where they take a `&EncounterTable`. Each returns what it returns today for the same values. |
 | `game-core` content API | `build_kits` takes two slices. `TacticsRegistries` holds `species`, `skills`, `items`, `encounters`, `battle_maps` and `tuning`. `load_tactics_skills`, `load_tactics_species`, `load_tactics_items`, `load_tactics_zones`, `TacticsZoneDef`, `cover` and ten variants of `TacticsContentError` go: the nine "two sides disagree" variants for skills, species and zones, and `DuplicateItemEntry`. |
 | `game-core/build.rs` | Its registry list goes from eighteen directories to fourteen, one in each of lines 5 to 8. |
 | `server-module/src/content_cache.rs` | The four statics and four accessors of section 1.1 go, one pair in each of lines 5 to 8. |
@@ -434,14 +436,12 @@ does not name, and a content retune could change its result.
 | Site | After |
 | --- | --- |
 | `dmg_ref`, `skill_def_of` | Each fills `tactics` from the `SkillTactics` it is given, which holds the tier and the geometry. No tactical value is invented; the name, the `pp` and the weather they leave empty today stay empty. |
-| `species_from_row` | Goes. `apply_evolution` passes `evolve` the target row's id and base stats. |
-| `join_with_kit` | Passes `roll_starter` the starter row's id and base stats. Its `Species` literal goes. |
 | `generated_zones` | Unchanged: `ZoneDef` gains no field. |
 | `table_from_encounter_row` | Replaced by `entries_from_encounter_row`, which returns the row's entries and stays fallible. The grass trigger passes `resolve_encounter` the row's rate and those entries. |
 | `start_wild_tactical` | Passes `resolve_encounter` a rate of 1000 and the registry table's entries, so its `EncounterTable` literal goes. From line 8 it reads the pack weights and the map pool from that table where it reads a `TacticsZoneDef` today; `TacticsContent.zones` and `TacticsContent::zone` go. |
 
 `rebuild_recruited` keeps taking a `&Species`: its callers hold a registry row, and it passes
-the two values on.
+`build_monster` the row's id and base stats.
 
 `calc_damage` keeps taking a `&SkillDef`. Narrowing it to the two values it reads would remove
 `skill_def_of` and the literal in `dmg_ref`, at the price of a new signature for a rule the
@@ -473,8 +473,7 @@ line with what it leaves; line 8 deletes this file.
 
 | Line | After | Kind |
 | --- | --- | --- |
-| 2 | nothing | refactor |
-| 3 | line 2 | refactor |
+| 3 | nothing | refactor |
 | 4 | line 3 | refactor |
 | 5 | line 4 | refactor |
 | 6 | line 5 | refactor |
@@ -487,13 +486,6 @@ A line keeps its number when another is deleted. Each line edits files the next 
 `build.rs`, `tactics/content.rs`, `load_test_zones_tests.rs` and the two `TacticsRegistries`
 call sites), so the table orders them one after another.
 
-2. **The monster rules take the species id and base stats they read.** `evolve`,
-   `build_monster` and `roll_starter` (section 4.3); 54 call sites in 14 files, the server's
-   four in `evolution.rs`, `movement.rs` and `tactics.rs`.
-   `species_from_row` goes with its test in `marshal_tests.rs`, and so does the `Species`
-   literal in `join_with_kit`; the two tests of `evolution_tests.rs` that call it pass the row's
-   id and base stats. A test that built a `Species` only to call one of the three passes an id
-   and a `StatBlock`.
 3. **The encounter rules take the rate and entries they read.** `resolve_encounter`
    takes both and `roll_encounter` the entries (section 4.3); 34 call sites in 7 files, the
    server's two being the grass trigger and the spawn roll.
@@ -501,8 +493,8 @@ call sites), so the table orders them one after another.
    literal in `start_wild_tactical` goes.
 4. **A test builds a species, an item and an encounter table in one place.** Adds
    `fixtures::species`, `fixtures::item` and `fixtures::encounter_table`. The test literals of
-   `Species`, `ItemDef` and `EncounterTable` that lines 2 and 3 left become calls of them (14,
-   10 and 11 before those lines, in 11, 4 and 5 files).
+   `Species`, `ItemDef` and `EncounterTable` that are left become calls of them (14, 10 and 11
+   at the commit above, in 11, 4 and 5 files).
 5. **A skill's tier and geometry join its row.** `SkillDef.tactics`; the 15 entries of
    `tactics_skills/` move into the two files of `skills/`; `TacticsSkillDef` loses `skill_id`;
    `build_kits` loses its `tactics_skills` argument and `TacticsRegistries` its field;

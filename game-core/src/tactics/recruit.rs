@@ -161,5 +161,5 @@ fn preflight_odds(
 /// nothing in battle).
 #[must_use]
 pub fn rebuild_recruited(seed: u32, species: &Species, level: Level) -> MonsterInstance {
-    build_monster(seed, species, level)
+    build_monster(seed, species.id, &species.base_stats, level)
 }

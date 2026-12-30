@@ -67,7 +67,9 @@ only `server-module` turns on its `spacetimedb` feature.
 | `accounts` | Deletion grace (`DELETION_GRACE_MS_DEFAULT`, 7 days), export chunk size, tombstone constants. |
 | `content` | Parsing, loading and validation of every content registry. |
 
-Rules take their inputs explicitly. Time arrives as `Millis`; randomness arrives as a
+Rules take their inputs explicitly. `evolve`, `build_monster` and `roll_starter` take a species
+id and a `StatBlock`; where the species is a `species_row`, the server builds the `StatBlock` in
+`marshal::base_stats_from_row`. Time arrives as `Millis`; randomness arrives as a
 seed or as pre-rolled values (individuality seeds; the thaw roll `tick_status` takes, which the
 tactical upkeep draws from the battle's roll stream). On the server, `now_ms`
 (`server-module/src/marshal.rs`) turns `ctx.timestamp` into the milliseconds a rule

@@ -16,7 +16,7 @@
 
 use crate::guards::{reject_if_in_battle, reject_if_monster_locked, require_owner};
 use crate::marshal::{
-    evolution_path_from_row, monster_to_instance, now_ms, pub_from_monster, species_from_row,
+    base_stats_from_row, evolution_path_from_row, monster_to_instance, now_ms, pub_from_monster,
 };
 use crate::schema::{
     battle, evolution_path, monster, monster_pub, pending_evolution_notice, species_row,
@@ -135,11 +135,14 @@ pub(crate) fn apply_evolution(
     let Some(to_species_row) = ctx.db.species_row().id().find(path.to_species) else {
         return Err(format!("target species {} not found", path.to_species));
     };
-    let target = species_from_row(&to_species_row)?;
 
     // Pure transform: carries individuality, re-derives stats from the TARGET
     // base stats, clamps current_hp, zeroes all 8 essence pools.
-    let transformed = game_core::evolve(&instance, &target);
+    let transformed = game_core::evolve(
+        &instance,
+        to_species_row.id,
+        &base_stats_from_row(&to_species_row),
+    );
 
     m.species_id = transformed.species_id;
     m.level = transformed.level.as_u8();

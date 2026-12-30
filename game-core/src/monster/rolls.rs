@@ -2,10 +2,7 @@
 //! Deterministic: same seed always produces the same result.
 //! Never reads a wall-clock or system RNG — seed is injected by the caller.
 
-use super::types::{IVs, MonsterInstance, Nature};
-use crate::content::Species;
-
-use super::types::{EVs, Level, StatKind};
+use super::types::{EVs, IVs, Level, MonsterInstance, Nature, StatBlock, StatKind};
 use crate::monster::rules::{derive_stats, xp_for_level};
 
 /// Splitmix32-style mixing function (follows the `tick_seed` pattern in lib.rs).
@@ -36,7 +33,8 @@ pub fn roll_individuality(seed: u32) -> (IVs, Nature) {
     (ivs, nature)
 }
 
-/// Build a monster at an arbitrary `level` from a seed and species definition.
+/// Build a monster of `species_id` at an arbitrary `level` from a seed and the species'
+/// base stats.
 ///
 /// The level-parameterized generalization of [`roll_starter`]: IVs+nature come
 /// from [`roll_individuality`] (so the SAME seed always rebuilds the SAME
@@ -46,14 +44,19 @@ pub fn roll_individuality(seed: u32) -> (IVs, Nature) {
 /// grant), and `xp` is `xp_for_level(level)` (the start of the target level
 /// band, not 0).
 #[must_use]
-pub fn build_monster(seed: u32, species: &Species, level: Level) -> MonsterInstance {
+pub fn build_monster(
+    seed: u32,
+    species_id: u32,
+    base_stats: &StatBlock,
+    level: Level,
+) -> MonsterInstance {
     let (ivs, nature) = roll_individuality(seed);
     let evs = EVs::zero();
-    let derived_stats = derive_stats(&species.base_stats, &ivs, &evs, &nature, level);
+    let derived_stats = derive_stats(base_stats, &ivs, &evs, &nature, level);
     let current_hp = derived_stats.get(StatKind::Hp);
 
     MonsterInstance {
-        species_id: species.id,
+        species_id,
         nickname: None,
         level,
         xp: xp_for_level(level),
@@ -70,15 +73,20 @@ pub fn build_monster(seed: u32, species: &Species, level: Level) -> MonsterInsta
     }
 }
 
-/// Create a level-5 starter monster from a seed and species definition.
+/// Create a level-5 starter monster from a seed, a species id and its base stats.
 /// EVs, essence, Trust counters and Quality Time are all zero; current_hp
 /// equals derived HP.
 ///
 /// Thin wrapper over [`build_monster`] at the fixed starter level (5) — kept as
 /// a distinct entry point so M7 callers and their tests read intentionally.
 #[must_use]
-pub fn roll_starter(seed: u32, species: &Species) -> MonsterInstance {
-    build_monster(seed, species, Level::new(5).expect("5 is a valid level"))
+pub fn roll_starter(seed: u32, species_id: u32, base_stats: &StatBlock) -> MonsterInstance {
+    build_monster(
+        seed,
+        species_id,
+        base_stats,
+        Level::new(5).expect("5 is a valid level"),
+    )
 }
 
 #[cfg(test)]

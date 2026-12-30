@@ -9,28 +9,31 @@
 //! evolution. Trust and Quality-Time are lifetime history and are carried verbatim,
 //! never reset.
 
-use crate::content::Species;
 use crate::monster::rules::derive_stats;
-use crate::monster::types::MonsterInstance;
+use crate::monster::types::{MonsterInstance, StatBlock};
 
-/// Evolve `monster` into `to_species`.
+/// Evolve `monster` into the species `to_species_id`, whose base stats are `base_stats`.
 ///
 /// Carries verbatim: `nickname`, `level`, `xp`, `ivs`, `nature`, `evs`,
 /// `party_slot`, and the three lifetime history stats
 /// (`trust_favorable_count`, `trust_unfavorable_count`,
 /// `quality_time_ticks_total`). Re-derives `derived_stats` from
-/// `to_species.base_stats` (not the source species' base stats). Clamps
+/// `base_stats` (the target's, not the source species'). Clamps
 /// `current_hp` to `new_derived.hp` — damage is preserved when the new max is
 /// higher, but current HP can never exceed the new max HP. Zeroes all 8
 /// essence pools.
 ///
 /// No re-roll of IVs, nature, or EVs.
 #[must_use]
-pub fn evolve(monster: &MonsterInstance, to_species: &Species) -> MonsterInstance {
+pub fn evolve(
+    monster: &MonsterInstance,
+    to_species_id: u32,
+    base_stats: &StatBlock,
+) -> MonsterInstance {
     // Re-derive from the TARGET base stats via the SSOT, carrying the monster's
     // individuality (no re-roll).
     let derived = derive_stats(
-        &to_species.base_stats,
+        base_stats,
         &monster.ivs,
         &monster.evs,
         &monster.nature,
@@ -40,7 +43,7 @@ pub fn evolve(monster: &MonsterInstance, to_species: &Species) -> MonsterInstanc
     // party_slot + the history stats) verbatim; only species, stats, and
     // clamped HP change.
     let mut out = monster.clone();
-    out.species_id = to_species.id;
+    out.species_id = to_species_id;
     out.derived_stats = derived;
     // Transformation, not a heal: preserve damage but never exceed the new max.
     out.current_hp = monster.current_hp.min(derived.hp);

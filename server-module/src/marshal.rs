@@ -286,24 +286,16 @@ pub(crate) fn monster_to_instance(m: &Monster) -> Result<game_core::MonsterInsta
     })
 }
 
-/// Marshal a SpeciesRow to a game-core Species (M10b evolution/fusion).
-pub(crate) fn species_from_row(row: &SpeciesRow) -> Result<game_core::Species, String> {
-    Ok(game_core::Species {
-        id: row.id,
-        name: row.name.clone(),
-        base_stats: game_core::StatBlock {
-            hp: row.base_hp,
-            attack: row.base_attack,
-            defense: row.base_defense,
-            speed: row.base_speed,
-            sp_attack: row.base_sp_attack,
-            sp_defense: row.base_sp_defense,
-        },
-        affinity: row.affinity,
-        learnable_skill_ids: row.learnable_skill_ids.clone(),
-        ability: row.ability,
-        tier: row.tier,
-    })
+/// The base stats of a species row: its six `base_*` columns as a `StatBlock`.
+pub(crate) fn base_stats_from_row(row: &SpeciesRow) -> game_core::StatBlock {
+    game_core::StatBlock {
+        hp: row.base_hp,
+        attack: row.base_attack,
+        defense: row.base_defense,
+        speed: row.base_speed,
+        sp_attack: row.base_sp_attack,
+        sp_defense: row.base_sp_defense,
+    }
 }
 
 /// Marshal a public `evolution_path` row to the pure `game_core::EvolutionPath`
@@ -353,18 +345,10 @@ pub(crate) fn write_back_hp(monster: &mut Monster, bm: &BattleMonster) {
 /// Sum the six base stats of a species (for the XP formula).
 ///
 /// Pure marshaling: the base-stat-total definition is owned by the
-/// rule layer (`game_core::base_stat_total`, SSOT). This shell only builds a
-/// `StatBlock` from the species row's six `base_*` columns and delegates.
+/// rule layer (`game_core::base_stat_total`, SSOT). This shell only marshals the
+/// row's base stats and delegates.
 pub(crate) fn loser_base_stat_total(species: &SpeciesRow) -> u16 {
-    let base = game_core::StatBlock {
-        hp: species.base_hp,
-        attack: species.base_attack,
-        defense: species.base_defense,
-        speed: species.base_speed,
-        sp_attack: species.base_sp_attack,
-        sp_defense: species.base_sp_defense,
-    };
-    game_core::base_stat_total(&base)
+    game_core::base_stat_total(&base_stats_from_row(species))
 }
 
 #[cfg(test)]
