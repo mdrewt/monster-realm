@@ -1108,18 +1108,25 @@ page opens is a press there at once, unless the page has a rule against it. In t
 starts the page that was to see each hold saw none, and whether a button was held is not logged.
 
 **The outcome row.** "One press gives one press": the browser's gamepad path is Steam Input's
-route, and nothing more is built. The table that decides is in the milestone's spec, which is
-kept in the harness and not in this repository ("Steam Input: one route at a time"), and was
-fixed before the measurement. By its rule the start from the Steam library with Steam Input on
-decides, and the other two are recorded beside it. In that start the page listed one pad and
-never two. The forty presses of the four steps above gave forty down and forty up edges, each
-from pad 0, and so did the start's nine other presses and holds. No key event and no mouse event
-came with any of them: the start's only key events are the Shift and Tab of the chord that opened
-the overlay, and the cursor did not move on the screen from the start's beginning to its end.
-None of the table's other rows applies: no control arrived from two pads, no press arrived twice
-or as a key, the page saw the pad, and Steam's pad was there under app 480. The decision, and
-what would reopen it, are in `docs/DECISIONS.md`, "Under Steam the game reads the pad through the
-browser's Gamepad API, and the app calls no Steam Input API".
+route, and nothing more is built. The table that decides was fixed before the measurement. Its
+rows: one press gives one press, and nothing more is built. The same control arrives from two
+pads: a pad's press of a control that another pad pressed within a window is an echo. It emits
+nothing, owes no release and is never itself echoed; `capture()` and `rebind()` follow the same
+rule, and a control held longer than the window blocks no other pad. The window is the largest
+measured gap, up to 200 ms; beyond that the next row applies. A press arrives as two different
+controls, or as a pad press and a key: the duplicate is dropped by whatever tells the two
+apart. The page sees no pad with Steam Input on: a read over the bridge replaces the page's.
+The pad is missing only because app 480's own configuration is a native one: the check is
+repeated on the game's own app id. By the table's rule the start from the Steam library with
+Steam Input on decides, and the other two are recorded beside it. In that start the page listed
+one pad and never two. The forty presses of the four steps above gave forty down and forty up
+edges, each from pad 0, and so did the start's nine other presses and holds. No key event and
+no mouse event came with any of them: the start's only key events are the Shift and Tab of the
+chord that opened the overlay, and the cursor did not move on the screen from the start's
+beginning to its end. None of the table's other rows applies: no control arrived from two pads,
+no press arrived twice or as a key, the page saw the pad, and Steam's pad was there under app
+480. The decision, and what would reopen it, are in `docs/DECISIONS.md`, "Under Steam the game
+reads the pad through the browser's Gamepad API, and the app calls no Steam Input API".
 
 **What the launcher takes from the pad source, against the record.** Each row is read from the
 start with Steam Input on, the one start that listed a pad.
