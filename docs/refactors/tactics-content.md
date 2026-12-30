@@ -441,11 +441,9 @@ first table decides, then the fewer types.
   countdown's entry rules out.
 - Of the 14 tests that call `resolve_encounter`, six assert the same values of `resolve_spawn`
   (tried: they pass). The other eight assert the gate. The tests of `encounter_step_cost` hold each
-  fact of it that the game still has, apart from two sets of rates: grass where sand alone is
-  rated, and sand where grass and water are rated. In both, a kind that is not listed costs
-  nothing, which those tests assert for other sets of rates, and
-  `a_ron_table_naming_water_and_sand_parses_to_those_kinds_wr261204r_2` asserts that `rate_of`, the
-  lookup the cost reads, gives grass 0 where water and sand are rated. One of the eight,
+  fact of five of them that the game still has. Two more hold facts those tests do not: that grass
+  is free where sand alone is rated, and what each kind costs where grass and water are rated and
+  sand is not. They are written again as cases of `encounter_step_cost`. The last,
   `resolve_encounter_at_rate_1000_is_resolve_spawn`, also asserts something no test that stays
   does: that `resolve_spawn` gives a wild at every seed and every level a band holds. That half
   stays.
@@ -644,7 +642,10 @@ then `CONTENT_VERSION`, `build.rs`, `tactics/content.rs`, `load_test_zones_tests
    `the_spawn_roll_seed_mix_pins_the_wild_species_and_levels_of_known_encounters_mutw3` in
    `server-module/src/tactics_tests.rs` pins. In `grass_encounter_tests.rs`, of the 14 tests that
    call `resolve_encounter`, six call `resolve_spawn` with the same asserted values and are renamed
-   for it, seven go, and `resolve_encounter_at_rate_1000_is_resolve_spawn` keeps its half about
+   for it; `resolve_encounter_reads_the_sand_rate_only_for_sand_wr261204r_2` and
+   `resolve_encounter_unlisted_sand_is_none_beside_rated_kinds_wr261204r_2` become cases in
+   `taming/rules_countdown_tests.rs` that price a step onto grass, sand and water under their
+   rates; five go; and `resolve_encounter_at_rate_1000_is_resolve_spawn` keeps its half about
    `resolve_spawn` (section 3.4). The five tests of `encounter_triggers` in `taming/rules_tests.rs`
    go. In `game-core/benches/`, `hot_paths.rs`, `budgets.rs` and the `EXPECTED_IDS` of
    `budget_check_tests.rs` name `encounter_step_cost` in place of `resolve_encounter`; the bench
@@ -669,9 +670,14 @@ then `CONTENT_VERSION`, `build.rs`, `tactics/content.rs`, `load_test_zones_tests
    `ARCHITECTURE.md`, the comment above `table_from_encounter_row` in `marshal.rs`, and the
    comments in `movement.rs` that name it or a zone's encounter table.
 4. **A test builds a species, an item and an encounter table in one place.** Adds
-   `fixtures::species`, `fixtures::item` and `fixtures::encounter_table`. The test literals of
-   `Species` and `ItemDef` become calls of them: 7 in 5 files and 10 in 4 files at `0c0df251`. Of
-   the 24 test literals of `EncounterTable` there, in 7 files, lines 9 and 3 leave 17 in 6 files,
+   `fixtures::species`, `fixtures::item` and `fixtures::encounter_table` to
+   `game-core/src/fixtures.rs`. The test literals of `Species` and `ItemDef` become calls of them.
+   At `0c0df251` there are 7 of `Species` in 5 files (`content.rs`, `combat/ability_tests.rs`,
+   `tactics/content_tests.rs`, `tactics/recruit_tests.rs`, `taming/rules_tests.rs`) and 10 of
+   `ItemDef` in 4 files (`content.rs`, `monster/rolls_tests.rs`, `tactics/content_tests.rs` and the
+   server's `raising_tests.rs`). Of the 24 test literals of `EncounterTable` there, in 7 files,
+   lines 9 and 3 leave 17 in 6 files (`content.rs`, `world.rs`, `grass_encounter_tests.rs`,
+   `taming/rules_tests.rs`, `taming/rules_countdown_tests.rs` and the server's `marshal_tests.rs`),
    since a test of a rule then passes lists; 16 of them become calls, and the frozen table of
    section 4.1 stays a literal.
 5. **A skill's tier and geometry join its row.** `SkillDef.tactics`; the 15 entries of
