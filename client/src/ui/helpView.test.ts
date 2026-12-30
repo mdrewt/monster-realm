@@ -442,9 +442,9 @@ describe('HelpView: the Encyclopedia list (uif-14, UIF14.4)', () => {
     teardown();
   });
 
-  it('UIF14.4 #help-encyclopedia is the static ul.mr-nav-list holding sixteen [data-nav-key] rows whose text is each entry`s term in ENTRY_KEYS order, the cursor row .is-active (and only it), following the nav state', () => {
+  it('UIF14.4 #help-encyclopedia is the static ul.mr-nav-list holding [data-nav-key] rows whose text is each entry`s term in ENTRY_KEYS order, the cursor row .is-active (and only it), following the nav state', () => {
     // WRONG IMPL KILLED: a list replaced by a new element (the shell's static ul unused); fewer or
-    // more than sixteen rows; rows labelled by key or definition instead of term; rows re-ordered; no
+    // more rows than entries; rows labelled by key or definition instead of term; rows re-ordered; no
     // cursor mark, or the mark on two rows; a cursor that does not follow the nav state; a class
     // lost on paint (list-style markers show); an inline style written on the list.
     const view = new HelpView();
@@ -458,7 +458,7 @@ describe('HelpView: the Encyclopedia list (uif-14, UIF14.4)', () => {
     expect(list.hasAttribute('style'), 'no inline style written on the list').toBe(false);
     expect(
       rowEls().map((r) => r.dataset.navKey),
-      'sixteen rows, the entry keys in order',
+      'one row per entry, the entry keys in order',
     ).toEqual([...ENTRY_KEYS]);
     expect(
       rowEls().map((r) => r.textContent),
@@ -476,12 +476,12 @@ describe('HelpView: the Encyclopedia list (uif-14, UIF14.4)', () => {
         ?.getAttribute('aria-selected'),
       'and it is aria-selected',
     ).toBe('true');
-    expect(rowEls(), 'a repaint rebuilt nothing').toHaveLength(16);
+    expect(rowEls(), 'a repaint rebuilt nothing').toHaveLength(SAMPLE_VM.entries.length);
   });
 
-  it('UIF14.4 a second render with new terms replaces every row`s text (no stale term survives), still sixteen rows', () => {
+  it('UIF14.4 a second render with new terms replaces every row`s text (no stale term survives), still one row per entry', () => {
     // WRONG IMPL KILLED: a row text written once (a locale switch or re-open would show the old
-    // terms); an append-not-replace render (32 rows).
+    // terms); an append-not-replace render (every row twice).
     const view = new HelpView();
     view.render(SAMPLE_VM);
     view.paint(paintOf('encyclopedia'));
@@ -490,7 +490,7 @@ describe('HelpView: the Encyclopedia list (uif-14, UIF14.4)', () => {
       entries: SAMPLE_VM.entries.map((e) => ({ ...e, term: `Second ${e.key}` })),
     });
     view.paint(paintOf('encyclopedia'));
-    expect(rowEls(), 'sixteen rows').toHaveLength(16);
+    expect(rowEls(), 'one row per entry').toHaveLength(SAMPLE_VM.entries.length);
     expect(rowEls().map((r) => r.textContent)).toEqual(ENTRY_KEYS.map((k) => `Second ${k}`));
     expect(encEl().textContent, 'no first-render term left').not.toContain('Term ');
     expect(
@@ -590,7 +590,7 @@ describe('HelpView: the entry detail sheet (uif-14, UIF14.5)', () => {
     expect(DETAIL_LAYOUT.kind === 'list' ? DETAIL_LAYOUT.items.length : 0, 'fixture').toBe(1);
 
     expect(isHidden(encEl()), 'the list is not hidden behind the sheet').toBe(false);
-    expect(rowEls(), 'and still holds its sixteen rows').toHaveLength(16);
+    expect(rowEls(), 'and still holds all its rows').toHaveLength(SAMPLE_VM.entries.length);
     expect(activeRow(), 'with the cursor row still active').toBe('bait');
     expect(sheet.contains(encEl()), 'the list is not inside the sheet').toBe(false);
 
@@ -623,7 +623,7 @@ describe('HelpView: the entry detail sheet (uif-14, UIF14.5)', () => {
     expect(sheet.textContent, 'nothing the sheet named stays in the document').toBe('');
     expect(isHidden(encEl()), 'the list is shown').toBe(false);
     expect(activeRow(), 'the same entry is active').toBe('essence');
-    expect(rowEls()).toHaveLength(16);
+    expect(rowEls()).toHaveLength(SAMPLE_VM.entries.length);
 
     view.paint(paintOf('encyclopedia', 'essence', 'essence'));
     expect(isHidden(theSheet()), 'reopened').toBe(false);

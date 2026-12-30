@@ -183,13 +183,13 @@ describe('buildHelpViewModel (uif-14)', () => {
     expect(fr.intro.report).not.toBe(en.intro.report);
   });
 
-  it('UIF14.4 ENTRY_KEYS is the sixteen mechanics in the pinned order, and the model lists exactly those entries in that order, each one { key, term, definition, related }', () => {
+  it('UIF14.4 ENTRY_KEYS is the mechanics in the pinned order, and the model lists exactly those entries in that order, each one { key, term, definition, related }', () => {
     // WRONG IMPL KILLED: a mechanic dropped from the list the spec names (party and Storage, recruit
     // and bait, evolution and essence, affinity, status, tactical AP, initiative, queue, idle
     // clock, stances, Guard, deploy, ranked); entries re-sorted alphabetically or filtered; an extra
     // entry; an entry with a missing field or an extra one.
     expect([...ENTRY_KEYS], 'the roster, exact order').toEqual([...EXPECTED_ENTRY_KEYS]);
-    expect(new Set(ENTRY_KEYS).size, 'no duplicate key').toBe(16);
+    expect(new Set(ENTRY_KEYS).size, 'no duplicate key').toBe(ENTRY_KEYS.length);
     const vm = buildHelpViewModel();
     expect(
       vm.entries.map((e) => e.key),
@@ -228,7 +228,7 @@ describe('buildHelpViewModel (uif-14)', () => {
       expect(entry.term, `en ${key}: the term is not its definition`).not.toBe(entry.definition);
       enTerms.push(entry.term);
     }
-    expect(new Set(enTerms).size, 'en: sixteen different terms').toBe(16);
+    expect(new Set(enTerms).size, 'en: every term is different').toBe(ENTRY_KEYS.length);
 
     setLocale('fr');
     const fr = buildHelpViewModel();
@@ -246,7 +246,7 @@ describe('buildHelpViewModel (uif-14)', () => {
       );
       frTerms.push(entry.term);
     }
-    expect(new Set(frTerms).size, 'fr: sixteen different terms').toBe(16);
+    expect(new Set(frTerms).size, 'fr: every term is different').toBe(ENTRY_KEYS.length);
   });
 
   it('UIF14.4 `related` is a static graph over valid keys: at least one per entry, never the entry itself, no duplicates, only ENTRY_KEYS members, the same in en and fr', () => {
@@ -293,7 +293,7 @@ describe('buildHelpViewModel (uif-14)', () => {
       /* a frozen result: the tampering is impossible */
     }
     const c = buildHelpViewModel();
-    expect(c.entries.length, 'a later call does not see the tampering').toBe(16);
+    expect(c.entries.length, 'a later call does not see the tampering').toBe(ENTRY_KEYS.length);
     expect(c.intro.paragraphs.length).toBe(2);
     expect(c.entries[0]?.related).not.toContain('HACK');
 

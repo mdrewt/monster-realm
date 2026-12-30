@@ -7,6 +7,7 @@ import {
   type Page,
   test,
 } from '@playwright/test';
+import { ENTRY_KEYS } from '../src/ui/helpModel';
 import { closeAll, pressButton } from './controls';
 
 // ui-help.spec.ts — uif-14 (M-ui-foundation): How to Play as Introduction | Encyclopedia on the kit
@@ -79,6 +80,9 @@ const rowText = (p: Page, key: string): Promise<string> =>
   }, key);
 
 const SHEET = '#help-overlay [data-context-sheet]';
+
+/** The key of the last entry: Up from the first one wraps to it. */
+const LAST_KEY = ENTRY_KEYS[ENTRY_KEYS.length - 1];
 
 /** Select opens How to Play at the world; waits for the overlay and for its open to settle. */
 async function openHelp(p: Page, label: string): Promise<void> {
@@ -214,13 +218,13 @@ test.describe
       await closeAll(page);
     });
 
-    test('UIF14.4 the Encyclopedia lists sixteen terms as a D-pad list: Down walks the cursor, and the cursor is remembered per tab (Down x3, LB to Introduction, RB back, still the fourth term)', async () => {
-      // WRONG IMPL KILLED: a list the D-pad cannot walk; fewer than the sixteen mechanics the spec
-      // names; a cursor reset by the tab switch (feedback: remembered per tab); a cursor mark only
+    test('UIF14.4 the Encyclopedia lists the terms as a D-pad list: Down walks the cursor, and the cursor is remembered per tab (Down x3, LB to Introduction, RB back, still the fourth term)', async () => {
+      // WRONG IMPL KILLED: a list the D-pad cannot walk; fewer or more rows than there are
+      // entries; a cursor reset by the tab switch (feedback: remembered per tab); a cursor mark only
       // colour (the active row is also aria-selected).
       await openEncyclopedia(page, 'list');
       const rows = page.locator('#help-encyclopedia [data-nav-key]');
-      await expect(rows, 'sixteen entries').toHaveCount(16);
+      await expect(rows, 'one row per entry').toHaveCount(ENTRY_KEYS.length);
       await expect
         .poll(() => cursorKey(page), { message: 'the cursor opens on the first entry' })
         .toBe('party');
@@ -323,7 +327,7 @@ test.describe
         await pressButton(page, 'Up');
         await expect
           .poll(() => cursorKey(page), { message: 'Up wraps to the last entry' })
-          .toBe('ranked');
+          .toBe(LAST_KEY);
         await expect
           .poll(
             () => page.evaluate(() => document.getElementById('help-overlay')?.scrollTop ?? 0),
@@ -346,7 +350,7 @@ test.describe
 
         await pressButton(page, 'B');
         await expect(sheet, 'B closed the sheet').toBeHidden();
-        expect(await cursorKey(page), 'the same entry is active').toBe('ranked');
+        expect(await cursorKey(page), 'the same entry is active').toBe(LAST_KEY);
       } finally {
         await page.evaluate(() => {
           document.documentElement.style.removeProperty('--mr-text-step');
@@ -365,7 +369,9 @@ test.describe
       await expectAxeClean(page, 'How to Play: Introduction');
 
       await pressButton(page, 'RB');
-      await expect(page.locator('#help-encyclopedia [data-nav-key]')).toHaveCount(16);
+      await expect(page.locator('#help-encyclopedia [data-nav-key]')).toHaveCount(
+        ENTRY_KEYS.length,
+      );
       await expectAxeClean(page, 'How to Play: Encyclopedia');
 
       await pressButton(page, 'A');
@@ -546,7 +552,7 @@ test.describe
         await pressButton(page, 'Up');
         await expect
           .poll(() => cursorKey(page), { message: 'late focus: Up wraps to the last entry' })
-          .toBe('ranked');
+          .toBe(LAST_KEY);
         expect(
           await scrollTop(),
           'FIXTURE: the overlay is scrolled to the cursor (else this test is vacuous)',
@@ -565,7 +571,7 @@ test.describe
           'the frame is still scrolled to the cursor after the late focus landed',
         ).toBeGreaterThan(0);
         expect(await cursorKey(page), 'late focus: the cursor is still on the last entry').toBe(
-          'ranked',
+          LAST_KEY,
         );
       } finally {
         try {

@@ -2,7 +2,7 @@
 /**
  * main.help.test.ts: How to Play through a booted main.ts (uif-14, UIF14.1 / UIF14.4 / UIF14.5 /
  * UIF14.6). Select (or Options > How to play) opens Help on Introduction with two tabs; RB shows the
- * Encyclopedia, a D-pad list of sixteen terms; A opens an entry's detail as a modal sheet over the list,
+ * Encyclopedia, a D-pad list of terms; A opens an entry's detail as a modal sheet over the list,
  * B closes the sheet back to the same entry and the next B closes Help; the tab change and the opened
  * entry are announced through the page's live region.
  *
@@ -18,7 +18,7 @@
  *
  * DOM CONTRACT read here (see helpView.test.ts for the unit-level statement of it): the tab strip is
  * `#help-tabs` (role=tablist) of two role=tab; the panels are `#help-intro` (two <p>) and
- * `#help-encyclopedia` (sixteen `[data-nav-key]` rows, the cursor `.is-active`), the inactive one
+ * `#help-encyclopedia` (the `[data-nav-key]` rows, the cursor `.is-active`), the inactive one
  * `hidden`; the detail is the `[data-context-sheet]` inside #help-overlay. Live-region text is read from
  * `#a11y-live` after a frame pumps the coalescing window (ui/liveRegion.ts: trailing edge, 500 ms).
  *
@@ -37,6 +37,7 @@ import {
 import { DEFAULT_BINDINGS } from './input/bindings';
 import type { ConnectionOptions } from './net/connection';
 import type { StoreBattle, StoreBattleMonster } from './net/store';
+import { ENTRY_KEYS } from './ui/helpModel';
 import { t as i18nT } from './ui/i18n/resolver';
 
 const H = vi.hoisted(() => ({
@@ -347,26 +348,26 @@ describe('main.ts How to Play over the real shell (runtime, uif-14)', { sequenti
     expect(activeTab(), 'RB: the Encyclopedia').toBe(TITLE_ENC);
     expect(isHidden(part('#help-encyclopedia')), 'its panel is shown').toBe(false);
     expect(isHidden(part('#help-intro')), 'Introduction is hidden').toBe(true);
-    expect(rowTexts(), 'sixteen rows').toHaveLength(16);
+    expect(rowTexts(), 'one row per entry').toHaveLength(ENTRY_KEYS.length);
 
     press('KeyQ'); // LB
     expect(activeTab(), 'LB: back to Introduction').toBe(TITLE_INTRO);
     expect(stackNames(), 'the bumpers never closed Help').toEqual(['world', 'helpView']);
   }, 120_000);
 
-  it('UIF14.4 on the Encyclopedia ArrowDown walks the sixteen terms (the cursor row .is-active), and the cursor is remembered per tab: Down three times, LB to Introduction, RB back, still the fourth term', async () => {
+  it('UIF14.4 on the Encyclopedia ArrowDown walks the terms (the cursor row .is-active), and the cursor is remembered per tab: Down three times, LB to Introduction, RB back, still the fourth term', async () => {
     // WRONG IMPL KILLED: a D-pad that never reaches the Help screen (the cursor never moves); a list
     // whose rows are not the terms; a cursor reset by the tab switch (the nav kit's per-tab memory
     // unused); a cursor that moves while Introduction is shown.
     await openHelp();
     press('KeyE');
     const terms = rowTexts();
-    expect(terms, 'sixteen non-empty terms').toHaveLength(16);
+    expect(terms, 'one term per entry').toHaveLength(ENTRY_KEYS.length);
     expect(
       terms.every((x) => x.trim() !== ''),
       'every row reads a term',
     ).toBe(true);
-    expect(new Set(terms).size, 'all different').toBe(16);
+    expect(new Set(terms).size, 'all different').toBe(ENTRY_KEYS.length);
     expect(cursorKey(), 'the cursor opens on the first entry').toBe('party');
     press('ArrowDown');
     expect(cursorKey(), 'Down: the second entry').toBe('storage');
@@ -403,7 +404,7 @@ describe('main.ts How to Play over the real shell (runtime, uif-14)', { sequenti
     expect(sheetTitle(), 'heading = the entry`s term').toBe(baitTerm);
     expect(sheetProse(), 'prose holds its definition').toContain(baitDef);
     expect(isHidden(part('#help-encyclopedia')), 'the list stays rendered behind it').toBe(false);
-    expect(rowTexts(), 'with all sixteen rows').toHaveLength(16);
+    expect(rowTexts(), 'with all its rows').toHaveLength(ENTRY_KEYS.length);
     expect(stackNames(), 'still the help frame').toEqual(['world', 'helpView']);
 
     press('KeyE'); // RB while the detail is up
@@ -549,7 +550,7 @@ describe('main.ts How to Play over the real shell (runtime, uif-14)', { sequenti
     expect(helpOpen(), 'the click opened Help').toBe(true);
     expect(tabsNow().map((x) => x.label)).toEqual([TITLE_INTRO, TITLE_ENC]);
     expect(part('#help-intro').querySelectorAll('p'), 'two paragraphs rendered').toHaveLength(2);
-    expect(rowTexts(), 'the Encyclopedia is rendered too').toHaveLength(16);
+    expect(rowTexts(), 'the Encyclopedia is rendered too').toHaveLength(ENTRY_KEYS.length);
 
     (document.getElementById('chip-select') as HTMLElement).click();
     frame();

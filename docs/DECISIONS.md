@@ -2228,8 +2228,6 @@ nothing to derive from). No roster at all: nothing would notice an added subscri
 Rebuilding a per-member table, or the subscription expectation, from the product value it checks. A
 tally that adds one per pass of a loop over the registry, or that counts whether another test ran.
 
-`docs/refactors/test-pins.md` lists the facts whose duplicates are still to go.
-
 ## A connection's join decision is a pure function in `net/joinGate.ts`; the connection reads the facts and carries the answer out
 
 **Decision.** What a connection does about joining when its snapshot applies (report that the

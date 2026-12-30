@@ -7,7 +7,7 @@
 // THE CONTRACT (plan monster-realm-uif-14-plan.md; the specialist builds exactly this):
 //   state                { nav: NavState; detail: EntryKey | null }
 //   HELP_LAYOUT          tabs: 'intro' -> a list of ONE enabled item; 'encyclopedia' -> a list of the
-//                        sixteen ENTRY_KEYS (keys = the entry keys, in order, all enabled)
+//                        ENTRY_KEYS (keys = the entry keys, in order, all enabled)
 //   DETAIL_LAYOUT        a list of ONE enabled item, key 'back'
 //   HelpPaint            { layout: HELP_LAYOUT, nav: state.nav, detail: state.detail }
 //   LB / RB              switch tab (no detail open); the nav kit remembers each tab's cursor
@@ -70,6 +70,10 @@ const itemOf = (s: State): string | null => s.nav.item;
 const onEntry = (index: number): State =>
   walk(fresh(), ['RB', ...Array<VButton>(index).fill('Down')]);
 
+/** The last entry: its index and its key. */
+const LAST = ENTRY_KEYS.length - 1;
+const LAST_KEY = ENTRY_KEYS[LAST];
+
 const POP: ScreenResult = { kind: 'pop' };
 const POP_TO_BASE: ScreenResult = { kind: 'popToBase' };
 const TOGGLE_HELP: ScreenResult = { kind: 'toggleHelp' };
@@ -117,7 +121,7 @@ describe('helpScreen (uif-14)', () => {
     expect(tabOf(press(start, 'LB', true).state), 'a repeat LB does not wrap').toBe('intro');
   });
 
-  it('UIF14.1 HELP_LAYOUT is a tabs layout over exactly Introduction and the Encyclopedia: intro one enabled item, encyclopedia the sixteen ENTRY_KEYS in order, all enabled; DETAIL_LAYOUT is a list holding one enabled `back` item', () => {
+  it('UIF14.1 HELP_LAYOUT is a tabs layout over exactly Introduction and the Encyclopedia: intro one enabled item, encyclopedia the ENTRY_KEYS in order, all enabled; DETAIL_LAYOUT is a list holding one enabled `back` item', () => {
     // WRONG IMPL KILLED: a layout with another tab order or key set (the view keys its panels on the
     // tab key); an Encyclopedia list missing or re-ordering an entry (the cursor and the detail would
     // name another mechanic); a disabled entry (A would report a reason instead of opening); a grid;
@@ -162,10 +166,10 @@ describe('helpScreen (uif-14)', () => {
     expect(itemOf(down.state), 'Down moves to the second entry').toBe('storage');
     expect(itemOf(press(down.state, 'Up').state), 'Up moves back').toBe('party');
     expect(itemOf(press(enc, 'Up').state), 'Up from the first entry wraps to the last').toBe(
-      'ranked',
+      LAST_KEY,
     );
-    expect(itemOf(press(onEntry(15), 'Down').state), 'Down from the last wraps').toBe('party');
-    expect(itemOf(press(onEntry(15), 'Down', true).state), 'a held Down clamps').toBe('ranked');
+    expect(itemOf(press(onEntry(LAST), 'Down').state), 'Down from the last wraps').toBe('party');
+    expect(itemOf(press(onEntry(LAST), 'Down', true).state), 'a held Down clamps').toBe(LAST_KEY);
     expect(itemOf(press(enc, 'Up', true).state), 'a held Up clamps').toBe('party');
     for (const button of ['Up', 'Down', 'Left', 'Right'] as const) {
       const step = press(fresh(), button);
@@ -196,7 +200,7 @@ describe('helpScreen (uif-14)', () => {
     // a close that drops the tab memory; a B that pops Help instead of closing the detail; an A on
     // the Back row that does nothing (the row would be decorative); a detail that is not null after
     // close; a nav object rebuilt on open (the paint would flicker the cursor).
-    for (const index of [0, 3, 15]) {
+    for (const index of [0, 3, LAST]) {
       const at = onEntry(index);
       const key = ENTRY_KEYS[index] as (typeof ENTRY_KEYS)[number];
       const open = press(at, 'A');
