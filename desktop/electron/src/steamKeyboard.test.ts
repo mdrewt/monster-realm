@@ -2,7 +2,7 @@
 // how the one pending request ends.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SteamClient } from './steam';
-import { KEYBOARD_BOUND_MS, showKeyboardHandler } from './steamKeyboard';
+import { KEYBOARD_BOUND_MS, KEYBOARD_DRAWN_WAIT_MS, showKeyboardHandler } from './steamKeyboard';
 
 type SteamUtils = SteamClient['utils'];
 type Rect = readonly [x: unknown, y: unknown, width: unknown, height: unknown];
@@ -41,6 +41,13 @@ interface SteamCall {
   resolve(value: boolean): void;
   reject(reason: unknown): void;
 }
+
+/** Every way Steam's promise can settle. */
+const SETTLINGS: { label: string; settle: (call: SteamCall) => void }[] = [
+  { label: 'resolves true', settle: (call) => call.resolve(true) },
+  { label: 'resolves false', settle: (call) => call.resolve(false) },
+  { label: 'rejects', settle: (call) => call.reject(new Error('replaced (test)')) },
+];
 
 /** The handler over a Steam whose calls the test settles, at one device pixel per CSS pixel. */
 function rig() {
@@ -179,6 +186,7 @@ describe('steam keyboard: requests refused', () => {
     const r = rig();
     expect(r.overlay).toHaveBeenCalledTimes(1);
     r.ask();
+    r.report(true);
     r.report(false);
     await settled();
     await expectAcceptsNext(r, 2);
@@ -296,6 +304,7 @@ describe('steam keyboard: what Steam is asked', () => {
   it('reads the scale at each request [sws-7.1]', async () => {
     const r = rig();
     r.ask([10, 20, 30, 40]);
+    r.report(true);
     r.report(false);
     await settled();
     r.scale.mockReturnValue(2);
@@ -311,6 +320,7 @@ describe('steam keyboard: two windows that ask', () => {
   it('gives each asker the pixels of its own scale [sws-8.1]', async () => {
     const r = rig();
     r.ask([10, 20, 30, 40], true, () => 1.5);
+    r.report(true);
     r.report(false);
     await settled();
     r.ask([10, 20, 30, 40], true, () => 2);
@@ -429,11 +439,13 @@ describe('steam keyboard: how a pending request ends', () => {
   it('ends at the bound and not a millisecond before [sws-7.3]', async () => {
     const r = rig();
     const caller = r.ask();
+    r.report(true);
     await pass(KEYBOARD_BOUND_MS - 1);
     expect(caller.answer).toBeUndefined();
     await pass(1);
     expect(caller.answer).toBe('closed');
     expect(r.dismissed).not.toHaveBeenCalled();
+    r.report(false);
     await expectAcceptsNext(r, 2);
   });
 
@@ -442,12 +454,16 @@ describe('steam keyboard: how a pending request ends', () => {
     { label: 'the closed overlay', end: (r) => r.report(false) },
   ])('gives the next request a bound of its own after $label [sws-7.3]', async ({ end }) => {
     const r = rig();
+    // As in the app, where every listener of the overlay hears it.
+    r.dismissed.mockImplementation(() => r.report(false));
     r.ask();
+    r.report(true);
     await pass(KEYBOARD_BOUND_MS / 2);
     end(r);
     await settled();
     expect(vi.getTimerCount()).toBe(0);
     const next = await expectAcceptsNext(r, 2);
+    r.report(true);
     await pass(KEYBOARD_BOUND_MS - 1);
     expect(next.answer).toBeUndefined();
     await pass(1);
@@ -457,6 +473,7 @@ describe('steam keyboard: how a pending request ends', () => {
   it('stays pending when Steam`s promise rejects, until the overlay closes [sws-7.3]', async () => {
     const r = rig();
     const caller = r.ask();
+    r.report(true);
     r.steamCall(0).reject(new Error('replaced (test)'));
     await settled();
     expect(caller.answer).toBeUndefined();
@@ -470,6 +487,7 @@ describe('steam keyboard: how a pending request ends', () => {
   it('counts the bound from the call when Steam`s promise rejects later [sws-7.3]', async () => {
     const r = rig();
     const caller = r.ask();
+    r.report(true);
     await pass(1000);
     r.steamCall(0).reject(new Error('replaced (test)'));
     await pass(KEYBOARD_BOUND_MS - 1001);
@@ -477,18 +495,18 @@ describe('steam keyboard: how a pending request ends', () => {
     await pass(1);
     expect(caller.answer).toBe('closed');
     expect(r.dismissed).not.toHaveBeenCalled();
+    r.report(false);
     await expectAcceptsNext(r, 2);
   });
 
-  it.each<{ label: string; settle: (call: SteamCall) => void }>([
-    { label: 'resolves true', settle: (call) => call.resolve(true) },
-    { label: 'resolves false', settle: (call) => call.resolve(false) },
-    { label: 'rejects', settle: (call) => call.reject(new Error('replaced (test)')) },
-  ])('keeps the second request pending when the ended one`s promise $label [sws-7.3]', async ({
+  it.each(
+    SETTLINGS,
+  )('keeps the second request pending when the ended one`s promise $label [sws-7.3]', async ({
     settle,
   }) => {
     const r = rig();
     const first = r.ask();
+    r.report(true);
     r.report(false);
     await settled();
     const second = await expectAcceptsNext(r, 2);
@@ -507,6 +525,169 @@ describe('steam keyboard: how a pending request ends', () => {
     const r = rig();
     r.report(false);
     const caller = await expectAcceptsNext(r, 1);
+    r.report(true);
+    r.report(false);
+    await settled();
+    expect(caller.answer).toBe('closed');
+  });
+});
+
+describe('steam keyboard: accepted and not drawn', () => {
+  /** A handler whose first request ended because no overlay was reported open. */
+  async function undrawn(): Promise<{ r: Rig; first: Caller }> {
+    const r = rig();
+    const first = r.ask();
+    await pass(KEYBOARD_DRAWN_WAIT_MS);
+    expect(first.answer).toBe('unavailable');
+    return { r, first };
+  }
+
+  it('waits one second for the keyboard to be drawn [rb-185.1]', () => {
+    expect(KEYBOARD_DRAWN_WAIT_MS).toBe(1000);
+  });
+
+  it.each<{ label: string; before?: boolean[]; after: (r: Rig) => void }>([
+    { label: 'nothing is reported', after: () => undefined },
+    {
+      label: 'Steam`s promise rejects',
+      after: (r) => r.steamCall(0).reject(new Error('replaced (test)')),
+    },
+    { label: 'the overlay is reported closed alone', after: (r) => r.report(false) },
+    {
+      label: 'the overlay opened and closed before the call, and is reported closed after it',
+      before: [true, false],
+      after: (r) => r.report(false),
+    },
+  ])('answers unavailable at the wait and not a millisecond before when $label [rb-185.1]', async ({
+    before = [],
+    after,
+  }) => {
+    const r = rig();
+    for (const open of before) r.report(open);
+    const caller = r.ask();
+    after(r);
+    await pass(KEYBOARD_DRAWN_WAIT_MS - 1);
+    expect(caller.answer).toBeUndefined();
+    await pass(1);
+    expect(caller.answer).toBe('unavailable');
+    expect(vi.getTimerCount()).toBe(0);
+    expect(r.dismissed).not.toHaveBeenCalled();
+  });
+
+  it.each<{ label: string; reports: boolean[] }>([
+    { label: 'nothing more is reported', reports: [] },
+    { label: 'the overlay is reported closed alone', reports: [false] },
+  ])('answers the next request unavailable at once, without Steam, when $label [rb-185.2]', async ({
+    reports,
+  }) => {
+    const { r } = await undrawn();
+    for (const open of reports) r.report(open);
+    const next = r.ask();
+    await settled();
+    expect(next.answer).toBe('unavailable');
+    expect(r.show).toHaveBeenCalledTimes(1);
+    expect(r.scale).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('answers another window unavailable without reading its scale [rb-185.2]', async () => {
+    const { r } = await undrawn();
+    const scale = vi.fn(() => 2);
+    const other = r.ask(FIELD, true, scale);
+    await settled();
+    expect(other.answer).toBe('unavailable');
+    expect(scale).not.toHaveBeenCalled();
+    expect(r.show).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers busy once the overlay opens, and asks and waits again once it closes [rb-185.2]', async () => {
+    const { r } = await undrawn();
+    r.report(true);
+    const under = r.ask();
+    await settled();
+    expect(under.answer).toBe('busy');
+    expect(r.show).toHaveBeenCalledTimes(1);
+    r.report(false);
+    const next = await expectAcceptsNext(r, 2);
+    await pass(KEYBOARD_DRAWN_WAIT_MS - 1);
+    expect(next.answer).toBeUndefined();
+    await pass(1);
+    expect(next.answer).toBe('unavailable');
+  });
+
+  it.each(
+    SETTLINGS,
+  )('goes on answering unavailable when the ended request`s promise $label [rb-185.2]', async ({
+    settle,
+  }) => {
+    const { r } = await undrawn();
+    settle(r.steamCall(0));
+    await settled();
+    expect(r.dismissed).not.toHaveBeenCalled();
+    const next = r.ask();
+    await settled();
+    expect(next.answer).toBe('unavailable');
+    expect(r.show).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(
+    SETTLINGS,
+  )('keeps a newer request pending when the ended one`s promise $label [rb-185.2]', async ({
+    settle,
+  }) => {
+    const { r, first } = await undrawn();
+    r.report(true);
+    r.report(false);
+    const newer = await expectAcceptsNext(r, 2);
+    settle(r.steamCall(0));
+    await settled();
+    expect(newer.answer).toBeUndefined();
+    expect(first.answer).toBe('unavailable');
+    expect(r.dismissed).not.toHaveBeenCalled();
+  });
+});
+
+describe('steam keyboard: drawn since the call', () => {
+  it.each<{ label: string; end: (r: Rig) => void; dismissals: number }>([
+    { label: 'Steam`s answer', end: (r) => r.steamCall(0).resolve(true), dismissals: 1 },
+    { label: 'the closed overlay', end: (r) => r.report(false), dismissals: 0 },
+  ])('stays pending past the wait when the overlay opened within it, until $label [rb-185.3]', async ({
+    end,
+    dismissals,
+  }) => {
+    const r = rig();
+    const caller = r.ask();
+    await pass(KEYBOARD_DRAWN_WAIT_MS - 1);
+    r.report(true);
+    await pass(KEYBOARD_DRAWN_WAIT_MS);
+    expect(caller.answer).toBeUndefined();
+    end(r);
+    await settled();
+    expect(caller.answer).toBe('closed');
+    expect(r.dismissed).toHaveBeenCalledTimes(dismissals);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('counts the bound from the call and not from the open overlay [rb-185.3]', async () => {
+    const r = rig();
+    const caller = r.ask();
+    await pass(KEYBOARD_DRAWN_WAIT_MS - 1);
+    r.report(true);
+    await pass(KEYBOARD_BOUND_MS - KEYBOARD_DRAWN_WAIT_MS);
+    expect(caller.answer).toBeUndefined();
+    await pass(1);
+    expect(caller.answer).toBe('closed');
+  });
+
+  it('counts an overlay reported open before Steam`s call returns [rb-185.3]', async () => {
+    const r = rig();
+    r.show.mockImplementationOnce(() => {
+      r.report(true);
+      return new Promise<boolean>(() => undefined);
+    });
+    const caller = r.ask();
+    await pass(KEYBOARD_DRAWN_WAIT_MS);
+    expect(caller.answer).toBeUndefined();
     r.report(false);
     await settled();
     expect(caller.answer).toBe('closed');

@@ -56,8 +56,9 @@ export interface SteamControl {
   /** Where a ticket is fetched; without it the client gives none. */
   readonly tickets?: string;
   /** Whether Steam has an on-screen keyboard to show; none when omitted. One that is shown closes
-   *  once this is no longer true. */
-  readonly keyboard?: boolean;
+   *  once this is no longer true. `'undrawn'`: Steam accepts a call for it, never answers, and
+   *  draws nothing. */
+  readonly keyboard?: boolean | 'undrawn';
 }
 
 /** Write the control file `file`, renamed into place: the app never reads half a file. */
