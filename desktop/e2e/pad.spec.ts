@@ -26,8 +26,9 @@ import { writeSteamControl } from './steamRig';
 // pad.spec.ts: the Electron app played with a gamepad, from the launcher into a world and its main
 // menu. A gamepad and Steam's on-screen keyboard name a first world, the player and a monster; the
 // gamepad alone, with no Steam, opens a listed world, types in each text field of the launcher and
-// names the player, on each page's own keyboard. The pad is a fake: an own `navigator.getGamepads`
-// in every page of the app, whose one pad the test sets and clears. Steam is the stand-in of
+// names the player, on each page's own keyboard. It names the player there too where Steam accepts
+// the call for its keyboard and draws none. The pad is a fake: an own `navigator.getGamepads` in
+// every page of the app, whose one pad the test sets and clears. Steam is the stand-in of
 // ./steamFake.cjs; its keyboard types nothing, so Playwright's keyboard types what it would. What
 // the presses did is read from the pages, the files under the user-data directory, the world's own
 // host and /proc.
@@ -476,8 +477,8 @@ interface KeyboardCall {
   readonly height: number;
 }
 
-/** Steam runs, and has a keyboard to show or takes it away. */
-const setKeyboard = (steam: string, keyboard: boolean): void =>
+/** Steam runs, and has a keyboard to show, takes it away, or accepts a call and draws none. */
+const setKeyboard = (steam: string, keyboard: boolean | 'undrawn'): void =>
   writeSteamControl(steam, { running: true, overlay: false, keyboard });
 
 /** Every call for Steam's keyboard the app has made (./steamFake.cjs). */
@@ -582,6 +583,50 @@ async function padTypes(game: Page, key: string): Promise<void> {
     at = await readKeys(game);
   }
   await padPress(game, PAD_A);
+}
+
+/** From the launcher of an app just started, on the pad alone: open `world`, its one listed world,
+ *  and Profile in it, whose Name field then has the focus. */
+async function padOpensProfile(running: RunningApp, world: CreatedWorld): Promise<Page> {
+  await running.app.context().addInitScript(fakePadScript, FAKE_PAD);
+  const launcher = await launcherReady(running);
+  await expectFocusOn(launcher, world, 'the list appears');
+  await padReady(launcher);
+  await frames(launcher, LAUNCHER_PAD_ACTS_FRAMES);
+  await setButton(launcher, PAD_A, true);
+  await twoFrames(launcher);
+  // The release opens the world, which closes this window.
+  await setButton(launcher, PAD_A, false);
+
+  const game = await gameOpens(running, launcher);
+  await padReady(game);
+  await expectWorldClear(game, world);
+
+  await padPress(game, PAD_START);
+  await padDownTo(game, 'menu', 'profile');
+  await padPress(game, PAD_A);
+  await expectFieldFocused(game, '#rename-input', 'Profile opens with the focus on Name');
+  return game;
+}
+
+/** Type `name` on the page's own keyboard, open over the empty Name field, and close it with Start:
+ *  the server saves the name, and Profile stays open. */
+async function padSavesName(game: Page, world: CreatedWorld, name: string): Promise<void> {
+  for (const key of name) await padTypes(game, key);
+  await expect(game.locator('#rename-input'), 'the field holds the name').toHaveValue(name, {
+    timeout: PRESS_MS,
+  });
+  await padPress(game, PAD_START);
+  await expect(game.locator('.mr-keys'), 'Start closes the keyboard').toHaveCount(0, {
+    timeout: PRESS_MS,
+  });
+  await expect
+    .poll(() => ownerRows(world, 'SELECT name FROM player'), {
+      message: "the server saves the player's name",
+      timeout: JOIN_MS,
+    })
+    .toEqual([[name]]);
+  expect(await framesShown(game), 'Profile is still open').toContain('profile-overlay');
 }
 
 // --- The launcher's fields ----------------------------------------------------------------------
@@ -802,25 +847,9 @@ test("A on the pad asks for Steam's keyboard over the Name field and over a mons
   const steam = join(testRoot(), 'steam-keyboard.json');
   setKeyboard(steam, true);
   const running = await startApp(userDataDir, steam);
-  await running.app.context().addInitScript(fakePadScript, FAKE_PAD);
-  const launcher = await launcherReady(running);
-  await expectFocusOn(launcher, world, 'the list appears');
-  await padReady(launcher);
-  await frames(launcher, LAUNCHER_PAD_ACTS_FRAMES);
-  await setButton(launcher, PAD_A, true);
-  await twoFrames(launcher);
-  // The release opens the world, which closes this window.
-  await setButton(launcher, PAD_A, false);
-
-  const game = await gameOpens(running, launcher);
-  await padReady(game);
-  await expectWorldClear(game, world);
+  const game = await padOpensProfile(running, world);
 
   // The name.
-  await padPress(game, PAD_START);
-  await padDownTo(game, 'menu', 'profile');
-  await padPress(game, PAD_A);
-  await expectFieldFocused(game, '#rename-input', 'Profile opens with the focus on Name');
   await expectHolds(
     async () => keyboardCalls(steam),
     [],
@@ -905,30 +934,12 @@ test("A on the pad asks for Steam's keyboard over the Name field and over a mons
 
 test("with no Steam, A on the pad over the Name field opens the page's own keyboard, and the name typed on it is saved on the server [sws-10.1]", async () => {
   test.setTimeout(420_000);
-  const playerName = 'milo';
   const userDataDir = mkdtempSync(join(testRoot(), 'app-'));
   const world = await createdEarlier(userDataDir, 'Fern Hollow');
 
   // From here on the fake pad is the only input.
   const running = await startApp(userDataDir);
-  await running.app.context().addInitScript(fakePadScript, FAKE_PAD);
-  const launcher = await launcherReady(running);
-  await expectFocusOn(launcher, world, 'the list appears');
-  await padReady(launcher);
-  await frames(launcher, LAUNCHER_PAD_ACTS_FRAMES);
-  await setButton(launcher, PAD_A, true);
-  await twoFrames(launcher);
-  // The release opens the world, which closes this window.
-  await setButton(launcher, PAD_A, false);
-
-  const game = await gameOpens(running, launcher);
-  await padReady(game);
-  await expectWorldClear(game, world);
-
-  await padPress(game, PAD_START);
-  await padDownTo(game, 'menu', 'profile');
-  await padPress(game, PAD_A);
-  await expectFieldFocused(game, '#rename-input', 'Profile opens with the focus on Name');
+  const game = await padOpensProfile(running, world);
   const keyboard = game.locator('.mr-keys');
   expect(await keyboard.count(), 'the focus alone opens no keyboard').toBe(0);
 
@@ -936,20 +947,36 @@ test("with no Steam, A on the pad over the Name field opens the page's own keybo
   await expect(keyboard, "A on Name opens the page's own keyboard").toBeVisible({
     timeout: PRESS_MS,
   });
-  for (const key of playerName) await padTypes(game, key);
-  await expect(game.locator('#rename-input'), 'the field holds the name').toHaveValue(playerName, {
+  await padSavesName(game, world, 'milo');
+});
+
+test("where Steam accepts the call for its keyboard and draws none, A on the pad over the Name field opens the page's own keyboard, the name typed on it is saved on the server, and the next A asks Steam nothing [rb-185.1]", async () => {
+  test.setTimeout(420_000);
+  const userDataDir = mkdtempSync(join(testRoot(), 'app-'));
+  const world = await createdEarlier(userDataDir, 'Fern Hollow');
+
+  // From here on the fake pad is the only input.
+  const steam = join(mkdtempSync(join(testRoot(), 'steam-')), 'control.json');
+  setKeyboard(steam, 'undrawn');
+  const running = await startApp(userDataDir, steam);
+  const game = await padOpensProfile(running, world);
+  const keyboard = game.locator('.mr-keys');
+  expect(await keyboard.count(), 'the focus alone opens no keyboard').toBe(0);
+  const overName = await callOver(game, '#rename-input');
+
+  await padPress(game, PAD_A);
+  await expect(keyboard, "A on Name opens the page's own keyboard").toBeVisible({
     timeout: PRESS_MS,
   });
+  expect(keyboardCalls(steam), 'Steam was asked once, over the Name field').toEqual([overName]);
+  await padSavesName(game, world, 'milo');
 
-  await padPress(game, PAD_START);
-  await expect(keyboard, 'Start closes the keyboard').toHaveCount(0, { timeout: PRESS_MS });
-  await expect
-    .poll(() => ownerRows(world, 'SELECT name FROM player'), {
-      message: "the server saves the player's name",
-      timeout: JOIN_MS,
-    })
-    .toEqual([[playerName]]);
-  expect(await framesShown(game), 'Profile is still open').toContain('profile-overlay');
+  await expectFieldFocused(game, '#rename-input', 'the focus stays on Name');
+  await padPress(game, PAD_A);
+  await expect(keyboard, "the next A opens the page's own keyboard").toBeVisible({
+    timeout: PRESS_MS,
+  });
+  expect(keyboardCalls(steam), 'Steam was not asked again').toEqual([overName]);
 });
 
 test("with no world yet, A on the pad asks for Steam's keyboard over the new world's name in the launcher, and what it types makes the world, which Start finds at its main menu [sws-8.3]", async () => {

@@ -7,6 +7,7 @@
 //   { "running": true, "overlay": false }
 //   { "running": true, "overlay": true, "tickets": "http://127.0.0.1:<port>/ticket/<player>" }
 //   { "running": true, "overlay": false, "keyboard": true }
+//   { "running": true, "overlay": false, "keyboard": "undrawn" }
 //
 // `running` and `tickets` are read at every call. A ticket is fetched from `tickets`, with the
 // identity the app asked for: the rig's Steam fake issues it, so a ticket made for another
@@ -18,9 +19,10 @@
 // `utils.showFloatingGamepadTextInput` answers `false` at once without one, and while one is
 // shown. Else it shows it: the overlay is reported open, whatever `overlay` says, until the timer
 // reads that `keyboard` is no longer true. Then the overlay is reported closed (unless `overlay`
-// is true) and the call answers `true`. The keyboard types nothing: the test does. Every call is
-// recorded in `<control file>.keyboard`, the JSON array of this process's calls so far, each
-// `{ mode, x, y, width, height }`.
+// is true) and the call answers `true`. The keyboard types nothing: the test does. While `keyboard`
+// is "undrawn", Steam accepts a call and draws nothing: the call is never answered, no keyboard is
+// shown and no overlay is reported. Every call is recorded in `<control file>.keyboard`, the JSON
+// array of this process's calls so far, each `{ mode, x, y, width, height }`.
 //
 // Each `init` forgets every registration, as the binding does, and a shown keyboard, whose call is
 // then never answered.
@@ -108,7 +110,9 @@ const client = {
   utils: {
     async showFloatingGamepadTextInput(mode, x, y, width, height) {
       recordKeyboardCall({ mode, x, y, width, height });
-      if (steamState().keyboard !== true || answerShown !== undefined) return false;
+      const { keyboard } = steamState();
+      if (keyboard === 'undrawn') return new Promise(() => undefined);
+      if (keyboard !== true || answerShown !== undefined) return false;
       return new Promise((resolve) => {
         answerShown = resolve;
       });

@@ -106,9 +106,9 @@ export interface LauncherBridge {
    *  itself. Present only in the Electron app, where it says closed while Steam reports nothing. */
   overlayOpen?(): boolean;
   /** Ask Steam for its on-screen keyboard clear of `field`, a rectangle in CSS pixels of the page.
-   *  `closed`: it was shown and the request has ended. `unavailable`: Steam drew none. `busy`: an
-   *  earlier request, this page's or the game's, is pending or the overlay is open, so Steam's
-   *  keyboard may be drawn. Present only in the Electron app. */
+   *  `closed`: it was shown and the request has ended. `unavailable`: Steam drew none, or reported
+   *  none open within a second. `busy`: an earlier request, this page's or the game's, is pending or
+   *  the overlay is open, so Steam's keyboard may be drawn. Present only in the Electron app. */
   showKeyboard?(field: FieldRect): Promise<KeyboardAnswer>;
 }
 
