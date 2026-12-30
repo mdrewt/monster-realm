@@ -3,8 +3,8 @@
 The design record for lpw-27 (harness spec `M-local-play.spec.md`). It decides whether the
 tactical battle data stays in registries of its own, keyed by the id of the row each entry
 describes, or becomes part of that row; and how a test that needs a content row builds one. It
-also holds the design record for st-72: what the encounter rules take now that a wild encounter
-is a countdown (sections 1.6, 2.2 and 3.4).
+also decides what the encounter rules take, given that a wild encounter is a countdown (sections
+1.6, 2.2 and 3.4).
 Of it, the skill fixture of section 4.1 is built, and `evolve`, `build_monster` and
 `roll_starter` take a species id and its base stats. The decision and what it rules out are in
 `docs/DECISIONS.md` ("Tactical content is part of the row it describes"). The slices that build
@@ -160,9 +160,9 @@ table leaves the content keeps its row, the trigger keeps firing there, and
 
 ### 1.6 A wild encounter at `0c0df251`
 
-A step no longer rolls an encounter: the server spends a budget step by step (`docs/DECISIONS.md`,
-"A wild encounter is a countdown the server spends, not a roll per step"). For the encounter
-table, this is what replaces the statements of sections 1.2 to 1.5:
+The server spends an encounter budget step by step (`docs/DECISIONS.md`, "A wild encounter is a
+countdown the server spends, not a roll per step"). For the encounter table, this is what replaces
+the statements of sections 1.2 to 1.5:
 
 - `EncounterTable` holds `zone_id`, `rates: Vec<KindRate>` (a per-mille rate for each encounter
   kind it lists) and `entries: Vec<EncounterEntry>`. The `encounter` row holds `zone_id`,
