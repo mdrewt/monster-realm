@@ -19,6 +19,9 @@ spacetimedb = ["dep:spacetimedb"]
 # tactics-zone registries. Enabled only by server-module's `load_test_zones` (the `just load-host`
 # build); never in `default`, never by `client-wasm` or the e2e build.
 load_test_zones = []
+# The content rows tests build (`fixtures.rs`). A crate whose tests need them names it on a
+# dev-dependency on game-core; never in `default`, never under a crate's `[dependencies]`.
+fixtures = []
 
 [dependencies]
 serde = { workspace = true }

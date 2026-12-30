@@ -1914,6 +1914,7 @@ pub fn validate_a11y_tokens(tokens: &[A11yToken]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures;
 
     #[test]
     fn embedded_zones_parse_and_validate() {
@@ -2014,16 +2015,7 @@ mod tests {
     }
 
     fn fixture_skill(id: u32) -> SkillDef {
-        SkillDef {
-            id,
-            name: format!("Skill{id}"),
-            affinity: Affinity::Fire,
-            power: 40,
-            accuracy: 100,
-            pp: 35,
-            sets_weather: None,
-            applies_status: None,
-        }
+        fixtures::skill(id, Affinity::Fire, 40, 100)
     }
 
     // -----------------------------------------------------------------------

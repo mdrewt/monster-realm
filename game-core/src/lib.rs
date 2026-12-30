@@ -17,6 +17,8 @@ pub mod content;
 pub mod currency;
 pub mod dialogue;
 pub mod evolution;
+#[cfg(any(test, feature = "fixtures"))]
+pub mod fixtures;
 pub mod interact;
 pub mod monster;
 pub mod move_event;

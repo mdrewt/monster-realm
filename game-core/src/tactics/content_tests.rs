@@ -33,6 +33,7 @@ use crate::combat::weather::WeatherKind;
 use crate::content::{
     load_items, load_skills, load_species, load_zones, ItemDef, SkillDef, Species, ZoneDef,
 };
+use crate::fixtures;
 use crate::monster::types::{Affinity, StatBlock};
 
 // ---------------------------------------------------------------------------
@@ -74,16 +75,7 @@ fn row_geom(skill_id: u32, tier: Tier, g: SkillGeometry) -> TacticsSkillDef {
 }
 
 fn sk(id: u32, power: u16, accuracy: u8, affinity: Affinity) -> SkillDef {
-    SkillDef {
-        id,
-        name: format!("Skill{id}"),
-        affinity,
-        power,
-        accuracy,
-        pp: 20,
-        sets_weather: None,
-        applies_status: None,
-    }
+    fixtures::skill(id, affinity, power, accuracy)
 }
 
 fn species(id: u32, speed: u16) -> Species {

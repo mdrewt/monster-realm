@@ -5,7 +5,8 @@ use super::types::{Affinity, EVs, IVs, Level, Nature, NatureKind, StatBlock, Sta
 use crate::combat::damage::calc_damage;
 use crate::combat::type_chart::tests::make_type_chart;
 use crate::combat::types::{BattleMonster, Effectiveness};
-use crate::content::{SkillDef, TypeRelation};
+use crate::content::TypeRelation;
+use crate::fixtures;
 
 // ---------------------------------------------------------------------------
 // Test helpers
@@ -105,16 +106,7 @@ fn f1_damage_chain_order_matters_stab_plus_neutral() {
         known_skill_ids: vec![],
         status: None,
     };
-    let fire_stab_40 = SkillDef {
-        id: 99,
-        name: "TestFlame".to_string(),
-        affinity: Affinity::Fire,
-        power: 40,
-        accuracy: 100,
-        pp: 35,
-        sets_weather: None,
-        applies_status: None,
-    };
+    let fire_stab_40 = fixtures::skill(99, Affinity::Fire, 40, 100);
     let (dmg, eff) = calc_damage(&attacker, &defender, &fire_stab_40, &chart, 85, None);
     assert_eq!(
         eff,
@@ -229,16 +221,8 @@ fn f8_validate_content_accepts_illegal_effectiveness() {
 #[test]
 fn f9_validate_content_accepts_zero_power_skill() {
     // validate_content currently has no check for power > 0 in skills.
-    let zero_power_skill = SkillDef {
-        id: 99,
-        name: "Tackle (oops)".to_string(),
-        affinity: Affinity::Fire,
-        power: 0, // status move -- not damaging
-        accuracy: 100,
-        pp: 10,
-        sets_weather: None,
-        applies_status: None,
-    };
+    // Power 0: status move -- not damaging.
+    let zero_power_skill = fixtures::skill(99, Affinity::Fire, 0, 100);
     let species = vec![];
     let skills = vec![zero_power_skill];
     let chart = vec![];

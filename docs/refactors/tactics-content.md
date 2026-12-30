@@ -3,8 +3,9 @@
 The design record for lpw-27 (harness spec `M-local-play.spec.md`). It decides whether the
 tactical battle data stays in registries of its own, keyed by the id of the row each entry
 describes, or becomes part of that row; and how a test that needs a content row builds one.
-None of it is built. The decision and what it rules out are in `docs/DECISIONS.md` ("Tactical
-content is part of the row it describes"). The slices that build it are in section 5.
+Of it, the skill fixture of section 4.1 is built. The decision and what it rules out are in
+`docs/DECISIONS.md` ("Tactical content is part of the row it describes"). The slices that build
+the rest are in section 5.
 
 Every count in this file is measured at commit `26e1e085`. "Production" is Rust outside
 `*_tests.rs` files, outside `tests/` directories and outside `#[cfg(test)]` items, in
@@ -462,39 +463,30 @@ it, so this design does not ask for it.
 
 Each line is one slice and merges alone. Every line is a refactor: nothing a player or a
 caller of a reducer can observe changes, and `standards/testing-tdd.md` ("Behavior-preserving
-changes") is its proof. Lines 1 and 4 move test scaffolding, which is a tester's edit; line 1
-also adds the module and the two manifest lines its tests need. Lines 5 to 8 are the fold. Each
-of them starts with a characterization test, written by a tester before the first production
-edit, that holds as literals the values the engine reads from the shipped content (the 20 kits,
-looked up by species id, for lines 5 and 6; the item entry for line 7; the two zones' pack
-weights and pools for line 8); it stays green through the move. The slice for a line deletes
-that line and brings `ARCHITECTURE.md` and the decision entry's last sentence in line with what
-it leaves; line 8 deletes this file.
+changes") is its proof. Line 4 moves test scaffolding, which is a tester's edit. Lines 5 to 8
+are the fold. Each of them starts with a characterization test, written by a tester before the
+first production edit, that holds as literals the values the engine reads from the shipped
+content (the 20 kits, looked up by species id, for lines 5 and 6; the item entry for line 7; the
+two zones' pack weights and pools for line 8); it stays green through the move. The slice for a
+line deletes that line and brings `ARCHITECTURE.md` and the decision entry's last sentence in
+line with what it leaves; line 8 deletes this file.
 
 | Line | After | Kind |
 | --- | --- | --- |
-| 1 | nothing | refactor |
 | 2 | nothing | refactor |
 | 3 | line 2 | refactor |
-| 4 | lines 1 and 3 | refactor |
+| 4 | line 3 | refactor |
 | 5 | line 4 | refactor |
 | 6 | line 5 | refactor |
 | 7 | line 6 | refactor |
 | 8 | line 7 | refactor |
 
-Lines 1 and 2 share no file and can be built together. From line 2 on each line edits files
-the next one edits (`server-module/src/marshal.rs`, `movement.rs`, `tactics.rs` and its tests,
+A line keeps its number when another is deleted. Each line edits files the next one edits
+(`server-module/src/marshal.rs`, `movement.rs`, `tactics.rs` and its tests,
 `game-core/benches/hot_paths.rs`, `game-core/tests/pt_d3_tuning.rs`; then `CONTENT_VERSION`,
 `build.rs`, `tactics/content.rs`, `load_test_zones_tests.rs` and the two `TacticsRegistries`
 call sites), so the table orders them one after another.
 
-1. **A test builds a skill in one place.** Adds `game-core/src/fixtures.rs` with
-   `fixtures::skill`, the `fixtures` feature in `game-core/Cargo.toml`, and the feature on a
-   `game-core` dev-dependency in `server-module/Cargo.toml`. The test literals of `SkillDef`
-   that the extractions of `docs/refactors/combat-carried-rules.md` left, of the 48 in 12 files
-   at the commit above, become calls of it. It shows that the release module and `client-wasm`
-   are built without the feature (`cargo tree -e normal,build -e features`, which leaves dev
-   edges out).
 2. **The monster rules take the species id and base stats they read.** `evolve`,
    `build_monster` and `roll_starter` (section 4.3); 54 call sites in 14 files, the server's
    four in `evolution.rs`, `movement.rs` and `tactics.rs`.
