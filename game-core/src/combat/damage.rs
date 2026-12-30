@@ -110,6 +110,7 @@ mod tests {
 
     use crate::combat::type_chart::tests::make_type_chart;
     use crate::content::SkillDef;
+    use crate::fixtures;
 
     // -----------------------------------------------------------------------
     // Fixture builders
@@ -141,16 +142,7 @@ mod tests {
 
     /// Skill with power 40, Fire affinity, 100% accuracy.
     fn fire_skill_40() -> SkillDef {
-        SkillDef {
-            id: 1,
-            name: "Ember".to_string(),
-            affinity: Affinity::Fire,
-            power: 40,
-            accuracy: 100,
-            pp: 25,
-            sets_weather: None,
-            applies_status: None,
-        }
+        fixtures::skill(1, Affinity::Fire, 40, 100)
     }
 
     // -----------------------------------------------------------------------
@@ -208,26 +200,8 @@ mod tests {
         // Plant attacker with Plant skill (STAB) vs same Plant attacker with Water skill (no STAB).
         let plant_attacker = make_monster(Affinity::Plant, 60, 40);
         let earth_defender = make_monster(Affinity::Earth, 40, 60);
-        let plant_skill = SkillDef {
-            id: 5,
-            name: "Vine Whip".to_string(),
-            affinity: Affinity::Plant,
-            power: 45,
-            accuracy: 100,
-            pp: 25,
-            sets_weather: None,
-            applies_status: None,
-        };
-        let water_skill = SkillDef {
-            id: 3,
-            name: "Water Gun".to_string(),
-            affinity: Affinity::Water,
-            power: 45,
-            accuracy: 100,
-            pp: 25,
-            sets_weather: None,
-            applies_status: None,
-        };
+        let plant_skill = fixtures::skill(5, Affinity::Plant, 45, 100);
+        let water_skill = fixtures::skill(3, Affinity::Water, 45, 100);
         // Plant attacker using Plant skill (STAB) vs Earth (neutral)
         let (stab_dmg, _) = calc_damage(
             &plant_attacker,
@@ -270,16 +244,7 @@ mod tests {
         let electric_attacker = make_monster(Affinity::Electric, 60, 40);
         let water_defender = make_monster(Affinity::Water, 40, 60);
         let fire_defender = make_monster(Affinity::Fire, 40, 60);
-        let electric_skill = SkillDef {
-            id: 10,
-            name: "Thunderbolt".to_string(),
-            affinity: Affinity::Electric,
-            power: 40,
-            accuracy: 100,
-            pp: 15,
-            sets_weather: None,
-            applies_status: None,
-        };
+        let electric_skill = fixtures::skill(10, Affinity::Electric, 40, 100);
         let (se_dmg, _) = calc_damage(
             &electric_attacker,
             &water_defender,
@@ -384,16 +349,7 @@ mod tests {
             known_skill_ids: vec![],
             status: None,
         };
-        let plant_skill = SkillDef {
-            id: 5,
-            name: "Vine Whip".to_string(),
-            affinity: Affinity::Plant,
-            power: 40,
-            accuracy: 100,
-            pp: 25,
-            sets_weather: None,
-            applies_status: None,
-        };
+        let plant_skill = fixtures::skill(5, Affinity::Plant, 40, 100);
         // minimum variance = 85
         let (dmg, eff) = calc_damage(&attacker, &defender, &plant_skill, &chart, 85, None);
         assert_ne!(eff, Effectiveness::Immune, "Plant vs Water is not immune");
@@ -546,16 +502,7 @@ mod tests {
             let chart = make_type_chart();
             let attacker = make_monster(atk_affinity, attack, 40);
             let defender = make_monster(def_affinity, 40, defense);
-            let skill = SkillDef {
-                id: 99,
-                name: "Test".to_string(),
-                affinity: skill_affinity,
-                power,
-                accuracy: 100,
-                pp: 10,
-        sets_weather: None,
-                applies_status: None,
-            };
+            let skill = fixtures::skill(99, skill_affinity, power, 100);
             let result_a = calc_damage(&attacker, &defender, &skill, &chart, variance, None);
             let result_b = calc_damage(&attacker, &defender, &skill, &chart, variance, None);
             prop_assert_eq!(result_a, result_b, "calc_damage must be deterministic");
@@ -594,16 +541,7 @@ mod tests {
                 known_skill_ids: vec![],
                 status: None,
             };
-            let skill = SkillDef {
-                id: 1,
-                name: "Test".to_string(),
-                affinity: skill_affinity,
-                power,
-                accuracy: 100,
-                pp: 10,
-        sets_weather: None,
-                applies_status: None,
-            };
+            let skill = fixtures::skill(1, skill_affinity, power, 100);
             // Should not panic
             let _ = calc_damage(&attacker, &defender, &skill, &chart, variance, None);
         }

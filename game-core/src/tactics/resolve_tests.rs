@@ -37,7 +37,8 @@ use crate::combat::damage::calc_damage;
 use crate::combat::type_chart::tests::make_type_chart;
 use crate::combat::type_chart::TypeChart;
 use crate::combat::types::{BattleMonster, BattleOutcome, Effectiveness, StatusEffect};
-use crate::content::{load_species, SkillDef, TypeRelation};
+use crate::content::{load_species, TypeRelation};
+use crate::fixtures;
 use crate::monster::derive_stats;
 use crate::monster::types::{Affinity, EVs, IVs, Level, Nature, NatureKind, StatBlock};
 
@@ -600,16 +601,7 @@ proptest! {
             known_skill_ids: vec![],
             status: None,
         };
-        let skill_def = SkillDef {
-            id: 9,
-            name: String::new(),
-            affinity: skill_affinity,
-            power,
-            accuracy: 100,
-            pp: 0,
-            sets_weather: None,
-            applies_status: None,
-        };
+        let skill_def = fixtures::skill(9, skill_affinity, power, 100);
         let (d0, eff) = calc_damage(
             &monster(1, att_affinity, att_stats),
             &monster(2, def_affinity, def_stats),

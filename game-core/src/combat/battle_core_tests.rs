@@ -588,7 +588,8 @@ pub mod resolver_attacks {
     fn m7b_8_turnvariance_out_of_range_damage_roll_produces_wrong_damage() {
         use crate::combat::damage::calc_damage;
         use crate::combat::type_chart::TypeChart;
-        use crate::content::{load_type_chart, SkillDef};
+        use crate::content::load_type_chart;
+        use crate::fixtures;
 
         let type_chart_data = load_type_chart().expect("type chart must parse");
         let chart = TypeChart::new(&type_chart_data);
@@ -627,16 +628,7 @@ pub mod resolver_attacks {
             known_skill_ids: vec![1],
             status: None,
         };
-        let skill = SkillDef {
-            id: 1,
-            name: "Ember".to_string(),
-            affinity: Affinity::Fire,
-            power: 40,
-            accuracy: 100,
-            pp: 25,
-            sets_weather: None,
-            applies_status: None,
-        };
+        let skill = fixtures::skill(1, Affinity::Fire, 40, 100);
 
         // Valid range: damage_roll in 85..=100
         let (dmg_valid_max, _) = calc_damage(&attacker, &defender, &skill, &chart, 100, None);

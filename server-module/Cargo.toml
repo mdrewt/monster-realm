@@ -34,6 +34,9 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+# The content rows a test builds (game-core/src/fixtures.rs). Resolver 2 keeps a dev-dependency's
+# features out of the module build.
+game-core = { path = "../game-core", features = ["fixtures"] }
 # Property testing for the evaluate_train seam (M9b-tail, raising_tests.rs).
 proptest = { workspace = true }
 # AST walker for the crate-wide deletion-gate census

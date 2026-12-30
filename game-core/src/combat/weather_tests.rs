@@ -148,7 +148,7 @@ pub mod chip_and_damage {
     use crate::combat::type_chart::tests::make_type_chart;
     use crate::combat::types::BattleMonster;
     use crate::combat::weather::WeatherEffect;
-    use crate::content::SkillDef;
+    use crate::fixtures;
     use crate::monster::types::{Affinity, StatBlock};
 
     // ===========================================================================
@@ -223,16 +223,7 @@ pub mod chip_and_damage {
             known_skill_ids: vec![],
             status: None,
         };
-        let water_skill = SkillDef {
-            id: 2,
-            name: "Water Gun".to_string(),
-            affinity: Affinity::Water,
-            power: 40,
-            accuracy: 100,
-            pp: 25,
-            sets_weather: None,
-            applies_status: None,
-        };
+        let water_skill = fixtures::skill(2, Affinity::Water, 40, 100);
 
         let rain = WeatherEffect::Rain { turns_remaining: 3 };
 
@@ -313,16 +304,7 @@ pub mod chip_and_damage {
             known_skill_ids: vec![],
             status: None,
         };
-        let water_skill = SkillDef {
-            id: 2,
-            name: "Water Gun".to_string(),
-            affinity: Affinity::Water,
-            power: 40,
-            accuracy: 100,
-            pp: 25,
-            sets_weather: None,
-            applies_status: None,
-        };
+        let water_skill = fixtures::skill(2, Affinity::Water, 40, 100);
 
         let sun = WeatherEffect::Sun { turns_remaining: 3 };
 
