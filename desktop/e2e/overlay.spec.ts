@@ -592,6 +592,7 @@ test.describe('a world', () => {
       .poll(() => overlayAnswer(game), { message: 'the overlay is closed', timeout: PRESS_MS })
       .not.toBe(true);
     await game.keyboard.up('ArrowLeft');
+    await game.keyboard.up('Enter');
     await setButton(game, PAD_LEFT, false);
   });
 
@@ -647,6 +648,66 @@ test.describe('a world', () => {
     await expectHolds(() => overlayAnswer(game), false, 'a report of closed changes nothing');
     await openOverlay(steam, game);
     await closeOverlay(steam, game);
+  });
+
+  /** Press Escape until no menu or screen is shown (a focused text field takes one first). */
+  async function closeFrames(): Promise<void> {
+    const { game } = world();
+    for (let i = 0; i < 6 && (await framesShown()).length > 0; i += 1) {
+      await game.keyboard.press('Escape');
+      await frames(game, 2);
+    }
+  }
+
+  /** Open the main menu and move its cursor onto the row that reads `row`. */
+  async function menuOn(row: string): Promise<void> {
+    const { game } = world();
+    await game.keyboard.press('Escape');
+    await expect
+      .poll(framesShown, { message: 'Escape opens the main menu', timeout: PRESS_MS })
+      .toEqual(['menu-overlay']);
+    const active = (): Promise<string> =>
+      game.evaluate(() => document.querySelector('#menu-overlay .is-active')?.textContent ?? '');
+    for (let i = 0; i < 20 && (await active()) !== row; i += 1) {
+      await game.keyboard.press('ArrowDown');
+      await frames(game, 2);
+    }
+    expect(await active(), 'the menu cursor').toBe(row);
+  }
+
+  test('Enter held since it opened Profile does not press Close by its repeats while the overlay is open or after it; pressed afresh it does [rb-184 C2.3]', async () => {
+    test.setTimeout(120_000);
+    const { game, steam } = world();
+    // A key the driver already holds down goes down again as an OS repeat.
+    const repeats = async (): Promise<void> => {
+      for (let i = 0; i < 3; i += 1) await game.keyboard.down('Enter');
+      await frames(game, 2);
+    };
+    try {
+      await menuOn('Profile');
+      await game.keyboard.down('Enter');
+      await expect
+        .poll(framesShown, { message: 'Enter opens Profile', timeout: PRESS_MS })
+        .toEqual(['profile-overlay']);
+      await game.locator('#profile-close-btn').evaluate((close: HTMLElement) => close.focus());
+      await openOverlay(steam, game);
+      await frames(game, 2);
+      await repeats();
+      expect(await framesShown(), 'the overlay open').toEqual(['profile-overlay']);
+      await closeOverlay(steam, game);
+      await repeats();
+      expect(await framesShown(), 'the overlay closed').toEqual(['profile-overlay']);
+      await game.keyboard.up('Enter');
+      await game.keyboard.press('Enter');
+      await expect
+        .poll(framesShown, { message: 'the fresh press closes Profile', timeout: PRESS_MS })
+        .not.toContain('profile-overlay');
+    } finally {
+      await game.keyboard.up('Enter');
+      setOverlay(steam, false);
+      await closeFrames();
+    }
+    expect(await framesShown(), 'nothing is left open').toEqual([]);
   });
 
   test('Start on the pad opens no menu while the overlay is open, and opens it once the overlay is closed [sws-6.2]', async () => {

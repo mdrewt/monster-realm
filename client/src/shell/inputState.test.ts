@@ -602,6 +602,115 @@ describe('the booted shell drives the input devices of shell/inputState', {
     expect(ns.keyboard, 'the keyboard source is the boot one').toBe(source);
     expect(ns.keyboard.buttonFor('KeyG'), 'G is not A').toBeUndefined();
   }, 60_000);
+
+  // --- a consumed key still down after the focus went --------------------------------------------
+
+  const blurWindow = (): void => {
+    window.dispatchEvent(new Event('blur'));
+  };
+  const hidePage = (): void => {
+    setVisibility('hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+
+  /** Enter goes down on the menu's Help row, which opens Help. */
+  const enterOnTheMenu = (): KeyboardEvent => {
+    openMenuOn('help');
+    return fire('keydown', 'Enter', { key: 'Enter' });
+  };
+  /** Escape goes down in a focused text field of the menu, which stops typing. */
+  const escapeInAField = (): KeyboardEvent => {
+    openMenuOn('help');
+    const field = document.createElement('input');
+    field.type = 'text';
+    byId('menu-overlay').appendChild(field);
+    field.focus();
+    return fire('keydown', 'Escape', { key: 'Escape' }, field);
+  };
+  const nameAccelerator = (): KeyboardEvent => fire('keydown', 'KeyN', { key: 'n' });
+
+  /** A button and a text field that stops its own keydowns, both in the game screen, and a button
+   *  outside it. `heard` counts the keydowns the field's listener saw. */
+  function keyTargets() {
+    const inside = document.createElement('button');
+    const field = document.createElement('input');
+    field.type = 'text';
+    const heard = vi.fn();
+    field.addEventListener('keydown', (e) => {
+      heard();
+      e.stopPropagation();
+    });
+    const outside = document.createElement('button');
+    byId('game-screen').append(inside, field);
+    document.body.append(outside);
+    return { inside, field, outside, heard };
+  }
+
+  /** An OS repeat of `code` with the focus on `target`; true when it was cancelled. */
+  function repeatCancelled(code: string, target: HTMLElement, init: KeyboardEventInit = {}) {
+    target.focus();
+    return fire('keydown', code, { repeat: true, ...init }, target).defaultPrevented;
+  }
+
+  it.each([
+    { what: 'Enter on the menu', code: 'Enter', down: enterOnTheMenu, loss: 'a blur' },
+    { what: 'Enter on the menu', code: 'Enter', down: enterOnTheMenu, loss: 'a hidden page' },
+    { what: 'Enter on the menu', code: 'Enter', down: enterOnTheMenu, loss: 'both' },
+    { what: 'the Name accelerator', code: 'KeyN', down: nameAccelerator, loss: 'a blur' },
+    { what: 'Escape in a field', code: 'Escape', down: escapeInAField, loss: 'a blur' },
+  ])('$what, consumed and still down after $loss: its repeats are cancelled on a button, in a field that stops its keys and outside the game screen [rb-184 C2.3]', async ({
+    code,
+    down,
+    loss,
+  }) => {
+    await boot();
+    expect(down().defaultPrevented, 'precondition: the press was consumed').toBe(true);
+    const { inside, field, outside, heard } = keyTargets();
+    if (loss !== 'a hidden page') blurWindow();
+    if (loss !== 'a blur') hidePage();
+    expect({
+      inside: repeatCancelled(code, inside),
+      insideWithCtrl: repeatCancelled(code, inside, { ctrlKey: true }),
+      field: repeatCancelled(code, field),
+      outside: repeatCancelled(code, outside),
+    }).toEqual({ inside: true, insideWithCtrl: true, field: true, outside: true });
+    expect(heard, 'the field`s own listener').not.toHaveBeenCalled();
+    fire('keyup', code);
+  }, 60_000);
+
+  it.each([
+    { end: 'its keyup', again: false },
+    { end: 'a fresh press that nothing consumes', again: true },
+  ])('the repeats of a consumed key are cancelled after a blur only until $end [rb-184 C2.3]', async ({
+    again,
+  }) => {
+    await boot();
+    expect(enterOnTheMenu().defaultPrevented, 'precondition: consumed').toBe(true);
+    const { inside, outside } = keyTargets();
+    blurWindow();
+    expect(repeatCancelled('Enter', outside), 'still down').toBe(true);
+    if (again) {
+      const fresh = fire('keydown', 'Enter', { key: 'Enter' }, outside);
+      expect(fresh.defaultPrevented, 'the fresh press is the button`s').toBe(false);
+    } else {
+      fire('keyup', 'Enter');
+    }
+    expect(repeatCancelled('Enter', inside), 'on a button in the game screen').toBe(false);
+    expect(repeatCancelled('Enter', outside), 'on a button outside it').toBe(false);
+    fire('keyup', 'Enter');
+  }, 60_000);
+
+  it('after a blur the repeats of a key that was not consumed are left alone while a consumed one is still down [rb-184 C2.3]', async () => {
+    await boot();
+    expect(enterOnTheMenu().defaultPrevented, 'precondition: consumed').toBe(true);
+    const { inside, field, heard } = keyTargets();
+    blurWindow();
+    expect(repeatCancelled('Enter', inside), 'the consumed key').toBe(true);
+    expect(repeatCancelled('NumpadEnter', inside), 'another key on the button').toBe(false);
+    expect(repeatCancelled('KeyK', field), 'another key in the field').toBe(false);
+    expect(heard, 'the field hears the other key').toHaveBeenCalledTimes(1);
+    fire('keyup', 'Enter');
+  }, 60_000);
 });
 
 // --- the module on its own (no boot) --------------------------------------------------------

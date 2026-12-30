@@ -13,8 +13,9 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, it, type Mock, v
 import { moveInputToSdk, type WasmDirection } from '../convert/convert';
 import { DEFAULT_BINDINGS } from '../input/bindings';
 import { dpadDir, VBUTTONS, type VButton } from '../input/buttons';
+import { LONG_PRESS_MS } from '../input/longPress';
 import { PAD_DEFAULT_BINDINGS } from '../input/padBindings';
-import type { PointerSource, PointerTop } from '../input/pointerSource';
+import type { PointerClock, PointerSource, PointerTop } from '../input/pointerSource';
 import {
   REPEAT_DELAY_MS,
   REPEAT_PERIOD_MS,
@@ -421,15 +422,25 @@ function mountMenu(m: Loaded): FakeView {
   return menu;
 }
 
-/** A real pointer source over the real game screen, its mouse hover mark on. */
-function pointer(m: Loaded) {
+/** A real pointer source over the real game screen, its mouse hover mark on. Its presses go to
+ *  `pressed`; `timers` is its clock (the browser's by default). */
+function pointer(
+  m: Loaded,
+  pressed: (button: VButton) => void = () => undefined,
+  timers?: PointerClock,
+) {
   const screen = el('game-screen');
-  const source = new m.PointerSource(screen, () => el('world'), {
-    top: () => 'world',
-    press: () => undefined,
-    capturing: () => false,
-    cancelCapture: () => undefined,
-  });
+  const source = new m.PointerSource(
+    screen,
+    () => el('world'),
+    {
+      top: () => 'world',
+      press: pressed,
+      capturing: () => false,
+      cancelCapture: () => undefined,
+    },
+    timers,
+  );
   const hover = (): boolean => screen.classList.contains('mr-pointer-hover');
   screen.dispatchEvent(
     new PointerEvent('pointermove', {
@@ -3403,6 +3414,165 @@ describe('shell/input: the page`s own keyboard while the pad is elsewhere', () =
     padFrame(m, padIndex('A'), true);
     expect(rows.applyRowOp.mock.calls).toEqual([[sessionPadOp('A')]]);
     expect(field.value).toBe('Kip');
+  });
+});
+
+// --- what is held as the focus goes or the overlay opens -----------------------------------------
+
+describe('shell/input: a consumed key still down as the overlay opens', () => {
+  it('its repeats are cancelled, under the overlay and after it, until it is released [rb-184 C2.3]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const state = overlay(false);
+    openControls(m);
+    const button = document.createElement('button');
+    el('game-screen').append(button);
+    m.input.pollPad();
+    expect(press('Enter').defaultPrevented, 'precondition: the press was consumed').toBe(true);
+    state.open = true;
+    m.input.pollPad();
+    m.input.pollPad();
+    const repeat = (): boolean => press('Enter', button, { repeat: true }).defaultPrevented;
+    expect(repeat(), 'the overlay open').toBe(true);
+    state.open = false;
+    m.input.pollPad();
+    expect(repeat(), 'the overlay closed').toBe(true);
+    release('Enter', button);
+    expect(repeat(), 'control: released').toBe(false);
+  });
+
+  it.each([
+    'F8',
+    'F9',
+  ])('the repeats of a consumed %s are cancelled too [rb-184 C2.3]', async (code) => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const state = overlay(false);
+    const shown = { visible: true, dismiss: vi.fn() };
+    m.views.mountViews({ errorOverlayView: shown as unknown as ViewHandles['errorOverlayView'] });
+    m.input.pollPad();
+    const downloads = watchDownloads();
+    try {
+      expect(press(code).defaultPrevented, 'precondition: the press was consumed').toBe(true);
+      state.open = true;
+      m.input.pollPad();
+      expect(press(code, el('world'), { repeat: true }).defaultPrevented).toBe(true);
+    } finally {
+      release(code);
+      downloads.restore();
+    }
+  });
+});
+
+/** A mounted real pointer source and a touch on the world, its ring shown. `presses` are the
+ *  buttons the source pressed; `longPress` passes the long-press time. */
+function touchWorld(m: Loaded) {
+  const presses: VButton[] = [];
+  const timers = new Map<number, () => void>();
+  let made = 0;
+  const { source } = pointer(m, (button) => presses.push(button), {
+    now: () => clock.now,
+    setTimeout: (fn) => {
+      made += 1;
+      timers.set(made, fn);
+      return made;
+    },
+    clearTimeout: (h) => {
+      timers.delete(h);
+    },
+  });
+  m.input.mountPointerSource(source);
+  el('world').dispatchEvent(
+    new PointerEvent('pointerdown', {
+      pointerType: 'touch',
+      pointerId: 1,
+      isPrimary: true,
+      clientX: 5,
+      clientY: 5,
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+  const rings = (): number => el('game-screen').querySelectorAll('.mr-longpress-ring').length;
+  expect(rings(), 'fixture: the touch shows its ring').toBe(1);
+  const longPress = (): void => {
+    clock.now += LONG_PRESS_MS;
+    for (const [h, fn] of [...timers]) {
+      timers.delete(h);
+      fn();
+    }
+  };
+  return { presses, rings, longPress };
+}
+
+describe('shell/input: a touch as the focus goes or the overlay opens', () => {
+  it('the focus lost during a touch removes its ring, and its long-press presses nothing [rb-184 C2.4]', async () => {
+    const m = await fresh();
+    const { releaseOnFocusLoss } = await import('./movement');
+    const { presses, rings, longPress } = touchWorld(m);
+    releaseOnFocusLoss();
+    expect(rings()).toBe(0);
+    longPress();
+    expect(presses).toEqual([]);
+  });
+
+  it.each(
+    PAGES,
+  )('in $page the overlay opening during a touch removes its ring, and its long-press presses nothing [rb-184 C2.4]', async ({
+    doc,
+  }) => {
+    const m = await freshUnder(doc);
+    windowFocus(true);
+    const state = overlay(false);
+    m.input.pollPad();
+    const { presses, rings, longPress } = touchWorld(m);
+    m.input.pollPad();
+    expect(rings(), 'precondition: a frame with the overlay closed keeps it').toBe(1);
+    state.open = true;
+    m.input.pollPad();
+    expect(rings()).toBe(0);
+    longPress();
+    expect(presses).toEqual([]);
+  });
+
+  it('the overlay opening during a touch made while a keyboard request is pending removes its ring, and its long-press presses nothing [rb-184 C2.4]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const state = { open: false };
+    const { showKeyboard } = keyboardBridge({ overlayOpen: () => state.open });
+    openFieldScreen(m);
+    padFrame(m, padIndex('A'), true);
+    padFrame(m, padIndex('A'), false);
+    expect(showKeyboard, 'precondition: asked').toHaveBeenCalledTimes(1);
+    const { presses, rings, longPress } = touchWorld(m);
+    m.input.pollPad();
+    expect(rings(), 'precondition: the request alone keeps it').toBe(1);
+    state.open = true;
+    m.input.pollPad();
+    expect(rings()).toBe(0);
+    longPress();
+    expect(presses).toEqual([]);
+  });
+
+  it('in the desktop shell a touch as the window gains the focus keeps its ring, and its long-press presses B [rb-184 C2.4]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const { presses, rings, longPress } = touchWorld(m);
+    m.input.padWindowFocused();
+    expect(rings()).toBe(1);
+    longPress();
+    expect(presses).toEqual(['B']);
+  });
+
+  it('a pointer press routes nothing while the overlay is open, and routes once it is closed [rb-184 C2.4]', async () => {
+    const m = await freshUnder(DESKTOP_DOCUMENT);
+    windowFocus(true);
+    const state = overlay(true);
+    m.input.pointerPress('Up');
+    expect(moves(m)).toEqual([]);
+    state.open = false;
+    m.input.pointerPress('Up');
+    expect(moves(m)).toEqual([FACE_NORTH]);
   });
 });
 
