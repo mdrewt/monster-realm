@@ -910,24 +910,12 @@ function openListed(id: string, forFriends = false): Promise<void> {
   });
 }
 
-function main(): void {
-  for (const [name, value] of chromiumSwitches(process.platform)) {
-    if (value === undefined) app.commandLine.appendSwitch(name);
-    else app.commandLine.appendSwitch(name, value);
-  }
-  // Steam before any window: the overlay hooks the process that presents the frames.
-  const loadSteam = (): SteamBinding => require('steamworks.js') as SteamBinding;
-  const steam = initSteam({ appIdText: readAppId(), load: loadSteam, onOverlay: overlay.report });
-  const account = accountSession(steam, loadSteam);
+/** What `listedWorlds` builds, for the launcher's page and for the quit. */
+type ListedWorlds = ReturnType<typeof worldsHandlers>;
 
-  // Standard and secure, so each scheme is an origin with storage that persists.
-  const privileges = { standard: true, secure: true, supportFetchAPI: true, stream: true };
-  protocol.registerSchemesAsPrivileged([
-    { scheme: GAME, privileges },
-    { scheme: LAUNCHER, privileges },
-  ]);
-
-  const worlds = worldsHandlers({
+/** The launcher's handlers for the worlds of this shell's list, over this process's own steps. */
+function listedWorlds(): ListedWorlds {
+  return worldsHandlers({
     busy: () => world !== undefined || gameWindow !== undefined || hosted !== undefined,
     list: () => listWorlds(worldPaths()),
     create: async (name) => {
@@ -989,6 +977,182 @@ function main(): void {
       }
     },
   });
+}
+
+/** Register what the game page may call, each line behind `fromGame`. `showKeyboard`, which both
+ *  pages ask, is built in `main`; every other handler is built directly above its line. */
+function gameBridge(
+  account: AccountSession | undefined,
+  showKeyboard: ReturnType<typeof showKeyboardHandler>,
+): void {
+  const fromGame = (event: IpcMainInvokeEvent): boolean => senderIs(event, gameWindow, GAME);
+  const openExternal = openExternalHandler({
+    open: (url) => {
+      shell.openExternal(url).catch(() => undefined);
+    },
+    now: () => Date.now(),
+  });
+  ipcMain.handle(OPEN_EXTERNAL_CHANNEL, (event, url: unknown) =>
+    openExternal(fromGame(event), url),
+  );
+  const saveFile = saveFileHandler({
+    pickPath: async (suggestedName) => {
+      if (gameWindow === undefined) return undefined;
+      const picked = await dialog.showSaveDialog(gameWindow, {
+        defaultPath: suggestedName,
+        filters: [{ name: 'JSON', extensions: ['json'] }],
+      });
+      return picked.canceled || picked.filePath === '' ? undefined : picked.filePath;
+    },
+    write: (path, text) => writeFile(path, text, 'utf8'),
+  });
+  ipcMain.handle(SAVE_FILE_CHANNEL, (event, file: unknown) => saveFile(fromGame(event), file));
+  const accountToken = accountTokenHandler({
+    official: () => world?.official === true,
+    token: async () => (await account?.token()) ?? { kind: 'none' },
+  });
+  ipcMain.handle(ACCOUNT_TOKEN_CHANNEL, (event) => accountToken(fromGame(event)));
+  const worldTicket =
+    WORLDS === null
+      ? undefined
+      : worldTicketHandler({
+          world: () => world,
+          ready: namingReady({ naming: () => naming, limitMs: NAMING_LIMIT_MS }),
+          token: async () => (await account?.token()) ?? { kind: 'none' },
+          release: () => account?.release(),
+          forget: (token) => account?.forget(token),
+          ticket: (idToken, name) =>
+            requestWorldTicket(
+              {
+                issuer: WORLDS.issuer,
+                fetch: boundedFetch((url, init) => fetch(url, init)),
+              },
+              idToken,
+              name,
+            ),
+          now: () => Date.now(),
+        });
+  if (worldTicket !== undefined) {
+    // Whatever the page sent with the call is not read.
+    ipcMain.handle(WORLD_TICKET_CHANNEL, (event) => worldTicket(fromGame(event)));
+  }
+  ipcMain.handle(
+    SHOW_KEYBOARD_CHANNEL,
+    (event, x: unknown, y: unknown, width: unknown, height: unknown) =>
+      showKeyboard(fromGame(event), () => pageScale(gameWindow), x, y, width, height),
+  );
+}
+
+/** Register what the launcher page may call, each line behind `fromLauncher`. `worlds`, which the
+ *  quit reads too, and `showKeyboard`, which both pages ask, are built in `main`; every other
+ *  handler is built directly above its first line. */
+function launcherBridge(
+  account: AccountSession | undefined,
+  worlds: ListedWorlds,
+  showKeyboard: ReturnType<typeof showKeyboardHandler>,
+): void {
+  const fromLauncher = (event: IpcMainInvokeEvent): boolean =>
+    senderIs(event, launcherWindow, LAUNCHER);
+  const worldBusy = (): boolean =>
+    world !== undefined || gameWindow !== undefined || hosted !== undefined || worlds.working();
+  ipcMain.handle(
+    LAUNCHER_KEYBOARD_CHANNEL,
+    (event, x: unknown, y: unknown, width: unknown, height: unknown) =>
+      showKeyboard(fromLauncher(event), () => pageScale(launcherWindow), x, y, width, height),
+  );
+  const openPrivateWorld = openWorldHandler({
+    busy: worldBusy,
+    open: (opened) => {
+      openGame(opened);
+    },
+    door: async (opened, db, password) => {
+      const outcome = await knockAtDoor(opened, db, password);
+      // A player who closed the launcher meanwhile asked for no game.
+      return launcherWindow === undefined
+        ? { enter: false, reason: 'the launcher was closed' }
+        : outcome;
+    },
+  });
+  ipcMain.handle(OPEN_WORLD_CHANNEL, (event, value: unknown, password: unknown) =>
+    openPrivateWorld(fromLauncher(event), value, password),
+  );
+  ipcMain.handle(WORLDS_LIST_CHANNEL, (event) => worlds.list(fromLauncher(event)));
+  ipcMain.handle(WORLDS_CREATE_CHANNEL, (event, name: unknown) =>
+    worlds.create(fromLauncher(event), name),
+  );
+  ipcMain.handle(WORLDS_OPEN_CHANNEL, (event, id: unknown) => worlds.open(fromLauncher(event), id));
+  ipcMain.handle(WORLDS_REMOVE_CHANNEL, (event, id: unknown) =>
+    worlds.remove(fromLauncher(event), id),
+  );
+  ipcMain.handle(WORLDS_TELEMETRY_CHANNEL, (event, id: unknown, on: unknown) =>
+    worlds.telemetry(fromLauncher(event), id, on),
+  );
+  ipcMain.handle(FRIENDS_HOSTED_CHANNEL, (event) => worlds.friends.hosted(fromLauncher(event)));
+  ipcMain.handle(FRIENDS_STATUS_CHANNEL, (event, id: unknown) =>
+    worlds.friends.status(fromLauncher(event), id),
+  );
+  ipcMain.handle(FRIENDS_OPEN_CHANNEL, (event, id: unknown, request: unknown) =>
+    worlds.friends.open(fromLauncher(event), id, request),
+  );
+  ipcMain.handle(FRIENDS_CLOSE_CHANNEL, (event) => worlds.friends.close(fromLauncher(event)));
+  ipcMain.handle(FRIENDS_COPY_CHANNEL, (event) => worlds.friends.copyInvite(fromLauncher(event)));
+  const officialServer = officialHandlers({
+    address: officialAddress,
+    busy: worldBusy,
+    open: (opened) => {
+      const win = openGame(opened);
+      if (account !== undefined) keepSignedIn(account, win);
+    },
+  });
+  ipcMain.handle(OFFICIAL_OFFERED_CHANNEL, (event) => officialServer.offered(fromLauncher(event)));
+  ipcMain.handle(OFFICIAL_OPEN_CHANNEL, (event) => officialServer.open(fromLauncher(event)));
+}
+
+/** Serve the two schemes, harden the default session and open the first window: the launcher, or
+ *  the world a switch named. */
+function openFirstWindow(): void {
+  Menu.setApplicationMenu(null);
+  // Node loads its fetch classes at their first use, and that load can fail when it is a
+  // scheme request arriving during start-up (the page then fails with ERR_UNEXPECTED). Used
+  // here, the load is done before any request.
+  new Response(null);
+  const launcherFiles = listBundleFiles(LAUNCHER_DIR);
+  clientFiles = listBundleFiles(CLIENT_DIR);
+  serve(protocol, LAUNCHER, LAUNCHER_DIR, () => ({
+    scheme: LAUNCHER,
+    files: launcherFiles,
+    policy: launcher_policy(),
+  }));
+  serve(protocol, GAME, CLIENT_DIR, gameSite);
+  // The default session gets no certificate check of the shell's: a world with no pin is
+  // judged by Chromium alone.
+  hardenSession(session.defaultSession);
+  // No page has text to spell-check, and a session that has a language to check asks a
+  // server of Google's for its dictionary at every start: a name lookup off the machine.
+  session.defaultSession.setSpellCheckerLanguages([]);
+  const worldDir = app.commandLine.getSwitchValue(WORLD_SWITCH);
+  if (worldDir === '') openLauncher();
+  else openNamed(resolve(worldDir));
+}
+
+function main(): void {
+  for (const [name, value] of chromiumSwitches(process.platform)) {
+    if (value === undefined) app.commandLine.appendSwitch(name);
+    else app.commandLine.appendSwitch(name, value);
+  }
+  // Steam before any window: the overlay hooks the process that presents the frames.
+  const loadSteam = (): SteamBinding => require('steamworks.js') as SteamBinding;
+  const steam = initSteam({ appIdText: readAppId(), load: loadSteam, onOverlay: overlay.report });
+  const account = accountSession(steam, loadSteam);
+
+  // Standard and secure, so each scheme is an origin with storage that persists.
+  const privileges = { standard: true, secure: true, supportFetchAPI: true, stream: true };
+  protocol.registerSchemesAsPrivileged([
+    { scheme: GAME, privileges },
+    { scheme: LAUNCHER, privileges },
+  ]);
+
+  const worlds = listedWorlds();
 
   let stopping = false;
   let stopped = false;
@@ -1021,80 +1185,6 @@ function main(): void {
     hardenContents(contents, creating ?? '');
   });
 
-  const openExternal = openExternalHandler({
-    open: (url) => {
-      shell.openExternal(url).catch(() => undefined);
-    },
-    now: () => Date.now(),
-  });
-  const saveFile = saveFileHandler({
-    pickPath: async (suggestedName) => {
-      if (gameWindow === undefined) return undefined;
-      const picked = await dialog.showSaveDialog(gameWindow, {
-        defaultPath: suggestedName,
-        filters: [{ name: 'JSON', extensions: ['json'] }],
-      });
-      return picked.canceled || picked.filePath === '' ? undefined : picked.filePath;
-    },
-    write: (path, text) => writeFile(path, text, 'utf8'),
-  });
-  const worldBusy = (): boolean =>
-    world !== undefined || gameWindow !== undefined || hosted !== undefined || worlds.working();
-  const officialServer = officialHandlers({
-    address: officialAddress,
-    busy: worldBusy,
-    open: (opened) => {
-      const win = openGame(opened);
-      if (account !== undefined) keepSignedIn(account, win);
-    },
-  });
-  const accountToken = accountTokenHandler({
-    official: () => world?.official === true,
-    token: async () => (await account?.token()) ?? { kind: 'none' },
-  });
-  const worldTicket =
-    WORLDS === null
-      ? undefined
-      : worldTicketHandler({
-          world: () => world,
-          ready: namingReady({ naming: () => naming, limitMs: NAMING_LIMIT_MS }),
-          token: async () => (await account?.token()) ?? { kind: 'none' },
-          release: () => account?.release(),
-          forget: (token) => account?.forget(token),
-          ticket: (idToken, name) =>
-            requestWorldTicket(
-              {
-                issuer: WORLDS.issuer,
-                fetch: boundedFetch((url, init) => fetch(url, init)),
-              },
-              idToken,
-              name,
-            ),
-          now: () => Date.now(),
-        });
-  const openPrivateWorld = openWorldHandler({
-    busy: worldBusy,
-    open: (opened) => {
-      openGame(opened);
-    },
-    door: async (opened, db, password) => {
-      const outcome = await knockAtDoor(opened, db, password);
-      // A player who closed the launcher meanwhile asked for no game.
-      return launcherWindow === undefined
-        ? { enter: false, reason: 'the launcher was closed' }
-        : outcome;
-    },
-  });
-  const fromGame = (event: IpcMainInvokeEvent): boolean => senderIs(event, gameWindow, GAME);
-  ipcMain.handle(OPEN_EXTERNAL_CHANNEL, (event, url: unknown) =>
-    openExternal(fromGame(event), url),
-  );
-  ipcMain.handle(SAVE_FILE_CHANNEL, (event, file: unknown) => saveFile(fromGame(event), file));
-  ipcMain.handle(ACCOUNT_TOKEN_CHANNEL, (event) => accountToken(fromGame(event)));
-  if (worldTicket !== undefined) {
-    // Whatever the page sent with the call is not read.
-    ipcMain.handle(WORLD_TICKET_CHANNEL, (event) => worldTicket(fromGame(event)));
-  }
   // Only the client of the app's start shows a keyboard: a Steam that was started after the app
   // is connected without the overlay's drawing, which the keyboard is part of.
   // Both pages ask the one handler, which holds the one pending request.
@@ -1107,70 +1197,12 @@ function main(): void {
     },
     dismissed: () => overlay.report(false),
   });
-  ipcMain.handle(
-    SHOW_KEYBOARD_CHANNEL,
-    (event, x: unknown, y: unknown, width: unknown, height: unknown) =>
-      showKeyboard(fromGame(event), () => pageScale(gameWindow), x, y, width, height),
-  );
-  const fromLauncher = (event: IpcMainInvokeEvent): boolean =>
-    senderIs(event, launcherWindow, LAUNCHER);
-  ipcMain.handle(
-    LAUNCHER_KEYBOARD_CHANNEL,
-    (event, x: unknown, y: unknown, width: unknown, height: unknown) =>
-      showKeyboard(fromLauncher(event), () => pageScale(launcherWindow), x, y, width, height),
-  );
-  ipcMain.handle(OPEN_WORLD_CHANNEL, (event, value: unknown, password: unknown) =>
-    openPrivateWorld(fromLauncher(event), value, password),
-  );
-  ipcMain.handle(WORLDS_LIST_CHANNEL, (event) => worlds.list(fromLauncher(event)));
-  ipcMain.handle(WORLDS_CREATE_CHANNEL, (event, name: unknown) =>
-    worlds.create(fromLauncher(event), name),
-  );
-  ipcMain.handle(WORLDS_OPEN_CHANNEL, (event, id: unknown) => worlds.open(fromLauncher(event), id));
-  ipcMain.handle(WORLDS_REMOVE_CHANNEL, (event, id: unknown) =>
-    worlds.remove(fromLauncher(event), id),
-  );
-  ipcMain.handle(WORLDS_TELEMETRY_CHANNEL, (event, id: unknown, on: unknown) =>
-    worlds.telemetry(fromLauncher(event), id, on),
-  );
-  ipcMain.handle(FRIENDS_HOSTED_CHANNEL, (event) => worlds.friends.hosted(fromLauncher(event)));
-  ipcMain.handle(FRIENDS_STATUS_CHANNEL, (event, id: unknown) =>
-    worlds.friends.status(fromLauncher(event), id),
-  );
-  ipcMain.handle(FRIENDS_OPEN_CHANNEL, (event, id: unknown, request: unknown) =>
-    worlds.friends.open(fromLauncher(event), id, request),
-  );
-  ipcMain.handle(FRIENDS_CLOSE_CHANNEL, (event) => worlds.friends.close(fromLauncher(event)));
-  ipcMain.handle(FRIENDS_COPY_CHANNEL, (event) => worlds.friends.copyInvite(fromLauncher(event)));
-  ipcMain.handle(OFFICIAL_OFFERED_CHANNEL, (event) => officialServer.offered(fromLauncher(event)));
-  ipcMain.handle(OFFICIAL_OPEN_CHANNEL, (event) => officialServer.open(fromLauncher(event)));
+  gameBridge(account, showKeyboard);
+  launcherBridge(account, worlds, showKeyboard);
 
   app
     .whenReady()
-    .then(() => {
-      Menu.setApplicationMenu(null);
-      // Node loads its fetch classes at their first use, and that load can fail when it is a
-      // scheme request arriving during start-up (the page then fails with ERR_UNEXPECTED). Used
-      // here, the load is done before any request.
-      new Response(null);
-      const launcherFiles = listBundleFiles(LAUNCHER_DIR);
-      clientFiles = listBundleFiles(CLIENT_DIR);
-      serve(protocol, LAUNCHER, LAUNCHER_DIR, () => ({
-        scheme: LAUNCHER,
-        files: launcherFiles,
-        policy: launcher_policy(),
-      }));
-      serve(protocol, GAME, CLIENT_DIR, gameSite);
-      // The default session gets no certificate check of the shell's: a world with no pin is
-      // judged by Chromium alone.
-      hardenSession(session.defaultSession);
-      // No page has text to spell-check, and a session that has a language to check asks a
-      // server of Google's for its dictionary at every start: a name lookup off the machine.
-      session.defaultSession.setSpellCheckerLanguages([]);
-      const worldDir = app.commandLine.getSwitchValue(WORLD_SWITCH);
-      if (worldDir === '') openLauncher();
-      else openNamed(resolve(worldDir));
-    })
+    .then(openFirstWindow)
     .catch((error: unknown) => {
       // A start that cannot serve its bundles ends, with its reason, and frees the instance lock.
       console.error(error);
