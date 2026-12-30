@@ -14,7 +14,7 @@ import { readShellHost } from './shellHost';
 
 /**
  * What a shell answers a request for its keyboard. `closed`: the shell took the request and it has
- * ended (Steam can take one and draw nothing). `unavailable`: the shell drew none. `busy`: an
+ * ended. `unavailable`: the shell drew none, or none that it had heard of by its limit. `busy`: an
  * earlier request is pending or the shell's overlay is open, so a keyboard of the shell's may still
  * be drawn.
  */

@@ -1721,7 +1721,9 @@ nickname row asks as a pad press opens it. The request is pending until the shel
 field loses the focus while the window has it; a bridge without the verb, a browser's included, is
 asked nothing and holds no pad. There, and where the shell answers `unavailable`, the page's own
 keyboard opens over the field (`ui/padKeyboard.ts`, whose instance in the game is `shell/padTyping.ts`
-`padKeyboard`); `busy` opens none, because the shell's may still be drawn. While it is open every
+`padKeyboard`); `busy` opens none, because the shell's may still be drawn. Steam can accept a request
+and draw nothing, so the Electron app answers `unavailable` once a second has passed with no overlay
+reported open, and then at once until one is (`desktop/electron/src/steamKeyboard.ts`). While it is open every
 edge of the pad is its own and none routes. The focus stays in the field: a key edits the value at
 the selection and dispatches `input`, Done closes the keyboard and dispatches the `keydown` of
 Enter, and B closes it. It closes by itself, with the text kept, once the field is gone, hidden,

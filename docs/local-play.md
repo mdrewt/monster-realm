@@ -780,8 +780,8 @@ there.** The window in front is Windows' `GetForegroundWindow`, read every 40 ms
 The third route takes the game's keys away and draws nothing for it, so it is not one the app may
 use. Before the app has started Steam's API the address does draw a keyboard, in a window of Steam's
 that takes the foreground, and the keys clicked on it did not reach the page (2026-12-27, in a probe
-whose files were not kept). Whether Steam answers otherwise with a pad in a hand and in the page's list
-is not measured.
+whose files were not kept). With a pad in a hand and in the page's list the three routes answered the
+same ("The operator's second sitting", below).
 
 **Big Picture mode from the library** (the same day and app; starts `r01-bigpicture` and
 `r02-bigpicture`, and beside them `r01-bigpicture-outside` and `r02-bigpicture-outside`; no pad).
@@ -795,35 +795,53 @@ The app's window filled the screen, 3440 by 1440. The script asked through the b
 | The call | Accepted, unsettled | Accepted, unsettled: Steam does not say that it draws nothing |
 | Steam's overlay by Shift+Tab | Not tried | Drawn, and reported open and then closed, in the two starts it was tried in; its closing ended the request |
 
-So in such a library start a press of A on a text field would open no keyboard, Steam's or the
-page's. The pad is held until the field loses the focus, the overlay is opened and closed, or 120 s
-have passed. Losing the focus frees the pad only: the app still holds the request, so A on another
-field, in the next window too, is answered `busy` and opens nothing until one of the other two. That
-was seen in `r01-bigpicture` and in the first try: the game's window was closed, and the launcher's
-request was answered `busy` with nothing drawn. In `r01-bigpicture` the first call's promise was
+What tells the two starts apart in the app is the overlay's report, so a request Steam accepts is
+given 1 second for it (`KEYBOARD_DRAWN_WAIT_MS` in `desktop/electron/src/steamKeyboard.ts`): with no
+overlay reported open by then, the page's own keyboard opens. The app of these starts has no such
+wait and held the request for up to 120 s: in `r01-bigpicture` and in the first try the game's window
+was closed, and the launcher's request was answered `busy` with nothing drawn. In `r01-bigpicture` the first call's promise was
 still unsettled after the overlay had closed, and rejected with "Panic in async function" as the
 second call was made. What makes the difference between the two starts is not established. The
 library entry is a non-Steam shortcut whose program starts Steam's API as app 480, which the game's
-own entry will not be; and no pad was held.
+own entry will not be. A pad in the page's list makes no difference ("The operator's second
+sitting", below).
 
 **The window that asked goes while Steam's keyboard is up** (`r01-bigpicture-outside`,
 `r02-bigpicture-outside`). The game's window was closed 2.7 s after the keyboard was asked for. The
 launcher came back 0.4 s later. **The keyboard was still drawn, over the launcher's window**, in the
 capture about 3 s after the closing, and Steam reported no closing in 15 s. The launcher read
 `overlayOpen()` as true, and its own request was answered `busy`: that is what the handler answers
-while Steam's keyboard may be drawn, and here it was.
+while Steam's keyboard may be drawn, and here it was. The keyboard types into the launcher's field,
+and its Enter closes it ("The operator's second sitting", next).
+
+**The operator's second sitting with the built app** (2026-12-30, monster-realm#1164; the app built at
+`3b7e0f91`, app 480, one pad model; three starts, their files `op-20261230T164647*` in
+`C:\dev\mr-sws11\out`, section 7, "The keyboard in the app").
+
+| | Desktop mode, from the library | Big Picture mode, from the library | Big Picture mode, started outside Steam |
+| --- | --- | --- | --- |
+| The page's pads | A standard pad | A standard pad | None |
+| Who asked | A on the pad, on a new world's name in the launcher and on Name in the game | A on the pad, on Name | The script, on Name |
+| What Steam answered | `false` within 1 ms, both times | Nothing: the call was accepted and still unsettled 9 s later, as the window closed | Accepted; `true` 34 ms before the overlay was reported closed |
+| What was drawn | The page's own keyboard, within 25 ms of each call | **Nothing** (capture difference 0.1), and no overlay was reported | Steam's keyboard, rows 915 to 1439: clear of the field, at rows 281 to 302 |
+| What was typed | In the launcher q, w, e, Delete and Done, which made a world; in the game B closed the keyboard | Nothing | q, w, e, Backspace, Enter: trusted key events with the field as target, and the server holds "qw" |
+
+- **Big Picture mode from the library does the same with a pad in the page's list.** This is the start
+  the 1 second above is for; the app of the sitting has no such wait.
+- **The other two routes in desktop mode**, asked by the script: `showGamepadTextInput` answered `null`
+  after 2 ms, and neither it nor the address drew anything. The address gave the foreground to a window
+  of Steam's, and the game did not get it back.
+- **How soon a drawn keyboard is reported.** The overlay was reported open 44 and 65 ms after the two
+  calls that drew one. With the two of 2026-12-28 that is 16, 44, 65 and 75 ms, on one machine.
+- **A game window closed under Steam's keyboard** left it up over the launcher, as before. It typed
+  into the launcher's field for a new world's name, and its Enter made the world. Steam then answered
+  the closed window's request `true`, 42 s after the call, and reported the overlay closed 33 ms later.
 
 **Not measured over the built app:**
 
-- Backspace on Name, typed on Steam's keyboard.
-- A pad's A making the game or the launcher ask Steam, in either mode.
-- A hand's typing in the launcher: on the page's own keyboard, on Steam's, or on the one a closed
-  game window leaves up.
-- The three routes, and the library start in Big Picture mode, with a pad in the page's list.
+- A pad's A that makes Steam draw its keyboard: in the starts whose page listed a pad Steam drew none.
+- A start from the game's own library entry.
 
-The script for that sitting is
-`C:\dev\mr-sws11\tools\operator-sitting.ps1`,
-asked for in monster-realm#1164.
 
 ### The overlay's state: five designs scored
 
@@ -912,8 +930,7 @@ and i05, in which the Own module's second start over its first ended the process
   so did the player, and Steam reported both ("Steam's floating keyboard over the game's page").
   So the app does not have to close it, and the order stands on this point. One case is open: a
   keyboard whose window has closed stays drawn over the next one ("The window that asked goes while
-  Steam's keyboard is up", in the same section), and whether the player can close it there was not
-  tried.
+  Steam's keyboard is up", in the same section). The player could close it there, with Enter.
 - Without it: the Hardened build aborting in the Electron app after Steam has gone, where the Own
   module does not. Only the Node script made a second start after Steam had gone; the app with the
   Hardened build, which made none, ran on ("The overlay opening in the app").
@@ -947,8 +964,9 @@ One press is one move: a held direction does not repeat.
 In the launcher and in the game a pad types in any text field, so a first world needs no keyboard.
 A on the field asks Steam for its keyboard, and where Steam declines or is absent the page opens its
 own (`client/src/ui/padKeyboard.ts`), in a browser and in the Tauri app too. Steam can also accept
-and draw nothing, and then neither opens: seen in Big Picture mode from the library, without a pad
-("Big Picture mode from the library", above). Each page asks for its own
+and draw nothing, as in Big Picture mode from the library ("Big Picture mode from the library",
+above): the page's own keyboard then opens 1 second after the press. From then on it opens at once,
+until Steam's overlay has been open. Each page asks for its own
 fields, and the app holds one request at a time for both. Once Steam's keyboard has gone the launcher
 acts on nothing for 30 reads, so that the B that closed it is not the launcher's Escape. The page's own
 keyboard:
@@ -4975,7 +4993,8 @@ summary in which a text is given by its length and by whether it is the expected
 takes Steam out of that mode again.
 
 The starts of 2026-12-28 are in `C:\dev\mr-sws11`, from `just desktop-build open_join` at
-`3b7e0f91` (source: the harness's `memory/projects/gates/sws-11.probe`). The app's own files are
+`3b7e0f91` (source: the harness's `memory/projects/gates/sws-11.probe`), and so are the three of the
+operator's sitting of 2026-12-30, which `tools\operator-sitting.ps1` makes. The app's own files are
 unchanged. Its `package.json` names another first file, which sets the debugging port and the profile
 directory that a library entry cannot pass, writes each call of Steam's keyboard with its answer
 and each report of the overlay, asks the second and third routes when the script says so, and then
