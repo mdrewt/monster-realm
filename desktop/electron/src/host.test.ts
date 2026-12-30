@@ -37,12 +37,14 @@ import {
   hostedAddress,
   INTERNAL_PORTS,
   identifyProcess,
+  linuxIdentity,
   localDocument,
   macIdentity,
   nodeHostDeps,
   type OpeningWorld,
   type OpenSteps,
   openWorld,
+  type ProcDeps,
   type ProcessIdentity,
   parseHostRecord,
   parseWorld,
@@ -50,9 +52,11 @@ import {
   procStartTime,
   takeWorld,
   unrecordedHost,
+  type WindowsDeps,
   type World,
   WorldRefusal,
   windowsIdentity,
+  windowsProcess,
   worldUri,
 } from './host';
 import type { Endpoint, GateOptions } from './hostGate';
@@ -633,6 +637,300 @@ describe.skipIf(!LINUX)('identifyProcess on this system', () => {
   });
 });
 
+// This user's id is asked of the system, which has none on Windows.
+describe.skipIf(!LINUX)('linuxIdentity', () => {
+  const PID = 4243;
+  const OURS = 1000;
+  const OTHER = 2000;
+  const IDENTITY: ProcessIdentity = { executable: BINARY, startedAt: 'b007-1d:5150' };
+
+  /** The text a read gives, or the code it fails with. */
+  type Given = string | { readonly code: string };
+
+  /** What the reads of one round give. */
+  interface Round {
+    readonly exe: Given;
+    readonly stat: Given;
+    readonly bootId: Given;
+    /** The two reads that follow a failed one. */
+    readonly statAgain: Given;
+    readonly status: Given;
+  }
+
+  const statText = (state: string, flags: number, threads: number): string => {
+    const fields = Array.from({ length: 50 }, () => '0');
+    fields[3 - 3] = state;
+    fields[9 - 3] = String(flags);
+    fields[20 - 3] = String(threads);
+    fields[22 - 3] = '5150';
+    return `${PID} (my host) ${fields.join(' ')}\n`;
+  };
+  const RUNNING = statText('S', 4_194_560, 76);
+  const EXITING = statText('R', 4_194_564, 76);
+  const ZOMBIE_WITH_THREADS = statText('Z', 4_227_340, 2);
+
+  const statusText = (real: number, effective: number, saved: number, files: number): string =>
+    [
+      'Name:\tmy host',
+      `Pid:\t${PID}`,
+      `Uid:\t${real}\t${effective}\t${saved}\t${files}`,
+      `Gid:\t${OTHER}\t${OTHER}\t${OTHER}\t${OTHER}`,
+      'Threads:\t76',
+      '',
+    ].join('\n');
+  const THEIRS = statusText(OTHER, OTHER, OTHER, OTHER);
+
+  const HEALTHY: Round = {
+    exe: BINARY,
+    stat: RUNNING,
+    bootId: 'b007-1d\n',
+    statAgain: RUNNING,
+    status: statusText(OURS, OURS, OURS, OURS),
+  };
+
+  interface Proc {
+    readonly deps: ProcDeps;
+    readonly sleeps: readonly number[];
+    readonly lines: readonly string[];
+  }
+
+  /** A system whose nth round, counted from 0, differs from a healthy one by `answers(n)`. */
+  function proc(answers: (round: number) => Partial<Round>): Proc {
+    const euid = vi.spyOn(process, 'geteuid').mockReturnValue(OURS);
+    cleanups.push(() => {
+      euid.mockRestore();
+    });
+    const sleeps: number[] = [];
+    const lines: string[] = [];
+    let failed = false;
+    const read = async (path: string): Promise<string> => {
+      const round: Round = { ...HEALTHY, ...answers(sleeps.length) };
+      const given = new Map<string, Given>([
+        [`/proc/${PID}/exe`, round.exe],
+        [`/proc/${PID}/stat`, failed ? round.statAgain : round.stat],
+        [`/proc/${PID}/status`, round.status],
+        ['/proc/sys/kernel/random/boot_id', round.bootId],
+      ]).get(path);
+      if (given === undefined) throw new Error(`no answer for ${path} (test)`);
+      // The reads begun together all come before the first of them fails.
+      await Promise.resolve();
+      if (typeof given === 'string') return given;
+      failed = true;
+      throw Object.assign(new Error('the read failed (test)'), { code: given.code });
+    };
+    const deps: ProcDeps = {
+      readLink: read,
+      readText: read,
+      sleep: async (ms) => {
+        if (sleeps.length === 1000) throw new Error('it never gives up (test)');
+        sleeps.push(ms);
+        failed = false;
+      },
+      log: (line) => {
+        lines.push(line);
+      },
+    };
+    return { deps, sleeps, lines };
+  }
+
+  /** `answers` in the first round and a healthy system from then on. */
+  const atFirst =
+    (answers: Partial<Round>) =>
+    (round: number): Partial<Round> =>
+      round === 0 ? answers : {};
+
+  const ALL_SLEEPS = Array.from({ length: 200 }, () => 10);
+
+  it.each<{ label: string; answers: Partial<Round> }>([
+    { label: 'the link is refused', answers: { exe: { code: 'EACCES' } } },
+    { label: 'the link is missing', answers: { exe: { code: 'ENOENT' } } },
+    { label: 'the stat text cannot be read', answers: { stat: { code: 'EMFILE' } } },
+    { label: 'the boot id cannot be read', answers: { bootId: { code: 'EMFILE' } } },
+  ])('[rb-183.C1.3] reads a running process again when $label once', async ({ answers }) => {
+    const { deps, sleeps, lines } = proc(atFirst(answers));
+    expect(await linuxIdentity(PID, deps)).toEqual(IDENTITY);
+    expect(sleeps).toEqual([10]);
+    expect(lines).toEqual([]);
+  });
+
+  it.each<{ label: string; answers: Partial<Round> }>([
+    { label: 'the second stat read', answers: { statAgain: { code: 'EMFILE' } } },
+    { label: 'the status read', answers: { status: { code: 'EMFILE' } } },
+  ])('[rb-183.C1.3] reads again when $label finds no free descriptor', async ({ answers }) => {
+    const { deps, sleeps, lines } = proc(atFirst({ exe: { code: 'EMFILE' }, ...answers }));
+    expect(await linuxIdentity(PID, deps)).toEqual(IDENTITY);
+    expect(sleeps).toEqual([10]);
+    expect(lines).toEqual([]);
+  });
+
+  it('[rb-183.C1.3] reads again for a process whose filesystem uid alone is not ours', async () => {
+    const status = statusText(OURS, OURS, OURS, OTHER);
+    const { deps, sleeps } = proc(atFirst({ exe: { code: 'EACCES' }, status }));
+    expect(await linuxIdentity(PID, deps)).toEqual(IDENTITY);
+    expect(sleeps).toEqual([10]);
+  });
+
+  it('[rb-183.C1.3] names a process whose reads succeed after the last wait', async () => {
+    const { deps, sleeps, lines } = proc((round) =>
+      round < 200 ? { exe: { code: 'EACCES' } } : {},
+    );
+    expect(await linuxIdentity(PID, deps)).toEqual(IDENTITY);
+    expect(sleeps).toEqual(ALL_SLEEPS);
+    expect(lines).toEqual([]);
+  });
+
+  it.each<{ label: string; answers: Partial<Round>; code: string }>([
+    {
+      label: 'the link of a running process',
+      answers: { exe: { code: 'EACCES' } },
+      code: 'EACCES',
+    },
+    { label: 'the stat text', answers: { stat: { code: 'EIO' } }, code: 'EIO' },
+    { label: 'the boot id', answers: { bootId: { code: 'EIO' } }, code: 'EIO' },
+    {
+      label: 'the link of an exiting process',
+      answers: { exe: { code: 'ENOENT' }, statAgain: EXITING },
+      code: 'ENOENT',
+    },
+  ])('[rb-183.C1.3] gives up on $label after 200 waits and logs one line', async (failing) => {
+    const { deps, sleeps, lines } = proc(() => failing.answers);
+    expect(await linuxIdentity(PID, deps)).toBeUndefined();
+    expect(sleeps).toEqual(ALL_SLEEPS);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(String(PID));
+    expect(lines[0]).toContain(failing.code);
+  });
+
+  it.each<{ label: string; answers: Partial<Round> }>([
+    { label: 'second stat read', answers: { statAgain: { code: 'EMFILE' } } },
+    { label: 'status read', answers: { status: { code: 'EMFILE' } } },
+  ])("[rb-183.C1.3] logs the failed read's code, not that of the $label", async ({ answers }) => {
+    const { deps, lines } = proc(() => ({ exe: { code: 'EACCES' }, ...answers }));
+    expect(await linuxIdentity(PID, deps)).toBeUndefined();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('EACCES');
+    expect(lines[0]).not.toContain('EMFILE');
+  });
+
+  it.each([
+    { label: 'whose main thread runs its exit', exiting: EXITING },
+    { label: 'that is a zombie with 2 threads', exiting: ZOMBIE_WITH_THREADS },
+  ])('[rb-183.C1.3] waits until a process $label has gone', async ({ exiting }) => {
+    const { deps, sleeps, lines } = proc((round) => ({
+      exe: { code: 'ENOENT' },
+      statAgain: round < 3 ? exiting : { code: 'ENOENT' },
+    }));
+    expect(await linuxIdentity(PID, deps)).toBeUndefined();
+    expect(sleeps).toEqual([10, 10, 10]);
+    expect(lines).toEqual([]);
+  });
+
+  it.each<{ label: string; answers: Partial<Round> }>([
+    { label: 'that is gone (ENOENT)', answers: { statAgain: { code: 'ENOENT' } } },
+    { label: 'that is gone (ESRCH)', answers: { statAgain: { code: 'ESRCH' } } },
+    { label: 'gone before its status is read (ENOENT)', answers: { status: { code: 'ENOENT' } } },
+    { label: 'gone before its status is read (ESRCH)', answers: { status: { code: 'ESRCH' } } },
+    { label: 'whose stat is hidden (EACCES)', answers: { statAgain: { code: 'EACCES' } } },
+    { label: 'whose stat is hidden (EPERM)', answers: { statAgain: { code: 'EPERM' } } },
+    { label: 'whose status is hidden (EACCES)', answers: { status: { code: 'EACCES' } } },
+    { label: 'whose status is hidden (EPERM)', answers: { status: { code: 'EPERM' } } },
+    { label: 'that is an uncollected zombie', answers: { statAgain: statText('Z', 4_227_340, 1) } },
+    { label: 'that is dead (X)', answers: { statAgain: statText('X', 4_227_340, 1) } },
+    {
+      label: 'whose real uid alone is not ours',
+      answers: { status: statusText(OTHER, OURS, OURS, OURS) },
+    },
+    {
+      label: 'whose effective uid alone is not ours',
+      answers: { status: statusText(OURS, OTHER, OURS, OURS) },
+    },
+    {
+      label: 'whose saved uid alone is not ours',
+      answers: { status: statusText(OURS, OURS, OTHER, OURS) },
+    },
+    {
+      label: "of another user's that is exiting",
+      answers: { statAgain: EXITING, status: THEIRS },
+    },
+    {
+      label: "of another user's that is a zombie with 2 threads",
+      answers: { statAgain: ZOMBIE_WITH_THREADS, status: THEIRS },
+    },
+  ])('[rb-183.C1.3] answers undefined at once for a process $label', async ({ answers }) => {
+    const { deps, sleeps, lines } = proc(() => ({ exe: { code: 'EACCES' }, ...answers }));
+    expect(await linuxIdentity(PID, deps)).toBeUndefined();
+    expect(sleeps).toEqual([]);
+    expect(lines).toEqual([]);
+  });
+});
+
+describe('windowsProcess', () => {
+  const PID = 4243;
+  const TWO_LINES = 'C:\\My Games\\host.exe\r\n639022320500000000\r\n';
+
+  interface Queries {
+    readonly deps: WindowsDeps;
+    readonly queries: readonly { readonly path: string; readonly args: readonly string[] }[];
+  }
+
+  /** A system whose query prints `text`, with the processes `living`. */
+  function windows(text: string | undefined, living: readonly number[]): Queries {
+    const queries: { path: string; args: readonly string[] }[] = [];
+    const deps: WindowsDeps = {
+      query: async (path, args) => {
+        queries.push({ path, args });
+        return text;
+      },
+      alive: (pid) => living.includes(pid),
+    };
+    return { deps, queries };
+  }
+
+  it.each([
+    { label: 'a drive path', root: 'D:\\WinRoot', used: 'D:\\WinRoot' },
+    { label: 'not set', root: undefined, used: 'C:\\Windows' },
+    { label: 'empty', root: '', used: 'C:\\Windows' },
+    { label: 'a bare name', root: 'WinRoot', used: 'C:\\Windows' },
+    { label: 'a relative path', root: '..\\WinRoot', used: 'C:\\Windows' },
+    { label: "relative to a drive's directory", root: 'D:WinRoot', used: 'C:\\Windows' },
+  ])('[rb-183.C1.1] runs PowerShell from $used when SystemRoot is $label', async (given) => {
+    cleanups.push(() => {
+      vi.unstubAllEnvs();
+    });
+    vi.stubEnv('SystemRoot', given.root);
+    vi.stubEnv('SYSTEMROOT', given.root);
+    const { deps, queries } = windows(TWO_LINES, [PID]);
+    await windowsProcess(PID, deps);
+    expect(queries.map(({ path }) => path)).toEqual([
+      `${given.used}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`,
+    ]);
+    expect(queries[0]?.args.join(' ')).toMatch(new RegExp(`\\b${PID}\\b`));
+  });
+
+  it('[rb-183.C1.1] names the process the query printed', async () => {
+    const { deps } = windows(TWO_LINES, [PID]);
+    expect(await windowsProcess(PID, deps)).toEqual({
+      executable: 'C:\\My Games\\host.exe',
+      startedAt: '639022320500000000',
+    });
+  });
+
+  it('[rb-183.C1.1] answers undefined when the query worked and found no process', async () => {
+    const { deps } = windows('', [PID]);
+    expect(await windowsProcess(PID, deps)).toBeUndefined();
+  });
+
+  it('[rb-183.C1.1] answers undefined when the query failed and the process is gone', async () => {
+    const { deps } = windows(undefined, [PID + 1]);
+    expect(await windowsProcess(PID, deps)).toBeUndefined();
+  });
+
+  it('[rb-183.C1.1] rejects, naming the pid, when the query failed for a live process', async () => {
+    const { deps } = windows(undefined, [PID]);
+    await expect(windowsProcess(PID, deps)).rejects.toThrow(String(PID));
+  });
+});
+
 // --- openWorld over fake dependencies ---------------------------------------------------------
 
 interface Answer {
@@ -907,6 +1205,15 @@ function rigWithRecordedHost(): Rig {
   r.script.processes.set(RECORDED_PID, RECORDED);
   return r;
 }
+
+/** The dependencies of `r`, with an `identify` that rejects for `pid` while `failing()`. */
+const identifyFails = (r: Rig, pid: number, failing: () => boolean = () => true): HostDeps => ({
+  ...r.deps,
+  identify: async (asked) => {
+    if (asked === pid && failing()) throw new Error(`process ${pid} was not looked up (test)`);
+    return r.deps.identify(asked);
+  },
+});
 
 function open(
   r: Rig,
@@ -1406,6 +1713,33 @@ describe('openWorld, the recorded host', () => {
     const r = rig();
     r.script.processes.clear();
     expect(await open(r).opened).toEqual(WORLD);
+    expect(r.record()).toBeUndefined();
+  });
+
+  it('[rb-183.C1.1] refuses, touching nothing, when the recorded host cannot be looked up', async () => {
+    const r = rigWithRecordedHost();
+    const opening = open(r, { deps: identifyFails(r, RECORDED_PID) });
+    await refusalMessage(opening);
+    await opening.ended;
+    expect(r.calls('kill')).toEqual([]);
+    expect(r.calls('spawn')).toEqual([]);
+    expect(r.record()).toBe(RECORD_TEXT);
+  });
+
+  it('[rb-183.C1.1] does not take a stopping host for gone when it cannot be looked up', async () => {
+    const r = rigWithRecordedHost();
+    const told = (): boolean => r.calls('kill').length > 0;
+    const opening = open(r, { deps: identifyFails(r, RECORDED_PID, told) });
+    await refusalMessage(opening);
+    await opening.ended;
+    expect(r.calls('spawn')).toEqual([]);
+    expect(r.record()).toBe(RECORD_TEXT);
+  });
+
+  it('[rb-183.C1.1] opens with no record when its own new host cannot be looked up', async () => {
+    const r = rig();
+    const opening = open(r, { deps: identifyFails(r, CHILD_PID) });
+    expect(await opening.opened).toEqual(WORLD);
     expect(r.record()).toBeUndefined();
   });
 });
@@ -3221,11 +3555,12 @@ describe('the steps and the taking of a listed world', () => {
   });
 
   describe('takeWorld', () => {
-    const take = (r: Rig): Promise<() => Promise<void>> => takeWorld(r.dir, ORIGIN, r.deps);
+    const take = (r: Rig, deps: HostDeps = r.deps): Promise<() => Promise<void>> =>
+      takeWorld(r.dir, ORIGIN, deps);
 
     /** Fails unless `takeWorld` rejected with a `WorldRefusal`. */
-    async function refusedTake(r: Rig): Promise<void> {
-      const outcome: unknown = await take(r).then(
+    async function refusedTake(r: Rig, deps?: HostDeps): Promise<void> {
+      const outcome: unknown = await take(r, deps).then(
         () => 'the world was taken',
         (error: unknown) => error,
       );
@@ -3308,6 +3643,15 @@ describe('the steps and the taking of a listed world', () => {
         ['kill', RECORDED_PID, 'SIGTERM'],
         ['kill', RECORDED_PID, 'SIGKILL'],
       ]);
+      expect(r.record()).toBe(RECORD_TEXT);
+      expect(r.calls('gate.close')).toHaveLength(1);
+    });
+
+    it('[rb-183.C1.1] refuses, touching nothing, when the recorded host cannot be looked up', async () => {
+      const r = rigWithRecordedHost();
+      await refusedTake(r, identifyFails(r, RECORDED_PID));
+      expect(r.calls('kill')).toEqual([]);
+      expect(r.calls('spawn')).toEqual([]);
       expect(r.record()).toBe(RECORD_TEXT);
       expect(r.calls('gate.close')).toHaveLength(1);
     });
