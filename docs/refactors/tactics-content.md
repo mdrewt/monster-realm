@@ -494,7 +494,7 @@ call sites), so the table orders them one after another.
 4. **A test builds a species, an item and an encounter table in one place.** Adds
    `fixtures::species`, `fixtures::item` and `fixtures::encounter_table`. The test literals of
    `Species`, `ItemDef` and `EncounterTable` that are left become calls of them (14, 10 and 11
-   at the commit above, in 11, 4 and 5 files).
+   at `26e1e085`, in 11, 4 and 5 files).
 5. **A skill's tier and geometry join its row.** `SkillDef.tactics`; the 15 entries of
    `tactics_skills/` move into the two files of `skills/`; `TacticsSkillDef` loses `skill_id`;
    `build_kits` loses its `tactics_skills` argument and `TacticsRegistries` its field;
