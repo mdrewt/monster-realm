@@ -52,11 +52,14 @@ impl EncounterTable {
     /// (validated content lists a kind at most once), 0 when none is.
     #[must_use]
     pub fn rate_of(&self, kind: EncounterKind) -> u16 {
-        self.rates
-            .iter()
-            .find(|r| r.kind == kind)
-            .map_or(0, |r| r.rate)
+        rate_of(&self.rates, kind)
     }
+}
+
+/// The per-mille rate `rates` lists for `kind`, 0 when it lists none.
+#[must_use]
+pub fn rate_of(rates: &[KindRate], kind: EncounterKind) -> u16 {
+    rates.iter().find(|r| r.kind == kind).map_or(0, |r| r.rate)
 }
 
 /// Who took a step. Only a player's step can cost encounter budget.
@@ -98,6 +101,18 @@ pub struct PredictedStop {
 pub struct EncounterContent<'a> {
     pub maps: &'a ZoneTileMaps,
     pub tables: &'a [EncounterTable],
+}
+
+impl<'a> EncounterContent<'a> {
+    /// The rates and the entries of `zone_id`'s encounter table, both empty for a zone
+    /// with no table.
+    #[must_use]
+    pub fn rates_and_entries(&self, zone_id: u32) -> (&'a [KindRate], &'a [EncounterEntry]) {
+        self.tables
+            .iter()
+            .find(|t| t.zone_id == zone_id)
+            .map_or((&[], &[]), |t| (&t.rates, &t.entries))
+    }
 }
 
 /// The species and level of the wild `resolve_spawn` gives.

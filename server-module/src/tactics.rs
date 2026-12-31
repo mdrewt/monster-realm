@@ -1980,7 +1980,7 @@ pub(crate) fn start_wild_prepared(
         // itself would tie the level band to the wild's IVs (verifier F6).
         let spawn_seed =
             u32::try_from(splitmix64(u64::from(seed) ^ SPAWN_ROLL_SALT) >> 32).unwrap_or(u32::MAX);
-        let spawn = resolve_spawn(table, spawn_seed, lead_level)
+        let spawn = resolve_spawn(&table.entries, spawn_seed, lead_level)
             .ok_or_else(|| "no encounter triggered".to_string())?;
         content.species(spawn.species_id)?;
         content.kit(spawn.species_id)?;

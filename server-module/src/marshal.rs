@@ -9,8 +9,8 @@ use crate::schema::{
     Character, EncounterEntryRow, EncounterRow, EvolutionPathRow, Monster, MonsterPub, SpeciesRow,
 };
 use game_core::{
-    Affinity, BattleMonster, CharacterState, EncounterEntry, EncounterKind, EncounterTable,
-    KindRate, Level, Millis, MonsterInstance, StatKind, TilePos,
+    Affinity, BattleMonster, CharacterState, EncounterEntry, EncounterKind, KindRate, Level,
+    Millis, MonsterInstance, StatKind, TilePos,
 };
 use spacetimedb::{Identity, ReducerContext};
 
@@ -125,13 +125,21 @@ pub(crate) fn encounter_rows_from_table(table: &game_core::EncounterTable) -> En
     }
 }
 
-// `convert` seam: inverse of `encounter_rows_from_table` — rebuild the pure
-// `game_core::EncounterTable` from the private `EncounterRow` so the encounter
-// countdown can price a step with `encounter_step_cost` (the SSOT cost rule).
+/// What the encounter countdown reads of a zone: its rates and its entries, both empty for
+/// a zone with no wild encounters.
+#[derive(Debug, Default)]
+pub(crate) struct ZoneEncounters {
+    pub(crate) rates: Vec<KindRate>,
+    pub(crate) entries: Vec<EncounterEntry>,
+}
+
+// `convert` seam: private `EncounterRow` -> the rates and entries it holds, so the
+// encounter countdown can price a step with `encounter_step_cost` (the SSOT cost rule).
 // Pure, no `ctx`. Slot `i` of `kind_rates` is the rate of `EncounterKind::RATED[i]`;
 // a row with fewer slots leaves the later kinds unlisted (rate 0), and a row with
-// more slots than there are kinds is refused, since no kind owns the extra rate.
-pub(crate) fn table_from_encounter_row(row: &EncounterRow) -> Result<EncounterTable, String> {
+// more slots than there are kinds is refused, since no kind owns the extra rate. So is a
+// row with a level `Level::new` refuses. A refused row gives nothing of what it holds.
+pub(crate) fn zone_encounters_from_row(row: &EncounterRow) -> Result<ZoneEncounters, String> {
     if row.kind_rates.len() > EncounterKind::RATED.len() {
         return Err(format!(
             "encounter row for zone {} holds {} rates for {} encounter kinds",
@@ -149,8 +157,7 @@ pub(crate) fn table_from_encounter_row(row: &EncounterRow) -> Result<EncounterTa
             max_level: Level::new(e.max_level)?,
         });
     }
-    Ok(EncounterTable {
-        zone_id: row.zone_id,
+    Ok(ZoneEncounters {
         rates: EncounterKind::RATED
             .iter()
             .zip(&row.kind_rates)

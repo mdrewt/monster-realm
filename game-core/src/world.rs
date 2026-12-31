@@ -3,7 +3,7 @@
 //! the client predictor both call THIS function, so prediction can never
 //! numerically diverge from authority.
 
-use crate::taming::{encounter_cost, EncounterHint, EncounterTable};
+use crate::taming::{encounter_cost, EncounterHint, KindRate};
 use crate::types::{
     action_code, action_from_code, dir_code, dir_from_code, ActionState, CharacterState, Direction,
     Millis, MoveInput, TileKind, TilePos,
@@ -354,13 +354,15 @@ pub fn countdown_step(
 }
 
 /// How close to 0 a countdown's budget has to be before it is published in a zone whose
-/// encounter table is `table`: `ENCOUNTER_HORIZON + 1` steps of the zone's dearest encounter
+/// encounter rates are `rates`: `ENCOUNTER_HORIZON + 1` steps of the zone's dearest encounter
 /// kind (`taming::encounter_cost` of its largest rate), at most `u32::MAX`. A zone with no
-/// table, or with no rate above 0, reveals nothing above a budget of 0.
+/// rates, or with none above 0, reveals nothing above a budget of 0.
 #[must_use]
-pub fn encounter_reveal(table: Option<&EncounterTable>) -> u32 {
-    let dearest = table
-        .and_then(|t| t.rates.iter().map(|r| encounter_cost(r.rate)).max())
+pub fn encounter_reveal(rates: &[KindRate]) -> u32 {
+    let dearest = rates
+        .iter()
+        .map(|r| encounter_cost(r.rate))
+        .max()
         .unwrap_or(0);
     dearest.saturating_mul(u32::from(COUNTDOWN_GRACE))
 }

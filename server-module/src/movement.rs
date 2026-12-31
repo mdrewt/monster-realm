@@ -40,7 +40,7 @@ use crate::guards::{
 };
 use crate::marshal::{
     apply_state, base_stats_from_row, char_state, monster_from_instance, now_ms, pub_from_monster,
-    table_from_encounter_row,
+    zone_encounters_from_row, ZoneEncounters,
 };
 use crate::raising::accrue_quality_time;
 use crate::schema::{
@@ -57,8 +57,8 @@ use game_core::{
     effect_due_ms, effect_is_early, encounter_reveal, encounter_step_cost, future_slots,
     input_event, lock_allowance, npc_decide, roll_starter, spawn, stop_event, warp_step,
     ActionState, CharacterState, CostState, Countdown, DatedMove, Direction, EncounterHint,
-    EncounterTable, EventLedger, Millis, MoveEventKind, MoveInput, MoveKind, Mover, Slot, TileMap,
-    TilePos, HELD_TTL_MS, MAX_SLOT_LEAD_MS, STEP_MS,
+    EventLedger, Millis, MoveEventKind, MoveInput, MoveKind, Mover, Slot, TileMap, TilePos,
+    HELD_TTL_MS, MAX_SLOT_LEAD_MS, STEP_MS,
 };
 use spacetimedb::{Identity, ReducerContext, ScheduleAt, Table};
 use std::sync::Mutex;
@@ -241,8 +241,8 @@ fn arrive(
     }
     stand_walk(&mut row, &mut intent);
     publish_ack(&mut row, intent.last_input_seq);
-    let table = zone_encounter_table(ctx, zone_id, now_ms(ctx));
-    row.encounter_hint = published_hint(ctx, &intent, zone_id, || table.as_ref());
+    let encounters = zone_encounters(ctx, zone_id, now_ms(ctx));
+    row.encounter_hint = published_hint(ctx, &intent, zone_id, || &encounters);
     ctx.db.character().entity_id().update(stamped(ctx, row));
     write_intent(ctx, intent, event);
     arm_zone_tick(ctx, zone_id);
@@ -883,11 +883,10 @@ struct AppliedStep {
     cost: u32,
 }
 
-/// What the countdown reads for an input: the character's player and its zone's encounter
-/// table.
+/// What the countdown reads for an input: the character's player and its zone's encounters.
 struct StepReads {
     player: Player,
-    table: Option<EncounterTable>,
+    encounters: ZoneEncounters,
 }
 
 /// The `StepReads` of character `entity_id` in `zone`. `None` for a character with no
@@ -896,17 +895,19 @@ fn step_reads(ctx: &ReducerContext, entity_id: u64, zone: u32, now: i64) -> Opti
     let player = ctx.db.player().entity_id().filter(entity_id).next()?;
     Some(StepReads {
         player,
-        table: zone_encounter_table(ctx, zone, now),
+        encounters: zone_encounters(ctx, zone, now),
     })
 }
 
-/// `zone`'s encounter table, from its private `encounter` row. `None` for a zone with no row
-/// and for one whose row is malformed, which is logged, rate-limited: such a zone has no wild
-/// encounters, and neither stops the caller.
-fn zone_encounter_table(ctx: &ReducerContext, zone: u32, now: i64) -> Option<EncounterTable> {
-    let row = ctx.db.encounter().zone_id().find(zone)?;
-    match table_from_encounter_row(&row) {
-        Ok(table) => Some(table),
+/// `zone`'s encounter rates and entries, from its private `encounter` row. Both are empty for a
+/// zone with no row and for one whose row is malformed, which is logged, rate-limited: such a
+/// zone has no wild encounters, and neither stops the caller.
+fn zone_encounters(ctx: &ReducerContext, zone: u32, now: i64) -> ZoneEncounters {
+    let Some(row) = ctx.db.encounter().zone_id().find(zone) else {
+        return ZoneEncounters::default();
+    };
+    match zone_encounters_from_row(&row) {
+        Ok(encounters) => encounters,
         Err(e) => {
             if let Some(suppressed) =
                 ENCOUNTER_TABLE_ERR_LIMITER.check(now, ENCOUNTER_ERR_WINDOW_MS)
@@ -916,7 +917,7 @@ fn zone_encounter_table(ctx: &ReducerContext, zone: u32, now: i64) -> Option<Enc
                     json_escape(&e)
                 );
             }
-            None
+            ZoneEncounters::default()
         }
     }
 }
@@ -926,7 +927,8 @@ fn zone_encounter_table(ctx: &ReducerContext, zone: u32, now: i64) -> Option<Enc
 fn step_cost(reads: &StepReads, map: &TileMap, prev: TilePos, pos: TilePos) -> u32 {
     encounter_step_cost(
         map,
-        reads.table.as_ref(),
+        &reads.encounters.rates,
+        &reads.encounters.entries,
         prev,
         pos,
         false,
@@ -937,12 +939,12 @@ fn step_cost(reads: &StepReads, map: &TileMap, prev: TilePos, pos: TilePos) -> u
 }
 
 /// The encounter budget the step that put `intent` on its private tile costs a player whose
-/// lead level is `lead_level` in a zone whose table is `table`: the cost of entering that tile
-/// from the one behind it. 0 for a row with no private tile or a zone with no map.
+/// lead level is `lead_level` in a zone whose encounters are `encounters`: the cost of entering
+/// that tile from the one behind it. 0 for a row with no private tile or a zone with no map.
 ///
 /// The tile behind the facing is not where a jump began; the cost is the same, because
 /// `encounter_step_cost` reads only that the tile changed and the kind of the tile entered.
-fn latest_step_cost(intent: &MoveIntent, table: Option<&EncounterTable>, lead_level: u8) -> u32 {
+fn latest_step_cost(intent: &MoveIntent, encounters: &ZoneEncounters, lead_level: u8) -> u32 {
     let (Some(pos), Ok(map)) = (
         intent.pos,
         crate::content_cache::cached_zone_tile_map(intent.zone_id),
@@ -957,7 +959,8 @@ fn latest_step_cost(intent: &MoveIntent, table: Option<&EncounterTable>, lead_le
     });
     encounter_step_cost(
         map,
-        table,
+        &encounters.rates,
+        &encounters.entries,
         behind,
         pos,
         false,
@@ -974,7 +977,7 @@ fn count_pending(ctx: &ReducerContext, intent: &MoveIntent, now: i64) -> bool {
     let Some(reads) = step_reads(ctx, intent.entity_id, intent.zone_id, now) else {
         return false;
     };
-    let cost = latest_step_cost(intent, reads.table.as_ref(), reads.player.lead_level);
+    let cost = latest_step_cost(intent, &reads.encounters, reads.player.lead_level);
     count_down(ctx, reads, intent.entity_id, intent.zone_id, cost, now)
 }
 
@@ -997,7 +1000,7 @@ fn arrive_by_warp(
 }
 
 /// The encounter hint the character of `intent` publishes while it stands in `zone`, whose
-/// encounter table `table` gives when asked: `game_core::countdown_hint` of the
+/// encounters `encounters` gives when asked: `game_core::countdown_hint` of the
 /// `encounter_budget` row that last counted an input of this character, `None` with no such
 /// row (an NPC, a player with no countdown yet, a character that has not moved since it
 /// joined). While the countdown of the latest step waits (`EffectKind::Encounter`) the hint is
@@ -1007,7 +1010,7 @@ fn published_hint<'a>(
     ctx: &ReducerContext,
     intent: &MoveIntent,
     zone: u32,
-    table: impl FnOnce() -> Option<&'a EncounterTable>,
+    encounters: impl FnOnce() -> &'a ZoneEncounters,
 ) -> Option<EncounterHint> {
     let row = ctx
         .db
@@ -1015,8 +1018,8 @@ fn published_hint<'a>(
         .seen_entity_id()
         .filter(intent.entity_id)
         .next()?;
-    let table = table();
-    let reveal = encounter_reveal(table);
+    let encounters = encounters();
+    let reveal = encounter_reveal(&encounters.rates);
     let mut countdown = Countdown {
         budget: row.budget,
         grace: row.grace,
@@ -1033,7 +1036,7 @@ fn published_hint<'a>(
             .identity()
             .find(row.identity)
             .map_or(row.seen_lead_level, |p| p.lead_level);
-        let cost = latest_step_cost(intent, table, lead_level);
+        let cost = latest_step_cost(intent, encounters, lead_level);
         let relatched = (row.seen_zone, row.seen_lead_level) != (zone, lead_level);
         countdown = countdown_step(countdown, cost, relatched, reveal, || row.armed).next;
     }
@@ -1425,7 +1428,7 @@ impl RateLimiter {
 /// of drifting apart.
 const ENCOUNTER_ERR_WINDOW_MS: i64 = 5000;
 
-/// Gates `encounter_table_error` logging (a failed `table_from_encounter_row`).
+/// Gates `encounter_table_error` logging (a failed `zone_encounters_from_row`).
 static ENCOUNTER_TABLE_ERR_LIMITER: RateLimiter = RateLimiter::new();
 
 /// Gates `wild_start_error` logging. Asked only for a fault of the wild start (a
@@ -1504,13 +1507,10 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
             return Ok(()); // logged no-op: a content failure must not abort the tick
         }
     };
-    // The zone's encounter table, read at most once a tick, by the first hint that needs it.
-    let zone_table_cell = std::cell::OnceCell::new();
-    let zone_table = || {
-        zone_table_cell
-            .get_or_init(|| zone_encounter_table(ctx, zone, now.0))
-            .as_ref()
-    };
+    // The zone's encounters, read for the hints at most once a tick, by the first hint that
+    // needs them.
+    let hint_encounters_cell = std::cell::OnceCell::new();
+    let hint_encounters = || hint_encounters_cell.get_or_init(|| zone_encounters(ctx, zone, now.0));
     for (id, intent) in chars {
         let Some(mut row) = ctx.db.character().entity_id().find(id) else {
             continue;
@@ -1569,7 +1569,7 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
                 }
             }
         }
-        let hint = published_hint(ctx, &intent, zone, zone_table);
+        let hint = published_hint(ctx, &intent, zone, hint_encounters);
         publish_walk(ctx, row, &intent, hint, now.0);
     }
 
@@ -1648,7 +1648,7 @@ pub fn movement_tick(ctx: &ReducerContext, sched: MovementTickSchedule) -> Resul
 }
 
 /// The encounter countdown of one accepted input of a player (`game_core::countdown_step`
-/// on the player's `encounter_budget` row). `reads` are the player and the encounter table of
+/// on the player's `encounter_budget` row). `reads` are the player and the encounters of
 /// `zone`, the zone the character `entity_id` is in once the input is applied; `cost` is the
 /// encounter budget the input costs. Returns whether a wild battle started.
 ///
@@ -1674,7 +1674,7 @@ fn count_down(
     cost: u32,
     now: i64,
 ) -> bool {
-    let StepReads { player, table } = reads;
+    let StepReads { player, encounters } = reads;
     let me = player.identity;
     let stored = ctx.db.encounter_budget().identity().find(me);
     let seen = (entity_id, zone, player.lead_level);
@@ -1703,7 +1703,7 @@ fn count_down(
         before,
         cost,
         relatched,
-        encounter_reveal(table.as_ref()),
+        encounter_reveal(&encounters.rates),
         || match wild_preflight(ctx, me) {
             Ok(party) => {
                 prepared = Some(party);
