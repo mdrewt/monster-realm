@@ -40,7 +40,7 @@ fn pt_d3_3_no_encounterless_player_level() {
         let level = Level::new(lvl).expect("level in [1,100]");
         let covered = encounters
             .iter()
-            .any(|table| roll_encounter(table, 0, level).is_some());
+            .any(|table| roll_encounter(&table.entries, 0, level).is_some());
         assert!(
             covered,
             "pt-d3-3: player level {lvl} has NO table that yields a spawn via \

@@ -3968,6 +3968,137 @@ mod nh {
         );
     }
 
+    /// A zone whose encounter row holds one entry with a level `Level::new` refuses, beside an
+    /// entry good for every level, has no encounters at all: an armed walker's owed step onto
+    /// grass is published, starts no battle, leaves its budget row as it was and publishes no
+    /// hint, and the refusal is logged once with the text `Level::new` refuses with. Two
+    /// well-formed rows show what each half of that row would do to the same walker: the good
+    /// entry alone starts a battle, and the rate alone (its one band above the lead) publishes
+    /// the hint.
+    ///
+    /// kills: a refused row that keeps its rates (the hint is published); one that keeps its good
+    /// entries with its rates, or has its bad level read as a legal one (a battle starts).
+    #[test]
+    fn a_row_with_a_refused_level_costs_nothing_and_reveals_nothing() {
+        use crate::schema::{EncounterEntryRow, EncounterRow};
+        log::set_logger(&MV_LOGS).expect("no logger installed in this test process (nextest)");
+        log::set_max_level(log::LevelFilter::Info);
+        let entry = |min_level: u8| EncounterEntryRow {
+            species_id: 1,
+            weight: 1,
+            min_level,
+            max_level: 100,
+        };
+        let row = |entries: Vec<EncounterEntryRow>| EncounterRow {
+            entries,
+            ..bt16_always()
+        };
+        let (start, dir) = bt16_approach(true);
+        let to = start.step(dir);
+        // One tick of an armed walker owing its step onto grass: the battles started, whether its
+        // budget row is unchanged, and its published hint.
+        let walk = |label: &str, table: EncounterRow| {
+            let fx = fixture();
+            let w = bt16_world(&fx, table);
+            bt16_walker(&w, start, dir, vec![bt16_lead()]);
+            bt16_arm(&fx, &w, a(), 0);
+            let armed = tt::row_set(&bt16_budgets(&fx).rows());
+            bt16_tick(&fx, T0);
+            assert_eq!(
+                bt16_walker_at(&w),
+                (to.x, to.y),
+                "{label}: the step onto grass was published"
+            );
+            (
+                walker_anchors(&w),
+                tt::row_set(&bt16_budgets(&fx).rows()) == armed,
+                char_row(&w, 1).encounter_hint,
+            )
+        };
+
+        let (battles, unspent, _) = walk("the good entry alone", row(vec![entry(1)]));
+        assert_eq!(
+            (battles, unspent),
+            (1, false),
+            "control: the good entry alone spends the budget and starts a battle"
+        );
+        let above_the_lead = bt16_lead().level + 1;
+        let revealed = Some(game_core::EncounterHint { left: 1, grace: 0 });
+        assert_eq!(
+            walk("a band above the lead", row(vec![entry(above_the_lead)])),
+            (0, true, revealed),
+            "control: the rate alone costs nothing and reveals the armed budget of 1"
+        );
+        assert_eq!(
+            mv_lines("encounter_table_error"),
+            Vec::<(String, String)>::new(),
+            "control: a well-formed row logs nothing"
+        );
+
+        assert_eq!(
+            walk("a refused level", row(vec![entry(1), entry(0)])),
+            (0, true, None),
+            "the refused row starts no battle, costs nothing and reveals nothing"
+        );
+        let refusal = game_core::Level::new(0).expect_err("level 0 is refused");
+        let lines = mv_lines("encounter_table_error");
+        assert_eq!(lines.len(), 1, "the refusal is logged once: {lines:?}");
+        assert!(
+            lines[0].1.contains("\"zone\":0,")
+                && lines[0].1.contains(&format!("\"reason\":\"{refusal}\"")),
+            "the line names zone 0 and carries the refusal {refusal}: {}",
+            lines[0].1
+        );
+    }
+
+    /// One tick reads its zone's malformed encounter row once, however many characters ask for
+    /// it: with two armed players in the zone that owe no countdown, a tick logs one refusal, and
+    /// a tick past the limiter's window logs another with nothing suppressed between them. Under
+    /// a well-formed row in the same world both characters publish their hint, so both ask.
+    ///
+    /// kills: the row read once per character (the second line counts a suppressed refusal).
+    #[test]
+    fn a_tick_reads_a_malformed_row_once_for_all_its_characters() {
+        log::set_logger(&MV_LOGS).expect("no logger installed in this test process (nextest)");
+        log::set_max_level(log::LevelFilter::Info);
+        let (stand, _) = bt16_approach(false);
+        let fx = fixture();
+        let w = bt16_world(
+            &fx,
+            crate::schema::EncounterRow {
+                kind_rates: vec![1000, 1000, 1000, 1000],
+                ..bt16_always()
+            },
+        );
+        for (who, entity_id) in [(a(), 1), (b(), 2)] {
+            walker_owing(&w, who, entity_id, stand, None, 0);
+            bt16_arm(&fx, &w, who, 0);
+        }
+        let hints = || [1, 2].map(|id| char_row(&w, id).encounter_hint);
+
+        for (tick, now) in [(1, T0), (2, T0 + 5_001)] {
+            bt16_tick(&fx, now);
+            assert_eq!(hints(), [None, None], "tick {tick}: nothing is revealed");
+            let lines = mv_lines("encounter_table_error");
+            assert_eq!(lines.len(), tick, "one line a tick: {lines:?}");
+            let line = &lines[tick - 1].1;
+            assert!(
+                line.contains("\"zone\":0,") && line.contains("\"suppressed\":0}"),
+                "tick {tick}: the row was refused once since the last line: {line}"
+            );
+        }
+
+        assert_eq!(w.encounters.remove(0), 1, "the malformed row is replaced");
+        w.encounters.seed(&bt16_always());
+        bt16_tick(&fx, T0 + 10_002);
+        let armed = Some(game_core::EncounterHint { left: 1, grace: 0 });
+        assert_eq!(
+            hints(),
+            [armed, armed],
+            "control: both characters ask for the zone's encounters"
+        );
+    }
+
     /// NPC wander runs on the SERVER tick counter `now / STEP_MS`, gated by the
     /// game-core cadence (QF5.2): for a run of tick times, a wandering NPC at home
     /// ends each tick exactly where `npc_step_due(NPC, tick)`, `game_core::npc_decide`
@@ -13521,8 +13652,9 @@ mod nh {
 
         /// REVEAL of a zone whose encounter row is `row`.
         fn reveal_of(row: &EncounterRow) -> u32 {
-            let table = crate::marshal::table_from_encounter_row(row).expect("a well-formed row");
-            game_core::encounter_reveal(Some(&table))
+            let encounters =
+                crate::marshal::zone_encounters_from_row(row).expect("a well-formed row");
+            game_core::encounter_reveal(&encounters.rates)
         }
 
         struct Cd<'a> {

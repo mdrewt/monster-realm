@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::PARTY_SLOT_NONE;
+use game_core::taming::types::rate_of;
 use game_core::{roll_starter, ActionState, Affinity, Direction, EVs, StatBlock};
 
 fn row() -> Character {
@@ -593,15 +594,15 @@ fn encounter_rows_from_table_without_a_grass_rate_writes_0() {
     assert_eq!(encounter_rows_from_table(&table).kind_rates, vec![0, 0, 0]);
 }
 
-/// A one-slot row reads back as a table listing exactly one rate: Grass at the row's slot.
+/// A one-slot row reads back listing exactly one rate: Grass at the row's slot.
 #[test]
-fn table_from_encounter_row_lists_grass_at_the_row_rate() {
+fn zone_encounters_from_row_lists_grass_at_the_row_rate() {
     let mut row = encounter_rows_from_table(&m8b_test_encounter_table());
     for rate in [0u16, 1, 150, 999] {
         row.kind_rates = vec![rate];
-        let table = table_from_encounter_row(&row).expect("valid levels rebuild");
+        let back = zone_encounters_from_row(&row).expect("valid levels rebuild");
         assert_eq!(
-            table.rates,
+            back.rates,
             vec![KindRate {
                 kind: EncounterKind::Grass,
                 rate,
@@ -610,8 +611,8 @@ fn table_from_encounter_row_lists_grass_at_the_row_rate() {
     }
 }
 
-/// Every shipped encounter table means the same after table -> row -> table: the
-/// zone, the entries, the rate of every kind it lists, and its Grass rate.
+/// Every shipped encounter table's row reads back with the table's entries, the rate of
+/// every kind it lists, and its Grass rate.
 #[test]
 fn every_shipped_encounter_table_round_trips_through_its_row() {
     let tables = game_core::load_encounters().expect("shipped encounters parse");
@@ -621,13 +622,12 @@ fn every_shipped_encounter_table_round_trips_through_its_row() {
         "the shipped registry lists a rate above 0"
     );
     for table in &tables {
-        let back = table_from_encounter_row(&encounter_rows_from_table(table))
+        let back = zone_encounters_from_row(&encounter_rows_from_table(table))
             .expect("shipped levels rebuild");
-        assert_eq!(back.zone_id, table.zone_id);
         assert_eq!(back.entries, table.entries, "zone {}", table.zone_id);
         for listed in &table.rates {
             assert_eq!(
-                back.rate_of(listed.kind),
+                rate_of(&back.rates, listed.kind),
                 listed.rate,
                 "zone {} kind {:?}",
                 table.zone_id,
@@ -635,7 +635,7 @@ fn every_shipped_encounter_table_round_trips_through_its_row() {
             );
         }
         assert_eq!(
-            back.rate_of(EncounterKind::Grass),
+            rate_of(&back.rates, EncounterKind::Grass),
             table.rate_of(EncounterKind::Grass),
             "zone {}",
             table.zone_id
@@ -664,8 +664,8 @@ fn slot_of(kind: EncounterKind) -> Option<usize> {
 
 /// The rate a row reads back as for each of `EVERY_KIND`, in that order.
 fn read_back(row: &EncounterRow) -> [u16; 4] {
-    let table = table_from_encounter_row(row).expect("a well-formed row reads back");
-    EVERY_KIND.map(|k| table.rate_of(k))
+    let back = zone_encounters_from_row(row).expect("a well-formed row reads back");
+    EVERY_KIND.map(|k| rate_of(&back.rates, k))
 }
 
 /// A row in zone `zone_id` holding `kind_rates` and one in-range entry.
@@ -719,8 +719,8 @@ fn a_table_rating_every_kind_marshals_into_one_per_kind_field_wr261204r_1() {
 
 /// Every shipped table marshals into a row of one slot per rated kind holding the content's
 /// rate, and reads back with every kind (`None` included) at the content's rate, every listed
-/// pair at its rate, and the content's zone and entries. The registry rates Water and Sand
-/// somewhere, and zone 0's row is `[200, 0, 0]`.
+/// pair at its rate, and the content's entries. The registry rates Water and Sand somewhere,
+/// and zone 0's row is `[200, 0, 0]`.
 ///
 /// kills: a Water or Sand rate dropped on the way into the row or back out; a row of the wrong
 /// length; a shipped zone whose rates land in another kind's slot.
@@ -761,24 +761,23 @@ fn every_shipped_table_stores_and_reads_back_every_kind_rate_wr261204r_3() {
                 );
             }
         }
-        let back = table_from_encounter_row(&row)
+        let back = zone_encounters_from_row(&row)
             .unwrap_or_else(|e| panic!("zone {z}: the row reads back: {e}"));
         for kind in EVERY_KIND {
             assert_eq!(
-                back.rate_of(kind),
+                rate_of(&back.rates, kind),
                 t.rate_of(kind),
                 "zone {z}: {kind:?} reads back at the content's rate"
             );
         }
         for listed in &t.rates {
             assert_eq!(
-                back.rate_of(listed.kind),
+                rate_of(&back.rates, listed.kind),
                 listed.rate,
                 "zone {z}: the listed {:?}",
                 listed.kind
             );
         }
-        assert_eq!(back.zone_id, z);
         assert_eq!(back.entries, t.entries, "zone {z}");
     }
 }
@@ -810,10 +809,34 @@ fn water_and_sand_each_have_their_own_slot_wr261204r_3() {
 /// name the zone.
 #[test]
 fn a_row_with_more_slots_than_kinds_is_refused_naming_its_zone_wr261204r_3() {
-    let err = table_from_encounter_row(&rated_row(7141, vec![1, 2, 3, 4]))
+    let err = zone_encounters_from_row(&rated_row(7141, vec![1, 2, 3, 4]))
         .expect_err("a four-slot row is refused");
     assert!(err.contains("7141"), "the refusal names zone 7141: {err}");
     assert_eq!(read_back(&rated_row(7, vec![1, 2, 3])), [0, 1, 2, 3]);
+}
+
+/// A row whose second entry has a level `Level::new` refuses, at either end of its band, is
+/// refused with the text of that refusal; the same row without that entry reads back.
+///
+/// kills: a refused level skipped or clamped, on either end of the band.
+#[test]
+fn a_row_with_a_refused_level_is_refused_whole() {
+    for (min_level, max_level, refused) in [(0, 7, 0), (3, 101, 101)] {
+        let mut row = rated_row(7, vec![1, 2, 3]);
+        row.entries.push(EncounterEntryRow {
+            species_id: 2,
+            weight: 1,
+            min_level,
+            max_level,
+        });
+        assert_eq!(
+            zone_encounters_from_row(&row).expect_err("a refused level refuses the row"),
+            game_core::Level::new(refused).expect_err("a level out of range"),
+            "band {min_level}..={max_level}"
+        );
+        row.entries.pop();
+        assert_eq!(read_back(&row), [0, 1, 2, 3]);
+    }
 }
 
 /// A row shorter than the kind list reads back with the missing kinds at 0: no slots gives
@@ -828,16 +851,14 @@ fn a_short_row_reads_back_with_its_missing_kinds_at_0_wr261204r_3() {
     assert_eq!(read_back(&rated_row(3, vec![150, 100])), [0, 150, 100, 0]);
 }
 
-/// A stored rate of 1000 reads back as 1000 in its slot, and the zone and entries come back.
+/// A stored rate of 1000 reads back as 1000 in its slot, and the entries come back.
 ///
-/// kills: a stored rate clamped below 1000 on the way back; zone or entries dropped by the
-/// read-back.
+/// kills: a stored rate clamped below 1000 on the way back; entries dropped by the read-back.
 #[test]
 fn a_stored_rate_of_1000_reads_back_as_1000_wr261204r_3() {
     let row = rated_row(5, vec![1000, 0, 1000]);
     assert_eq!(read_back(&row), [0, 1000, 0, 1000]);
-    let back = table_from_encounter_row(&row).expect("a well-formed row reads back");
-    assert_eq!(back.zone_id, 5);
+    let back = zone_encounters_from_row(&row).expect("a well-formed row reads back");
     assert_eq!(
         back.entries,
         vec![game_core::EncounterEntry {

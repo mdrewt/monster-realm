@@ -424,7 +424,7 @@ pub fn attempt_recruit(chance: u16, roll: u32) -> bool {
 #[cfg(test)]
 mod m8_7c_tests {
     use super::*;
-    use crate::taming::types::{EncounterEntry, EncounterTable, KindRate};
+    use crate::taming::types::EncounterEntry;
 
     /// Helper: construct a Level(1) without repeating the expect string.
     fn lvl1() -> Level {
@@ -462,21 +462,12 @@ mod m8_7c_tests {
             })
             .collect();
 
-        let table = EncounterTable {
-            zone_id: 99,
-            rates: vec![KindRate {
-                kind: EncounterKind::Grass,
-                rate: 1000,
-            }],
-            entries,
-        };
-
         // roll=0 is deterministic; any roll works since all weights are u16::MAX.
         // A correct checked fold detects the overflow and returns None.
         // An unchecked .sum() panics in debug or wraps+selects a wrong species in
         // release — the assert below catches the release-mode wrong-Some case.
         assert_eq!(
-            roll_encounter(&table, 0, lvl1()),
+            roll_encounter(&entries, 0, lvl1()),
             None,
             "TEETH: weight sum overflowing u32 must yield None, not a wrapped/garbage species"
         );
@@ -509,20 +500,11 @@ mod m8_7c_tests {
             })
             .collect();
 
-        let table = EncounterTable {
-            zone_id: 98,
-            rates: vec![KindRate {
-                kind: EncounterKind::Grass,
-                rate: 1000,
-            }],
-            entries,
-        };
-
         // roll=0 is deterministic; total_weight = u32::MAX, target = 0 % u32::MAX = 0,
         // so the first entry (species_id=0) is selected. Assert the exact species
         // (stronger than is_some): kills both a false-None and a wrong-Some mutant.
         assert_eq!(
-            roll_encounter(&table, 0, lvl1()),
+            roll_encounter(&entries, 0, lvl1()),
             Some(0),
             "weight sum == u32::MAX (no overflow) must still select the first species"
         );
@@ -609,18 +591,11 @@ mod m8_7c_tests {
             min_level: lvl1(),
             max_level: lvl1(),
         };
-        let table = EncounterTable {
-            zone_id: 0,
-            rates: vec![KindRate {
-                kind: EncounterKind::Grass,
-                rate: 100,
-            }],
-            entries: vec![entry(101), entry(202), entry(303)],
-        };
-        assert_eq!(roll_encounter(&table, 0, lvl1()), Some(101));
-        assert_eq!(roll_encounter(&table, 1, lvl1()), Some(202));
-        assert_eq!(roll_encounter(&table, 2, lvl1()), Some(303));
+        let entries = [entry(101), entry(202), entry(303)];
+        assert_eq!(roll_encounter(&entries, 0, lvl1()), Some(101));
+        assert_eq!(roll_encounter(&entries, 1, lvl1()), Some(202));
+        assert_eq!(roll_encounter(&entries, 2, lvl1()), Some(303));
         // Wrap-around: roll % total_weight
-        assert_eq!(roll_encounter(&table, 4, lvl1()), Some(202));
+        assert_eq!(roll_encounter(&entries, 4, lvl1()), Some(202));
     }
 }
