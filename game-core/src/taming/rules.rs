@@ -430,7 +430,6 @@ pub fn attempt_recruit(chance: u16, roll: u32) -> bool {
 #[cfg(test)]
 mod m8_7c_tests {
     use super::*;
-    use crate::taming::types::EncounterEntry;
 
     /// Helper: construct a Level(1) without repeating the expect string.
     fn lvl1() -> Level {
