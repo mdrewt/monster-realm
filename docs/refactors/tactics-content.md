@@ -182,18 +182,18 @@ the statements of sections 1.2 to 1.5:
 
   The fifth, `resolve_encounter`, rolled a step's encounter behind a per-mille gate,
   `encounter_triggers`. No production code called either, and both are gone (section 3.4).
-- `encounter_step_cost` and `encounter_reveal` take an `Option`, and each returns 0 for `None` and
-  for a table with no rates and no entries.
+- At that commit `encounter_step_cost` and `encounter_reveal` took an `Option`, and each returned 0
+  for `None` and for a table with no rates and no entries.
 - The client prices a step by the same rule. `predicted_stop`, `stop_owed` and `stop_bound` replay
   it over an `EncounterContent`, which borrows every zone's tile map and the embedded encounter
   tables. `client-wasm` exports the three, and `sim-harness/src/bin/parity_vectors.rs` calls them
   to write the native side of the parity vectors.
-- Production code builds an `EncounterTable` at one site, `marshal.rs` `table_from_encounter_row`,
-  for `movement.rs` `zone_encounter_table`. A zone with no row gives `None`; so does a zone whose
-  row is malformed (more rates than there are kinds, or a level that `Level::new` refuses), which
-  is logged as `encounter_table_error`.
+- Production code built an `EncounterTable` at one site at that commit, `marshal.rs`
+  `table_from_encounter_row`, for `movement.rs` `zone_encounter_table`. A zone with no row gave
+  `None`; so did a zone whose row was malformed (more rates than there are kinds, or a level that
+  `Level::new` refuses), which was logged as `encounter_table_error`.
 - The wild start is `start_wild_prepared`. It reads the zone's `TacticsZoneDef` and passes
-  `resolve_spawn` the registry's table; it builds none. `start_wild_tactical` is a test's way in.
+  `resolve_spawn` the entries of the registry's table; it builds none. `start_wild_tactical` is a test's way in.
 
 ## 2. The alternatives
 
