@@ -193,7 +193,8 @@ the statements of sections 1.2 to 1.5:
   `None`; so did a zone whose row was malformed (more rates than there are kinds, or a level that
   `Level::new` refuses), which was logged as `encounter_table_error`.
 - The wild start is `start_wild_prepared`. It reads the zone's `TacticsZoneDef` and passes
-  `resolve_spawn` the entries of the registry's table; it builds none. `start_wild_tactical` is a test's way in.
+  `resolve_spawn` the entries of the registry's table; it builds none. `start_wild_tactical` is a
+  test's way in.
 
 ## 2. The alternatives
 
