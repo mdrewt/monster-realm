@@ -226,7 +226,9 @@ function worldTicketIssuer() {
   }
   // The page posts to the text it was built with, so that text must be the origin itself.
   if (issuer !== origin && issuer !== `${origin}/`) {
-    refuse(`VITE_MR_WORLD_TICKET_ISSUER must be written as the origin the page posts to, ${origin}`);
+    refuse(
+      `VITE_MR_WORLD_TICKET_ISSUER must be written as the origin the page posts to, ${origin}`,
+    );
   }
   return origin;
 }
