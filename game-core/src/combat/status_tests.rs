@@ -403,15 +403,16 @@ pub mod applying_skills_and_cure_items {
     /// of defaulting to None, breaking all existing skill content.
     #[test]
     fn skill_def_applies_status_field_defaults_to_none() {
-        // Hand-crafted RON that intentionally omits `applies_status` — this is what
-        // all existing skill RON files look like before M14e.
+        // Hand-crafted RON that intentionally omits `applies_status` and carries every
+        // required field, `tactics` included, as a shipped skill that applies no status does.
         let old_skill_ron = r#"(
         id: 1,
         name: "Ember",
         affinity: Fire,
         power: 40,
         accuracy: 100,
-        pp: 25
+        pp: 25,
+        tactics: (tier: Light, range_min: 1, range_max: 1, origin: TargetUnit, shape: Single, radius: 0, ff_filter: Enemies)
     )"#;
 
         let skill: SkillDef = ron::from_str(old_skill_ron).expect(
@@ -450,7 +451,8 @@ pub mod applying_skills_and_cure_items {
         power: 55,
         accuracy: 85,
         pp: 15,
-        applies_status: Some(Burn)
+        applies_status: Some(Burn),
+        tactics: (tier: Light, range_min: 1, range_max: 1, origin: TargetUnit, shape: Single, radius: 0, ff_filter: Enemies)
     )"#;
 
         let skill: SkillDef = ron::from_str(ron_str)

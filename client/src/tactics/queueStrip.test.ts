@@ -779,7 +779,7 @@ describe('queueStrip over the real rules (plan REV 6.1 C14)', () => {
       lance === undefined
         ? null
         : [lance.tier, lance.geometry.origin, lance.geometry.range_min, lance.geometry.range_max],
-      'fixture: skill 43 is a Heavy TargetUnit lance of range 1..2 (tactics_skills/000-core.ron:15)',
+      'fixture: skill 43 is a Heavy TargetUnit lance of range 1..2 (skills/070-wave3.ron id=43)',
     ).toEqual(['Heavy', 'TargetUnit', 1, 2]);
     const near = r.targets(act, 1, 43, c(2, 1));
     expect(

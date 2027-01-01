@@ -29,12 +29,11 @@
 
 use game_core::tactics::{
     build_kits, damage_pipeline, disengage_taxed, draw_rolls, guard_granted, is_exhausted,
-    load_battle_maps, load_tactics_skills, load_tactics_species, load_tactics_tuning, plan_cost,
-    recruit_odds, resolve_attack, spend, target_set, validate_at_pop, BattleKind, BattleMapEntry,
-    BoardUnit, Cell, Entry, FfFilter, MoveAction, MoveClass, Origin, QueuedAction, RecruitOdds,
-    RollPair, Shape, Side, SkillGeometry, SkillTactics, SpeciesTactics, Stance, TacticalEvent,
-    TacticalState, TacticalUnit, TacticsTuning, Terrain, Tier, TurnBudget, TurnEndCause, UnitKit,
-    UnitState,
+    load_battle_maps, load_tactics_species, load_tactics_tuning, plan_cost, recruit_odds,
+    resolve_attack, spend, target_set, validate_at_pop, BattleKind, BattleMapEntry, BoardUnit,
+    Cell, Entry, FfFilter, MoveAction, MoveClass, Origin, QueuedAction, RecruitOdds, RollPair,
+    Shape, Side, SkillGeometry, SkillTactics, SpeciesTactics, Stance, TacticalEvent, TacticalState,
+    TacticalUnit, TacticsTuning, Terrain, Tier, TurnBudget, TurnEndCause, UnitKit, UnitState,
 };
 // The wild planner, named apart from `super::plan_of` and the economy's `plan_cost`.
 use game_core::tactics::plan as wild_plan;
@@ -62,9 +61,8 @@ struct Live {
 fn live() -> Live {
     let species = load_species().expect("species RON");
     let skills = load_skills().expect("skills RON");
-    let tskills = load_tactics_skills().expect("tactics_skills RON");
     let tspecies = load_tactics_species().expect("tactics_species RON");
-    let kits = build_kits(&species, &skills, &tskills, &tspecies).expect("live build_kits");
+    let kits = build_kits(&species, &skills, &tspecies).expect("live build_kits");
     let maps = load_battle_maps().expect("battle_maps RON");
     Live {
         species,
@@ -516,33 +514,28 @@ fn bt11_content_loads() {
 
 /// The row join is the server's `unit_of_row` for EVERY content species, and species 1 (Flameling,
 /// species/000-core.ron:3-10; tactics_species/000-core.ron:12) carries content skills 1 (Ember,
-/// skills/000-core.ron:6 + tactics_skills/000-core.ron:17) and 2 (Fire Fang, :7 + :8) with its
-/// species base speed 65 — while level and stats come from the ROW.
+/// skills/000-core.ron id=1) and 2 (Fire Fang, skills/000-core.ron id=2) with its species base
+/// speed 65 — while level and stats come from the ROW.
 ///
 /// WRONG IMPL KILLED: level/stats taken from the species base stats; base_speed from the row's
 /// levelled speed; the class from anything but the tactics row; the kit in another order
-/// (heavy first); a skill with the sidecar geometry but defaulted power/accuracy; any copied row
+/// (heavy first); a skill with its own geometry but defaulted power/accuracy; any copied row
 /// field dropped or swapped (status, budget, guard, first_stand, state); an unknown species joined
 /// to a default kit.
 #[test]
 fn bt11_unit_join() {
     let l = live();
     let skills = load_skills().expect("skills RON");
-    let tskills = load_tactics_skills().expect("tactics_skills RON");
     let joined = |id: u32| -> SkillTactics {
         let def = skills.iter().find(|s| s.id == id).expect("a skill row");
-        let sidecar = tskills
-            .iter()
-            .find(|s| s.skill_id == id)
-            .expect("a tactics_skills row");
         SkillTactics {
             skill_id: id,
-            tier: sidecar.tier,
+            tier: def.tactics.tier,
             affinity: def.affinity,
             power: def.power,
             accuracy: def.accuracy,
             applies_status: def.applies_status,
-            geometry: sidecar.geometry(),
+            geometry: def.tactics.geometry(),
         }
     };
     let flameling = l.species.iter().find(|s| s.id == 1).expect("species 1");
@@ -1323,7 +1316,7 @@ fn bt11_outputs_sorted() {
 
 /// Danger is the A4 probe sweep: one list per CONSCIOUS enemy of the viewer in `(side, slot)`
 /// order (a fainted enemy has none, a sleeping one still threatens), and a species-42 enemy (kit
-/// 42 = the Caster-origin Burst r1, tactics_skills/000-core.ron:22) threatens the four neighbours
+/// 42 = the Caster-origin Burst r1, skills/070-wave3.ron id=42) threatens the four neighbours
 /// of every tile it can stand on — EMPTY tiles included, which an aim-at-a-unit search never
 /// finds.
 ///

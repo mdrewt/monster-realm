@@ -8999,10 +8999,8 @@ fn unit_kit_of_a_content_species_equals_the_game_core_join() {
     let content = super::content().expect("tactics content loads");
     let species = game_core::load_species().expect("species RON");
     let skills = game_core::load_skills().expect("skills RON");
-    let tskills = game_core::tactics::load_tactics_skills().expect("tactics_skills RON");
     let tspecies = load_tactics_species().expect("tactics_species RON");
-    let kits = game_core::tactics::build_kits(&species, &skills, &tskills, &tspecies)
-        .expect("the live join");
+    let kits = game_core::tactics::build_kits(&species, &skills, &tspecies).expect("the live join");
     assert!(
         kits.len() >= 20,
         "ANTI-VACUITY: the whole kit roster, got {}",

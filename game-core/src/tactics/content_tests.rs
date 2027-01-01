@@ -2,9 +2,9 @@
 //! criteria, the frozen API in `content.rs` and the plan's geometry assignment.
 //!
 //! Two kinds of test live here:
-//! - LIVE: the embedded RON registries (`tactics_skills/`, `tactics_species/`, `tactics_items/`,
-//!   `tactics_zones/`, `battle_maps/`, `tactics_tuning.ron`) joined with the carried registries —
-//!   exact values, not shapes;
+//! - LIVE: the embedded RON registries (`tactics_species/`, `tactics_items/`, `tactics_zones/`,
+//!   `battle_maps/`, `tactics_tuning.ron`) joined with the carried registries, where a `skills/` row
+//!   holds its own `tactics` block — exact values, not shapes;
 //! - FIXTURE: tiny hand-built registries that isolate ONE rejection (each `TacticsContentError`
 //!   variant with its offending id) and the documented check ORDER.
 //!
@@ -15,7 +15,7 @@
 //!   L50  (k = 22): P20 -> 440/50 + 2 = 10   P65 -> 1430/50 + 2 = 30
 //!   L100 (k = 42): P20 -> 840/50 + 2 = 18   P65 -> 2730/50 + 2 = 56
 //!
-//! Test names end in the criterion tag `_bt6_N`.
+//! Some test names end in a criterion tag; the rest carry none.
 
 use std::collections::BTreeSet;
 
@@ -56,14 +56,13 @@ fn band(min: u8, max: u8) -> SkillGeometry {
     geom(min, max, Shape::Single, 0)
 }
 
-/// A `tactics_skills` row with a plain single-target band.
-fn row(skill_id: u32, tier: Tier, min: u8, max: u8) -> TacticsSkillDef {
-    row_geom(skill_id, tier, band(min, max))
+/// A skill's `tactics` block with a plain single-target band.
+fn row(tier: Tier, min: u8, max: u8) -> TacticsSkillDef {
+    row_geom(tier, band(min, max))
 }
 
-fn row_geom(skill_id: u32, tier: Tier, g: SkillGeometry) -> TacticsSkillDef {
+fn row_geom(tier: Tier, g: SkillGeometry) -> TacticsSkillDef {
     TacticsSkillDef {
-        skill_id,
         tier,
         range_min: g.range_min,
         range_max: g.range_max,
@@ -74,8 +73,22 @@ fn row_geom(skill_id: u32, tier: Tier, g: SkillGeometry) -> TacticsSkillDef {
     }
 }
 
-fn sk(id: u32, power: u16, accuracy: u8, affinity: Affinity) -> SkillDef {
-    fixtures::skill(id, affinity, power, accuracy)
+/// A block the geometry check refuses: `Single` takes no radius.
+fn bad_row() -> TacticsSkillDef {
+    row_geom(Tier::Light, geom(1, 1, Shape::Single, 1))
+}
+
+fn skill_with(
+    id: u32,
+    power: u16,
+    accuracy: u8,
+    affinity: Affinity,
+    tactics: TacticsSkillDef,
+) -> SkillDef {
+    SkillDef {
+        tactics,
+        ..fixtures::skill(id, affinity, power, accuracy)
+    }
 }
 
 fn species(id: u32, speed: u16) -> Species {
@@ -185,26 +198,31 @@ fn mentry(id: u32, pvp: bool, map: BattleMapDef) -> BattleMapEntry {
     }
 }
 
-/// The skill-only registries for the BT6.1 fixtures (no species, so only the skill sidecar runs).
-fn build_skills_only(
-    skills: &[SkillDef],
-    tskills: &[TacticsSkillDef],
+/// `build_kits` with no species, so only the checks of each skill's `tactics` block run.
+fn build_skills_only(skills: &[SkillDef]) -> Result<Vec<SpeciesTactics>, TacticsContentError> {
+    build_kits(&[], skills, &[])
+}
+
+/// [`build_skills_only`] on one skill with this `tactics` block.
+fn build_one_skill(
+    id: u32,
+    tactics: TacticsSkillDef,
 ) -> Result<Vec<SpeciesTactics>, TacticsContentError> {
-    build_kits(&[], skills, tskills, &[])
+    build_skills_only(&[skill_with(id, 20, 100, Affinity::Fire, tactics)])
 }
 
 /// Skills 1 (Light, Fire, power 20, acc 100, Poison) and 2 (Heavy, Water, power 70, acc 95).
 /// 70 is the smallest Heavy power with heavy > 2 x light at every level 5..=100 (65 fails at L8).
-fn base_skills() -> Vec<SkillDef> {
-    let mut light = sk(1, 20, 100, Affinity::Fire);
-    light.applies_status = Some(StatusKind::Poison);
-    vec![light, sk(2, 70, 95, Affinity::Water)]
-}
-
 /// Light = r1..2 Single (lance), Heavy = r2..3 Single: distinct bands, a melee skill, and
 /// `LongRangeMin`-clean (max 3 has min 2).
-fn base_tskills() -> Vec<TacticsSkillDef> {
-    vec![row(1, Tier::Light, 1, 2), row(2, Tier::Heavy, 2, 3)]
+fn base_skills() -> Vec<SkillDef> {
+    vec![
+        SkillDef {
+            applies_status: Some(StatusKind::Poison),
+            ..skill_with(1, 20, 100, Affinity::Fire, row(Tier::Light, 1, 2))
+        },
+        skill_with(2, 70, 95, Affinity::Water, row(Tier::Heavy, 2, 3)),
+    ]
 }
 
 // ---------------------------------------------------------------------------
@@ -216,7 +234,6 @@ struct Live {
     skills: Vec<SkillDef>,
     items: Vec<ItemDef>,
     zones: Vec<ZoneDef>,
-    tskills: Vec<TacticsSkillDef>,
     tspecies: Vec<TacticsSpeciesDef>,
     titems: Vec<TacticsItemDef>,
     tzones: Vec<TacticsZoneDef>,
@@ -230,7 +247,6 @@ fn live() -> Live {
         skills: load_skills().expect("skills RON"),
         items: load_items().expect("items RON"),
         zones: load_zones().expect("zones RON"),
-        tskills: load_tactics_skills().expect("tactics_skills RON"),
         tspecies: load_tactics_species().expect("tactics_species RON"),
         titems: load_tactics_items().expect("tactics_items RON"),
         tzones: load_tactics_zones().expect("tactics_zones RON"),
@@ -240,7 +256,7 @@ fn live() -> Live {
 }
 
 fn live_kits(l: &Live) -> Vec<SpeciesTactics> {
-    build_kits(&l.species, &l.skills, &l.tskills, &l.tspecies).expect("live build_kits")
+    build_kits(&l.species, &l.skills, &l.tspecies).expect("live build_kits")
 }
 
 fn skill_by_id(l: &Live, id: u32) -> &SkillDef {
@@ -251,10 +267,7 @@ fn skill_by_id(l: &Live, id: u32) -> &SkillDef {
 }
 
 fn tskill_by_id(l: &Live, id: u32) -> &TacticsSkillDef {
-    l.tskills
-        .iter()
-        .find(|s| s.skill_id == id)
-        .unwrap_or_else(|| panic!("live tactics_skills row {id}"))
+    &skill_by_id(l, id).tactics
 }
 
 // ---------------------------------------------------------------------------
@@ -266,7 +279,6 @@ struct Fx {
     skills: Vec<SkillDef>,
     items: Vec<ItemDef>,
     zones: Vec<ZoneDef>,
-    tskills: Vec<TacticsSkillDef>,
     tspecies: Vec<TacticsSpeciesDef>,
     titems: Vec<TacticsItemDef>,
     tzones: Vec<TacticsZoneDef>,
@@ -281,7 +293,6 @@ impl Fx {
             skills: base_skills(),
             items: vec![item(1, None), item(3, Some(StatusKind::Poison))],
             zones: vec![zone(0)],
-            tskills: base_tskills(),
             tspecies: vec![srow(1, [1, 2])],
             titems: vec![irow(3)],
             tzones: vec![zrow(0, PackWeights::DEFAULT, vec![1])],
@@ -296,7 +307,6 @@ impl Fx {
             skills: &self.skills,
             items: &self.items,
             zones: &self.zones,
-            tactics_skills: &self.tskills,
             tactics_species: &self.tspecies,
             tactics_items: &self.titems,
             tactics_zones: &self.tzones,
@@ -359,25 +369,19 @@ fn std_kit(
 }
 
 // ===========================================================================
-// BT6.1 — tactics_skills + the skill retune
+// Each skill's `tactics` block + the skill retune
 // ===========================================================================
 
-/// Every loaded skill id has exactly one `tactics_skills` row, and no row names an unknown id.
+/// The loaded skills are the 15 shipped ids, each once.
 #[test]
-fn tactics_skills_cover_loaded_skills_exactly_once_bt6_1() {
+fn loaded_skill_roster_is_the_15_shipped_ids_bt6_1() {
     let l = live();
     let mut loaded: Vec<u32> = l.skills.iter().map(|s| s.id).collect();
-    let mut rows: Vec<u32> = l.tskills.iter().map(|r| r.skill_id).collect();
     loaded.sort_unstable();
-    rows.sort_unstable();
     assert_eq!(
         loaded,
         vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 40, 41, 42, 43],
         "the loaded skill roster is the 15 shipped ids"
-    );
-    assert_eq!(
-        rows, loaded,
-        "tactics_skills must hold exactly one row per loaded skill id (sorted, so a duplicate or an unknown id shows)"
     );
 }
 
@@ -409,19 +413,14 @@ fn heavies_are_tier_heavy_with_power_exactly_70_bt6_1() {
     assert_eq!(skill_by_id(&l, 6).power, 70, "Razor Leaf is retuned to 70");
 }
 
-/// The weather setters (7..=10) have a tactics row but appear in no species kit.
+/// The weather setters (7..=10) appear in no species kit.
 #[test]
-fn weather_setters_have_a_row_but_are_in_no_kit_bt6_1() {
+fn weather_setters_are_in_no_kit_bt6_1() {
     let l = live();
     for id in [7u32, 8, 9, 10] {
         assert!(
             skill_by_id(&l, id).sets_weather.is_some(),
             "skill {id} is a weather setter"
-        );
-        assert_eq!(
-            l.tskills.iter().filter(|r| r.skill_id == id).count(),
-            1,
-            "weather setter {id} still needs exactly one tactics_skills row"
         );
         for sp in &l.tspecies {
             assert!(
@@ -467,7 +466,6 @@ fn skill_accuracy_is_unchanged_by_the_retune_bt6_1() {
 #[test]
 fn tactics_skill_geometry_copies_every_field_bt6_1() {
     let r = TacticsSkillDef {
-        skill_id: 77,
         tier: Tier::Heavy,
         range_min: 2,
         range_max: 3,
@@ -489,75 +487,56 @@ fn tactics_skill_geometry_copies_every_field_bt6_1() {
     );
 }
 
+/// `of` puts the tier and every geometry field in its own place, and `geometry()` undoes it.
 #[test]
-fn build_kits_rejects_a_duplicate_skill_row_bt6_1() {
-    let skills = vec![
-        sk(1, 20, 100, Affinity::Fire),
-        sk(2, 65, 95, Affinity::Water),
-    ];
-    let rows = vec![
-        row(1, Tier::Light, 1, 1),
-        row(2, Tier::Heavy, 1, 1),
-        row(1, Tier::Light, 1, 1),
-    ];
+fn tactics_skill_of_a_tier_and_geometry_round_trips() {
+    let g = SkillGeometry {
+        range_min: 2,
+        range_max: 3,
+        origin: Origin::Caster,
+        shape: Shape::Diamond,
+        radius: 1,
+        ff_filter: FfFilter::AllButSelf,
+    };
+    let r = TacticsSkillDef::of(Tier::Heavy, g);
     assert_eq!(
-        build_skills_only(&skills, &rows),
-        Err(TacticsContentError::DuplicateSkillEntry(1))
+        r,
+        TacticsSkillDef {
+            tier: Tier::Heavy,
+            range_min: 2,
+            range_max: 3,
+            origin: Origin::Caster,
+            shape: Shape::Diamond,
+            radius: 1,
+            ff_filter: FfFilter::AllButSelf,
+        }
+    );
+    assert_eq!(r.geometry(), g);
+}
+
+/// The first bad skill of the slice is reported, whatever its id and whichever check it fails.
+#[test]
+fn build_kits_checks_skills_in_slice_order() {
+    let long = skill_with(9, 20, 100, Affinity::Fire, row(Tier::Light, 1, 3));
+    let bad = skill_with(4, 20, 100, Affinity::Fire, bad_row());
+    assert_eq!(
+        build_skills_only(&[long.clone(), bad.clone()]),
+        Err(TacticsContentError::LongRangeMin(9))
+    );
+    assert_eq!(
+        build_skills_only(&[bad, long]),
+        Err(TacticsContentError::BadGeometry(4))
     );
 }
 
+/// A skill that no kit names is checked too, also behind a good one.
 #[test]
-fn build_kits_rejects_an_unknown_skill_row_bt6_1() {
-    let skills = vec![sk(1, 20, 100, Affinity::Fire)];
-    let rows = vec![row(1, Tier::Light, 1, 1), row(99, Tier::Light, 1, 1)];
+fn build_kits_checks_a_skill_that_is_in_no_kit() {
+    let good = skill_with(1, 20, 100, Affinity::Fire, row(Tier::Light, 1, 1));
+    let bad = skill_with(2, 20, 100, Affinity::Fire, bad_row());
     assert_eq!(
-        build_skills_only(&skills, &rows),
-        Err(TacticsContentError::UnknownSkill(99))
-    );
-}
-
-#[test]
-fn build_kits_rejects_a_loaded_skill_without_a_row_bt6_1() {
-    let skills = vec![
-        sk(1, 20, 100, Affinity::Fire),
-        sk(2, 65, 95, Affinity::Water),
-    ];
-    let rows = vec![row(1, Tier::Light, 1, 1)];
-    assert_eq!(
-        build_skills_only(&skills, &rows),
-        Err(TacticsContentError::MissingSkillEntry(2))
-    );
-}
-
-/// Duplicate beats unknown beats missing (the documented skill-sidecar order).
-#[test]
-fn skill_sidecar_check_order_is_duplicate_unknown_missing_bt6_1() {
-    let skills = vec![
-        sk(1, 20, 100, Affinity::Fire),
-        sk(2, 65, 95, Affinity::Water),
-    ];
-    // Row 2 is missing AND row 1 is duplicated: Duplicate wins.
-    let dup_and_missing = vec![row(1, Tier::Light, 1, 1), row(1, Tier::Light, 1, 1)];
-    assert_eq!(
-        build_skills_only(&skills, &dup_and_missing),
-        Err(TacticsContentError::DuplicateSkillEntry(1))
-    );
-    // Row 2 is missing AND row 99 is unknown: Unknown wins.
-    let unknown_and_missing = vec![row(1, Tier::Light, 1, 1), row(99, Tier::Light, 1, 1)];
-    assert_eq!(
-        build_skills_only(&skills, &unknown_and_missing),
-        Err(TacticsContentError::UnknownSkill(99))
-    );
-    // Duplicate of an UNKNOWN id: Duplicate still wins.
-    let dup_unknown = vec![
-        row(1, Tier::Light, 1, 1),
-        row(2, Tier::Heavy, 1, 1),
-        row(99, Tier::Light, 1, 1),
-        row(99, Tier::Light, 1, 1),
-    ];
-    assert_eq!(
-        build_skills_only(&skills, &dup_unknown),
-        Err(TacticsContentError::DuplicateSkillEntry(99))
+        build_skills_only(&[good, bad]),
+        Err(TacticsContentError::BadGeometry(2))
     );
 }
 
@@ -565,7 +544,6 @@ fn skill_sidecar_check_order_is_duplicate_unknown_missing_bt6_1() {
 /// shape forbids, and the reserved Line shape.
 #[test]
 fn build_kits_rejects_unrunnable_geometry_bt6_1() {
-    let skills = vec![sk(7, 20, 100, Affinity::Fire)];
     let cases: [(&str, SkillGeometry); 5] = [
         ("range_min > range_max", band(3, 2)),
         ("Single with radius 1", geom(1, 1, Shape::Single, 1)),
@@ -574,9 +552,8 @@ fn build_kits_rejects_unrunnable_geometry_bt6_1() {
         ("Burst with radius 0", geom(0, 0, Shape::Burst, 0)),
     ];
     for (label, g) in cases {
-        let rows = vec![row_geom(7, Tier::Light, g)];
         assert_eq!(
-            build_skills_only(&skills, &rows),
+            build_one_skill(7, row_geom(Tier::Light, g)),
             Err(TacticsContentError::BadGeometry(7)),
             "{label}"
         );
@@ -586,25 +563,24 @@ fn build_kits_rejects_unrunnable_geometry_bt6_1() {
 /// `range_max >= 3` needs `range_min == 2`: r2..3 is accepted, r1..3 and r3..3 are not.
 #[test]
 fn build_kits_enforces_long_range_min_of_two_bt6_1() {
-    let skills = vec![sk(7, 20, 100, Affinity::Fire)];
     assert_eq!(
-        build_skills_only(&skills, &[row(7, Tier::Light, 2, 3)]),
+        build_one_skill(7, row(Tier::Light, 2, 3)),
         Ok(vec![]),
         "r2..3 is the legal long band"
     );
     assert_eq!(
-        build_skills_only(&skills, &[row(7, Tier::Light, 1, 3)]),
+        build_one_skill(7, row(Tier::Light, 1, 3)),
         Err(TacticsContentError::LongRangeMin(7)),
         "r1..3"
     );
     assert_eq!(
-        build_skills_only(&skills, &[row(7, Tier::Light, 3, 3)]),
+        build_one_skill(7, row(Tier::Light, 3, 3)),
         Err(TacticsContentError::LongRangeMin(7)),
         "r3..3"
     );
     // max 2 has no min constraint beyond the geometry's own.
     assert_eq!(
-        build_skills_only(&skills, &[row(7, Tier::Light, 1, 2)]),
+        build_one_skill(7, row(Tier::Light, 1, 2)),
         Ok(vec![]),
         "r1..2 is a lance, not a long band"
     );
@@ -613,7 +589,6 @@ fn build_kits_enforces_long_range_min_of_two_bt6_1() {
 /// `ff_filter = All` with `origin != TargetUnit` is `AllNeedsTargetOrigin(skill_id)`.
 #[test]
 fn build_kits_rejects_all_filter_without_target_origin_bt6_1() {
-    let skills = vec![sk(9, 20, 100, Affinity::Fire)];
     let caster_all = SkillGeometry {
         range_min: 0,
         range_max: 0,
@@ -623,7 +598,7 @@ fn build_kits_rejects_all_filter_without_target_origin_bt6_1() {
         ff_filter: FfFilter::All,
     };
     assert_eq!(
-        build_skills_only(&skills, &[row_geom(9, Tier::Light, caster_all)]),
+        build_one_skill(9, row_geom(Tier::Light, caster_all)),
         Err(TacticsContentError::AllNeedsTargetOrigin(9))
     );
     // Control: the same filter from a TargetUnit origin is legal.
@@ -634,7 +609,7 @@ fn build_kits_rejects_all_filter_without_target_origin_bt6_1() {
         ..caster_all
     };
     assert_eq!(
-        build_skills_only(&skills, &[row_geom(9, Tier::Light, target_all)]),
+        build_one_skill(9, row_geom(Tier::Light, target_all)),
         Ok(vec![])
     );
 }
@@ -642,11 +617,10 @@ fn build_kits_rejects_all_filter_without_target_origin_bt6_1() {
 /// Within one row: BadGeometry before LongRangeMin before AllNeedsTargetOrigin.
 #[test]
 fn per_row_skill_checks_run_geometry_then_long_range_then_all_bt6_1() {
-    let skills = vec![sk(5, 20, 100, Affinity::Fire)];
     // r1..3 (LongRangeMin) AND Single radius 1 (BadGeometry): geometry first.
     let both = geom(1, 3, Shape::Single, 1);
     assert_eq!(
-        build_skills_only(&skills, &[row_geom(5, Tier::Light, both)]),
+        build_one_skill(5, row_geom(Tier::Light, both)),
         Err(TacticsContentError::BadGeometry(5))
     );
     // r1..3 (LongRangeMin) AND All+Caster (AllNeedsTargetOrigin): long-range first.
@@ -659,7 +633,7 @@ fn per_row_skill_checks_run_geometry_then_long_range_then_all_bt6_1() {
         ff_filter: FfFilter::All,
     };
     assert_eq!(
-        build_skills_only(&skills, &[row_geom(5, Tier::Light, long_all)]),
+        build_one_skill(5, row_geom(Tier::Light, long_all)),
         Err(TacticsContentError::LongRangeMin(5))
     );
 }
@@ -692,7 +666,7 @@ fn live_species_levers_are_dormant_bt6_2() {
 }
 
 /// The live join: one `SpeciesTactics` per row (in row order), light is a Light and heavy a Heavy,
-/// both carry the carried skill's power / accuracy / affinity / status and the sidecar geometry.
+/// both carry the skill's own power / accuracy / affinity / status and `tactics` geometry.
 #[test]
 fn live_build_kits_joins_carried_and_sidecar_fields_bt6_2() {
     let l = live();
@@ -760,7 +734,7 @@ fn live_build_kits_joins_carried_and_sidecar_fields_bt6_2() {
             assert_eq!(
                 s.geometry,
                 tskill_by_id(&l, s.skill_id).geometry(),
-                "skill {} sidecar geometry",
+                "skill {} geometry",
                 s.skill_id
             );
         }
@@ -812,7 +786,7 @@ fn build_kits_fixture_join_is_exact_bt6_2() {
     srow1.movement = MoveClass::Swim;
     srow1.role = Role::Support;
     srow1.stance = Stance::Skittish;
-    let got = build_kits(&[sp], &skills, &base_tskills(), &[srow1]);
+    let got = build_kits(&[sp], &skills, &[srow1]);
     assert_eq!(
         got,
         Ok(vec![SpeciesTactics {
@@ -847,7 +821,7 @@ fn build_kits_fixture_join_is_exact_bt6_2() {
 fn build_kits_rejects_a_duplicate_species_row_bt6_2() {
     let rows = vec![srow(1, [1, 2]), srow(1, [1, 2])];
     assert_eq!(
-        build_kits(&[species(1, 40)], &base_skills(), &base_tskills(), &rows),
+        build_kits(&[species(1, 40)], &base_skills(), &rows),
         Err(TacticsContentError::DuplicateSpeciesEntry(1))
     );
 }
@@ -856,7 +830,7 @@ fn build_kits_rejects_a_duplicate_species_row_bt6_2() {
 fn build_kits_rejects_an_unknown_species_row_bt6_2() {
     let rows = vec![srow(1, [1, 2]), srow(99, [1, 2])];
     assert_eq!(
-        build_kits(&[species(1, 40)], &base_skills(), &base_tskills(), &rows),
+        build_kits(&[species(1, 40)], &base_skills(), &rows),
         Err(TacticsContentError::UnknownSpecies(99))
     );
 }
@@ -865,41 +839,36 @@ fn build_kits_rejects_an_unknown_species_row_bt6_2() {
 fn build_kits_rejects_a_loaded_species_without_a_row_bt6_2() {
     let rows = vec![srow(1, [1, 2])];
     assert_eq!(
-        build_kits(
-            &[species(1, 40), species(2, 40)],
-            &base_skills(),
-            &base_tskills(),
-            &rows
-        ),
+        build_kits(&[species(1, 40), species(2, 40)], &base_skills(), &rows),
         Err(TacticsContentError::MissingSpeciesEntry(2))
     );
 }
 
-/// Duplicate beats unknown beats missing for the species sidecar too.
+/// Duplicate beats unknown beats missing for the species sidecar.
 #[test]
 fn species_sidecar_check_order_is_duplicate_unknown_missing_bt6_2() {
     let sp = [species(1, 40), species(2, 40)];
     let dup_unknown = vec![srow(99, [1, 2]), srow(99, [1, 2])];
     assert_eq!(
-        build_kits(&sp, &base_skills(), &base_tskills(), &dup_unknown),
+        build_kits(&sp, &base_skills(), &dup_unknown),
         Err(TacticsContentError::DuplicateSpeciesEntry(99))
     );
     let unknown_missing = vec![srow(1, [1, 2]), srow(99, [1, 2])];
     assert_eq!(
-        build_kits(&sp, &base_skills(), &base_tskills(), &unknown_missing),
+        build_kits(&sp, &base_skills(), &unknown_missing),
         Err(TacticsContentError::UnknownSpecies(99))
     );
 }
 
-/// The skill sidecar is checked before the species sidecar.
+/// Every skill is checked before the species sidecar.
 #[test]
-fn skill_sidecar_errors_come_before_species_errors_bt6_2() {
-    let mut tskills = base_tskills();
-    tskills.push(row(1, Tier::Light, 1, 1)); // duplicate skill row
+fn skill_row_checks_come_before_species_checks_bt6_2() {
+    let mut skills = base_skills();
+    skills[1].tactics = bad_row();
     let rows = vec![srow(1, [1, 2]), srow(1, [1, 2])]; // AND a duplicate species row
     assert_eq!(
-        build_kits(&[species(1, 40)], &base_skills(), &tskills, &rows),
-        Err(TacticsContentError::DuplicateSkillEntry(1))
+        build_kits(&[species(1, 40)], &skills, &rows),
+        Err(TacticsContentError::BadGeometry(2))
     );
 }
 
@@ -908,7 +877,7 @@ fn build_kits_rejects_a_dormant_signature_bt6_2() {
     let mut r = srow(1, [1, 2]);
     r.signature = Some(2);
     assert_eq!(
-        build_kits(&[species(1, 40)], &base_skills(), &base_tskills(), &[r]),
+        build_kits(&[species(1, 40)], &base_skills(), &[r]),
         Err(TacticsContentError::DormantLever(1))
     );
 }
@@ -918,13 +887,13 @@ fn build_kits_rejects_a_dormant_footprint_bt6_2() {
     let mut r = srow(1, [1, 2]);
     r.footprint = 2;
     assert_eq!(
-        build_kits(&[species(1, 40)], &base_skills(), &base_tskills(), &[r]),
+        build_kits(&[species(1, 40)], &base_skills(), &[r]),
         Err(TacticsContentError::DormantLever(1))
     );
     let mut zero = srow(1, [1, 2]);
     zero.footprint = 0;
     assert_eq!(
-        build_kits(&[species(1, 40)], &base_skills(), &base_tskills(), &[zero]),
+        build_kits(&[species(1, 40)], &base_skills(), &[zero]),
         Err(TacticsContentError::DormantLever(1)),
         "footprint 0 is also not the dormant 1"
     );
@@ -934,12 +903,7 @@ fn build_kits_rejects_a_dormant_footprint_bt6_2() {
 #[test]
 fn build_kits_rejects_a_heavy_in_the_light_slot_bt6_2() {
     assert_eq!(
-        build_kits(
-            &[species(4, 40)],
-            &base_skills(),
-            &base_tskills(),
-            &[srow(4, [2, 2])]
-        ),
+        build_kits(&[species(4, 40)], &base_skills(), &[srow(4, [2, 2])]),
         Err(TacticsContentError::KitTier {
             species_id: 4,
             skill_id: 2
@@ -951,12 +915,7 @@ fn build_kits_rejects_a_heavy_in_the_light_slot_bt6_2() {
 #[test]
 fn build_kits_rejects_a_light_in_the_heavy_slot_bt6_2() {
     assert_eq!(
-        build_kits(
-            &[species(4, 40)],
-            &base_skills(),
-            &base_tskills(),
-            &[srow(4, [1, 1])]
-        ),
+        build_kits(&[species(4, 40)], &base_skills(), &[srow(4, [1, 1])]),
         Err(TacticsContentError::KitTier {
             species_id: 4,
             skill_id: 1
@@ -968,18 +927,15 @@ fn build_kits_rejects_a_light_in_the_heavy_slot_bt6_2() {
 #[test]
 fn build_kits_rejects_a_weather_setter_in_a_kit_bt6_2() {
     let mut skills = base_skills();
-    let mut rain_light = sk(3, 20, 100, Affinity::Water);
+    let mut rain_light = skill_with(3, 20, 100, Affinity::Water, row(Tier::Light, 1, 1));
     rain_light.sets_weather = Some(WeatherKind::Rain);
-    let mut sun_heavy = sk(4, 65, 95, Affinity::Fire);
+    let mut sun_heavy = skill_with(4, 65, 95, Affinity::Fire, row(Tier::Heavy, 2, 3));
     sun_heavy.sets_weather = Some(WeatherKind::Sun);
     skills.push(rain_light);
     skills.push(sun_heavy);
-    let mut tskills = base_tskills();
-    tskills.push(row(3, Tier::Light, 1, 1));
-    tskills.push(row(4, Tier::Heavy, 2, 3));
 
     assert_eq!(
-        build_kits(&[species(6, 40)], &skills, &tskills, &[srow(6, [3, 2])]),
+        build_kits(&[species(6, 40)], &skills, &[srow(6, [3, 2])]),
         Err(TacticsContentError::KitWeatherSetter {
             species_id: 6,
             skill_id: 3
@@ -987,7 +943,7 @@ fn build_kits_rejects_a_weather_setter_in_a_kit_bt6_2() {
         "weather setter in the Light slot"
     );
     assert_eq!(
-        build_kits(&[species(6, 40)], &skills, &tskills, &[srow(6, [1, 4])]),
+        build_kits(&[species(6, 40)], &skills, &[srow(6, [1, 4])]),
         Err(TacticsContentError::KitWeatherSetter {
             species_id: 6,
             skill_id: 4
@@ -1000,23 +956,21 @@ fn build_kits_rejects_a_weather_setter_in_a_kit_bt6_2() {
 #[test]
 fn per_row_species_checks_run_dormant_then_tier_then_weather_bt6_2() {
     let mut skills = base_skills();
-    let mut rain_heavy = sk(3, 65, 95, Affinity::Water);
+    let mut rain_heavy = skill_with(3, 65, 95, Affinity::Water, row(Tier::Heavy, 2, 3));
     rain_heavy.sets_weather = Some(WeatherKind::Rain);
     skills.push(rain_heavy);
-    let mut tskills = base_tskills();
-    tskills.push(row(3, Tier::Heavy, 2, 3));
 
     // Dormant signature AND a Heavy in the Light slot: DormantLever first.
     let mut both = srow(1, [2, 2]);
     both.signature = Some(1);
     assert_eq!(
-        build_kits(&[species(1, 40)], &skills, &tskills, &[both]),
+        build_kits(&[species(1, 40)], &skills, &[both]),
         Err(TacticsContentError::DormantLever(1))
     );
     // A weather-setting Heavy in the Light slot is a tier violation AND a weather violation:
     // KitTier first.
     assert_eq!(
-        build_kits(&[species(1, 40)], &skills, &tskills, &[srow(1, [3, 2])]),
+        build_kits(&[species(1, 40)], &skills, &[srow(1, [3, 2])]),
         Err(TacticsContentError::KitTier {
             species_id: 1,
             skill_id: 3
@@ -1883,7 +1837,6 @@ fn validate_tactics_content_on_live_registries_is_the_build_kits_join_bt6_5() {
         skills: &l.skills,
         items: &l.items,
         zones: &l.zones,
-        tactics_skills: &l.tskills,
         tactics_species: &l.tspecies,
         tactics_items: &l.titems,
         tactics_zones: &l.tzones,
@@ -1898,8 +1851,7 @@ fn validate_tactics_content_on_live_registries_is_the_build_kits_join_bt6_5() {
 #[test]
 fn validate_tactics_content_on_a_good_fixture_returns_the_join_bt6_5() {
     let fx = Fx::good();
-    let expected =
-        build_kits(&fx.species, &fx.skills, &fx.tskills, &fx.tspecies).expect("fixture join");
+    let expected = build_kits(&fx.species, &fx.skills, &fx.tspecies).expect("fixture join");
     assert_eq!(expected.len(), 1);
     assert_eq!(fx.validate(), Ok(expected));
 }
@@ -1924,7 +1876,7 @@ fn validate_tactics_content_checks_tuning_before_maps_bt6_5() {
 fn validate_tactics_content_checks_maps_before_kits_bt6_5() {
     let mut fx = Fx::good();
     fx.maps.push(mentry(2, false, bad_map_width5()));
-    fx.tskills.push(row(1, Tier::Light, 1, 1)); // duplicate skill row
+    fx.skills[0].tactics = bad_row();
     assert_eq!(
         fx.validate(),
         Err(TacticsContentError::BadMap {
@@ -1938,12 +1890,9 @@ fn validate_tactics_content_checks_maps_before_kits_bt6_5() {
 #[test]
 fn validate_tactics_content_checks_the_join_before_items_bt6_5() {
     let mut fx = Fx::good();
-    fx.tskills.push(row(1, Tier::Light, 1, 1)); // duplicate skill row
+    fx.skills[0].tactics = bad_row();
     fx.titems.push(irow(3)); // duplicate item row
-    assert_eq!(
-        fx.validate(),
-        Err(TacticsContentError::DuplicateSkillEntry(1))
-    );
+    assert_eq!(fx.validate(), Err(TacticsContentError::BadGeometry(1)));
 }
 
 /// Order pin 4: the kit lints run before items (stride 4 + heavy r2..3 = 7 > 6).
@@ -1991,12 +1940,11 @@ fn validate_tactics_content_reaches_the_zone_gate_bt6_5() {
 // BT6.6 — registries wired through the glob loader
 // ===========================================================================
 
-/// The five new `*_RON_PARTS` consts are non-empty, filename-sorted, and each registry loads a
-/// non-empty row set (mirrors the M8.9e sorted-static tests).
+/// The four `*_RON_PARTS` consts of the tactics registries are non-empty and filename-sorted, and
+/// each registry loads a non-empty row set.
 #[test]
 fn tactics_ron_parts_are_non_empty_sorted_and_load_rows_bt6_6() {
-    let registries: [(&str, &[(&str, &str)]); 5] = [
-        ("tactics_skills", crate::content::TACTICS_SKILLS_RON_PARTS),
+    let registries: [(&str, &[(&str, &str)]); 4] = [
         ("tactics_species", crate::content::TACTICS_SPECIES_RON_PARTS),
         ("tactics_items", crate::content::TACTICS_ITEMS_RON_PARTS),
         ("tactics_zones", crate::content::TACTICS_ZONES_RON_PARTS),
@@ -2012,10 +1960,6 @@ fn tactics_ron_parts_are_non_empty_sorted_and_load_rows_bt6_6() {
             "{name}: filenames must be sorted, got {names:?}"
         );
     }
-    assert!(
-        !load_tactics_skills().expect("skills").is_empty(),
-        "tactics_skills rows"
-    );
     assert!(
         !load_tactics_species().expect("species").is_empty(),
         "tactics_species rows"
@@ -2047,9 +1991,8 @@ fn tactics_ron_parts_are_non_empty_sorted_and_load_rows_bt6_6() {
 /// the species affinity Dark is neither skill's; level 23 is held by no other field; the class is
 /// Swim, not the `Walk` a default would produce.
 /// LIVE: species 2 (Tidalin, Water, base speed 43, Swim, kit (3, 6)) joined by `build_kits`, at
-/// a level and stats that are not its own: species/000-core.ron:12-17,
-/// tactics_species/000-core.ron:13, skills/000-core.ron:8 + :11, tactics_skills/000-core.ron:12
-/// + :20.
+/// a level and stats that are not its own: species/000-core.ron id=2,
+/// tactics_species/000-core.ron species_id=2, skills/000-core.ron id=3 and id=6.
 ///
 /// Kills: base speed read from the species row or from `stats.speed`; light/heavy swapped or a
 /// skill duplicated; level or stats taken from the species; affinity taken from a skill; the
@@ -2441,12 +2384,7 @@ fn the_twenty_shipped_kits_hold_their_values_st76_1() {
 fn build_kits_rejects_an_unloaded_skill_in_either_kit_slot() {
     for kit_ids in [[99, 2], [1, 99]] {
         assert_eq!(
-            build_kits(
-                &[species(1, 40)],
-                &base_skills(),
-                &base_tskills(),
-                &[srow(1, kit_ids)]
-            ),
+            build_kits(&[species(1, 40)], &base_skills(), &[srow(1, kit_ids)]),
             Err(TacticsContentError::KitTier {
                 species_id: 1,
                 skill_id: 99

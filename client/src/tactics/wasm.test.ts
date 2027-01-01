@@ -12,10 +12,11 @@
 // below goes through them.
 //
 // HOW THE EXPECTED VALUES ARE BUILT:
-// - Content facts are pinned literals transcribed from the RON with file:line citations
-//   (game-core/content/battle_maps/000-core.ron, species/000-core.ron, skills/000-core.ron,
-//   tactics_skills/000-core.ron, tactics_species/000-core.ron). The whole-roster join is proven on
-//   the host (client-wasm/src/tactics_tests.rs `bt11_unit_join`, against game-core's build_kits).
+// - Content facts are pinned literals transcribed from the RON, each cited by file and line, a
+//   skill row by file and id (game-core/content/battle_maps/000-core.ron, species/000-core.ron,
+//   skills/000-core.ron, skills/070-wave3.ron, tactics_species/000-core.ron). The whole-roster join
+//   is proven on the host (client-wasm/src/tactics_tests.rs `bt11_unit_join`, against game-core's
+//   build_kits).
 // - Rule answers come from `tactics_golden` (golden.rs) with the equivalent GoldenCase: the board
 //   rows from the pinned map glyphs ('.' Plain, 'r' Rough, 'w' Water — golden.rs:207-211), the
 //   BoardUnits `{id, side, pos, alive: state === 'Active' && cur_hp > 0, class}`
@@ -605,7 +606,7 @@ function fakePkg(override: Readonly<Record<string, (...args: unknown[]) => unkno
 // --- content kits (pinned literals) ------------------------------------------------------------------
 
 const SINGLE = { origin: 'TargetUnit', shape: 'Single', radius: 0, ff_filter: 'Enemies' } as const;
-/** skills/000-core.ron:6 Ember (Fire 20/100) + tactics_skills/000-core.ron:17 (Light, 2..3). */
+/** skills/000-core.ron id=1 Ember (Fire 20/100; Light, 2..3). */
 const EMBER: SkillTactics = {
   skill_id: 1,
   tier: 'Light',
@@ -615,7 +616,7 @@ const EMBER: SkillTactics = {
   applies_status: null,
   geometry: { range_min: 2, range_max: 3, ...SINGLE },
 };
-/** skills/000-core.ron:7 Fire Fang (Fire 70/95) + tactics_skills/000-core.ron:8 (Heavy, 1..1). */
+/** skills/000-core.ron id=2 Fire Fang (Fire 70/95; Heavy, 1..1). */
 const FIRE_FANG: SkillTactics = {
   skill_id: 2,
   tier: 'Heavy',
@@ -625,7 +626,7 @@ const FIRE_FANG: SkillTactics = {
   applies_status: null,
   geometry: { range_min: 1, range_max: 1, ...SINGLE },
 };
-/** skills/000-core.ron:8 Water Gun (Water 20/100) + tactics_skills/000-core.ron:12 (Light, 1..2). */
+/** skills/000-core.ron id=3 Water Gun (Water 20/100; Light, 1..2). */
 const WATER_GUN: SkillTactics = {
   skill_id: 3,
   tier: 'Light',
@@ -635,7 +636,7 @@ const WATER_GUN: SkillTactics = {
   applies_status: null,
   geometry: { range_min: 1, range_max: 2, ...SINGLE },
 };
-/** skills/000-core.ron:11 Razor Leaf (Plant 70/95) + tactics_skills/000-core.ron:20 (Heavy, Diamond r1, 2..3). */
+/** skills/000-core.ron id=6 Razor Leaf (Plant 70/95; Heavy, Diamond r1, 2..3). */
 const RAZOR_LEAF: SkillTactics = {
   skill_id: 6,
   tier: 'Heavy',
@@ -652,7 +653,7 @@ const RAZOR_LEAF: SkillTactics = {
     ff_filter: 'Enemies',
   },
 };
-/** skills/000-core.ron:18 Toxic Sting (Dark 20/100, Poison) + tactics_skills/000-core.ron:14 (Light, 1..2). */
+/** skills/000-core.ron id=11 Toxic Sting (Dark 20/100, Poison; Light, 1..2). */
 const TOXIC_STING: SkillTactics = {
   skill_id: 11,
   tier: 'Light',
@@ -1072,7 +1073,7 @@ describe('tactics rules port: binding and the plain exports (BT11.7)', () => {
     expect(flyer.kit.class, 'species 42 is Fly (tactics_species :30)').toBe('Fly');
     expect(
       flyer.kit.skills.map((s) => [s.skill_id, s.tier, s.power, canon(s.geometry)]),
-      'kit (42, 43): the Caster Burst Light then the 1..2 Heavy (tactics_skills :22, :15)',
+      'kit: Caster Burst Light then 1..2 Heavy (skills/070-wave3.ron id=42, id=43)',
     ).toEqual([
       [
         42,
