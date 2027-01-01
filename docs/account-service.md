@@ -294,15 +294,17 @@ a bind.
     another account may sign in). `GET /bind/<id>/steam?state=...` is Steam's reply, checked by the
     Steam step against this address and a state that is an HMAC of the id; one reply is decided
     per bind at a time, and a refused reply or Steam not answering ends the bind. A second load of
-    the same reply, while it is decided or once it has signed in, gets that reply's answer. A
-    request that brings another query is decided as a reply of its own, after the one in flight:
-    the cookie from before a sign-in is signed in by nobody's reply but the one it brings.
+    the same reply, while it is decided or when it is the last that signed the bind in, gets that
+    reply's answer. A request that brings another query is decided as a reply of its own, after
+    the one in flight: the cookie from before a sign-in is signed in by no reply but the one it
+    brings.
   - *The consent.* `POST /bind/<id>/consent` takes `answer=continue` or `cancel`, from the
     issuer's own origin. The bind is spent, the cookie cleared, and the browser sent (`303`) to
     `<return>/bind-return#code=<code>` (43 base64url characters) or
-    `<return>/bind-return#error=access_denied`. A second press within 60 s gets the same address
-    again; no second code is made. Nothing is sent to `return` until this answer. A missing, changed or
-    expired cookie, another bind's cookie or a spent bind gets the ended page (`400`).
+    `<return>/bind-return#error=access_denied`. A second press within 60 s, by the account that
+    answered, gets the same address again; no second code is made. Nothing is sent to `return`
+    until this answer. A missing, changed or expired cookie, another bind's cookie, a spent bind,
+    or a second press by another account signed in to the same bind gets the ended page (`400`).
   - *The redemption.* `POST /bind/redeem` is a form post (`application/x-www-form-urlencoded`, at
     most 1,024 bytes) of exactly `code` and `verifier` (43 to 128 characters of
     `[A-Za-z0-9._~-]`), with the browser's `Origin`. It reads no cookie. It answers

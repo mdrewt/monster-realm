@@ -10,7 +10,7 @@ import {
 } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Readable } from 'node:stream';
-import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, type Mock, onTestFinished, vi } from 'vitest';
 import {
   BIND_CODE_TTL_SECONDS,
   BIND_TTL_SECONDS,
@@ -57,6 +57,10 @@ const THIRD_ADDRESS = '203.0.113.9';
 const EMAIL = 'player@example.com';
 const TYPED = ['correct', 'horse', 'battery'].join('-');
 const SIGNED_IN = { kind: 'signed-in', sub: 'dev:11111111-1111-4111-8111-111111111111' } as const;
+const OTHER_SIGNED_IN = {
+  kind: 'signed-in',
+  sub: 'dev:22222222-2222-4222-8222-222222222222',
+} as const;
 const STEAM_SIGNED_IN = { kind: 'signed-in', sub: 'steam:76561197960287930' } as const;
 const OTHER_STEAM_SIGNED_IN = { kind: 'signed-in', sub: 'steam:76561197960287931' } as const;
 const STEAM_QUERY = 'openid.mode=id_res&openid.sig=abc%2Bd%3D';
@@ -1483,6 +1487,41 @@ describe('another reply than the one that signs the bind in', () => {
     for (const reply of await Promise.all(replies)) expectPage(reply, 403, notOwnedPage());
     expect(h.steam.completions).toHaveLength(3);
   });
+
+  it.each([
+    { name: 'in another order', query: 'openid.sig=abc%2Bd%3D&openid.mode=id_res' },
+    { name: 'with a value in upper case', query: 'openid.mode=id_res&openid.sig=ABC%2Bd%3D' },
+    { name: 'escaped in lower case', query: 'openid.mode=id_res&openid.sig=abc%2bd%3d' },
+  ])('is the same query $name, and Steam is asked about it acs-16.3', async ({ query }) => {
+    const h = await harness({ step: 'steam' });
+    const { jar, returnTo } = await steamBind(h);
+    const before = copyOf(jar);
+    h.steam.script.push(STEAM_SIGNED_IN, { kind: 'not-owned' });
+    expect((await visit(h, jar, steamReply(returnTo))).status).toBe(303);
+    const path = `${returnTo.slice(ISSUER.length)}&${query}`;
+    const reply = await visit(h, before, { method: 'GET', path, headers: {} });
+    expectPage(reply, 403, notOwnedPage());
+    expect(h.steam.completions).toHaveLength(2);
+  });
+
+  it('is the one remembered once it signs in, for a second load of it acs-16.3', async () => {
+    const h = await harness({ step: 'steam' });
+    const { id, before } = await bringOtherReply(h, false, OTHER_STEAM_SIGNED_IN);
+    const returnTo = h.steam.loginUrls.at(-1)!;
+    expectRedirect(await visit(h, before, otherSteamReply(returnTo)), `/bind/${id}`);
+    expect(h.steam.completions).toHaveLength(2);
+    const continued = await visit(h, before, consentPost(id));
+    expect(await redeemedAccounts(h, continued)).toEqual([OTHER_STEAM_SIGNED_IN.sub]);
+  });
+
+  it('leaves the first to be asked of Steam again once it signs in acs-16.3', async () => {
+    const h = await harness({ step: 'steam' });
+    const { before } = await bringOtherReply(h, false, OTHER_STEAM_SIGNED_IN);
+    const returnTo = h.steam.loginUrls.at(-1)!;
+    h.steam.script.push({ kind: 'not-owned' });
+    expectPage(await visit(h, before, steamReply(returnTo)), 403, notOwnedPage());
+    expect(h.steam.completions).toHaveLength(3);
+  });
 });
 
 describe('a service with both steps', () => {
@@ -1847,6 +1886,92 @@ describe('a bind that is over', () => {
   });
 });
 
+// ---- two accounts signed in to one bind ----
+
+interface Player {
+  readonly jar: Jar;
+  readonly sub: string;
+}
+
+interface SharedBind {
+  readonly id: string;
+  readonly players: Readonly<Record<'A' | 'B', Player>>;
+}
+
+/** One bind in two browsers, each signed in to it with an account of its own. */
+async function sharedBind(h: Harness, step: 'password' | 'steam'): Promise<SharedBind> {
+  const jar = newJar();
+  const id = await startBind(h, jar);
+  const a = copyOf(jar);
+  const b = copyOf(jar);
+  if (step === 'password') {
+    h.password.script.push(SIGNED_IN, OTHER_SIGNED_IN);
+    expectRedirect(await visit(h, a, passwordPost(id)), `/bind/${id}`);
+    expectRedirect(await visit(h, b, passwordPost(id)), `/bind/${id}`);
+    return {
+      id,
+      players: { A: { jar: a, sub: SIGNED_IN.sub }, B: { jar: b, sub: OTHER_SIGNED_IN.sub } },
+    };
+  }
+  const returnTo = await sentToSteam(h, jar, id);
+  h.steam.script.push(STEAM_SIGNED_IN, OTHER_STEAM_SIGNED_IN);
+  expectRedirect(await visit(h, a, steamReply(returnTo)), `/bind/${id}`);
+  expectRedirect(await visit(h, b, otherSteamReply(returnTo)), `/bind/${id}`);
+  return {
+    id,
+    players: {
+      A: { jar: a, sub: STEAM_SIGNED_IN.sub },
+      B: { jar: b, sub: OTHER_STEAM_SIGNED_IN.sub },
+    },
+  };
+}
+
+describe('a bind two accounts are signed in to', () => {
+  const ORDERS = [
+    { first: 'A', second: 'B' },
+    { first: 'B', second: 'A' },
+  ] as const;
+  const PRESSES = (['password', 'steam'] as const).flatMap((step) =>
+    ORDERS.flatMap((order) =>
+      (['continue', 'cancel'] as const).map((answer) => ({ step, ...order, answer })),
+    ),
+  );
+
+  it.each(
+    PRESSES,
+  )('by $step: $first continued, so $second pressing $answer gets no address acs-16.6', async ({
+    step,
+    first,
+    second,
+    answer,
+  }) => {
+    const h = await harness({ step });
+    const { id, players } = await sharedBind(h, step);
+    const winner = players[first];
+    const other = players[second];
+    // The other could have answered too, had it been first.
+    expectPage(await visit(h, other.jar, page(id)), 200, consentPageOf(id));
+    const continued = await visit(h, copyOf(winner.jar), consentPost(id));
+    expect(continued.headers.location).toMatch(CONTINUED);
+    clock += 59;
+    expectEnded(await visit(h, other.jar, consentPost(id, answer)));
+    // The one that answered is still told, and the one code there is stands for it.
+    const again = await visit(h, winner.jar, consentPost(id));
+    expectRedirect(again, continued.headers.location!);
+    expect(await redeemedAccounts(h, again)).toEqual([winner.sub]);
+  });
+
+  it.each(ORDERS)('$first cancelled, so $second gets no code acs-16.6', async ({
+    first,
+    second,
+  }) => {
+    const h = await harness();
+    const { id, players } = await sharedBind(h, 'password');
+    expect((await visit(h, players[first].jar, consentPost(id, 'cancel'))).status).toBe(303);
+    expectEnded(await visit(h, players[second].jar, consentPost(id)));
+  });
+});
+
 // ---- a cookie of another bind, changed or expired ----
 
 /** Another character of the cookie's alphabet at `index`. */
@@ -2009,6 +2134,56 @@ describe('a bind past its 600 seconds', () => {
     vi.advanceTimersByTime(2_000);
     expectPage(await visit(h, copyOf(jar), steamReply(returnTo)), 403, notOwnedPage());
     expect(h.steam.completions).toHaveLength(2);
+  });
+
+  it('a timer forgets a late Steam sign-in with its bind, not 600 s later acs-16.6', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const h = await harness({ step: 'steam' });
+    const { id, jar, returnTo } = await steamBind(h);
+    clock = T0 + 500;
+    h.steam.script.push(STEAM_SIGNED_IN, { kind: 'not-owned' });
+    await visit(h, copyOf(jar), steamReply(returnTo));
+    vi.advanceTimersByTime(99_000);
+    expectRedirect(await visit(h, copyOf(jar), steamReply(returnTo)), `/bind/${id}`);
+    expect(h.steam.completions).toHaveLength(1);
+    vi.advanceTimersByTime(2_000);
+    expectPage(await visit(h, copyOf(jar), steamReply(returnTo)), 403, notOwnedPage());
+    expect(h.steam.completions).toHaveLength(2);
+  });
+
+  it('the timer of one bind leaves another spent acs-16.6', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const h = await harness();
+    const early = await signedInBind(h);
+    clock = T0 + 100;
+    expect((await visit(h, early.jar, consentPost(early.id))).status).toBe(303);
+    const late = await signedInBind(h);
+    expect((await visit(h, copyOf(late.jar), consentPost(late.id))).status).toBe(303);
+    // The records go 501 s and 601 s from here.
+    vi.advanceTimersByTime(500_000);
+    const waiting = vi.getTimerCount();
+    vi.advanceTimersByTime(2_000);
+    expect(vi.getTimerCount()).toBe(waiting - 1);
+    expectEnded(await visit(h, late.jar, consentPost(late.id)));
+  });
+
+  it('a Steam reply refused after the bind ran out sets no negative timer acs-16.6', async () => {
+    const h = await harness({ step: 'steam' });
+    const { jar, returnTo } = await steamBind(h);
+    const slow = deferred<SteamSignInOutcome>();
+    h.steam.script.push(slow.promise);
+    const waiting = visit(h, jar, steamReply(returnTo));
+    await h.steam.called.reached(1);
+    clock = T0 + 700;
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    onTestFinished(() => {
+      timers.mockRestore();
+    });
+    slow.resolve({ kind: 'refused' });
+    expect((await waiting).status).toBe(400);
+    const delays = timers.mock.calls.map(([, delay]) => delay ?? 0);
+    expect(delays).toContain(0);
+    expect(Math.min(...delays)).toBe(0);
   });
 
   it('a password checked until the bind ran out gives no cookie acs-16.6', async () => {

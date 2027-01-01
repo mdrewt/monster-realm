@@ -1130,6 +1130,27 @@ describe('what a bind keeps in memory after Continue', () => {
     expect(reply.status).toBe(400);
     expect(reply.body).toBe(bindEndedPage());
   });
+
+  test('the timer of one code leaves another good acs-16.4', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const h = await harness();
+    const first = await codeFor(h);
+    vi.advanceTimersByTime(30_000);
+    const second = await codeFor(h);
+    vi.advanceTimersByTime(32_000);
+    expectCodeRefused(await redeem(h, right(first)));
+    expectTicket(await redeem(h, right(second)));
+  });
+
+  test('its timers do not keep the process up acs-16.6', async () => {
+    const h = await harness();
+    const visit = await signIn(h, await start(h));
+    const spy = vi.spyOn(globalThis, 'setTimeout');
+    await codeAfter(h, visit);
+    const held = spy.mock.results.map(({ value }) => (value as NodeJS.Timeout).hasRef());
+    // One for the bind's record, one for its code.
+    expect(held).toEqual([false, false]);
+  });
 });
 
 describe('what a bind stores', () => {
