@@ -10,7 +10,7 @@ misconceptions" page at tag `v2.16.1` (`docs/docs/00100-intro/00100-getting-star
 or a measurement. Measurements were made on 2026-11-23 on this machine (section 7 of
 `docs/local-play.md`), each on a host with its own scratch data directory.
 
-None of the APIs below is used by the module at merge.
+Of the APIs below the module uses procedures alone, for the account checks (`server-module/src/account_checks.rs`).
 
 ## The hops
 
@@ -64,7 +64,7 @@ all of the module's tests pass.
 
 ## What is stable at 2.16.1
 
-None of these is behind `unstable`, and none is used here.
+None of these is behind `unstable`. Procedures are used here; the others are not.
 
 | API                                                                                  | Source                                                                                                                         | One use here                                                                                                                | What it would replace, and its cost                                                                                                                                                                                                       | Better for a player?                                                                        |
 | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |

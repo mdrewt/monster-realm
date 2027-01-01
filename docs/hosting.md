@@ -6,7 +6,9 @@ runs the desktop app's own code for each step (`desktop/electron/src/server.ts`)
 serves has the same gate in front of its host, the same door and the same rules as a world the app
 opens to friends ([`local-play.md`](local-play.md) §2, "The Electron app's encrypted transport").
 
-Run and tested on Linux (x86-64). Nothing in this guide has been run on Windows or macOS.
+Run and tested on Linux (x86-64). Nothing in this guide has been run on Windows or macOS. Certificate
+orders have run against Pebble, a test authority, only, never against Let's Encrypt or another public
+one; for an address, the authority's check was switched off in the test.
 
 ## The package
 
@@ -26,8 +28,10 @@ this repository. The host binary is SpacetimeDB under its Business Source Licens
 clarification on redistributing it for private servers is in [`local-play.md`](local-play.md) §1.
 
 The module in the package is the `world` build of `just release-module`. It enforces game
-ownership, and the sign-in a friend needs for that in a private world is not built: friends can
-connect to a world served from this package, and none of them can enter play. `just server-package
+ownership. A friend can enter play only from a desktop app whose build names the account service for
+worlds, and no run has had a world redeem a ticket the app got. A friend in a browser can connect to
+a world served from this package and cannot enter play: the browser's sign-in toward a friends server
+is not built. `just server-package
 open_join` embeds the module for anonymous play instead. The tests use that package; it checks no
 ownership and is not one to give out.
 

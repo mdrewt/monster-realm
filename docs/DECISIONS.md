@@ -469,8 +469,7 @@ writes no row: every reaper is a one-shot armed when something is owed, and one 
 table by age holds at most one row, at the oldest row's expiry, re-armed no sooner than its fixed
 delay. Decided, not built (designed and measured in `docs/refactors/idle-tick.md`): an
 NPC's step is written once, at rest, and the interval row stays, with nothing else about the tick
-changed; removing the ticks that move nothing waits on the operator and, if built, rewrites this
-entry.
+changed. Removing the ticks that move nothing was declined (#888).
 
 **Why.** The same module runs on a player's own machine and on the official server. A tick for
 every zone costs reducer-thread time and wake-ups in proportion to the zones, and a commit-log
@@ -1997,7 +1996,8 @@ numbers below the content-version check, or from a reducer any caller may run. A
 that publishes over kept data without the owner's call, or that ignores the call's exit status.
 Raising the oldest served protocol for a change that breaks no entry (it sends every older client to
 update the game for nothing). Rewriting an entry a merged change recorded, or deleting one at or
-above the oldest served protocol: either hides a break from the check. Treating the numbers as a
+above the oldest served protocol: either hides a break from the check, which cannot see a recorded
+entry being rewritten, so a review of the diff has to. Treating the numbers as a
 server-side check: they tell a client which side to update, and every reducer still validates its
 own input.
 
@@ -2836,8 +2836,11 @@ press reaches the page (only a pointer press when the overlay opened during its 
 polled Steam call; shipping the published binary, or the callback without the two fixes, on Windows or Linux; a
 native module of the project's own in place of `steamworks.js`, and with it one Steamworks version across the
 two apps; a second Steam library in the app's process; closing Steam's floating keyboard from the app, for
-which this binding has no call, until the patch gains one and the designs are scored again; and counting on a
-callback registered before a second `init`, which reports nothing afterwards. What would reopen this entry: a
+which this binding has no call, until the patch gains one and the designs are scored again; counting on a
+callback registered before a second `init`, which reports nothing afterwards; and committing any part of the
+Steamworks SDK (headers, libraries, redistributables) to this repository, a branch or a pull request: the
+repository is public and the SDK's licence forbids redistributing it (operator, 2026-11-23), so a build takes
+the SDK from its pinned Steam crate. What would reopen this entry: a
 pad run in which Steam's keyboard must be closed by the app (in the three made Enter closed it, and in the
 first the player's own dismissal did too); the patched build aborting in the Electron app
 after Steam has gone, where the module does not; a finished module that costs no more to keep than the patch;
@@ -3052,8 +3055,8 @@ there has been stopped; taking a live child, an answered ping or the public key 
 listens; forwarding by copying the client's request or any header of it; a route added to the gate
 without a check of everything it carries; opening the page before the ping through the gate;
 signalling a recorded pid on the pid alone. Not defended: a web page that finds the internal port
-reaches the host without the gate, except where the browser refuses the port, and so does a program
-on the machine, under any account. A program that takes the port at the moment the host dies under
+reaches the host without the gate, except where the browser refuses the port (only Electron's Chromium
+was measured to refuse one), and so does a program on the machine, under any account. A program that takes the port at the moment the host dies under
 an open world is met only by the owner session's own proof, which takes a token up to five seconds
 old ("The owner token goes only to a host that proved it holds the world's key"). A program that
 passes each request on to another running host with a copy of the world's keys is answered with that
@@ -3147,7 +3150,8 @@ that orders it. The host keeps the module inside the data directory, so a copy o
 data and the module that data was published with, and putting it back needs no other build of the
 app. The shell can die at any step, and a host cannot say afterwards whether a publish it was cut
 off from changed the data; a mark written before the publish and cleared with the new hash, in one
-atomic write, is a record that cannot disagree with itself. A restore that copies from a kept backup
+atomic write, is a record that cannot disagree with itself. That holds for a process that dies; the
+tests simulate no lost write, so durability across a power loss is not verified. A restore that copies from a kept backup
 can itself be cut short and run again. A player who meets a refused upgrade on a newer build still
 has the world on the build they had.
 
@@ -3183,9 +3187,9 @@ profile, and the app checks the file against the recorded hash before every publ
 it off") and the `open_join` build does not, so which one a shell carries decides who can play, and
 a world's recorded hash decides whether its data is upgraded. A build that picked whichever
 artefact it found would ship the unenforcing module to players, or upgrade a world to a module
-nobody chose. Until the shell has a sign-in, a player on a `world` build can create, open, upgrade
-and delete a world and connect to it, and every reducer they would play through answers
-`ownership required`.
+nobody chose. In an app whose build names no account service for worlds, a player on a `world` build
+can create, open, upgrade and delete a world and connect to it, and every reducer they would play
+through answers `ownership required`.
 
 **Rules out.** A default module; falling back from one profile to the other when an artefact is
 missing; a packaged build made with `open_join`; reading the module from the working tree at run
@@ -4211,10 +4215,10 @@ counts toward the bound under `Open`, and under `Password` it is not among the h
 lists. The drop of an identity other than the owner's that holds an admission row and no
 `world_account` row deletes that admission row, so the owner can put out an identity that
 `Password` let in. A handle stands for one person's account in this world, and an
-account's deletion erases what identifies its player, so the cascade delists it. That is a default taken while the
-operator's decision is open (<https://github.com/mdrewt/monster-realm/issues/886>): the alternative
-not taken is to keep the entry as host-owned data and document the retention. It is reversible: one
-call in the cascade and one function.
+account's deletion erases what identifies its player, so the cascade delists it (the operator accepted
+it: <https://github.com/mdrewt/monster-realm/issues/886>). The alternative not taken is to keep the
+entry as host-owned data and document the retention. It is reversible: one call in the cascade and
+one function.
 
 **Rules out.** A door reducer the joiner's own connection calls; row filters
 (`client_visibility_filter`): the one shape that works for subscriptions at 2.11.0 needs a public
@@ -4386,7 +4390,8 @@ the other side's confirm of a trade session are not calls of that identity), and
 close a connection. Reading is not gated: a connection that is not entitled subscribes to whatever
 an admitted connection reads. A refused call logs one line and nothing limits how many. The host
 checks a token's expiry at connect only and the gate does not read `exp`, so a connection that
-outlives its token keeps playing until it reconnects.
+outlives its token keeps playing until it reconnects. What the gate's reads cost on the movement path of
+an enforcing build is not measured: the load smoke runs a build that does not enforce.
 
 The features and the profile they compute, the recipes that name `open_join`, the gate's four-way
 roster, the claim scanner, the artefact's profile section, the release recipe and the tests:
@@ -4630,7 +4635,10 @@ world's directory under the owner credential's protection, outside `data/`. A wo
 friends only beside its friends window and only after its host chose the rule (`openToFriends.ts`,
 `main.ts`). `state.json` holds that choice, and a listed world recorded as `password` is told `open`
 again at each start (`worlds.ts` `worldSteps`). The joiner's shell knocks from its main process over
-a pin-checked connection (`tlsPin.ts` `pinnedPost`).
+a pin-checked connection (`tlsPin.ts` `pinnedPost`). A player is told once per `private` server,
+before playing there, that its host can read and change their data in that world; a server is the raw
+`(uri, db)` pair (`client/src/ui/hostNoticeModel.ts`). An invite is text the address form takes: the
+app registers no URL scheme. Those two are defaults the operator may overrule.
 
 **Why.** The module never receives a password ("The gate checks a world's password; the module never
 receives one"), so the gate answers the request itself. Electron's own crypto cannot compute Argon2id,

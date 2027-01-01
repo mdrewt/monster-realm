@@ -1,6 +1,6 @@
 # A world's server checks a player's account itself
 
-The design record for lpw-35 (harness spec `M-local-play.spec.md`). It decides how a single-player
+The design record for lpw-35 (M-local-play, closed). It decides how a single-player
 or friends world learns whether a player's account owns the game: at the player's first contact
 with the world, at each later connection, and once a day for the account that hosts the world,
 with the world asking our account service itself through SpacetimeDB procedures. What is built is

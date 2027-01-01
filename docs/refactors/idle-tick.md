@@ -1,6 +1,6 @@
 # Should a zone's movement tick run only while there is work for it?
 
-The design record for lpw-26 (harness spec `M-local-play.spec.md`). It decides what becomes of the
+The design record for lpw-26 (M-local-play, closed). It decides what becomes of the
 ticks a zone runs with nothing to do, and of NPC wander. None of it is built; section 7 names the
 slices that build it. Every number measured here is from SpacetimeDB 2.16.1, the pinned host, on
 2026-11-27 (UTC), on the machine and by the method of `docs/local-play.md` §7. Section 8 says how
@@ -674,10 +674,10 @@ another press. It costs one more insert of 26 bytes per burst. It is not part of
   it was two. Under D an NPC's step also arrives on its zone's beat, where today each NPC has a
   phase of its own.
 
-### 6.5 What is the operator's to decide
+### 6.5 What was the operator's to decide
 
-Each has a default, which this record takes; the operator may overrule any of them
-(monster-realm#888).
+Each has a default, which this record takes, and the operator accepted them (monster-realm#888,
+2026-11-27): C is the design to build, and the empty ticks stay.
 
 1. **Whether the empty ticks go at all.** Default: no; build C and stop. The operator's three
    reasons were disk, bandwidth and the reducer thread. An empty tick costs no disk and no
@@ -722,8 +722,8 @@ File lists were read at `26e1e085` and are read again when a slice is sectioned.
      beside the NPC costs 0.62 MiB of commit log an hour where it costs 1.26, by the method of
      `docs/local-play.md` §7; and that document's §4 does not say that each tick commits a
      transaction of about 72 bytes.
-2. **zt-2: the empty ticks go (D).** After zt-1, and only on the operator's answer to question 1
-   of section 6.5.
+2. **zt-2: the empty ticks go (D).** Declined (question 1 of section 6.5) and not to be built; what
+   follows is the record of its design.
    - Adds the private scheduled table `npc_wander_schedule` and the scheduler-only reducer
      `npc_wander_tick`: an additive schema change. Regenerated bindings gain the row's type and
      nothing else (7 lines of `client/src/module_bindings/types.ts`, measured on the prototype), so
