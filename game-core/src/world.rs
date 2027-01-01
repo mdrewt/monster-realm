@@ -2985,6 +2985,7 @@ mod tests {
     #[test]
     fn zone_0_shipped_encounter_table_is_frozen_wr261204r_4() {
         use crate::monster::types::Level;
+        use crate::tactics::PackWeights;
         use crate::taming::{EncounterEntry, EncounterTable, KindRate};
         let lv = |v: u8| Level::new(v).expect("valid level");
         let frozen = EncounterTable {
@@ -3013,6 +3014,12 @@ mod tests {
                     max_level: lv(8),
                 },
             ],
+            pack_weights: PackWeights {
+                one: 600,
+                two: 300,
+                three: 100,
+            },
+            battle_map_pool: vec![1, 3, 4, 6],
         };
         let tables = crate::content::load_encounters().expect("shipped encounters parse");
         let zone_0_table = tables

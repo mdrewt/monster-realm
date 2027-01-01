@@ -15,6 +15,7 @@ use crate::content::{
 };
 use crate::fixtures;
 use crate::monster::types::{Affinity, Level, StatBlock};
+use crate::tactics::PackWeights;
 use crate::taming::rules::{attempt_recruit, recruit_chance, roll_encounter, MISSING_HP_FACTOR};
 use crate::taming::types::{EncounterEntry, EncounterTable, KindRate};
 use crate::world::EncounterKind;
@@ -490,6 +491,23 @@ fn rejects_duplicate_zone_in_encounters() {
     );
 }
 
+/// The refusal of two tables for one zone names the zone; the same tables in two zones are valid.
+#[test]
+fn a_duplicate_zone_in_encounters_is_named_in_the_refusal() {
+    let species = vec![fixture_species(1), fixture_species(2)];
+    let zones = vec![fixture_zone(5), fixture_zone(6)];
+    let first = make_table(5, 100, vec![make_entry(1, 10, 1, 10)]);
+    let second_in = |zone_id| make_table(zone_id, 200, vec![make_entry(2, 10, 1, 10)]);
+    assert_eq!(
+        validate_encounters(&[first.clone(), second_in(5)], &species, &zones),
+        Err("duplicate encounter zone_id 5".to_string())
+    );
+    assert_eq!(
+        validate_encounters(&[first, second_in(6)], &species, &zones),
+        Ok(())
+    );
+}
+
 /// Kills: a validate_encounters that skips species cross-checking.
 /// EARS C1: species_id 999 not in species registry → Err.
 #[test]
@@ -517,6 +535,23 @@ fn rejects_dangling_zone_in_encounter() {
     assert!(
         result.is_err(),
         "dangling zone_id=999 must be rejected; got Ok(())"
+    );
+}
+
+/// The refusal of a table for a zone that is not loaded names the zone; the same table for a
+/// loaded zone is valid.
+#[test]
+fn a_dangling_zone_in_encounters_is_named_in_the_refusal() {
+    let species = vec![fixture_species(1)];
+    let zones = vec![fixture_zone(0)];
+    let table_in = |zone_id| make_table(zone_id, 100, vec![make_entry(1, 10, 1, 10)]);
+    assert_eq!(
+        validate_encounters(&[table_in(999)], &species, &zones),
+        Err("encounter table references non-existent zone 999".to_string())
+    );
+    assert_eq!(
+        validate_encounters(&[table_in(0)], &species, &zones),
+        Ok(())
     );
 }
 
@@ -658,7 +693,7 @@ fn a_positive_rate_with_no_entries_is_refused_wr261204i_3() {
 /// `rate_keys` beside the rate's `kind` and `rate`.
 fn encounters_ron(table_keys: &str, rate_keys: &str) -> String {
     format!(
-        "[(zone_id: 0, {table_keys}rates: [(kind: Grass, rate: 200{rate_keys})], entries: [(species_id: 1, weight: 10, min_level: 1, max_level: 10)])]"
+        "[(zone_id: 0, {table_keys}rates: [(kind: Grass, rate: 200{rate_keys})], entries: [(species_id: 1, weight: 10, min_level: 1, max_level: 10)], pack_weights: (one: 600, two: 300, three: 100), battle_map_pool: [1])]"
     )
 }
 
@@ -684,12 +719,76 @@ fn an_unknown_rate_key_is_a_load_error() {
     assert_eq!(tables[0].rate_of(EncounterKind::Grass), 200);
 }
 
+/// Pack weights other than `PackWeights::DEFAULT`, as RON.
+const PACK_WEIGHTS_RON: &str = "pack_weights: (one: 500, two: 400, three: 100)";
+/// A pool other than the fixture's `[1]`, as RON.
+const MAP_POOL_RON: &str = "battle_map_pool: [7, 2]";
+
+/// One RON table whose fields after `entries` are `fields`.
+fn packs_ron(fields: &[&str]) -> String {
+    format!(
+        "[(zone_id: 0, rates: [(kind: Grass, rate: 200)], entries: [(species_id: 1, weight: 10, min_level: 1, max_level: 10)], {})]",
+        fields.join(", ")
+    )
+}
+
+/// The load error of a table with `fields`, beside its clean twin: the same table with both keys
+/// present and spelt right parses and holds the two values it wrote.
+fn load_error_beside_its_clean_twin(fields: &[&str]) -> String {
+    let clean = packs_ron(&[PACK_WEIGHTS_RON, MAP_POOL_RON]);
+    let tables =
+        parse_encounters_parts(&[("inline", clean.as_str())]).expect("the clean text parses");
+    assert_eq!(tables.len(), 1);
+    assert_eq!(
+        tables[0].pack_weights,
+        PackWeights {
+            one: 500,
+            two: 400,
+            three: 100,
+        }
+    );
+    assert_eq!(tables[0].battle_map_pool, vec![7, 2]);
+
+    let faulty = packs_ron(fields);
+    parse_encounters_parts(&[("inline", faulty.as_str())]).expect_err("the faulty text is refused")
+}
+
+/// A table that omits `pack_weights` is refused, and the error names the key.
+#[test]
+fn a_table_without_pack_weights_is_a_load_error_st79_2() {
+    let err = load_error_beside_its_clean_twin(&[MAP_POOL_RON]);
+    assert!(err.contains("missing field `pack_weights`"), "{err}");
+}
+
+/// A table that omits `battle_map_pool` is refused, and the error names the key.
+#[test]
+fn a_table_without_a_battle_map_pool_is_a_load_error_st79_2() {
+    let err = load_error_beside_its_clean_twin(&[PACK_WEIGHTS_RON]);
+    assert!(err.contains("missing field `battle_map_pool`"), "{err}");
+}
+
+/// A table that misspells `pack_weights` is refused, and the error names the misspelt key.
+#[test]
+fn a_misspelt_pack_weights_key_is_a_load_error_st79_2() {
+    let misspelt = PACK_WEIGHTS_RON.replace("pack_weights", "pack_wieghts");
+    let err = load_error_beside_its_clean_twin(&[misspelt.as_str(), MAP_POOL_RON]);
+    assert!(err.contains("`pack_wieghts`"), "{err}");
+}
+
+/// A table that misspells `battle_map_pool` is refused, and the error names the misspelt key.
+#[test]
+fn a_misspelt_battle_map_pool_key_is_a_load_error_st79_2() {
+    let misspelt = MAP_POOL_RON.replace("battle_map_pool", "battle_map_pol");
+    let err = load_error_beside_its_clean_twin(&[PACK_WEIGHTS_RON, misspelt.as_str()]);
+    assert!(err.contains("`battle_map_pol`"), "{err}");
+}
+
 /// A RON table whose rates name Water and Sand parses to those kinds at those
 /// rates; Grass, unlisted, reads 0.
 /// kills: a `Water` or `Sand` RON name that does not parse, or parses to another kind.
 #[test]
 fn a_ron_table_naming_water_and_sand_parses_to_those_kinds_wr261204r_2() {
-    let text = "[(zone_id: 0, rates: [(kind: Water, rate: 120), (kind: Sand, rate: 45)], entries: [(species_id: 1, weight: 10, min_level: 1, max_level: 10)])]";
+    let text = "[(zone_id: 0, rates: [(kind: Water, rate: 120), (kind: Sand, rate: 45)], entries: [(species_id: 1, weight: 10, min_level: 1, max_level: 10)], pack_weights: (one: 600, two: 300, three: 100), battle_map_pool: [1])]";
     let tables = parse_encounters_parts(&[("inline", text)]).expect("water and sand parse");
     assert_eq!(tables.len(), 1);
     assert_eq!(tables[0].rate_of(EncounterKind::Water), 120);

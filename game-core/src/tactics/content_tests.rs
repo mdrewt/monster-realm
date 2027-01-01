@@ -2,9 +2,10 @@
 //! criteria, the frozen API in `content.rs` and the plan's geometry assignment.
 //!
 //! Two kinds of test live here:
-//! - LIVE: the embedded RON registries (`tactics_zones/`, `battle_maps/`, `tactics_tuning.ron`)
-//!   joined with the carried registries, where a `species/` row and a `skills/` row each hold their
-//!   own `tactics` block and an `items/` row its `battle_use` — exact values, not shapes;
+//! - LIVE: the embedded RON registries (`battle_maps/`, `tactics_tuning.ron`) joined with the
+//!   carried registries, where a `species/` row and a `skills/` row each hold their own `tactics`
+//!   block, an `items/` row its `battle_use` and an `encounters/` row its `pack_weights` and
+//!   `battle_map_pool` — exact values, not shapes;
 //! - FIXTURE: tiny hand-built registries that isolate ONE rejection (each `TacticsContentError`
 //!   variant with its offending id) and the documented check ORDER.
 //!
@@ -29,10 +30,12 @@ use super::tuning::{TacticsTuning, TuningError};
 use crate::combat::ability::StatusKind;
 use crate::combat::weather::WeatherKind;
 use crate::content::{
-    load_items, load_skills, load_species, load_zones, ItemDef, SkillDef, Species, ZoneDef,
+    load_encounters, load_items, load_skills, load_species, ItemDef, SkillDef, Species,
 };
 use crate::fixtures;
-use crate::monster::types::{Affinity, StatBlock};
+use crate::monster::types::{Affinity, Level, StatBlock};
+use crate::taming::types::{EncounterEntry, EncounterTable, KindRate};
+use crate::types::EncounterKind;
 
 // ---------------------------------------------------------------------------
 // Fixture builders
@@ -152,24 +155,16 @@ fn usable(id: u32, cure: StatusKind) -> ItemDef {
     }
 }
 
-fn zone(id: u32) -> ZoneDef {
-    ZoneDef {
-        id,
-        name: format!("Zone{id}"),
-        width: 10,
-        height: 10,
-    }
-}
-
 fn weights(one: u16, two: u16, three: u16) -> PackWeights {
     PackWeights { one, two, three }
 }
 
-fn zrow(zone_id: u32, w: PackWeights, pool: Vec<u32>) -> TacticsZoneDef {
-    TacticsZoneDef {
-        zone_id,
+/// An encounter table with these pack weights and this map pool, and no rates or entries.
+fn zrow(zone_id: u32, w: PackWeights, pool: Vec<u32>) -> EncounterTable {
+    EncounterTable {
         pack_weights: w,
         battle_map_pool: pool,
+        ..fixtures::encounter_table(zone_id, vec![], vec![])
     }
 }
 
@@ -264,8 +259,7 @@ struct Live {
     species: Vec<Species>,
     skills: Vec<SkillDef>,
     items: Vec<ItemDef>,
-    zones: Vec<ZoneDef>,
-    tzones: Vec<TacticsZoneDef>,
+    encounters: Vec<EncounterTable>,
     maps: Vec<BattleMapEntry>,
     tuning: TacticsTuning,
 }
@@ -275,8 +269,7 @@ fn live() -> Live {
         species: load_species().expect("species RON"),
         skills: load_skills().expect("skills RON"),
         items: load_items().expect("items RON"),
-        zones: load_zones().expect("zones RON"),
-        tzones: load_tactics_zones().expect("tactics_zones RON"),
+        encounters: load_encounters().expect("encounters RON"),
         maps: load_battle_maps().expect("battle_maps RON"),
         tuning: load_tactics_tuning().expect("tactics_tuning RON"),
     }
@@ -311,6 +304,14 @@ fn live_battle_uses(l: &Live) -> Vec<(u32, u8, ItemTarget)> {
     uses
 }
 
+/// Every shipped encounter table as (zone id, pack weights, battle-map pool), in registry order.
+fn live_zone_packs(l: &Live) -> Vec<(u32, PackWeights, Vec<u32>)> {
+    l.encounters
+        .iter()
+        .map(|z| (z.zone_id, z.pack_weights, z.battle_map_pool.clone()))
+        .collect()
+}
+
 fn skill_by_id(l: &Live, id: u32) -> &SkillDef {
     l.skills
         .iter()
@@ -330,8 +331,7 @@ struct Fx {
     species: Vec<Species>,
     skills: Vec<SkillDef>,
     items: Vec<ItemDef>,
-    zones: Vec<ZoneDef>,
-    tzones: Vec<TacticsZoneDef>,
+    encounters: Vec<EncounterTable>,
     maps: Vec<BattleMapEntry>,
     tuning: TacticsTuning,
 }
@@ -342,8 +342,7 @@ impl Fx {
             species: vec![species_kit(1, 40, [1, 2])],
             skills: base_skills(),
             items: vec![item(1, None), usable(3, StatusKind::Poison)],
-            zones: vec![zone(0)],
-            tzones: vec![zrow(0, PackWeights::DEFAULT, vec![1])],
+            encounters: vec![zrow(0, PackWeights::DEFAULT, vec![1])],
             maps: vec![mentry(1, false, map7())],
             tuning: TacticsTuning::DESIGN,
         }
@@ -354,8 +353,7 @@ impl Fx {
             species: &self.species,
             skills: &self.skills,
             items: &self.items,
-            zones: &self.zones,
-            tactics_zones: &self.tzones,
+            encounters: &self.encounters,
             battle_maps: &self.maps,
             tuning: &self.tuning,
         }
@@ -1109,7 +1107,7 @@ fn per_row_species_checks_run_dormant_then_tier_then_weather_bt6_2() {
 }
 
 // ===========================================================================
-// BT6.3 — the items' battle use + tactics_zones
+// Each item's `battle_use` + each encounter table's pack weights and map pool
 // ===========================================================================
 
 /// The shipped battle-usable items: item 3 (the Antidote) reaches range 1 and targets an ally; no
@@ -1124,6 +1122,20 @@ fn the_shipped_battle_usable_items_hold_their_reach_st78_1() {
         .filter_map(|i| i.cure_status.map(|cure| (i.id, cure)))
         .collect();
     assert_eq!(cures, vec![(3, StatusKind::Poison)]);
+}
+
+/// The shipped zones' wild battles: zone 0 and zone 1 each hold their pack-size weights (one, two
+/// or three wilds, per mille) and their pool of battle maps, and no other shipped zone holds any.
+#[test]
+fn the_shipped_zones_hold_their_pack_weights_and_map_pools_st79_1() {
+    let l = live();
+    assert_eq!(
+        live_zone_packs(&l),
+        vec![
+            (0, weights(600, 300, 100), vec![1, 3, 4, 6]),
+            (1, weights(600, 300, 100), vec![1, 2, 4, 5]),
+        ]
+    );
 }
 
 #[test]
@@ -1150,18 +1162,10 @@ fn tactics_items_are_exactly_the_battle_usable_items_bt6_3() {
 }
 
 #[test]
-fn tactics_zones_cover_loaded_zones_with_valid_packs_and_pools_bt6_3() {
+fn every_shipped_encounter_table_has_valid_pack_weights_and_a_pool_of_loaded_pve_maps_bt6_3() {
     let l = live();
-    assert!(!l.zones.is_empty(), "zones are loaded");
-    let mut loaded: Vec<u32> = l.zones.iter().map(|z| z.id).collect();
-    let mut rows: Vec<u32> = l.tzones.iter().map(|r| r.zone_id).collect();
-    loaded.sort_unstable();
-    rows.sort_unstable();
-    assert_eq!(
-        rows, loaded,
-        "exactly one tactics_zones row per loaded zone"
-    );
-    for z in &l.tzones {
+    assert!(!l.encounters.is_empty(), "encounter tables are loaded");
+    for z in &l.encounters {
         let w = &z.pack_weights;
         let sum = u32::from(w.one) + u32::from(w.two) + u32::from(w.three);
         assert_eq!(sum, 1000, "zone {} pack weights sum", z.zone_id);
@@ -1334,48 +1338,21 @@ fn zone_maps() -> Vec<BattleMapEntry> {
 #[test]
 fn validate_tactics_zones_accepts_the_live_and_a_fixture_registry_bt6_3() {
     let l = live();
-    assert_eq!(validate_tactics_zones(&l.zones, &l.tzones, &l.maps), Ok(()));
+    assert_eq!(validate_tactics_zones(&l.encounters, &l.maps), Ok(()));
     assert_eq!(
-        validate_tactics_zones(
-            &[zone(0)],
-            &[zrow(0, PackWeights::DEFAULT, vec![1])],
-            &zone_maps()
-        ),
+        validate_tactics_zones(&[zrow(0, PackWeights::DEFAULT, vec![1])], &zone_maps()),
         Ok(())
     );
 }
 
+/// The shared fixture's pack weights and map pool are the ones its doc comment spells, and the
+/// weights are valid.
 #[test]
-fn validate_tactics_zones_rejects_a_duplicate_row_bt6_3() {
-    let rows = vec![
-        zrow(0, PackWeights::DEFAULT, vec![1]),
-        zrow(0, PackWeights::DEFAULT, vec![1]),
-    ];
-    assert_eq!(
-        validate_tactics_zones(&[zone(0)], &rows, &zone_maps()),
-        Err(TacticsContentError::DuplicateZoneEntry(0))
-    );
-}
-
-#[test]
-fn validate_tactics_zones_rejects_an_unknown_zone_bt6_3() {
-    let rows = vec![
-        zrow(0, PackWeights::DEFAULT, vec![1]),
-        zrow(42, PackWeights::DEFAULT, vec![1]),
-    ];
-    assert_eq!(
-        validate_tactics_zones(&[zone(0)], &rows, &zone_maps()),
-        Err(TacticsContentError::UnknownZone(42))
-    );
-}
-
-#[test]
-fn validate_tactics_zones_rejects_an_uncovered_zone_bt6_3() {
-    let rows = vec![zrow(0, PackWeights::DEFAULT, vec![1])];
-    assert_eq!(
-        validate_tactics_zones(&[zone(0), zone(5)], &rows, &zone_maps()),
-        Err(TacticsContentError::MissingZoneEntry(5))
-    );
+fn the_encounter_table_fixture_holds_valid_pack_weights_and_a_non_empty_pool() {
+    let table = fixtures::encounter_table(0, vec![], vec![]);
+    assert_eq!(table.pack_weights, PackWeights::DEFAULT);
+    assert_eq!(table.pack_weights.validate(), Ok(()));
+    assert_eq!(table.battle_map_pool, vec![1]);
 }
 
 /// 600/300/99 sums to 999, not 1000.
@@ -1383,7 +1360,7 @@ fn validate_tactics_zones_rejects_an_uncovered_zone_bt6_3() {
 fn validate_tactics_zones_rejects_weights_not_summing_to_1000_bt6_3() {
     let rows = vec![zrow(0, weights(600, 300, 99), vec![1])];
     assert_eq!(
-        validate_tactics_zones(&[zone(0)], &rows, &zone_maps()),
+        validate_tactics_zones(&rows, &zone_maps()),
         Err(TacticsContentError::PackWeights {
             zone_id: 0,
             sum: 999
@@ -1391,7 +1368,7 @@ fn validate_tactics_zones_rejects_weights_not_summing_to_1000_bt6_3() {
     );
     let over = vec![zrow(0, weights(600, 300, 101), vec![1])];
     assert_eq!(
-        validate_tactics_zones(&[zone(0)], &over, &zone_maps()),
+        validate_tactics_zones(&over, &zone_maps()),
         Err(TacticsContentError::PackWeights {
             zone_id: 0,
             sum: 1001
@@ -1404,7 +1381,7 @@ fn validate_tactics_zones_rejects_weights_not_summing_to_1000_bt6_3() {
 fn zone_weight_sum_does_not_wrap_a_u16_bt6_3() {
     let rows = vec![zrow(0, weights(30_000, 30_000, 6_536), vec![1])];
     assert_eq!(
-        validate_tactics_zones(&[zone(0)], &rows, &zone_maps()),
+        validate_tactics_zones(&rows, &zone_maps()),
         Err(TacticsContentError::PackWeights {
             zone_id: 0,
             sum: 66_536
@@ -1416,7 +1393,7 @@ fn zone_weight_sum_does_not_wrap_a_u16_bt6_3() {
 fn validate_tactics_zones_rejects_an_empty_pool_bt6_3() {
     let rows = vec![zrow(0, PackWeights::DEFAULT, vec![])];
     assert_eq!(
-        validate_tactics_zones(&[zone(0)], &rows, &zone_maps()),
+        validate_tactics_zones(&rows, &zone_maps()),
         Err(TacticsContentError::EmptyMapPool(0))
     );
 }
@@ -1426,7 +1403,7 @@ fn validate_tactics_zones_rejects_an_empty_pool_bt6_3() {
 fn validate_tactics_zones_rejects_a_bad_pool_map_bt6_3() {
     let unknown = vec![zrow(0, PackWeights::DEFAULT, vec![1, 77])];
     assert_eq!(
-        validate_tactics_zones(&[zone(0)], &unknown, &zone_maps()),
+        validate_tactics_zones(&unknown, &zone_maps()),
         Err(TacticsContentError::PoolMap {
             zone_id: 0,
             map_id: 77
@@ -1434,7 +1411,7 @@ fn validate_tactics_zones_rejects_a_bad_pool_map_bt6_3() {
     );
     let pvp = vec![zrow(0, PackWeights::DEFAULT, vec![1, 2])];
     assert_eq!(
-        validate_tactics_zones(&[zone(0)], &pvp, &zone_maps()),
+        validate_tactics_zones(&pvp, &zone_maps()),
         Err(TacticsContentError::PoolMap {
             zone_id: 0,
             map_id: 2
@@ -1442,31 +1419,73 @@ fn validate_tactics_zones_rejects_a_bad_pool_map_bt6_3() {
     );
 }
 
-/// Duplicate, unknown, missing run before any per-row check; per row, weights before the pool.
+/// The refusal names the first id of the pool that is not a loaded map, not the lowest.
 #[test]
-fn zone_sidecar_check_order_bt6_3() {
-    let maps = zone_maps();
-    // Zone 5 is uncovered; zone 0's weights are bad: the coverage error wins.
-    let bad_weights = vec![zrow(0, weights(1, 1, 1), vec![1])];
+fn a_pool_with_two_bad_maps_names_the_first_in_the_pool() {
+    let rows = [zrow(0, PackWeights::DEFAULT, vec![1, 88, 77])];
     assert_eq!(
-        validate_tactics_zones(&[zone(0), zone(5)], &bad_weights, &maps),
-        Err(TacticsContentError::MissingZoneEntry(5))
+        validate_tactics_zones(&rows, &zone_maps()),
+        Err(TacticsContentError::PoolMap {
+            zone_id: 0,
+            map_id: 88
+        })
+    );
+}
+
+/// Each refusal names the offending table's zone, here the second table's.
+#[test]
+fn a_fault_in_the_second_encounter_table_names_that_tables_zone() {
+    let refusal_of = |bad: EncounterTable| {
+        validate_tactics_zones(&[zrow(3, PackWeights::DEFAULT, vec![1]), bad], &zone_maps())
+    };
+    assert_eq!(
+        refusal_of(zrow(8, weights(600, 300, 99), vec![1])),
+        Err(TacticsContentError::PackWeights {
+            zone_id: 8,
+            sum: 999
+        })
+    );
+    assert_eq!(
+        refusal_of(zrow(8, PackWeights::DEFAULT, vec![])),
+        Err(TacticsContentError::EmptyMapPool(8))
+    );
+    assert_eq!(
+        refusal_of(zrow(8, PackWeights::DEFAULT, vec![77])),
+        Err(TacticsContentError::PoolMap {
+            zone_id: 8,
+            map_id: 77
+        })
+    );
+}
+
+/// Per table, the weights are checked before the pool and its maps; the tables are checked in list
+/// order.
+#[test]
+fn encounter_table_check_order_bt6_3() {
+    let maps = zone_maps();
+    // Bad weights AND a pool map that is not loaded: PackWeights first.
+    let weights_and_map = vec![zrow(0, weights(1, 1, 1), vec![77])];
+    assert_eq!(
+        validate_tactics_zones(&weights_and_map, &maps),
+        Err(TacticsContentError::PackWeights { zone_id: 0, sum: 3 })
     );
     // Bad weights AND an empty pool: PackWeights first.
     let weights_and_pool = vec![zrow(0, weights(1, 1, 1), vec![])];
     assert_eq!(
-        validate_tactics_zones(&[zone(0)], &weights_and_pool, &maps),
+        validate_tactics_zones(&weights_and_pool, &maps),
         Err(TacticsContentError::PackWeights { zone_id: 0, sum: 3 })
     );
-    // Duplicate of an unknown zone: Duplicate wins.
-    let dup_unknown = vec![
-        zrow(0, PackWeights::DEFAULT, vec![1]),
-        zrow(9, PackWeights::DEFAULT, vec![1]),
-        zrow(9, PackWeights::DEFAULT, vec![1]),
+    // The first table's bad map wins over the second's bad weights and lower zone id.
+    let two_bad_tables = vec![
+        zrow(4, PackWeights::DEFAULT, vec![77]),
+        zrow(2, weights(1, 1, 1), vec![1]),
     ];
     assert_eq!(
-        validate_tactics_zones(&[zone(0)], &dup_unknown, &maps),
-        Err(TacticsContentError::DuplicateZoneEntry(9))
+        validate_tactics_zones(&two_bad_tables, &maps),
+        Err(TacticsContentError::PoolMap {
+            zone_id: 4,
+            map_id: 77
+        })
     );
 }
 
@@ -2070,8 +2089,7 @@ fn validate_tactics_content_on_live_registries_is_the_build_kits_join_bt6_5() {
         species: &l.species,
         skills: &l.skills,
         items: &l.items,
-        zones: &l.zones,
-        tactics_zones: &l.tzones,
+        encounters: &l.encounters,
         battle_maps: &l.maps,
         tuning: &l.tuning,
     };
@@ -2147,15 +2165,15 @@ fn validate_tactics_content_checks_lints_before_items_bt6_5() {
 fn validate_tactics_content_checks_items_before_zones_bt6_5() {
     let mut fx = Fx::good();
     fx.items[1].battle_use = None; // item 3: a cure and no reach
-    fx.tzones.push(zrow(0, PackWeights::DEFAULT, vec![1])); // duplicate zone row
+    fx.encounters[0].battle_map_pool = vec![]; // zone 0: an empty pool
     assert_eq!(fx.validate(), Err(TacticsContentError::MissingItemEntry(3)));
 }
 
-/// Zones are the last gate: with everything else valid, a bad zone row is what surfaces.
+/// Zones are the last gate: with everything else valid, a bad encounter table is what surfaces.
 #[test]
 fn validate_tactics_content_reaches_the_zone_gate_bt6_5() {
     let mut fx = Fx::good();
-    fx.tzones[0].battle_map_pool = vec![9];
+    fx.encounters[0].battle_map_pool = vec![9];
     assert_eq!(
         fx.validate(),
         Err(TacticsContentError::PoolMap {
@@ -2165,31 +2183,52 @@ fn validate_tactics_content_reaches_the_zone_gate_bt6_5() {
     );
 }
 
+/// The whole gate checks every encounter table, one with rates and entries included.
+#[test]
+fn validate_tactics_content_checks_a_second_encounter_table_with_rates_and_entries() {
+    let mut fx = Fx::good();
+    let grass = KindRate {
+        kind: EncounterKind::Grass,
+        rate: 200,
+    };
+    let entry = EncounterEntry {
+        species_id: 1,
+        weight: 10,
+        min_level: Level::new(3).expect("valid level"),
+        max_level: Level::new(7).expect("valid level"),
+    };
+    fx.encounters.push(EncounterTable {
+        battle_map_pool: vec![9],
+        ..fixtures::encounter_table(7, vec![grass], vec![entry])
+    });
+    assert_eq!(
+        fx.validate(),
+        Err(TacticsContentError::PoolMap {
+            zone_id: 7,
+            map_id: 9
+        })
+    );
+}
+
 // ===========================================================================
 // BT6.6 — registries wired through the glob loader
 // ===========================================================================
 
-/// The two `*_RON_PARTS` consts of the tactics registries are non-empty and filename-sorted, and
-/// each registry loads a non-empty row set.
+/// `BATTLE_MAPS_RON_PARTS` is non-empty and filename-sorted, and the registry loads a non-empty row
+/// set.
 #[test]
 fn tactics_ron_parts_are_non_empty_sorted_and_load_rows_bt6_6() {
-    let registries: [(&str, &[(&str, &str)]); 2] = [
-        ("tactics_zones", crate::content::TACTICS_ZONES_RON_PARTS),
-        ("battle_maps", crate::content::BATTLE_MAPS_RON_PARTS),
-    ];
-    for (name, parts) in registries {
-        assert!(!parts.is_empty(), "{name}: RON parts must be non-empty");
-        let names: Vec<&str> = parts.iter().map(|(n, _)| *n).collect();
-        let mut sorted = names.clone();
-        sorted.sort_unstable();
-        assert_eq!(
-            names, sorted,
-            "{name}: filenames must be sorted, got {names:?}"
-        );
-    }
+    let parts = crate::content::BATTLE_MAPS_RON_PARTS;
     assert!(
-        !load_tactics_zones().expect("zones").is_empty(),
-        "tactics_zones rows"
+        !parts.is_empty(),
+        "battle_maps: RON parts must be non-empty"
+    );
+    let names: Vec<&str> = parts.iter().map(|(n, _)| *n).collect();
+    let mut sorted = names.clone();
+    sorted.sort_unstable();
+    assert_eq!(
+        names, sorted,
+        "battle_maps: filenames must be sorted, got {names:?}"
     );
     assert!(
         !load_battle_maps().expect("maps").is_empty(),

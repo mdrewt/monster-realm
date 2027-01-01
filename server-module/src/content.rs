@@ -5,7 +5,7 @@
 //! private `encounter` tables from the `game-core` RON registries when the
 //! stored content version is stale.
 
-use crate::content_cache::{cached_battle_maps, cached_tactics_zones};
+use crate::content_cache::cached_battle_maps;
 use crate::marshal::{encounter_rows_from_table, pub_from_monster};
 use crate::schema::{
     character, config, encounter, evolution_path, heal_location_row, item_row, monster,
@@ -53,9 +53,7 @@ pub(crate) fn sync_content_inner(ctx: &ReducerContext) -> Result<(), String> {
     let heal_defs = load_heal_locations().map_err(|e| format!("heal_locations: {e}"))?;
     let shops = load_shops().map_err(|e| format!("shops: {e}"))?;
     let abilities = load_abilities().map_err(|e| format!("abilities: {e}"))?;
-    // The tactical zone sidecar and the battle maps (process-cached; validated below, never written
-    // in P1).
-    let tactics_zones = cached_tactics_zones().map_err(|e| format!("tactics_zones: {e}"))?;
+    // The battle maps (process-cached; validated below, never written to a table).
     let battle_maps = cached_battle_maps().map_err(|e| format!("battle_maps: {e}"))?;
     let tactics_tuning =
         game_core::load_tactics_tuning().map_err(|e| format!("tactics_tuning: {e:?}"))?;
@@ -99,8 +97,7 @@ pub(crate) fn sync_content_inner(ctx: &ReducerContext) -> Result<(), String> {
         species: &species,
         skills: &skills,
         items: &items,
-        zones: &zones,
-        tactics_zones,
+        encounters: &encounters,
         battle_maps,
         tuning: &tactics_tuning,
     })

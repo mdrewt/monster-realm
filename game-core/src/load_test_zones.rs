@@ -1,10 +1,10 @@
 //! The load-test zones: 100 generated 16×16 zones, ids 10000–10099, that exist only in a build with
 //! the `load_test_zones` feature (`just load-host`). Each is all floor: no wall, no grass, no warp
 //! and no NPC, with its spawn on [`LOAD_ZONE_SPAWN`]. They are data, built here and appended to the
-//! zone, zone-map and tactics-zone registries by the loaders, so a load build runs the same rules
-//! over more zones and no rule knows about them.
+//! zone and zone-map registries by the loaders, so a load build runs the same rules over more zones
+//! and no rule knows about them. A load-test zone has no encounter table.
 //!
-//! The default build compiles none of this module's functions: only its constants and the three
+//! The default build compiles none of this module's functions: only its constants and the two
 //! hook macros, whose feature-off arm expands to the loader's own expression unchanged. A function
 //! compiled into the default game-core build changes the release module wasm even when nothing
 //! calls it, and the default release wasm must stay byte-identical to a build without this module.
@@ -55,26 +55,6 @@ pub fn generated_zone_maps() -> Vec<crate::content::ZoneMapDef> {
         .collect()
 }
 
-/// One tactics row per load-test zone, in id order: zone 0's authored row with its `zone_id`
-/// replaced, so every load zone has the pack weights and battle-map pool content already
-/// validates. Empty when `authored` has no zone 0 row, which the tactics content gate then refuses.
-#[cfg(feature = "load_test_zones")]
-#[must_use]
-pub fn generated_tactics_zones(
-    authored: &[crate::tactics::TacticsZoneDef],
-) -> Vec<crate::tactics::TacticsZoneDef> {
-    let Some(template) = authored.iter().find(|row| row.zone_id == 0) else {
-        return Vec::new();
-    };
-    LOAD_ZONE_IDS
-        .map(|zone_id| {
-            let mut row = template.clone();
-            row.zone_id = zone_id;
-            row
-        })
-        .collect()
-}
-
 // The loader hooks. Each loader wraps its one parse expression in one of these on the same line,
 // so no line of a loader's file moves. With the feature the generated rows are appended to the
 // parsed ones; without it the expression is returned untouched.
@@ -113,25 +93,7 @@ macro_rules! zone_maps {
     };
 }
 
-#[cfg(feature = "load_test_zones")]
-macro_rules! tactics_zones {
-    ($registry:expr) => {
-        $registry.map(|mut rows| {
-            let generated = $crate::load_test_zones::generated_tactics_zones(&rows);
-            rows.extend(generated);
-            rows
-        })
-    };
-}
-
-#[cfg(not(feature = "load_test_zones"))]
-macro_rules! tactics_zones {
-    ($registry:expr) => {
-        $registry
-    };
-}
-
-pub(crate) use {tactics_zones, zone_maps, zones};
+pub(crate) use {zone_maps, zones};
 
 #[cfg(test)]
 #[path = "load_test_zones_tests.rs"]

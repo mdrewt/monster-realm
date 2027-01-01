@@ -31,7 +31,7 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use crate::battle::{lead_party, write_back_party_hp, NO_CONSCIOUS_MONSTER_REASON};
-use crate::content_cache::{cached_battle_maps, cached_tactics_zones};
+use crate::content_cache::cached_battle_maps;
 use crate::guards::{
     check_monster_in_party, check_party_size, escrowed_item_qty_of, is_in_ongoing_battle,
     json_escape, log_reject, reject_if_monster_locked, require_subject_not_deleting,
@@ -64,13 +64,13 @@ use game_core::tactics::{
     BattleMapDef, BattleMapEntry, Cell, ClockState, EndHow, Entry, EventPayload, ExpireError,
     HaltReason, Hooks, MoveClass, ReadyPlan, RecruitError, Rules, Side, SpeciesTactics, Stance,
     StepResult, TacticalBattle, TacticalState, TacticalUnit, TacticsRegistries, TacticsTuning,
-    TacticsZoneDef, Tier, TurnBudget, UnitKit, Validated, MAX_PACK,
+    Tier, TurnBudget, UnitKit, Validated, MAX_PACK,
 };
 use game_core::trading::free_amount;
 use game_core::{
     build_monster, load_encounters, load_items, load_skills, load_species, load_tactics_tuning,
-    load_type_chart, load_zones, pvp_forfeit_outcome, resolve_spawn, BattleMonster, BattleOutcome,
-    BattleSide, BattleState, EncounterTable, ItemDef, Level, SideId, Species, StatBlock, TypeChart,
+    load_type_chart, pvp_forfeit_outcome, resolve_spawn, BattleMonster, BattleOutcome, BattleSide,
+    BattleState, EncounterTable, ItemDef, Level, SideId, Species, StatBlock, TypeChart,
 };
 use spacetimedb::{Identity, ReducerContext, ScheduleAt, Table, Timestamp};
 
@@ -230,7 +230,6 @@ struct TacticsContent {
     items: Vec<ItemDef>,
     kits: Vec<SpeciesTactics>,
     maps: &'static [BattleMapEntry],
-    zones: &'static [TacticsZoneDef],
     encounters: Vec<EncounterTable>,
 }
 
@@ -238,18 +237,15 @@ fn load_content() -> Result<TacticsContent, String> {
     let species = load_species().map_err(|e| format!("tactics content: species: {e}"))?;
     let skills = load_skills().map_err(|e| format!("tactics content: skills: {e}"))?;
     let items = load_items().map_err(|e| format!("tactics content: items: {e}"))?;
-    let zones = load_zones().map_err(|e| format!("tactics content: zones: {e}"))?;
     let relations = load_type_chart().map_err(|e| format!("tactics content: type chart: {e}"))?;
     let encounters = load_encounters().map_err(|e| format!("tactics content: encounters: {e}"))?;
     let tuning = load_tactics_tuning().map_err(|e| format!("tactics content: tuning: {e:?}"))?;
     let maps = cached_battle_maps()?;
-    let tactics_zones = cached_tactics_zones()?;
     let kits = validate_tactics_content(&TacticsRegistries {
         species: &species,
         skills: &skills,
         items: &items,
-        zones: &zones,
-        tactics_zones,
+        encounters: &encounters,
         battle_maps: maps,
         tuning: &tuning,
     })
@@ -261,7 +257,6 @@ fn load_content() -> Result<TacticsContent, String> {
         items,
         kits,
         maps,
-        zones: tactics_zones,
         encounters,
     })
 }
@@ -307,13 +302,6 @@ impl TacticsContent {
             .find(|m| m.id == map_id)
             .map(|m| &m.map)
             .ok_or_else(|| format!("battle map {map_id} not in content"))
-    }
-
-    fn zone(&self, zone_id: u32) -> Result<&TacticsZoneDef, String> {
-        self.zones
-            .iter()
-            .find(|z| z.zone_id == zone_id)
-            .ok_or_else(|| format!("no tactics zone for zone {zone_id}"))
     }
 
     fn encounter(&self, zone_id: u32) -> Result<&EncounterTable, String> {
@@ -1932,11 +1920,10 @@ pub(crate) fn start_wild_prepared(
         conscious,
     } = prepared;
     let content = content()?;
-    let zone = content.zone(zone_id)?;
     let table = content.encounter(zone_id)?;
     let encounter = generate_encounter(
-        &zone.pack_weights,
-        zone.battle_map_pool.len(),
+        &table.pack_weights,
+        table.battle_map_pool.len(),
         encounter_seed,
         conscious,
     )
@@ -1953,7 +1940,7 @@ pub(crate) fn start_wild_prepared(
         }
         Some(n) => n,
     };
-    let map_id = *zone
+    let map_id = *table
         .battle_map_pool
         .get(encounter.map_index)
         .ok_or_else(|| "encounter: map index out of pool".to_string())?;

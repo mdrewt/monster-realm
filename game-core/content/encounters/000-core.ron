@@ -6,6 +6,10 @@
 // one `entries` pool. Shallow water blocks, so no step lands on a `Water` tile:
 // a `Water` rate starts no encounter while it does.
 //
+// PACK AND MAPS: `pack_weights` is the pack-size weights of a wild battle started
+// in the zone, in per-mille (sum 1000), and `battle_map_pool` is its PvE battle-map
+// pool (ids into battle_maps/; the map is pool[encounter_seed % len]).
+//
 // COMMENT HYGIENE:
 // a TRAILING comment here must never contain the sequences id-followed-by-colon,
 // species-id-followed-by-colon, or to-species-followed-by-colon. The append-only-ids
@@ -40,6 +44,10 @@
     // Adding a low-band Earth or Dark form here would also break the e2e's
     // affinity-only danger heuristic: it flees "Water" wilds, but Shadelet is
     // Dark-affinity while carrying Aqua Jet (Water, 2x vs the Fire starter).
+    //
+    // The e2e's budgets do not read `pack_weights` or `battle_map_pool`;
+    // game-core tests hold both as literals (the frozen table in world.rs
+    // among them).
     // ---------------------------------------------------------------------
     (
         zone_id: 0,
@@ -49,6 +57,8 @@
             (species_id: 2, weight: 7, min_level: 3, max_level: 7),
             (species_id: 3, weight: 5, min_level: 4, max_level: 8),
         ],
+        pack_weights: (one: 600, two: 300, three: 100),
+        battle_map_pool: [1, 3, 4, 6],
     ),
     // ---------------------------------------------------------------------
     // Zone 1 "Tideglass Cove" — carries the full wild-legal
@@ -67,8 +77,9 @@
     //
     // Tiering per GDD section 6 (commons / uncommons / rares), tuned so zone 0
     // goes quiet at player level 9+ — the "you have outgrown Verdant Hollow"
-    // signal. Weights and bands here are TUNING DATA and deliberately NOT
-    // pinned by any test: the playtest is the balance test.
+    // signal. Entry weights and bands here are TUNING DATA and deliberately NOT
+    // pinned by any test: the playtest is the balance test. A game-core test
+    // holds `pack_weights` and `battle_map_pool` as literals.
     // ---------------------------------------------------------------------
     (
         zone_id: 1,
@@ -123,5 +134,7 @@
             // gate of 22.
             (species_id: 42, weight: 4, min_level: 11, max_level: 20),
         ],
+        pack_weights: (one: 600, two: 300, three: 100),
+        battle_map_pool: [1, 2, 4, 5],
     ),
 ]
