@@ -34,12 +34,11 @@ use crate::schema::{
     TradeOffer,
 };
 use game_core::tactics::{
-    load_battle_maps, load_tactics_species, load_tactics_tuning, load_tactics_zones,
-    pick_map_index, roll_pack_size, splitmix64, wild_seed, ActionKind, ActionTarget, BattleKind,
-    BattleMapDef, EndHow, EventPayload, HaltReason, Hooks, ItemAction, MoveAction, MoveClass,
-    Phase, QueuedAction, RecruitAction, Rules, Side, SkillAction, Stance, TacticalBattle,
-    TacticalState, TacticsSpeciesDef, TacticsZoneDef, TurnState, UnitState, Validated,
-    BATTLE_START_CAP_MS,
+    load_battle_maps, load_tactics_tuning, load_tactics_zones, pick_map_index, roll_pack_size,
+    splitmix64, wild_seed, ActionKind, ActionTarget, BattleKind, BattleMapDef, EndHow,
+    EventPayload, HaltReason, Hooks, ItemAction, MoveAction, MoveClass, Phase, QueuedAction,
+    RecruitAction, Rules, Side, SkillAction, Stance, TacticalBattle, TacticalState, TacticsZoneDef,
+    TurnState, UnitState, Validated, BATTLE_START_CAP_MS,
 };
 use game_core::{
     ActionState, BattleOutcome, Direction, Level, MoveInput, Species, StatBlock, TradeStatus,
@@ -94,14 +93,6 @@ pub(crate) fn species_def(id: u32) -> Species {
         .into_iter()
         .find(|s| s.id == id)
         .unwrap_or_else(|| panic!("species {id} is in the content"))
-}
-
-fn sidecar(species_id: u32) -> TacticsSpeciesDef {
-    load_tactics_species()
-        .expect("tactics species content loads")
-        .into_iter()
-        .find(|s| s.species_id == species_id)
-        .unwrap_or_else(|| panic!("species {species_id} has a tactics sidecar row"))
 }
 
 pub(crate) fn map_def(map_id: u32) -> BattleMapDef {
@@ -1676,7 +1667,7 @@ fn pack_of_one_start_inserts_every_row_and_runs_the_chain_to_the_first_player_wi
     assert_eq!(players.len(), 2);
     for (i, (u, mid)) in players.iter().zip([11u64, 12]).enumerate() {
         let m = w.monster(mid);
-        let car = sidecar(m.species_id);
+        let levers = species_def(m.species_id).tactics;
         let slot = u8::try_from(i).expect("slot fits u8");
         assert_eq!(
             (u.owner, u.slot, u.monster_id, u.wild_index),
@@ -1700,7 +1691,7 @@ fn pack_of_one_start_inserts_every_row_and_runs_the_chain_to_the_first_player_wi
         );
         assert_eq!(
             (u.skill_ids.clone(), u.movement, u.stance),
-            (car.kit.to_vec(), class_row(car.movement), None),
+            (levers.kit.to_vec(), class_row(levers.movement), None),
             "player unit {i}"
         );
         assert_eq!(
@@ -1726,8 +1717,8 @@ fn pack_of_one_start_inserts_every_row_and_runs_the_chain_to_the_first_player_wi
     let wilds = w.side_units(id, SideRow::B);
     assert_eq!(wilds.len(), 1);
     let wu = &wilds[0];
-    let car = sidecar(wr.species_id);
     let wild_species = species_def(wr.species_id);
+    let levers = wild_species.tactics;
     let built = game_core::build_monster(
         wr.individuality_seed,
         wild_species.id,
@@ -1747,9 +1738,9 @@ fn pack_of_one_start_inserts_every_row_and_runs_the_chain_to_the_first_player_wi
     assert_eq!(
         (wu.skill_ids.clone(), wu.movement, wu.stance),
         (
-            car.kit.to_vec(),
-            class_row(car.movement),
-            Some(stance_row(car.stance))
+            levers.kit.to_vec(),
+            class_row(levers.movement),
+            Some(stance_row(levers.stance))
         )
     );
     assert_eq!((wu.ap, wu.first_stand), (0, true), "the wild has not acted");
@@ -8999,8 +8990,7 @@ fn unit_kit_of_a_content_species_equals_the_game_core_join() {
     let content = super::content().expect("tactics content loads");
     let species = game_core::load_species().expect("species RON");
     let skills = game_core::load_skills().expect("skills RON");
-    let tspecies = load_tactics_species().expect("tactics_species RON");
-    let kits = game_core::tactics::build_kits(&species, &skills, &tspecies).expect("the live join");
+    let kits = game_core::tactics::build_kits(&species, &skills).expect("the live join");
     assert!(
         kits.len() >= 20,
         "ANTI-VACUITY: the whole kit roster, got {}",
@@ -12356,7 +12346,7 @@ fn a_territorial_wild_plans_its_turn_from_its_spawn_b_tile_rb153() {
     let live = live_pair(&fx, &w);
     let row = w.unit(live.wild);
     assert_eq!(
-        sidecar(row.species_id).stance,
+        species_def(row.species_id).tactics.stance,
         Stance::Territorial,
         "PRECONDITION: the wild's species is Territorial"
     );

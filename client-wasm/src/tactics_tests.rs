@@ -29,11 +29,11 @@
 
 use game_core::tactics::{
     build_kits, damage_pipeline, disengage_taxed, draw_rolls, guard_granted, is_exhausted,
-    load_battle_maps, load_tactics_species, load_tactics_tuning, plan_cost, recruit_odds,
-    resolve_attack, spend, target_set, validate_at_pop, BattleKind, BattleMapEntry, BoardUnit,
-    Cell, Entry, FfFilter, MoveAction, MoveClass, Origin, QueuedAction, RecruitOdds, RollPair,
-    Shape, Side, SkillGeometry, SkillTactics, SpeciesTactics, Stance, TacticalEvent, TacticalState,
-    TacticalUnit, TacticsTuning, Terrain, Tier, TurnBudget, TurnEndCause, UnitKit, UnitState,
+    load_battle_maps, load_tactics_tuning, plan_cost, recruit_odds, resolve_attack, spend,
+    target_set, validate_at_pop, BattleKind, BattleMapEntry, BoardUnit, Cell, Entry, FfFilter,
+    MoveAction, MoveClass, Origin, QueuedAction, RecruitOdds, RollPair, Shape, Side, SkillGeometry,
+    SkillTactics, SpeciesTactics, Stance, TacticalEvent, TacticalState, TacticalUnit,
+    TacticsTuning, Terrain, Tier, TurnBudget, TurnEndCause, UnitKit, UnitState,
 };
 // The wild planner, named apart from `super::plan_of` and the economy's `plan_cost`.
 use game_core::tactics::plan as wild_plan;
@@ -61,8 +61,7 @@ struct Live {
 fn live() -> Live {
     let species = load_species().expect("species RON");
     let skills = load_skills().expect("skills RON");
-    let tspecies = load_tactics_species().expect("tactics_species RON");
-    let kits = build_kits(&species, &skills, &tspecies).expect("live build_kits");
+    let kits = build_kits(&species, &skills).expect("live build_kits");
     let maps = load_battle_maps().expect("battle_maps RON");
     Live {
         species,
@@ -513,15 +512,15 @@ fn bt11_content_loads() {
 }
 
 /// The row join is the server's `unit_of_row` for EVERY content species, and species 1 (Flameling,
-/// species/000-core.ron:3-10; tactics_species/000-core.ron:12) carries content skills 1 (Ember,
-/// skills/000-core.ron id=1) and 2 (Fire Fang, skills/000-core.ron id=2) with its species base
-/// speed 65 — while level and stats come from the ROW.
+/// species/000-core.ron id=1) carries content skills 1 (Ember, skills/000-core.ron id=1) and
+/// 2 (Fire Fang, skills/000-core.ron id=2) with its species base speed 65 — while level and stats
+/// come from the ROW.
 ///
 /// WRONG IMPL KILLED: level/stats taken from the species base stats; base_speed from the row's
-/// levelled speed; the class from anything but the tactics row; the kit in another order
-/// (heavy first); a skill with its own geometry but defaulted power/accuracy; any copied row
-/// field dropped or swapped (status, budget, guard, first_stand, state); an unknown species joined
-/// to a default kit.
+/// levelled speed; the class from anything but the `tactics` block of the species' row; the kit in
+/// another order (heavy first); a skill with its own geometry but defaulted power/accuracy; any
+/// copied row field dropped or swapped (status, budget, guard, first_stand, state); an unknown
+/// species joined to a default kit.
 #[test]
 fn bt11_unit_join() {
     let l = live();
@@ -610,7 +609,7 @@ fn bt11_unit_join() {
     assert_eq!(
         joined_species,
         l.kits.len(),
-        "every tactics species was joined"
+        "every species' `tactics` block was joined"
     );
     assert!(joined_species >= 20, "ANTI-VACUITY: the whole roster");
 

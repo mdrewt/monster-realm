@@ -13,10 +13,11 @@
 //
 // HOW THE EXPECTED VALUES ARE BUILT:
 // - Content facts are pinned literals transcribed from the RON, each cited by file and line, a
-//   skill row by file and id (game-core/content/battle_maps/000-core.ron, species/000-core.ron,
-//   skills/000-core.ron, skills/070-wave3.ron, tactics_species/000-core.ron). The whole-roster join
-//   is proven on the host (client-wasm/src/tactics_tests.rs `bt11_unit_join`, against game-core's
-//   build_kits).
+//   species or skill row by file and id (game-core/content/battle_maps/000-core.ron,
+//   species/000-core.ron, species/020-playtest-wave1.ron, species/070-wave3.ron,
+//   skills/000-core.ron, skills/070-wave3.ron; a species' movement class and kit are the `tactics`
+//   block of its row). The whole-roster join is proven on the host
+//   (client-wasm/src/tactics_tests.rs `bt11_unit_join`, against game-core's build_kits).
 // - Rule answers come from `tactics_golden` (golden.rs) with the equivalent GoldenCase: the board
 //   rows from the pinned map glyphs ('.' Plain, 'r' Rough, 'w' Water — golden.rs:207-211), the
 //   BoardUnits `{id, side, pos, alive: state === 'Active' && cur_hp > 0, class}`
@@ -1020,10 +1021,10 @@ describe('tactics rules port: binding and the plain exports (BT11.7)', () => {
     expect(u.kit.stats, 'stats from the row').toStrictEqual(primes);
     expect(
       u.kit.base_speed,
-      'Flameling base speed 65 (species/000-core.ron:6), not the row 61',
+      'Flameling base speed 65 (species/000-core.ron id=1), not the row 61',
     ).toBe(65);
-    expect(u.kit.class, 'tactics_species/000-core.ron:12 movement Walk').toBe('Walk');
-    expect(u.kit.affinity, 'species/000-core.ron:7 Fire').toBe('Fire');
+    expect(u.kit.class, 'species/000-core.ron id=1 movement Walk').toBe('Walk');
+    expect(u.kit.affinity, 'species/000-core.ron id=1 Fire').toBe('Fire');
     expect(u.kit.skills, 'kit (1, 2): [light Ember, heavy Fire Fang]').toStrictEqual([
       EMBER,
       FIRE_FANG,
@@ -1051,10 +1052,7 @@ describe('tactics rules port: binding and the plain exports (BT11.7)', () => {
     });
 
     const tidalin = r.unit({ ...base, species_id: 2 });
-    expect(
-      tidalin.kit,
-      'species 2 (species/000-core.ron:12-17, tactics_species :13)',
-    ).toStrictEqual({
+    expect(tidalin.kit, 'species 2 (species/000-core.ron id=2)').toStrictEqual({
       species_id: 2,
       affinity: 'Water',
       level: 37,
@@ -1064,13 +1062,15 @@ describe('tactics rules port: binding and the plain exports (BT11.7)', () => {
       skills: [WATER_GUN, RAZOR_LEAF],
     });
     const stinger = r.unit({ ...base, species_id: 8 });
-    expect(stinger.kit.class, 'species 8 is Nimble (tactics_species :19)').toBe('Nimble');
+    expect(stinger.kit.class, 'species 8 is Nimble (species/020-playtest-wave1.ron id=8)').toBe(
+      'Nimble',
+    );
     expect(stinger.kit.skills, 'kit (11, 2): Toxic Sting carries its Poison').toStrictEqual([
       TOXIC_STING,
       FIRE_FANG,
     ]);
     const flyer = r.unit({ ...base, species_id: 42 });
-    expect(flyer.kit.class, 'species 42 is Fly (tactics_species :30)').toBe('Fly');
+    expect(flyer.kit.class, 'species 42 is Fly (species/070-wave3.ron id=42)').toBe('Fly');
     expect(
       flyer.kit.skills.map((s) => [s.skill_id, s.tier, s.power, canon(s.geometry)]),
       'kit: Caster Burst Light then 1..2 Heavy (skills/070-wave3.ron id=42, id=43)',

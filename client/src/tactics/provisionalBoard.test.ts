@@ -663,7 +663,7 @@ describe('provisionalBoard over the real rules (plan REV 6.1 C14)', () => {
     const r = rulesOf();
     const idle: TurnBudget = { ap: 0, strides_used: 0, attacks: 0, last: null };
     const STATS = { hp: 100, attack: 50, defense: 50, speed: 50, sp_attack: 50, sp_defense: 50 };
-    // U: species 2 (Tidalin, Water; kit (3, 6), tactics_species/000-core.ron:13) at (1,1), whose
+    // U: species 2 (Tidalin, Water; kit (3, 6), species/000-core.ron id=2) at (1,1), whose
     // Water Gun (skill 3: Light, 1..2, accuracy 100) reaches (3,1). W: species 1 (Flameling, Fire;
     // kit (1, 2), Aggressive) at (3,1) with 1 of 4 HP — not Exhausted (1 x 4 is not < 4, ai.rs:53),
     // so its plan moves it next to U for a Fire Fang.

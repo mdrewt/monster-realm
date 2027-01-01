@@ -766,7 +766,7 @@ describe('queueStrip over the real rules (plan REV 6.1 C14)', () => {
       stance: side === 'B' ? 'Aggressive' : null,
       wild_index: side === 'B' ? 0 : null,
     });
-    // U: species 42 (tactics_species/000-core.ron:30, kit (42, 43)) at (1,1); W: species 1, a wild,
+    // U: species 42 (species/070-wave3.ron id=42, kit (42, 43)) at (1,1); W: species 1, a wild,
     // at (4,1) on the live board (three tiles along row 1, an all-Plain row of map 1) and at (2,1)
     // on the act board.
     const u = base(1, 'A', 42, c(1, 1));
