@@ -218,7 +218,7 @@ fn cached_items_ptr_eq_second_call() {
 }
 
 // ===========================================================================
-// The three tactical registries: `tactics_items`, `tactics_zones`, `battle_maps`
+// The two tactical registries: `tactics_zones`, `battle_maps`
 //
 // Each accessor must (a) return exactly what the game-core loader returns and
 // (b) parse once per process. Every row type derives `PartialEq + Eq`, so the
@@ -226,19 +226,6 @@ fn cached_items_ptr_eq_second_call() {
 // `[] == []` from passing; the exact row counts are pinned by the game-core
 // content tests, not here.
 // ===========================================================================
-
-/// `cached_tactics_items()` == `game_core::load_tactics_items()`.
-#[test]
-fn cached_tactics_items_matches_load_bt6_6() {
-    let cached = cached_tactics_items().expect("cached_tactics_items() must succeed");
-    let loaded =
-        game_core::load_tactics_items().expect("game_core::load_tactics_items() must succeed");
-    assert!(!cached.is_empty(), "tactics_items must not be empty");
-    assert_eq!(
-        *cached, loaded,
-        "cached_tactics_items() data does not match game_core::load_tactics_items()"
-    );
-}
 
 /// `cached_tactics_zones()` == `game_core::load_tactics_zones()`.
 #[test]
@@ -262,18 +249,6 @@ fn cached_battle_maps_matches_load_bt6_6() {
     assert_eq!(
         *cached, loaded,
         "cached_battle_maps() data does not match game_core::load_battle_maps()"
-    );
-}
-
-/// Two successive calls to `cached_tactics_items()` return the SAME `Vec` pointer.
-#[test]
-fn cached_tactics_items_ptr_eq_second_call_bt6_6() {
-    let first = cached_tactics_items().expect("first call must succeed");
-    let second = cached_tactics_items().expect("second call must succeed");
-    assert!(
-        std::ptr::eq(first as *const _, second as *const _),
-        "cached_tactics_items() returned different pointers on two calls — \
-         LazyLock is not caching"
     );
 }
 

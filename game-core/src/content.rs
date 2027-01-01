@@ -2142,6 +2142,27 @@ mod tests {
         assert_eq!(validate_content(&species, &skills, &[], &[]), Ok(()));
     }
 
+    /// Two item rows with one id are refused, each with its own `battle_use`, and the same rows
+    /// with two ids are accepted.
+    #[test]
+    fn rejects_duplicate_item_ids() {
+        let usable = |range| ItemDef {
+            cure_status: Some(StatusKind::Poison),
+            battle_use: Some(crate::tactics::TacticsItemDef {
+                range,
+                target_filter: crate::tactics::ItemTarget::Ally,
+            }),
+            ..fixtures::item(3)
+        };
+        let mut items = [usable(1), usable(2)];
+        let err =
+            validate_content(&[], &[], &[], &items).expect_err("should reject duplicate item ids");
+        assert!(err.contains("duplicate item id 3"), "got: {err}");
+
+        items[1].id = 4;
+        assert_eq!(validate_content(&[], &[], &[], &items), Ok(()));
+    }
+
     /// #62: validate_content rejects dangling skill references.
     /// Kills: an impl that does not cross-check species.learnable_skill_ids
     /// against the skill registry.
@@ -7784,6 +7805,69 @@ mod tests {
              non-functional in battle).",
             antidote.cure_status
         );
+    }
+
+    /// Parses one Poison-curing item row whose `battle_use` key holds the given RON.
+    fn parse_item_with_battle_use(battle_use: &str) -> Result<Vec<ItemDef>, String> {
+        parse_items(&format!(
+            r#"[(id: 3, name: "Cure", description: "d", cure_status: Some(Poison), battle_use: {battle_use})]"#
+        ))
+    }
+
+    /// A row's `battle_use` block is read as written, and a row without one has `None`.
+    #[test]
+    fn an_item_row_parses_its_battle_use_and_a_row_without_one_has_none() {
+        let text = r#"[
+    (id: 1, name: "Bait", description: "d"),
+    (
+        id: 3,
+        name: "Cure",
+        description: "d",
+        cure_status: Some(Poison),
+        battle_use: Some((range: 1, target_filter: Ally)),
+    ),
+]"#;
+        let items = parse_items(text).expect("both rows parse");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].battle_use, None, "no key");
+        assert_eq!(
+            items[1].battle_use,
+            Some(crate::tactics::TacticsItemDef {
+                range: 1,
+                target_filter: crate::tactics::ItemTarget::Ally,
+            })
+        );
+
+        let spelt_out = parse_item_with_battle_use("None").expect("an explicit None parses");
+        assert_eq!(spelt_out[0].battle_use, None, "battle_use: None");
+    }
+
+    /// A key `battle_use` does not have is refused and named, with both required keys present.
+    #[test]
+    fn an_unknown_key_inside_battle_use_is_refused() {
+        for (key, value) in [("rnage", 2), ("item_id", 3)] {
+            let block = format!("Some((range: 1, target_filter: Ally, {key}: {value}))");
+            let err = parse_item_with_battle_use(&block).expect_err("an unknown key is refused");
+            assert!(err.contains(key), "{key}: got: {err}");
+        }
+    }
+
+    /// Both keys of `battle_use` are required, and the one left out is named.
+    #[test]
+    fn a_missing_key_inside_battle_use_is_refused() {
+        for (block, missing) in [
+            ("Some((target_filter: Ally))", "range"),
+            ("Some((range: 1))", "target_filter"),
+        ] {
+            let err = parse_item_with_battle_use(block).expect_err("a missing key is refused");
+            assert!(err.contains(missing), "{missing}: got: {err}");
+        }
+    }
+
+    /// A present `battle_use` is spelt with `Some`.
+    #[test]
+    fn a_battle_use_without_some_is_refused() {
+        assert!(parse_item_with_battle_use("(range: 1, target_filter: Ally)").is_err());
     }
 
     // =======================================================================
