@@ -23,13 +23,8 @@ spacetimedb = { workspace = true }
 log.workspace = true
 # NFC canonicalization for player/monster names (#27c, guards::validate_name).
 unicode-normalization = { workspace = true }
-# The world attestation (world_binding.rs): an Ed25519 signature check, the token's base64url
-# segments and its JSON claims. Pure Rust, all three build for wasm32-unknown-unknown, and none
-# reads a clock or randomness. `ed25519-dalek` takes no default feature: `fast` buys 4 percent
-# for 11 KB and `zeroize` guards secret keys, and the module holds none. `base64` stays on the
-# 0.21 line the lock already holds. Not [workspace.dependencies] entries: single consumer.
-ed25519-dalek = { version = "3.0.0", default-features = false }
-base64 = { version = "0.21", default-features = false, features = ["alloc"] }
+# The account check's JSON request and answer (account_checks.rs). Pure Rust, both build for
+# wasm32-unknown-unknown, and neither reads a clock or randomness.
 serde = { workspace = true }
 serde_json = { workspace = true }
 
@@ -49,9 +44,8 @@ proptest = { workspace = true }
 # variant is a hole; syn's visitor covers every node. Not a
 # [workspace.dependencies] entry: single consumer.
 syn = { version = "2", features = ["full", "visit"] }
-# SHA-256, to derive the account service's `local-dev` attestation signing key as
-# `account-service/src/keys.ts` does (world_binding_tests.rs). Already in the tree under
-# `ed25519-dalek`.
+# SHA-256, for the check that the vendored crates are their pristine copies plus the recorded
+# patch (native_host_tests.rs).
 sha2 = { version = "0.11", default-features = false }
 
 [features]
@@ -59,7 +53,7 @@ sha2 = { version = "0.11", default-features = false }
 # from them in src/accounts.rs `build_profile`). A release feature wins over a dev feature.
 #
 # `default` is empty: a build that names no feature enforces ownership, trusts no login issuer and
-# holds no attestation key, so it admits nobody. A site that builds for anonymous play names
+# asks no account service, so it admits nobody. A site that builds for anonymous play names
 # `open_join` itself. A module to ship is built by `just release-module <official|world>`, which
 # names exactly one release feature.
 default = []

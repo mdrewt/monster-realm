@@ -1,4 +1,4 @@
-//! World binding, executed against the in-memory host: the name and allowlist setters, the
+//! `world_binding.rs`, executed against the in-memory host: the name and allowlist setters, the
 //! unbind and the owner's drop, and what a `world_account` row means for ownership and for an
 //! `Allowlist` world.
 //!
@@ -16,7 +16,7 @@ use crate::accounts::{build_profile, BuildFeatures, BuildProfile, DEV_LOGIN_ISSU
 use crate::native_host_tests::{fixture, Fixture, Handle};
 use crate::schema::{
     Account, AccountStatus, Config, PlayerSession, WorldAccess, WorldAccessRule, WorldAdmission,
-    WorldAllowlist, WorldBindNonce, WorldBinding, WorldName,
+    WorldAllowlist, WorldName,
 };
 use spacetimedb::sats::bsatn;
 use spacetimedb::{ConnectionId, Identity, ReducerContext, Serialize, Timestamp};
@@ -80,8 +80,6 @@ struct W<'a> {
     admission: Handle<'a, WorldAdmission>,
     account: Handle<'a, Account>,
     session: Handle<'a, PlayerSession>,
-    binding: Handle<'a, WorldBinding>,
-    nonce: Handle<'a, WorldBindNonce>,
     names: Handle<'a, WorldName, String>,
     allow: Handle<'a, WorldAllowlist, String>,
     accounts: Handle<'a, WorldAccount>,
@@ -115,12 +113,11 @@ fn recheck_row(who: Identity, n: u64) -> RecheckSchedule {
     }
 }
 
-/// Registers what the binding, nonce, setter and connect paths touch. `config`,
+/// Registers what the unbind, drop, setter and connect paths touch. `config`,
 /// `world_access`, `world_admission` and `account` are read-only here: a write to one aborts
-/// the test. The nonce table is registered on its `expires_at_ms` index too, so the sweep's
-/// range read finds rows; the name and allowlist tables are scannable so a setter can replace
-/// the whole set; the tick table of the host's own check is scannable and read-only, so a
-/// setter that changes the names can look for an armed row and a write to it aborts the test.
+/// the test. The name and allowlist tables are scannable so a setter can replace the whole
+/// set; the tick table of the host's own check is scannable and read-only, so a setter that
+/// changes the names can look for an armed row and a write to it aborts the test.
 fn world(fx: &Fixture) -> W<'_> {
     let _ = fx
         .table_keyed::<PlayerSession, ConnectionId>("player_session", "connection_id", |r| {
@@ -133,9 +130,6 @@ fn world(fx: &Fixture) -> W<'_> {
         })
         .unique()
         .scannable();
-    let _ = fx.table_keyed::<WorldBindNonce, i64>("world_bind_nonce", "expires_at_ms", |r| {
-        r.expires_at_ms
-    });
     W {
         config: fx
             .table_keyed::<Config, u32>("config", "id", |r| r.id)
@@ -153,14 +147,6 @@ fn world(fx: &Fixture) -> W<'_> {
             .table::<PlayerSession>("player_session", "identity", |r| r.identity)
             .writable()
             .scannable(),
-        binding: fx
-            .table::<WorldBinding>("world_binding", "identity", |r| r.identity)
-            .unique()
-            .writable(),
-        nonce: fx
-            .table::<WorldBindNonce>("world_bind_nonce", "identity", |r| r.identity)
-            .unique()
-            .writable(),
         names: fx
             .table_keyed::<WorldName, String>("world_name", "name", |r| r.name.clone())
             .unique()
@@ -315,16 +301,6 @@ fn footprint(fx: &Fixture, w: &W<'_>) -> Footprint {
             "player_session",
             encs(&w.session.rows()),
             fx.writes_to("player_session"),
-        ),
-        (
-            "world_binding",
-            encs(&w.binding.rows()),
-            fx.writes_to("world_binding"),
-        ),
-        (
-            "world_bind_nonce",
-            encs(&w.nonce.rows()),
-            fx.writes_to("world_bind_nonce"),
         ),
         (
             "world_name",
@@ -871,7 +847,6 @@ mod binding_build {
             enforces_ownership: true,
             login_issuers: &[],
             dev_reducers: false,
-            attestation_keys: &[],
             world_check_url: None,
         }
     }
@@ -2123,9 +2098,9 @@ mod list_edits {
     }
 
     /// [`owned_world`] named [`WORLD`], with what `set_world_access` touches registered too:
-    /// `world_access` and `world_admission` writable, `world_binding` scannable, and
-    /// `world_admission_attempt` read by `identity` (not writable: no identity here holds a
-    /// wrong-password record). [`world`] registers `world_account` scannable for the seed.
+    /// `world_access` and `world_admission` writable, and `world_admission_attempt` read by
+    /// `identity` (not writable: no identity here holds a wrong-password record). [`world`]
+    /// registers `world_account` scannable for the seed.
     fn switchable_world(fx: &Fixture) -> W<'_> {
         let w = owned_world(fx);
         let _ = fx
@@ -2136,11 +2111,6 @@ mod list_edits {
             .table::<WorldAdmission>("world_admission", "identity", |r| r.identity)
             .unique()
             .writable();
-        let _ = fx
-            .table::<WorldBinding>("world_binding", "identity", |r| r.identity)
-            .unique()
-            .writable()
-            .scannable();
         let _ = fx
             .table::<WorldAdmissionAttempt>("world_admission_attempt", "identity", |r| r.identity)
             .unique();
@@ -2391,9 +2361,9 @@ mod unbind {
         (w, attempts)
     }
 
-    /// [`unbind_world`] with what the owner's `set_world_access` writes or scans registered
-    /// too: `world_access` writable, and `world_binding` scannable (a switch to `Allowlist`
-    /// reads every binding for its seed).
+    /// [`unbind_world`] with `world_access` writable, for the owner's `set_world_access`.
+    /// [`world`] registers `world_account` scannable, which a switch to `Allowlist` reads for
+    /// its seed.
     fn switchable_unbind_world(
         fx: &Fixture,
         rule: WorldAccessRule,
@@ -2403,11 +2373,6 @@ mod unbind {
             .table_keyed::<WorldAccess, u32>("world_access", "id", |r| r.id)
             .unique()
             .writable();
-        let _ = fx
-            .table::<WorldBinding>("world_binding", "identity", |r| r.identity)
-            .unique()
-            .writable()
-            .scannable();
         (w, attempts)
     }
 
@@ -8837,21 +8802,18 @@ mod each_build {
     }
 
     /// Makes one call. On a build that refuses, its answer is the build's refusal and every
-    /// table stays as seeded with no write call; on the others it answers `Ok`. Returns the
-    /// word for what happened.
+    /// table stays as seeded with no write call; on the others it answers `Ok`.
     fn refused_or_ran(
         fx: &Fixture,
         w: &W<'_>,
         refuses: bool,
         label: &str,
         act: impl FnOnce() -> Result<(), String>,
-    ) -> &'static str {
+    ) {
         if refuses {
             assert_refused(fx, w, REJECT_BUILD_BINDS_NOTHING, label, act);
-            "refused"
         } else {
             assert_eq!(act(), Ok(()), "{label}");
-            "ran"
         }
     }
 
@@ -8863,7 +8825,8 @@ mod each_build {
     /// On this build, [`alice`]'s unbind and then the owner's drop of [`bob`], each holding an
     /// account row and no character: refused with no write on `official`, `conflict` and
     /// `default`; on `world`, `test` and `dev-enforcing` each call erases the row of the
-    /// identity it names and no other. The printed line says which build ran and what it did.
+    /// identity it names and no other. The `this_build_is_the_*` test of the same run names the
+    /// build.
     ///
     /// kills: either reducer's build refusal left out, or kept on a build that names
     /// an account service; a reducer that answers `Ok` and erases nothing;
@@ -8890,8 +8853,7 @@ mod each_build {
             w.admission.seed(&admission_row(who));
         }
 
-        let unbind_word =
-            refused_or_ran(&fx, &w, refuses, "the unbind", || unbind(&fx, alice(), T0));
+        refused_or_ran(&fx, &w, refuses, "the unbind", || unbind(&fx, alice(), T0));
         let after_unbind = if refuses {
             vec![alice(), bob()]
         } else {
@@ -8903,7 +8865,7 @@ mod each_build {
             "{name}: the account rows after alice's unbind"
         );
 
-        let drop_word = refused_or_ran(&fx, &w, refuses, "the owner's drop", || {
+        refused_or_ran(&fx, &w, refuses, "the owner's drop", || {
             drop_binding_of(&fx, owner(), bob(), T0)
         });
         let after_drop = if refuses {
@@ -8916,7 +8878,65 @@ mod each_build {
             after_drop,
             "{name}: the account rows after the owner's drop of bob"
         );
+    }
 
-        println!("lpw33_3 profile={name} unbind={unbind_word} drop={drop_word}");
+    // Exactly one of the six tests below compiles for each feature set cargo can build, so a
+    // run's test list names its build's profile, and the test above shows what the two reducers
+    // answered there.
+    // kills: a build whose features yield another profile than its recipe names.
+
+    /// The `official` build.
+    #[cfg(all(feature = "official", not(feature = "world")))]
+    #[test]
+    fn this_build_is_the_official_profile_lpw33_3() {
+        assert_eq!(BUILD_PROFILE.name, "official");
+    }
+
+    /// The `world` build.
+    #[cfg(all(feature = "world", not(feature = "official")))]
+    #[test]
+    fn this_build_is_the_world_profile_lpw33_3() {
+        assert_eq!(BUILD_PROFILE.name, "world");
+    }
+
+    /// The build that names both release features.
+    #[cfg(all(feature = "official", feature = "world"))]
+    #[test]
+    fn this_build_is_the_conflict_profile_lpw33_3() {
+        assert_eq!(BUILD_PROFILE.name, "conflict");
+    }
+
+    /// The `open_join` build, and the dev builds that imply it.
+    #[cfg(all(
+        not(feature = "official"),
+        not(feature = "world"),
+        feature = "open_join"
+    ))]
+    #[test]
+    fn this_build_is_the_test_profile_lpw33_3() {
+        assert_eq!(BUILD_PROFILE.name, "test");
+    }
+
+    /// The `dev_issuers` build without `open_join`.
+    #[cfg(all(
+        not(feature = "official"),
+        not(feature = "world"),
+        feature = "dev_issuers",
+        not(feature = "open_join")
+    ))]
+    #[test]
+    fn this_build_is_the_dev_enforcing_profile_lpw33_3() {
+        assert_eq!(BUILD_PROFILE.name, "dev-enforcing");
+    }
+
+    /// The build that names no feature.
+    #[cfg(all(
+        not(feature = "official"),
+        not(feature = "world"),
+        not(feature = "dev_issuers")
+    ))]
+    #[test]
+    fn this_build_is_the_default_profile_lpw33_3() {
+        assert_eq!(BUILD_PROFILE.name, "default");
     }
 }

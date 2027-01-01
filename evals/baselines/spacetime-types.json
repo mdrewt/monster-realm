@@ -1,4 +1,5 @@
 {
+  "consolidation": "lpw-33",
   "EncounterEntryRow": {
     "kind": "struct",
     "fields": [

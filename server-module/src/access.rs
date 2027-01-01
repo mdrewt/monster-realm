@@ -18,8 +18,7 @@
 //! same check before it reads or writes anything else, because the host checks a connection
 //! only when it opens. The one exception is `world_binding::unbind_world_account`, which makes
 //! no admission check, so an identity the rule refuses can still erase, over a connection
-//! already open, its account's row and the character it plays under it. The binding reducers of
-//! `world_binding.rs` answer their build's refusal first, which reads nothing. The reducers
+//! already open, its account's row and the character it plays under it. The reducers
 //! that exist only in a dev build
 //! (`dev_reducers`, `load_test_zones`) are outside that roster and make no check. The procedure
 //! `account_checks::check_account` makes the check before it sends anything and again before it
@@ -28,7 +27,7 @@
 //! On a build that enforces ownership, a reducer a player plays through also refuses a caller
 //! who is not entitled (`accounts::entitled`), in the same statement: [`require_admitted`] is
 //! the access rule and then that check. Every reducer of the generated client roster calls it
-//! (the two player binding reducers after their build's refusal) except the five an account
+//! except the five an account
 //! reaches whatever it owns (`delete_account`, `cancel_account_deletion`,
 //! `request_data_export`, `start_guest_claim` and `complete_guest_claim`), which open with
 //! [`require_rule_admits`], the access rule alone; the owner-only reducers, which make their
@@ -132,9 +131,8 @@ pub(crate) fn is_admitted(ctx: &ReducerContext, identity: Identity) -> bool {
 }
 
 /// The gate of a reducer a player plays through: the access rule, then ownership under this
-/// build's profile. It runs before the reducer reads or writes anything on the caller's behalf
-/// (the two player binding reducers of `world_binding.rs` answer their build's refusal before
-/// it). [`require_rule_admits`], [`require_admitted_at_connect`] and [`is_admitted`] are the
+/// build's profile. It runs before the reducer reads or writes anything on the caller's behalf.
+/// [`require_rule_admits`], [`require_admitted_at_connect`] and [`is_admitted`] are the
 /// access rule alone.
 pub(crate) fn require_admitted(ctx: &ReducerContext, reducer: &str) -> Result<(), String> {
     require_admitted_under(ctx, &crate::accounts::BUILD_PROFILE, reducer)
@@ -219,7 +217,7 @@ fn admit_identity(ctx: &ReducerContext, who: Identity, now: i64) {
 /// Delete `identity`'s admission row, when it holds one, and nothing else. Called by
 /// `world_binding.rs` when an unbind or the owner's drop erases a `world_account` row, when the
 /// owner drops an identity whose row stays, and when the owner drops an identity that holds an
-/// admission row and neither a `world_account` row nor a binding; and by a character move
+/// admission row and no `world_account` row; and by a character move
 /// (`account_checks.rs`), for a source the rule was not admitting.
 pub(crate) fn withdraw_admission(ctx: &ReducerContext, identity: Identity) {
     if holds_admission(ctx, identity) {

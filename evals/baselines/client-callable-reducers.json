@@ -11,13 +11,6 @@
     "advance_dialogue": [
       "choice_idx: u32()"
     ],
-    "bind_world_account": [
-      "attestation: string()"
-    ],
-    "bind_world_account_for": [
-      "who: identity()",
-      "attestation: string()"
-    ],
     "buy": [
       "shop_id: u32()",
       "item_id: u32()",
@@ -104,10 +97,6 @@
       "counterparty_currency: u64()"
     ],
     "release_move": [],
-    "request_bind_nonce": [],
-    "request_bind_nonce_for": [
-      "who: identity()"
-    ],
     "request_data_export": [],
     "respond_trade": [
       "trade_id: u64()",

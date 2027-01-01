@@ -1429,8 +1429,6 @@ const EXPECTED_SCHEDULED: &[&str] = &[
 const EXPECTED_GATED: &[&str] = &[
     "accept_challenge",
     "advance_dialogue",
-    "bind_world_account",
-    "bind_world_account_for",
     "buy",
     "cancel_queue",
     "care",
@@ -1452,8 +1450,6 @@ const EXPECTED_GATED: &[&str] = &[
     "join_game",
     "open_trade_session",
     "release_move",
-    "request_bind_nonce",
-    "request_bind_nonce_for",
     "request_data_export",
     "sell",
     "set_host_identity",
@@ -1481,16 +1477,16 @@ const EXPECTED_NO_WRITES: &[&str] = &[
 ];
 
 /// Vacuity floor for the manifest-derived classified set (the 47 tables the
-/// manifest classifies other than `NotOwned`, `world_binding` and
-/// `world_bind_nonce` among them): the set itself is derived in the test from
+/// manifest classifies other than `NotOwned`, `world_account` and `world_move`
+/// among them): the set itself is derived in the test from
 /// `DATA_LIFECYCLE_MANIFEST`, so this only refuses a manifest that shrank.
 const CLASSIFIED_TABLE_FLOOR: usize = 47;
 
-/// Reducer floor for the real corpus: the 69 reducer attributes it carries
-/// (the five trade-session reducers, the eight world-binding reducers and the
+/// Reducer floor for the real corpus: the 65 reducer attributes it carries
+/// (the five trade-session reducers, the four world-binding reducers and the
 /// owner's host-identity reducer included), so the per-reducer verdict pin cannot
 /// be satisfied by an engine that finds almost none of them.
-const REDUCER_FLOOR: usize = 69;
+const REDUCER_FLOOR: usize = 65;
 
 // ---------------------------------------------------------------------------
 // Pure comparison helpers (test-side, never part of the engine)
@@ -2603,8 +2599,8 @@ fn host_check_schedule_is_private_and_no_view_returns_its_row_lpw43_2() {
 // The admission roster (local-play design A1) and the ownership roster. Every client-callable
 // reducer makes the admission check before anything else, except the owner-only reducers, which
 // answer their own owner refusal, and `unbind_world_account`, which the rule does not gate, so a
-// player the host refuses can still erase their own binding. Of the reducers that make the
-// admission check, the gated ones make the ownership check right after it, in the one gate
+// player the host refuses can still erase their own `world_account` row. Of the reducers that
+// make the admission check, the gated ones make the ownership check right after it, in the one gate
 // (`access::require_admitted`); the account's own five (its deletion and the cancel of it, its
 // data export, and the two halves of a guest claim) make the admission check alone
 // (`access::require_rule_admits`), so an account that is not entitled still reaches them. The
@@ -2651,8 +2647,8 @@ mod admission_roster {
         Player,
         /// An owner-only reducer: its owner refusal comes first.
         OwnerOnly,
-        /// The one reducer the access rule does not gate: a player erases their own world
-        /// binding whatever the rule says of them.
+        /// The one reducer the access rule does not gate: a player erases their own
+        /// `world_account` row whatever the rule says of them.
         Ungated,
     }
 
@@ -2679,12 +2675,6 @@ mod admission_roster {
             }),
             probe("advance_dialogue", Player, |ctx| {
                 crate::npc::advance_dialogue(ctx, 0)
-            }),
-            probe("bind_world_account", Player, |ctx| {
-                crate::world_binding::bind_world_account(ctx, String::new())
-            }),
-            probe("bind_world_account_for", OwnerOnly, |ctx| {
-                crate::world_binding::bind_world_account_for(ctx, nobody(), String::new())
             }),
             probe("buy", Player, |ctx| crate::economy::buy(ctx, 0, 0, 0)),
             probe(
@@ -2761,14 +2751,6 @@ mod admission_roster {
                 )
             }),
             probe("release_move", Player, crate::movement::release_move),
-            probe(
-                "request_bind_nonce",
-                Player,
-                crate::world_binding::request_bind_nonce,
-            ),
-            probe("request_bind_nonce_for", OwnerOnly, |ctx| {
-                crate::world_binding::request_bind_nonce_for(ctx, nobody())
-            }),
             probe(
                 "request_data_export",
                 Player,
@@ -2994,8 +2976,8 @@ mod admission_roster {
         );
         assert_eq!(
             generated.len(),
-            50,
-            "the generated roster: fifty client-callable reducers"
+            46,
+            "the generated roster: forty-six client-callable reducers"
         );
     }
 
@@ -3041,9 +3023,9 @@ mod admission_roster {
             );
         }
         assert_eq!(
-            checked, 41,
-            "forty-one player reducers are probed (`request_bind_nonce` and \
-             `bind_world_account` among them)"
+            checked, 39,
+            "thirty-nine player reducers are probed (`join_game` and \
+             `delete_account` among them)"
         );
         assert_eq!(
             footprint(fx, w),
@@ -3084,8 +3066,7 @@ mod admission_roster {
     }
 
     /// The owner-only set is exactly `sync_content`, `set_world_access`, `set_host_identity` and
-    /// the five owner-only world-binding reducers (`request_bind_nonce_for`,
-    /// `bind_world_account_for`, `drop_world_binding`, `set_world_names`,
+    /// the three owner-only world-binding reducers (`drop_world_binding`, `set_world_names`,
     /// `set_world_allowlist`); each,
     /// called by an unadmitted non-owner on a `Password` world, answers its OWN owner refusal
     /// (never the admission check's), with no write. `sync_content`'s refusal is read from the
@@ -3104,9 +3085,7 @@ mod admission_roster {
         assert_eq!(
             owner_only,
             BTreeSet::from([
-                "bind_world_account_for",
                 "drop_world_binding",
-                "request_bind_nonce_for",
                 "set_host_identity",
                 "set_world_access",
                 "set_world_allowlist",
@@ -3155,11 +3134,11 @@ mod admission_roster {
 
     /// The ungated set is exactly `unbind_world_account`. Called by an unadmitted non-owner on
     /// a `Password` world, it does not answer the admission refusal: it answers `Ok` and
-    /// writes nothing, since that caller holds no binding to erase. (`world_binding` is not
-    /// registered here, so a write to it would abort the host.)
+    /// writes nothing, since that caller holds no `world_account` row to erase. (`world_account`
+    /// is not registered here, so a write to it would abort the host.)
     ///
     /// kills: an admission check in `unbind_world_account` (a player the host removed could
-    /// not erase their own binding); a write for a caller with no binding; another reducer
+    /// not erase their own row); a write for a caller with no row; another reducer
     /// declared ungated. A control against the inert reducer.
     #[test]
     fn only_unbind_world_account_skips_the_admission_check_and_answers_ok_with_no_write_lpw22_3() {
@@ -3185,13 +3164,13 @@ mod admission_roster {
             assert_eq!(
                 run_probe(&fx, call),
                 Ok(()),
-                "`{name}` called by an unadmitted caller with no binding answers Ok"
+                "`{name}` called by an unadmitted caller with no account row answers Ok"
             );
         }
         assert_eq!(
             footprint(&fx, &w),
             before,
-            "the ungated reducer writes nothing for a caller with no binding"
+            "the ungated reducer writes nothing for a caller with no account row"
         );
     }
 
@@ -3220,10 +3199,8 @@ mod admission_roster {
         "start_guest_claim",
     ];
 
-    const OWNER_ONLY: [&str; 8] = [
-        "bind_world_account_for",
+    const OWNER_ONLY: [&str; 6] = [
         "drop_world_binding",
-        "request_bind_nonce_for",
         "set_host_identity",
         "set_world_access",
         "set_world_allowlist",
@@ -3234,11 +3211,10 @@ mod admission_roster {
     const UNGATED: [&str; 1] = ["unbind_world_account"];
 
     /// The gated set, pinned by name.
-    const GATED: [&str; 36] = [
+    const GATED: [&str; 34] = [
         "accept_challenge",
         "ack_evolution_notices",
         "advance_dialogue",
-        "bind_world_account",
         "buy",
         "cancel_challenge",
         "cancel_queue",
@@ -3261,7 +3237,6 @@ mod admission_roster {
         "open_trade_session",
         "propose_trade",
         "release_move",
-        "request_bind_nonce",
         "respond_trade",
         "sell",
         "set_nickname",
@@ -3291,8 +3266,8 @@ mod admission_roster {
     }
 
     /// Every reducer of the generated bindings is in exactly one of the four ownership kinds:
-    /// the account's own five, the owner-only eight and `unbind_world_account` by name, and the
-    /// gated set the rest, thirty-six, each pinned by name. Each reducer's ownership kind agrees
+    /// the account's own five, the owner-only six and `unbind_world_account` by name, and the
+    /// gated set the rest, thirty-four, each pinned by name. Each reducer's ownership kind agrees
     /// with its admission probe's kind.
     ///
     /// kills: a reducer added to the bindings outside the gated set with no pin naming it; an
@@ -3337,7 +3312,7 @@ mod admission_roster {
         assert_eq!(
             of(Ownership::OwnerOnly),
             names(&OWNER_ONLY),
-            "the owner-only eight"
+            "the owner-only six"
         );
         assert_eq!(
             of(Ownership::Ungated),
@@ -3350,7 +3325,7 @@ mod admission_roster {
             names(&GATED),
             "the gated set is every generated reducer no exempt pin names"
         );
-        assert_eq!(gated.len(), 36, "thirty-six gated reducers");
+        assert_eq!(gated.len(), 34, "thirty-four gated reducers");
         assert_eq!(
             ACCOUNTS_OWN.len() + OWNER_ONLY.len() + UNGATED.len() + gated.len(),
             generated.len(),
@@ -3518,7 +3493,7 @@ mod admission_roster {
                     "`{name}` refusing {case} writes nothing"
                 );
             }
-            assert_eq!(checked, 36, "{case}: thirty-six gated reducers are probed");
+            assert_eq!(checked, 34, "{case}: thirty-four gated reducers are probed");
         }
 
         /// kills: a gated reducer that makes no ownership check (it runs on, answers its own
@@ -3812,7 +3787,10 @@ mod admission_roster {
                     "`{name}` called by {case}: exactly one reject line, under `{name}`"
                 );
             }
-            assert_eq!(checked, 36, "{case}: thirty-six gated reducers are checked");
+            assert_eq!(
+                checked, 34,
+                "{case}: thirty-four gated reducers are checked"
+            );
         }
 
         /// Each shipped gated reducer logs its ownership refusal exactly once, under its own
@@ -3948,8 +3926,6 @@ mod reducer_arguments {
         declare_reducer!(d, CLIENT, crate::pvp::accept_challenge);
         declare_reducer!(d, CLIENT, crate::evolution::ack_evolution_notices);
         declare_reducer!(d, CLIENT, crate::npc::advance_dialogue);
-        declare_reducer!(d, CLIENT, crate::world_binding::bind_world_account);
-        declare_reducer!(d, CLIENT, crate::world_binding::bind_world_account_for);
         declare_reducer!(d, CLIENT, crate::economy::buy);
         declare_reducer!(d, CLIENT, crate::accounts::cancel_account_deletion);
         declare_reducer!(d, CLIENT, crate::pvp::cancel_challenge);
@@ -3976,8 +3952,6 @@ mod reducer_arguments {
         declare_reducer!(d, CLIENT, crate::trading_session::open_trade_session);
         declare_reducer!(d, CLIENT, crate::trading::propose_trade);
         declare_reducer!(d, CLIENT, crate::movement::release_move);
-        declare_reducer!(d, CLIENT, crate::world_binding::request_bind_nonce);
-        declare_reducer!(d, CLIENT, crate::world_binding::request_bind_nonce_for);
         declare_reducer!(d, CLIENT, crate::privacy::request_data_export);
         declare_reducer!(d, CLIENT, crate::trading::respond_trade);
         declare_reducer!(d, CLIENT, crate::economy::sell);
@@ -4127,16 +4101,7 @@ mod reducer_arguments {
     /// Every `reducer.argument` whose type holds text (a `String`, or an array of `u8`) at any
     /// depth, with what it carries and why that is no password and nothing derived from one.
     /// Every other argument the module declares carries numbers, flags, enums or identities.
-    const TEXT_ARGUMENTS: [(&str, &str); 9] = [
-        (
-            "bind_world_account.attestation",
-            "a token the account service signed for this world and the caller's bind nonce; it \
-             names an account, and the module checks it against the build's keys",
-        ),
-        (
-            "bind_world_account_for.attestation",
-            "the same signed token, for a joiner, relayed by the owner",
-        ),
+    const TEXT_ARGUMENTS: [(&str, &str); 7] = [
         (
             "complete_guest_claim.code",
             "the 64-hex one-time code a guest's client minted at random for start_guest_claim, \
@@ -4160,7 +4125,7 @@ mod reducer_arguments {
         ),
         (
             "set_world_names.names",
-            "the names this world answers to, which an attestation must name",
+            "the names this world answers to, one of which a ticket must be issued for",
         ),
         (
             "start_guest_claim.code",

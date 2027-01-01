@@ -1638,7 +1638,7 @@ mod allowlist {
 mod allowlist_seed {
     use super::*;
     use crate::account_checks::WorldAccount;
-    use crate::schema::{WorldAllowlist, WorldBinding};
+    use crate::schema::WorldAllowlist;
     use crate::world_binding::{
         set_world_allowlist, MAX_ALLOWLIST_ACCOUNTS, REJECT_TOO_MANY_ALLOWLIST_ACCOUNTS,
     };
@@ -2430,8 +2430,8 @@ mod allowlist_seed {
     // --- the owner drops checked accounts until the seed fits --------------------------
 
     /// [`owned`] with no rule row, `world_account` writable as well as scannable, and the
-    /// binding, nonce and re-check tables registered on their `identity` key, writable: what
-    /// the owner's `drop_world_binding` reads and writes.
+    /// re-check table registered on its `identity` key, writable: what the owner's
+    /// `drop_world_binding` reads and writes.
     fn droppable(fx: &Fixture) -> S<'_> {
         let s = owned(fx, None);
         let _ = fx
@@ -2439,14 +2439,6 @@ mod allowlist_seed {
             .unique()
             .writable()
             .scannable();
-        let _ = fx
-            .table::<WorldBinding>("world_binding", "identity", |r| r.identity)
-            .unique()
-            .writable();
-        let _ = fx
-            .table::<crate::schema::WorldBindNonce>("world_bind_nonce", "identity", |r| r.identity)
-            .unique()
-            .writable();
         let _ = fx
             .table::<crate::account_checks::RecheckSchedule>("recheck_schedule", "identity", |r| {
                 r.identity
@@ -2639,7 +2631,7 @@ mod password_rule {
 
 mod stored_password {
     use super::*;
-    use crate::schema::{WorldAllowlist, WorldBinding};
+    use crate::schema::WorldAllowlist;
 
     /// When [`admitted`] got its admission row.
     const ADMITTED_AT: i64 = T0 - 50;
@@ -2658,15 +2650,10 @@ mod stored_password {
 
     /// A world owned by [`owner`] whose rule row is `row`, where [`admitted`] holds an
     /// admission row and [`stranger`] is connected. Registered beside [`world`]'s tables:
-    /// `world_binding` (read by `identity` and scanned; not writable, so a write to it aborts
-    /// the test) and `world_allowlist` (read by `account_subject`, scanned and written), which
-    /// a switch to `Allowlist` reads.
+    /// `world_allowlist` (read by `account_subject`, scanned and written), which a switch to
+    /// `Allowlist` reads.
     fn world_holding<'a>(fx: &'a Fixture, row: &WorldAccess) -> W<'a> {
         let w = world(fx);
-        let _ = fx
-            .table::<WorldBinding>("world_binding", "identity", |r| r.identity)
-            .unique()
-            .scannable();
         let _ = fx
             .table_keyed::<WorldAllowlist, String>("world_allowlist", "account_subject", |r| {
                 r.account_subject.clone()
@@ -2939,7 +2926,7 @@ mod admitted_outright {
 mod handle_seeding {
     use super::*;
     use crate::account_checks::WorldAccount;
-    use crate::schema::{WorldAllowlist, WorldBinding};
+    use crate::schema::WorldAllowlist;
 
     const HANDLE_A: &str = "k1.AbCdEf0123456789-_";
     const HANDLE_B: &str = "k1.BbBbBb0123456789xy";
@@ -2963,16 +2950,12 @@ mod handle_seeding {
         list: Handle<'a, WorldAllowlist, String>,
     }
 
-    /// [`world`] plus the checked accounts (read on both keys and scanned for the seed), the
-    /// bindings (scanned, never written) and the list (read, scanned and written).
+    /// [`world`] plus the checked accounts (read on both keys and scanned for the seed)
+    /// and the list (read, scanned and written).
     fn seeding_world(fx: &Fixture) -> S<'_> {
         let _ = fx
             .table_keyed::<WorldAccount, String>("world_account", "handle", |r| r.handle.clone())
             .unique();
-        let _ = fx
-            .table::<WorldBinding>("world_binding", "identity", |r| r.identity)
-            .unique()
-            .scannable();
         S {
             w: world(fx),
             accounts: fx

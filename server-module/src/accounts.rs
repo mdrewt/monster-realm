@@ -11,8 +11,7 @@
 //! callers: the deletion reaper, and `world_binding::unbind_world_account` for a caller
 //! that owns a character. The guest
 //! claim delegates to five of that family, `access::erase_admission`,
-//! `world_binding::erase_world_binding`, `account_checks::erase_world_account`,
-//! `account_checks::erase_world_move`,
+//! `account_checks::erase_world_account`, `account_checks::erase_world_move`,
 //! `schema::erase_tactical_rows` and `battle::anonymize_battles`, for the guest
 //! identity it retires. The sweep also calls `world_binding::delist_account_of`,
 //! which takes the erased identity's handle off the host's list. `move_character`,
@@ -64,33 +63,6 @@ const HOSTED_DEV_ISSUER: &str = "https://auth.monster-realm.spookyowltech.com";
 /// trusts them.
 pub(crate) const DEV_LOGIN_ISSUERS: &[&str] = &[LOCAL_DEV_ISSUER, HOSTED_DEV_ISSUER];
 
-/// A key a build accepts world attestations under: the account service publishes each with
-/// its `kid` (`account-service/attestation-public-keys.json`). The algorithm is Ed25519 for
-/// every one; a token's own header never says which key or algorithm checks it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct AttestationKey {
-    pub(crate) kid: &'static str,
-    /// The 32 bytes of the Ed25519 public key (the JWK's `x`, decoded).
-    pub(crate) public_key: [u8; 32],
-}
-
-/// The production attestation keys, which a `world` build holds and no other. Empty: no
-/// production key is published, so a `world` build accepts no binding and entitles nobody.
-pub(crate) const PRODUCTION_ATTESTATION_KEYS: &[AttestationKey] = &[];
-/// The account service's `local-dev` attestation key. Its private half is derived from a
-/// label in this repository (`account-service/src/keys.ts`), so anyone can sign with it.
-const LOCAL_DEV_ATTESTATION_KEY: AttestationKey = AttestationKey {
-    kid: "ZwdbDVawj1m0Ot-iNvOUMykc1_hgr1dD5wRMph3rgWE",
-    public_key: [
-        0x05, 0x65, 0xdf, 0x21, 0x76, 0xe8, 0xa7, 0x59, 0x3a, 0xf8, 0x28, 0x74, 0x55, 0x3b, 0xa0,
-        0xde, 0x49, 0x5c, 0x81, 0x42, 0xe8, 0xe0, 0xd3, 0x73, 0x4c, 0x10, 0x93, 0x8c, 0x7d, 0x80,
-        0x14, 0x5e,
-    ],
-};
-/// The dev attestation keys: the published `local-dev` list, then the `hosted-dev` list,
-/// which publishes no key. No release build holds them.
-pub(crate) const DEV_ATTESTATION_KEYS: &[AttestationKey] = &[LOCAL_DEV_ATTESTATION_KEY];
-
 /// Where a `world` build asks about an account: `POST /world/check` on the production account
 /// service. The same fail-closed placeholder as [`PRODUCTION_LOGIN_ISSUERS`], under the same
 /// sequencing gate: no request to it is answered, so a `world` build entitles nobody.
@@ -126,9 +98,6 @@ pub(crate) struct BuildProfile {
     pub(crate) login_issuers: &'static [&'static str],
     /// The build compiles a dev reducer.
     pub(crate) dev_reducers: bool,
-    /// The keys whose world attestations bind an identity here. A build with none binds
-    /// nothing and reads no binding.
-    pub(crate) attestation_keys: &'static [AttestationKey],
     /// The account service's `POST /world/check` a world of this build asks about an account.
     /// A build with none checks no account.
     pub(crate) world_check_url: Option<&'static str>,
@@ -136,12 +105,11 @@ pub(crate) struct BuildProfile {
 
 /// The profile of a feature set (`docs/local-play.md` §3, "The build input"). A release
 /// feature wins over a dev feature: a build that names `official` or `world` enforces and
-/// trusts no dev issuer and no dev attestation key whatever else it names, and one that names
-/// both trusts nothing. `official` holds the production login issuer, no attestation key and
-/// no account service to ask; `world` the production attestation keys and account service and
-/// no login issuer. Otherwise a build enforces unless it names `open_join`, and trusts the dev
-/// issuers, holds the dev attestation keys and asks the dev account service when it names
-/// `dev_issuers`. Cargo's own implications (`load_test_zones` and `dev_reducers` name
+/// trusts no dev issuer whatever else it names, and one that names both trusts nothing and
+/// asks nobody. `official` holds the production login issuer and no account service to ask;
+/// `world` the production account service and no login issuer. Otherwise a build enforces
+/// unless it names `open_join`, and trusts the dev issuers and asks the dev account service
+/// when it names `dev_issuers`. Cargo's own implications (`load_test_zones` and `dev_reducers` name
 /// `open_join`, which names `dev_issuers`) are applied here too, so a feature handed to the
 /// compiler from outside cargo yields no other profile.
 pub(crate) const fn build_profile(features: BuildFeatures) -> BuildProfile {
@@ -152,42 +120,29 @@ pub(crate) const fn build_profile(features: BuildFeatures) -> BuildProfile {
         &'static str,
         bool,
         &'static [&'static str],
-        &'static [AttestationKey],
         Option<&'static str>,
     );
-    let (name, enforces_ownership, login_issuers, attestation_keys, world_check_url): Row =
+    let (name, enforces_ownership, login_issuers, world_check_url): Row =
         match (features.official, features.world) {
-            (true, false) => ("official", true, PRODUCTION_LOGIN_ISSUERS, &[], None),
-            (false, true) => (
-                "world",
-                true,
-                &[],
-                PRODUCTION_ATTESTATION_KEYS,
-                Some(PRODUCTION_WORLD_CHECK_URL),
-            ),
-            (true, true) => ("conflict", true, &[], &[], None),
-            (false, false) if open_join => (
-                "test",
-                false,
-                DEV_LOGIN_ISSUERS,
-                DEV_ATTESTATION_KEYS,
-                Some(DEV_WORLD_CHECK_URL),
-            ),
+            (true, false) => ("official", true, PRODUCTION_LOGIN_ISSUERS, None),
+            (false, true) => ("world", true, &[], Some(PRODUCTION_WORLD_CHECK_URL)),
+            (true, true) => ("conflict", true, &[], None),
+            (false, false) if open_join => {
+                ("test", false, DEV_LOGIN_ISSUERS, Some(DEV_WORLD_CHECK_URL))
+            }
             (false, false) if dev_issuers => (
                 "dev-enforcing",
                 true,
                 DEV_LOGIN_ISSUERS,
-                DEV_ATTESTATION_KEYS,
                 Some(DEV_WORLD_CHECK_URL),
             ),
-            (false, false) => ("default", true, &[], &[], None),
+            (false, false) => ("default", true, &[], None),
         };
     BuildProfile {
         name,
         enforces_ownership,
         login_issuers,
         dev_reducers,
-        attestation_keys,
         world_check_url,
     }
 }
@@ -956,7 +911,7 @@ pub(crate) fn in_battle_or_trade(ctx: &ReducerContext, identity: Identity) -> bo
 /// Not moved, by decision: finished battles and what records them (`battle`,
 /// `battle_summary`, the tactical rows until their sweep, `playtest_event`), and what is about
 /// the identity's own connection, admission and login (`player_session`, `world_admission`,
-/// `world_binding`, `account`).
+/// `account`).
 pub(crate) fn move_character(
     ctx: &ReducerContext,
     from: Identity,
@@ -1020,7 +975,7 @@ pub(crate) fn rekey_all(ctx: &ReducerContext, from: Identity, to: Identity) -> R
 /// purge among them; the `character` and `move_intent` rows, strictly before the display-name
 /// tombstone (the join key is the live `player` row); the `player_session` rows; the admission
 /// rows; the handle on the host's list, ahead of the erase of the checked account whose row is
-/// the only record of it; the binding, the checked account and the move record; the
+/// the only record of it; the checked account and the move record; the
 /// display-name tombstone on the `player` and `profile` rows, which the sweep keeps (the
 /// unbind then deletes both, `ranking::erase_profile` and `crate::erase_player_row`); the
 /// tactical rows; and the battle anonymize, which sweeps its own join-only children per row
@@ -1046,7 +1001,6 @@ pub(crate) fn erase_all(ctx: &ReducerContext, identity: Identity) -> usize {
     crate::erase_player_sessions(ctx, identity);
     crate::access::erase_admission(ctx, identity);
     crate::world_binding::delist_account_of(ctx, identity);
-    crate::world_binding::erase_world_binding(ctx, identity);
     crate::account_checks::erase_world_account(ctx, identity);
     crate::account_checks::erase_world_move(ctx, identity);
     crate::ranking::anonymize_display_names(ctx, identity);
@@ -1128,8 +1082,7 @@ fn token_entitles(ctx: &ReducerContext, profile: &BuildProfile) -> bool {
 /// connection whose token entitles it, and one whose identity holds a `world_account` row that
 /// says its account owns the game (`account_checks::account_entitled`), however long ago the
 /// account service said so. A profile that names no account service reads no row, so the
-/// official build has the token as its one way in and a world build the row. An attestation
-/// binding entitles nobody.
+/// official build has the token as its one way in and a world build the row.
 pub(crate) fn entitled(ctx: &ReducerContext, profile: &BuildProfile) -> bool {
     if !profile.enforces_ownership {
         return true;
@@ -1251,7 +1204,7 @@ pub fn start_guest_claim(ctx: &ReducerContext, code: String) -> Result<(), Strin
 
 /// Complete a guest→account claim: re-key the guest's game data onto the caller,
 /// erase what stays behind under the retired guest identity (its export bundles,
-/// its world admission, wrong-password record, binding and bind nonce, and its
+/// its world admission, wrong-password record, checked account and move record, and its
 /// finished battles), consume the code (single-use), stamp provenance
 /// (AUTH-12..21, 26, 34, 35).
 ///
@@ -1348,11 +1301,9 @@ pub fn complete_guest_claim(ctx: &ReducerContext, code: String) -> Result<(), St
     // below, once nothing can roll the claim back.
     let purged = crate::privacy::purge_export_bundles(ctx, guest);
     // The guest's world rows are not re-keyed either: its admission, its
-    // wrong-password record, its binding, its bind nonce, its checked account and
-    // its move record go with the identity, so a later change to `Allowlist` does not list the handle
+    // wrong-password record, its checked account and its move record go with the identity, so a later change to `Allowlist` does not list the handle
     // of a guest that is gone. The host's list is not written here.
     crate::access::erase_admission(ctx, guest);
-    crate::world_binding::erase_world_binding(ctx, guest);
     crate::account_checks::erase_world_account(ctx, guest);
     crate::account_checks::erase_world_move(ctx, guest);
     // The guest's finished battles are not re-keyed (why: docs/DECISIONS.md,
