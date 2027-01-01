@@ -1,6 +1,6 @@
 import { type ChildProcess, execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes, X509Certificate } from 'node:crypto';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { type AddressInfo, connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -16,24 +16,32 @@ import {
 } from '@playwright/test';
 import type { BeyondListener, HostGate } from '../../desktop/electron/src/hostGate';
 import { t, tf } from '../src/ui/i18n/resolver';
+import { assertDevPublishTarget } from './global-setup';
 
 // browser-bind.spec.ts: a browser that opened a friends server's page by its address signs in at
 // the account service, comes back to that page with a ticket for that address, and hands the
 // ticket to the world.
 //
 // THE RIG lives in this file and starts everything in `beforeAll`:
-//   1. the account service (`local-dev` profile) on port 4455 with a data directory of this run,
+//   1. the suite's module, published with its data deleted to a database of the rig's own,
+//      `<VITE_STDB_DB>-browser-bind`: the artefact MR_DEV_MODULE_WASM names, refused unless its
+//      build profile is `test`, or without that variable an `open_join` build of server-module;
+//   2. the account service (`local-dev` profile) on port 4455 with a data directory of this run,
 //      and one dev account that owns the game; the rig refuses to start when anything answers on
 //      that port;
-//   2. the gate's rules as wasm (`just desktop-wasm`), which the gate's modules load when they are
+//   3. the gate's rules as wasm (`just desktop-wasm`), which the gate's modules load when they are
 //      imported: they are imported after the recipe, inside `beforeAll`;
-//   3. a production build of the client that names the account service, in a directory of this run;
-//   4. the gate, in this process, in front of the suite's own database, listening with TLS under a
+//   4. a production build of the client that names the account service and the rig's database, in
+//      a directory of this run;
+//   5. the gate, in this process, in front of the rig's database, listening with TLS under a
 //      public-looking name;
-//   5. a Chromium that maps that name to loopback and trusts the one key the gate serves.
+//   6. a Chromium that maps that name to loopback and trusts the one key the gate serves.
 // Nothing runs at import.
 //
-// The suite's module names an account service on the internet, and its world has no name:
+// The database has its own name because the page is a production build, which refuses the
+// development database's name `monster-realm`: the name of the suite's database in CI.
+//
+// The suite's module names an account service on the internet, and the rig's world has no name:
 // `check_account` refuses before it sends anything, so the page does not join and the ticket is
 // not spent. The test shows the world's refusal on the page and asks the local service about the
 // ticket itself. The rig gives the world no name: with one, the module would call the internet.
@@ -325,20 +333,76 @@ function createAccount(email: string, dataDir: string): DevAccount {
   return { email, password, sub: printed('sub') };
 }
 
-/** The suite's database and the SpacetimeDB host it is on, from the environment of the run. */
-function suiteTarget(): {
+/** The rig's own database and the SpacetimeDB host it is on, from the environment of the run. */
+function rigTarget(): {
   readonly server: string;
   readonly db: string;
   readonly host: { readonly address: string; readonly port: number };
 } {
   const server = process.env.STDB_SERVER?.trim() || 'local';
-  const db = process.env.VITE_STDB_DB?.trim() || 'monster-realm';
+  const suiteDb = process.env.VITE_STDB_DB?.trim() || 'monster-realm';
+  if (!/^[A-Za-z0-9][A-Za-z0-9:/._-]*$/.test(server)) {
+    throw new Error('STDB_SERVER contains characters outside [A-Za-z0-9:/._-]');
+  }
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(suiteDb)) {
+    throw new Error('VITE_STDB_DB contains characters outside [A-Za-z0-9_-]');
+  }
+  const db = `${suiteDb}-browser-bind`;
   // e2e-lint-ok: the address the spacetime CLI's nickname `local` stands for, used only for it
   const url = new URL(server === 'local' ? 'http://127.0.0.1:3000' : server);
   if (url.protocol !== 'http:') {
     throw new Error('STDB_SERVER is neither `local` nor an http:// address the gate can reach');
   }
   return { server, db, host: { address: url.hostname, port: Number(url.port || '80') } };
+}
+
+/** Throw unless the module artefact at `path` carries the build profile the flow needs, `test`. */
+function refuseWrongModule(path: string): void {
+  let said: string | undefined;
+  let unread = '';
+  try {
+    const artefact = new WebAssembly.Module(readFileSync(resolve(CLIENT_DIR, path)));
+    const sections = WebAssembly.Module.customSections(artefact, 'mr_build_profile');
+    if (sections.length === 1) {
+      said = Buffer.from(sections[0] as ArrayBuffer)
+        .toString('utf8')
+        .split('\n')[0];
+    }
+  } catch (err) {
+    unread = ` (it cannot be read as a WebAssembly module: ${(err as Error).message})`;
+  }
+  if (said === 'profile=test') return;
+  const shown = said === undefined ? 'nothing' : JSON.stringify(said);
+  throw new Error(
+    `MR_DEV_MODULE_WASM: ${path} says ${shown} of its profile${unread}, ` +
+      'and this flow needs profile=test. `just ci` leaves a `default` build at ' +
+      '`target/wasm32-unknown-unknown/release/monster_realm_module.wasm`; ' +
+      'build the right one with `cargo build -p monster-realm-module --release ' +
+      '--target wasm32-unknown-unknown --features dev_reducers`',
+  );
+}
+
+/** Publish the suite's module to the rig's database `db`, deleting the data it holds. */
+function publishModule(server: string, db: string): void {
+  const wasm = process.env.MR_DEV_MODULE_WASM;
+  if (wasm === '') {
+    throw new Error('MR_DEV_MODULE_WASM is set but empty: unset it or point it at the dev wasm');
+  }
+  if (wasm !== undefined) {
+    refuseWrongModule(wasm);
+    assertDevPublishTarget(server, db, wasm, process.env.MR_PLAYTEST_DB);
+  }
+  const source =
+    wasm === undefined
+      ? ['--module-path', '../server-module', '--build-options=--features open_join']
+      : ['--bin-path', wasm];
+  run(
+    'module publish',
+    'spacetime',
+    ['publish', '-s', server, ...source, '--delete-data', '-y', db],
+    // Without an artefact the publish is a cargo release build as well.
+    { cwd: CLIENT_DIR, timeoutMs: wasm === undefined ? 900_000 : 180_000 },
+  );
 }
 
 /** A `spacetime sql` table as column to cell records. */
@@ -429,10 +493,12 @@ test.describe('a browser on a page that a friends server serves', () => {
   };
 
   test.beforeAll(async () => {
-    test.setTimeout(600_000);
+    // Covers the sum of the bounds below, with the publish that builds the module.
+    test.setTimeout(2_200_000);
     installExitHandler();
-    const { server, db, host } = suiteTarget();
+    const { server, db, host } = rigTarget();
     await refuseTakenPort(SERVICE_PORT, 'its own account service');
+    publishModule(server, db);
 
     run('account install', 'just', ['account-install'], { cwd: REPO_ROOT, timeoutMs: 300_000 });
     const dataDir = freshDirectory('mr-browser-bind-accounts-');
@@ -466,6 +532,7 @@ test.describe('a browser on a page that a friends server serves', () => {
         ...process.env,
         NODE_ENV: 'production',
         VITE_MR_WORLD_TICKET_ISSUER: SERVICE_ORIGIN,
+        VITE_STDB_DB: db,
       },
       timeoutMs: 180_000,
     });
