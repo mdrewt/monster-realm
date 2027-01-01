@@ -560,6 +560,10 @@ describe('firstTileDrawnIdle', () => {
     expect(firstTileDrawnIdle(frames, 1)).toBeUndefined();
   });
 
+  it('names no tile when the first frame off the start tile is neither Idle nor Walking [rb-187 C2.2]', () => {
+    expect(firstTileDrawnIdle([frame(1, 'Idle'), frame(2, 'Jumping')], 1)).toBeUndefined();
+  });
+
   it('names no tile when the first frame off the start tile skips a tile [rb-187 C2.2]', () => {
     expect(firstTileDrawnIdle([frame(1, 'Idle'), frame(3, 'Idle')], 1)).toBeUndefined();
   });
@@ -622,6 +626,11 @@ describe('isExplained', () => {
   it('a late step on neither tile of the second short gap does not explain it [rb-187 C2.2]', () => {
     const steps = [ms(3, 250), ms(4, 150), ms(5, 150)];
     expect(isExplained(short(gap(2, 3), gap(4, 5)), steps, 2)).toBe(false);
+  });
+
+  it('a late step for one of two remaining short gaps leaves the fault unexplained [rb-187 C2.2]', () => {
+    const steps = [ms(3, 150), ms(4, 250), ms(5, 150), ms(6, 150), ms(7, 150)];
+    expect(isExplained(short(gap(2, 3), gap(4, 5), gap(6, 7)), steps, 2)).toBe(false);
   });
 
   it('does not count a short gap ending on the first tile drawn Idle as explained [rb-187 C2.2]', () => {

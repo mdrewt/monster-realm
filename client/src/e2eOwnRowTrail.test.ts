@@ -113,6 +113,16 @@ describe('countTrail', () => {
     expect(countTrail(log)).toEqual({ moves: 1, warps: 0, unacked: [], ackOnly: 0 });
   });
 
+  it('counts a change of zone on the same x and y as one move and one warp [rb-187 C2.5]', () => {
+    const log = [at(0, 1, 5, 10), at(1, 1, 5, 11)];
+    expect(countTrail(log)).toEqual({ moves: 1, warps: 1, unacked: [], ackOnly: 0 });
+  });
+
+  it('does not count an ack that falls on the same tile [rb-187 C2.5]', () => {
+    const log = [at(0, 1, 1, 8), at(0, 1, 1, 7)];
+    expect(countTrail(log)).toEqual({ moves: 0, warps: 0, unacked: [], ackOnly: 0 });
+  });
+
   it('counts four moves in a walk seen as two frames of two rows each [rb-187 C2.5]', () => {
     const log = [at(0, 1, 1, 7), at(0, 1, 3, 9), at(1, 1, 5, 11)];
     expect(countTrail(log)).toEqual({ moves: 4, warps: 1, unacked: [], ackOnly: 0 });

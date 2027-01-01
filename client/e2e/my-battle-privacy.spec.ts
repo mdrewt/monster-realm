@@ -309,10 +309,10 @@ test.describe
 
     test('EARS 15r-sec-a-2 + -4: B never receives A`s battle, while A holds it and keeps it across the anchor update a wild hit on A`s monster writes (sideA.hp strictly drops; bt-16: was a 1v1 turn advance)', async () => {
       // Budget: one hunt whose every step times out (MAX_WALK_STEPS x STEP_WAIT_MS = 960 s),
-      // and 560 s for the rest: clause (v)'s own-turn loop, HP_DROP_WAIT_MS, and up to
-      // MAX_HIT_HUNTS battles with a flee, the results and a re-hunt each. A hunt whose steps
-      // land takes seconds (a step takes 200 ms, and every other one spends the encounter
-      // budget). Everything after the first hunt is bounded by its own explicit timeouts.
+      // and 560 s for the rest at its usual pace: clause (v)'s own-turn loop, the wait for the
+      // HP drop, and up to MAX_HIT_HUNTS battles with a flee, the results and a re-hunt each. A
+      // hunt whose steps land takes seconds (a step takes 200 ms, and every other one spends the
+      // encounter budget). A rest whose every wait runs out is not covered: it fails here.
       test.setTimeout(MAX_WALK_STEPS * STEP_WAIT_MS + 560_000);
 
       // --- both worlds must be loaded before anything below means anything -----

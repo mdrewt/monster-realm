@@ -891,9 +891,9 @@ test.describe
       // The server publishes position and accepted seq in ONE character row write. A write
       // split in two would show the client an in-between row: the new tile without the ack
       // of the step that made it, or the ack ahead of the tile. An in-page recorder reads the
-      // own row once per animation frame and keeps every distinct state it sees. A frame is
-      // finer than the server's write cadence, but two rows can reach the page inside one: that
-      // frame counts as two moves, and its ack must have risen by two (`countTrail`).
+      // own row once per animation frame and keeps every distinct state it sees. A frame can
+      // show two steps at once: it counts as two moves, and its ack must have risen by two or more
+      // (`countTrail`).
       //
       // The path: (1,1) south down the zone-0 x=1 column to (1,5), the warp tile to zone 1.
       await recenter(page, 1, 'South');
@@ -981,7 +981,7 @@ test.describe
       expect(
         unacked,
         'every row that shows a new tile must carry the ack of the input that moved the character ' +
-          "there, above the previous row's by one for each tile it spans. A tile that arrives " +
+          "there, above the previous row's by one, or by two when it is two tiles on. A tile that arrives " +
           `without its ack means the position and the ack were written apart. Trail: ${trail}`,
       ).toEqual([]);
       expect(

@@ -205,8 +205,9 @@ export interface TileFrame {
  * The tile next to the start tile when the watcher first drew the walker on it Idle, from each
  * frame in order and the start tile's x; undefined when it was first drawn Walking, or when the
  * walker was first drawn off the start tile on another tile. The step onto that tile follows no
- * step, so `heldSteps` does not date it. An Idle first row is the mark of a late one: a step that
- * reaches the server just after a tick is published a tick late, and its slot is over by then.
+ * step, so `heldSteps` does not date it. A late one shows as an Idle first row: a step that
+ * reaches the server just after a tick is published a tick late, and its slot is over by then. A
+ * stall of the watcher's frames that hides the Walking row looks the same.
  */
 export function firstTileDrawnIdle(
   frames: readonly TileFrame[],

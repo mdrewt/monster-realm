@@ -3499,9 +3499,8 @@ by the checks after it; a check broken on the watcher's side (a frame stall of a
 with every held step on time fails at once, a false red the rule accepts to catch a fault that
 leaves the server's dating on time; and a watcher's frame stall that hides the Walking row on the
 tile next to the start tile makes it first drawn Idle, and so can excuse the gap after it. The
-FIXTURE checks run on
-every held walk and every walk back; the drawing checks run once, on the first stream that meets
-every stream check. A failure of either fails the test at once. Each list goes to a table in the
+FIXTURE checks run on every held walk and every walk back; the drawing checks run once, on the first
+stream that meets every stream check. A failure of either fails the test at once. Each list goes to a table in the
 run's step summary, complete and on a failing run too, and to one annotation per test. The listing
 changes no verdict: a green highest attempt still passes the job. Playwright `retries` is unset, so
 a rerun of failed jobs is the only second attempt of a test, and a report's `flaky` count stays a
@@ -3524,9 +3523,8 @@ one walk's runner delay on the release path, where the rule can see it, from fai
 the drawing is asserted once, so a product fault in what the watcher draws stays red, and every
 repeat stays visible beside the rerun-passed tests. Every recorded stream failure that no forced
 fault caused had a held step that reached the server 200 ms or more after its tick, or a step off
-the start tile that was published a tick late. In every
-recorded failure of a step missing two ticks the late step was on the tile that ended the failing
-gap: a late step lengthens the gap it ends, and cannot lengthen the gap after it. In the two CI
+the start tile that was published a tick late. In every recorded failure of a step
+missing two ticks the late step was on the tile that ended the failing gap: a late step lengthens the gap it ends, and cannot lengthen the gap after it. In the two CI
 `STREAM:` failures of two changes on consecutive ticks that were studied, the late step was on the
 tile that started the gap, 200 ms after its tick, and the step that ended the gap was on time: a
 step that reaches the server just after a tick is published one tick late, and when its slot is over

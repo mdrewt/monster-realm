@@ -90,7 +90,7 @@ const TURN_WAIT_MS = OWN_TURN_WAIT_MS;
  *  timeout. */
 const MAX_PACK_HUNTS = 30;
 /** bt-16: shuttle steps per hunt; only the East step onto (2,2) rolls. 120 steps ~ 60 grass
- *  entries, P(no encounter) = 0.8^60 ~ 1.5e-6 (encounter-battle.spec MAX_WALK_STEPS). */
+ *  entries, P(no encounter) = 0.8^57 ~ 3e-6 (encounter-battle.spec MAX_WALK_STEPS). */
 const MAX_WALK_STEPS = 120;
 /** One step's bound: the 200 ms server drain + network + margin. */
 const STEP_WAIT_MS = 8_000;

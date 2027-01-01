@@ -12,7 +12,7 @@ export interface OwnRowObs {
   ack: number;
 }
 
-/** A change of tile whose ack rose by fewer than the tiles it spans. */
+/** A change of tile whose ack rose by fewer than the `tiles` it counts as. */
 export interface UnackedMove {
   prev: OwnRowObs;
   cur: OwnRowObs;
@@ -20,7 +20,7 @@ export interface UnackedMove {
 }
 
 export interface TrailCount {
-  /** Tiles moved: one per change of tile, two when one frame spans two rows of the walk. */
+  /** One per change of tile, two for a change of two tiles. */
   moves: number;
   /** Changes of zone. */
   warps: number;
@@ -30,11 +30,12 @@ export interface TrailCount {
 }
 
 /**
- * Counts the moves of `log`, the distinct states in frame order. The server writes one row per
- * step, the tile and its ack together, and two of its rows can reach the page inside one frame:
- * the recorder then sees the second alone, two tiles on with the ack up by two. A warp lands on
- * the x and y stepped onto, so a frame that spans a step and the warp counts the same way. A change
- * of three tiles or more counts as one move, so a walk that must show all its tiles refuses it.
+ * Counts the moves of `log`, the distinct states in frame order. The server publishes a tile and
+ * the ack of the step onto it in one row, and a frame can show two steps at once: two rows reach
+ * the page inside it, or two steps accepted before one tick are published as one row. Either way
+ * the recorder sees the character two tiles on with the ack up by two. A warp lands on the x and y
+ * stepped onto, so a step and the warp in one frame count the same way. A change of three tiles or
+ * more counts as one move, so a walk that must show all its tiles refuses it.
  */
 export function countTrail(log: readonly OwnRowObs[]): TrailCount {
   const count: TrailCount = { moves: 0, warps: 0, unacked: [], ackOnly: 0 };

@@ -179,7 +179,7 @@ const WIN_HP = 999;
 // ---------------------------------------------------------------------------
 function shuttleDir(tile: Tile): string {
   if (tile.x === 1 && tile.y === 1) return 'South'; // spawn → (1,2)
-  if (tile.x === 1 && tile.y === 2) return 'East'; // → (2,2) grass (roll)
+  if (tile.x === 1 && tile.y === 2) return 'East'; // → (2,2) grass (spends the encounter budget)
   if (tile.x === 2 && tile.y === 2) return 'West'; // → (1,2) floor
   // Drift recovery: route back toward (1,2).
   if (tile.y > 2) return 'North';

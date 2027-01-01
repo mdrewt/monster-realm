@@ -57,9 +57,9 @@ import {
 //    gap the check names; for two changes on consecutive ticks, on the tile that starts or the tile
 //    that ends every gap it names, where the gap that starts on the tile next to the start tile
 //    counts as well when that tile was first drawn Idle; for a check that names no gap, anywhere in
-//    the walk), is recorded (a `setup-repeated` annotation with the walk's held steps), walked back unheld to
-//    (1,1) and held again, at most three held walks in all, and the test fails with `SETUP:` when
-//    none meets them. A failed check no late step explains fails the test at once with `STREAM:`.
+//    the walk), is recorded (a `setup-repeated` annotation with the walk's held steps), walked back
+//    unheld to (1,1) and held again, at most three held walks in all, and the test fails with
+//    `SETUP:` when none meets them. A failed check no late step explains fails the test at once with `STREAM:`.
 //    The last failed setup gets no `setup-repeated` annotation, since nothing repeats it: its
 //    record is in the `SETUP:` message only. The drawing is asserted only on the first stream that
 //    meets them, once.

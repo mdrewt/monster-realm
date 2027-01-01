@@ -64,8 +64,9 @@ const STAND_EPS = 1 / 32;
  *  measured by the rig; before the change the stand was 266-367 ms. 120 leaves room for two 60 Hz
  *  frames on each page and the headless frame clock. */
 const ARRIVAL_STAND_MAX_MS = 120;
-/** The whole doorway stand the watcher may draw, in ms. A zone change drawn when its row arrives
- *  stands 266 ms or more; the drawn one has measured up to 200 ms on a CI runner. */
+/** The whole doorway stand the watcher may draw, in ms. A watcher that draws the zone change
+ *  when its row arrives shows a stand of 266 ms or more; one that draws it on the timeline has
+ *  measured up to 200 ms on a CI runner. */
 const WATCHER_STAND_MAX_MS = 240;
 const SPAWN: Tile = { x: 1, y: 1 };
 /** The warp source in zone 0. */

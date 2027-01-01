@@ -103,7 +103,7 @@ const SEED_HP = 999;
 /** E2's win seed (battle-dpad's precedent): any landed hit KOs a zone-0 wild. */
 const SEED_ATTACK = 250;
 /** Shuttle steps per hunt; only the East step onto (2,2) rolls. 120 steps ~ 60 grass entries,
- *  P(no encounter) = 0.8^60 ~ 1.5e-6 (recruit.spec MAX_WALK_STEPS arithmetic). */
+ *  P(no encounter) = 0.8^57 ~ 3e-6 (recruit.spec MAX_WALK_STEPS arithmetic). */
 const MAX_WALK_STEPS = 120;
 /** Own turns per battle: a board is crossed in a few strides, and a kiting (Skittish) wild is
  *  answered on the first own turn it is in reach by `fightToOutcome`'s Move-then-Skill. 16 is
