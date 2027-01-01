@@ -3,11 +3,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   explainingStep,
+  firstTileDrawnIdle,
   formatGap,
   formatHeldSteps,
   gapEndingAt,
   type HeldStep,
   heldSteps,
+  isExplained,
   isLateStep,
   repeatRecord,
   type StampedRow,
@@ -518,6 +520,151 @@ describe('repeatRecord', () => {
   it('records (none) for a walk with no held steps [wr261204-np1.2]', () => {
     const f = fault('inconclusive', [], 'INCONCLUSIVE: released early');
     expect(repeatRecord(1, f, [])).toBe('setup 1: INCONCLUSIVE: released early; held steps (none)');
+  });
+
+  it('names the first tile drawn Idle when a short gap starts on it [rb-187 C2.2]', () => {
+    const f = fault('consecutive-ticks', [gap(4, 5), gap(2, 3)], 'PRECONDITION: x');
+    expect(repeatRecord(1, f, [ms(3, 150), ms(5, 250)], 2)).toBe(
+      'setup 1: PRECONDITION: x; held steps 3@150 5@250; tile 2 first drawn Idle',
+    );
+  });
+
+  it('leaves the first tile out when no short gap starts on it [rb-187 C2.2]', () => {
+    const f = fault('consecutive-ticks', [gap(1, 2), gap(4, 5)], 'PRECONDITION: x');
+    expect(repeatRecord(1, f, [ms(5, 250)], 2)).toBe('setup 1: PRECONDITION: x; held steps 5@250');
+  });
+
+  it('leaves the first tile out when it was not first drawn Idle [rb-187 C2.2]', () => {
+    const f = fault('consecutive-ticks', [gap(2, 3)], 'PRECONDITION: x');
+    expect(repeatRecord(1, f, [ms(3, 250)], undefined)).toBe(
+      'setup 1: PRECONDITION: x; held steps 3@250',
+    );
+  });
+
+  it('leaves the first tile out of a missed-two-ticks record [rb-187 C2.2]', () => {
+    const f = fault('missed-two-ticks', [gap(2, 3, 600)], 'PRECONDITION: x');
+    expect(repeatRecord(1, f, [ms(3, 250)], 2)).toBe('setup 1: PRECONDITION: x; held steps 3@250');
+  });
+});
+
+describe('firstTileDrawnIdle', () => {
+  const frame = (tileX: number, action: string) => ({ tileX, action });
+
+  it('names the tile next to the start tile when its first frame is Idle [rb-187 C2.2]', () => {
+    const frames = [frame(1, 'Idle'), frame(2, 'Idle'), frame(3, 'Walking')];
+    expect(firstTileDrawnIdle(frames, 1)).toBe(2);
+  });
+
+  it('names no tile when the first frame off the start tile is Walking, Idle after it [rb-187 C2.2]', () => {
+    const frames = [frame(1, 'Idle'), frame(2, 'Walking'), frame(2, 'Idle'), frame(3, 'Idle')];
+    expect(firstTileDrawnIdle(frames, 1)).toBeUndefined();
+  });
+
+  it('names no tile when the first frame off the start tile skips a tile [rb-187 C2.2]', () => {
+    expect(firstTileDrawnIdle([frame(1, 'Idle'), frame(3, 'Idle')], 1)).toBeUndefined();
+  });
+
+  it('names the tile west of the start tile on a walk west [rb-187 C2.2]', () => {
+    expect(firstTileDrawnIdle([frame(7, 'Idle'), frame(6, 'Idle')], 7)).toBe(6);
+  });
+
+  it('names no tile when a walk west skips a tile [rb-187 C2.2]', () => {
+    expect(firstTileDrawnIdle([frame(7, 'Idle'), frame(5, 'Idle')], 7)).toBeUndefined();
+  });
+
+  it('reads past start-tile frames of either action [rb-187 C2.2]', () => {
+    const start = [frame(1, 'Idle'), frame(1, 'Walking'), frame(1, 'Idle'), frame(1, 'Walking')];
+    expect(firstTileDrawnIdle([...start, frame(2, 'Idle')], 1)).toBe(2);
+    expect(firstTileDrawnIdle([...start, frame(2, 'Walking')], 1)).toBeUndefined();
+  });
+
+  it('names no tile when no frame leaves the start tile [rb-187 C2.2]', () => {
+    expect(firstTileDrawnIdle([frame(1, 'Idle'), frame(1, 'Walking')], 1)).toBeUndefined();
+    expect(firstTileDrawnIdle([], 1)).toBeUndefined();
+  });
+});
+
+describe('isExplained', () => {
+  const ON_TIME = [ms(3, 150), ms(4, 150), ms(5, 150)];
+  const short = (...gaps: StreamGap[]): StreamFault => fault('consecutive-ticks', gaps);
+
+  it('counts a short gap starting on the first tile drawn Idle as explained with no late step [rb-187 C2.2]', () => {
+    expect(isExplained(short(gap(2, 3)), ON_TIME, 2)).toBe(true);
+  });
+
+  it('does not count the same gap as explained when the tile was not first drawn Idle [rb-187 C2.2]', () => {
+    expect(isExplained(short(gap(2, 3)), ON_TIME, undefined)).toBe(false);
+  });
+
+  it('a late step explains the same gap when the tile was not first drawn Idle [rb-187 C2.2]', () => {
+    expect(isExplained(short(gap(2, 3)), [ms(3, 250), ms(4, 150)], undefined)).toBe(true);
+  });
+
+  it('a second short gap with no late step leaves the fault unexplained, in either order [rb-187 C2.2]', () => {
+    expect(isExplained(short(gap(2, 3), gap(4, 5)), ON_TIME, 2)).toBe(false);
+    expect(isExplained(short(gap(4, 5), gap(2, 3)), ON_TIME, 2)).toBe(false);
+  });
+
+  it('a second short gap adjoining the first still needs its own late step [rb-187 C2.2]', () => {
+    expect(isExplained(short(gap(2, 3), gap(3, 4)), ON_TIME, 2)).toBe(false);
+  });
+
+  it('a second short gap with a late step on its starting tile is explained [rb-187 C2.2]', () => {
+    const steps = [ms(3, 150), ms(4, 200), ms(5, 150)];
+    expect(isExplained(short(gap(2, 3), gap(4, 5)), steps, 2)).toBe(true);
+  });
+
+  it('a second short gap with a late step on its ending tile is explained [rb-187 C2.2]', () => {
+    const steps = [ms(3, 150), ms(4, 150), ms(5, 200)];
+    expect(isExplained(short(gap(2, 3), gap(4, 5)), steps, 2)).toBe(true);
+  });
+
+  it('a late step on neither tile of the second short gap does not explain it [rb-187 C2.2]', () => {
+    const steps = [ms(3, 250), ms(4, 150), ms(5, 150)];
+    expect(isExplained(short(gap(2, 3), gap(4, 5)), steps, 2)).toBe(false);
+  });
+
+  it('does not count a short gap ending on the first tile drawn Idle as explained [rb-187 C2.2]', () => {
+    expect(isExplained(short(gap(1, 2)), ON_TIME, 2)).toBe(false);
+  });
+
+  it('a short gap elsewhere is explained by its own late step only [rb-187 C2.2]', () => {
+    expect(isExplained(short(gap(3, 4)), ON_TIME, 2)).toBe(false);
+    expect(isExplained(short(gap(3, 4)), [ms(3, 200), ms(4, 150)], 2)).toBe(true);
+  });
+
+  it('a consecutive-ticks fault with no named gaps is not explained [rb-187 C2.2]', () => {
+    expect(isExplained(short(), [ms(3, 300)], 2)).toBe(false);
+  });
+
+  it('missed-two-ticks: a gap starting on the first tile drawn Idle needs a late step on its ending tile [rb-187 C2.2]', () => {
+    const f = fault('missed-two-ticks', [gap(2, 3, 600)]);
+    expect(isExplained(f, ON_TIME, 2)).toBe(false);
+    expect(isExplained(f, [ms(3, 250)], 2)).toBe(true);
+  });
+
+  it('missed-two-ticks: a late step on the ending tile of one of two gaps explains the fault [rb-187 C2.2]', () => {
+    const f = fault('missed-two-ticks', [gap(3, 4, 600), gap(5, 6, 600)]);
+    expect(isExplained(f, [ms(4, 150), ms(6, 250)], 2)).toBe(true);
+  });
+
+  for (const check of NO_TILE_CHECKS) {
+    it(`${check}: needs a late step anywhere, whatever the first tile drawn Idle [rb-187 C2.2]`, () => {
+      expect(isExplained(fault(check, []), ON_TIME, 2)).toBe(false);
+      expect(isExplained(fault(check, []), [ms(3, 150), ms(4, 250)], 2)).toBe(true);
+    });
+  }
+
+  // Slot 1000..1200 on 2, step onto 3 at d = 100: 150 ms after the Idle row, on time. The gap is
+  // 200 ms, one tick.
+  it('explains the short gap of a walk from its frames only when tile 2 is first drawn Idle [rb-187 C2.2]', () => {
+    const start = row(1, 'Idle', 0, 500);
+    const [walking, idle, next] = twoSteps(100) as [StampedRow, StampedRow, StampedRow];
+    const f = short(gapEndingAt([1, 2, 3], [800, 1210, 1410], 2));
+    const judge = (rows: StampedRow[]): boolean =>
+      isExplained(f, heldSteps(rows, 1), firstTileDrawnIdle(rows, 1));
+    expect(judge([start, idle, next])).toBe(true);
+    expect(judge([start, walking, idle, next])).toBe(false);
   });
 });
 
