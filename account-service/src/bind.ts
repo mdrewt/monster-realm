@@ -71,8 +71,13 @@ interface BindRecord {
    * load of the same reply goes the same way on.
    */
   signedIn?: { readonly account: string; readonly reply: string };
-  /** Where Continue or Cancel sent the browser, repeated to a second press until `until`. */
-  answered?: { readonly location: string; readonly until: number } | undefined;
+  /**
+   * Where Continue or Cancel sent the browser: repeated until `until` to a second press by
+   * `account`, the one that answered.
+   */
+  answered?:
+    | { readonly account: string; readonly location: string; readonly until: number }
+    | undefined;
 }
 
 /** A reply of Steam's that is being decided, by the SHA-256 of its query. */
@@ -141,12 +146,13 @@ export interface BindRoutesOptions {
  * Steam is the only step, and the consent once signed in. `/bind/<id>/steam` is where Steam
  * sends the browser back; one reply is decided per bind at a time, and a reply that is refused
  * or that Steam gives no answer about ends the bind. A second load of the same reply, while it is
- * decided or once it has signed in, gets that reply's answer; no other request is signed in by
- * it. An account that does not own the game ends on the step's own page.
+ * decided or when it is the last that signed the bind in, gets that reply's answer; no other
+ * request is signed in by it. An account that does not own the game ends on the step's own page.
  *
  * `POST /bind/<id>/consent` takes `answer`, `continue` or `cancel`, from a signed-in bind once:
  * the bind is spent, and the browser is sent to `<return>/bind-return` with `#code=<code>` or
- * `#error=access_denied`. A second press within the code's life is sent to the same address.
+ * `#error=access_denied`. A second press within the code's life, by the account that answered,
+ * is sent to the same address.
  * Nothing is sent to `return` until this answer.
  *
  * `POST /bind/redeem` takes a form of `code` and `verifier` and reads no cookie. A code is
@@ -245,16 +251,18 @@ export function createBindRoutes(
 
   /** Runs `drop` once the epoch second `at` has passed; the process does not stay up for it. */
   const dropAfter = (at: number, drop: () => void): void => {
-    setTimeout(drop, (at - now() + 1) * 1000).unref();
+    setTimeout(drop, Math.max(0, at - now() + 1) * 1000).unref();
   };
 
   /** What memory holds about `cookie`'s bind, made when there is nothing yet. */
   const recordOf = (cookie: BindCookie): BindRecord => {
-    let record = binds.get(cookie.id);
+    // The timer holds the id alone, not the cookie's account and addresses.
+    const { id, expiresAt } = cookie;
+    let record = binds.get(id);
     if (record === undefined) {
       record = { spent: false };
-      binds.set(cookie.id, record);
-      dropAfter(cookie.expiresAt, () => binds.delete(cookie.id));
+      binds.set(id, record);
+      dropAfter(expiresAt, () => binds.delete(id));
     }
     return record;
   };
@@ -472,7 +480,8 @@ export function createBindRoutes(
         return answer;
       }
       if (sameText(current.reply, reply)) return current.answer;
-      // Another reply is being decided for this bind: this one is decided after it.
+      // Another reply is being decided for this bind: this one waits for that, and is decided
+      // after it unless that ended the bind.
       await current.answer.catch(() => undefined);
     }
   };
@@ -491,9 +500,12 @@ export function createBindRoutes(
     if (cookie?.account === undefined) return ended();
     const record = recordOf(cookie);
     if (record.spent) {
-      // A second press of an answered bind (a double click): where the first one went.
+      // A second press of an answered bind (a double click): where the first one went. Another
+      // account signed in to this bind is not told where, as that address may hold a code.
       const first = record.answered;
-      if (first === undefined || now() >= first.until) return ended();
+      if (first === undefined || first.account !== cookie.account || now() >= first.until) {
+        return ended();
+      }
       return redirect(first.location, clearCookie(id));
     }
     const named = deriveBindName(cookie.returnAddress, cookie.db, { loopback });
@@ -514,7 +526,7 @@ export function createBindRoutes(
     }
     const location = `${cookie.returnAddress}${BIND_RETURN_PATH}#${fragment}`;
     record.spent = true;
-    record.answered = { location, until };
+    record.answered = { account: cookie.account, location, until };
     dropAfter(until, () => {
       codes.delete(code);
       record.answered = undefined;

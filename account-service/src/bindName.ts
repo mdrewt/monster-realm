@@ -102,20 +102,20 @@ const MAX_LABEL_LENGTH = 63;
 const SPECIAL_USE_TOP_LEVELS: ReadonlySet<string> = new Set(['arpa', 'onion']);
 
 // One list per family: a `BlockList` also matches an IPv4 address against an IPv6 block.
-const special = { ipv4: blockList(SPECIAL_PURPOSE_BLOCKS.ipv4, 'ipv4'), ipv6: new BlockList() };
-for (const block of SPECIAL_PURPOSE_BLOCKS.ipv6) addBlock(special.ipv6, block, 'ipv6');
+const special = {
+  ipv4: blockList(SPECIAL_PURPOSE_BLOCKS.ipv4, 'ipv4'),
+  ipv6: blockList(SPECIAL_PURPOSE_BLOCKS.ipv6, 'ipv6'),
+};
 /** The global unicast space: an IPv6 address outside it is not one a browser reaches a server at. */
 const globalUnicast = blockList(['2000::/3'], 'ipv6');
 
 function blockList(blocks: readonly string[], family: 'ipv4' | 'ipv6'): BlockList {
   const list = new BlockList();
-  for (const block of blocks) addBlock(list, block, family);
+  for (const block of blocks) {
+    const slash = block.indexOf('/');
+    list.addSubnet(block.slice(0, slash), Number(block.slice(slash + 1)), family);
+  }
   return list;
-}
-
-function addBlock(list: BlockList, block: string, family: 'ipv4' | 'ipv6'): void {
-  const slash = block.indexOf('/');
-  list.addSubnet(block.slice(0, slash), Number(block.slice(slash + 1)), family);
 }
 
 // The list's rules in the spelling a URL's host has, by kind: `*.ck` is held as `ck`, and
