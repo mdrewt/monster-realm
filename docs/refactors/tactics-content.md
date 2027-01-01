@@ -507,8 +507,9 @@ One test keeps its literal: `zone_0_shipped_encounter_table_is_frozen_wr261204r_
 filled in would not be zone 0's. A field added to `EncounterTable` stops it compiling, and its new
 value is written there by hand.
 
-The 58 per-file functions of section 1.3 either call the fixture or go. The RON texts of
-section 1.3 are not helped by a fixture: each fold line edits the texts of its own type once.
+The per-file functions of section 1.3, bar those of `ZoneDef`, call the fixture or are gone. The RON
+texts of section 1.3 are not helped by a fixture: each fold line edits the texts of its own type
+once.
 
 Not chosen: building a server test's row from a shipped row with struct-update syntax, which
 needs no feature. The test would then hold whatever the shipped row holds in every field it

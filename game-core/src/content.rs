@@ -3084,13 +3084,14 @@ mod tests {
 
     use crate::monster::types::StatKind;
 
-    /// Build a training-food ItemDef with the M9b-tail fields.
-    /// The caller supplies only the new fields; id/name/description/recruit_bonus
-    /// are fixed noise values so the test focuses on the training fields.
+    /// Build a training-food ItemDef with the given training fields, no bait bonus and no cure, so
+    /// that `validate_content` can refuse it for its training fields only.
     fn fixture_training_item(id: u32, train_stat: Option<StatKind>, train_amount: u16) -> ItemDef {
         ItemDef {
+            recruit_bonus: 0,
             train_stat,
             train_amount,
+            cure_status: None,
             ..fixtures::item(id)
         }
     }
@@ -3215,6 +3216,7 @@ mod tests {
     #[test]
     fn validate_content_rejects_item_with_both_cure_status_and_train_stat() {
         let dual_purpose_item = ItemDef {
+            recruit_bonus: 0,
             train_stat: Some(StatKind::Attack),
             train_amount: 10,
             cure_status: Some(StatusKind::Poison),
@@ -6809,7 +6811,7 @@ mod tests {
         }
     }
 
-    /// Build a minimal ItemDef that includes the new sell_price field.
+    /// Build an item with the given sell price.
     /// Kills: an ItemDef that does not have sell_price.
     fn fixture_item_with_sell_price(id: u32, sell_price: u64) -> ItemDef {
         ItemDef {
