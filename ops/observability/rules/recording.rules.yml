@@ -189,9 +189,8 @@ groups:
       #       permanently empty series that reads exactly like a quiet game. Do not harmonise it.
       #
       #   (5) The in-scope functions are `movement_tick` (the interval tick whose lateness is
-      #       player-visible as stutter) plus the `trade_offer_reaper`, `pvp_deadline_reaper` and
-      #       `battle_challenge_reaper` one-shot deadline reapers (a late reap is a stale offer or a
-      #       missed deadline). That sentence is a reader's gloss: the two `function=~` selectors
+      #       player-visible as stutter) plus the `battle_challenge_reaper` one-shot deadline
+      #       reaper (a late reap is a stale challenge). That sentence is a reader's gloss: the two `function=~` selectors
       #       below are the allowlist's only SSOT. DELIBERATELY EXCLUDED, one bullet per function so
       #       the exclusion is auditable and machine-readable rather than an oversight:
       #         - `guest_claim_reaper`: a long-horizon account sweep where minutes of lateness are
@@ -233,10 +232,10 @@ groups:
       # drift trap already seen with `$trace_pair_set`.
       - record: mr:scheduled_function_starts:rate5m
         expr: |
-          sum by (function) (rate(spacetime_scheduled_function_delay_seconds_bucket{function=~"movement_tick|trade_offer_reaper|pvp_deadline_reaper|battle_challenge_reaper",le="+Inf"}[5m]))
+          sum by (function) (rate(spacetime_scheduled_function_delay_seconds_bucket{function=~"movement_tick|battle_challenge_reaper",le="+Inf"}[5m]))
       - record: mr:scheduled_function_on_time:rate5m
         expr: |
-          sum by (function) (rate(spacetime_scheduled_function_delay_seconds_bucket{function=~"movement_tick|trade_offer_reaper|pvp_deadline_reaper|battle_challenge_reaper",le="0.05"}[5m]))
+          sum by (function) (rate(spacetime_scheduled_function_delay_seconds_bucket{function=~"movement_tick|battle_challenge_reaper",le="0.05"}[5m]))
       - record: mr:scheduled_function_late:ratio5m
         expr: |
           1 - (mr:scheduled_function_on_time:rate5m / mr:scheduled_function_starts:rate5m)

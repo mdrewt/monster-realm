@@ -186,8 +186,8 @@ groups:
       #   (Grafana only transitions alert state on an evaluation boundary, so a non-multiple would
       #   describe behaviour the scheduler never has), AND it is strictly greater than the 300s
       #   `[5m]` rate window the recorded series are computed over. That second derivation is the
-      #   important one: trade_offer_reaper, pvp_deadline_reaper and battle_challenge_reaper are
-      #   ONE-SHOT `ScheduleAt::Time` inserts, not interval schedules, so a single late invocation
+      #   important one: battle_challenge_reaper is a
+      #   ONE-SHOT `ScheduleAt::Time` insert, not an interval schedule, so a single late invocation
       #   can spike the ratio hard. Because `for:` outlives the rate window, that spike decays out
       #   of the window before it can ever satisfy the pending period. The `for:` IS the debounce
       #   here — there is no separate smoothing in the expression, and shortening it below 5m

@@ -36,8 +36,8 @@ description: Writing the monster-realm TS client against the SpacetimeDB SDK —
   `my_account`, `my_export_bundle`, `my_pending_evolution_notices`, `my_trade_session`, and
   the tactical-battle views (`my_tactical_battle`, `my_battle_units`, `my_battle_queue`,
   `my_battle_deploy`, `my_battle_clock`, `my_battle_events`, `my_formation`). Public tables
-  the client does not render are left out: the drain-only `trade_offer` (trades are read
-  through `my_trade_session`), `config` and `type_relation_row`. `character` is not in the
+  the client does not render are left out: `config` and `type_relation_row`. Trades are read
+  through `my_trade_session`. `character` is not in the
   batch either (next bullet).
 - `character` is never subscribed whole. Each connection holds one set for its own row
   (`WHERE entity_id = <E>`) and one per wanted zone (`WHERE zone_id = <Z>`).
