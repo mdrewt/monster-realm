@@ -2,8 +2,8 @@
 //!
 //! No I/O, no SpacetimeDB types. Defines the shared `MonsterCard` / `TradeItem` types
 //! (cfg-gated `SpacetimeType` for the server), the receiver-headroom checks and the pure
-//! `build_swap_plan` that the server applies atomically. `session` holds the trade-session rules: offer eligibility,
-//! edits and confirms by revision, the per-side check, the execute verdict,
+//! `build_swap_plan` that the server applies atomically. `session` holds the trade-session
+//! rules: offer eligibility, edits and confirms by revision, the per-side check, the execute verdict,
 //! snapshot drift, arrival slots, the session-open limits and TTL, and the spend rule for a
 //! holding a trade can lock. The server module is the thin imperative
 //! shell; this module is the SSOT rule layer.

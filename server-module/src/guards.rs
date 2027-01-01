@@ -501,8 +501,8 @@ fn locked_offer(session: &TradeSession, owner: Identity) -> Option<&TradeSession
     }
 }
 
-/// The quantity of `item_id` on `owner`'s confirmed sides of `sessions`.
-/// Saturating.
+/// The quantity of `item_id` on `owner`'s confirmed sides of `sessions`. The
+/// sum saturates.
 pub(crate) fn session_locked_item_qty(
     sessions: impl Iterator<Item = impl std::borrow::Borrow<TradeSession>>,
     owner: Identity,

@@ -190,8 +190,9 @@ groups:
       #
       #   (5) The in-scope functions are `movement_tick` (the interval tick whose lateness is
       #       player-visible as stutter) plus the `battle_challenge_reaper` one-shot deadline
-      #       reaper (a late reap is a stale challenge). That sentence is a reader's gloss: the two `function=~` selectors
-      #       below are the allowlist's only SSOT. DELIBERATELY EXCLUDED, one bullet per function so
+      #       reaper (a late reap is a stale challenge). That sentence is a reader's gloss: the two
+      #       `function=~` selectors below are the allowlist's only SSOT. DELIBERATELY EXCLUDED,
+      #       one bullet per function so
       #       the exclusion is auditable and machine-readable rather than an oversight:
       #         - `guest_claim_reaper`: a long-horizon account sweep where minutes of lateness are
       #           harmless.

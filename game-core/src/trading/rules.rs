@@ -39,8 +39,7 @@ pub struct ProposalSide<'a> {
     pub currency: u64,
 }
 
-/// Validate a legacy offer proposal (pure, no DB access). No reducer calls it:
-/// `propose_trade` returns one fixed error.
+/// Validate a two-sided trade proposal (pure, no DB access). No reducer calls it.
 ///
 /// Checks:
 /// 1. initiator != counterparty (no self-trade)

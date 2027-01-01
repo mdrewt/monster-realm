@@ -61,7 +61,7 @@ only `server-module` turns on its `spacetimedb` feature.
 | `taming` | dev-only `grant_bait`; the tactical recruit is a `submit_queue` entry (the 1v1 `attempt_recruit` is deleted since bt-17) |
 | `evolution` | Evolution-graph eligibility and the transform. |
 | `raising` | Care cooldown (`CARE_COOLDOWN_MS`, 6 h) and focus training. |
-| `currency`, `trading` | Balance arithmetic; headroom checks, the ordered swap plan; the offer proposal and role rules, which no reducer calls; the trade-session rules (`trading::session`: eligibility, edits and confirms by revision, the per-side check, the execute verdict, snapshot drift, arrival slots). |
+| `currency`, `trading` | Balance arithmetic; headroom checks, the ordered swap plan; the offer proposal rules, which no reducer calls; the trade-session rules (`trading::session`: eligibility, edits and confirms by revision, the per-side check, the execute verdict, snapshot drift, arrival slots). |
 | `ranking` | Elo rating update (`INITIAL_RATING` 1000). |
 | `npc`, `dialogue`, `quest` | NPC wander decisions, dialogue trees, quest triggers. |
 | `accounts` | Deletion grace (`DELETION_GRACE_MS_DEFAULT`, 7 days), export chunk size, tombstone constants. |
@@ -253,7 +253,6 @@ writes:
 | `monster_mgmt` | `set_nickname`, `set_party_slot` |
 | `economy` | `buy`, `sell` |
 | `npc` | `talk`, `advance_dialogue`, `dismiss_dialogue` |
-| `trading` | `cancel_trade`, scheduled `trade_offer_reaper`; `propose_trade`, `respond_trade` and `confirm_trade` are retired and return one fixed error |
 | `trading_session` | `open_trade_session`, `set_trade_offer`, `confirm_trade_session`, `cancel_trade_session`, scheduled `trade_session_reaper` |
 | `pvp` | `challenge_pvp`, `accept_challenge` (opens a tactical battle), `decline_challenge`, `cancel_challenge`, scheduled `battle_challenge_reaper` |
 | `ranking` | `set_profile_name` |
@@ -320,7 +319,7 @@ past `MAX_ITEM_STACK` or `MAX_BALANCE` is refused before anything moves (`check_
   other live connection, it resolves the identity's tactical battles (first — an
   Active wild battle auto-flees with its damaged HP persisted and its READY rows
   discarded, a Deploying one closes as `Fled` with nothing persisted, and the anchor
-  stays terminal so the legacy wild resolver skips it), then its trade offers and trade sessions, PvP battles,
+  stays terminal so the legacy wild resolver skips it), then its trade sessions, PvP battles,
   legacy wild battles and challenges (`resolve_all_live_interactions`), then deletes
   the conversation, character and player rows. As it deletes the character it saves
   the character's facing and its zone and tile (those of a pending relocation, when one is
@@ -328,7 +327,7 @@ past `MAX_ITEM_STACK` or `MAX_BALANCE` is refused before anything moves (`check_
 - Schedules. In a world with nobody connected the schedules that keep running are the 60 s
   `mr_heartbeat`, which writes no row, and, once the owner has named the host's identity,
   the hourly `host_account_check` tick. Every reaper is a one-shot armed when something is
-  owed. One that serves an entity (a trade offer, a challenge, an account deletion) has a
+  owed. One that serves an entity (a trade session, a challenge, an account deletion) has a
   row per entity at its deadline. `playtest_reaper` and `export_bundle_reaper` bound a table
   by age and have at most one row for the whole table, at the oldest row's expiry: the
   insert arms it, the reaper re-arms it from the rows it leaves, and an empty table has
@@ -588,13 +587,7 @@ row is an NPC. Should a player character ever lack one, the row is created from 
   real players is ranked (`guards::is_ranked_pvp`): Elo from `INITIAL_RATING` 1000,
   with no floor. Ranked results update the public `profile` table, and `ranking.rs` keeps
   `leaderboard_top`, the identities of the top 100, in step with it.
-- **Trading.** Trades run through trade sessions (next item). The public `trade_offer`
-  table is drain-only: no reducer inserts a row. A row still in it keeps its
-  assets guarded (they cannot be spent, sold or evolved) until `cancel_trade`,
-  a disconnect, account deletion or the one-hour TTL reaper (`TRADE_OFFER_TTL_MS`)
-  deletes it. `propose_trade`, `respond_trade` and `confirm_trade` pass the admission
-  check and return one fixed error. The client neither subscribes to the table nor sends
-  `cancel_trade`: the disconnect sweep and the reaper are a remaining row's way out.
+- **Trading.** Trades run only through trade sessions (next item).
 - **Trade sessions.** `open_trade_session` opens a blank private `trade_session` row with
   a player within interact range (one per pair, at most four opened per player, one-hour
   TTL). Each side replaces only its own offer with `set_trade_offer`; every accepted
@@ -633,10 +626,9 @@ row is an NPC. Should a player character ever lack one, the row is created from 
   `player_wallet` (`u64`, `MAX_BALANCE` in `game-core/src/currency.rs`); a
   stack caps at `MAX_ITEM_STACK` (`trading/rules.rs`), and a swap applies its
   debits before its credits (`SwapPlan::ordered_steps`). The escrow wrappers in
-  `guards.rs` count a confirmed session side and any `trade_offer` row still in its
-  table. The client keeps currency a `bigint` from the store row to the reducer
-  argument (`client/src/ui/tradeSessionModel.ts`). `heal_party` (`raising.rs`)
-  charges a heal location's `cost_currency` and its cost item; the shipped
+  `guards.rs` count confirmed session sides alone. The client keeps currency a `bigint`
+  from the store row to the reducer argument (`client/src/ui/tradeSessionModel.ts`).
+  `heal_party` (`raising.rs`) charges a heal location's `cost_currency` and its cost item; the shipped
   `game-core/content/heal_locations/` name neither. Each credited knockout of a wild
   pays `battle_currency_reward` (`BATTLE_CURRENCY_BST_DIVISOR`, `currency.rs`);
   the one shipped quest's `reward.currency` (`game-core/content/quests/`)
@@ -959,7 +951,7 @@ play here`), so checking in again with the same account moves the character back
   name nor an `ip:` name the world has confirmed (`this account already plays here under another
   identity`); a caller that holds another account; a caller that owns a character (`this identity
   already plays a character here`); and, under one reason (`this character cannot change clients
-  right now`), either identity in an ongoing battle or named by a trade offer or session, or a
+  right now`), either identity in an ongoing battle or named by a trade session, or a
   source whose account is pending deletion. The world has confirmed an `ip:` name while the address
   stored for its family in `world_egress` is the name's own and was confirmed under 25 hours ago,
   read after the answer's own address is stored (`docs/DECISIONS.md`, "A private world checks an
@@ -1101,7 +1093,7 @@ scanner over the token's raw payload, since the module has no JSON crate
 (`token_names_entitlement`): exactly one top-level `mr_ent`, an array holding the string; a
 duplicate key, an escaped key or text the scanner cannot follow fails closed.
 
-The 46 reducers of the generated client roster split four ways. 34 are gated, `join_game` among them
+The 42 reducers of the generated client roster split four ways. 30 are gated, `join_game` among them
 and reducers that need no `player` row, such as `care`, `train`, `evolve`, `set_nickname` and
 `set_party_slot`. 5 are the account's own and open with
 `access::require_rule_admits`, the access rule alone: `delete_account`, `cancel_account_deletion`,
@@ -1170,7 +1162,6 @@ part of the schema:
 |---|---|---|
 | Public content | `species_row`, `skill_row`, `item_row`, `type_relation_row`, `zone_def`, `shop_row`, `shop_item_row`, `heal_location_row`, `npc`, `evolution_path`, `config` | direct subscription |
 | Public world state | `character`, `player`, `profile`, `leaderboard_top`, `battle_challenge` | direct subscription; `character` only for the own row and per zone (see "Connection and store"); `profile` only for the `leaderboard_top` members (a join) and the own row |
-| Public, drain-only | `trade_offer` | none in the client: no query subscribes to it and the store holds no offer state |
 | Private, owner-readable | `monster_pub`, `inventory`, `player_quest`, `player_wallet`, `player_conversation`, `account`, `pending_evolution_notice`, `export_bundle`, `world_account` | views `my_monster_pub`, `my_inventory`, `my_player_quest`, `my_wallet`, `my_conversation`, `my_account`, `my_pending_evolution_notices`, `my_export_bundle`, `my_world_account` |
 | Private, owner-readable (tactical) | `battle_queue`, `battle_deploy`, `player_formation` | views `my_battle_queue`, `my_battle_deploy`, `my_formation` |
 | Private, participant-readable | `battle`, `battle_tactical`, `battle_unit`, `battle_event`, `battle_clock`, `trade_session` | views `my_battle`, `my_tactical_battle`, `my_battle_units`, `my_battle_events`, `my_battle_clock` (either side, joined through `battle`), `my_trade_session` (opener or partner) |
@@ -1252,11 +1243,9 @@ body is the whole security boundary.
   100. `ui/leaderboardModel.ts` ranks the rows held through the client-wasm exports
   `ladder_sorted` and `leaderboard_top_k`, and marks the caller's own row `100+` when it is
   not a member.
-- **Accepted exposures.** `trade_offer` is public, so the amounts in a row still
-  draining from it reveal a lower bound on the offering player's balance; no reducer
-  adds rows. The display cards in an offer carry public-projection fields only.
-  `move_event` is public, as movement is meant to be (`docs/DECISIONS.md` "Movement is public;
-  only the input guard and the walk state are private"), and any client may subscribe every zone's rows. The tile, the
+- **Accepted exposures.** `move_event` is public, as movement is meant to be
+  (`docs/DECISIONS.md` "Movement is public; only the input guard and the walk state are
+  private"), and any client may subscribe every zone's rows. The tile, the
   facing and the seq are what the character's row publishes a tick later. Two things are in no
   other public row: `accepted_at_ms`, the millisecond the server accepted each change of
   input, and the kind of a stop, where `StopEncounter` says a wild battle began on that tile
@@ -1825,9 +1814,9 @@ server that stores a lower number, holds no row or refuses the query is its host
 update, and one that stores a higher number needs a newer game; only the same number
 admits. That refusal is the protocol refusal (the same end of the connection, the same two
 lines), and an admitted connection is judged again whenever the `config` row changes, only
-toward refusal. Once both checks admit, the connection subscribes to the public tables it renders (never the
-drain-only `trade_offer`) and the owner-scoped views in one batch, the base set. The tests hold it
-query by query (`client/test-util/baseBatch.ts`); toward a `local` or `private` target it also has
+toward refusal. Once both checks admit, the connection subscribes to the public tables it renders
+and the owner-scoped views in one batch, the base set. The tests hold it query by
+query (`client/test-util/baseBatch.ts`); toward a `local` or `private` target it also has
 `my_world_account` and `my_world_move`. `player` is in it, world-wide. `character` is not: it is the
 one public table written on every step, so the connection holds it as query sets of their own, one for
 the own row (`WHERE entity_id = …`) and one per wanted zone (`WHERE zone_id = …`). A zone's
@@ -2570,8 +2559,8 @@ their elements with its `el`.
   next connection, grants it its starter.
 - **Deletion.** `delete_account` sets `PendingDeletion` and arms a one-shot reaper
   `DELETION_GRACE_MS_DEFAULT` (7 days, `game-core/src/accounts/deletion.rs`) out;
-  `cancel_account_deletion` reverses it and declines trade offers made to the account,
-  and trade sessions opened with it, after it asked to be deleted. While deletion is pending, the account cannot start
+  `cancel_account_deletion` reverses it and declines trade sessions opened with the
+  account after it asked to be deleted. While deletion is pending, the account cannot start
   new battles, trades, challenges or other writes (`guards::require_not_deleting`),
   but commitments made before the request can still finish. The reaper resolves live
   interactions, forces ongoing battles to a terminal result, erases or anonymises
