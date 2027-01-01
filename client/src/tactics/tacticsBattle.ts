@@ -1893,11 +1893,9 @@ export class TacticsBattle implements BattleOpsView {
         rowEl.appendChild(reason);
       }
       rowEl.addEventListener('click', () => {
-        this.#atomic(() => {
-          if (this.#mode.kind !== 'menu') return;
-          this.#mode = { ...this.#mode, index: i };
-          this.#chooseRow(i);
-        });
+        // The menu cursor does not follow: a row that acts leaves this list, and one that cannot
+        // act paints nothing.
+        this.#atomic(() => this.#chooseRow(i));
       });
       if (i === menu.index) list.setAttribute('aria-activedescendant', rowEl.id);
       list.appendChild(rowEl);

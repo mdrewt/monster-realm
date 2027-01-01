@@ -41,7 +41,7 @@
 //            challenge cursor, then the strip and the sheet through `trades.paintSocial`.
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_BINDINGS } from '../../input/bindings';
-import type { VButton } from '../../input/buttons';
+import { VBUTTONS, type VButton } from '../../input/buttons';
 import type {
   StoreBattleChallenge,
   StoreCharacter,
@@ -2306,5 +2306,109 @@ describe('socialScreen — the Rankings rows under the memoised top-100 model (s
     expect(vm.rankings).toHaveLength(101);
     expect(vm.rankings[100]).toMatchObject({ identityHex: ME, isOwn: true, rank: '100+' });
     expect(vm.rankings.slice(0, 100).some((r) => r.identityHex === ME)).toBe(false);
+  });
+});
+
+/** One phase of the frame, reached by real presses in its own world. */
+interface PhaseCase {
+  readonly name: string;
+  readonly w: World;
+  readonly from: SocialScreenState;
+  readonly phase: SocialScreenState['phase'];
+  /** The phase a fresh B steps back to; null: B pops the frame. */
+  readonly back: SocialScreenState['phase'] | null;
+  /** The buttons the phase has a use for. */
+  readonly uses: readonly VButton[];
+}
+
+/** The list on each tab (every tab has rows), the walk-up, a sheet, and its prompt on No and Yes. */
+function phaseCases(): readonly PhaseCase[] {
+  const busy = (tab: SocialTab): World =>
+    sessionWorld({
+      tab,
+      challenges: [incoming(), outgoing()],
+      characters: CHARS,
+      profiles: RANKED,
+    });
+  const moves: readonly VButton[] = ['Up', 'Down', 'LB', 'RB', 'B', 'Start', 'Select'];
+  const rows: readonly VButton[] = ['Up', 'Down', 'A', 'B', 'Start', 'Select'];
+  const lists = (['players', 'trades', 'challenges', 'rankings'] as const).map((tab): PhaseCase => {
+    const w = busy(tab);
+    const from = open(w);
+    expect(from.nav.tab, `fixture: the ${tab} tab`).toBe(tab);
+    expect(from.nav.item, `fixture: a row on ${tab}`).not.toBeNull();
+    return { name: `${tab} list`, w, from, phase: LIST, back: null, uses: [...moves, 'A'] };
+  });
+  const players = busy('players');
+  const challenges = busy('challenges');
+  const onDecline = sheet(INCOMING, REQUEST, 'decline');
+  const cases: readonly PhaseCase[] = [
+    ...lists,
+    {
+      name: 'walk-up',
+      w: players,
+      from: swallowed(players, open(players), ['A']),
+      phase: walkUp(BOB),
+      back: LIST,
+      uses: moves,
+    },
+    {
+      name: 'sheet',
+      w: challenges,
+      from: swallowed(challenges, open(challenges), ['A']),
+      phase: sheet(INCOMING, REQUEST, 'accept'),
+      back: LIST,
+      uses: rows,
+    },
+    {
+      name: 'prompt on No',
+      w: challenges,
+      from: swallowed(challenges, open(challenges), ['A', 'Down', 'A']),
+      phase: { ...onDecline, confirm: { yes: false } },
+      back: onDecline,
+      uses: rows,
+    },
+    {
+      name: 'prompt on Yes',
+      w: challenges,
+      from: swallowed(challenges, open(challenges), ['A', 'Down', 'A', 'Down']),
+      phase: { ...onDecline, confirm: { yes: true } },
+      back: onDecline,
+      uses: rows,
+    },
+  ];
+  for (const { name, from, phase } of cases) {
+    expect(from.phase, `fixture: the ${name}`).toEqual(phase);
+  }
+  return cases;
+}
+
+describe('socialScreen — held and unused buttons in every phase', () => {
+  it('a held Start, Select or B is swallowed and changes nothing in every phase, where a fresh one pops to the base, toggles help or goes back one step [rb-186 C1.3]', () => {
+    for (const { name, w, from, phase, back } of phaseCases()) {
+      for (const button of ['Start', 'Select', 'B'] as const) {
+        const held = press(w, from, rep(button));
+        expect(held.result, `${name}: a held ${button}`).toBe('consumed');
+        expect(held.state, `${name}: a held ${button} changes nothing`).toBe(from);
+      }
+      expect(press(w, from, 'Start').result, `${name}: Start`).toEqual(POP_TO_BASE);
+      expect(press(w, from, 'Select').result, `${name}: Select`).toEqual(TOGGLE_HELP);
+      const b = press(w, from, 'B');
+      expect(b.result, `${name}: B`).toEqual(back === null ? POP : 'consumed');
+      expect(b.state.phase, `${name}: B steps back`).toEqual(back ?? phase);
+    }
+  });
+
+  it('a button the phase has no use for changes nothing, fresh or held: X and Y in the list are left to the page, every other one is swallowed [rb-186 C1.3]', () => {
+    for (const { name, w, from, phase, uses } of phaseCases()) {
+      for (const button of VBUTTONS.filter((b) => !uses.includes(b))) {
+        const toPage = phase.kind === 'list' && (button === 'X' || button === 'Y');
+        for (const input of [button, rep(button)]) {
+          const step = press(w, from, input);
+          expect(step.result, `${name}: ${label(input)}`).toBe(toPage ? 'unhandled' : 'consumed');
+          expect(step.state, `${name}: ${label(input)} changes nothing`).toBe(from);
+        }
+      }
+    }
   });
 });

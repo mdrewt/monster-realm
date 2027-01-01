@@ -5843,3 +5843,678 @@ describe('TacticsBattle: Hold Y (the holdHint and clearPlan ops)', () => {
     expect(k.shell.clearPlanHoldable, 'idle with the READY plan: holdable').toBe(true);
   });
 });
+
+// =============================================================================================
+// What a tap and a button do, what a new row does to an open menu or aim, and what a throw leaves.
+// =============================================================================================
+
+/** A second held bait beside BAIT. */
+const BAIT_2: BaitOption = { itemId: 47, name: 'Moon Nectar', count: 1, bonus: 50 };
+const W_SKILL_12_ON_4: QueuedAction = {
+  tag: 'Skill',
+  value: { skillId: 12, target: { tag: 'Unit', value: 4 } },
+};
+const W_SKILL_11_SELF: QueuedAction = {
+  tag: 'Skill',
+  value: { skillId: 11, target: { tag: 'SelfTarget' } },
+};
+const wireRecruit = (target: number, bait: number | undefined): QueuedAction => ({
+  tag: 'Recruit',
+  value: { target, bait },
+});
+/** One plan of battle 1 as the submit sink records it. */
+const sentBy = (unitId: number, ...entries: readonly QueuedAction[]): Sent => ({
+  battleId: 1n,
+  unitId,
+  entries,
+});
+
+/** `units` with the units `ids` fainted. */
+const withFainted = (units: readonly TacticalUnit[], ...ids: readonly number[]): TacticalUnit[] =>
+  units.map((u) => (ids.includes(u.unitId) ? { ...u, state: 'Fainted' as const, curHp: 0 } : u));
+
+/** The `vs` and `bait` texts of the open forecast panel. */
+const vsLine = (name: string): string => en('tactics.forecast.vs', { unit: name });
+const baitLine = (item: string): string => en('tactics.forecast.bait', { item });
+const panelText = (k: Kit, id: string): string => lineText(lineOf(thePanel(k.root), id));
+
+/** Unit 1's recruit aim with the bait row `row`. */
+function aimRecruit(k: Kit, row: string, label: string): void {
+  openMenuAt(k, c(1, 1), label);
+  choose(k, 'recruit');
+  choose(k, row);
+  expect(panelOf(k.root), `${label}: fixture: the recruit aim is open`).not.toBeNull();
+}
+
+/** Runs `act` while the dock's next paint throws, and proves that it threw. The dock is painted
+ *  last. A listener's error reaches the window or the dispatcher, by the DOM's settings. */
+function withDockThrowing(k: Kit, act: () => void): void {
+  const boom = new Error('the dock paint failed');
+  const seen: unknown[] = [];
+  const onError = (e: ErrorEvent): void => {
+    e.preventDefault();
+    seen.push(e.error);
+  };
+  const swap = vi.spyOn(q(k.root, '.tactics-dock'), 'replaceChildren');
+  swap.mockImplementationOnce(() => {
+    throw boom;
+  });
+  window.addEventListener('error', onError);
+  try {
+    act();
+  } catch (err) {
+    seen.push(err);
+  } finally {
+    window.removeEventListener('error', onError);
+    swap.mockRestore();
+  }
+  expect(seen, 'fixture: one error').toHaveLength(1);
+  expect(seen[0], 'fixture: the dock paint threw').toBe(boom);
+}
+
+/** Renders `vm` while the rules throw, and proves that the render threw. */
+function renderThrowing(k: Kit, vm: TacticsBattleVM): void {
+  const boom = new Error('the rules failed');
+  k.fake.script.overlaysThrow = boom;
+  const err = thrown(() => k.shell.render(vm));
+  k.fake.script.overlaysThrow = null;
+  expect(err, 'fixture: the render threw').toBe(boom);
+}
+
+describe('TacticsBattle: what a tap and a button do', () => {
+  it('a tap on the tile a skill aims at commits the skill: the projected tile of a foe that moves first, and the caster`s own tile for a skill around itself [rb-186 C1.1]', () => {
+    const k = make();
+    k.fake.script.aiPlan = new Map<number, readonly QueuedActionRule[]>([
+      [3, [{ Move: { x: 4, y: 1, strides: 1 } }]],
+    ]);
+    k.shell.render(tacVm('wild', FOE_TURN));
+    pressCycle(k, 1);
+    aimSkill(k, c(3, 2), 12, 'projected tile');
+    expect(k.shell.cursor, 'fixture: the aim sits on the projected tile').toEqual(c(4, 1));
+    expect(
+      tacUnits('wild').some((u) => u.x === 4 && u.y === 1),
+      'fixture: no unit stands on it',
+    ).toBe(false);
+    move(k, 'Down');
+    expect(k.shell.cursor, 'fixture: the aim is on unit 4').toEqual(c(5, 3));
+    click(tileAt(k.root, c(4, 1)));
+    expect(stripActions(k.root), 'the skill is planned').toEqual(['Skill']);
+    expect(panelOf(k.root), 'the aim is closed').toBeNull();
+    pressStart(k);
+    expect(k.sent, 'on unit 3').toEqual([sentBy(2, W_SKILL_12_ON_3)]);
+
+    const own = make();
+    own.shell.render(tacVm('wild'));
+    aimSkill(own, c(1, 1), 11, 'own tile');
+    expect(panelOf(own.root), 'fixture: the aim is open').not.toBeNull();
+    click(tileAt(own.root, c(1, 1)));
+    expect(own.sent, 'the live unit`s skill is sent at once').toEqual([sentBy(1, W_SKILL_11_SELF)]);
+  });
+
+  it('a tap on a recruit target sends one Recruit of that target with the aimed bait, whether the aim was on it or on another [rb-186 C1.1]', () => {
+    for (const [target, tile] of [
+      [4, c(5, 3)],
+      [3, c(5, 1)],
+    ] as const) {
+      const k = make();
+      k.fake.script.recruitTargets = [3, 4];
+      k.shell.render(tacVm('wild'));
+      aimRecruit(k, 'bait:43', `tap on ${target}`);
+      expect(panelText(k, 'vs'), 'fixture: the aim is on unit 3').toBe(vsLine('unit#3'));
+      click(tileAt(k.root, tile));
+      expect(k.sent, `a tap on ${target}`).toEqual([sentBy(1, wireRecruit(target, 43))]);
+      expect(panelOf(k.root), `a tap on ${target} closes the aim`).toBeNull();
+    }
+  });
+
+  it('a tap on another own unit puts the cursor on the tapped tile, not where that unit`s cursor was, and opens its menu [rb-186 C1.1]', () => {
+    const k = make();
+    k.shell.render(tacVm('wild'));
+    pressCycle(k, 1);
+    move(k, 'Down');
+    expect(k.shell.cursor, 'fixture: unit 2`s cursor is off its tile').toEqual(c(3, 3));
+    pressCycle(k, -1);
+    expect(k.shell.selectedUnitId, 'fixture: unit 1 is selected').toBe(1);
+    click(tileAt(k.root, c(3, 2)));
+    expect(k.shell.selectedUnitId).toBe(2);
+    expect(k.shell.cursor).toEqual(c(3, 2));
+    expect(rowIds(k.root), 'unit 2`s pre-queue menu').toContain('submit');
+  });
+
+  it('a tap on another own unit while a menu is open selects that unit and opens its menu, and sends, cancels and forfeits nothing [rb-186 C1.1]', () => {
+    const k = make();
+    k.shell.render(tacVm('wild'));
+    openMenuAt(k, c(1, 1), 'unit 1');
+    expect(k.shell.selectedUnitId, 'fixture: unit 1 is selected').toBe(1);
+    expect(rowIds(k.root), 'fixture: its live menu').not.toContain('submit');
+    click(tileAt(k.root, c(3, 2)));
+    expect(k.shell.selectedUnitId).toBe(2);
+    expect(rowIds(k.root), 'unit 2`s pre-queue menu').toContain('submit');
+    expect([k.sent, k.cancels, k.forfeits]).toEqual([[], [], []]);
+  });
+
+  it('a click on a confirm row acts on the clicked row, not on the highlighted one [rb-186 C1.1]', () => {
+    const forfeit = make();
+    forfeit.shell.render(tacVm('pvp'));
+    openMenuAt(forfeit, c(1, 1), 'forfeit');
+    choose(forfeit, 'forfeit');
+    expect(selectedRowId(forfeit.root), 'fixture: on Keep fighting').toBe('forfeitNo');
+    click(menuRow(forfeit.root, 'forfeitYes'));
+    expect(forfeit.forfeits, 'a click on Yes forfeits once').toEqual([1n]);
+    expect(menuOf(forfeit.root), 'and closes the menu').toBeNull();
+
+    const clear = holdableKit('clear');
+    openMenuAt(clear, c(3, 2), 'clear');
+    choose(clear, 'clear');
+    expect(selectedRowId(clear.root), 'fixture: on Yes').toBe('clearYes');
+    click(menuRow(clear.root, 'clearNo'));
+    expect(clear.cancels, 'a click on No cancels nothing').toEqual([]);
+    expect(menuOf(clear.root), 'and closes the menu').toBeNull();
+  });
+
+  it('a tap on an empty tile or a foe closes the open menu, at the root, in a sub-list and in a confirm, and sends, cancels and forfeits nothing [rb-186 C1.1]', () => {
+    const live = tacVm('wild');
+    const levels: readonly (readonly [string, string, Cell, TacticsBattleVM])[] = [
+      ['root', 'skills', c(1, 1), live],
+      ['skills', 'skill:12', c(1, 1), live],
+      ['recruit', 'bait:43', c(1, 1), live],
+      ['clear', 'clearYes', c(3, 2), readyTurn()],
+      ['forfeit', 'forfeitYes', c(1, 1), tacVm('pvp')],
+    ];
+    for (const [level, row, own, vm] of levels) {
+      for (const tile of [c(0, 4), c(5, 1)]) {
+        const label = `${level}, a tap on (${tile.x},${tile.y})`;
+        const k = make();
+        k.fake.script.recruitTargets = [3];
+        k.shell.render(vm);
+        openMenuAt(k, own, label);
+        if (level !== 'root') choose(k, level);
+        expect(rowIds(k.root), `${label}: fixture: the level is open`).toContain(row);
+        click(tileAt(k.root, tile));
+        expect(menuOf(k.root), `${label}: closed`).toBeNull();
+        expect(k.shell.cursor, `${label}: the cursor is on the tapped tile`).toEqual(tile);
+        expect(k.sent, `${label}: nothing sent`).toEqual([]);
+        expect(k.cancels, `${label}: nothing cancelled`).toEqual([]);
+        expect(k.forfeits, `${label}: nothing forfeited`).toEqual([]);
+        move(k, 'Up');
+        expect(k.shell.cursor, `${label}: the D-pad moves the cursor again`).toEqual(
+          c(tile.x, tile.y - 1),
+        );
+      }
+    }
+  });
+
+  it('A on a greyed menu row changes nothing, whatever greys it [rb-186 C1.1]', () => {
+    const k = make();
+    const { script } = k.fake;
+    const pressGreyed = (ids: readonly string[], label: string): void => {
+      for (const id of ids) {
+        menuTo(k, id);
+        expect(
+          menuRow(k.root, id).getAttribute('aria-disabled'),
+          `${label} ${id}: fixture: greyed`,
+        ).toBe('true');
+        const before = stateOf(k);
+        pressA(k);
+        expect(stateOf(k), `${label} ${id}: as it was`).toEqual(before);
+      }
+    };
+    // Nothing is in reach or affordable, no target stands near and nothing is drafted.
+    script.reach1 = [];
+    script.reach2 = [];
+    script.refused = new Set([
+      canon([{ Attack: 'Light' }]),
+      canon([{ Attack: 'Heavy' }]),
+      canon(['Flee']),
+    ]);
+    k.shell.render(tacVm('wild', FOE_TURN));
+    pressCycle(k, 1);
+    openMenuAt(k, c(3, 2), 'nothing possible');
+    pressGreyed(['move', 'skills', 'item', 'recruit', 'flee', 'submit'], 'nothing possible');
+    choose(k, 'end');
+    expect(stripActions(k.root), 'control: A on the enabled End row acts').toEqual(['EndTurn']);
+
+    // All of it is possible again, but the drafted End Turn closes the plan.
+    script.reach1 = [c(2, 1)];
+    script.refused = new Set();
+    script.recruitTargets = [3];
+    openMenuAt(k, c(3, 2), 'closed plan');
+    pressGreyed(['move', 'skills', 'item', 'recruit', 'flee', 'end'], 'closed plan');
+  });
+
+  it('a click on a menu row that cannot act changes nothing, at the root and in a sub-list: the next Down and the next A start from the highlighted row [rb-186 C1.1]', () => {
+    const clickDead = (k: Kit, id: string): void => {
+      const before = stateOf(k);
+      click(menuRow(k.root, id));
+      expect(stateOf(k), `${id}: as it was`).toEqual(before);
+    };
+    const clicked = (id: string): Kit => {
+      const k = make();
+      k.shell.render(tacVm('wild', FOE_TURN));
+      pressCycle(k, 1);
+      openMenuAt(k, c(3, 2), id);
+      menuTo(k, 'skills');
+      const greyed = menuRow(k.root, id).getAttribute('aria-disabled');
+      expect(greyed, `${id}: fixture: greyed`).toBe('true');
+      clickDead(k, id);
+      return k;
+    };
+    const down = clicked('submit');
+    move(down, 'Down');
+    expect(selectedRowId(down.root), 'Down goes to the row after Skills').toBe('item');
+
+    const a = clicked('recruit');
+    pressA(a);
+    expect(rowIds(a.root), 'A opens the highlighted Skills').toEqual(['skill:11', 'skill:12']);
+
+    const skills = make();
+    skills.fake.script.refused = new Set([canon([{ Attack: 'Heavy' }])]);
+    skills.shell.render(tacVm('wild'));
+    openMenuAt(skills, c(1, 1), 'skills list');
+    choose(skills, 'skills');
+    expect(selectedRowId(skills.root), 'fixture: on the first skill').toBe('skill:11');
+    const heavy = menuRow(skills.root, 'skill:12').getAttribute('aria-disabled');
+    expect(heavy, 'fixture: the second is greyed').toBe('true');
+    clickDead(skills, 'skill:12');
+    move(skills, 'Down');
+    expect(selectedRowId(skills.root), 'Down goes to the second skill').toBe('skill:12');
+
+    // With no target left a bait row is not greyed, but it opens no aim.
+    const bait = make();
+    bait.fake.script.recruitTargets = [3];
+    bait.shell.render(tacVm('wild'));
+    openMenuAt(bait, c(1, 1), 'bait list');
+    choose(bait, 'recruit');
+    bait.fake.script.recruitTargets = [];
+    bait.shell.render(tacVm('wild'));
+    expect(rowIds(bait.root), 'fixture: still open').toEqual(['bait:none', 'bait:43']);
+    expect(selectedRowId(bait.root), 'fixture: on its first row').toBe('bait:none');
+    clickDead(bait, 'bait:43');
+    move(bait, 'Down');
+    expect(selectedRowId(bait.root), 'Down goes to the bait').toBe('bait:43');
+  });
+
+  it('A on the Submit row sends the drafted plan once, closes the menu and clears the draft [rb-186 C1.1]', () => {
+    const k = make();
+    k.shell.render(tacVm('wild', FOE_TURN));
+    pressCycle(k, 1);
+    draftMove(k, c(3, 2), c(3, 1), 'submit');
+    expect(stripActions(k.root), 'fixture: a drafted Move').toEqual(['Move']);
+    openMenuAt(k, c(3, 2), 'submit');
+    choose(k, 'submit');
+    expect(k.sent).toEqual([sentBy(2, W_MOVE_3_1)]);
+    expect(menuOf(k.root), 'the menu is closed').toBeNull();
+    expect(stripActions(k.root), 'the draft is gone').toEqual([]);
+    expect(k.shell.hint().undo, 'nothing to undo').toBe(false);
+  });
+
+  it('A at rest opens the menu of an own unit alone: over a foe, a fainted unit or an empty tile nothing changes, over the other own unit that one is selected [rb-186 C1.1]', () => {
+    const k = make();
+    const fallen = unit({ unitId: 5, x: 0, y: 4, state: 'Fainted', curHp: 0 });
+    k.shell.render(tacVm('wild', { units: [...tacUnits('wild'), fallen] }));
+    pressCycle(k, 1);
+    expect(k.shell.selectedUnitId, 'fixture: unit 2, not the first own unit').toBe(2);
+    for (const [label, tile] of [
+      ['a foe', c(5, 1)],
+      ['an empty tile', c(4, 4)],
+      ['a fainted unit', c(0, 4)],
+    ] as const) {
+      cursorTo(k, tile);
+      const before = stateOf(k);
+      pressA(k);
+      expect(menuOf(k.root), `${label}: no menu`).toBeNull();
+      expect(k.shell.selectedUnitId, `${label}: unit 2 is still selected`).toBe(2);
+      expect(stateOf(k), `${label}: as it was`).toEqual(before);
+    }
+
+    const own = make();
+    own.shell.render(tacVm('wild'));
+    cursorTo(own, c(3, 2));
+    expect(own.shell.selectedUnitId, 'fixture: unit 1 is selected').toBe(1);
+    pressA(own);
+    expect(own.shell.selectedUnitId, 'A over unit 2 selects it').toBe(2);
+    expect(rowIds(own.root), 'and opens its pre-queue menu').toContain('submit');
+  });
+
+  it('a tile tap whose paint throws leaves the selection, the cursor and the remembered cursor as they were [rb-186 C1.1]', () => {
+    const k = make();
+    k.shell.render(tacVm('wild'));
+    move(k, 'Down');
+    const before = stateOf(k);
+    expect(k.shell.cursor, 'fixture: unit 1`s cursor is off its tile').toEqual(c(1, 2));
+    withDockThrowing(k, () => click(tileAt(k.root, c(3, 2))));
+    expect(stateOf(k), 'as before the tap').toEqual(before);
+    pressCycle(k, 1);
+    pressCycle(k, -1);
+    expect(k.shell.cursor, 'unit 1 remembers its own cursor').toEqual(c(1, 2));
+    click(tileAt(k.root, c(3, 2)));
+    expect(k.shell.selectedUnitId, 'the same tap then selects unit 2').toBe(2);
+  });
+
+  it('a click on a menu row or a dock button whose paint throws leaves the menu, the toggle, the selection and the cursor as they were [rb-186 C1.1]', () => {
+    const menu = make();
+    menu.shell.render(tacVm('wild'));
+    openMenuAt(menu, c(1, 1), 'menu row');
+    expect(selectedRowId(menu.root), 'fixture: on the first row').toBe('move');
+    withDockThrowing(menu, () => click(menuRow(menu.root, 'skills')));
+    move(menu, 'Down');
+    expect(selectedRowId(menu.root), 'Down walks the root list on').toBe('skills');
+
+    const dock = make();
+    dock.shell.render(tacVm('wild'));
+    move(dock, 'Down');
+    const before = stateOf(dock);
+    expect(dock.shell.cursor, 'fixture: unit 1`s cursor is off its tile').toEqual(c(1, 2));
+    withDockThrowing(dock, () => click(q(dock.root, '.tactics-dock-next')));
+    expect(stateOf(dock), 'after Next').toEqual(before);
+    expect(dock.shell.dangerOn, 'fixture: danger is off').toBe(false);
+    withDockThrowing(dock, () => click(q(dock.root, '.tactics-dock-danger')));
+    expect(dock.shell.dangerOn, 'after Danger').toBe(false);
+    click(q(dock.root, '.tactics-dock-danger'));
+    expect(dock.shell.dangerOn, 'control: Danger then turns it on').toBe(true);
+    click(q(dock.root, '.tactics-dock-next'));
+    expect(dock.shell.selectedUnitId, 'control: Next then selects unit 2').toBe(2);
+  });
+});
+
+describe('TacticsBattle: what a new row and a throw leave', () => {
+  it('when the last target of an aim goes, its list opens and the next button acts on that list [rb-186 C1.2]', () => {
+    const skillGone = (): Kit => {
+      const k = make();
+      k.shell.render(tacVm('wild'));
+      aimSkill(k, c(1, 1), 12, 'skill gone');
+      expect(panelOf(k.root), 'fixture: the skill aim is open').not.toBeNull();
+      k.shell.render(tacVm('wild', { units: withFainted(tacUnits('wild'), 3, 4) }));
+      expect(rowIds(k.root), 'the skills list').toEqual(['skill:11', 'skill:12']);
+      expect(selectedRowId(k.root), 'on its first row').toBe('skill:11');
+      expect(panelOf(k.root), 'no forecast').toBeNull();
+      return k;
+    };
+    const a = skillGone();
+    pressA(a);
+    expect(menuOf(a.root), 'A takes the first skill').toBeNull();
+    pressA(a);
+    expect(a.sent, 'and aims it').toEqual([sentBy(1, W_SKILL_11_SELF)]);
+    const b = skillGone();
+    pressB(b);
+    expect(selectedRowId(b.root), 'B goes to the root menu').toBe('move');
+    const down = skillGone();
+    move(down, 'Down');
+    expect(selectedRowId(down.root), 'Down goes to the next skill').toBe('skill:12');
+
+    const recruitGone = (): Kit => {
+      const k = make();
+      k.fake.script.recruitTargets = [3];
+      k.shell.render(tacVm('wild'));
+      aimRecruit(k, 'bait:43', 'recruit gone');
+      k.fake.script.recruitTargets = [];
+      k.shell.render(tacVm('wild'));
+      expect(rowIds(k.root), 'the bait list').toEqual(['bait:none', 'bait:43']);
+      expect(selectedRowId(k.root), 'on its first row').toBe('bait:none');
+      expect(panelOf(k.root), 'no forecast').toBeNull();
+      return k;
+    };
+    const recruitB = recruitGone();
+    pressB(recruitB);
+    expect(selectedRowId(recruitB.root), 'B goes to the root menu').toBe('move');
+    const recruitDown = recruitGone();
+    move(recruitDown, 'Down');
+    expect(selectedRowId(recruitDown.root), 'Down goes to the next bait').toBe('bait:43');
+  });
+
+  it('when the aimed target goes and others are left, the aim moves to the first of them and stays there when the one that went can be aimed at again [rb-186 C1.2]', () => {
+    const units = [...tacUnits('wild'), foe({ unitId: 6, x: 6, y: 2 })];
+    /** The aim is on unit 3, the first of three: Up wraps to unit 6, Down comes back. */
+    const expectFirstOfThree = (k: Kit): void => {
+      move(k, 'Up');
+      expect(panelText(k, 'vs'), 'fixture: unit 6 is the last target').toBe(vsLine('unit#6'));
+      move(k, 'Down');
+      expect(panelText(k, 'vs'), 'fixture: on unit 3').toBe(vsLine('unit#3'));
+    };
+    const skill = make();
+    skill.shell.render(tacVm('wild', { units }));
+    aimSkill(skill, c(1, 1), 12, 'skill');
+    expectFirstOfThree(skill);
+    skill.shell.render(tacVm('wild', { units: withFainted(units, 3) }));
+    expect(panelText(skill, 'vs'), 'the skill aim moves to unit 4').toBe(vsLine('unit#4'));
+    // A render can be handed a unit that is back on the board; no game rule brings one back.
+    skill.shell.render(tacVm('wild', { units }));
+    expect(panelText(skill, 'vs'), 'and stays there').toBe(vsLine('unit#4'));
+    expect(skill.shell.cursor).toEqual(c(5, 3));
+    pressA(skill);
+    expect(skill.sent).toEqual([sentBy(1, W_SKILL_12_ON_4)]);
+
+    const recruit = make();
+    recruit.fake.script.recruitTargets = [3, 4, 6];
+    recruit.shell.render(tacVm('wild', { units }));
+    aimRecruit(recruit, 'bait:43', 'recruit');
+    expectFirstOfThree(recruit);
+    recruit.fake.script.recruitTargets = [4, 6];
+    recruit.shell.render(tacVm('wild', { units }));
+    expect(panelText(recruit, 'vs'), 'the recruit aim moves to unit 4').toBe(vsLine('unit#4'));
+    recruit.fake.script.recruitTargets = [3, 4, 6];
+    recruit.shell.render(tacVm('wild', { units }));
+    expect(panelText(recruit, 'vs'), 'and stays there').toBe(vsLine('unit#4'));
+    expect(recruit.shell.cursor).toEqual(c(5, 3));
+    pressA(recruit);
+    expect(recruit.sent, 'with the bait it had').toEqual([sentBy(1, wireRecruit(4, 43))]);
+  });
+
+  it('a bait used up while it is in the aim leaves no bait in the panel and in the Recruit sent, even with another bait held, and is gone from the bait list [rb-186 C1.2]', () => {
+    const noBait = baitLine(en('tactics.menu.noBait'));
+    for (const [label, held, baits, rows] of [
+      ['its row gone', [BAIT], [], ['bait:none']],
+      ['its row at 0', [BAIT], [{ ...BAIT, count: 0 }], ['bait:none']],
+      ['another bait held', [BAIT, BAIT_2], [BAIT_2], ['bait:none', 'bait:47']],
+    ] as const) {
+      const usedUp = (): Kit => {
+        const k = make();
+        k.fake.script.recruitTargets = [3];
+        k.shell.render(tacVm('wild', { baits: held }));
+        aimRecruit(k, 'bait:43', label);
+        expect(panelText(k, 'bait'), `${label}: fixture: aimed`).toBe(baitLine(BAIT.name));
+        k.shell.render(tacVm('wild', { baits }));
+        return k;
+      };
+      const a = usedUp();
+      expect(panelText(a, 'bait'), `${label}: the panel`).toBe(noBait);
+      pressA(a);
+      expect(a.sent, `${label}: the Recruit`).toEqual([sentBy(1, wireRecruit(3, undefined))]);
+      const b = usedUp();
+      pressB(b);
+      expect(rowIds(b.root), `${label}: the bait list`).toEqual(rows);
+    }
+  });
+
+  it('when the bait list loses the row under the cursor, the cursor is on the first row and A acts on it [rb-186 C1.2]', () => {
+    const k = make();
+    k.fake.script.recruitTargets = [3];
+    k.shell.render(tacVm('wild', { baits: [BAIT, BAIT_2] }));
+    openMenuAt(k, c(1, 1), 'bait list');
+    choose(k, 'recruit');
+    menuTo(k, 'bait:47');
+    k.shell.render(tacVm('wild', { baits: [BAIT] }));
+    expect(rowIds(k.root)).toEqual(['bait:none', 'bait:43']);
+    expect(selectedRowId(k.root)).toBe('bait:none');
+    pressA(k);
+    expect(panelText(k, 'bait')).toBe(baitLine(en('tactics.menu.noBait')));
+    pressA(k);
+    expect(k.sent).toEqual([sentBy(1, wireRecruit(3, undefined))]);
+  });
+
+  it('when the root menu loses the row under the cursor, the cursor is on the first row and A acts on it [rb-186 C1.2]', () => {
+    const k = holdableKit('root menu');
+    openMenuAt(k, c(3, 2), 'root menu');
+    menuTo(k, 'clear');
+    const before = rowIds(k.root);
+    expect(before.at(-1), 'fixture: Clear plan is the last row').toBe('clear');
+    k.shell.render(tacVm('wild', FOE_TURN));
+    expect(rowIds(k.root), 'fixture: only that row is gone').toEqual(before.slice(0, -1));
+    expect(selectedRowId(k.root)).toBe('move');
+    expect(stripActions(k.root), 'fixture: nothing is planned').toEqual([]);
+    pressA(k);
+    expect(menuOf(k.root), 'A leaves the menu for the Move aim').toBeNull();
+    expect(tileHas(k.root, c(3, 1), 'tactics-tile--reach2'), 'fixture: in reach').toBe(true);
+    cursorTo(k, c(3, 1));
+    pressA(k);
+    expect(stripActions(k.root), 'A on a tile in reach plans the Move').toEqual(['Move']);
+  });
+
+  it('when the selected unit faints on a foe`s turn, the first own unit is selected and the open menu or aim closes [rb-186 C1.2]', () => {
+    const units = [...tacUnits('wild'), unit({ unitId: 6, x: 0, y: 4 })];
+    for (const open of ['menu', 'aim'] as const) {
+      const k = make();
+      k.shell.render(tacVm('wild', { ...FOE_TURN, units }));
+      pressCycle(k, 1);
+      expect(k.shell.selectedUnitId, `${open}: fixture: unit 2`).toBe(2);
+      if (open === 'menu') openMenuAt(k, c(3, 2), open);
+      else aimSkill(k, c(3, 2), 12, open);
+      expect(panelOf(k.root) !== null, `${open}: fixture: it is open`).toBe(open === 'aim');
+      k.shell.render(tacVm('wild', { ...FOE_TURN, units: withFainted(units, 2) }));
+      expect(k.shell.selectedUnitId, `${open}: the first own unit`).toBe(1);
+      expect(k.shell.cursor, `${open}: on its tile`).toEqual(c(1, 1));
+      expect(menuOf(k.root), `${open}: no menu`).toBeNull();
+      expect(panelOf(k.root), `${open}: no aim`).toBeNull();
+      move(k, 'Down');
+      expect(k.shell.cursor, `${open}: the D-pad moves the cursor`).toEqual(c(1, 2));
+    }
+  });
+
+  it('a unit that leaves the board loses its draft, and the other unit keeps its own [rb-186 C1.2]', () => {
+    const k = make();
+    k.shell.render(tacVm('wild', FOE_TURN));
+    draftMove(k, c(1, 1), c(2, 1), 'unit 1');
+    pressCycle(k, 1);
+    draftMove(k, c(3, 2), c(3, 1), 'unit 2');
+    expect(k.shell.selectedUnitId, 'fixture: unit 2').toBe(2);
+    expect(stripActions(k.root), 'fixture: unit 2 has a draft').toEqual(['Move']);
+    k.shell.render(tacVm('wild', { ...FOE_TURN, units: withFainted(tacUnits('wild'), 2) }));
+    // A render can be handed a unit that is back on the board; no game rule brings one back.
+    k.shell.render(tacVm('wild', FOE_TURN));
+    expect(k.shell.selectedUnitId, 'unit 1 is selected').toBe(1);
+    expect(stripActions(k.root), 'unit 1`s draft is kept').toEqual(['Move']);
+    pressCycle(k, 1);
+    expect(k.shell.selectedUnitId, 'unit 2 again').toBe(2);
+    expect(stripActions(k.root), 'without a draft').toEqual([]);
+  });
+
+  it('a cycle, a D-pad step and a danger toggle whose paint throws leave the selection, the cursor, the remembered cursor and the toggle as they were [rb-186 C1.2]', () => {
+    const k = make();
+    k.shell.render(tacVm('wild'));
+    move(k, 'Down');
+    const before = stateOf(k);
+    expect(k.shell.cursor, 'fixture: unit 1`s cursor is off its tile').toEqual(c(1, 2));
+
+    withDockThrowing(k, () => pressCycle(k, 1));
+    expect(stateOf(k), 'after the cycle').toEqual(before);
+
+    withDockThrowing(k, () => move(k, 'Down'));
+    expect(stateOf(k), 'after the step').toEqual(before);
+    pressCycle(k, 1);
+    expect(k.shell.selectedUnitId, 'fixture: cycled away').toBe(2);
+    pressCycle(k, -1);
+    expect(k.shell.cursor, 'unit 1 remembers the cursor of before the step').toEqual(c(1, 2));
+
+    withDockThrowing(k, () => pressX(k));
+    expect(k.shell.dangerOn, 'after the toggle').toBe(false);
+    pressX(k);
+    expect(k.shell.dangerOn, 'the same toggle again turns it on').toBe(true);
+  });
+
+  it('a Start whose submit sink throws keeps the draft and locks nothing: the next Start sends the plan [rb-186 C1.2]', () => {
+    const k = make();
+    k.shell.render(tacVm('wild'));
+    draftMove(k, c(1, 1), c(2, 1), 'draft');
+    expect(stripActions(k.root), 'fixture: a drafted Move').toEqual(['Move']);
+    k.failSubmit.on = true;
+    expect(
+      thrown(() => pressStart(k)),
+      'fixture: the sink threw',
+    ).toBeInstanceOf(Error);
+    expect(k.sent, 'fixture: the sink was called once').toHaveLength(1);
+    k.failSubmit.on = false;
+    pressStart(k);
+    expect(k.sent.slice(1), 'the whole plan').toEqual([sentBy(1, W_MOVE_2_1, W_END)]);
+  });
+
+  it('after a new battle whose render throws and an input whose paint throws, the next input still selects the active unit [rb-186 C1.2]', () => {
+    const k = make();
+    const vm = tacVm('wild', { activeUnitId: 2, turnIdx: 2 });
+    k.shell.render(vm);
+    expect(k.shell.selectedUnitId, 'fixture: unit 2 waits').toBe(2);
+    renderThrowing(k, { ...vm, battleId: 2n });
+    withDockThrowing(k, () => move(k, 'Down'));
+    move(k, 'Down');
+    expect(k.shell.selectedUnitId).toBe(2);
+  });
+
+  it('a row whose render throws changes nothing: the menu, the cursor and the board go on from the row before it, and the same row rendered again selects its active unit [rb-186 C1.2]', () => {
+    const k = make();
+    const wild3 = (): [string, string] => gridCell(q(k.root, '.tactics-unit[data-unit-id="3"]'));
+    k.shell.render(tacVm('wild'));
+    openMenuAt(k, c(1, 1), 'the row before');
+    menuTo(k, 'skills');
+    const before = stateOf(k);
+    const next = tacVm('wild', {
+      activeUnitId: 2,
+      turnIdx: 2,
+      units: tacUnits('wild').map((u) => (u.unitId === 3 ? { ...u, x: 4 } : u)),
+    });
+    renderThrowing(k, next);
+    expect(stateOf(k), 'as before the row').toEqual(before);
+    move(k, 'Down');
+    expect(selectedRowId(k.root), 'Down walks the menu on').toBe('item');
+    expect(k.shell.selectedUnitId, 'of unit 1').toBe(1);
+    expect(wild3(), 'the repaint is of the old row').toEqual(['6', '2']);
+
+    const again = make();
+    again.shell.render(tacVm('wild'));
+    renderThrowing(again, next);
+    again.shell.render(next);
+    expect(again.shell.selectedUnitId, 'the healthy render follows the turn').toBe(2);
+    expect(again.shell.cursor).toEqual(c(3, 2));
+  });
+
+  it('a row whose render throws drops no draft, even when the drafting unit has fainted in it [rb-186 C1.2]', () => {
+    const k = make();
+    k.shell.render(tacVm('wild'));
+    draftMove(k, c(1, 1), c(2, 1), 'draft');
+    expect(stripActions(k.root), 'fixture: a drafted Move').toEqual(['Move']);
+    renderThrowing(k, tacVm('wild', { ...FOE_TURN, units: withFainted(tacUnits('wild'), 1) }));
+    pressStart(k);
+    expect(k.sent, 'Start sends the draft').toEqual([sentBy(1, W_MOVE_2_1, W_END)]);
+  });
+
+  it('a row that acknowledges a sent plan but whose render throws re-arms nothing: a second Start is swallowed until the row renders [rb-186 C1.2]', () => {
+    const spent = tacUnits('wild').map((u) => (u.unitId === 1 ? { ...u, ap: 2 } : u));
+    for (const [label, next] of [
+      ['a READY row', tacVm('wild', { readyPlans: readyOf([[1, END_ONLY]]) })],
+      ['a moved budget', tacVm('wild', { units: spent })],
+    ] as const) {
+      const k = make();
+      k.shell.render(tacVm('wild'));
+      pressStart(k);
+      expect(k.sent, `${label}: fixture: the plan is sent`).toEqual([sentBy(1, W_END)]);
+      renderThrowing(k, next);
+      pressStart(k);
+      expect(k.sent, `${label}: the second Start is swallowed`).toHaveLength(1);
+      k.shell.render(next);
+      k.shell.render(tacVm('wild'));
+      pressStart(k);
+      expect(k.sent, `${label}: control: the rendered row re-arms`).toHaveLength(2);
+    }
+  });
+
+  it('a render whose paint fails keeps its new row: with an aim open, a tap on a tile that is no target repaints it whole [rb-186 C1.2]', () => {
+    const k = make();
+    k.shell.render(tacVm('wild'));
+    aimSkill(k, c(1, 1), 12, 'new row');
+    const next = tacVm('wild', { units: withFainted(tacUnits('wild'), 3) });
+    withDockThrowing(k, () => k.shell.render(next));
+    expect(panelText(k, 'vs'), 'fixture: the dock still shows the old row').toBe(vsLine('unit#3'));
+    click(tileAt(k.root, c(0, 4)));
+    expect(panelText(k, 'vs'), 'the tap repaints the dock').toBe(vsLine('unit#4'));
+    expect(k.sent, 'and commits nothing').toEqual([]);
+    expect(k.shell.cursor, 'the aim stays on its target').toEqual(c(5, 3));
+  });
+});
