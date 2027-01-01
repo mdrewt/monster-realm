@@ -3916,66 +3916,55 @@ What a move carries, deletes and leaves, its refusals, admission, deletion and e
 tests: `ARCHITECTURE.md` "server-module: the authority", Private worlds; the measured cost:
 `docs/local-play.md`, "One character per account: what a move carries and what it costs".
 
-## The attestation is signed with Ed25519, and no module build checks one
+## Login tokens are ES256 under P-256 keys, and no module build verifies a signature
 
-**Decision.** A world attestation, what the account service's `POST /attest` signs, is signed with
-an Ed25519 key. No module build verifies a signature, holds an attestation key or takes an
-attestation: what a world holds about an account is the `world_account` row its own account check
-writes ("A private world checks an account itself: a one-use ticket at first contact, then the
-account's handle"). The verifier design for a module that checks one: `ed25519-dalek` (3.0.0, no
-default features) through `verify_strict`, under the key of the build's own `kid`-keyed list,
-never one from the token; `alg` never read; a token over 4096 bytes refused before anything is
-decoded; the payload parsed only after the signature verifies; replay keyed on the world's spent
-nonce, never on the token's text.
+**Decision.** The account service's login keys are P-256 and its ID tokens are ES256: discovery
+advertises no other algorithm (`account-service/src/provider.ts`), the login key file refuses any
+key that is not a P-256 private key (`parseKey`, `account-service/src/keys.ts`), and the ticket
+route takes a bearer token under ES256 alone (`createIdTokenCheck`,
+`account-service/src/worldTicket.ts`). No module build verifies a signature or holds a key of the
+account service: what a world holds about an account is the `world_account` row its own account
+check writes ("A private world checks an account itself: a one-use ticket at first contact, then
+the account's handle").
 
-**Why.** An ES256 verifier (`p256`) and an Ed25519 one both build for `wasm32-unknown-unknown` with
-no clock and no source of randomness, and both cost far less than the 5 ms one check may take
-(measured inside one reducer on a 2.11.0 host). Ed25519 costs a fifth as much, the margin a slow
-host and a flood of failing tokens use up; `verify_strict` refuses non-canonical signatures and
-small-order keys, where ECDSA accepts two forms of every signature; and an Ed25519 key cannot be
-loaded as a P-256 login key or the reverse, so attestation and login keys cannot verify each other's
-tokens by key type as well as by key list. The cap is there because a check hashes the whole token:
-its cost grows with length and a token that fails costs what a valid one costs.
+**Why.** A check that takes its algorithm or its key type from the token is how a forged token
+passes: one signed with HMAC under the public key, or under a key of another kind. With one
+algorithm and one key type fixed in the service, neither is a caller's choice. Nothing outside the
+service forces ES256 over another asymmetric algorithm; the rule is that there is one, and it is
+pinned. A verifier and a key list compiled into every world build are what a mistake in the
+verifier or a leaked key would turn against players' characters on every server at once
+(`docs/refactors/account-checks.md` §4, the judge's reasons), so a world asks the service and holds
+neither.
 
-**Rules out.** ES256 for the attestation, though it would keep one algorithm across the account
-service. It becomes the choice if the production host's key service cannot hold an Ed25519 key,
-since signing keys live there and that host is not chosen; ES256 fits the budget too.
-`ed25519-dalek`'s plain `verify`, which accepts signatures `verify_strict` refuses, and its `fast`
-feature (a few percent faster, for a larger module). Any crate feature that brings `std`'s clock or
-`getrandom` into the module: `p256`'s `precomputed-tables` does through `std`, and the compiler does
-not always refuse it, so the built module's import list is the check. Audience-scoped account
-tokens, the fallback for a verifier that did not fit.
+**Rules out.** ID tokens under a second algorithm; a key of another type in the login key file; a
+signature verifier or an account-service key in a module build.
 
-The measurements and the judge's scores: `docs/local-play.md` §3, "What a signature check costs
-inside a reducer".
+## A world's name is the server as the player's own software authenticated it
 
-## An attestation names the server as the player's own software authenticated it
-
-**Decision.** The `aud` of a world attestation is one string, the name under which the player's own
-software authenticated the server: `spki:<fingerprint>/<db>` for a server the desktop shell pinned
-and for a `local` world, whose fingerprint the party that started it wrote into the shell document;
+**Decision.** A ticket is asked for one name, the one under which the player's own software
+authenticated the server: `spki:<fingerprint>/<db>` for a server the desktop shell pinned and for a
+`local` world, whose fingerprint the party that started it wrote into the shell document;
 `dns:<host>:<port>/<db>` for a domain server the platform's certificate checks validated;
-`ip:<address>:<port>/<db>` for a server a browser reached by a bare IP address under a publicly
-trusted certificate for that address. Any other target has no name, and the client asks for no
-attestation for it. The name comes from the party that authenticated the server, never from the
-world and never from a page we did not serve. In the shell the main process computes it and calls
-the attestation route, refusing every certificate error, and the shell's page is given the
-attestation and no login token. For a browser joiner the browser authenticated the server, and the
-account service derives the name from the address it sends that browser back to. A world holds its
-own names, which its owner writes, and the name a ticket was issued for must equal one of
-them, byte for byte; no module build takes an attestation. A `dns:` or an `ip:` name is listed only while the server holds an unexpired,
-publicly trusted certificate for it; the certificate for an address is issued for the world's own
-key, so the shell's pin and `spki:` hold on the same listener. The world's names and the client's
-derivation of a name (`client/src/net/worldTicket.ts`) are built; the desktop app and the standalone
-server write a world's `spki:` name, and the server also writes the `dns:` or `ip:` name of a
-domain or a public IPv4 address it certified (`docs/hosting.md`). The rest is designed and not
-built.
+`ip:<address>:<port>/<db>` for a server reached by a bare IP address under a publicly trusted
+certificate for that address. Any other target has no name, and no ticket is asked for it. The name
+comes from the party that authenticated the server, never from the world and never from a page we
+did not serve. In the shell the main process computes it and calls `POST /ticket`, refusing every
+certificate error, and the shell's page is given the ticket and no login token. For a browser joiner at a friend's server the browser
+authenticated the server, and the account service derives the name from the address it sends that
+browser back to (designed, not built). A world holds its own names, which its owner writes, and the
+name a ticket was issued for must equal one of the names the world presents at the check, byte for
+byte. A `dns:` or an `ip:` name is listed only while the server holds an unexpired, publicly trusted
+certificate for it; the certificate for an address is issued for the world's own key, so the shell's
+pin and `spki:` hold on the same listener. The world's names and the client's derivation of a name
+(`client/src/net/worldTicket.ts`) are built; the desktop app and the standalone server write a
+world's `spki:` name, and the server also writes the `dns:` or `ip:` name of a domain or a public
+IPv4 address it certified (`docs/hosting.md`).
 
-**Why.** A hostile host can have its player's client fetch an attestation addressed to another
-world, carrying that world's nonce, and present it there as its own. An audience and a nonce stop
-that only if the audience is something the host cannot make true of its own server. A host cannot
-present another world's certificate without its private key, whether it relays or proxies, and
-cannot get a browser-trusted certificate for a domain or an address it does not control. A browser
+**Why.** A hostile host can have its player's client fetch a ticket for another world and have it
+redeemed there as its own. The name stops that only if it is something the host cannot make true of
+its own server. A host cannot present another world's certificate without its private key, whether
+it relays or proxies, and cannot get a browser-trusted certificate for a domain or an address it
+does not control. A browser
 shows a page nothing about the certificate it accepted and cannot pin one, so all it authenticates
 is the address, through the public certificate authorities; they certify a public IP address
 (Let's Encrypt for 160 hours at a time) and never a private one.
@@ -3989,7 +3978,7 @@ connection of its own to the server (a host forwards that connection to the vict
 browsers itself); a name supplied by the world or by a page a gate served; an invite, shell
 document or address entry that carries a reconnect token; an `ip:` or `dns:` name kept after its
 certificate. Limits, a default the operator may overrule: an address or a domain name proves who
-answers there when the player binds, and nothing about before or after. A world that moved keeps
+answers there when the player checks in, and nothing about before or after. A world that moved keeps
 its old address's name until that certificate expires (160 hours at most for an address, the
 certificate's life for a domain name), and takes a ticket under a `dns:` name as long. A ticket under an `ip:` name it refuses once the account service reports the world
 another address, or, after a first report, none for 25 hours (see "A private world checks an
@@ -4002,29 +3991,29 @@ The world's names and the tests: `ARCHITECTURE.md` "server-module: the authority
 the design: `docs/local-play.md` §3, "The access and attestation design", fork (c), and "A browser
 binds a friends server it reached by address", fork (g).
 
-## A browser binds a friends server by a sign-in on the account service's own origin; the attestation names the address the browser is sent back to
+## A browser binds a friends server by a sign-in on the account service's own origin; the ticket names the address the browser is sent back to
 
 **Decision.** A page that a friends server's gate serves never signs in and never names the server.
-It posts the world's nonce and database, as a top-level navigation, to a bind route on the account
-service, which runs its sign-in step on its own origin, issuing no ID token, code or refresh token
-and starting no session, then shows the server's address and asks for consent every time. On consent
-it derives the attestation's `aud` from the address the bind returns to, `dns:<host>:<port>/<db>` or
+It posts the world's database, as a top-level navigation, to a bind route on the account service,
+which runs its sign-in step on its own origin, issuing no ID token, code or refresh token and
+starting no session, then shows the server's address and asks for consent every time. On consent it
+derives the ticket's world name from the address the bind returns to, `dns:<host>:<port>/<db>` or
 `ip:<address>:<port>/<db>`, and redirects the browser to one fixed path at that address with a
-one-use code in the fragment; the page redeems the code, with a value it kept, for the attestation,
-and binds with it. The route takes only the page's own origin, `https:`, equal to the post's
+one-use code in the fragment; the page redeems the code, with a value it kept, for a ticket, and
+checks in with it. The route takes only the page's own origin, `https:`, equal to the post's
 `Origin` header: a domain under a public suffix, or a globally reachable IP address. Nothing is sent
-to the server before the player presses Continue or Cancel, and the address, database and nonce
-reach no database, log or backup. A page asks for a bind when the world says it needs one and once a
-day otherwise, a default the operator may overrule. Operator ruling,
+to the server before the player presses Continue or Cancel, and the address and database of a bind
+reach no log: the ticket's record holds the world's name with the account until the ticket is spent
+or its 60 seconds pass. A page asks at every browser session. Operator ruling,
 <https://github.com/mdrewt/monster-realm/issues/833>: a player at a public computer joins a friend's
 server from a browser by its address, a static IP address included. Designed, not built: the
-account service has no bind route and the module takes no attestation.
+account service has no bind route.
 
 **Why.** The account service cannot see which server a browser is talking to, and does not need to:
 the code exists only in a redirect to an address, and a browser completes that navigation only to
 a server showing a certificate it trusts for that address, so only script running in that origin
-can redeem an attestation that names it. A hostile host's page gets an attestation for its own
-address, which no other world lists. The code, not the attestation, travels in the redirect because
+can redeem a ticket that names it. A hostile host's page gets a ticket for its own
+address, which no other world lists. The code, not the ticket, travels in the redirect because
 a browser's history keeps the whole address after the page removes the fragment (measured in
 Chromium 149), and the ruling's case is a shared computer. The service issues no token because a
 page that holds none cannot leak one. Consent comes before any redirect so that no site learns,
@@ -4032,28 +4021,31 @@ unasked, that a visitor has an account or whether it owns the game.
 
 **Rules out.** A page a gate serves signing in, with the game's client id or with a client
 registered for its own origin (it would hold a login token, and a refresh token that mints
-attestations with no player present); a world name taken from the page; the attestation in the
-redirect itself; a window that posts the attestation back to its opener (the sign-in page would
+tickets with no player present); a world name taken from the page; the ticket in the
+redirect itself; a window that posts the ticket back to its opener (the sign-in page would
 have to keep an opener that can navigate it); approval on a second device (nothing delivers the
 answer through the player's browser, so the name would be the asking page's claim); a return path
 that varies or redirects (the fragment follows a redirect to wherever it leads); a redirect before
 consent; a sign-in session or any cookie that admits a later bind; accepting `Origin: null` (the
 gate's page sends a referrer policy that discloses its origin). Limits: a hostile page chooses
 when to send a player to a sign-in and can send them to a look-alike; what an earlier holder of
-the same address and port left in a browser acts as the server's page there (see "An attestation
-names the server as the player's own software authenticated it").
+the same address and port left in a browser acts as the server's page there (see "A world's name
+is the server as the player's own software authenticated it").
 
 What the page posts, the route's checks, the measurements and the judge's scores:
-`docs/local-play.md` §3, "A browser binds a friends server it reached by address", fork (f).
+`docs/local-play.md` §3, "A browser binds a friends server it reached by address", fork (f). That
+record has the page post a nonce and redeem an attestation; the ticket in their place, and the bind
+at every browser session: `docs/refactors/account-checks.md` §5.7.
 
 ## The official build holds no attestation key and a world build trusts no login issuer
 
 **Decision.** A release build of the module is one of two. The `official` build trusts the
 production login issuer and names no account service to ask. The `world` build, which the desktop
 shell and the standalone server ship, names the production account service and trusts no login
-issuer. No build holds an attestation key, and no reducer takes an attestation. The issuer list and
-the address are constants of the build. The production service's address is a placeholder under a
-reserved name that answers nothing, so a `world` build entitles nobody until a real address ships.
+issuer. No build holds an attestation key or any other key of the account service. The issuer list
+and the address are constants of the build. The production service's address is a placeholder under
+a reserved name that answers nothing, so a `world` build entitles nobody until a real address
+ships.
 On a build that names no account service each account-check procedure answers
 `this server checks no account` as its first statement, the unbind and the owner's drop answer
 `this server takes no world binding` before anything is read or written, and the entitlement check
@@ -4070,7 +4062,7 @@ closed, and a `world_account` row that reaches an official database admits nobod
 trust each release build has exactly one way to be entitled.
 
 **Rules out.** A row or flag that marks a database official (its owner controls it, and a fresh
-database starts without it); relying on the world-name check and the attestation route alone; a
+database starts without it); relying on the world-name check alone; a
 database identity compiled into the module; one release build that holds both lists; an
 `entitled(ctx, profile)` that reads a `world_account` row on the official build. Accepted limit: a
 `world` artefact published to the official database would check accounts and entitle by their
@@ -4097,7 +4089,7 @@ certificate's fingerprint (SHA-256 of its public key), and the desktop shell com
 only to a matching certificate, even one a certificate authority would accept. A plain browser
 joining a server under its self-signed certificate loads the client page from the server's gate over
 `https:` and accepts the certificate once; there the shell is the recommended way to join, and on a
-build that enforces ownership the only one, since a browser has authenticated nothing an attestation
+build that enforces ownership the only one, since a browser has authenticated nothing a ticket
 could name. A browser binds a server that shows a publicly trusted certificate, for a domain or for
 its address. For a pinned target the client keys its stored reconnect token on the fingerprint and
 the database name, not the address. Operator ruling, 2026-11-16,
@@ -4447,9 +4439,9 @@ The connection's flag and callbacks, the gate's model and screen, and the tests:
 
 **Decision.** One service in this repository (`account-service/`, TypeScript) built on
 `oidc-provider` 9.x (MIT, OpenID Certified) is the one issuer. The official module trusts its login
-tokens; a world asks it whether an account owns the game, with the one-use tickets it issues; and it
-signs world attestations with a separate Ed25519 key. Players sign in two ways, both giving the
-subject `steam:<steamid64>` so a browser and a desktop session are one account: the desktop shell
+tokens, and a world asks it whether an account owns the game, with the one-use tickets it issues.
+Players sign in two ways, both giving the subject `steam:<steamid64>` so a browser and a desktop
+session are one account: the desktop shell
 exchanges a Steam ticket (`GetAuthTicketForWebApi` with the identity `monster-realm-account`,
 checked by `AuthenticateUserTicket`) at a custom grant; a browser uses authorization code with PKCE,
 where the service's sign-in step is Steam's OpenID 2.0, verified with `check_authentication` and
@@ -4472,11 +4464,11 @@ the operator supplies about two months before early access.
 **Why.** SpacetimeDB trusts only an OIDC issuer's signed JWTs, and Steam issues none, so a service
 of ours must check Steam and sign. A certified provider library carries the protocol (codes, PKCE,
 refresh rotation, discovery, keys) so the code we write is only the Steam steps, the ownership rule,
-the world tickets and checks, and the attestation. SpacetimeAuth, Clockwork Labs' hosted issuer,
+and the world tickets and checks. SpacetimeAuth, Clockwork Labs' hosted issuer,
 exchanges Steam tickets and reports owned apps, but has no Steam sign-in for a browser, gives its
 own user id as the subject (a browser and a desktop session would be two accounts) and has no
-per-world attestation; it is also in beta. Better Auth has no official Steam method, and the ticket
-grant and attestation would be ours either way. BitCraft, Clockwork Labs' own Steam game on
+per-world ticket or check; it is also in beta. Better Auth has no official Steam method, and the
+ticket grant and world checks would be ours either way. BitCraft, Clockwork Labs' own Steam game on
 SpacetimeDB, appears from third-party tooling to sign in through its own API: the same shape, though
 unconfirmed.
 

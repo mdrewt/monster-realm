@@ -955,7 +955,7 @@ function databaseBytes(dataDir: string): Buffer {
 }
 
 /** Writes a hosted-dev login key file, and no other file, into `dataDir`. */
-function hostedKeyFiles(dataDir: string): void {
+function hostedLoginKeyFile(dataDir: string): void {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   writeOwnerOnly(
     join(dataDir, 'keys.json'),
@@ -1205,7 +1205,7 @@ describe('the world ticket routes served by startServer', () => {
 describe('the handle key file at start', () => {
   test('hosted-dev with its login key file and no handle key file is refused naming the setting, writing and listening on nothing', async () => {
     const dataDir = join(root, 'hosted');
-    hostedKeyFiles(dataDir);
+    hostedLoginKeyFile(dataDir);
     const port = await freePort();
     const lines: string[] = [];
     const error = await startRefusal(
@@ -1218,6 +1218,8 @@ describe('the handle key file at start', () => {
     );
     expect(error).toBeInstanceOf(ConfigError);
     expect((error as ConfigError).setting).toBe(HANDLE_SETTING);
+    expect((error as ConfigError).message).toContain(HANDLE_SETTING);
+    expect((error as ConfigError).message).not.toContain(LEFTOVER_NAME);
     expect(readdirSync(dataDir)).toEqual(['keys.json']);
     expect(lines).toEqual([]);
     expect(await connectOutcome(port)).toBe('refused');
@@ -1233,7 +1235,7 @@ describe('the handle key file at start', () => {
   >)('hosted-dev refuses a handle key file that %s, naming the setting and no part of its key', async (_name, profile, mode) => {
     if (!POSIX && mode !== 0o600) return;
     const dataDir = join(root, 'hosted');
-    hostedKeyFiles(dataDir);
+    hostedLoginKeyFile(dataDir);
     const key = writeHandleKeyFile(join(dataDir, HANDLE_KEY_FILE_NAME), profile, mode);
     const lines: string[] = [];
     const error = await startRefusal(
@@ -1250,7 +1252,7 @@ describe('the handle key file at start', () => {
   test("hosted-dev with MR_ACCOUNT_HANDLE_KEY_FILE elsewhere starts, leaves that file as it is, and seals under that file's key", async () => {
     const { createHandleCodec } = await import('./worldHandle.ts');
     const dataDir = join(root, 'hosted');
-    hostedKeyFiles(dataDir);
+    hostedLoginKeyFile(dataDir);
     const handleFile = join(root, 'handle-elsewhere', 'hosted-handle.json');
     const key = writeHandleKeyFile(handleFile, 'hosted-dev');
     const bytes = readFileSync(handleFile);
@@ -1658,14 +1660,15 @@ describe('POST /attest is answered as a path the service does not serve', () => 
   test("an entitled account's real ID token with a world and a nonce gets that 404, and nothing is logged or written acs-15.1", async () => {
     const lines: string[] = [];
     const local = await signedInLocal(lines);
-    const before = readdirSync(local.dataDir).sort();
+    // The name, mode, time and bytes of every file there, the database's included.
+    const before = entryAt(local.dataDir);
     const reply = await sameAsNeverServed((path) =>
       postJson(local.port, path, ATTEST_BODY, { authorization: `Bearer ${local.idToken}` }),
     );
     expectNotServed(reply);
     expect(reply.body).not.toContain('attestation');
     expect(lines).toHaveLength(1);
-    expect(readdirSync(local.dataDir).sort()).toEqual(before);
+    expect(entryAt(local.dataDir)).toEqual(before);
     // The control: the same token is good for a ticket.
     await ticketFor(local.port, local.idToken);
   });
@@ -1720,6 +1723,10 @@ describe('POST /attest is answered as a path the service does not serve', () => 
           `POST ${host}`,
         ),
         await sameAsNeverServed(
+          (path) => postJson(local.port, path, ATTEST_BODY, { host }),
+          `POST with no token ${host}`,
+        ),
+        await sameAsNeverServed(
           (path) => flowSend(local.port, 'OPTIONS', path, { host }),
           `OPTIONS ${host}`,
         ),
@@ -1731,24 +1738,60 @@ describe('POST /attest is answered as a path the service does not serve', () => 
     }
   });
 
-  test('on hosted-dev POST and OPTIONS /attest under the hosted host get the 404 of a path never served acs-15.1', async () => {
+  test('on hosted-dev /attest gets the answer of a path never served, 404 under the hosted host and 421 under its ipv4. and ipv6. names, a real ID token or not acs-15.1', async () => {
     const dataDir = join(root, 'hosted');
     devKeyFiles(dataDir, 'hosted-dev');
-    const server = await start({
-      MR_ACCOUNT_PROFILE: 'hosted-dev',
-      MR_ACCOUNT_DATA_DIR: dataDir,
-      MR_ACCOUNT_PORT: '0',
-    });
+    const env: Env = { MR_ACCOUNT_PROFILE: 'hosted-dev', MR_ACCOUNT_DATA_DIR: dataDir };
+    const email = 'hosted.attest@example.com';
+    await admin(env, ['set-client', CLIENT_ID, REDIRECT_URI]);
+    const made = await admin(env, ['create-account', email]);
+    const lines: string[] = [];
+    const server = await start({ ...env, MR_ACCOUNT_PORT: '0' }, lines);
     const port = portOf(server.url);
     const host = HOSTED_HOST_HEADER;
-    expectNotServed(
-      await sameAsNeverServed((path) => postJson(port, path, ATTEST_BODY, { host })),
-      'POST',
-    );
-    expectNotServed(
-      await sameAsNeverServed((path) => flowSend(port, 'OPTIONS', path, { host })),
-      'OPTIONS',
-    );
+    const idToken = await signInToIdToken({
+      port,
+      host,
+      origin: HOSTED_DEV_ISSUER,
+      email,
+      password: made.get('password')!,
+    });
+    const signedIn = { authorization: `Bearer ${idToken}` };
+
+    const cases: ReadonlyArray<readonly [string, string, Record<string, string>]> = [
+      ['POST', 'POST', {}],
+      ['POST with a token', 'POST', signedIn],
+      ['GET', 'GET', {}],
+      ['GET with a token', 'GET', signedIn],
+      ['OPTIONS', 'OPTIONS', {}],
+      ['HEAD', 'HEAD', {}],
+    ];
+    const compared = (at: string, name: string, method: string, extra: Record<string, string>) =>
+      sameAsNeverServed(
+        (path) =>
+          method === 'POST'
+            ? postJson(port, path, ATTEST_BODY, { host: at, ...extra })
+            : flowSend(port, method, path, { host: at, ...extra }),
+        `${name} ${at}`,
+      );
+    for (const [name, method, extra] of cases) {
+      const reply = await compared(host, name, method, extra);
+      if (method === 'HEAD') {
+        expect(reply.status, name).toBe(404);
+        expect(reply.body, name).toBe('');
+      } else {
+        expectNotServed(reply, name);
+      }
+    }
+    for (const at of [`ipv4.${host}`, `ipv6.${host}`]) {
+      for (const [name, method, extra] of cases) {
+        const reply = await compared(at, name, method, extra);
+        expect(reply.status, `${name} ${at}`).toBe(421);
+      }
+    }
+    expect(lines).toHaveLength(1);
+    // The control: the same token is good for a ticket.
+    await ticketFor(port, idToken, host);
   });
 });
 
@@ -1772,26 +1815,43 @@ describe('the service starts without an attestation key and leaves a leftover fi
     expect(readdirSync(dataDir).sort()).toEqual([DATABASE_NAME, HANDLE_KEY_FILE_NAME, 'keys.json']);
   });
 
-  test('hosted-dev with its login key file alone is refused naming MR_ACCOUNT_HANDLE_KEY_FILE, writes nothing and listens on nothing acs-15.2', async () => {
+  test('hosted-dev with MR_ACCOUNT_KEY_FILE naming a login key file called attestation-keys.json starts, publishes exactly its key and leaves the file as it is acs-15.2', async () => {
     const dataDir = join(root, 'hosted');
-    hostedKeyFiles(dataDir);
-    const port = await freePort();
-    const lines: string[] = [];
-    const error = await startRefusal(
-      {
-        MR_ACCOUNT_PROFILE: 'hosted-dev',
-        MR_ACCOUNT_DATA_DIR: dataDir,
-        MR_ACCOUNT_PORT: String(port),
-      },
-      lines,
-    );
-    expect(error).toBeInstanceOf(ConfigError);
-    expect((error as ConfigError).setting).toBe('MR_ACCOUNT_HANDLE_KEY_FILE');
-    expect((error as ConfigError).message).toContain('MR_ACCOUNT_HANDLE_KEY_FILE');
-    expect((error as ConfigError).message).not.toContain(LEFTOVER_NAME);
-    expect(readdirSync(dataDir)).toEqual(['keys.json']);
-    expect(lines).toEqual([]);
-    expect(await connectOutcome(port)).toBe('refused');
+    const keyDir = join(root, 'keys');
+    const keyFile = join(keyDir, LEFTOVER_NAME);
+    const key = generateSigningKey();
+    mkdirSync(keyDir, { mode: 0o700 });
+    writeOwnerOnly(keyFile, JSON.stringify({ profile: 'hosted-dev', keys: [key] }));
+    writeHandleKeyFile(join(keyDir, HANDLE_KEY_FILE_NAME), 'hosted-dev');
+    const before = entryAt(keyFile);
+    const server = await start({
+      MR_ACCOUNT_PROFILE: 'hosted-dev',
+      MR_ACCOUNT_DATA_DIR: dataDir,
+      MR_ACCOUNT_KEY_FILE: keyFile,
+      MR_ACCOUNT_PORT: '0',
+    });
+    expect(await publishedKeys(portOf(server.url), HOSTED_HOST_HEADER)).toEqual([
+      { kid: key.kid, x: key.x, y: key.y },
+    ]);
+    await server.close();
+    expect(entryAt(keyFile)).toEqual(before);
+  });
+
+  test('hosted-dev with its handle key setting naming a handle key file called attestation-keys.json starts and leaves the file as it is acs-15.2', async () => {
+    const dataDir = join(root, 'hosted');
+    hostedLoginKeyFile(dataDir);
+    const handleFile = join(root, 'handle', LEFTOVER_NAME);
+    writeHandleKeyFile(handleFile, 'hosted-dev');
+    const before = entryAt(handleFile);
+    const server = await start({
+      MR_ACCOUNT_PROFILE: 'hosted-dev',
+      MR_ACCOUNT_DATA_DIR: dataDir,
+      [HANDLE_SETTING]: handleFile,
+      MR_ACCOUNT_PORT: '0',
+    });
+    await expectDiscovery(portOf(server.url), 'hosted-dev');
+    await server.close();
+    expect(entryAt(handleFile)).toEqual(before);
   });
 
   test('hosted-dev refused for its handle key file creates no data directory and writes nothing beside the login key file acs-15.2', async () => {
@@ -1814,12 +1874,19 @@ describe('the service starts without an attestation key and leaves a leftover fi
       lines,
     );
     expect(error).toBeInstanceOf(ConfigError);
-    expect((error as ConfigError).setting).toBe('MR_ACCOUNT_HANDLE_KEY_FILE');
+    expect((error as ConfigError).setting).toBe(HANDLE_SETTING);
     expect(existsSync(dataDir)).toBe(false);
     expect(existsSync(join(root, 'not-yet'))).toBe(false);
     expect(readdirSync(keyDir)).toEqual(['login.json']);
     expect(lines).toEqual([]);
   });
+
+  // A start that blocks reading a FIFO freezes the thread, so the runner's timeout could never fire.
+  // A writer that opens the FIFO every 2 seconds lets such a read end, and leaves a mark when it
+  // found a reader: the row fails instead of hanging. With no reader the writer waits in its open,
+  // and the cleanup of the tracked processes ends it.
+  const FIFO_WRITER = 'while sleep 2; do { : > "$2"; printf x; } > "$1"; done';
+  const fifoReadMark = (): string => join(root, 'fifo-was-read');
 
   interface Leftover {
     readonly name: string;
@@ -1900,6 +1967,7 @@ describe('the service starts without an attestation key and leaves a leftover fi
       posixOnly: true,
       put: (path) => {
         execFileSync('mkfifo', [path]);
+        track('sh', ['-c', FIFO_WRITER, 'sh', path, fifoReadMark()], root, childEnv({}), true);
       },
     },
   ];
@@ -1927,6 +1995,7 @@ describe('the service starts without an attestation key and leaves a leftover fi
         });
     await expectDiscovery(portOf(server.url), profile);
     await server.close();
+    expect(existsSync(fifoReadMark())).toBe(false);
     expect(held.map((name) => entryAt(join(dir, name)))).toEqual(before);
     expect(readdirSync(dir).sort()).toEqual([DATABASE_NAME, ...held].sort());
   });
@@ -1956,7 +2025,7 @@ describe('the service starts without an attestation key and leaves a leftover fi
 
   test('hosted-dev with a leftover attestation-keys.json and no handle key file is refused naming MR_ACCOUNT_HANDLE_KEY_FILE, and the file is left as it is acs-15.2', async () => {
     const dataDir = join(root, 'hosted');
-    hostedKeyFiles(dataDir);
+    hostedLoginKeyFile(dataDir);
     const leftover = join(dataDir, LEFTOVER_NAME);
     writeOwnerOnly(leftover, ed25519KeyFile('hosted-dev'));
     const before = entryAt(leftover);
@@ -1979,7 +2048,7 @@ describe('the service starts without an attestation key and leaves a leftover fi
       MR_ACCOUNT_PROFILE: 'production',
       MR_ACCOUNT_ISSUER: 'https://accounts.example.com',
       MR_ACCOUNT_DATA_DIR: dataDir,
-      MR_ACCOUNT_HANDLE_KEY_FILE: handleFile,
+      [HANDLE_SETTING]: handleFile,
       MR_ACCOUNT_PORT: '0',
     };
     const lines: string[] = [];

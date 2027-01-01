@@ -14,14 +14,12 @@ bundle; what tells the Electron app of the overlay, and Steam's floating keyboar
 were measured on 2026-12-26 with the client at commit `7fea7caf`. The decisions drawn
 from it are in [`DECISIONS.md`](DECISIONS.md): "The desktop shell
 is Electron", "The Steam overlay's state comes from Steam's callback, through the project's own
-build of the binding", "Local-play budgets", "The attestation is signed with Ed25519, and no module
-build checks one", the four access decisions: "A world that is not
+build of the binding", "Local-play budgets", the four access decisions: "A world that is not
 open refuses an unadmitted identity at connect and in every reducer; the owner relays the door",
-"The official build holds no attestation key and a world build trusts no login issuer", "An
-attestation names the server as the player's own software authenticated it" and "Ownership is
-enforced unless a dev feature switches it off", and "A browser binds a friends server by a sign-in
-on the account service's own origin; the attestation names the address the browser is sent back
-to".
+"The official build holds no attestation key and a world build trusts no login issuer", "A world's
+name is the server as the player's own software authenticated it" and "Ownership is enforced unless
+a dev feature switches it off", and "A browser binds a friends server by a sign-in on the account
+service's own origin; the ticket names the address the browser is sent back to".
 
 The local-play plan's milestones are named here by their plan labels: LP2 (desktop shell with the
 bundled server), LP3 (worlds), LP4 (sign in once, then offline), LP5 (open to friends), LP6
@@ -2890,11 +2888,13 @@ issuer's keys (below).
 
 ### Whether an account issuer can mint an attestation as a second token type
 
-**Decided and built in part.** The issuer is our own account service, and the attestation is signed
-by a route beside it, with its own issuer name and signing key, neither trusted by the official
-server. The route exists (`account-service/src/attest.ts`). No module build takes an attestation,
-because a world checks an account itself (`server-module/src/account_checks.rs`; DECISIONS.md,
-"A private world checks an account itself: a one-use ticket at first contact, then the account's handle"). No issuer is deployed (`PRODUCTION_LOGIN_ISSUERS` in
+**Decided and built in part.** The issuer is our own account service. The design has the
+attestation signed by a route beside it, with its own issuer name and signing key, neither trusted
+by the official server. As built, the service issues world tickets and answers world checks
+(`account-service/src/worldTicket.ts`); it serves no attestation route and holds no attestation
+key. No module build takes an attestation, because a world checks an account itself
+(`server-module/src/account_checks.rs`; DECISIONS.md, "A private world checks an account itself: a
+one-use ticket at first contact, then the account's handle"). No issuer is deployed (`PRODUCTION_LOGIN_ISSUERS` in
 `server-module/src/accounts.rs` is a placeholder; a test or dev build trusts the dev issuers).
 SpacetimeDB puts nothing in the way of an attestation: a host verifies a
 token from any issuer whose discovery document it can fetch, and a module reads every claim. The
@@ -3472,9 +3472,10 @@ own software authenticated it:
   the name from the address it sends the browser back to ("A browser binds a friends server it
   reached by address"). One function computes a name from a target (its kind, `uri`, `db` and
   fingerprint), for the client, the shell and whatever writes a world's names; it lives in the
-  client, and the shell imports it as it imports the connection resolver. In the desktop shell the main process calls it with the pin it enforced or the address
-  it dialled, and calls the attestation route; toward a `local` or `private` target the page calls
-  one function that takes the nonce and returns the attestation, and is given no login token.
+  client, and the shell imports it as it imports the connection resolver. In the design, the
+  desktop shell's main process calls it with the pin it enforced or the address it dialled, and
+  calls the attestation route; toward a `local` or `private` target the page calls one function
+  that takes the nonce and returns the attestation, and is given no login token.
   The Electron app names a world this way for the one-use ticket of "A private world checks an
   account itself" (`desktop/electron/src/bridgeHandlers.ts` `worldTicketName`; the page's verb
   takes no argument): `spki:<pin>/<db>` under a pin, `spki:<certificate>/<db>` for a world it
@@ -3489,9 +3490,10 @@ own software authenticated it:
   single-label name or a name with no registrable domain. An address is named `ip:`, under a
   certificate issued for the world's own key (fork (g) of the browser design below). A server behind the host's own reverse proxy is told its public name
   and port by the host.
-- _What the route is given._ At `POST /attest`, the name as an opaque string of bounded length, in
-  the request body. The route does not log it and does not keep it. The bind route a browser uses
-  derives the name itself and never takes one.
+- _What the route is given._ The design's `POST /attest` is given the name as an opaque string of
+  bounded length, in the request body, and neither logs nor keeps it. As built, `POST /ticket`
+  takes the name that way, keeps it with the account for 60 seconds and logs no name. The bind
+  route a browser uses derives the name itself and never takes one.
 - _A browser._ A page served from an origin the account service registers as a sign-in redirect
   is our page: it may sign in and bind, computing the name itself. No origin is registered yet;
   the first is the development origin, and no page we serve in production targets a private
@@ -3542,8 +3544,8 @@ this fork has it, and a browser as the browser design below has it.
 **Proved by.** lpw-15.4 is the criterion for a bind: an attestation whose `aud` is another world's
 name is refused with no write. The module takes no bind. The
 client's half, that the name the client asks for is a function of the authenticated target alone,
-is not built: `client/src/net/attestation.ts`, the name function, the bind flow and the not-owned
-message for a bind do not exist. The run over two real hosts and their certificates (a relay, a
+is built for tickets (`worldNameFor`, `client/src/net/worldTicket.ts`); `client/src/net/attestation.ts`,
+the bind flow and the not-owned message for a bind do not exist. The run over two real hosts and their certificates (a relay, a
 proxy, invites that mix one world's fingerprint with the other's address) needs the gate, the pin
 and a world opened to friends, which are built; no slice's criterion asks for the run. Until it has
 run,
@@ -3700,7 +3702,7 @@ watch.
 | lpw-15         | It builds the world's private table of names and the owner-only reducer that writes it, and a development recipe that writes one fingerprint into both the shell document and that table; it needs the shell document's fingerprint field, which lpw-18 specifies. The bind and the nonce reducer each gain an owner-only form that takes the joiner's identity, for `Allowlist`. A page a gate serves does not sign in, where the slice has every browser sign in. Its run under the `official` build needs a line in `justfile`, which acs-6 holds. It proves the relay closed in halves, where the slice has it close the relay with a hostile-host rig: that stays open until the two-host run |
 | lpw-17, lpw-48 | The standalone command writes the world's names: `spki:` for the world's own key (lpw-17), `dns:` for a domain it holds a certificate for (lpw-48). A host behind its own proxy states its public name and port. The browser design below adds a certificate and a name for a bare address                                                                                                                                                                                                                                                                                                                                                                                                         |
 | lpw-18         | The shell document's fingerprint field arrives earlier, with lpw-15. lpw-18.7's browser joiner plays only on a build that does not enforce ownership, until the browser design below is built                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| acs-3          | The `world` it is given is the name above: opaque, bounded in length, in the request body, logged by neither the route nor the proxy in front of it. Only the `world` and dev builds embed attestation keys, where the slice has every release build embed the production keys                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| acs-3          | The `world` it is given is the name above: opaque, bounded in length, in the request body, logged by neither the route nor the proxy in front of it. In the design only the `world` and dev builds embed attestation keys, where the slice has every release build embed the production keys                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | acs-6          | Two release builds, not one: `official` trusts the production issuer and `world` trusts none, where the slice has release builds trust the production issuer. The features, the recipe, the artefact's profile, the build and publish sites and the ranked gate of fork (e) are its to build, several outside the files it lists (`scripts/smoke-republish.sh`, `client/e2e/global-setup.ts`, `.github/workflows/nightly.yml`, `server-module/src/pvp.rs` and its tests). The playtest recipes publish the `open_join` build, not the build that names no feature, which admits nobody                                                                                                 |
 | acs-11         | acs-11.3's release module is the `official` build                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | acs-12         | Toward a `local` or `private` target the preload hands the page an attestation, never the ID token                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -3744,8 +3746,9 @@ host's page before.
 
 #### (f) How a page a gate serves obtains an attestation
 
-**The design (F6).** The account service gains a bind route beside `POST /attest`. A gate serves
-one world.
+**The design (F6).** The account service gains a bind route beside the design's `POST /attest`
+(the service as built serves no attestation route and holds no attestation key). A gate serves one
+world.
 
 1. _The nonce._ The page connects to its own gate under the world's anonymous token and takes the
    world's nonce for that identity (`request_bind_nonce`, read through `my_bind_nonce`). Under
@@ -3780,8 +3783,8 @@ one world.
    for at most a minute, and answers `303` to `<return>/bind-return#code=<code>`. `/bind-return`
    is one fixed path, the same for every server. On Cancel the fragment is `error=access_denied`
    and says nothing about the account. For an account that does not own the game, Continue carries
-   what `/attest` answers for it: the error `not_entitled` as built, and an attestation that says
-   so once lpw-23 has the route issue one.
+   what the design's `/attest` answers for it: the error `not_entitled`, and an attestation that
+   says so once lpw-23 has the route issue one.
 7. _The redemption._ The page at `/bind-return`, where the gate serves the client page and never a
    redirect, reads the fragment, removes it from the address bar before anything else, and treats
    every field as untrusted text of bounded length. It posts the code and the verifier to
@@ -3812,8 +3815,8 @@ Every page of the route sends what the sign-in pages send (`frame-ancestors 'non
 The `local-dev` profile alone also takes a loopback `return`, the three spellings the `set-client`
 command takes for a redirect address: `http://localhost:<port>` is signed as
 `dns:localhost:<port>/<db>`, and `http://127.0.0.1:<port>` and `http://[::1]:<port>` as `ip:`
-names. So the flow runs on one machine; that profile's attestation key is public and signs nothing
-a release build accepts.
+names. So the flow runs on one machine; in the design that profile's attestation key is public and
+signs nothing a release build accepts.
 
 **What the page is left holding.**
 
@@ -3825,7 +3828,7 @@ a release build accepts.
 | The verifier and the challenge                                                                      | no                                        | The page made them itself; they are good for one redemption of one bind                                                                                                                                             |
 | Nothing else                                                                                        | no                                        | No ID token, authorization code or refresh token is issued in a bind, and the bind's cookie is `HttpOnly` on the account service's origin, where the page's script cannot read it                                   |
 
-The rest of the account service gives such a page nothing either. `POST /attest` answers only a
+The rest of the account service gives such a page nothing either. `POST /ticket` answers only a
 bearer ID token, which the page does not hold. The token endpoint answers across origins only from
 a registered client's redirect address and needs that client's code and its verifier; a client has
 one redirect address, written by an admin command, and it is not a gate's. The attestation carries
@@ -3887,11 +3890,11 @@ Three more rules keep an honest page from binding what it should not:
 _How often._ The operator's ruling on account checks
 (<https://github.com/mdrewt/monster-realm/issues/848>) has the client bind before every
 `join_game`. Through this route each bind is a sign-in and a consent, the page unloads for it, and
-an account gets 20 attestations an hour. So a page a gate serves asks for a bind when the world
-says it needs one (no binding, or the ownership refusal) and otherwise once the binding is more
-than a day old, the interval that ruling gives the host's own account. A player who comes back
-without an attestation joins on the stored status, as the client does when the issuer cannot be
-reached. The ruling leaves the workflow of each kind of world to judgement; this is that judgement
+the design gives an account 20 attestations an hour. So a page a gate serves asks for a bind when
+the world says it needs one (no binding, or the ownership refusal) and otherwise once the binding
+is more than a day old, the interval that ruling gives the host's own account. A player who comes
+back without an attestation joins on the stored status, as the client does when the issuer cannot
+be reached. The ruling leaves the workflow of each kind of world to judgement; this is that judgement
 for a browser joiner, a default the operator may overrule.
 
 _What stays on a shared computer._ The history keeps the address of the return, which holds a
@@ -4093,7 +4096,7 @@ the name a ticket was issued for to the world's names byte for byte, whatever it
 | lpw-15 (the client's bind flow, which lpw-24 builds) | The attestation has three sources behind its one interface: the shell's function; a sign-in with `/attest` from an origin registered as a sign-in redirect (the development page, toward a `local` target whose document carries a fingerprint); and, for a `private` target on the page's own origin, the bind route. For that third source the page computes no name and never signs in. It starts a bind only from a press; it handles `/bind-return`; it binds a fresh identity when the stored one is unbound and never another account over a binding; it shows the cannot-bind message when a `private` target's document carries a fingerprint. It asks for a bind when the world needs one and once a day otherwise, where lpw-24.1 has every connection, and a return without an attestation is lpw-24.2's case. The one name function gains the `ip:` form for the standalone server that writes it; no client asks for an attestation under it. lpw-1.1's rule counts one navigation to the bind route and one request to redeem, during a bind and at no other time. The bind address is a build value, kept for `local` and `private` targets alone and never given to `connect`; lpw-24 amends the two DECISIONS.md entries that say a `private` target makes no request to the issuer and shows no sign-in ("A target's kind gates telemetry and account sign-in: servers we operate get both, and a single-player world's telemetry is its player's choice" and "The client learns that a server needs an account from its kind or from the first refusal; the menu frame is the sign-in screen") |
 | lpw-48                                               | Given a public IP address the command certifies it over ACME (an `ip` identifier, the `shortlived` profile, the world's own key) where lpw-17.5 has it serve the self-signed certificate, and prints the `https:` address for browser joiners beside the invite. It writes `ip:` and `dns:` names by the rule of fork (g) and removes one at a refused renewal or an expiry, while lpw-48.2 keeps it serving the last valid certificate. It draws the world's public port at random unless told one. Its guide, `docs/hosting.md`, is to say which servers a browser can bind, that port 80 or 443 must stay reachable, and that a host behind its own proxy routes `/bind-return` to the gate and never redirects it. If no ACME library it can use orders a certificate for an address, an address server stays shell-only and fork (g) is reopened                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | lpw-18                                               | lpw-18.7's browser joiner plays on an enforcing build where the gate serves a publicly trusted certificate, and "without any other origin" excepts the account service, reached by one navigation and one request during a bind. The gate serves the client page at `/bind-return`. The shell document it serves to a browser carries the fingerprint exactly when the certificate it serves is the self-signed one; the shell takes its fingerprint from the invite, whatever certificate the gate serves. Its page sends a `Referrer-Policy` that discloses its origin, and a content security policy whose `form-action` and `connect-src` name the account service and itself                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| acs-3                                                | A second way to an attestation beside `POST /attest`, which is unchanged and merged; a new slice of the account service builds it: `POST /bind`, the consent page and `POST /bind/redeem`, with the checks, the cap and the headers of fork (f). It signs the same eight claims under the same key and log line and one limiter shared by both routes, with `aud` derived and never taken from the caller. The public suffix list and the special-purpose address blocks are snapshots held in the repository and refreshed with a release; a suffix or a block the snapshot lacks is refused. acs-3.5's rule covers the return address, the database, the nonce and the challenge, in logs and in the database. The sign-in step is reached from the bind route as well as from an authorization request, which adds the bind's cookie to the four the request handler passes on (acs-2) and a second address Steam returns to (acs-10)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| acs-3                                                | A second way to an attestation beside `POST /attest` (the service as built serves no attestation route); a new slice of the account service builds it: `POST /bind`, the consent page and `POST /bind/redeem`, with the checks, the cap and the headers of fork (f). It signs the same eight claims under the same key and log line and one limiter shared by both routes, with `aud` derived and never taken from the caller. The public suffix list and the special-purpose address blocks are snapshots held in the repository and refreshed with a release; a suffix or a block the snapshot lacks is refused. acs-3.5's rule covers the return address, the database, the nonce and the challenge, in logs and in the database. The sign-in step is reached from the bind route as well as from an authorization request, which adds the bind's cookie to the four the request handler passes on (acs-2) and a second address Steam returns to (acs-10)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | The world's names                                    | One more form, `ip:<address>:<port>/<db>`, beside `spki:` and `dns:`. A `dns:` or an `ip:` name is what a browser or an unpinned shell authenticated through a certificate authority, and the account service derives it for a browser; `spki:` is the world's own key, which an address certificate also carries. A name is listed only under an unexpired, publicly trusted certificate, rewritten at every start and renewal and removed at a refused renewal or an expiry. The name the account service derives and the name the one name function computes, for the shell and for whatever writes a world's names, are held equal by one table of vectors                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | lpw-14                                               | A world the shell opens to friends serves its self-signed certificate, so on an enforcing build a browser cannot bind it; the standalone server is what certifies an address. The gate's door is to serve a browser joiner under `Allowlist`: it gives a new identity its token and nonce before the bind, since an unadmitted identity's token connects to nothing, and relays the nonce request and the bind only for the identity whose token the caller presents. Not built: the door relays a ticket, no nonce request or bind                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | lpw-23                                               | `bind_world_account` for an identity that already has a binding refuses an attestation for another account; `unbind_world_account` (lpw-22) is the way to change it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -4145,12 +4148,14 @@ document's network-namespace rig, and that run was not made.
 The own-issuer design, with the attestation verified as a reducer argument under the world's own
 anonymous token, and the access design above. LP4 (sign in once, then offline) and LP6
 (private-server access) elaborate against it. An in-module verifier is measured: Ed25519,
-108.4 µs a check against a budget of 5 ms. An attestation route beside our own account service
-exists (`account-service/src/attest.ts`). The module holds no verifier and takes no attestation: a
-world checks an account itself (DECISIONS.md,
-"A private world checks an account itself: a one-use ticket at first contact, then the account's handle"). What is not built: the module's bind, the client's bind flow (asking for an
-attestation, the name function `spki:`/`dns:`/`ip:` in `client/src/net/attestation.ts`, the
-not-owned message for a bind), the shell and gate halves beyond the certificate, the pin, the
+108.4 µs a check against a budget of 5 ms. Our own account service issues world tickets and
+answers world checks (`account-service/src/worldTicket.ts`); it serves no attestation route and
+holds no attestation key. The module holds no verifier and takes no attestation: a world checks an
+account itself (DECISIONS.md, "A private world checks an account itself: a one-use ticket at first
+contact, then the account's handle"). The name function `spki:`/`dns:`/`ip:` is built for tickets
+(`worldNameFor`, `client/src/net/worldTicket.ts`). What is not built: the module's bind, the
+client's bind flow (asking for an attestation, `client/src/net/attestation.ts`, the not-owned
+message for a bind), the shell and gate halves beyond the certificate, the pin, the
 shell's naming of its world and opening a world to friends, the development recipe that writes a
 world's names,
 the run over two real hosts, and everything of a browser's bind (the account service's bind route,

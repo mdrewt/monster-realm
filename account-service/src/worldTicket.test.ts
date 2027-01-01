@@ -9,7 +9,14 @@ import {
   sign,
 } from 'node:crypto';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import { Agent, createServer, type IncomingHttpHeaders, request, type Server } from 'node:http';
+import {
+  Agent,
+  createServer,
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+  request,
+  type Server,
+} from 'node:http';
 import { type AddressInfo, connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -138,8 +145,8 @@ interface State {
   upserts: number;
   fallbacks: number;
   readonly reads: string[];
-  /** Each is called once, when a route has taken the next request. */
-  readonly taken: Array<() => void>;
+  /** Each is called once, with the next request a route has taken. */
+  readonly taken: Array<(req: IncomingMessage) => void>;
 }
 
 interface Harness {
@@ -264,7 +271,7 @@ async function harness(options: HarnessOptions = {}): Promise<Harness> {
   });
   const server = createServer((req, res) => {
     if (route(req, res)) {
-      for (const waiter of state.taken.splice(0)) waiter();
+      for (const waiter of state.taken.splice(0)) waiter(req);
       return;
     }
     state.fallbacks += 1;
@@ -2660,7 +2667,7 @@ describe('a /ticket request whose sender goes away', () => {
     const h = await harness();
     // The half that arrives is a whole request body by itself; the declared size says more follows.
     const half = worldBody();
-    const arrived = new Promise<void>((resolve) => {
+    const arrived = new Promise<IncomingMessage>((resolve) => {
       h.state.taken.push(resolve);
     });
     const socket = connect(h.port, '127.0.0.1');
@@ -2676,8 +2683,26 @@ describe('a /ticket request whose sender goes away', () => {
       `POST ${TICKET_PATH} HTTP/1.1\r\nHost: ${HOST}\r\nAuthorization: Bearer ${good(h)}\r\n` +
         `Content-Type: ${JSON_TYPE}\r\nContent-Length: ${half.length * 2}\r\n\r\n${half}`,
     );
-    await arrived;
+    const req = await arrived;
+    // The sender goes away only once the route has read the bytes that arrived.
+    await vi.waitFor(
+      () => {
+        expect(req.readableDidRead).toBe(true);
+      },
+      { interval: 5, timeout: 10_000 },
+    );
+    const closed = new Promise<void>((resolve) => {
+      req.once('close', () => {
+        resolve();
+      });
+    });
     socket.destroy();
+    await closed;
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(h.state.upserts).toBe(0);
+    expect(h.lines).toEqual([]);
     await expectTicketsLeft(h);
     expect(h.state.upserts).toBe(TICKET_LIMIT);
     expect(h.lines).toHaveLength(TICKET_LIMIT);
