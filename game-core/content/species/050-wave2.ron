@@ -15,6 +15,8 @@
 //
 // These are base forms. No reachability validator exists — a species absent
 // from every encounter table is valid content, merely not wild-obtainable.
+// PROVISIONAL KITS: id=20 and id=21 borrow a Heavy that is not among their learnable skills (the
+// note in 000-core.ron).
 [
     // Umbraquill (Dark, STATUS archetype) — speed-first status applier. Base
     // speed 68 already edges Flameling's 65; the line's identity is "moves
@@ -27,6 +29,7 @@
         base_stats: (hp: 46, attack: 42, defense: 52, speed: 68, sp_attack: 58, sp_defense: 44),
         affinity: Dark,
         learnable_skill_ids: [11, 9],
+        tactics: (movement: Fly, role: Skirmisher, stance: Skittish, kit: (11, 2), signature: None, footprint: 1),
     ),
     // Gustwyrm (Wind, SUPPORT archetype) — the roster's first bulky pivot. hp 58
     // is the highest base-form HP shipped (44/45/45 today). Skill 10 Hailstrike
@@ -38,5 +41,6 @@
         base_stats: (hp: 58, attack: 44, defense: 56, speed: 50, sp_attack: 50, sp_defense: 62),
         affinity: Wind,
         learnable_skill_ids: [10, 7],
+        tactics: (movement: Fly, role: Artillery, stance: Skittish, kit: (4, 6), signature: None, footprint: 1),
     ),
 ]

@@ -5,7 +5,9 @@
 
 use crate::content::{ItemDef, SkillDef, Species};
 use crate::monster::types::{Affinity, StatBlock};
-use crate::tactics::{FfFilter, Origin, Shape, TacticsSkillDef, Tier};
+use crate::tactics::{
+    FfFilter, MoveClass, Origin, Role, Shape, Stance, TacticsSkillDef, TacticsSpeciesDef, Tier,
+};
 use crate::taming::types::{EncounterEntry, EncounterTable, KindRate};
 
 /// A skill row with the given id, affinity, power and accuracy.
@@ -44,12 +46,14 @@ pub fn skill(id: u32, affinity: Affinity, power: u16, accuracy: u8) -> SkillDef 
 
 /// A species row with the given id, affinity and base stats.
 ///
-/// The other fields are `name: "Species{id}"`, `learnable_skill_ids: vec![1]`, `ability: None` and
-/// `tier: 0`. A test that needs another value writes it over the fixture with struct-update
-/// syntax: `Species { tier: 1, ..species(1, Affinity::Fire, base_stats) }`.
+/// The other fields are `name: "Species{id}"`, `learnable_skill_ids: vec![1]`, `ability: None`,
+/// `tier: 0` and `tactics`: a walking Striker (`movement: Walk`, `role: Striker`,
+/// `stance: Aggressive`, `kit: [1, 2]`, `signature: None`, `footprint: 1`). A test that needs
+/// another value writes it over the fixture with struct-update syntax:
+/// `Species { tier: 1, ..species(1, Affinity::Fire, base_stats) }`.
 ///
-/// The checks of a species' own row accept those four values. A test that joins the species to a
-/// skill registry sets the skill ids itself.
+/// The checks of a species' own row accept those five values. A test that joins the species to a
+/// skill registry sets the skill ids itself, the two of `tactics.kit` among them.
 #[must_use]
 pub fn species(id: u32, affinity: Affinity, base_stats: StatBlock) -> Species {
     Species {
@@ -60,6 +64,14 @@ pub fn species(id: u32, affinity: Affinity, base_stats: StatBlock) -> Species {
         learnable_skill_ids: vec![1],
         ability: None,
         tier: 0,
+        tactics: TacticsSpeciesDef {
+            movement: MoveClass::Walk,
+            role: Role::Striker,
+            stance: Stance::Aggressive,
+            kit: [1, 2],
+            signature: None,
+            footprint: 1,
+        },
     }
 }
 

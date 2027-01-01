@@ -22,6 +22,8 @@
 // Umbrafang (470), inside the evolved-tier band 440..=490. Each moveset leads
 // with a same-affinity STAB move and keeps one heritage move from the source's
 // affinity.
+// PROVISIONAL KIT: id=30 borrows a Heavy that is not among its learnable skills (the note in
+// 000-core.ron).
 [
     // Tidecrag (Water, bulky special attacker) — the item fork of the Cragling
     // line: Stoneward trades speed for walls, Tidecrag trades walls for special
@@ -34,6 +36,7 @@
         affinity: Water,
         learnable_skill_ids: [3, 9],
         tier: 1,
+        tactics: (movement: Swim, role: Guardian, stance: Territorial, kit: (3, 6), signature: None, footprint: 1),
     ),
     // Cindershade (Fire, fast special attacker) — the item fork of the Shadelet
     // line: Umbrafang is a physical sweeper, Cindershade is a special one with
@@ -46,5 +49,6 @@
         affinity: Fire,
         learnable_skill_ids: [2, 11],
         tier: 1,
+        tactics: (movement: Nimble, role: Striker, stance: Aggressive, kit: (11, 2), signature: None, footprint: 1),
     ),
 ]

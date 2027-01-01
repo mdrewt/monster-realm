@@ -8,7 +8,7 @@ use serde::Deserialize;
 use crate::combat::ability::{AbilityEffect, StatusKind};
 use crate::combat::weather::WeatherKind;
 use crate::monster::types::{Affinity, Level, StatBlock, StatKind, EV_PER_STAT_CAP};
-use crate::tactics::TacticsSkillDef;
+use crate::tactics::{TacticsSkillDef, TacticsSpeciesDef};
 use crate::taming::types::EncounterTable;
 use crate::types::EncounterKind;
 use crate::types::TilePos;
@@ -83,7 +83,8 @@ pub fn load_zone_maps() -> Result<Vec<ZoneMapDef>, String> {
 // M6a content types — species, skills, type chart, items
 // ===========================================================================
 
-/// A monster species definition — base stats, affinity, learnable skills.
+/// A monster species definition — base stats, affinity, learnable skills, and the tactical
+/// battler levers and kit.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Species {
     pub id: u32,
@@ -102,6 +103,8 @@ pub struct Species {
     /// can therefore ONLY come from explicit content authoring.
     #[serde(default)]
     pub tier: u8,
+    /// The battler levers and the two-skill kit. RON must spell it.
+    pub tactics: TacticsSpeciesDef,
 }
 
 // ===========================================================================

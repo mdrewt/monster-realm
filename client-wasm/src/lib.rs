@@ -923,14 +923,14 @@ use serde::{Deserialize, Serialize};
 use game_core::tactics::map::{map_fields, wild_spawn, MapFields};
 use game_core::tactics::{
     build_kits, damage_pipeline, deploy_slots, disengage_taxed, find_path, guard_granted,
-    is_exhausted, is_flanked, load_battle_maps, load_tactics_species, load_tactics_tuning,
-    order as initiative_order, plan as ai_plan, plan_cost, priority_for_round, recruit_odds, spend,
-    status_blocks_turn, target_set, unit_kit, validate_at_pop, validate_battle_maps, validate_unit,
-    BattleKind, BattleMapDef, BattleMapEntry, Board, BoardUnit, Cell, EconomyError, Entry,
-    EventPayload, GeometryError, HaltReason, Hooks, MoveAction, MoveClass, Path, PathError,
-    PipelineTrace, QueuedAction, RecruitAction, RecruitError, RecruitOdds, RollPair, Side,
-    SkillGeometry, SkillTactics, SpeciesTactics, Stance, TacticalState, TacticalUnit,
-    TacticsTuning, TurnBudget, TurnEndCause, UnitState, Validated,
+    is_exhausted, is_flanked, load_battle_maps, load_tactics_tuning, order as initiative_order,
+    plan as ai_plan, plan_cost, priority_for_round, recruit_odds, spend, status_blocks_turn,
+    target_set, unit_kit, validate_at_pop, validate_battle_maps, validate_unit, BattleKind,
+    BattleMapDef, BattleMapEntry, Board, BoardUnit, Cell, EconomyError, Entry, EventPayload,
+    GeometryError, HaltReason, Hooks, MoveAction, MoveClass, Path, PathError, PipelineTrace,
+    QueuedAction, RecruitAction, RecruitError, RecruitOdds, RollPair, Side, SkillGeometry,
+    SkillTactics, SpeciesTactics, Stance, TacticalState, TacticalUnit, TacticsTuning, TurnBudget,
+    TurnEndCause, UnitState, Validated,
 };
 use game_core::{
     accuracy_check, load_skills, load_species, load_type_chart, BattleOutcome, Effectiveness,
@@ -1128,10 +1128,8 @@ impl Hooks for HeadroomHooks {
 fn load_tactics_content() -> Result<TacticsContent, String> {
     let species = load_species().map_err(|e| format!("tactics content: species: {e}"))?;
     let skills = load_skills().map_err(|e| format!("tactics content: skills: {e}"))?;
-    let tactics_species =
-        load_tactics_species().map_err(|e| format!("tactics content: tactics_species: {e}"))?;
-    let kits = build_kits(&species, &skills, &tactics_species)
-        .map_err(|e| format!("tactics content: kits: {e:?}"))?;
+    let kits =
+        build_kits(&species, &skills).map_err(|e| format!("tactics content: kits: {e:?}"))?;
     let tuning = load_tactics_tuning().map_err(|e| format!("tactics content: tuning: {e:?}"))?;
     let relations = load_type_chart().map_err(|e| format!("tactics content: type chart: {e}"))?;
     let maps = load_battle_maps().map_err(|e| format!("tactics content: battle maps: {e}"))?;

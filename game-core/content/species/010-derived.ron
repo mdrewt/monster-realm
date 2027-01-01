@@ -5,6 +5,8 @@
 // (validate_evolution_fusion enforces it). They are reachable in-game only via a
 // transform of a wild-obtainable form: Flameling (1) evolves into 4 or 5; Flameling
 // (1) + Tidalin (2) fuse into 6.
+// PROVISIONAL KIT: id=6 borrows a Heavy that is not among its learnable skills (the note in
+// 000-core.ron).
 [
     (
         id: 4,
@@ -13,6 +15,7 @@
         affinity: Fire,
         learnable_skill_ids: [1, 2],
         tier: 1,
+        tactics: (movement: Nimble, role: Striker, stance: Aggressive, kit: (1, 2), signature: None, footprint: 1),
     ),
     (
         id: 5,
@@ -21,6 +24,7 @@
         affinity: Fire,
         learnable_skill_ids: [1, 2],
         tier: 1,
+        tactics: (movement: Walk, role: Striker, stance: Aggressive, kit: (1, 2), signature: None, footprint: 1),
     ),
     (
         id: 6,
@@ -29,5 +33,6 @@
         affinity: Water,
         learnable_skill_ids: [1, 3],
         tier: 1,
+        tactics: (movement: Swim, role: Support, stance: Territorial, kit: (1, 2), signature: None, footprint: 1),
     ),
 ]

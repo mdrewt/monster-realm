@@ -29,6 +29,7 @@
         affinity: Electric,
         learnable_skill_ids: [40, 41],
         tier: 1,
+        tactics: (movement: Nimble, role: Striker, stance: Aggressive, kit: (40, 41), signature: None, footprint: 1),
     ),
     // Aurelith (Light, special wall) — hp 88, defense 92 and sp_defense 92 all
     // sit under Stoneward's 90/105/100 and Tempestrix's 92/-/96 on purpose:
@@ -45,5 +46,6 @@
         affinity: Light,
         learnable_skill_ids: [42, 43, 5],
         tier: 1,
+        tactics: (movement: Fly, role: Support, stance: Territorial, kit: (42, 43), signature: None, footprint: 1),
     ),
 ]

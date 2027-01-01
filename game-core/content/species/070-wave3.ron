@@ -36,6 +36,7 @@
         affinity: Electric,
         learnable_skill_ids: [40, 41],
         tier: 0,
+        tactics: (movement: Nimble, role: Skirmisher, stance: Skittish, kit: (40, 41), signature: None, footprint: 1),
     ),
     // Aurelet (Light, SPECIAL WALL) — the mirror spread: sp_defense 66 leads
     // every base form shipped and speed 46 sits near the floor, so it trades
@@ -49,5 +50,6 @@
         affinity: Light,
         learnable_skill_ids: [42, 43],
         tier: 0,
+        tactics: (movement: Fly, role: Support, stance: Skittish, kit: (42, 43), signature: None, footprint: 1),
     ),
 ]
