@@ -34,6 +34,7 @@ import {
 import { type AccountStore, openAccountStore } from './store/sqliteAdapter.ts';
 import { createHandleCodec, type HandleCodec } from './worldHandle.ts';
 import {
+  createTicketIssuer,
   createWorldRoutes,
   createWorldTickets,
   MAX_TICKET_BODY_BYTES,
@@ -44,6 +45,7 @@ import {
   TICKET_PATH,
   TICKET_TTL_SECONDS,
   TICKET_WINDOW_SECONDS,
+  type TicketIssuer,
   WORLD_CHECK_ADDRESS_LIMIT,
   WORLD_CHECK_ADDRESS_WINDOW_SECONDS,
   WORLD_CHECK_HANDLE_LIMIT,
@@ -2920,5 +2922,156 @@ describe('a check body with a member more than its form', () => {
     expectCheckHeaders(reply);
     expect(h.state.reads).toEqual([]);
     expect(checkedOf(await checkHandle(h, handle)).handle).toBe(handle);
+  });
+});
+
+// ---- the one place a ticket is issued under the limit ----
+
+describe('createTicketIssuer', () => {
+  const now = (): number => clock;
+
+  /** An issuer over a real store, whose issue and log a test may replace. */
+  function issuerWith(over: { issue?: WorldTickets['issue']; log?: (line: string) => void } = {}): {
+    readonly issueTicket: TicketIssuer;
+    readonly tickets: WorldTickets;
+    readonly lines: string[];
+  } {
+    const lines: string[] = [];
+    const stored = createWorldTickets(openStore());
+    const tickets: WorldTickets = {
+      issue: over.issue ?? ((account, world) => stored.issue(account, world)),
+      spend: (ticket) => stored.spend(ticket),
+    };
+    const log = (line: string): void => {
+      over.log?.(line);
+      lines.push(line);
+    };
+    return { issueTicket: createTicketIssuer({ tickets, log, now }), tickets, lines };
+  }
+
+  async function expectIssued(issueTicket: TicketIssuer, sub: string, count: number) {
+    for (let i = 1; i <= count; i += 1) {
+      expect(await issueTicket(sub, NAME), `ticket ${i}`).toEqual({
+        kind: 'ticket',
+        ticket: expect.stringMatching(TICKET_TEXT),
+      });
+    }
+  }
+
+  test('answers a ticket for the account and world, and logs its one line acs-16.8', async () => {
+    const { issueTicket, tickets, lines } = issuerWith();
+    const issued = await issueTicket(SUB, NAME);
+    if (issued.kind !== 'ticket') throw new Error(`no ticket: ${issued.kind}`);
+    expect(issued.ticket).toMatch(TICKET_TEXT);
+    expect(lines).toEqual([`account-service: ticket sub=${SUB} at=${iso(T0)}`]);
+    expect(tickets.spend(issued.ticket)).toEqual({ account: SUB, world: NAME });
+  });
+
+  test('gives an account 10 tickets within 60 seconds, whatever the world acs-16.8', async () => {
+    const { issueTicket, lines } = issuerWith();
+    await expectIssued(issueTicket, SUB, 10);
+    expect(await issueTicket(SUB, OTHER_NAME)).toEqual({ kind: 'rate-limited', retryAfter: 60 });
+    clock = T0 + 59;
+    expect(await issueTicket(SUB, NAME)).toEqual({ kind: 'rate-limited', retryAfter: 1 });
+    expect(lines).toHaveLength(10);
+    await expectIssued(issueTicket, SUB2, 10);
+    clock = T0 + 60;
+    await expectIssued(issueTicket, SUB, 1);
+  });
+
+  test('a store that rejects is failed, logs the class alone and gives the hit back acs-16.8', async () => {
+    let failing = true;
+    const stored = createWorldTickets(openStore());
+    const { issueTicket, lines } = issuerWith({
+      issue: (account, world) =>
+        failing
+          ? Promise.reject(new TypeError(`cannot keep ${world}`))
+          : stored.issue(account, world),
+    });
+    for (let i = 0; i < 11; i += 1)
+      expect(await issueTicket(SUB, NAME)).toEqual({ kind: 'failed' });
+    const line = `account-service: ticket failed sub=${SUB} at=${iso(T0)} step=store error=TypeError`;
+    expect(lines).toEqual(new Array<string>(11).fill(line));
+    failing = false;
+    await expectIssued(issueTicket, SUB, 10);
+    expect((await issueTicket(SUB, NAME)).kind).toBe('rate-limited');
+  });
+
+  test('a ticket whose line cannot be written is failed and gives the hit back acs-16.8', async () => {
+    let failing = true;
+    const { issueTicket, lines } = issuerWith({
+      log: (line) => {
+        if (failing && line.startsWith('account-service: ticket sub=')) {
+          throw new RangeError(`cannot write for ${NAME}`);
+        }
+      },
+    });
+    expect(await issueTicket(SUB, NAME)).toEqual({ kind: 'failed' });
+    expect(lines).toEqual([
+      `account-service: ticket failed sub=${SUB} at=${iso(T0)} step=log error=RangeError`,
+    ]);
+    failing = false;
+    await expectIssued(issueTicket, SUB, 10);
+    expect((await issueTicket(SUB, NAME)).kind).toBe('rate-limited');
+  });
+
+  test('a log that takes no line at all still answers failed acs-16.8', async () => {
+    const { issueTicket } = issuerWith({
+      log: () => {
+        throw new Error('the log cannot be written');
+      },
+    });
+    expect(await issueTicket(SUB, NAME)).toEqual({ kind: 'failed' });
+  });
+
+  /** Two servers of `createWorldRoutes` over one store and one login key; asks one for a ticket. */
+  async function twoRoutes(shared: boolean): Promise<(server: 0 | 1) => Promise<Reply>> {
+    const login = generateSigningKey();
+    const tickets = createWorldTickets(openStore());
+    const log = (): void => undefined;
+    const issueTicket = createTicketIssuer({ tickets, log, now });
+    const ports: number[] = [];
+    for (let i = 0; i < 2; i += 1) {
+      const route = createWorldRoutes({
+        issuer: ISSUER,
+        loginKeys: { keys: [login] },
+        tickets,
+        handles: createHandleCodec({ keys: [generateHandleKey()] }),
+        account: () => Promise.resolve(undefined),
+        sourceAddress: () => ADDRESS,
+        log,
+        now,
+        ...(shared ? { issueTicket } : {}),
+      });
+      const server = createServer((req, res) => {
+        if (!route(req, res)) res.writeHead(418).end();
+      });
+      servers.push(server);
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', () => {
+          resolve();
+        });
+      });
+      ports.push((server.address() as AddressInfo).port);
+    }
+    const token = forge({ alg: 'ES256', kid: login.kid }, claims(), es(login));
+    return (server) => send(ports[server]!, ticketCall(token));
+  }
+
+  test('two routes given one issuer share one limit acs-16.8', async () => {
+    const ask = await twoRoutes(true);
+    for (let i = 0; i < 6; i += 1) ticketOf(await ask(0));
+    for (let i = 0; i < 4; i += 1) ticketOf(await ask(1));
+    expectError(await ask(0), 429);
+    expectError(await ask(1), 429);
+  });
+
+  test('routes given no issuer each keep a limit of their own acs-16.8', async () => {
+    const ask = await twoRoutes(false);
+    for (let i = 0; i < 10; i += 1) ticketOf(await ask(0));
+    expectError(await ask(0), 429);
+    for (let i = 0; i < 10; i += 1) ticketOf(await ask(1));
+    expectError(await ask(1), 429);
   });
 });

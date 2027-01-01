@@ -33,6 +33,12 @@ Commands marked **destructive** stop the service or replace data. Read the whole
   passes the client's `Host` on, and proxies to its own profile's account service; the service
   also answers only its issuer's host, and that one route under the check names (`421`
   otherwise).
+- **The browser bind.** A reverse proxy in front must pass `/bind`, `/bind/...` and the `Origin`
+  and `Cookie` headers unchanged. A flood of binds shows as `429` or `503` pages on `/bind`; the
+  game's sign-in is unaffected. A failure of the service there logs
+  `account-service: bind failed at=... error=...`. The name rule's two snapshots (public suffixes,
+  special-purpose address blocks) are refreshed with a release, by the steps in
+  [`../account-service.md`](../account-service.md) (Design, "The browser bind").
 - **The source address.** Caddy writes the address it takes a request to come from into
   `X-Forwarded-For`, replacing whatever the client sent there. The account container believes
   that header only from the private ranges a compose network is made from

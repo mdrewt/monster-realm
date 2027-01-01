@@ -1,6 +1,17 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, test } from 'vitest';
-import { endedPage, notOwnedPage, PAGE_HEADERS, signInPage, unavailablePage } from './pages.ts';
+import {
+  BIND_PAGE_HEADERS,
+  type BindRefusal,
+  bindConsentPage,
+  bindEndedPage,
+  bindRefusedPage,
+  endedPage,
+  notOwnedPage,
+  PAGE_HEADERS,
+  signInPage,
+  unavailablePage,
+} from './pages.ts';
 
 const ACTION = '/interaction/AbCdEfGh0123456789_-';
 const NOTICES = ['refused', 'locked', 'busy'] as const;
@@ -592,5 +603,134 @@ describe('unavailablePage', () => {
       expect(hashes.some((hash) => allowed.has(hash))).toBe(true);
     }
     for (const element of elements(html)) expect(element.attrs.has('style')).toBe(false);
+  });
+});
+
+const BIND_CONSENT = {
+  action: '/bind/AbCdEfGh0123456789_-/consent',
+  address: 'friends.example.com:8443',
+  database: 'world-1',
+};
+const BIND_REFUSALS: readonly BindRefusal[] = ['address', 'origin', 'request', 'busy', 'failed'];
+
+/** What a player reads on the page. */
+function visibleText(html: string): string {
+  const body = html.slice(html.indexOf('<body>'));
+  return decode(body.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ');
+}
+
+function expectStyleAdmitted(html: string): void {
+  const allowed = cspDirectives().get('style-src') ?? [];
+  const styles = [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)];
+  expect(styles).toHaveLength(1);
+  const hash = createHash('sha256').update(styles[0]![1]!, 'utf8').digest('base64');
+  expect(allowed).toContain(`'sha256-${hash}'`);
+  for (const element of elements(html)) expect(element.attrs.has('style')).toBe(false);
+}
+
+/** A whole document that loads nothing and leads nowhere. */
+function expectSelfContained(html: string): void {
+  expect(html).toMatch(/^\s*<!doctype html>/i);
+  expect(html).toMatch(/<title>[^<]*\S[^<]*<\/title>/i);
+  expect(html).toMatch(/<\/html>\s*$/i);
+  expect(html).not.toMatch(/<script/i);
+  expect(html).not.toMatch(/javascript:/i);
+  expect(html).not.toMatch(/https?:/i);
+  for (const element of elements(html)) {
+    expect(['a', 'iframe', 'img', 'link']).not.toContain(element.name);
+    for (const [attr] of element.attrs) {
+      expect(attr.startsWith('on'), `<${element.name} ${attr}>`).toBe(false);
+      expect(['href', 'src', 'srcset', 'formaction']).not.toContain(attr);
+    }
+  }
+}
+
+describe('the pages of a bind', () => {
+  test('their headers are those of every page and an opener policy acs-16.1', () => {
+    expect(BIND_PAGE_HEADERS).toEqual({
+      ...PAGE_HEADERS,
+      'cross-origin-opener-policy': 'same-origin',
+    });
+  });
+
+  test('the consent shows the address and the database acs-16.3', () => {
+    const text = visibleText(bindConsentPage(BIND_CONSENT));
+    expect(text).toContain(BIND_CONSENT.address);
+    expect(text).toContain(BIND_CONSENT.database);
+  });
+
+  test('the consent says what the server learns acs-16.3', () => {
+    const text = visibleText(bindConsentPage(BIND_CONSENT));
+    expect(text).toMatch(/account/i);
+    expect(text).toMatch(/own/i);
+  });
+
+  test('the consent has one form, whose only fields are its two answers acs-16.3', () => {
+    const html = bindConsentPage(BIND_CONSENT);
+    expect(elements(html, 'form')).toHaveLength(1);
+    const form = formOf(html);
+    expect(form.attrs.get('method')?.toLowerCase()).toBe('post');
+    expect(decode(form.attrs.get('action') ?? '')).toBe(BIND_CONSENT.action);
+    const named = elements(form.body).filter((element) => element.attrs.has('name'));
+    expect(named.map((element) => element.attrs.get('name'))).toEqual(['answer', 'answer']);
+    expect(named.map((element) => element.attrs.get('value')).sort()).toEqual([
+      'cancel',
+      'continue',
+    ]);
+    for (const control of named) {
+      expect(control.name).toBe('button');
+      expect(control.attrs.get('type') ?? 'submit').toBe('submit');
+    }
+  });
+
+  test.each([
+    'address',
+    'database',
+    'action',
+  ] as const)('a hostile %s stays text on the consent acs-16.3', (field) => {
+    const hostile = `x"'><script>alert(1)</script>&amp;<b onclick='y'>`;
+    const html = bindConsentPage({ ...BIND_CONSENT, [field]: hostile });
+    const plain = bindConsentPage({ ...BIND_CONSENT, [field]: 'PLAINPLAIN' });
+    expect(html).not.toContain(hostile);
+    expect(elements(html).map((element) => element.name)).toEqual(
+      elements(plain).map((element) => element.name),
+    );
+    expectSelfContained(html);
+    const shown =
+      field === 'action' ? decode(formOf(html).attrs.get('action') ?? '') : visibleText(html);
+    expect(shown).toContain(hostile);
+  });
+
+  test('the consent loads nothing, links nowhere and has the admitted style acs-16.3', () => {
+    const html = bindConsentPage(BIND_CONSENT);
+    expectSelfContained(html);
+    expectStyleAdmitted(html);
+  });
+
+  test('each refusal has a page unlike every other page of the service acs-16.1', () => {
+    const pages = [
+      ...BIND_REFUSALS.map((reason) => bindRefusedPage(reason)),
+      bindEndedPage(),
+      endedPage(),
+      notOwnedPage(),
+      unavailablePage(),
+    ];
+    expect(new Set(pages).size).toBe(9);
+  });
+
+  test.each(
+    BIND_REFUSALS,
+  )('the page for the %s refusal has no form, link or script, and the admitted style acs-16.1', (reason) => {
+    const html = bindRefusedPage(reason);
+    expect(elements(html, 'form')).toHaveLength(0);
+    expectSelfContained(html);
+    expectStyleAdmitted(html);
+  });
+
+  test('the page of an ended bind has no form, link or script, and the admitted style acs-16.1', () => {
+    const html = bindEndedPage();
+    expect(elements(html, 'form')).toHaveLength(0);
+    expectSelfContained(html);
+    expectStyleAdmitted(html);
   });
 });

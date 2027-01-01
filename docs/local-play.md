@@ -1595,7 +1595,7 @@ door by the shell; a public name or address for a host behind a router; closing 
 identity's connections when its admission is withdrawn (changing the password removes nobody); in
 the app, a certificate from a certificate authority (the standalone server serves one its host gives
 it as files, or obtains one over ACME for a domain or a public IPv4 address: `docs/hosting.md`); a
-browser's bind.
+page's half of a browser's bind.
 
 **Run:** opening, joining and closing against the Electron app on Linux
 (`desktop/e2e/friends.spec.ts`).
@@ -3501,8 +3501,8 @@ own software authenticated it:
   account's login token, which the official server accepts, must never reach it. It never signs
   in and never names the server: it sends the browser to the account service, which returns an
   attestation for the address it sends the browser back to ("A browser binds a friends server it
-  reached by address"). That flow is designed and not built; until it is, such a page tells the
-  player to bind from the desktop app.
+  reached by address"). The account service's half of that flow is built, with a ticket; no page
+  starts it, and until one does, such a page tells the player to bind from the desktop app.
 - _Before the shell exists._ The only target a build can bind is a `local` one whose shell document
   carries a fingerprint. That optional field is therefore needed by the first slice that binds;
   the pin that enforces it for a `private` target is built. A development world's fingerprint is
@@ -3718,16 +3718,21 @@ attestation, when that page may be a hostile host's own code and must never hold
 (g) what names a server a browser reached by a bare IP address. Of this, the standalone server's
 half is built: it obtains a certificate for a domain or a public IPv4 address over ACME and lists
 the `dns:` or `ip:` name while it holds one (`desktop/electron/src/acme.ts`, `docs/hosting.md`).
-The bind is not: the account service has no bind route, the client no bind flow, the gate no
-`/bind-return`, and its door relays no bind. The module takes no bind either: it holds the world's
-names (`server-module/src/world_binding.rs`) and no reducer that takes an attestation, so where the
-passages below speak of the module's bind they record the design. The one rule the design wants
-from it, refusing a second account for a bound identity, is the lpw-23 row of the last table.
+Of the bind, the account service's half is built (`POST /bind`, its sign-in and consent pages and
+`POST /bind/redeem`; `docs/account-service.md`): it takes no nonce and redeems the code for a
+ticket, made at the redemption, not an attestation; an account that does not own the game gets the
+not-owned page instead of the consent; and the account is not read again after the sign-in. The
+passages below record the design with the attestation. No page starts a bind: the client has no
+bind flow, the gate no `/bind-return`, and its door relays no bind. The module takes no bind either:
+it holds the world's names (`server-module/src/world_binding.rs`) and no reducer that takes an
+attestation, so where the passages below speak of the module's bind they record the design. The one
+rule the design wants from it, refusing a second account for a bound identity, is the lpw-23 row of
+the last table.
 
 | Fork                                      | Chosen                                                                                                                                                                                                                                                                   | Rejected                                                                                                                                                                                                                                         | Proved by                                                                                                                                                                                                                                              |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| (f) A page a gate serves                  | F6: the page sends the browser to the account service's own origin; the player signs in and consents there; the service redirects back with a one-use code, and the page redeems it for an attestation whose `aud` the service derived from the address it redirected to | F1: the redirect carries the attestation itself. F5: a window on the account service's origin posts it back. F3: the page signs in with a token scoped to its origin. F2: the page signs in and calls `/attest`. F4: approval on a second device | `account-service/src/bind.test.ts`, `account-service/src/bindName.test.ts`, `client/src/net/attestation.test.ts` and `client/e2e/browser-bind.spec.ts`, none of them built                                                                              |
-| (g) A server reached by a bare IP address | G1: a publicly trusted certificate for the address, issued for the world's own key; the name is `ip:<address>:<port>/<db>`                                                                                                                                               | G4b: a public address named under the world's self-signed certificate. G2: a DNS name we issue for the server's key. G5: desktop only. G4: any address under any certificate. G3: the account service connects and names the key it saw          | `desktop/electron/src/acme.test.ts` and `desktop/e2e/acme.spec.ts`; the name vectors of `account-service/src/bindName.test.ts`, which is not built                                                                                                     |
+| (f) A page a gate serves                  | F6: the page sends the browser to the account service's own origin; the player signs in and consents there; the service redirects back with a one-use code, and the page redeems it for an attestation whose `aud` the service derived from the address it redirected to | F1: the redirect carries the attestation itself. F5: a window on the account service's origin posts it back. F3: the page signs in with a token scoped to its origin. F2: the page signs in and calls `/attest`. F4: approval on a second device | `account-service/src/bind.test.ts`, `bind.redeem.test.ts` and `bindName.test.ts`; `client/src/net/attestation.test.ts` and `client/e2e/browser-bind.spec.ts`, neither built                                                                             |
+| (g) A server reached by a bare IP address | G1: a publicly trusted certificate for the address, issued for the world's own key; the name is `ip:<address>:<port>/<db>`                                                                                                                                               | G4b: a public address named under the world's self-signed certificate. G2: a DNS name we issue for the server's key. G5: desktop only. G4: any address under any certificate. G3: the account service connects and names the key it saw          | `desktop/electron/src/acme.test.ts` and `desktop/e2e/acme.spec.ts`; `account-service/src/bindName.test.ts` over `bindName.vectors.json`                                                                                                                |
 
 | The server                                                                                                             | How the joiner obtains an attestation                                                                                                                                                                          | The attestation's `aud`                                       | What authenticated it                                                                                                                                                                                                                                                                      |
 | ---------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -3760,15 +3765,17 @@ world.
    `db`, `nonce` and `challenge` (the SHA-256 of the verifier). Waiting for the press is the
    honest page's rule: a hostile page can post without one, and gains a sign-in the player sees.
 3. _The checks._ The service refuses a request that fails any row of the table below, on a page of
-   its own, and redirects nowhere.
-4. _The sign-in._ The service keeps the four values in a signed, `HttpOnly`, host-only,
+   its own, and redirects nowhere. Where the browser says how the request was made
+   (`Sec-Fetch-Mode`, `Sec-Fetch-Dest`), the start takes only a top-level navigation.
+4. _The sign-in._ The service keeps the posted values in a signed, `HttpOnly`, host-only,
    `SameSite=Lax` cookie named for this one bind, so two binds in one browser do not overwrite
    each other, and runs its profile's sign-in step on its own origin: email and password on the
-   dev profiles, which is built, and Steam's OpenID in production, which acs-10 builds. It issues
+   dev profiles, and Steam's OpenID where Steam is configured. It issues
    no ID token, authorization code or refresh token to anyone, and starts no session: the cookie
-   admits to nothing but this bind. Starting a bind counts against a cap of its own, so a flood of
-   binds does not stop sign-ins to the official server. Like the sign-in cap it is not per network
-   address, so a flood does stop every browser bind for as long as it lasts.
+   admits to nothing but this bind. Starting a bind counts against caps of its own, apart from the
+   sign-in's (600 per source address and 20,000 in all per 600 s), so a flood of binds does not
+   stop sign-ins to the official server. A flood from enough addresses to fill the cap for all does
+   stop every browser bind for as long as it lasts.
 5. _The consent._ After every sign-in, for an account that owns the game and for one that does
    not, the service shows the server's address exactly as the name will carry it (the host in its
    ASCII form, the port) and the database, says that the server's host will learn the account's id
@@ -3806,11 +3813,11 @@ Every page of the route sends what the sign-in pages send (`frame-ancestors 'non
 | `POST` with a form body; a `GET` is refused                                                                                                                                                                                                                                                                   | The server's address in a URL, and so in a proxy's log, the history or a `Referer`                                                                                                                               |
 | `return` is `https:` and is already the URL parser's own serialization of its origin                                                                                                                                                                                                                          | User-info, a path, a query, a fragment, upper case, a written default port and every second spelling of an address (the measurement below)                                                                       |
 | The `Origin` header the browser put on the post equals `return`; `null` is refused                                                                                                                                                                                                                            | A page starting a bind that returns anywhere but to itself: in a browser, the address on the consent page is the address of the page the player just left                                                        |
-| A domain has no trailing dot, labels of letters, digits and inner hyphens, and at least one label below a suffix of the public suffix list's ICANN section; the list's default rule is not applied                                                                                                            | A single-label name, a made-up suffix (`server.lan`), a special-use name (`.local`, `.internal`, `.test`, `.onion`, `home.arpa`): names that repeat on every network and that no certificate authority certifies |
+| A domain has no trailing dot, labels of letters, digits and inner hyphens of at most 63, at most 253 characters in all, and at least one label below a suffix of the public suffix list's ICANN section (the name a wildcard rule stands under is a suffix too); nothing under `arpa` or `onion`; the list's default rule is not applied                                                                                                | A single-label name, a made-up suffix (`server.lan`), a special-use name (`.local`, `.internal`, `.test`, `.onion`, `home.arpa`): names that repeat on every network and that no certificate authority certifies |
 | An IP address is IPv4 outside the special-purpose blocks, or IPv6 inside `2000::/3` and outside them, and is not IPv4-mapped; the port is not 0                                                                                                                                                               | A private, loopback, link-local or shared address, and a second name for an IPv4 address                                                                                                                         |
-| `db` matches `[A-Za-z0-9_-]+` and the name is at most 512 characters; `nonce` is 1 to 128 visible ASCII characters; `challenge` is 43 characters of `[A-Za-z0-9_-]`                                                                                                                                           | A name the module's own bound refuses; anything but opaque, bounded text in the attestation                                                                                                                      |
+| `db` matches `[A-Za-z0-9_-]+` and the name is at most 512 characters; `challenge` is 43 characters of `[A-Za-z0-9_-]`; the form holds `return`, `db` and `challenge`, each once, and no other field                                                                                                        | A name the module's own bound refuses; anything but opaque, bounded text in the bind                                                                                                                             |
 | No redirect before Continue or Cancel                                                                                                                                                                                                                                                                         | The service as a redirector to addresses nobody approved, and a site learning, without the player's consent, that a visitor has an account or whether it owns the game                                           |
-| The four values ride in the bind's cookie until the consent. From the consent to the redemption, a minute at most, the attestation waits in memory with its challenge and return address; the id of a spent bind stays in memory until its cookie expires. None of it reaches the database, a log or a backup | A record of which server an account joined                                                                                                                                                                       |
+| The three values ride in the bind's cookie until the consent. From the consent to the redemption, a minute at most, the account, name, return address and challenge wait in memory; that a bind is spent, and the account a Steam reply signed in, stay there until the bind's expiry; a timer drops each. No log holds the address or database, and the database gets only the ticket's record, made at the redemption | A record of which server an account joined                                                                                                                                                                       |
 
 The `local-dev` profile alone also takes a loopback `return`, the three spellings the `set-client`
 command takes for a redirect address: `http://localhost:<port>` is signed as
@@ -3964,16 +3971,14 @@ such a request (F1 then wins on burden); or if Steam's pages are shown to keep a
 bind before every connection is required (F5's kept page then counts for more, though it still
 cannot send `Cross-Origin-Opener-Policy`).
 
-**Proved by.** None of these tests exists; each is named for the work that builds it.
-`account-service/src/bindName.test.ts`: the name for every row of a table of return addresses,
-held in the repository once and read by the client's tests too, the 74 measured here among them
-(the one whose label is not valid Punycode included, signed as measured).
-`account-service/src/bind.test.ts`: each refusal of the table above alone; a whole bind, in which
-no response, header, cookie or redirect holds a token that verifies under a login key; the
-attestation's claims are `/attest`'s with the derived `aud`; a code redeems once, only with its
-verifier and from its origin; nothing reaches the server before Continue or Cancel; no log line
-and no stored record holds a return address, a database, a nonce or a challenge.
-`client/src/net/attestation.test.ts`: the page starts a bind only from a press, toward its own
+**Proved by.** The account service's tests exist; the two client ones do not, and each is named
+for the work that builds it. `account-service/src/bindName.test.ts`: the name for every row of
+`account-service/src/bindName.vectors.json` (192 rows, read by `client/src/net/worldTicket.test.ts`
+too; a label that is not valid Punycode is signed). `account-service/src/bind.test.ts`: the start,
+the pages and the consent. `account-service/src/bind.redeem.test.ts`: a code redeems once, only
+with its verifier and from its origin, under the account's ticket limit, and what a bind logs and
+stores. `account-service/src/server.test.ts`: the bind through the running service, which issues no
+login. `client/src/net/attestation.test.ts`: the page starts a bind only from a press, toward its own
 origin, with a fresh identity when the stored one is unbound; it presents no attestation whose
 `sub` differs from its binding's; it makes no request to the account service but the redemption.
 `client/e2e/browser-bind.spec.ts`: in a real browser, against the `local-dev` account service and
@@ -4075,10 +4080,10 @@ are exactly those the server holds an unexpired certificate for; a refused renew
 each remove the name; a restart issues nothing; an address outside the ranges a certificate
 authority certifies is refused before any order. Built for http-01 on port 80 alone, not
 tls-alpn-01 on 443, and not for an IPv6 address, which the command refuses: its listener binds
-IPv4, and its gate answers to no IPv6 address. The test that does not exist yet:
-`account-service/src/bindName.test.ts`, to hold the spelling of an address name and the refusal
-of every address outside the globally reachable ranges. The module takes no attestation; it holds
-the name a ticket was issued for to the world's names byte for byte, whatever its form.
+IPv4, and its gate answers to no IPv6 address. `account-service/src/bindName.test.ts` and its
+table `bindName.vectors.json` hold the spelling of an address name and the refusal of addresses
+outside the globally reachable ranges. The module takes no attestation; it holds the name a ticket
+was issued for to the world's names byte for byte, whatever its form.
 
 #### What a joiner is shown at a server whose address has no publicly trusted certificate
 
@@ -4158,8 +4163,8 @@ client's bind flow (asking for an attestation, `client/src/net/attestation.ts`, 
 message for a bind), the shell and gate halves beyond the certificate, the pin, the
 shell's naming of its world and opening a world to friends, the development recipe that writes a
 world's names,
-the run over two real hosts, and everything of a browser's bind (the account service's bind route,
-the page's half). On a `world` build no account exists, so `delete_account` and
+the run over two real hosts, and the page's half of a browser's bind (the account service's half
+is built). On a `world` build no account exists, so `delete_account` and
 `request_data_export` cannot be reached by a bound player there; the host owns that data and
 deletes rows over SQL or drops an identity's account with `drop_world_binding`, and a player erases their own link with `unbind_world_account`, which also erases the character their identity owns there (and is refused during a battle or a trade). The audience-scoped fallback
 (tokens from the account issuer addressed to one server, with the official module's audience
@@ -5386,7 +5391,7 @@ argument a WebSocket call carries; an Ed25519 key in any key service, and a JOSE
 either `alg` name (read, not tried); the access design of section 3 beyond the module half of fork (a), which is measured above (its gate half and forks (b), (c) and (e) are unmeasured);
 what a row filter costs a subscription; a host version other than 2.11.0 on an access measurement
 that §3 does not mark as measured again on 2.16.1; whether the ownership features leave the schema and the generated bindings
-unchanged; and, of a browser's bind, anything end to end (no part of it is built), any browser but
+unchanged; and, of a browser's bind, anything end to end (no page starts one), any browser but
 Chromium, an ACME order for an IP address at a public certificate authority (the standalone
 server's is run against Pebble), what Steam's sign-in pages do with an opener, and when
 a browser drops a service worker whose script has stopped answering.

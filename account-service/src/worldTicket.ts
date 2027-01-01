@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { createLocalJWKSet, type JWTPayload, jwtVerify } from 'jose';
+import { createLocalJWKSet, jwtVerify } from 'jose';
 import type { Account } from './interactions/router.ts';
 import type { SigningKeys } from './keys.ts';
 import { addressLimitKey, createRateLimiter, type RateLimiter } from './rateLimit.ts';
@@ -94,24 +94,76 @@ export function worldCheckHosts(issuer: string): readonly string[] {
   return [host, `ipv4.${host}`, `ipv6.${host}`];
 }
 
-/** Who a valid bearer ID token names, and the claims it carries. */
-export interface IdTokenHolder {
-  readonly sub: string;
-  readonly claims: JWTPayload;
+/** What asking for a ticket gives. */
+export type TicketIssue =
+  | { readonly kind: 'ticket'; readonly ticket: string }
+  /** The account is at its limit; `retryAfter` is the whole seconds, at least 1, until it has room. */
+  | { readonly kind: 'rate-limited'; readonly retryAfter: number }
+  /** The service failed; the request does not count against the account. */
+  | { readonly kind: 'failed' };
+
+/** Issues a ticket for `account` to join the world named `world`, under the account's limit. */
+export type TicketIssuer = (account: string, world: string) => Promise<TicketIssue>;
+
+/**
+ * Builds the one way a ticket is handed out, whichever route asks: an account gets at most
+ * `TICKET_LIMIT` within any `TICKET_WINDOW_SECONDS`, counted here, so routes that share an issuer
+ * share the limit. One line is logged per ticket, with the account and the time, before the
+ * ticket is returned: a ticket that cannot be logged is not handed out. A failure of the store or
+ * of the log gives the account its place back and logs one line that names the step and the
+ * error's class.
+ */
+export function createTicketIssuer(options: {
+  readonly tickets: WorldTickets;
+  /** Receives every line. */
+  readonly log: (line: string) => void;
+  /** Whole epoch seconds; default the system clock. */
+  readonly now?: () => number;
+}): TicketIssuer {
+  const { tickets, log } = options;
+  const now = options.now ?? (() => Math.floor(Date.now() / 1000));
+  const limit = createRateLimiter({
+    limit: TICKET_LIMIT,
+    windowSeconds: TICKET_WINDOW_SECONDS,
+    now,
+  });
+  return async (account, world) => {
+    if (!limit.take(account)) {
+      return { kind: 'rate-limited', retryAfter: Math.max(1, limit.retryAfter(account)) };
+    }
+    const at = new Date(now() * 1000).toISOString();
+    let step = 'store';
+    try {
+      const ticket = await tickets.issue(account, world);
+      step = 'log';
+      log(`account-service: ticket sub=${account} at=${at}`);
+      return { kind: 'ticket', ticket };
+    } catch (error) {
+      limit.giveBack(account);
+      try {
+        log(
+          `account-service: ticket failed sub=${account} at=${at} step=${step} error=${errorClass(error)}`,
+        );
+      } catch {
+        // a log that cannot be written changes nothing about the answer
+      }
+      return { kind: 'failed' };
+    }
+  };
 }
 
 const BEARER = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i;
 
 /**
- * Builds the check of an `Authorization` header: the holder of a bearer ID token that a login key
+ * Builds the check of an `Authorization` header: the `sub` of a bearer ID token that a login key
  * signed with ES256, from this issuer, unexpired at `now`, with a bounded visible-ASCII `sub` and
  * an `aud`; undefined for anything else.
  */
-export function createIdTokenCheck(options: {
+function createIdTokenCheck(options: {
   readonly issuer: string;
   readonly loginKeys: SigningKeys;
   readonly now: () => number;
-}): (authorization: string | undefined) => Promise<IdTokenHolder | undefined> {
+}): (authorization: string | undefined) => Promise<string | undefined> {
   const { issuer, now } = options;
   const loginKeys = createLocalJWKSet({
     keys: options.loginKeys.keys.map(({ kty, crv, alg, use, kid, x, y }) => ({
@@ -137,7 +189,7 @@ export function createIdTokenCheck(options: {
       });
       const { sub, aud } = payload;
       if (!isVisibleAscii(sub, MAX_SUBJECT_LENGTH) || typeof aud !== 'string') return undefined;
-      return { sub, claims: payload };
+      return sub;
     } catch {
       return undefined;
     }
@@ -150,6 +202,11 @@ export interface WorldRoutesOptions {
   /** The login keys: a bearer token must verify under the public half of one of them. */
   readonly loginKeys: SigningKeys;
   readonly tickets: WorldTickets;
+  /**
+   * Hands out the tickets of `POST /ticket`. Default: an issuer of this handler's own, over
+   * `tickets`; a caller that serves another route to a ticket gives both the same one.
+   */
+  readonly issueTicket?: TicketIssuer;
   readonly handles: HandleCodec;
   /** The account behind a subject, read for every check; undefined when there is none. */
   readonly account: (sub: string) => Promise<Account | undefined>;
@@ -242,11 +299,7 @@ export function createWorldRoutes(
   const checkHosts: ReadonlySet<string> = new Set(worldCheckHosts(issuer));
   const now = options.now ?? (() => Math.floor(Date.now() / 1000));
   const idToken = createIdTokenCheck({ issuer, loginKeys: options.loginKeys, now });
-  const ticketLimit = createRateLimiter({
-    limit: TICKET_LIMIT,
-    windowSeconds: TICKET_WINDOW_SECONDS,
-    now,
-  });
+  const issueTicket = options.issueTicket ?? createTicketIssuer({ tickets, log, now });
   const addressLimit = createRateLimiter({
     limit: WORLD_CHECK_ADDRESS_LIMIT,
     windowSeconds: WORLD_CHECK_ADDRESS_WINDOW_SECONDS,
@@ -289,8 +342,8 @@ export function createWorldRoutes(
       refuse(405, 'method_not_allowed', { allow: 'POST, OPTIONS', ...UNREAD });
       return;
     }
-    const holder = await idToken(req.headers.authorization);
-    if (holder === undefined) {
+    const account = await idToken(req.headers.authorization);
+    if (account === undefined) {
       refuse(401, 'invalid_token', { 'www-authenticate': 'Bearer', ...UNREAD });
       return;
     }
@@ -310,29 +363,18 @@ export function createWorldRoutes(
       return;
     }
 
-    const { sub } = holder;
-    if (!ticketLimit.take(sub)) {
-      refuse(429, 'rate_limited', retryAfter(ticketLimit, sub));
-      return;
+    const issued = await issueTicket(account, world);
+    switch (issued.kind) {
+      case 'ticket':
+        sendJson(res, 200, { ticket: issued.ticket }, TICKET_HEADERS);
+        return;
+      case 'rate-limited':
+        refuse(429, 'rate_limited', { 'retry-after': String(issued.retryAfter) });
+        return;
+      case 'failed':
+        refuse(500, 'server_error');
+        return;
     }
-    const at = time();
-    let step = 'store';
-    let ticket: string;
-    try {
-      ticket = await tickets.issue(sub, world);
-      // Logged before it is sent: a ticket that cannot be logged is not handed out.
-      step = 'log';
-      log(`account-service: ticket sub=${sub} at=${at}`);
-    } catch (error) {
-      // The service failed, not the caller: this request does not count against the account.
-      ticketLimit.giveBack(sub);
-      logFailure(
-        `account-service: ticket failed sub=${sub} at=${at} step=${step} error=${errorClass(error)}`,
-      );
-      refuse(500, 'server_error');
-      return;
-    }
-    sendJson(res, 200, { ticket }, TICKET_HEADERS);
   };
 
   const answerCheck = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -489,7 +531,7 @@ function parseObject(body: string): Record<string, unknown> | undefined {
 }
 
 /** Whether `value` is a string of 1 to `max` characters of visible ASCII (`0x21` to `0x7E`). */
-export function isVisibleAscii(value: unknown, max: number): value is string {
+function isVisibleAscii(value: unknown, max: number): value is string {
   return typeof value === 'string' && value.length <= max && VISIBLE_ASCII.test(value);
 }
 
@@ -543,12 +585,7 @@ export function errorClass(error: unknown): string {
 }
 
 /** Sends `body` as JSON under exactly `headers` and the two that describe it. */
-export function sendJson(
-  res: ServerResponse,
-  status: number,
-  body: object,
-  headers: Headers,
-): void {
+function sendJson(res: ServerResponse, status: number, body: object, headers: Headers): void {
   const text = JSON.stringify(body);
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',

@@ -18,15 +18,21 @@ import { createServer, type IncomingHttpHeaders, request } from 'node:http';
 import { type AddressInfo, connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { createLocalJWKSet, type JSONWebKeySet, jwtVerify } from 'jose';
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { type SteamStub, startSteamStub } from '../test-util/steamStub.ts';
 import { ID_TOKEN_CLAIMS } from './claims.ts';
 import { ConfigError, HOSTED_DEV_ISSUER } from './config.ts';
 import { denyList, steamAccounts } from './denyList.ts';
 import { PASSWORD_FAILURE_LIMIT } from './interactions/devPassword.ts';
-import { notOwnedPage, signInPage } from './interactions/pages.ts';
+import {
+  bindConsentPage,
+  bindRefusedPage,
+  notOwnedPage,
+  signInPage,
+} from './interactions/pages.ts';
 import { generateHandleKey, generateSigningKey, HANDLE_KEY_FILE_NAME } from './keys.ts';
 import { MAX_PENDING_SIGN_INS_PER_ADDRESS } from './provider.ts';
 import { type RunningServer, startServer, steamEntitlement } from './server.ts';
@@ -3296,5 +3302,706 @@ describe('the source address startServer gives the sign-in on a local-dev server
     const control = await formSignIn(port, forwardedFor('198.51.100.4'));
     const signedIn = await control(otherEmail, passwords[1]!);
     expect(signedIn.status, signedIn.body).toBe(303);
+  });
+});
+
+// ---- the browser bind, served by startServer ----
+
+const FORM_TYPE = 'application/x-www-form-urlencoded';
+const BIND_DATABASE = 'zq9-world_7';
+// Below the ports a system hands out, so it is never the port of a server of the test.
+const BIND_RETURN = 'http://127.0.0.1:18431';
+const BIND_NAME = `ip:127.0.0.1:18431/${BIND_DATABASE}`;
+const LOOPBACK_RETURNS = ['http://localhost:3000', 'http://127.0.0.1:3000', 'http://[::1]:3000'];
+const LOGIN_MODELS = [
+  'Session',
+  'Grant',
+  'AuthorizationCode',
+  'RefreshToken',
+  'AccessToken',
+  'Interaction',
+];
+
+interface BindAccount {
+  readonly email: string;
+  readonly password: string;
+  readonly sub: string;
+}
+
+interface BindService {
+  readonly port: number;
+  readonly origin: string;
+  readonly dataDir: string;
+  readonly accounts: readonly BindAccount[];
+}
+
+interface OpenBind {
+  readonly browse: ReturnType<typeof hostBrowser>;
+  /** Every answer the bind's browser got, in order. */
+  readonly replies: FlowReply[];
+  readonly verifier: string;
+  readonly challenge: string;
+  readonly id: string;
+  /** `/bind/<id>`. */
+  readonly path: string;
+}
+
+/** A server of `profile` without Steam, the game's client, and one account per flag list. */
+async function bindService(
+  options: {
+    readonly profile?: DevProfile;
+    readonly lines?: string[];
+    readonly accounts?: ReadonlyArray<readonly string[]>;
+  } = {},
+): Promise<BindService> {
+  const profile = options.profile ?? 'local-dev';
+  const dataDir = join(root, 'bind');
+  if (profile === 'hosted-dev') devKeyFiles(dataDir, profile);
+  const env: Env = { MR_ACCOUNT_PROFILE: profile, MR_ACCOUNT_DATA_DIR: dataDir };
+  await admin(env, ['set-client', CLIENT_ID, REDIRECT_URI]);
+  const accounts: BindAccount[] = [];
+  for (const flags of options.accounts ?? [[]]) {
+    const email = `binds.${accounts.length}@example.com`;
+    const made = await admin(env, ['create-account', email, ...flags]);
+    accounts.push({ email, password: made.get('password')!, sub: made.get('sub')! });
+  }
+  const server = await start({ ...env, MR_ACCOUNT_PORT: '0' }, options.lines);
+  return { port: portOf(server.url), origin: DEV_ORIGINS[profile], dataDir, accounts };
+}
+
+function bindSecret(): { verifier: string; challenge: string } {
+  const verifier = randomBytes(32).toString('base64url');
+  return { verifier, challenge: createHash('sha256').update(verifier).digest('base64url') };
+}
+
+function bindForm(returnAddress: string, challenge: string, db = BIND_DATABASE): string {
+  return new URLSearchParams({ return: returnAddress, db, challenge }).toString();
+}
+
+/** The form post a server's page at `returnAddress` makes, from no browser in particular. */
+function postBind(
+  port: number,
+  returnAddress: string,
+  headers: Record<string, string> = {},
+  form = bindForm(returnAddress, bindSecret().challenge),
+): Promise<FlowReply> {
+  return flowSend(
+    port,
+    'POST',
+    '/bind',
+    { host: LOCAL_HOST_HEADER, origin: returnAddress, 'content-type': FORM_TYPE, ...headers },
+    form,
+  );
+}
+
+/** The path `/bind/<id>` an accepted start sends the browser to, on the service itself. */
+function bindPathIn(reply: FlowReply, origin: string, name = ''): string {
+  expect(reply.status, `${name} ${reply.body}`).toBe(303);
+  const to = new URL(String(reply.headers.location), origin);
+  expect(to.href, name).toBe(`${origin}${to.pathname}`);
+  expect(to.pathname, name).toMatch(/^\/bind\/[A-Za-z0-9_-]{43}$/);
+  return to.pathname;
+}
+
+/** Starts a bind in a fresh browser. */
+async function openBind(
+  port: number,
+  returnAddress: string,
+  origin: string = LOCAL_ORIGIN,
+): Promise<OpenBind> {
+  const jar = hostBrowser(port, new URL(origin).host);
+  const replies: FlowReply[] = [];
+  const browse: OpenBind['browse'] = async (...sent) => {
+    const reply = await jar(...sent);
+    replies.push(reply);
+    return reply;
+  };
+  const { verifier, challenge } = bindSecret();
+  const started = await browse(
+    'POST',
+    '/bind',
+    { origin: returnAddress, 'content-type': FORM_TYPE },
+    bindForm(returnAddress, challenge),
+  );
+  const path = bindPathIn(started, origin);
+  return { browse, replies, verifier, challenge, path, id: path.slice('/bind/'.length) };
+}
+
+/** Loads the bind's form and posts `account` to it; the answer to the post. */
+async function postBindSignIn(
+  bind: OpenBind,
+  account: BindAccount,
+  origin: string = LOCAL_ORIGIN,
+): Promise<FlowReply> {
+  const form = await bind.browse('GET', bind.path);
+  expect(form.status, form.body).toBe(200);
+  expect(form.body).toBe(signInPage({ action: bind.path }));
+  return bind.browse(
+    'POST',
+    bind.path,
+    { origin, 'content-type': FORM_TYPE },
+    new URLSearchParams({ email: account.email, password: account.password }).toString(),
+  );
+}
+
+/** Signs the bind in by password and loads the page that follows. */
+async function bindConsent(
+  bind: OpenBind,
+  account: BindAccount,
+  origin: string = LOCAL_ORIGIN,
+): Promise<FlowReply> {
+  const posted = await postBindSignIn(bind, account, origin);
+  expect(bindPathIn(posted, origin)).toBe(bind.path);
+  const consent = await bind.browse('GET', bind.path);
+  expect(consent.status, consent.body).toBe(200);
+  return consent;
+}
+
+function pressBind(
+  bind: OpenBind,
+  answer: 'continue' | 'cancel',
+  origin: string = LOCAL_ORIGIN,
+): Promise<FlowReply> {
+  return bind.browse(
+    'POST',
+    `${bind.path}/consent`,
+    { origin, 'content-type': FORM_TYPE },
+    new URLSearchParams({ answer }).toString(),
+  );
+}
+
+/** The one-use code of the redirect Continue answers. */
+function bindCodeIn(reply: FlowReply, returnAddress: string): string {
+  expect(reply.status, reply.body).toBe(303);
+  const location = String(reply.headers.location);
+  const prefix = `${returnAddress}/bind-return#code=`;
+  expect(location.slice(0, prefix.length)).toBe(prefix);
+  const code = location.slice(prefix.length);
+  expect(code).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  return code;
+}
+
+/** The redemption a page at `returnAddress` posts; it carries no cookie. */
+async function redeemBind(
+  port: number,
+  bind: OpenBind,
+  code: string,
+  returnAddress: string,
+  origin: string = LOCAL_ORIGIN,
+  verifier = bind.verifier,
+): Promise<FlowReply> {
+  const reply = await flowSend(
+    port,
+    'POST',
+    '/bind/redeem',
+    { host: new URL(origin).host, origin: returnAddress, 'content-type': FORM_TYPE },
+    new URLSearchParams({ code, verifier }).toString(),
+  );
+  bind.replies.push(reply);
+  return reply;
+}
+
+function bindTicketIn(reply: FlowReply): string {
+  expect(reply.status, reply.body).toBe(200);
+  const json = bodyOf(reply);
+  expect(Object.keys(json)).toEqual(['ticket']);
+  expect(json.ticket).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  return json.ticket as string;
+}
+
+/** What a world that answers to `name` and to one other name is told for `ticket`. */
+async function checkBindTicket(
+  port: number,
+  ticket: string,
+  name: string,
+  origin: string = LOCAL_ORIGIN,
+): Promise<Record<string, unknown>> {
+  return redeemedIn(
+    await postJson(
+      port,
+      '/world/check',
+      { ticket, names: [TICKET_NAME, name], world: WORLD_ID },
+      { host: new URL(origin).host },
+    ),
+  );
+}
+
+/** A whole bind by password, from its start to its ticket. */
+async function bindToTicket(
+  service: BindService,
+  returnAddress: string = BIND_RETURN,
+  account: BindAccount = service.accounts[0]!,
+): Promise<{ bind: OpenBind; code: string; ticket: string }> {
+  const { port, origin } = service;
+  const bind = await openBind(port, returnAddress, origin);
+  await bindConsent(bind, account, origin);
+  const code = bindCodeIn(await pressBind(bind, 'continue', origin), returnAddress);
+  const ticket = bindTicketIn(await redeemBind(port, bind, code, returnAddress, origin));
+  return { bind, code, ticket };
+}
+
+/** The names of the cookies that `replies` set. */
+function cookieNamesSet(replies: readonly FlowReply[]): string[] {
+  return replies.flatMap((reply) =>
+    (reply.headers['set-cookie'] ?? []).map((line) => line.slice(0, line.indexOf('='))),
+  );
+}
+
+/** Every JWT-shaped value of `text`: three dotted segments, the first a JSON object with `alg`. */
+function jwtsIn(text: string): string[] {
+  return text.split(/[^A-Za-z0-9_.-]+/).flatMap((run) => {
+    const parts = run.split('.');
+    return parts.flatMap((part, i) => {
+      if (part === '' || i + 2 >= parts.length) return [];
+      try {
+        const header: unknown = JSON.parse(Buffer.from(part, 'base64url').toString('utf8'));
+        if (typeof header !== 'object' || header === null || !('alg' in header)) return [];
+      } catch {
+        return [];
+      }
+      return [parts.slice(i, i + 3).join('.')];
+    });
+  });
+}
+
+/** The bind's answers set the bind's own cookie and no other, and carry no JWT. */
+function expectNoLoginAnswered(bind: OpenBind): void {
+  const names = cookieNamesSet(bind.replies);
+  expect(names.length).toBeGreaterThan(0);
+  expect([...new Set(names)]).toEqual([`_bind_${bind.id}`]);
+  for (const { headers, body } of bind.replies) {
+    expect(jwtsIn(`${JSON.stringify(headers)}\n${body}`)).toEqual([]);
+  }
+}
+
+interface StoredRecord {
+  readonly model: string;
+  readonly id: string;
+  readonly payload: string;
+}
+
+/** The records a running service's database holds. */
+function storedRecords(dataDir: string): StoredRecord[] {
+  const db = new DatabaseSync(join(dataDir, DATABASE_NAME), { readOnly: true });
+  try {
+    return db
+      .prepare('SELECT model, id, payload FROM oidc_record ORDER BY model, id')
+      .all() as unknown as StoredRecord[];
+  } finally {
+    db.close();
+  }
+}
+
+function loginModelsStored(dataDir: string): string[] {
+  const held = new Set(storedRecords(dataDir).map((record) => record.model));
+  return LOGIN_MODELS.filter((model) => held.has(model));
+}
+
+/** A page of the bind's own that sends the browser nowhere and leaves it no cookie. */
+function expectBindRefused(
+  reply: FlowReply,
+  status: number,
+  reason: Parameters<typeof bindRefusedPage>[0],
+): void {
+  expect(reply.status, reply.body).toBe(status);
+  expect(reply.headers['content-type']).toBe('text/html; charset=utf-8');
+  expect(reply.body).toBe(bindRefusedPage(reason));
+  expect(reply.headers.location).toBeUndefined();
+  expect(reply.headers['set-cookie']).toBeUndefined();
+}
+
+function expectRetryWithin(reply: FlowReply, seconds: number): void {
+  const retryAfter = String(reply.headers['retry-after']);
+  expect(retryAfter).toMatch(/^[1-9][0-9]*$/);
+  expect(Number(retryAfter)).toBeLessThanOrEqual(seconds);
+}
+
+describe('the browser bind', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test.each([
+    ['an address', BIND_RETURN, BIND_NAME],
+    ['localhost', 'http://localhost:18432', `dns:localhost:18432/${BIND_DATABASE}`],
+  ])('on local-dev a bind back to %s ends in a ticket that a world check answers for the account under the derived name acs-16.4', async (_what, returnAddress, name) => {
+    const lines: string[] = [];
+    const service = await bindService({ lines });
+    const { ticket } = await bindToTicket(service, returnAddress);
+    const answer = await checkBindTicket(service.port, ticket, name);
+    expect(answer).toMatchObject({ entitled: true, address: PEER_ADDRESS, name });
+    // The line of the issue and the line of the check each name the account that signed in.
+    expect(lines).toHaveLength(3);
+    for (const line of lines.slice(1)) expect(line).toContain(`sub=${service.accounts[0]!.sub} `);
+  });
+
+  test('on hosted-dev a bind back to a public https address ends in a ticket for its derived name acs-16.4', async () => {
+    const service = await bindService({ profile: 'hosted-dev' });
+    const { ticket } = await bindToTicket(service, 'https://friends.example.com:8443');
+    const name = `dns:friends.example.com:8443/${BIND_DATABASE}`;
+    const answer = await checkBindTicket(service.port, ticket, name, service.origin);
+    expect(answer).toMatchObject({ entitled: true, name });
+  });
+
+  test("an account has one handle in a world, by a bind and by the game's own sign-in, and another account another acs-16.4", async () => {
+    const service = await bindService({ accounts: [[], []] });
+    const { port, origin } = service;
+    const [account, bystander] = service.accounts;
+    const idToken = await signInToIdToken({
+      port,
+      host: LOCAL_HOST_HEADER,
+      origin,
+      email: account!.email,
+      password: account!.password,
+    });
+    const game = redeemedIn(await redeemTicket(port, await ticketFor(port, idToken)));
+    const bound = await bindToTicket(service, BIND_RETURN, account);
+    const other = await bindToTicket(service, BIND_RETURN, bystander);
+    expect((await checkBindTicket(port, bound.ticket, BIND_NAME)).handle).toBe(game.handle);
+    expect((await checkBindTicket(port, other.ticket, BIND_NAME)).handle).not.toBe(game.handle);
+  });
+
+  test('the page after the sign-in shows the address and the database, and no answer names the return address before Continue acs-16.3', async () => {
+    const service = await bindService();
+    const bind = await openBind(service.port, BIND_RETURN);
+    const consent = await bindConsent(bind, service.accounts[0]!);
+    expect(consent.body).toBe(
+      bindConsentPage({
+        action: `${bind.path}/consent`,
+        address: '127.0.0.1:18431',
+        database: BIND_DATABASE,
+      }),
+    );
+    expect(consent.body).toContain('127.0.0.1:18431');
+    expect(consent.body).toContain(BIND_DATABASE);
+    expect(bind.replies).toHaveLength(4);
+    for (const reply of bind.replies) {
+      expect(String(reply.headers.location ?? '')).not.toContain('127.0.0.1:18431');
+      expect(reply.body).not.toContain(BIND_RETURN);
+    }
+    bindCodeIn(await pressBind(bind, 'continue'), BIND_RETURN);
+  });
+
+  test('a whole bind sets no cookie but its own and answers no JWT acs-16.3', async () => {
+    const service = await bindService();
+    const { bind } = await bindToTicket(service);
+    expect(bind.replies).toHaveLength(6);
+    expectNoLoginAnswered(bind);
+    // The control: an ID token is a value this test would find.
+    const { email, password } = service.accounts[0]!;
+    const idToken = await signInToIdToken({
+      port: service.port,
+      host: LOCAL_HOST_HEADER,
+      origin: LOCAL_ORIGIN,
+      email,
+      password,
+    });
+    expect(jwtsIn(JSON.stringify({ id_token: idToken }))).toEqual([idToken]);
+  });
+
+  test("a whole bind adds the ticket's record to the store and nothing else, no session, grant, code or token acs-16.3", async () => {
+    const service = await bindService();
+    const before = storedRecords(service.dataDir);
+    await bindToTicket(service);
+    const after = storedRecords(service.dataDir);
+    expect(after.filter((record) => record.model !== 'WorldTicket')).toEqual(before);
+    expect(after.filter((record) => record.model === 'WorldTicket')).toHaveLength(1);
+    expect(loginModelsStored(service.dataDir)).toEqual([]);
+    // The control: the game's own sign-in leaves such records where this test looks.
+    const { email, password } = service.accounts[0]!;
+    await signInToIdToken({
+      port: service.port,
+      host: LOCAL_HOST_HEADER,
+      origin: LOCAL_ORIGIN,
+      email,
+      password,
+    });
+    expect(loginModelsStored(service.dataDir)).toContain('Grant');
+  });
+
+  test('an account that is not entitled gets the not-owned page, no way on and nothing issued acs-16.3', async () => {
+    const lines: string[] = [];
+    const service = await bindService({ lines, accounts: [['--not-entitled']] });
+    const before = storedRecords(service.dataDir);
+    const bind = await openBind(service.port, BIND_RETURN);
+    const posted = await postBindSignIn(bind, service.accounts[0]!);
+    expect(posted.status, posted.body).toBe(403);
+    expect(posted.body).toBe(notOwnedPage());
+    expect(posted.headers.location).toBeUndefined();
+
+    // The bind is still not signed in: its page is the form, and Continue gives no redirect.
+    const page = await bind.browse('GET', bind.path);
+    expect(page.body).toBe(signInPage({ action: bind.path }));
+    const pressed = await pressBind(bind, 'continue');
+    expect(pressed.status, pressed.body).toBe(400);
+    expect(pressed.headers.location).toBeUndefined();
+    expect(storedRecords(service.dataDir)).toEqual(before);
+    expect(lines).toHaveLength(1);
+  });
+
+  test('a bind signed in through Steam asks Steam once, issues no login, and its ticket answers for the steam: account acs-16.3', async () => {
+    const lines: string[] = [];
+    const local = await steamLocal({}, lines);
+    const steamId = '76561198000000401';
+    await setSteamEntitlement(local.adminEnv, steamId, 'entitled');
+    const bind = await openBind(local.port, BIND_RETURN);
+    const form = await bind.browse('GET', bind.path);
+    const link = steamLinkOf(form);
+    expect(form.body).toBe(signInPage({ action: bind.path, steam: link }));
+
+    const reply = new URL(local.stub.openIdReply(link, steamId));
+    expect(`${reply.origin}${reply.pathname}`).toBe(`${LOCAL_ORIGIN}${bind.path}/steam`);
+    const back = await bind.browse('GET', `${reply.pathname}${reply.search}`);
+    expect(bindPathIn(back, LOCAL_ORIGIN)).toBe(bind.path);
+    const consent = await bind.browse('GET', bind.path);
+    expect(consent.body).toBe(
+      bindConsentPage({
+        action: `${bind.path}/consent`,
+        address: '127.0.0.1:18431',
+        database: BIND_DATABASE,
+      }),
+    );
+    const code = bindCodeIn(await pressBind(bind, 'continue'), BIND_RETURN);
+    const ticket = bindTicketIn(await redeemBind(local.port, bind, code, BIND_RETURN));
+    const answer = await checkBindTicket(local.port, ticket, BIND_NAME);
+    expect(answer).toMatchObject({ entitled: true, name: BIND_NAME });
+    expect(lines).toHaveLength(3);
+    for (const line of lines.slice(1)) expect(line).toContain('sub=steam:76561198000000401 ');
+
+    expect(local.stub.requests).toHaveLength(1);
+    const [asked] = requestsTo(local.stub, OPENID_LOGIN_PATH);
+    expect(asked?.method).toBe('POST');
+    expect(new URLSearchParams(asked?.body).get('openid.mode')).toBe('check_authentication');
+    expectNoLoginAnswered(bind);
+    expect(loginModelsStored(String(local.adminEnv.MR_ACCOUNT_DATA_DIR))).toEqual([]);
+  });
+
+  test.each(
+    LOOPBACK_RETURNS,
+  )('on hosted-dev a bind back to %s is refused on a page acs-16.1', async (returnAddress) => {
+    const { port } = await bindService({ profile: 'hosted-dev', accounts: [] });
+    const reply = await postBind(port, returnAddress, { host: HOSTED_HOST_HEADER });
+    expectBindRefused(reply, 400, 'address');
+  });
+
+  test('on hosted-dev a bind back to a public https address starts acs-16.1', async () => {
+    const { port } = await bindService({ profile: 'hosted-dev', accounts: [] });
+    const reply = await postBind(port, 'https://friends.example.com:8443', {
+      host: HOSTED_HOST_HEADER,
+    });
+    const path = bindPathIn(reply, HOSTED_DEV_ISSUER);
+    expect(cookieNamesSet([reply])).toEqual([`_bind_${path.slice('/bind/'.length)}`]);
+  });
+
+  test('on local-dev a bind back to each of the three loopback spellings starts acs-16.1', async () => {
+    const { port } = await bindService({ accounts: [] });
+    for (const returnAddress of LOOPBACK_RETURNS) {
+      bindPathIn(await postBind(port, returnAddress), LOCAL_ORIGIN, returnAddress);
+    }
+  });
+
+  test.each(
+    DEV_PROFILE_NAMES,
+  )('on %s a GET of the start is refused on a page acs-16.1', async (profile) => {
+    const { port, origin } = await bindService({ profile, accounts: [] });
+    const reply = await flowSend(port, 'GET', '/bind', { host: new URL(origin).host });
+    expectBindRefused(reply, 405, 'request');
+    expect(reply.headers.allow).toBe('POST');
+  });
+
+  test("under another Host, and under the issuer's ipv4. name, the start is not served acs-16.1", async () => {
+    const { port } = await bindService({ accounts: [] });
+    for (const host of ['example.com', LOCAL_IPV4_CHECK_HOST]) {
+      const reply = await postBind(port, BIND_RETURN, { host });
+      expect(reply.status, host).toBe(421);
+      expect(reply.body, host).toBe('this server answers only as http://localhost:4455\n');
+      expect(reply.headers['set-cookie'], host).toBeUndefined();
+      expect(reply.headers.location, host).toBeUndefined();
+    }
+    bindPathIn(await postBind(port, BIND_RETURN), LOCAL_ORIGIN, 'the control');
+  });
+
+  /** Starts the service refuses, each for a reason of its own. */
+  async function refuseStarts(port: number, challenge: string): Promise<void> {
+    const form = bindForm(BIND_RETURN, challenge);
+    const other = 'https://refused.example.com:9443';
+    const refusals: ReadonlyArray<readonly [string, number, Promise<FlowReply>]> = [
+      ['another origin', 403, postBind(port, BIND_RETURN, { origin: other }, form)],
+      ['a private address', 400, postBind(port, 'https://10.20.30.40:9443')],
+      [
+        'a database with a slash',
+        400,
+        postBind(port, BIND_RETURN, {}, bindForm(BIND_RETURN, challenge, `${BIND_DATABASE}/x`)),
+      ],
+      ['a long challenge', 400, postBind(port, BIND_RETURN, {}, `${form}A`)],
+      [
+        'a body of another type',
+        415,
+        postBind(port, BIND_RETURN, { 'content-type': 'text/plain' }),
+      ],
+    ];
+    for (const [name, status, pending] of refusals) {
+      expect((await pending).status, name).toBe(status);
+    }
+  }
+
+  async function cancelBind(service: BindService): Promise<OpenBind> {
+    const bind = await openBind(service.port, BIND_RETURN);
+    await bindConsent(bind, service.accounts[0]!);
+    const cancelled = await pressBind(bind, 'cancel');
+    expect(cancelled.status, cancelled.body).toBe(303);
+    expect(cancelled.headers.location).toBe(`${BIND_RETURN}/bind-return#error=access_denied`);
+    return bind;
+  }
+
+  test('refused, cancelled and redeemed binds log one line, the ticket, with no value of a bind in it, and nothing to the console acs-16.7', async () => {
+    const lines: string[] = [];
+    const service = await bindService({ lines });
+    const consoles = (['log', 'info', 'warn', 'error', 'debug'] as const).map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => {}),
+    );
+    await refuseStarts(service.port, bindSecret().challenge);
+    const cancelled = await cancelBind(service);
+
+    const { port } = service;
+    const bind = await openBind(port, BIND_RETURN);
+    await bindConsent(bind, service.accounts[0]!);
+    const code = bindCodeIn(await pressBind(bind, 'continue'), BIND_RETURN);
+    const wrong = bindSecret().verifier;
+    const refused = await redeemBind(port, bind, code, BIND_RETURN, LOCAL_ORIGIN, wrong);
+    expect(refused.status, refused.body).toBe(403);
+    expect(lines).toHaveLength(1);
+    const ticket = bindTicketIn(await redeemBind(port, bind, code, BIND_RETURN));
+
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain(`ticket sub=${service.accounts[0]!.sub} `);
+    const secrets = [
+      '127.0.0.1:18431',
+      'refused.example.com',
+      '10.20.30.40',
+      BIND_DATABASE,
+      bind.challenge,
+      bind.verifier,
+      cancelled.challenge,
+      wrong,
+      code,
+      ticket,
+    ];
+    for (const secret of secrets) expect(lines.join('\n')).not.toContain(secret);
+    for (const spy of consoles) expect(spy).not.toHaveBeenCalled();
+  });
+
+  test('refused, cancelled and continued binds write nothing to the database acs-16.7', async () => {
+    const service = await bindService();
+    const before = storedRecords(service.dataDir);
+    const refusedChallenge = bindSecret().challenge;
+    await refuseStarts(service.port, refusedChallenge);
+    const cancelled = await cancelBind(service);
+    const bind = await openBind(service.port, BIND_RETURN);
+    await bindConsent(bind, service.accounts[0]!);
+    const code = bindCodeIn(await pressBind(bind, 'continue'), BIND_RETURN);
+
+    expect(storedRecords(service.dataDir)).toEqual(before);
+    const bytes = databaseBytes(service.dataDir);
+    // The control: a record of this database is a value the bytes show.
+    expect(bytes.includes(Buffer.from(service.accounts[0]!.email))).toBe(true);
+    for (const secret of [
+      '127.0.0.1:18431',
+      BIND_DATABASE,
+      refusedChallenge,
+      cancelled.challenge,
+      bind.challenge,
+      bind.verifier,
+      code,
+    ]) {
+      expect(bytes.includes(Buffer.from(secret)), secret).toBe(false);
+    }
+  });
+
+  test("the derived name is in the unspent ticket's record alone, and in none once the ticket is spent acs-16.7", async () => {
+    const service = await bindService();
+    const { bind, code, ticket } = await bindToTicket(service);
+    const naming = () =>
+      storedRecords(service.dataDir)
+        .filter((record) => JSON.stringify(record).includes(BIND_DATABASE))
+        .map((record) => record.model);
+    expect(naming()).toEqual(['WorldTicket']);
+    const bytes = databaseBytes(service.dataDir);
+    expect(bytes.includes(Buffer.from(BIND_NAME))).toBe(true);
+    for (const secret of [BIND_RETURN, bind.challenge, bind.verifier, code, ticket]) {
+      expect(bytes.includes(Buffer.from(secret)), secret).toBe(false);
+    }
+    await checkBindTicket(service.port, ticket, BIND_NAME);
+    expect(naming()).toEqual([]);
+  });
+
+  test('after 600 binds from one address the next is refused, and a sign-in for the game still starts and shows its form acs-16.8', async () => {
+    const { port } = await bindService({ accounts: [] });
+    const form = bindForm(BIND_RETURN, bindSecret().challenge);
+    for (let i = 0; i < 600; i += 1) {
+      const started = await postBind(port, BIND_RETURN, {}, form);
+      expect(started.status, `start ${i} ${started.body}`).toBe(303);
+    }
+    const over = await postBind(port, BIND_RETURN, {}, form);
+    expectBindRefused(over, 429, 'busy');
+    expectRetryWithin(over, 600);
+
+    const game = await openBrowserSignIn(port);
+    expect(game.page.status).toBe(200);
+    expect(game.page.body).toBe(signInPage({ action: game.path }));
+  }, 120_000);
+
+  test('a bind still starts from an address at its cap on sign-ins for the game acs-16.8', async () => {
+    const { port } = await bindService({ accounts: [] });
+    for (let i = 0; i < MAX_PENDING_SIGN_INS_PER_ADDRESS; i += 1) {
+      const started = await authorizationFrom(port, {});
+      expect(started.status, `start ${i} ${started.body}`).toBe(303);
+    }
+    expect((await authorizationFrom(port, {})).status).toBe(429);
+    bindPathIn(await postBind(port, BIND_RETURN), LOCAL_ORIGIN);
+  }, 120_000);
+
+  /** An ID token of the service's first account, and a bind of that account holding its code. */
+  async function signedInTwice(
+    service: BindService,
+  ): Promise<{ idToken: string; bind: OpenBind; code: string }> {
+    const account = service.accounts[0]!;
+    const { port, origin } = service;
+    const idToken = await signInToIdToken({
+      port,
+      host: LOCAL_HOST_HEADER,
+      origin,
+      email: account.email,
+      password: account.password,
+    });
+    const bind = await openBind(port, BIND_RETURN);
+    await bindConsent(bind, account);
+    return { idToken, bind, code: bindCodeIn(await pressBind(bind, 'continue'), BIND_RETURN) };
+  }
+
+  test('an account that took 10 tickets for the game is refused at the redemption, and another account is not acs-16.8', async () => {
+    const service = await bindService({ accounts: [[], []] });
+    const { idToken, bind, code } = await signedInTwice(service);
+    for (let i = 0; i < 10; i += 1) await ticketFor(service.port, idToken);
+    const refused = await redeemBind(service.port, bind, code, BIND_RETURN);
+    expect(refused.status, refused.body).toBe(429);
+    expect(bodyOf(refused)).toEqual({ error: 'rate_limited' });
+    expectRetryWithin(refused, 60);
+    await bindToTicket(service, BIND_RETURN, service.accounts[1]);
+  });
+
+  test("a bind's ticket counts among the 10 an account gets for the game acs-16.8", async () => {
+    const service = await bindService();
+    const { idToken, bind, code } = await signedInTwice(service);
+    bindTicketIn(await redeemBind(service.port, bind, code, BIND_RETURN));
+    for (let i = 0; i < 9; i += 1) await ticketFor(service.port, idToken);
+    const over = await postJson(
+      service.port,
+      '/ticket',
+      { world: TICKET_NAME },
+      { authorization: `Bearer ${idToken}` },
+    );
+    expect(over.status, over.body).toBe(429);
+    expect(bodyOf(over)).toEqual({ error: 'rate_limited' });
   });
 });

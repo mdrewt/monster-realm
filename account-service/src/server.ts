@@ -1,7 +1,8 @@
 import { mkdirSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { type AddressInfo, isIPv6 } from 'node:net';
 import type { Adapter } from 'oidc-provider';
+import { createBindRoutes } from './bind.ts';
 import { type Config, ConfigError, loadConfig, type Profile } from './config.ts';
 import { denyList, steamAccounts } from './denyList.ts';
 import { signInStepFor } from './interactions/router.ts';
@@ -13,7 +14,7 @@ import { type SteamEntitlement, type SteamId, steamEntitlementSource } from './s
 import { createSteamWebApi, type SteamWebApi } from './steam/webApi.ts';
 import { openAccountStore } from './store/sqliteAdapter.ts';
 import { createHandleCodec } from './worldHandle.ts';
-import { createWorldRoutes, createWorldTickets } from './worldTicket.ts';
+import { createTicketIssuer, createWorldRoutes, createWorldTickets } from './worldTicket.ts';
 
 export interface RunningServer {
   readonly config: Config;
@@ -45,7 +46,7 @@ export function steamEntitlement(
 /**
  * Starts the account service from an env record. A setting the service refuses rejects with its
  * `ConfigError` before anything listens; a refused configuration, Steam key or key file leaves
- * nothing written. `log` receives the start line and every line the ticket and world-check
+ * nothing written. `log` receives the start line and every line the ticket, world-check and bind
  * routes, the Steam ticket grant and the Steam client log.
  *
  * With `MR_STEAM_APP_ID` set the token endpoint takes the Steam ticket grant and the sign-in step
@@ -106,23 +107,38 @@ export async function startServer(
       steamTicket: steamChecks === undefined ? undefined : { ...steamChecks, sourceAddress, log },
     });
     // Without a sign-in step no ticket is issued, and without tickets no world has a handle to
-    // check.
-    const world =
-      signIn === undefined
-        ? undefined
-        : createWorldRoutes({
-            issuer: config.issuer,
-            loginKeys: keys,
-            tickets: createWorldTickets(store),
-            handles: createHandleCodec(handleKeys),
-            account: (sub) => signIn.account(sub),
-            sourceAddress,
-            log,
-          });
-    // The world routes take only their own paths under their own hosts; every other request, a
-    // wrong host for one of those paths included, is the provider handler's to answer or refuse.
+    // check. A ticket asked for with an ID token and one a browser's bind redeems come from one
+    // issuer, so an account's limit counts both.
+    const routes: Array<(req: IncomingMessage, res: ServerResponse) => boolean> = [];
+    if (signIn !== undefined) {
+      const tickets = createWorldTickets(store);
+      const issueTicket = createTicketIssuer({ tickets, log });
+      routes.push(
+        createWorldRoutes({
+          issuer: config.issuer,
+          loginKeys: keys,
+          tickets,
+          issueTicket,
+          handles: createHandleCodec(handleKeys),
+          account: (sub) => signIn.account(sub),
+          sourceAddress,
+          log,
+        }),
+        createBindRoutes({
+          issuer: config.issuer,
+          signIn,
+          issueTicket,
+          sourceAddress,
+          loopback: config.profile === 'local-dev',
+          log,
+        }),
+      );
+    }
+    // The world and bind routes take only their own paths under their own hosts; every other
+    // request, a wrong host for one of those paths included, is the provider handler's to answer
+    // or refuse.
     server = createServer((req, res) => {
-      if (world?.(req, res) === true) return;
+      if (routes.some((route) => route(req, res))) return;
       handler(req, res);
     });
     await listen(server, config.listen);
