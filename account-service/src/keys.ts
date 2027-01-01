@@ -17,7 +17,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import { type Config, ConfigError, type Profile } from './config.ts';
 
 export { HANDLE_KEY_FILE_NAME } from './config.ts';
@@ -39,25 +39,6 @@ export interface SigningKeys {
   readonly keys: readonly SigningJwk[];
 }
 
-/** A private Ed25519 attestation key, as a JWK. */
-export interface AttestationJwk {
-  readonly kty: 'OKP';
-  readonly crv: 'Ed25519';
-  readonly alg: 'Ed25519';
-  readonly use: 'sig';
-  readonly kid: string;
-  readonly x: string;
-  readonly d: string;
-}
-
-/** The public half of an attestation key: every member but `d`. */
-export type PublicAttestationJwk = Omit<AttestationJwk, 'd'>;
-
-/** The attestation keys: the first signs. */
-export interface AttestationKeys {
-  readonly keys: readonly AttestationJwk[];
-}
-
 /** A handle key: 64 random bytes, as a JWK. Only this service ever holds one. */
 export interface HandleJwk {
   readonly kty: 'oct';
@@ -70,19 +51,12 @@ export interface HandleKeys {
   readonly keys: readonly HandleJwk[];
 }
 
-/** The attestation key file's name; it sits in the directory of the login key file. */
-export const ATTESTATION_KEY_FILE_NAME = 'attestation-keys.json';
-
 /** A key file as a refusal names it: the setting at fault, and what the message calls the file. */
 interface KeyFile {
   readonly setting: string;
   readonly name: string;
 }
 const LOGIN_KEY_FILE: KeyFile = { setting: 'MR_ACCOUNT_KEY_FILE', name: 'the key file' };
-const ATTESTATION_KEY_FILE: KeyFile = {
-  setting: 'MR_ACCOUNT_KEY_FILE',
-  name: `the attestation key file (${ATTESTATION_KEY_FILE_NAME})`,
-};
 const HANDLE_KEY_FILE: KeyFile = {
   setting: 'MR_ACCOUNT_HANDLE_KEY_FILE',
   name: 'the handle key file',
@@ -97,19 +71,8 @@ const KEY_MEMBERS: ReadonlySet<string> = new Set([
   'alg',
   'use',
 ]);
-// A P-256 coordinate or scalar, or an Ed25519 key half: 32 bytes as unpadded base64url.
+// A P-256 coordinate or scalar: 32 bytes as unpadded base64url.
 const KEY_MEMBER_32 = /^[A-Za-z0-9_-]{43}$/;
-const ATTESTATION_KEY_MEMBERS: ReadonlySet<string> = new Set([
-  'kty',
-  'crv',
-  'x',
-  'd',
-  'kid',
-  'alg',
-  'use',
-]);
-// An Ed25519 private key is 32 bytes; as PKCS#8 DER it is this prefix and then those bytes.
-const ED25519_PKCS8_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
 const HANDLE_KEY_MEMBERS: ReadonlySet<string> = new Set(['kty', 'kid', 'k']);
 const HANDLE_KEY_BYTES = 64;
 // 64 bytes as unpadded base64url.
@@ -130,117 +93,6 @@ export function generateSigningKey(): SigningJwk {
     .update(JSON.stringify({ crv: 'P-256', kty: 'EC', x, y }))
     .digest('base64url');
   return { kty: 'EC', crv: 'P-256', alg: 'ES256', use: 'sig', kid, x, y, d };
-}
-
-/** The Ed25519 key whose private bytes are `privateBytes`; Node derives `x` from them. */
-function attestationKeyOf(privateBytes: Buffer, kid?: string): AttestationJwk {
-  const { x, d } = createPrivateKey({
-    key: Buffer.concat([ED25519_PKCS8_PREFIX, privateBytes]),
-    format: 'der',
-    type: 'pkcs8',
-  }).export({ format: 'jwk' });
-  if (x === undefined || d === undefined) {
-    throw new Error('the Ed25519 key has no x or d');
-  }
-  return {
-    kty: 'OKP',
-    crv: 'Ed25519',
-    alg: 'Ed25519',
-    use: 'sig',
-    kid: kid ?? ed25519Thumbprint(x),
-    x,
-    d,
-  };
-}
-
-/** The RFC 7638 thumbprint (SHA-256, base64url) of an Ed25519 public key. */
-function ed25519Thumbprint(x: string): string {
-  return createHash('sha256')
-    .update(JSON.stringify({ crv: 'Ed25519', kty: 'OKP', x }))
-    .digest('base64url');
-}
-
-/** A fresh Ed25519 key whose `kid` is the RFC 7638 thumbprint of its public half. */
-export function generateAttestationKey(): AttestationJwk {
-  return attestationKeyOf(randomBytes(32));
-}
-
-/** `key` without its private half. */
-export function publicAttestationKey(key: AttestationJwk): PublicAttestationJwk {
-  const { kty, crv, alg, use, kid, x } = key;
-  return { kty, crv, alg, use, kid, x };
-}
-
-/**
- * The `local-dev` attestation key: the same on every machine, because a build of the game module
- * holds the attestation keys it accepts as data and cannot fetch them, so a key made per machine
- * could be accepted by no build. Its private bytes are the SHA-256 of a label in this public
- * repository: anyone can sign with it. A build that accepts it checks nothing about who signed,
- * and no other profile signs with it or publishes it.
- */
-const LOCAL_DEV_ATTESTATION_KEY = attestationKeyOf(
-  createHash('sha256').update('monster-realm local-dev attestation key 1').digest(),
-);
-
-/**
- * The public attestation keys a build of the game module may accept, per profile:
- * `attestation-public-keys.json` beside this package's manifest is this value as JSON. A
- * `hosted-dev` or `production` key is listed here, and the file regenerated, before any build can
- * accept what it signs.
- */
-export function publishedAttestationKeys(): Readonly<
-  Record<Profile, readonly PublicAttestationJwk[]>
-> {
-  return {
-    'local-dev': [publicAttestationKey(LOCAL_DEV_ATTESTATION_KEY)],
-    'hosted-dev': [],
-    production: [],
-  };
-}
-
-/**
- * The profile's attestation keys: the fixed key for `local-dev`, and otherwise the keys of the
- * attestation key file beside the login key file, which must exist. `login` is the profile's
- * login keys. Every refusal is a `ConfigError`; none carries key material.
- */
-export function loadAttestationKeys(
-  config: Pick<Config, 'profile' | 'keys'>,
-  login: SigningKeys,
-): AttestationKeys {
-  const source = config.keys;
-  if (source.kind === 'external') {
-    throw new ConfigError(
-      'MR_ACCOUNT_PROFILE',
-      `${config.profile} signs through an external signer, and this build holds none`,
-    );
-  }
-  if (config.profile === 'local-dev') return { keys: [LOCAL_DEV_ATTESTATION_KEY] };
-
-  const path = join(dirname(source.path), ATTESTATION_KEY_FILE_NAME);
-  const file = ATTESTATION_KEY_FILE;
-  const text = readKeyFile(path, config.profile, file);
-  if (text === undefined) {
-    throw refusal(
-      file,
-      `${config.profile} needs ${file.name} beside its key file, and there is none`,
-    );
-  }
-  const keys = parseKeyFile(text, config.profile, file, (entry, which) =>
-    parseAttestationKey(entry, `${which} of ${file.name}`),
-  );
-  for (const key of keys) {
-    // The two key sets are disjoint by name as well as by key type.
-    if (login.keys.some((loginKey) => loginKey.kid === key.kid)) {
-      throw refusal(file, `a key of ${file.name} has the kid of a login key`);
-    }
-    if (key.x === LOCAL_DEV_ATTESTATION_KEY.x || key.kid === LOCAL_DEV_ATTESTATION_KEY.kid) {
-      throw refusal(
-        file,
-        `${file.name} holds the local-dev attestation key, which anyone can sign with`,
-      );
-    }
-  }
-  return { keys };
 }
 
 /** A fresh handle key under a short random `kid`: every handle it seals starts with that `kid`. */
@@ -457,40 +309,6 @@ function parseKey(entry: unknown, which: string): SigningJwk {
     throw refusal(LOGIN_KEY_FILE, `${which} is not a valid private key`);
   }
   return { kty, crv, alg: 'ES256', use: 'sig', kid, x, y, d };
-}
-
-function parseAttestationKey(entry: unknown, which: string): AttestationJwk {
-  if (
-    !isRecord(entry) ||
-    !Object.keys(entry).every((member) => ATTESTATION_KEY_MEMBERS.has(member))
-  ) {
-    throw refusal(
-      LOGIN_KEY_FILE,
-      `${which} must be an object with only kty, crv, x, d, kid, alg and use`,
-    );
-  }
-  const { kty, crv, x, d, kid, alg, use } = entry;
-  if (kty !== 'OKP' || crv !== 'Ed25519' || (alg !== undefined && alg !== 'Ed25519')) {
-    throw refusal(LOGIN_KEY_FILE, `${which} is not an Ed25519 key`);
-  }
-  if (use !== undefined && use !== 'sig')
-    throw refusal(LOGIN_KEY_FILE, `${which} is not a signing key`);
-  if (typeof kid !== 'string' || !KID.test(kid)) {
-    throw refusal(
-      LOGIN_KEY_FILE,
-      `the kid of ${which} must be 1 to 64 characters of A-Z, a-z, 0-9, - and _`,
-    );
-  }
-  if (!isKeyMember(x) || !isKeyMember(d)) {
-    throw refusal(
-      LOGIN_KEY_FILE,
-      `x and d of ${which} must each be 32 bytes of unpadded base64url`,
-    );
-  }
-  // The public half is derived from d here, whatever this Node makes of a JWK whose halves differ.
-  const key = attestationKeyOf(Buffer.from(d, 'base64url'), kid);
-  if (key.x !== x) throw refusal(LOGIN_KEY_FILE, `x of ${which} is not the public half of its d`);
-  return key;
 }
 
 function parseHandleKey(entry: unknown, which: string): HandleJwk {
