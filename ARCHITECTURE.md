@@ -194,13 +194,14 @@ Content is data, not code. Each registry is a directory under `game-core/content
    contract file together. No content table has a locale column; the text a player
    reads is localized in the client catalog (`client/src/ui/i18n/`).
 
-Tactical content lives in four registries keyed by another row's id
-(`tactics_skills/`, `tactics_species/`, `tactics_items/`, `tactics_zones/`), beside
-`battle_maps/` and `tactics_tuning.ron`. `validate_tactics_content`
-(`game-core/src/tactics/content.rs`) joins and lints them; the `game-core` tests run it
-over the shipped content, and `sync_content_inner` runs it in its validate phase, before
-any write. `docs/refactors/tactics-content.md` lists the slices that move each field
-onto the row it describes.
+A skill's tactical tier and geometry are the `tactics` field of its row in `skills/`, which
+RON must spell. The rest of the tactical content lives in three registries keyed by another
+row's id (`tactics_species/`, `tactics_items/`, `tactics_zones/`), beside `battle_maps/` and
+`tactics_tuning.ron`. `validate_tactics_content` (`game-core/src/tactics/content.rs`) checks
+the skill rows, joins the registries and lints them; the `game-core` tests run it over the
+shipped content, and `sync_content_inner` runs it in its validate phase, before any write.
+`docs/refactors/tactics-content.md` lists the slices that move each remaining field onto the
+row it describes.
 
 ## client-wasm: the prediction boundary
 
