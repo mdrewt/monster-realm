@@ -3,7 +3,7 @@
 //! the client predictor both call THIS function, so prediction can never
 //! numerically diverge from authority.
 
-use crate::taming::{encounter_cost, EncounterHint, EncounterTable};
+use crate::taming::{encounter_cost, EncounterHint, KindRate};
 use crate::types::{
     action_code, action_from_code, dir_code, dir_from_code, ActionState, CharacterState, Direction,
     Millis, MoveInput, TileKind, TilePos,
@@ -354,13 +354,15 @@ pub fn countdown_step(
 }
 
 /// How close to 0 a countdown's budget has to be before it is published in a zone whose
-/// encounter table is `table`: `ENCOUNTER_HORIZON + 1` steps of the zone's dearest encounter
+/// encounter rates are `rates`: `ENCOUNTER_HORIZON + 1` steps of the zone's dearest encounter
 /// kind (`taming::encounter_cost` of its largest rate), at most `u32::MAX`. A zone with no
-/// table, or with no rate above 0, reveals nothing above a budget of 0.
+/// rates, or with none above 0, reveals nothing above a budget of 0.
 #[must_use]
-pub fn encounter_reveal(table: Option<&EncounterTable>) -> u32 {
-    let dearest = table
-        .and_then(|t| t.rates.iter().map(|r| encounter_cost(r.rate)).max())
+pub fn encounter_reveal(rates: &[KindRate]) -> u32 {
+    let dearest = rates
+        .iter()
+        .map(|r| encounter_cost(r.rate))
+        .max()
         .unwrap_or(0);
     dearest.saturating_mul(u32::from(COUNTDOWN_GRACE))
 }
@@ -5246,7 +5248,7 @@ mod tests {
 #[cfg(test)]
 mod countdown_tests {
     use super::*;
-    use crate::taming::{draw_budget, encounter_cost, EncounterHint, EncounterTable, KindRate};
+    use crate::taming::{draw_budget, encounter_cost, EncounterHint, KindRate};
     use std::cell::Cell;
     use std::hint::black_box;
 
@@ -5275,15 +5277,11 @@ mod countdown_tests {
         out
     }
 
-    fn table(rates: &[(EncounterKind, u16)]) -> EncounterTable {
-        EncounterTable {
-            zone_id: 7,
-            rates: rates
-                .iter()
-                .map(|&(kind, rate)| KindRate { kind, rate })
-                .collect(),
-            entries: Vec::new(),
-        }
+    fn rates(listed: &[(EncounterKind, u16)]) -> Vec<KindRate> {
+        listed
+            .iter()
+            .map(|&(kind, rate)| KindRate { kind, rate })
+            .collect()
     }
 
     fn splitmix(state: &mut u64) -> u64 {
@@ -5610,56 +5608,41 @@ mod countdown_tests {
         assert_eq!(countdown_hint(cd(0, 0, false), 500), None);
     }
 
-    /// No table: the reveal is 0.
-    #[test]
-    fn reveal_of_no_table_is_zero_wr261204_l3() {
-        assert_eq!(encounter_reveal(None), 0);
-    }
-
-    /// A table with no rate, or only rate 0, has reveal 0.
+    /// No rate listed, or only rate 0: the reveal is 0.
     #[test]
     fn reveal_of_a_table_without_a_positive_rate_is_zero_wr261204_l3() {
-        assert_eq!(encounter_reveal(Some(&table(&[]))), 0);
-        assert_eq!(
-            encounter_reveal(Some(&table(&[(EncounterKind::Grass, 0)]))),
-            0
-        );
+        assert_eq!(encounter_reveal(&rates(&[])), 0);
+        assert_eq!(encounter_reveal(&rates(&[(EncounterKind::Grass, 0)])), 0);
     }
 
     /// One rate: the reveal is 4 times its cost.
     #[test]
     fn reveal_of_one_rate_is_four_costs_wr261204_l3() {
-        let t = table(&[(EncounterKind::Grass, 200)]);
-        assert_eq!(encounter_reveal(Some(&t)), 4 * encounter_cost(200));
+        let listed = rates(&[(EncounterKind::Grass, 200)]);
+        assert_eq!(encounter_reveal(&listed), 4 * encounter_cost(200));
     }
 
     /// Two kinds: the larger rate's cost sets the reveal, whichever is listed first.
     #[test]
     fn reveal_takes_the_largest_rate_wr261204_l3() {
-        let larger_first = table(&[(EncounterKind::Grass, 200), (EncounterKind::Water, 50)]);
-        let larger_last = table(&[(EncounterKind::Water, 50), (EncounterKind::Sand, 200)]);
-        assert_eq!(
-            encounter_reveal(Some(&larger_first)),
-            4 * encounter_cost(200)
-        );
-        assert_eq!(
-            encounter_reveal(Some(&larger_last)),
-            4 * encounter_cost(200)
-        );
+        let larger_first = rates(&[(EncounterKind::Grass, 200), (EncounterKind::Water, 50)]);
+        let larger_last = rates(&[(EncounterKind::Water, 50), (EncounterKind::Sand, 200)]);
+        assert_eq!(encounter_reveal(&larger_first), 4 * encounter_cost(200));
+        assert_eq!(encounter_reveal(&larger_last), 4 * encounter_cost(200));
     }
 
     /// A rate-0 kind beside a positive rate does not change the reveal.
     #[test]
     fn reveal_ignores_a_rate_zero_kind_wr261204_l3() {
-        let t = table(&[(EncounterKind::Sand, 0), (EncounterKind::Grass, 50)]);
-        assert_eq!(encounter_reveal(Some(&t)), 4 * encounter_cost(50));
+        let listed = rates(&[(EncounterKind::Sand, 0), (EncounterKind::Grass, 50)]);
+        assert_eq!(encounter_reveal(&listed), 4 * encounter_cost(50));
     }
 
     /// A rate of 1000 costs u32::MAX, and 4 of those saturate to u32::MAX.
     #[test]
     fn reveal_saturates_at_u32_max_wr261204_l3() {
-        let t = table(&[(EncounterKind::Grass, 1000)]);
-        assert_eq!(encounter_reveal(Some(&t)), u32::MAX);
+        let listed = rates(&[(EncounterKind::Grass, 1000)]);
+        assert_eq!(encounter_reveal(&listed), u32::MAX);
     }
 
     /// Budget above the reveal after the subtraction: `can_battle` is not called.

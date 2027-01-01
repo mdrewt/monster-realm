@@ -90,7 +90,8 @@ fn main() {
     let price_grass_step = || {
         encounter_step_cost(
             black_box(&map),
-            black_box(Some(table)),
+            black_box(table.rates.as_slice()),
+            black_box(table.entries.as_slice()),
             black_box(TilePos { x: 1, y: 2 }),
             black_box(TilePos { x: 2, y: 2 }),
             black_box(false),

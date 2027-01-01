@@ -1389,7 +1389,7 @@ baseline fails and an unmarked one is compared as usual. `--write` never writes 
 next schema change drops it, and a key kept past that change fails the eval.
 
 The private `encounter` row holds its zone's rates as a list read by position against
-`game_core::EncounterKind::RATED` (`marshal::table_from_encounter_row`), so a new encounter kind
+`game_core::EncounterKind::RATED` (`marshal::zone_encounters_from_row`), so a new encounter kind
 is appended to `RATED` and never inserted. The consolidation that gave the row this list is the
 one that moved neither protocol number: it touches no wire-contract entry (`docs/DECISIONS.md`,
 "Schema changes are additive").

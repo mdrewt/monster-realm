@@ -85,13 +85,12 @@ fn fixture_zone(id: u32) -> ZoneDef {
 // Weighted selection among level-range-eligible entries
 // ---------------------------------------------------------------------------
 
-/// Kills: an impl that panics or returns Some on empty table.
+/// Kills: an impl that panics or returns Some on no entries.
 /// EARS C1: no entries → None.
 #[test]
 fn roll_encounter_empty_table_returns_none() {
-    let table = make_table(0, 200, vec![]);
     assert_eq!(
-        roll_encounter(&table, 42, level(5)),
+        roll_encounter(&[], 42, level(5)),
         None,
         "empty table must return None"
     );
@@ -101,12 +100,11 @@ fn roll_encounter_empty_table_returns_none() {
 /// EARS C1: single eligible entry → that species, regardless of roll.
 #[test]
 fn roll_encounter_single_entry_always_returns_it() {
-    let entry = make_entry(7, 10, 1, 10);
-    let table = make_table(0, 200, vec![entry]);
+    let entries = [make_entry(7, 10, 1, 10)];
     // Try multiple rolls — all must return species_id 7
     for roll in [0u32, 1, 5, 9, 999, u32::MAX] {
         assert_eq!(
-            roll_encounter(&table, roll, level(5)),
+            roll_encounter(&entries, roll, level(5)),
             Some(7),
             "single entry, roll={roll} → species 7"
         );
@@ -121,11 +119,11 @@ fn roll_encounter_filters_by_level() {
     // Entry 2: level range [10, 15] — player level 5 is NOT eligible
     let eligible = make_entry(1, 10, 3, 7);
     let out_of_range = make_entry(99, 10, 10, 15);
-    let table = make_table(0, 200, vec![eligible, out_of_range]);
+    let entries = [eligible, out_of_range];
 
     // Player level 5 → only entry 1 eligible → must return species 1
     for roll in [0u32, 5, 99, u32::MAX] {
-        let result = roll_encounter(&table, roll, level(5));
+        let result = roll_encounter(&entries, roll, level(5));
         assert_eq!(
             result,
             Some(1),
@@ -135,7 +133,7 @@ fn roll_encounter_filters_by_level() {
 
     // Player level 12 → only entry 2 (species 99) eligible
     for roll in [0u32, 5, 99, u32::MAX] {
-        let result = roll_encounter(&table, roll, level(12));
+        let result = roll_encounter(&entries, roll, level(12));
         assert_eq!(
             result,
             Some(99),
@@ -150,10 +148,10 @@ fn roll_encounter_filters_by_level() {
 fn roll_encounter_all_out_of_range_returns_none() {
     let e1 = make_entry(1, 10, 1, 10);
     let e2 = make_entry(2, 10, 1, 10);
-    let table = make_table(0, 200, vec![e1, e2]);
+    let entries = [e1, e2];
     // Player level 50 → all entries [1,10] are out of range
     assert_eq!(
-        roll_encounter(&table, 0, level(50)),
+        roll_encounter(&entries, 0, level(50)),
         None,
         "all entries out of range → None"
     );
@@ -170,7 +168,7 @@ fn roll_encounter_all_out_of_range_returns_none() {
 fn roll_encounter_respects_weights() {
     let light = make_entry(1, 1, 1, 10); // weight 1
     let heavy = make_entry(2, 3, 1, 10); // weight 3
-    let table = make_table(0, 200, vec![light, heavy]);
+    let entries = [light, heavy];
 
     let player_level = level(5);
     // total eligible weight = 4
@@ -181,7 +179,7 @@ fn roll_encounter_respects_weights() {
     let mut light_count = 0u32;
     // Test rolls 0..=99 (each maps roll%4 evenly)
     for roll in 0u32..100 {
-        match roll_encounter(&table, roll, player_level) {
+        match roll_encounter(&entries, roll, player_level) {
             Some(2) => heavy_count += 1,
             Some(1) => light_count += 1,
             other => panic!("unexpected result {other:?} for roll={roll}"),
@@ -205,12 +203,12 @@ fn roll_encounter_deterministic() {
     let e1 = make_entry(1, 5, 1, 10);
     let e2 = make_entry(2, 3, 1, 10);
     let e3 = make_entry(3, 2, 1, 10);
-    let table = make_table(0, 200, vec![e1, e2, e3]);
+    let entries = [e1, e2, e3];
     let pl = level(5);
 
     for roll in [0u32, 7, 42, 99, 500, u32::MAX] {
-        let first = roll_encounter(&table, roll, pl);
-        let second = roll_encounter(&table, roll, pl);
+        let first = roll_encounter(&entries, roll, pl);
+        let second = roll_encounter(&entries, roll, pl);
         assert_eq!(
             first, second,
             "roll_encounter must be deterministic; roll={roll}"
@@ -909,17 +907,17 @@ fn recruit_chance_teeth_no_panic_on_current_above_max() {
     );
 }
 
-/// Proof-of-teeth: roll_encounter on a table where all entries are filtered out
-/// must return None, not panic.
+/// Proof-of-teeth: roll_encounter on entries that are all filtered out must return
+/// None, not panic.
 /// Kills: any impl that indexing into an empty eligible slice.
 #[test]
 fn roll_encounter_teeth_no_panic_on_empty_after_filter() {
     // All entries are out-of-range for player_level=1
     let e1 = make_entry(1, 10, 50, 80);
     let e2 = make_entry(2, 10, 60, 90);
-    let table = make_table(0, 200, vec![e1, e2]);
+    let entries = [e1, e2];
     // Must not panic
-    let result = roll_encounter(&table, 0, level(1));
+    let result = roll_encounter(&entries, 0, level(1));
     assert_eq!(
         result, None,
         "TEETH: all entries filtered → must return None, not panic"

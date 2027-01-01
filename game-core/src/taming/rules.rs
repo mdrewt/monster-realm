@@ -12,7 +12,8 @@ use crate::types::{CharacterState, EncounterKind, MoveInput, TilePos};
 use crate::world::{apply_move, encounter_step_kind, warp_step, TileMap};
 
 use super::types::{
-    CostState, EncounterContent, EncounterHint, EncounterTable, Mover, PredictedStop, WildSpawn,
+    rate_of, CostState, EncounterContent, EncounterEntry, EncounterHint, KindRate, Mover,
+    PredictedStop, WildSpawn,
 };
 
 /// Splitmix32-style mixing function (same algorithm as `monster::rolls::splitmix32`
@@ -26,23 +27,23 @@ fn splitmix32(state: &mut u32) -> u32 {
     z ^ (z >> 16)
 }
 
-/// Select the `species_id` to spawn from `table` given a raw `roll` and the
-/// player's current `player_level`.
+/// Select the `species_id` to spawn from a zone's `entries` given a raw `roll` and
+/// the player's current `player_level`.
 ///
 /// Only entries whose `min_level <= player_level <= max_level` are eligible.
 /// Among eligible entries the selection is weighted by `entry.weight`; the
 /// roll selects within `sum(eligible weights)`.
 ///
-/// Returns `None` if no eligible entries exist (empty table or all filtered).
+/// Returns `None` if no eligible entries exist (no entries or all filtered).
 #[must_use]
-pub fn roll_encounter(table: &EncounterTable, roll: u32, player_level: Level) -> Option<u32> {
+pub fn roll_encounter(entries: &[EncounterEntry], roll: u32, player_level: Level) -> Option<u32> {
     let pl = player_level.as_u8();
 
     // Collect eligible entries (level-range filter)
-    let eligible: Vec<_> = table.entries.iter().filter(|e| e.holds(pl)).collect();
+    let eligible: Vec<_> = entries.iter().filter(|e| e.holds(pl)).collect();
 
     // Checked sum: a zone with enough max-weight entries could overflow u32.
-    // On overflow, treat the table as unselectable (None) rather than panic
+    // On overflow, treat the entries as unselectable (None) rather than panic
     // (debug) or silently wrap (release) into a wrong species pick.
     let total_weight: u32 = eligible
         .iter()
@@ -79,21 +80,25 @@ fn encounter_sub_rolls(seed: u32) -> [u32; 3] {
     ]
 }
 
-/// The wild an encounter spawns. Pure, total, deterministic.
+/// The wild an encounter spawns from a zone's `entries`. Pure, total, deterministic.
 ///
 /// Reads the species roll and the level roll of the ONE `seed`
 /// (`encounter_sub_rolls`) and discards the trigger roll.
-/// - `roll_encounter(table, species_roll, player_level)` → `None` if no eligible
+/// - `roll_encounter(entries, species_roll, player_level)` → `None` if no eligible
 ///   species (e.g. player out of every band) propagates as `None`.
 /// - The spawned `level` lies within the chosen entry's `[min_level, max_level]`.
 #[must_use]
-pub fn resolve_spawn(table: &EncounterTable, seed: u32, player_level: Level) -> Option<WildSpawn> {
+pub fn resolve_spawn(
+    entries: &[EncounterEntry],
+    seed: u32,
+    player_level: Level,
+) -> Option<WildSpawn> {
     let [_, species_roll, level_roll] = encounter_sub_rolls(seed);
 
-    let species_id = roll_encounter(table, species_roll, player_level)?;
+    let species_id = roll_encounter(entries, species_roll, player_level)?;
 
-    // Find the chosen entry for its level band (species_id is unique per zone
-    let entry = table.entries.iter().find(|e| e.species_id == species_id)?;
+    // Find the chosen entry for its level band (species_id is unique per zone).
+    let entry = entries.iter().find(|e| e.species_id == species_id)?;
     let lo = entry.min_level.as_u8();
     let hi = entry.max_level.as_u8();
     // Inclusive band pick. `hi >= lo` for any valid entry (Level::new ordering is
@@ -184,25 +189,27 @@ pub fn draw_budget(u: u32) -> u32 {
 }
 
 /// The encounter budget one applied step costs: `encounter_cost` of the rate
-/// `table` gives the encounter kind the step enters, when every condition below
+/// `rates` gives the encounter kind the step enters, when every condition below
 /// holds, else 0.
 ///
 /// - `mover` is a player;
 /// - the step did not resolve as a warp;
 /// - the step enters an encounter kind (`encounter_step_kind`: a bump and a turn
 ///   in place enter none, and neither does a step onto a `None` tile, whatever
-///   rate `table` lists);
-/// - some entry of `table` holds `lead_level` in its band (`lead_level` 0, a
+///   rate `rates` lists);
+/// - some entry of `entries` holds `lead_level` in its band (`lead_level` 0, a
 ///   player with no lead monster, is in no band).
 ///
-/// A kind `table` lists no rate for, a rate of 0, and no table at all cost 0.
-/// `map` and `table` are the ones of the zone the step is taken in; a step that
-/// is not a warp never leaves its zone.
+/// A kind `rates` lists no rate for and a rate of 0 cost 0. A zone with no
+/// encounters is two empty lists, and a step in it costs 0. `map`, `rates` and
+/// `entries` are the ones of the zone the step is taken in; a step that is not a
+/// warp never leaves its zone.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn encounter_step_cost(
     map: &TileMap,
-    table: Option<&EncounterTable>,
+    rates: &[KindRate],
+    entries: &[EncounterEntry],
     from: TilePos,
     to: TilePos,
     warped: bool,
@@ -213,17 +220,14 @@ pub fn encounter_step_cost(
     // No status changes a cost. A field added to `CostState` stops this line
     // compiling, which is where its effect on the cost belongs.
     let CostState {} = cost_state;
-    let Some(table) = table else {
-        return 0;
-    };
     let kind = encounter_step_kind(from, to, map);
     if mover != Mover::Player || warped || kind == EncounterKind::None {
         return 0;
     }
-    if !table.entries.iter().any(|e| e.holds(lead_level)) {
+    if !entries.iter().any(|e| e.holds(lead_level)) {
         return 0;
     }
-    encounter_cost(table.rate_of(kind))
+    encounter_cost(rate_of(rates, kind))
 }
 
 /// Where a wild battle starts if the server accepts `pending` after `row`, or
@@ -259,7 +263,7 @@ pub fn predicted_stop(
         mut grace,
     } = hint?;
     let map = content.maps.get(row_zone).ok()?;
-    let table = content.tables.iter().find(|t| t.zone_id == row_zone);
+    let (rates, entries) = content.rates_and_entries(row_zone);
     let mut state = *row;
     for (input_index, &input) in pending.iter().enumerate() {
         let next = apply_move(&state, input, map, state.move_started_at);
@@ -268,7 +272,8 @@ pub fn predicted_stop(
         }
         let cost = encounter_step_cost(
             map,
-            table,
+            rates,
+            entries,
             state.pos,
             next.pos,
             false,
@@ -315,7 +320,7 @@ pub fn stop_owed(
     let Ok(map) = content.maps.get(row_zone) else {
         return false;
     };
-    let table = content.tables.iter().find(|t| t.zone_id == row_zone);
+    let (rates, entries) = content.rates_and_entries(row_zone);
     // One step against the facing. At the edge of the coordinate range it is the
     // row's own tile, which costs nothing.
     let ahead = row.pos.step(row.facing);
@@ -325,7 +330,8 @@ pub fn stop_owed(
     };
     encounter_step_cost(
         map,
-        table,
+        rates,
+        entries,
         behind,
         row.pos,
         false,
@@ -424,7 +430,6 @@ pub fn attempt_recruit(chance: u16, roll: u32) -> bool {
 #[cfg(test)]
 mod m8_7c_tests {
     use super::*;
-    use crate::taming::types::{EncounterEntry, EncounterTable, KindRate};
 
     /// Helper: construct a Level(1) without repeating the expect string.
     fn lvl1() -> Level {
@@ -462,21 +467,12 @@ mod m8_7c_tests {
             })
             .collect();
 
-        let table = EncounterTable {
-            zone_id: 99,
-            rates: vec![KindRate {
-                kind: EncounterKind::Grass,
-                rate: 1000,
-            }],
-            entries,
-        };
-
         // roll=0 is deterministic; any roll works since all weights are u16::MAX.
         // A correct checked fold detects the overflow and returns None.
         // An unchecked .sum() panics in debug or wraps+selects a wrong species in
         // release — the assert below catches the release-mode wrong-Some case.
         assert_eq!(
-            roll_encounter(&table, 0, lvl1()),
+            roll_encounter(&entries, 0, lvl1()),
             None,
             "TEETH: weight sum overflowing u32 must yield None, not a wrapped/garbage species"
         );
@@ -509,20 +505,11 @@ mod m8_7c_tests {
             })
             .collect();
 
-        let table = EncounterTable {
-            zone_id: 98,
-            rates: vec![KindRate {
-                kind: EncounterKind::Grass,
-                rate: 1000,
-            }],
-            entries,
-        };
-
         // roll=0 is deterministic; total_weight = u32::MAX, target = 0 % u32::MAX = 0,
         // so the first entry (species_id=0) is selected. Assert the exact species
         // (stronger than is_some): kills both a false-None and a wrong-Some mutant.
         assert_eq!(
-            roll_encounter(&table, 0, lvl1()),
+            roll_encounter(&entries, 0, lvl1()),
             Some(0),
             "weight sum == u32::MAX (no overflow) must still select the first species"
         );
@@ -609,18 +596,11 @@ mod m8_7c_tests {
             min_level: lvl1(),
             max_level: lvl1(),
         };
-        let table = EncounterTable {
-            zone_id: 0,
-            rates: vec![KindRate {
-                kind: EncounterKind::Grass,
-                rate: 100,
-            }],
-            entries: vec![entry(101), entry(202), entry(303)],
-        };
-        assert_eq!(roll_encounter(&table, 0, lvl1()), Some(101));
-        assert_eq!(roll_encounter(&table, 1, lvl1()), Some(202));
-        assert_eq!(roll_encounter(&table, 2, lvl1()), Some(303));
+        let entries = [entry(101), entry(202), entry(303)];
+        assert_eq!(roll_encounter(&entries, 0, lvl1()), Some(101));
+        assert_eq!(roll_encounter(&entries, 1, lvl1()), Some(202));
+        assert_eq!(roll_encounter(&entries, 2, lvl1()), Some(303));
         // Wrap-around: roll % total_weight
-        assert_eq!(roll_encounter(&table, 4, lvl1()), Some(202));
+        assert_eq!(roll_encounter(&entries, 4, lvl1()), Some(202));
     }
 }

@@ -78,12 +78,8 @@ fn cost_map() -> TileMap {
 }
 
 /// Bands 3..=7 and 12..=15, with the gap 8..=11 between them.
-fn cost_table(rates: Vec<KindRate>) -> EncounterTable {
-    EncounterTable {
-        zone_id: 0,
-        rates,
-        entries: vec![entry(1, 3, 7), entry(2, 12, 15)],
-    }
+fn two_bands() -> [EncounterEntry; 2] {
+    [entry(1, 3, 7), entry(2, 12, 15)]
 }
 
 const FLOOR: TilePos = TilePos { x: 1, y: 1 };
@@ -91,7 +87,8 @@ const GRASS: TilePos = TilePos { x: 2, y: 1 };
 const GRASS_2: TilePos = TilePos { x: 3, y: 1 };
 
 fn step_cost(
-    table: Option<&EncounterTable>,
+    rates: &[KindRate],
+    entries: &[EncounterEntry],
     from: TilePos,
     to: TilePos,
     warped: bool,
@@ -100,7 +97,8 @@ fn step_cost(
 ) -> u32 {
     encounter_step_cost(
         &cost_map(),
-        table,
+        rates,
+        entries,
         from,
         to,
         warped,
@@ -113,17 +111,17 @@ fn step_cost(
 /// The step every zero case varies one condition of: a player's unwarped move
 /// from floor onto grass at rate 200.
 fn player_onto_grass(lead: u8) -> u32 {
-    let t = cost_table(grass_rate(200));
-    step_cost(Some(&t), FLOOR, GRASS, false, Mover::Player, lead)
+    let (rates, bands) = (grass_rate(200), two_bands());
+    step_cost(&rates, &bands, FLOOR, GRASS, false, Mover::Player, lead)
 }
 
 /// A player's moved, unwarped step onto grass with the lead in band costs C(rate).
 #[test]
 fn a_players_step_onto_grass_costs_c_of_the_rate_wr261204i_1() {
     assert_eq!(player_onto_grass(5), 14_624);
-    let t150 = cost_table(grass_rate(150));
+    let (rates, bands) = (grass_rate(150), two_bands());
     assert_eq!(
-        step_cost(Some(&t150), FLOOR, GRASS, false, Mover::Player, 5),
+        step_cost(&rates, &bands, FLOOR, GRASS, false, Mover::Player, 5),
         10_651
     );
 }
@@ -131,21 +129,24 @@ fn a_players_step_onto_grass_costs_c_of_the_rate_wr261204i_1() {
 /// An NPC's step costs nothing.
 #[test]
 fn an_npc_step_costs_nothing_wr261204i_1() {
-    let t = cost_table(grass_rate(200));
-    assert_eq!(step_cost(Some(&t), FLOOR, GRASS, false, Mover::Npc, 5), 0);
+    let (rates, bands) = (grass_rate(200), two_bands());
+    assert_eq!(
+        step_cost(&rates, &bands, FLOOR, GRASS, false, Mover::Npc, 5),
+        0
+    );
     assert_eq!(player_onto_grass(5), C200);
 }
 
 /// A step that did not move, on a grass tile, costs nothing; grass to new grass costs.
 #[test]
 fn a_step_that_did_not_move_costs_nothing_wr261204i_1() {
-    let t = cost_table(grass_rate(200));
+    let (rates, bands) = (grass_rate(200), two_bands());
     assert_eq!(
-        step_cost(Some(&t), GRASS, GRASS, false, Mover::Player, 5),
+        step_cost(&rates, &bands, GRASS, GRASS, false, Mover::Player, 5),
         0
     );
     assert_eq!(
-        step_cost(Some(&t), GRASS_2, GRASS, false, Mover::Player, 5),
+        step_cost(&rates, &bands, GRASS_2, GRASS, false, Mover::Player, 5),
         C200
     );
 }
@@ -153,40 +154,41 @@ fn a_step_that_did_not_move_costs_nothing_wr261204i_1() {
 /// A step resolved as a warp costs nothing.
 #[test]
 fn a_warped_step_costs_nothing_wr261204i_1() {
-    let t = cost_table(grass_rate(200));
-    assert_eq!(step_cost(Some(&t), FLOOR, GRASS, true, Mover::Player, 5), 0);
+    let (rates, bands) = (grass_rate(200), two_bands());
+    assert_eq!(
+        step_cost(&rates, &bands, FLOOR, GRASS, true, Mover::Player, 5),
+        0
+    );
     assert_eq!(player_onto_grass(5), C200);
 }
 
 /// A kind listed at rate 0 costs nothing; at rate 1 it costs C(1).
 #[test]
 fn a_kind_listed_at_rate_0_costs_nothing_wr261204i_1() {
-    let zero = cost_table(grass_rate(0));
+    let bands = two_bands();
+    let zero = grass_rate(0);
     assert_eq!(
-        step_cost(Some(&zero), FLOOR, GRASS, false, Mover::Player, 5),
+        step_cost(&zero, &bands, FLOOR, GRASS, false, Mover::Player, 5),
         0
     );
-    let one = cost_table(grass_rate(1));
+    let one = grass_rate(1);
     assert_eq!(
-        step_cost(Some(&one), FLOOR, GRASS, false, Mover::Player, 5),
+        step_cost(&one, &bands, FLOOR, GRASS, false, Mover::Player, 5),
         66
     );
 }
 
-/// A kind the table does not list costs nothing, also when another kind is listed.
+/// A kind the rates do not list costs nothing, also when another kind is listed.
 #[test]
 fn a_kind_not_listed_costs_nothing_wr261204i_1() {
-    let none_listed = cost_table(vec![]);
+    let bands = two_bands();
     assert_eq!(
-        step_cost(Some(&none_listed), FLOOR, GRASS, false, Mover::Player, 5),
+        step_cost(&[], &bands, FLOOR, GRASS, false, Mover::Player, 5),
         0
     );
-    let other_kind = cost_table(vec![KindRate {
-        kind: EncounterKind::None,
-        rate: 500,
-    }]);
+    let other = [kind_rate(EncounterKind::None, 500)];
     assert_eq!(
-        step_cost(Some(&other_kind), FLOOR, GRASS, false, Mover::Player, 5),
+        step_cost(&other, &bands, FLOOR, GRASS, false, Mover::Player, 5),
         0
     );
     assert_eq!(player_onto_grass(5), C200);
@@ -195,10 +197,10 @@ fn a_kind_not_listed_costs_nothing_wr261204i_1() {
 /// A step onto a tile of kind `None` (floor, wall, off the map) costs nothing.
 #[test]
 fn a_step_onto_a_tile_of_kind_none_costs_nothing_wr261204i_1() {
-    let t = cost_table(grass_rate(200));
+    let (rates, bands) = (grass_rate(200), two_bands());
     for to in [FLOOR, tp(1, 2), tp(3, 2), tp(0, 0), tp(-1, 1), tp(9, 9)] {
         assert_eq!(
-            step_cost(Some(&t), GRASS, to, false, Mover::Player, 5),
+            step_cost(&rates, &bands, GRASS, to, false, Mover::Player, 5),
             0,
             "onto {to:?}"
         );
@@ -221,24 +223,27 @@ fn grass_and_none_at_200() -> Vec<KindRate> {
 }
 
 /// A rate listed for the `None` kind charges nothing: a moved step onto floor costs
-/// 0, while the same table charges C(200) for a step onto grass.
+/// 0, while the same rates charge C(200) for a step onto grass.
 #[test]
 fn a_rate_listed_for_the_none_kind_charges_nothing_wr261204i_1() {
-    let t = cost_table(grass_and_none_at_200());
+    let (rates, bands) = (grass_and_none_at_200(), two_bands());
     assert_eq!(
-        step_cost(Some(&t), tp(1, 2), FLOOR, false, Mover::Player, 5),
+        step_cost(&rates, &bands, tp(1, 2), FLOOR, false, Mover::Player, 5),
         0
     );
     assert_eq!(
-        step_cost(Some(&t), FLOOR, GRASS, false, Mover::Player, 5),
+        step_cost(&rates, &bands, FLOOR, GRASS, false, Mover::Player, 5),
         14_624
     );
 }
 
-/// With no table for the zone a step costs nothing.
+/// With no rates and no entries, what a zone with no table gives, a step costs nothing.
 #[test]
 fn no_table_costs_nothing_wr261204i_1() {
-    assert_eq!(step_cost(None, FLOOR, GRASS, false, Mover::Player, 5), 0);
+    assert_eq!(
+        step_cost(&[], &[], FLOOR, GRASS, false, Mover::Player, 5),
+        0
+    );
     assert_eq!(player_onto_grass(5), C200);
 }
 
@@ -347,13 +352,16 @@ fn zone_0_goes_quiet_at_lead_9_and_above_wr261204i_1() {
     let maps = ZoneTileMaps::build(&load_zone_maps().expect("shipped zone maps parse"));
     let map = maps.get(0).expect("zone 0 has a map");
     let tables = load_encounters().expect("shipped encounters parse");
-    let table = tables.iter().find(|t| t.zone_id == 0);
-    assert!(table.is_some(), "zone 0 has an encounter table");
+    let table = tables
+        .iter()
+        .find(|t| t.zone_id == 0)
+        .expect("zone 0 has an encounter table");
     let (from, _, grass) = step_onto_grass(map);
     let cost = |lead: u8| {
         encounter_step_cost(
             map,
-            table,
+            &table.rates,
+            &table.entries,
             from,
             grass,
             false,
@@ -410,7 +418,8 @@ const NEW_KINDS: [(EncounterKind, u32); 2] =
     [(EncounterKind::Sand, 4_055), (EncounterKind::Water, 6_905)];
 
 fn kinds_cost(
-    table: Option<&EncounterTable>,
+    rates: &[KindRate],
+    entries: &[EncounterEntry],
     from: TilePos,
     to: TilePos,
     warped: bool,
@@ -419,7 +428,8 @@ fn kinds_cost(
 ) -> u32 {
     encounter_step_cost(
         &kinds_map(),
-        table,
+        rates,
+        entries,
         from,
         to,
         warped,
@@ -432,9 +442,9 @@ fn kinds_cost(
 /// A player's moved, unwarped step onto the tile of `kind`, over bands 3..=7 and
 /// 12..=15 with the given rates.
 fn player_onto(kind: EncounterKind, rates: Vec<KindRate>, lead: u8) -> u32 {
-    let t = cost_table(rates);
+    let bands = two_bands();
     let (from, to) = kinds_step(kind);
-    kinds_cost(Some(&t), from, to, false, Mover::Player, lead)
+    kinds_cost(&rates, &bands, from, to, false, Mover::Player, lead)
 }
 
 /// Each kind's step costs C of its own rate.
@@ -451,11 +461,11 @@ fn a_step_onto_sand_water_or_grass_costs_c_of_its_own_rate_wr261204r_2() {
 /// kills: the mover check applied to Grass only.
 #[test]
 fn an_npc_step_onto_sand_or_water_costs_nothing_wr261204r_2() {
-    let t = cost_table(three_rates());
+    let (rates, bands) = (three_rates(), two_bands());
     for (kind, c) in NEW_KINDS {
         let (from, to) = kinds_step(kind);
         assert_eq!(
-            kinds_cost(Some(&t), from, to, false, Mover::Npc, 5),
+            kinds_cost(&rates, &bands, from, to, false, Mover::Npc, 5),
             0,
             "{kind:?}"
         );
@@ -467,11 +477,11 @@ fn an_npc_step_onto_sand_or_water_costs_nothing_wr261204r_2() {
 /// kills: the warp check applied to Grass only.
 #[test]
 fn a_warped_step_onto_sand_or_water_costs_nothing_wr261204r_2() {
-    let t = cost_table(three_rates());
+    let (rates, bands) = (three_rates(), two_bands());
     for (kind, c) in NEW_KINDS {
         let (from, to) = kinds_step(kind);
         assert_eq!(
-            kinds_cost(Some(&t), from, to, true, Mover::Player, 5),
+            kinds_cost(&rates, &bands, from, to, true, Mover::Player, 5),
             0,
             "{kind:?}"
         );
@@ -483,11 +493,11 @@ fn a_warped_step_onto_sand_or_water_costs_nothing_wr261204r_2() {
 /// kills: a cost keyed on the tile under the character rather than a move onto it.
 #[test]
 fn a_step_that_did_not_move_on_sand_or_water_costs_nothing_wr261204r_2() {
-    let t = cost_table(three_rates());
+    let (rates, bands) = (three_rates(), two_bands());
     for (kind, c) in NEW_KINDS {
         let (_, on) = kinds_step(kind);
         assert_eq!(
-            kinds_cost(Some(&t), on, on, false, Mover::Player, 5),
+            kinds_cost(&rates, &bands, on, on, false, Mover::Player, 5),
             0,
             "{kind:?}"
         );
@@ -518,7 +528,7 @@ fn a_lead_in_no_band_costs_nothing_on_sand_or_water_wr261204r_2() {
     }
 }
 
-/// Sand and Water listed at rate 0 cost nothing while Grass in the same table costs.
+/// Sand and Water listed at rate 0 cost nothing while Grass in the same list costs.
 /// kills: a listed rate of 0 replaced by another kind's rate.
 #[test]
 fn sand_or_water_listed_at_rate_0_costs_nothing_wr261204r_2() {
@@ -536,7 +546,7 @@ fn sand_or_water_listed_at_rate_0_costs_nothing_wr261204r_2() {
     assert_eq!(player_onto(EncounterKind::Grass, zero_new(), 5), 14_624);
 }
 
-/// A table that lists only Grass charges nothing for sand or water.
+/// Rates that list only Grass charge nothing for sand or water.
 /// kills: an unlisted kind charged the Grass rate.
 #[test]
 fn sand_or_water_unlisted_beside_grass_costs_nothing_wr261204r_2() {
@@ -550,8 +560,8 @@ fn sand_or_water_unlisted_beside_grass_costs_nothing_wr261204r_2() {
     );
 }
 
-/// A table that lists only Water charges nothing for sand, and one that lists only
-/// Sand charges nothing for water; the listed kind costs its rate.
+/// Rates that list only Water charge nothing for sand, and rates that list only Sand
+/// charge nothing for water; the listed kind costs its rate.
 /// kills: the two new kinds sharing one rate slot.
 #[test]
 fn sand_unlisted_beside_water_and_water_unlisted_beside_sand_cost_nothing_wr261204r_2() {
@@ -576,7 +586,7 @@ fn sand_alone_rated_costs_its_rate_and_grass_and_water_are_free_wr261204r_2() {
 
 /// Where Grass and Water are rated and Sand is not, each rated kind costs its own rate
 /// and sand is free.
-/// kills: the Grass rate, or the table's first rate, read whatever the tile's kind.
+/// kills: the Grass rate, or the first rate listed, read whatever the tile's kind.
 #[test]
 fn grass_and_water_rated_cost_their_own_rates_and_sand_is_free_wr261204r_2() {
     let rates = || {
@@ -590,14 +600,14 @@ fn grass_and_water_rated_cost_their_own_rates_and_sand_is_free_wr261204r_2() {
     assert_eq!(player_onto(EncounterKind::Sand, rates(), 5), 0);
 }
 
-/// With no table a step onto sand or water costs nothing.
-/// kills: a default rate used when the zone has no table.
+/// With no rates and no entries a step onto sand or water costs nothing.
+/// kills: a default rate used when no rate is listed.
 #[test]
 fn no_table_costs_nothing_on_sand_or_water_wr261204r_2() {
     for (kind, c) in NEW_KINDS {
         let (from, to) = kinds_step(kind);
         assert_eq!(
-            kinds_cost(None, from, to, false, Mover::Player, 5),
+            kinds_cost(&[], &[], from, to, false, Mover::Player, 5),
             0,
             "{kind:?}"
         );
@@ -637,13 +647,14 @@ proptest! {
         to in cost_tile(),
     ) {
         let map = cost_map();
-        let table = cost_table(grass_rate(rate));
+        let (rates, bands) = (grass_rate(rate), two_bands());
         let mover = if npc { Mover::Npc } else { Mover::Player };
         let in_band = (3..=7).contains(&lead) || (12..=15).contains(&lead);
         let all_hold = !npc && from != to && !warped && map.is_grass(to) && rate > 0 && in_band;
         let got = encounter_step_cost(
             &map,
-            Some(&table),
+            &rates,
+            &bands,
             from,
             to,
             warped,
@@ -873,6 +884,27 @@ fn fixture_tables() -> Vec<EncounterTable> {
             entries: vec![entry(3, 5, 12)],
         },
     ]
+}
+
+/// Each zone gives its own table's rates and entries; a zone with no table gives two
+/// empty lists.
+#[test]
+fn a_zone_with_no_table_gives_two_empty_lists() {
+    let maps = fixture_maps();
+    let tables = fixture_tables();
+    let content = EncounterContent {
+        maps: &maps,
+        tables: &tables,
+    };
+    let (rates, entries) = content.rates_and_entries(ZONE_A);
+    assert_eq!(rates, grass_rate(200));
+    assert_eq!(entries, [entry(1, 3, 8), entry(2, 14, 16)]);
+    let (rates, entries) = content.rates_and_entries(ZONE_B);
+    assert_eq!(rates, grass_rate(150));
+    assert_eq!(entries, [entry(3, 5, 12)]);
+    let (rates, entries) = content.rates_and_entries(NO_MAP_ZONE);
+    assert_eq!(rates, []);
+    assert_eq!(entries, []);
 }
 
 /// The fixture's own fact: what a grass step in `zone` costs for a lead level.

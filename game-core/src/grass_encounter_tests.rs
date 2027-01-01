@@ -387,10 +387,10 @@ fn encounter_step_kind_wall_blocked_does_not_fire() {
 
 use crate::taming::resolve_spawn;
 
-/// EARS: a populated, level-eligible table ALWAYS gives a wild; the chosen
-/// `species_id` is one of the table's eligible entries and the spawned `level` lies
-/// within that chosen entry's [min_level, max_level].
-/// Kills: an impl that returns `None` for some seed, picks an out-of-table species,
+/// EARS: entries that hold the player's level ALWAYS give a wild; the chosen
+/// `species_id` is one of the eligible entries and the spawned `level` lies within
+/// that chosen entry's [min_level, max_level].
+/// Kills: an impl that returns `None` for some seed, picks a species no entry lists,
 /// or rolls a level outside the entry's band.
 #[test]
 fn resolve_spawn_always_some_within_bands() {
@@ -398,11 +398,11 @@ fn resolve_spawn_always_some_within_bands() {
     // [4,9]; both contain level 5.
     let e1 = make_entry(11, 50, 3, 7);
     let e2 = make_entry(22, 50, 4, 9);
-    let table = make_table(0, 1000, vec![e1, e2]);
+    let entries = [e1, e2];
     let pl = level(5);
 
     for seed in 0u32..256 {
-        let w = resolve_spawn(&table, seed, pl)
+        let w = resolve_spawn(&entries, seed, pl)
             .unwrap_or_else(|| panic!("a level a band holds must give a wild; seed={seed}"));
         assert!(
             w.species_id == 11 || w.species_id == 22,
@@ -430,24 +430,20 @@ fn resolve_spawn_always_some_within_bands() {
 /// the seed entirely (constant output).
 #[test]
 fn resolve_spawn_is_deterministic_and_seed_sensitive() {
-    let table = make_table(
-        0,
-        1000,
-        vec![make_entry(1, 1, 1, 100), make_entry(2, 1, 1, 100)],
-    );
+    let entries = [make_entry(1, 1, 1, 100), make_entry(2, 1, 1, 100)];
     let pl = level(10);
 
     // Determinism: same inputs → identical result.
     for seed in [0u32, 3, 17, 99, 5000, u32::MAX] {
-        let a = resolve_spawn(&table, seed, pl);
-        let b = resolve_spawn(&table, seed, pl);
+        let a = resolve_spawn(&entries, seed, pl);
+        let b = resolve_spawn(&entries, seed, pl);
         assert_eq!(a, b, "resolve_spawn must be deterministic; seed={seed}");
     }
 
     // Seed-sensitivity: across a span of seeds, at least two distinct results must
     // appear (species choice and/or level differ) — proves the seed is consumed.
     let results: std::collections::BTreeSet<(u32, u8)> = (0u32..512)
-        .filter_map(|s| resolve_spawn(&table, s, pl).map(|w| (w.species_id, w.level.as_u8())))
+        .filter_map(|s| resolve_spawn(&entries, s, pl).map(|w| (w.species_id, w.level.as_u8())))
         .collect();
     assert!(
         results.len() >= 2,
@@ -462,14 +458,10 @@ fn resolve_spawn_is_deterministic_and_seed_sensitive() {
 #[test]
 fn resolve_spawn_no_eligible_species_is_none() {
     // All entries are for low levels; the player is level 50 — none eligible.
-    let table = make_table(
-        0,
-        1000,
-        vec![make_entry(1, 10, 1, 10), make_entry(2, 10, 5, 12)],
-    );
+    let entries = [make_entry(1, 10, 1, 10), make_entry(2, 10, 5, 12)];
     for seed in [0u32, 1, 42, 9999, u32::MAX] {
         assert_eq!(
-            resolve_spawn(&table, seed, level(50)),
+            resolve_spawn(&entries, seed, level(50)),
             None,
             "no level-eligible species → None; seed={seed}"
         );
@@ -487,14 +479,14 @@ fn resolve_spawn_weighting_favors_heavier_species() {
     // bands single-level so the level-pick cannot mask the species split.
     let heavy = make_entry(1, 9, 5, 5);
     let light = make_entry(2, 1, 5, 5);
-    let table = make_table(0, 1000, vec![heavy, light]);
+    let entries = [heavy, light];
     let pl = level(5);
 
     let mut heavy_count = 0u32;
     let mut light_count = 0u32;
     const N: u32 = 4000;
     for seed in 0..N {
-        match resolve_spawn(&table, seed, pl) {
+        match resolve_spawn(&entries, seed, pl) {
             Some(w) if w.species_id == 1 => heavy_count += 1,
             Some(w) if w.species_id == 2 => light_count += 1,
             other => panic!("unexpected spawn {other:?} for seed={seed}"),
@@ -513,9 +505,8 @@ fn resolve_spawn_weighting_favors_heavier_species() {
 }
 
 /// EARS (R-J): the spawned `level` is rolled ACROSS the chosen entry's inclusive
-/// `[min_level, max_level]` band — a single-species, wide-band table must yield
-/// more than one distinct level over a seed sweep, and every level must stay inside
-/// the band.
+/// `[min_level, max_level]` band — a single wide-band entry must yield more than
+/// one distinct level over a seed sweep, and every level must stay inside the band.
 /// Kills: a `level_roll % span` mutated to a constant (e.g. always `min_level`),
 /// which the multi-species seed-sensitivity test cannot catch (species variation
 /// alone satisfies its "≥2 distinct" assertion). Here species is constant, so only
@@ -524,12 +515,12 @@ fn resolve_spawn_weighting_favors_heavier_species() {
 fn resolve_spawn_level_varies_across_band() {
     // ONE species so species_id is constant; a wide band [3,9] so the level pick is
     // the only source of variation.
-    let table = make_table(0, 1000, vec![make_entry(1, 1, 3, 9)]);
+    let entries = [make_entry(1, 1, 3, 9)];
     let pl = level(9); // eligible for the whole [3,9] band
     let mut levels = std::collections::BTreeSet::new();
     const N: u32 = 2000;
     for seed in 0..N {
-        let w = resolve_spawn(&table, seed, pl)
+        let w = resolve_spawn(&entries, seed, pl)
             .unwrap_or_else(|| panic!("a level a band holds must give a wild; seed={seed}"));
         assert_eq!(
             w.species_id, 1,
@@ -562,8 +553,7 @@ proptest! {
         seed in any::<u32>(),
         lv in 1u8..=100,
     ) {
-        let table = make_table(0, 1000, wide_entries());
-        prop_assert!(resolve_spawn(&table, seed, level(lv)).is_some());
+        prop_assert!(resolve_spawn(&wide_entries(), seed, level(lv)).is_some());
     }
 }
 
@@ -750,7 +740,8 @@ fn step_to(map: &TileMap, from: TilePos, dir: Direction) -> TilePos {
 fn player_cost(map: &TileMap, table: &EncounterTable, from: TilePos, to: TilePos, lead: u8) -> u32 {
     encounter_step_cost(
         map,
-        Some(table),
+        &table.rates,
+        &table.entries,
         from,
         to,
         false,
@@ -805,7 +796,8 @@ fn a_step_onto_zone_1_shallow_water_costs_c_of_the_shipped_water_rate_wr261204u_
                 assert_eq!(
                     encounter_step_cost(
                         &map,
-                        Some(&table),
+                        &table.rates,
+                        &table.entries,
                         from,
                         to,
                         false,
@@ -819,7 +811,8 @@ fn a_step_onto_zone_1_shallow_water_costs_c_of_the_shipped_water_rate_wr261204u_
                 assert_eq!(
                     encounter_step_cost(
                         &map,
-                        Some(&table),
+                        &table.rates,
+                        &table.entries,
                         from,
                         to,
                         true,
