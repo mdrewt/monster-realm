@@ -301,7 +301,7 @@ a bind.
     issuer's own origin. The bind is spent, the cookie cleared, and the browser sent (`303`) to
     `<return>/bind-return#code=<code>` (43 base64url characters) or
     `<return>/bind-return#error=access_denied`. A second press within 60 s gets the same address
-    again; no second code is made. Nothing is sent to `return` before this. A missing, changed or
+    again; no second code is made. Nothing is sent to `return` until this answer. A missing, changed or
     expired cookie, another bind's cookie or a spent bind gets the ended page (`400`).
   - *The redemption.* `POST /bind/redeem` is a form post (`application/x-www-form-urlencoded`, at
     most 1,024 bytes) of exactly `code` and `verifier` (43 to 128 characters of
