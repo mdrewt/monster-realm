@@ -32,8 +32,8 @@ address. The game client's page asks for a ticket (`client/src/net/worldTicket.t
 shell asks from its main process (`desktop/electron/src/steamTicket.ts`).
 
 The service also serves its half of the browser bind, which signs a player in on the service's own
-origin and gets the page of a friend's server a ticket (Design, "The browser bind"). No page starts
-a bind.
+origin and gets the page of a friend's server a ticket (Design, "The browser bind"). The page a
+friends server's own gate serves to a browser starts one (`client/src/net/bindTicket.ts`).
 
 ## Design
 
@@ -337,9 +337,11 @@ a bind.
     `account-service: bind failed at=<time> error=<class>` when the service fails; and the sign-in
     step's own lines. No line or record holds a return address, database, name, challenge,
     verifier or code.
-  - *Not built.* The page's and the gate's half: the client has no bind flow, the gate serves no
-    `/bind-return` and sets no referrer or content security policy for it, and its door relays
-    nothing of a bind. No page starts a bind.
+  - *The page and the gate.* The page a friends server's gate serves starts the bind and redeems
+    the code (`client/src/net/bindTicket.ts`). The gate serves `/bind-return` and sets the content
+    security and referrer policies under which both requests work
+    (`desktop/electron/src/hostGate.ts`; `docs/local-play.md` §3).
+  - *Not built.* The gate's door relays nothing of a bind, and the page asks for no world password.
   - *The snapshots.* The name rule reads two, refreshed with a release. A suffix the first lacks
     is refused; a block the second lacks is signed until the refresh.
     - `src/publicSuffixes.ts` holds the ICANN section of

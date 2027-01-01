@@ -4012,8 +4012,9 @@ or its 60 seconds pass. A page asks at every browser session. Operator ruling,
 <https://github.com/mdrewt/monster-realm/issues/833>: a player at a public computer joins a friend's
 server from a browser by its address, a static IP address included. The account service's half is
 built (`POST /bind` and `POST /bind/redeem`, `docs/account-service.md`; on `local-dev` alone the
-route also takes a loopback `http:` origin). No page starts a bind yet: the client's flow and the
-gate's `/bind-return` are not built.
+route also takes a loopback `http:` origin). The page's and the gate's half are built for a world
+under `Open` (`client/src/net/bindTicket.ts`, `desktop/electron/src/hostGate.ts`); the gate's door
+relays no bind.
 
 **Why.** The account service cannot see which server a browser is talking to, and does not need to:
 the code exists only in a redirect to an address, and a browser completes that navigation only to
@@ -4840,3 +4841,32 @@ loop, not between that callback's check of the socket and its use of the answer.
 host); keeping `close()` and catching the box (the main process is already dead to JavaScript). The
 specs that still call `close()` (`electronDriver.ts`, `shell.spec.ts`, `steam.spec.ts`) host no
 world; one that comes to open a world moves to `quitApp` first.
+
+## A browser on a friends server's own page signs in by a bind at the account service and holds no login token; the gate's policy names the service and Steam
+
+**Decision.** In a browser, a `private` target has one ticket source, the bind, and only on the
+world's own page (an `https:` page and a `wss:` world on one host and port, in a build that names
+the account service); any other browser page there has none (`client/src/main.ts`,
+`client/src/net/bindTicket.ts`). The gate's listener beyond loopback serves the client page at
+`/bind-return` and adds the build's account service to `connect-src` and, with Steam's sign-in
+origin, to `form-action` (`desktop/electron/src/hostGate.ts`, `desktop/shell-core/src/lib.rs`). The
+identity a first bind checks is tied to the tab by the per-tab world token; there is no set-aside
+step.
+
+**Why.** The page may be a hostile host's own code, so it must never hold a login token. A browser
+holds every redirect of a form's post to `form-action`, so naming the service alone blocks the hop
+to Steam's sign-in. An `https:` page posting to an `http:` service on the same computer sends
+`Origin: null`, which the service refuses, unless its referrer policy is `origin` (both measured in
+Chromium). A browser keeps a `private` world's token per tab, so what an earlier visitor of the
+device left in device storage is not the identity that gets bound.
+
+**Rules out.** The OIDC source on a `private` page; a ticket source on a page that is not the
+world's own; `form-action` naming the service alone; a wildcard, or a service the host chooses at
+run time, in the policy; keeping the verifier on the device; redeeming a code whose bind this tab
+did not start.
+
+**Accepted.** A duplicated or restored tab carries the token, and a token written earlier in the
+same tab by the same origin, valid at this world, would be bound. The code stays in the address bar
+until the client's first module runs. An `http://localhost` service serves one computer. No test
+runs a join after a bind, or the world's check against a real account service. Steam's sign-in
+origin is a second copy of the service's endpoint that nothing pins.

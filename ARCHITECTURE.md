@@ -897,10 +897,14 @@ same at every check, and not a credential.
   it joins as before. Only the page's first such snapshot runs first contact by itself; a later one
   waits for the player (`Connection.checkIn()`), because an account gets ten tickets a minute across
   every world and a host that drops the link could otherwise draw one per reconnect. A ticket source
-  is one interface, `TicketSource { ticket(world), signIn() }`, with two builds.
+  is one interface, `TicketSource { ticket(world), signIn() }`, with three builds.
   `createIdTokenTicketSource` is a page that signs in to the account service itself and holds the
-  ID token in memory; `main.ts` builds it only for a `local` or `private` target outside the
-  desktop shell when `VITE_MR_WORLD_TICKET_ISSUER` is set. `createShellTicketSource` is a page in
+  ID token in memory; `main.ts` builds it only for a `local` target outside the desktop shell when
+  `VITE_MR_WORLD_TICKET_ISSUER` is set. `createBindTicketSource` (`client/src/net/bindTicket.ts`)
+  is the page a friends server's own gate served: a `private` target, that same variable set, and
+  `pageIsWorld`. It holds no login token, posts a form to `<issuer>/bind` on the player's press,
+  and redeems the code it comes back with for the ticket. Any other browser page on a `private`
+  target has no source. `createShellTicketSource` is a page in
   a desktop shell whose bridge has the `worldTicket` verb: the shell signs in and names the world,
   the verb takes no argument, and a shell with no ticket for the world has the page send the join
   one with no source sends, at each later connection too. The gate is the menu frame's gate mode,
@@ -1072,7 +1076,11 @@ from the generated bindings' file names and executes every shipped reducer as an
 on a `Password` world. The gate's door and its password check are built
 (`desktop/electron/src/worldDoor.ts`, `hostGate.ts`); closing a removed identity's sockets is
 designed, not built. See `docs/local-play.md` §3, fork (a), and `docs/DECISIONS.md`, "The gate
-checks a world's password; the module never receives one".
+checks a world's password; the module never receives one". Where the build names an account
+service, the listener beyond loopback also serves the client page at `/bind-return`. Its pages and
+shell document then carry a content security policy that names the service in `connect-src` and,
+with Steam's sign-in origin, in `form-action`, plus a `Referrer-Policy` (`hostGate.ts`;
+`desktop/shell-core`).
 
 **Reducer arguments.** `set_world_access(rule, admit)` is owner-only and stores in `world_access`
 the rule and nothing else: the table has no salt or hash column. `mod reducer_arguments` in
@@ -2008,11 +2016,14 @@ the sign-in screen.
 browser page authenticated it, or none, and then that page asks for no ticket), the `TicketSource`
 interface (`ticket(world)`, `signIn()`) with `createIdTokenTicketSource` (a page that signs in
 to the account service itself and sends its in-memory ID token only to `<issuer>/ticket`;
-`main.ts` builds it for a `local` or `private` target outside the desktop shell when
+`main.ts` builds it for a `local` target outside the desktop shell when
 `VITE_MR_WORLD_TICKET_ISSUER` is set) and `createShellTicketSource` (a page in a desktop shell
-that offers the bridge's `worldTicket` verb, which `main.ts` builds for the same targets; the
-page holds no token and gives no name), and `worldGateStep`, the pure gate reducer. A connection
-to such a target subscribes `my_world_account` and `my_world_move`, reads its own rows at each
+that offers the bridge's `worldTicket` verb, which `main.ts` builds for a `local` or `private`
+target; the page holds no token and gives no name), and `worldGateStep`, the pure gate reducer.
+The third source is `net/bindTicket.ts`'s, for a `private` world's own page in a browser (above,
+"The client's half"); `main.ts` imports that module first, so a return's fragment is off the
+address before the client connects. A connection
+to a `local` or `private` target subscribes `my_world_account` and `my_world_move`, reads its own rows at each
 applied snapshot and, as `decideJoin` rules, with neither row and a ticket source runs first contact
 (a ticket, then `check_account(ticket)`) before `join_game`; only the page's first snapshot does so
 by itself, a later one waits for `Connection.checkIn()`. `buildWorldGateView` (`shell/session.ts`)
