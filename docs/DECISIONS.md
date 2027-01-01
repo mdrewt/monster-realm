@@ -171,10 +171,10 @@ The embed, validate, seed and version steps: `ARCHITECTURE.md` "Content pipeline
 wild encounters is a field of that row, and RON must spell it for every skill, species and encounter
 table. Battle maps and the tactical tuning stay registries of their own. No content table has a
 column for a tactical field. One `game-core` gate checks tactical content: CI runs it as ordinary
-tests and the content sync runs it before any write. This is the target. A skill's tier and
-geometry, a species' battler levers and kit and a battle item's reach are part of their rows; the
-code still holds one registry of tactical fields keyed by another row's id (zones), and
-`docs/refactors/tactics-content.md` gives each field's home and the slice that moves it.
+tests and the content sync runs it before any write. The target is reached: a skill's tier and
+geometry and a species' battler levers and kit are in the `tactics` field of their rows, a battle
+item's reach is in its `battle_use`, and a zone's pack weights and battle-map pool are in its
+encounter table. No registry of tactical fields is keyed by another row's id.
 
 **Why.** A skill's power and its reach are one balance decision, and the engine reads them together.
 Kept as two entries that must agree by id, they let an author change one and forget the other, and
@@ -186,7 +186,11 @@ table.
 **Rules out.** A registry of tactical fields keyed by the id of the row they describe; a tactical
 field RON may omit for a skill, a species or an encounter table; a second copy of the lints in the
 server; a column on a content table for a field only the engine reads; a made-up tactical value in a
-content struct built from a table row (a rule takes the values it reads).
+content struct built from a table row (a rule takes the values it reads). Also ruled out: treating
+an encounter table as a zone's other half (it is a row of its own, and a zone has one or none); an
+`EncounterTable` built from an `encounter` table row; an `Option` for a zone with no wild
+encounters (it is two empty lists); a test fixture that gives an encounter table rates or entries
+its caller did not name, that production code calls, or that a release build contains.
 
 ## Server authority: thin reducers in domain modules
 
