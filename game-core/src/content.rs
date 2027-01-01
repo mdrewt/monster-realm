@@ -2112,7 +2112,22 @@ mod tests {
         );
     }
 
-    /// #62: validate_content rejects dangling skill references.
+    /// Two skill rows with one id are refused, and the same rows with two ids are accepted.
+    #[test]
+    fn rejects_duplicate_skill_ids() {
+        let species = [fixture_species(1, vec![1])];
+        let mut second = fixture_skill(1);
+        second.tactics.tier = crate::tactics::Tier::Heavy;
+        let mut skills = [fixture_skill(1), second];
+        let err = validate_content(&species, &skills, &[], &[])
+            .expect_err("should reject duplicate skill ids");
+        assert!(err.contains("duplicate skill id 1"), "got: {err}");
+
+        skills[1].id = 2;
+        assert_eq!(validate_content(&species, &skills, &[], &[]), Ok(()));
+    }
+
+    /// #62:validate_content rejects dangling skill references.
     /// Kills: an impl that does not cross-check species.learnable_skill_ids
     /// against the skill registry.
     #[test]

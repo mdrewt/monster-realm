@@ -24,8 +24,9 @@
     // proven Fire curve keeps wave 3 out of the balance conversation entirely.
     (id: 40, name: "Spark", affinity: Electric, power: 20, accuracy: 100, pp: 25, tactics: (tier: Light, range_min: 2, range_max: 3, origin: TargetUnit, shape: Single, radius: 0, ff_filter: Enemies)),
     (id: 41, name: "Thunder Fang", affinity: Electric, power: 70, accuracy: 95, pp: 15, tactics: (tier: Heavy, range_min: 1, range_max: 1, origin: TargetUnit, shape: Single, radius: 0, ff_filter: Enemies)),
-    // Light kit. Glimmer mirrors Spark. Radiant Lance trades accuracy and PP for
-    // the wave's highest power: Light is mutually super-effective with Dark and
+    // Light kit. Glimmer mirrors Spark's power, accuracy and PP. Radiant Lance
+    // trades accuracy and PP for the wave's highest power: Light is mutually
+    // super-effective with Dark and
     // resists nothing either way (content/type_chart.ron), so the Light line
     // needs a real payoff move against the doubled Dark roster. Glimmer (id=42) is
     // the self-centred Burst: radius 1, the caster's own tile excluded.

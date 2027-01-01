@@ -14,8 +14,6 @@
 //!   L5   (k = 4):  P20 -> 80/50 + 2 = 3     P65 -> 260/50 + 2 = 7
 //!   L50  (k = 22): P20 -> 440/50 + 2 = 10   P65 -> 1430/50 + 2 = 30
 //!   L100 (k = 42): P20 -> 840/50 + 2 = 18   P65 -> 2730/50 + 2 = 56
-//!
-//! Some test names end in a criterion tag; the rest carry none.
 
 use std::collections::BTreeSet;
 
@@ -537,6 +535,23 @@ fn build_kits_checks_a_skill_that_is_in_no_kit() {
     assert_eq!(
         build_skills_only(&[good, bad]),
         Err(TacticsContentError::BadGeometry(2))
+    );
+}
+
+/// A weather setter's `tactics` block is checked like any other skill's.
+#[test]
+fn build_kits_checks_the_row_of_a_weather_setter() {
+    let setter = |tactics| SkillDef {
+        sets_weather: Some(WeatherKind::Rain),
+        ..skill_with(3, 20, 100, Affinity::Water, tactics)
+    };
+    assert_eq!(
+        build_skills_only(&[setter(bad_row())]),
+        Err(TacticsContentError::BadGeometry(3))
+    );
+    assert_eq!(
+        build_skills_only(&[setter(row(Tier::Light, 1, 1))]),
+        Ok(vec![])
     );
 }
 

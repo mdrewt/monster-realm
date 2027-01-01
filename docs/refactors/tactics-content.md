@@ -539,9 +539,9 @@ does not name, and a content retune could change its result.
 | `pack_weights` | `EncounterTable.pack_weights` | required |
 | `battle_map_pool` | `EncounterTable.battle_map_pool` | required |
 
-- `SkillDef.tactics` is a `TacticsSkillDef` and `Species.tactics` a `TacticsSpeciesDef`: the
-  types the registries hold today, without the id key. Each keeps `deny_unknown_fields`, so a
-  misspelt lever is a parse error that names the file. A skills row reads
+- `SkillDef.tactics` is a `TacticsSkillDef`, and `Species.tactics` a `TacticsSpeciesDef`: the
+  type the species registry holds today, without the id key. Each keeps `deny_unknown_fields`, so
+  a misspelt lever is a parse error that names the file. A skills row reads
   `(id: 2, name: "Fire Fang", affinity: Fire, power: 70, accuracy: 95, pp: 15, tactics: (tier: Heavy, range_min: 1, range_max: 1, origin: TargetUnit, shape: Single, radius: 0, ff_filter: Enemies))`.
 - `ItemDef.battle_use` is an `Option<TacticsItemDef>` with a serde default of `None`; RON spells
   a present one `battle_use: Some((range: 1, target_filter: Ally))`. `validate_tactics_items`
@@ -574,7 +574,7 @@ does not name, and a content retune could change its result.
 | `zone_def` | No column added, removed or re-typed. `ZoneDef` does not change. |
 | `encounter` | No column added, removed or re-typed. It keeps its reader. The second schema consolidation takes no change to it from this design, so the spec's clause that it takes the fold's `encounter` change has nothing to take. |
 | Generated bindings, `PROTOCOL_VERSION`, `MIN_CLIENT_PROTOCOL`, the schema baselines | Unchanged. No table, view, reducer or `SpacetimeType` changes. |
-| `client-wasm` exports | None of the 50 at `0c0df251` changes its name, its arguments or the shape of its result. `load_tactics_content` calls `build_kits(&species, &skills)` and stops loading two registries. The module's bytes change with the content it embeds. |
+| `client-wasm` exports | None of the 50 at `0c0df251` changes its name, its arguments or the shape of its result. `load_tactics_content` calls `build_kits(&species, &skills)` and stops loading the species registry. The module's bytes change with the content it embeds. |
 | `game-core` content API | `build_kits` takes two slices. `TacticsRegistries` holds `species`, `skills`, `items`, `encounters`, `battle_maps` and `tuning`. `load_tactics_species`, `load_tactics_items`, `load_tactics_zones`, `TacticsZoneDef`, `cover` and seven variants of `TacticsContentError` go: the six "two sides disagree" variants for species and zones, and `DuplicateItemEntry`. |
 | `game-core/build.rs` | Its registry list goes from seventeen directories to fourteen, one in each of lines 6 to 8. |
 | `server-module/src/content_cache.rs` | The three statics and three accessors left of section 1.1's four go, one pair in each of lines 6 to 8. |
