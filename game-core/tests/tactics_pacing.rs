@@ -52,12 +52,12 @@
 use std::sync::OnceLock;
 
 use game_core::tactics::{
-    build_kits, deploy_unit, is_adjacent, load_battle_maps, load_tactics_skills,
-    load_tactics_species, load_tactics_tuning, manhattan, plan as ai_plan, recruit_odds,
-    recruit_preflight, resolve_recruit, target_set, ActionKind, ActionTarget, BattleKind,
-    BattleMapEntry, Cell, EventPayload, HaltReason, HitEffectiveness, Hooks, Phase, QueuedAction,
-    RecruitAction, RecruitError, Rules, Side, SkillAction, SpeciesTactics, Stance, StepResult,
-    TacticalBattle, TacticalState, TacticsTuning, Tier, TurnState, UnitKit, UnitState, Validated,
+    build_kits, deploy_unit, is_adjacent, load_battle_maps, load_tactics_species,
+    load_tactics_tuning, manhattan, plan as ai_plan, recruit_odds, recruit_preflight,
+    resolve_recruit, target_set, ActionKind, ActionTarget, BattleKind, BattleMapEntry, Cell,
+    EventPayload, HaltReason, HitEffectiveness, Hooks, Phase, QueuedAction, RecruitAction,
+    RecruitError, Rules, Side, SkillAction, SpeciesTactics, Stance, StepResult, TacticalBattle,
+    TacticalState, TacticsTuning, Tier, TurnState, UnitKit, UnitState, Validated,
 };
 use game_core::{
     derive_stats, load_items, load_skills, load_species, load_type_chart, Affinity, BattleOutcome,
@@ -113,7 +113,6 @@ impl Content {
         let kits = build_kits(
             &species,
             &skills,
-            &load_tactics_skills().expect("tactics skill content loads"),
             &load_tactics_species().expect("tactics species content loads"),
         )
         .expect("the shipped kits join");

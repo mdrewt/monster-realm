@@ -5,15 +5,19 @@
 
 use crate::content::{ItemDef, SkillDef, Species};
 use crate::monster::types::{Affinity, StatBlock};
+use crate::tactics::{FfFilter, Origin, Shape, TacticsSkillDef, Tier};
 use crate::taming::types::{EncounterEntry, EncounterTable, KindRate};
 
 /// A skill row with the given id, affinity, power and accuracy.
 ///
-/// The other fields are `name: "Skill{id}"`, `pp: 20`, `sets_weather: None` and
-/// `applies_status: None`. A test that needs another value writes it over the fixture with
-/// struct-update syntax: `SkillDef { pp: 5, ..skill(1, Affinity::Fire, 40, 100) }`.
+/// The other fields are `name: "Skill{id}"`, `pp: 20`, `sets_weather: None`,
+/// `applies_status: None` and `tactics`: a melee Light (`tier: Light`, `range_min: 1`,
+/// `range_max: 1`, `origin: TargetUnit`, `shape: Single`, `radius: 0`, `ff_filter: Enemies`). A test
+/// that needs another value writes it over the fixture with struct-update syntax:
+/// `SkillDef { pp: 5, ..skill(1, Affinity::Fire, 40, 100) }`. A test whose result depends on a tier
+/// or a geometry writes `tactics`.
 ///
-/// The checks of a skill's own row accept those four values. The caller chooses the id, power and
+/// The checks of a skill's own row accept those five values. The caller chooses the id, power and
 /// accuracy, so it can also build a row the checks refuse.
 #[must_use]
 pub fn skill(id: u32, affinity: Affinity, power: u16, accuracy: u8) -> SkillDef {
@@ -26,6 +30,15 @@ pub fn skill(id: u32, affinity: Affinity, power: u16, accuracy: u8) -> SkillDef 
         pp: 20,
         sets_weather: None,
         applies_status: None,
+        tactics: TacticsSkillDef {
+            tier: Tier::Light,
+            range_min: 1,
+            range_max: 1,
+            origin: Origin::TargetUnit,
+            shape: Shape::Single,
+            radius: 0,
+            ff_filter: FfFilter::Enemies,
+        },
     }
 }
 

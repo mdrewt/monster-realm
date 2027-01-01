@@ -411,7 +411,7 @@ pub mod recruit_and_ordering {
             // (power must be > 0; accuracy must be in [1, 100]) silent, so an `is_err()` here
             // could only come from the weather cross-check.
             let skills_ron = format!(
-                r#"[(id: 1, name: "WeatherMove", affinity: Water, power: 40, accuracy: 100, pp: 10, sets_weather: Some({name}))]"#
+                r#"[(id: 1, name: "WeatherMove", affinity: Water, power: 40, accuracy: 100, pp: 10, sets_weather: Some({name}), tactics: (tier: Light, range_min: 1, range_max: 1, origin: TargetUnit, shape: Single, radius: 0, ff_filter: Enemies))]"#
             );
             let skills = parse_skills(&skills_ron).expect("skills parse");
 
@@ -443,7 +443,7 @@ pub mod recruit_and_ordering {
         // Ok(()) }`, which every `is_ok()` assertion above survives, and proves the fixture
         // really reaches skill validation rather than short-circuiting somewhere earlier.
         let invalid_skills_ron = r#"[
-        (id: 1, name: "Powerless Hail", affinity: Water, power: 0, accuracy: 100, pp: 10, sets_weather: Some(Hail))
+        (id: 1, name: "Powerless Hail", affinity: Water, power: 0, accuracy: 100, pp: 10, sets_weather: Some(Hail), tactics: (tier: Light, range_min: 1, range_max: 1, origin: TargetUnit, shape: Single, radius: 0, ff_filter: Enemies))
     ]"#;
         let invalid_skills = parse_skills(invalid_skills_ron).expect("skills parse");
         let negative = validate_content(&species, &invalid_skills, &type_chart, &items);

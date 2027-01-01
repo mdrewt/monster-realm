@@ -30,6 +30,7 @@ use crate::combat::types::{BattleMonster, BattleOutcome, Effectiveness, StatusEf
 use crate::content::SkillDef;
 use crate::monster::types::{Affinity, StatBlock};
 
+use super::content::TacticsSkillDef;
 use super::economy::{
     apply_flank, apply_guard, guard_granted, spend, EconomyError, Entry, Tier, TurnBudget,
     TurnEndCause,
@@ -59,7 +60,7 @@ pub enum UnitState {
     Recruited,
 }
 
-/// The tactical view of one skill (bt-6 joins `SkillDef` with its `tactics_skills` sidecar).
+/// The tactical view of one skill: the values of its `SkillDef` row a tactical battle reads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillTactics {
     pub skill_id: u32,
@@ -744,6 +745,7 @@ fn skill_def_of(skill: &SkillTactics) -> SkillDef {
         pp: 0,
         sets_weather: None,
         applies_status: skill.applies_status,
+        tactics: TacticsSkillDef::of(skill.tier, skill.geometry),
     }
 }
 

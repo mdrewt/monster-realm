@@ -8,6 +8,7 @@ use serde::Deserialize;
 use crate::combat::ability::{AbilityEffect, StatusKind};
 use crate::combat::weather::WeatherKind;
 use crate::monster::types::{Affinity, Level, StatBlock, StatKind, EV_PER_STAT_CAP};
+use crate::tactics::TacticsSkillDef;
 use crate::taming::types::EncounterTable;
 use crate::types::EncounterKind;
 use crate::types::TilePos;
@@ -116,7 +117,8 @@ pub struct AbilityDef {
     pub effect: AbilityEffect,
 }
 
-/// A skill (move) definition — affinity, power, accuracy, PP, optional weather setter.
+/// A skill (move) definition — affinity, power, accuracy, PP, optional weather setter, and the
+/// tactical tier and geometry.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct SkillDef {
     pub id: u32,
@@ -136,6 +138,9 @@ pub struct SkillDef {
     /// status (no stacking). `#[serde(default)]` keeps existing RON files valid.
     #[serde(default)]
     pub applies_status: Option<StatusKind>,
+    /// The AP tier and the grid geometry a tactical battle reads. RON must spell it: a row without
+    /// it does not parse.
+    pub tactics: TacticsSkillDef,
 }
 
 /// A type effectiveness relation — attacker/defender affinity pair.
@@ -2107,6 +2112,21 @@ mod tests {
         );
     }
 
+    /// Two skill rows with one id are refused, and the same rows with two ids are accepted.
+    #[test]
+    fn rejects_duplicate_skill_ids() {
+        let species = [fixture_species(1, vec![1])];
+        let mut second = fixture_skill(1);
+        second.tactics.tier = crate::tactics::Tier::Heavy;
+        let mut skills = [fixture_skill(1), second];
+        let err = validate_content(&species, &skills, &[], &[])
+            .expect_err("should reject duplicate skill ids");
+        assert!(err.contains("duplicate skill id 1"), "got: {err}");
+
+        skills[1].id = 2;
+        assert_eq!(validate_content(&species, &skills, &[], &[]), Ok(()));
+    }
+
     /// #62: validate_content rejects dangling skill references.
     /// Kills: an impl that does not cross-check species.learnable_skill_ids
     /// against the skill registry.
@@ -2319,8 +2339,9 @@ mod tests {
     /// or one that accepts accuracy=0 through validation (the real boundary).
     #[test]
     fn validate_content_rejects_parsed_zero_accuracy_skill() {
-        let ron_str =
-            r#"[(id: 1, name: "AlwaysMiss", affinity: Fire, power: 40, accuracy: 0, pp: 25)]"#;
+        let ron_str = r#"[
+    (id: 1, name: "AlwaysMiss", affinity: Fire, power: 40, accuracy: 0, pp: 25, tactics: (tier: Light, range_min: 1, range_max: 1, origin: TargetUnit, shape: Single, radius: 0, ff_filter: Enemies)),
+]"#;
         let parsed = parse_skills(ron_str).expect("RON with accuracy:0 must parse (u8 accepts 0)");
         assert_eq!(parsed.len(), 1, "parsed should have exactly one skill");
         assert_eq!(parsed[0].accuracy, 0, "parsed accuracy must be 0");
@@ -2328,6 +2349,91 @@ mod tests {
         assert!(
             result.is_err(),
             "validate_content must reject a parsed skill with accuracy=0; parse succeeded but validation must be the boundary"
+        );
+    }
+
+    /// The seven keys of a skill row's `tactics` block, each with a valid `key: value` text.
+    const TACTICS_KEYS: [(&str, &str); 7] = [
+        ("tier", "tier: Heavy"),
+        ("range_min", "range_min: 2"),
+        ("range_max", "range_max: 3"),
+        ("origin", "origin: Caster"),
+        ("shape", "shape: Diamond"),
+        ("radius", "radius: 1"),
+        ("ff_filter", "ff_filter: AllButSelf"),
+    ];
+
+    /// A `tactics` block of every key in `TACTICS_KEYS` but `left_out`, then `extra`.
+    fn tactics_block(left_out: Option<&str>, extra: Option<&str>) -> String {
+        let fields: Vec<&str> = TACTICS_KEYS
+            .iter()
+            .filter(|(key, _)| Some(*key) != left_out)
+            .map(|(_, text)| *text)
+            .chain(extra)
+            .collect();
+        format!("tactics: ({})", fields.join(", "))
+    }
+
+    /// A one-row skill registry: every required field but `tactics`, then `last_field`.
+    fn one_skill_ron(last_field: &str) -> String {
+        format!(
+            r#"[(id: 1, name: "Probe", affinity: Fire, power: 40, accuracy: 100, pp: 25, {last_field})]"#
+        )
+    }
+
+    /// A skill row without a `tactics` block is refused; the same row with one parses to it.
+    #[test]
+    fn a_skill_row_without_tactics_is_refused_st76_2() {
+        use crate::tactics::{FfFilter, Origin, Shape, TacticsSkillDef, Tier};
+
+        let message =
+            parse_skills(&one_skill_ron("")).expect_err("a row without tactics must be refused");
+        assert!(message.contains("tactics"), "names the field: {message}");
+
+        let with_block = parse_skills(&one_skill_ron(&tactics_block(None, None)))
+            .expect("the same row with a full block parses");
+        let blocks: Vec<TacticsSkillDef> = with_block.iter().map(|s| s.tactics).collect();
+        assert_eq!(
+            blocks,
+            vec![TacticsSkillDef {
+                tier: Tier::Heavy,
+                range_min: 2,
+                range_max: 3,
+                origin: Origin::Caster,
+                shape: Shape::Diamond,
+                radius: 1,
+                ff_filter: FfFilter::AllButSelf,
+            }]
+        );
+    }
+
+    /// Every key of the `tactics` block is required: none has a default.
+    #[test]
+    fn a_skill_row_with_a_missing_tactics_key_is_refused_st76_2() {
+        let mut refused = 0;
+        for (key, _) in TACTICS_KEYS {
+            let ron = one_skill_ron(&tactics_block(Some(key), None));
+            let message = match parse_skills(&ron) {
+                Err(message) => message,
+                Ok(rows) => panic!("a block without {key} must be refused, parsed: {rows:?}"),
+            };
+            assert!(message.contains(key), "names {key}: {message}");
+            refused += 1;
+        }
+        assert_eq!(refused, 7, "every key of the block is tried");
+    }
+
+    /// An unknown key in the `tactics` block is refused, beside a full block or in a key's place.
+    #[test]
+    fn a_skill_row_with_a_misspelt_tactics_key_is_refused_st76_2() {
+        let extra = one_skill_ron(&tactics_block(None, Some("radios: 0")));
+        let message = parse_skills(&extra).expect_err("an unknown extra key must be refused");
+        assert!(message.contains("radios"), "names the key: {message}");
+
+        let in_place = one_skill_ron(&tactics_block(Some("range_min"), Some("range_mim: 1")));
+        assert!(
+            parse_skills(&in_place).is_err(),
+            "a misspelt key in place of range_min must be refused"
         );
     }
 
@@ -2383,15 +2489,16 @@ mod tests {
     /// values-only retune applied (ids 1, 3, 4, 5 power -> 20; Heavies id 2 Fire Fang and id 6
     /// Razor Leaf power -> 70, the smallest power with heavy > 2 x light at every level);
     /// ids, names, affinities, accuracy and pp are unchanged from the pre-migration record.
+    /// Each row's `tactics` block holds the tier and geometry the shipped row of that id carries.
     /// Kills: a migration that drops, reorders, or alters any of the 6 rows.
     const SKILLS_GOLDEN: &str = r#"// Skill registry — DATA, not code. Stable `id`s are APPEND-ONLY.
 [
-    (id: 1, name: "Ember",       affinity: Fire,    power: 20, accuracy: 100, pp: 25),
-    (id: 2, name: "Fire Fang",   affinity: Fire,    power: 70, accuracy: 95,  pp: 15),
-    (id: 3, name: "Water Gun",   affinity: Water,   power: 20, accuracy: 100, pp: 25),
-    (id: 4, name: "Aqua Jet",    affinity: Water,   power: 20, accuracy: 100, pp: 20),
-    (id: 5, name: "Vine Whip",   affinity: Plant,   power: 20, accuracy: 100, pp: 25),
-    (id: 6, name: "Razor Leaf",  affinity: Plant,   power: 70, accuracy: 95,  pp: 25),
+    (id: 1, name: "Ember",       affinity: Fire,    power: 20, accuracy: 100, pp: 25, tactics: (tier: Light, range_min: 2, range_max: 3, origin: TargetUnit, shape: Single,  radius: 0, ff_filter: Enemies)),
+    (id: 2, name: "Fire Fang",   affinity: Fire,    power: 70, accuracy: 95,  pp: 15, tactics: (tier: Heavy, range_min: 1, range_max: 1, origin: TargetUnit, shape: Single,  radius: 0, ff_filter: Enemies)),
+    (id: 3, name: "Water Gun",   affinity: Water,   power: 20, accuracy: 100, pp: 25, tactics: (tier: Light, range_min: 1, range_max: 2, origin: TargetUnit, shape: Single,  radius: 0, ff_filter: Enemies)),
+    (id: 4, name: "Aqua Jet",    affinity: Water,   power: 20, accuracy: 100, pp: 20, tactics: (tier: Light, range_min: 1, range_max: 1, origin: TargetUnit, shape: Single,  radius: 0, ff_filter: Enemies)),
+    (id: 5, name: "Vine Whip",   affinity: Plant,   power: 20, accuracy: 100, pp: 25, tactics: (tier: Light, range_min: 1, range_max: 2, origin: TargetUnit, shape: Single,  radius: 0, ff_filter: Enemies)),
+    (id: 6, name: "Razor Leaf",  affinity: Plant,   power: 70, accuracy: 95,  pp: 25, tactics: (tier: Heavy, range_min: 2, range_max: 3, origin: TargetUnit, shape: Diamond, radius: 1, ff_filter: Enemies)),
 ]
 "#;
 
@@ -2506,10 +2613,10 @@ mod tests {
     #[test]
     fn m8_9e_skills_parts_merge_order() {
         let part_a = r#"[
-    (id: 100, name: "TestSkillA", affinity: Fire,  power: 40, accuracy: 100, pp: 25),
+    (id: 100, name: "TestSkillA", affinity: Fire,  power: 40, accuracy: 100, pp: 25, tactics: (tier: Light, range_min: 1, range_max: 1, origin: TargetUnit, shape: Single, radius: 0, ff_filter: Enemies)),
 ]"#;
         let part_b = r#"[
-    (id: 200, name: "TestSkillB", affinity: Water, power: 40, accuracy: 100, pp: 25),
+    (id: 200, name: "TestSkillB", affinity: Water, power: 40, accuracy: 100, pp: 25, tactics: (tier: Light, range_min: 1, range_max: 1, origin: TargetUnit, shape: Single, radius: 0, ff_filter: Enemies)),
 ]"#;
 
         let merged = parse_skills_parts(&[("000-a.ron", part_a), ("001-b.ron", part_b)])

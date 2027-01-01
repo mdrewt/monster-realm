@@ -16,8 +16,8 @@ mod budgets;
 use budgets::BUDGETS;
 use criterion::Criterion;
 use game_core::tactics::{
-    build_kits, deploy_unit, load_battle_maps, load_tactics_skills, load_tactics_species,
-    load_tactics_tuning, plan, BattleKind, QueuedAction, Side, Stance, TacticalState, UnitKit,
+    build_kits, deploy_unit, load_battle_maps, load_tactics_species, load_tactics_tuning, plan,
+    BattleKind, QueuedAction, Side, Stance, TacticalState, UnitKit,
 };
 use game_core::{
     apply_move, build_monster, derive_stats, eligible_evolution_paths, encounter_step_cost, evolve,
@@ -142,7 +142,6 @@ fn main() {
     let kits = build_kits(
         &species,
         &skills,
-        &load_tactics_skills().expect("tactics skill content must load"),
         &load_tactics_species().expect("tactics species content must load"),
     )
     .expect("the shipped kits join");

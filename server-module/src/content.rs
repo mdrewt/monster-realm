@@ -6,8 +6,7 @@
 //! stored content version is stale.
 
 use crate::content_cache::{
-    cached_battle_maps, cached_tactics_items, cached_tactics_skills, cached_tactics_species,
-    cached_tactics_zones,
+    cached_battle_maps, cached_tactics_items, cached_tactics_species, cached_tactics_zones,
 };
 use crate::marshal::{encounter_rows_from_table, pub_from_monster};
 use crate::schema::{
@@ -57,7 +56,6 @@ pub(crate) fn sync_content_inner(ctx: &ReducerContext) -> Result<(), String> {
     let shops = load_shops().map_err(|e| format!("shops: {e}"))?;
     let abilities = load_abilities().map_err(|e| format!("abilities: {e}"))?;
     // bt-6: the tactical sidecars (process-cached; validated below, never written in P1).
-    let tactics_skills = cached_tactics_skills().map_err(|e| format!("tactics_skills: {e}"))?;
     let tactics_species = cached_tactics_species().map_err(|e| format!("tactics_species: {e}"))?;
     let tactics_items = cached_tactics_items().map_err(|e| format!("tactics_items: {e}"))?;
     let tactics_zones = cached_tactics_zones().map_err(|e| format!("tactics_zones: {e}"))?;
@@ -105,7 +103,6 @@ pub(crate) fn sync_content_inner(ctx: &ReducerContext) -> Result<(), String> {
         skills: &skills,
         items: &items,
         zones: &zones,
-        tactics_skills,
         tactics_species,
         tactics_items,
         tactics_zones,
