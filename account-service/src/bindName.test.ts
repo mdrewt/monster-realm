@@ -85,10 +85,10 @@ describe('deriveBindName, held to the table of return addresses', () => {
       db: refusals('db'),
       loopback: TABLE.rows.filter((row) => row.loopback !== undefined).length,
     }).toEqual({
-      total: 190,
-      different: 190,
+      total: 192,
+      different: 192,
       signed: 50,
-      return: 51,
+      return: 53,
       domain: 36,
       address: 46,
       db: 7,

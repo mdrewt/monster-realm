@@ -112,6 +112,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   for (const server of servers.splice(0)) {
     await new Promise<void>((resolve) => {
@@ -1102,6 +1103,32 @@ describe('what a bind logs', () => {
     expect(h.lines).toEqual([`account-service: bind failed at=${iso(T0)} error=RangeError`]);
     expectHoldsNone(h.lines.join('\n'), BIND, NAME, cookieValueOf(visit.cookie));
     expectSilent(watched);
+  });
+});
+
+describe('what a bind keeps in memory after Continue', () => {
+  test('a timer drops the code after its 60 s, though the clock stands still acs-16.4', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const h = await harness();
+    const first = await codeFor(h);
+    const second = await codeFor(h);
+    vi.advanceTimersByTime(59_000);
+    expectTicket(await redeem(h, right(first)));
+    vi.advanceTimersByTime(2_000);
+    expectCodeRefused(await redeem(h, right(second)));
+  });
+
+  test('a timer drops where the browser was sent, though the clock stands still acs-16.6', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const h = await harness();
+    const visit = await signIn(h, await start(h));
+    const code = await codeAfter(h, visit);
+    vi.advanceTimersByTime(59_000);
+    expect(await codeAfter(h, visit)).toBe(code);
+    vi.advanceTimersByTime(2_000);
+    const reply = await press(h, visit, 'continue');
+    expect(reply.status).toBe(400);
+    expect(reply.body).toBe(bindEndedPage());
   });
 });
 

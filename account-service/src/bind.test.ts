@@ -1,6 +1,15 @@
 import { createHash } from 'node:crypto';
-import { Agent, createServer, type IncomingHttpHeaders, request, type Server } from 'node:http';
+import {
+  Agent,
+  createServer,
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+  request,
+  type Server,
+  type ServerResponse,
+} from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import {
   BIND_CODE_TTL_SECONDS,
@@ -38,7 +47,8 @@ const DB = 'world-1';
 const OTHER_RETURN = 'https://second.example.org:9443';
 const OTHER_DB = 'arena';
 const RETURN_HOSTS = ['friends.example.com', 'second.example.org'];
-const CHALLENGE = createHash('sha256').update('one verifier').digest('base64url');
+const VERIFIER = 'v'.repeat(43);
+const CHALLENGE = createHash('sha256').update(VERIFIER).digest('base64url');
 const FORM_TYPE = 'application/x-www-form-urlencoded';
 const SOURCE_HEADER = 'x-test-source';
 const ADDRESS = '203.0.113.7';
@@ -48,7 +58,9 @@ const EMAIL = 'player@example.com';
 const TYPED = ['correct', 'horse', 'battery'].join('-');
 const SIGNED_IN = { kind: 'signed-in', sub: 'dev:11111111-1111-4111-8111-111111111111' } as const;
 const STEAM_SIGNED_IN = { kind: 'signed-in', sub: 'steam:76561197960287930' } as const;
+const OTHER_STEAM_SIGNED_IN = { kind: 'signed-in', sub: 'steam:76561197960287931' } as const;
 const STEAM_QUERY = 'openid.mode=id_res&openid.sig=abc%2Bd%3D';
+const OTHER_STEAM_QUERY = 'openid.mode=id_res&openid.sig=other';
 const CONTINUED = /^https:\/\/friends\.example\.com:8443\/bind-return#code=[A-Za-z0-9_-]{43}$/;
 const T0 = 1_800_000_000;
 
@@ -61,6 +73,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   const used = harnesses.splice(0);
   for (const server of servers.splice(0)) {
     server.closeAllConnections();
@@ -70,7 +83,7 @@ afterEach(async () => {
       });
     });
   }
-  // No flow of this file redeems a code, and a bind that works writes no line.
+  // No ticket is asked for and no line written but those a test takes out itself.
   for (const h of used) {
     expect(h.issueTicket).not.toHaveBeenCalled();
     expect(h.lines).toEqual([]);
@@ -207,6 +220,8 @@ interface HarnessOptions {
     readonly maxPendingBinds?: number;
     readonly maxPendingBindsPerAddress?: number;
   };
+  /** The routes' clock; default `clock`. */
+  readonly now?: () => number;
 }
 
 interface Harness {
@@ -252,7 +267,7 @@ async function harness(options: HarnessOptions = {}): Promise<Harness> {
     log: (line) => {
       lines.push(line);
     },
-    now: () => clock,
+    now: options.now ?? (() => clock),
     ...options.caps,
   });
   const server = createServer((req, res) => {
@@ -352,6 +367,45 @@ function send(h: Harness, call: Call): Promise<Reply> {
   });
 }
 
+/** Sends a call's headers and half its body; the function it gives sends the rest. */
+function sendHalf(h: Harness, cookie: string, call: Call): () => Promise<Reply> {
+  const body = call.body ?? '';
+  const half = body.length >> 1;
+  const headers = {
+    host: h.host,
+    [SOURCE_HEADER]: ADDRESS,
+    cookie,
+    'content-length': String(Buffer.byteLength(body)),
+    ...call.headers,
+  };
+  const { method, path } = call;
+  const req = request({ host: '127.0.0.1', port: h.port, path, method, headers, agent: false });
+  const reply = new Promise<Reply>((resolve, reject) => {
+    req.on('error', reject);
+    req.on('response', (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => {
+        chunks.push(chunk);
+      });
+      res.on('end', () => {
+        resolve({
+          status: res.statusCode ?? 0,
+          headers: res.headers,
+          body: Buffer.concat(chunks).toString('utf8'),
+        });
+      });
+      res.on('error', reject);
+    });
+  });
+  // A test that fails before it sends the rest leaves this for nobody to await.
+  reply.catch(() => undefined);
+  req.write(body.slice(0, half));
+  return () => {
+    req.end(body.slice(half));
+    return reply;
+  };
+}
+
 type Fields = ReadonlyArray<readonly [string, string]>;
 
 function form(fields: Fields): string {
@@ -405,6 +459,36 @@ function consentPost(id: string, answer: 'continue' | 'cancel' = 'continue'): Ca
 /** Steam's reply to a sign-in that `loginUrl` sent out with `returnTo`. */
 function steamReply(returnTo: string): Call {
   return { method: 'GET', path: `${returnTo.slice(ISSUER.length)}&${STEAM_QUERY}`, headers: {} };
+}
+
+/** A reply for the same bind with another query. */
+function otherSteamReply(returnTo: string): Call {
+  const path = `${returnTo.slice(ISSUER.length)}&${OTHER_STEAM_QUERY}`;
+  return { method: 'GET', path, headers: {} };
+}
+
+/** Redeems the code a Continue sent the browser back with, as the server's page does. */
+function redeem(h: Harness, continued: Reply): Promise<Reply> {
+  const location = continued.headers.location ?? '';
+  expect(location).toMatch(CONTINUED);
+  return send(h, {
+    method: 'POST',
+    path: '/bind/redeem',
+    headers: { 'content-type': FORM_TYPE, origin: RETURN },
+    body: form([
+      ['code', location.slice(location.indexOf('#code=') + '#code='.length)],
+      ['verifier', VERIFIER],
+    ]),
+  });
+}
+
+/** The accounts a ticket is asked for when the code of a Continue is redeemed. */
+async function redeemedAccounts(h: Harness, continued: Reply): Promise<string[]> {
+  h.issueTicket.mockResolvedValueOnce({ kind: 'ticket', ticket: 't'.repeat(43) });
+  expect((await redeem(h, continued)).status).toBe(200);
+  const accounts = h.issueTicket.mock.calls.map(([account]) => account);
+  h.issueTicket.mockClear();
+  return accounts;
 }
 
 function withHeaders(call: Call, headers: Record<string, string>): Call {
@@ -660,6 +744,10 @@ const START_REFUSALS: readonly Refusal[] = [
   header('made by a no-cors fetch', { 'sec-fetch-mode': 'no-cors' }, 400, 'request'),
   header('made by a frame', { 'sec-fetch-dest': 'iframe' }, 400, 'request'),
   header('with an empty destination', { 'sec-fetch-dest': 'empty' }, 400, 'request'),
+  header('made by a same-origin fetch', { 'sec-fetch-mode': 'same-origin' }, 400, 'request'),
+  header('made as a web socket', { 'sec-fetch-mode': 'websocket' }, 400, 'request'),
+  header('made by an object element', { 'sec-fetch-dest': 'object' }, 400, 'request'),
+  header('made by a frame of a frameset', { 'sec-fetch-dest': 'frame' }, 400, 'request'),
   {
     name: 'without a media type',
     change: (good) => withoutHeader(good, 'content-type'),
@@ -671,6 +759,12 @@ const START_REFUSALS: readonly Refusal[] = [
   {
     name: 'from an unknown source address',
     change: (good) => ({ ...good, source: null }),
+    status: 400,
+    reason: 'request',
+  },
+  {
+    name: 'from an unknown source address with a body over the limit',
+    change: (good) => ({ ...padded(good, MAX_BIND_BODY_BYTES + 1), source: null }),
     status: 400,
     reason: 'request',
   },
@@ -736,6 +830,15 @@ const START_REFUSALS: readonly Refusal[] = [
     403,
     'origin',
   ),
+  {
+    name: 'from another origin with a malformed challenge',
+    change: (good) =>
+      withHeaders(withFields(good, startFields(RETURN, DB, 'a'.repeat(42))), {
+        origin: OTHER_RETURN,
+      }),
+    status: 403,
+    reason: 'origin',
+  },
   fields('with a 42 character challenge', startFields(RETURN, DB, 'a'.repeat(42))),
   fields('with a 44 character challenge', startFields(RETURN, DB, 'a'.repeat(44))),
   fields('with a + in the challenge', startFields(RETURN, DB, `${'a'.repeat(42)}+`)),
@@ -822,6 +925,8 @@ describe('a request that is not for the bind', () => {
     { name: 'a longer word', change: { path: '/binds' } },
     { name: 'a 42 character id', change: { path: `/bind/${'a'.repeat(42)}` } },
     { name: 'a 44 character id', change: { path: `/bind/${'a'.repeat(44)}` } },
+    { name: 'the page with a query', change: { path: `/bind/${'a'.repeat(43)}?x` } },
+    { name: 'the consent with a query', change: { path: `/bind/${'a'.repeat(43)}/consent?x` } },
     { name: 'a path below the consent', change: { path: `/bind/${'a'.repeat(43)}/consent/x` } },
     { name: 'another host', change: { headers: { ...goodStart().headers, host: 'example.test' } } },
   ])('$name goes to the next handler, body unread and no header set acs-16.1', async ({
@@ -1257,7 +1362,142 @@ describe('signing in through Steam', () => {
   });
 });
 
+/** Resolves once what is ready to run has run. */
+function settled(): Promise<void> {
+  return new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+}
+
+interface OtherReply {
+  readonly id: string;
+  /** The browser that holds a copy of the cookie from before the sign-in. */
+  readonly before: Jar;
+  /** That browser once it has the answer to the other reply. */
+  readonly after: Jar;
+  readonly reply: Reply;
+}
+
+/**
+ * Signs a bind in through Steam and brings another reply with the cookie from before the sign-in:
+ * while the first reply is being decided, or once it has signed in. `outcome` is what the step
+ * says about it.
+ */
+async function bringOtherReply(
+  h: Harness,
+  during: boolean,
+  outcome: SteamSignInOutcome,
+): Promise<OtherReply> {
+  const { id, jar, returnTo } = await steamBind(h);
+  const before = copyOf(jar);
+  const after = copyOf(jar);
+  const decision = deferred<SteamSignInOutcome>();
+  h.steam.script.push(decision.promise, outcome);
+  const first = visit(h, jar, steamReply(returnTo));
+  await h.steam.called.reached(1);
+  let other: Promise<Reply> | undefined;
+  if (during) {
+    other = visit(h, after, otherSteamReply(returnTo));
+    // The start, the page and both replies.
+    await h.taken.reached(4);
+    await settled();
+    expect(h.steam.completions).toHaveLength(1);
+  }
+  decision.resolve(STEAM_SIGNED_IN);
+  expectRedirect(await first, `/bind/${id}`);
+  const reply = await (other ?? visit(h, after, otherSteamReply(returnTo)));
+  expect(h.steam.completions).toHaveLength(2);
+  expect(h.steam.completions[1]!.pairs).toContainEqual(['openid.sig', 'other']);
+  return { id, before, after, reply };
+}
+
+describe('another reply than the one that signs the bind in', () => {
+  const ORDERS = [
+    { name: 'sent after the sign-in', during: false },
+    { name: 'sent while the first is decided', during: true },
+  ];
+
+  it.each(ORDERS)('$name and refused, gets no cookie and no code acs-16.3', async ({ during }) => {
+    const h = await harness({ step: 'steam' });
+    const { id, before, reply } = await bringOtherReply(h, during, { kind: 'refused' });
+    expectPage(reply, 400, bindEndedPage(), { 'set-cookie': reply.headers['set-cookie'] });
+    expectCleared(reply, id);
+    expect(setCookies(reply)[0]!.value).toBe('');
+    expectEnded(await visit(h, before, consentPost(id)));
+  });
+
+  it.each(ORDERS)('$name, signs in the account it stands for acs-16.3', async ({ during }) => {
+    const h = await harness({ step: 'steam' });
+    const { id, after, reply } = await bringOtherReply(h, during, OTHER_STEAM_SIGNED_IN);
+    expectRedirect(reply, `/bind/${id}`);
+    const continued = await visit(h, after, consentPost(id));
+    expect(await redeemedAccounts(h, continued)).toEqual([OTHER_STEAM_SIGNED_IN.sub]);
+  });
+
+  it('is asked of Steam after a first one that failed acs-16.3', async () => {
+    const h = await harness({ step: 'steam' });
+    const { id, jar, returnTo } = await steamBind(h);
+    const decision = Promise.withResolvers<SteamSignInOutcome>();
+    h.steam.script.push(decision.promise, STEAM_SIGNED_IN);
+    const first = visit(h, copyOf(jar), steamReply(returnTo));
+    await h.steam.called.reached(1);
+    const other = visit(h, jar, otherSteamReply(returnTo));
+    await h.taken.reached(4);
+    decision.reject(new TypeError('no answer'));
+    expect((await first).status).toBe(500);
+    expectRedirect(await other, `/bind/${id}`);
+    expect(h.steam.completions).toHaveLength(2);
+    expect(h.lines.splice(0)).toHaveLength(1);
+  });
+
+  it('asks Steam nothing when the first one ended the bind acs-16.3', async () => {
+    const h = await harness({ step: 'steam' });
+    const { jar, returnTo } = await steamBind(h);
+    const decision = deferred<SteamSignInOutcome>();
+    h.steam.script.push(decision.promise, STEAM_SIGNED_IN);
+    const first = visit(h, copyOf(jar), steamReply(returnTo));
+    await h.steam.called.reached(1);
+    const other = visit(h, copyOf(jar), otherSteamReply(returnTo));
+    await h.taken.reached(4);
+    decision.resolve({ kind: 'refused' });
+    expect((await first).status).toBe(400);
+    expectEnded(await other);
+    expect(h.steam.completions).toHaveLength(1);
+  });
+
+  it('is decided alone when two of them wait for the first acs-16.3', async () => {
+    const h = await harness({ step: 'steam' });
+    const { jar, returnTo } = await steamBind(h);
+    const decisions = [deferred<SteamSignInOutcome>(), deferred<SteamSignInOutcome>()];
+    h.steam.script.push(...decisions.map(({ promise }) => promise), { kind: 'not-owned' });
+    const third = { ...steamReply(returnTo), path: `${steamReply(returnTo).path}&x=3` };
+    const replies = [visit(h, copyOf(jar), steamReply(returnTo))];
+    await h.steam.called.reached(1);
+    replies.push(visit(h, copyOf(jar), otherSteamReply(returnTo)), visit(h, copyOf(jar), third));
+    await h.taken.reached(5);
+    decisions[0]!.resolve({ kind: 'not-owned' });
+    await h.steam.called.reached(2);
+    await settled();
+    expect(h.steam.completions).toHaveLength(2);
+    decisions[1]!.resolve({ kind: 'not-owned' });
+    for (const reply of await Promise.all(replies)) expectPage(reply, 403, notOwnedPage());
+    expect(h.steam.completions).toHaveLength(3);
+  });
+});
+
 describe('a service with both steps', () => {
+  it('a bind signed in by password asks Steam about no reply acs-16.3', async () => {
+    const h = await harness({ step: 'password-and-steam' });
+    const { id, jar, returnTo } = await steamBind(h);
+    await signInByPassword(h, jar, id);
+    for (const call of [steamReply(returnTo), otherSteamReply(returnTo)]) {
+      expectRedirect(await visit(h, jar, call), `/bind/${id}`);
+    }
+    expect(h.steam.completions).toEqual([]);
+    const continued = await visit(h, jar, consentPost(id));
+    expect(await redeemedAccounts(h, continued)).toEqual([SIGNED_IN.sub]);
+  });
+
   it('the form of a bind carries the Steam link acs-16.3', async () => {
     const h = await harness({ step: 'password-and-steam' });
     const jar = newJar();
@@ -1303,6 +1543,26 @@ describe('a sign-in step that fails', () => {
     expect(reply.status).toBe(500);
     expect(reply.body).toBe(bindRefusedPage('failed'));
     expect(reply.headers.location).toBeUndefined();
+    const lines = h.lines.splice(0);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^account-service: bind failed at=\S+ error=TypeError$/);
+  });
+});
+
+describe('a ticket issuer that rejects', () => {
+  it('is a 500 and one line without its message, and the code stays refused acs-16.4', async () => {
+    const h = await harness();
+    const { id, jar } = await signedInBind(h);
+    const continued = await visit(h, jar, consentPost(id));
+    h.issueTicket.mockRejectedValueOnce(new TypeError(`${RETURN} ${DB} ${CHALLENGE}`));
+    const failed = await redeem(h, continued);
+    expect(failed.status).toBe(500);
+    expect(JSON.parse(failed.body)).toEqual({ error: 'server_error' });
+    const again = await redeem(h, continued);
+    expect(again.status).toBe(403);
+    expect(JSON.parse(again.body)).toEqual({ error: 'code_refused' });
+    expect(h.issueTicket).toHaveBeenCalledTimes(1);
+    h.issueTicket.mockClear();
     const lines = h.lines.splice(0);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(/^account-service: bind failed at=\S+ error=TypeError$/);
@@ -1439,6 +1699,59 @@ describe('a bind that is over', () => {
     expectRedirect(await visit(h, copyOf(old), consentPost(id)), first.headers.location!);
   });
 
+  it('a second Continue clears the cookie too acs-16.6', async () => {
+    const h = await harness();
+    const { id, jar } = await signedInBind(h);
+    const first = await visit(h, copyOf(jar), consentPost(id));
+    const again = await visit(h, jar, consentPost(id));
+    expectRedirect(again, first.headers.location!);
+    expectCleared(again, id);
+  });
+
+  it('two Continue presses give one code at most while the clock moves at every read acs-16.6', async () => {
+    let ticking = false;
+    const h = await harness({
+      now: () => {
+        const at = clock;
+        if (ticking) clock += 1;
+        return at;
+      },
+    });
+    const around = (second: number): number[] =>
+      Array.from({ length: 16 }, (_unused, n) => second - 10 + n);
+    // When the two presses come, in seconds of the bind; undefined is straight after the first.
+    const presses: ReadonlyArray<readonly [number, number | undefined]> = [
+      ...around(BIND_TTL_SECONDS).map((at) => [at, undefined] as const),
+      ...around(BIND_TTL_SECONDS).map((at) => [100, at] as const),
+      ...around(BIND_TTL_SECONDS).map((at) => [560, at] as const),
+      ...around(100 + BIND_CODE_TTL_SECONDS).map((at) => [100, at] as const),
+    ];
+    let repeated = 0;
+    let base = T0;
+    for (const [first, second] of presses) {
+      clock = base;
+      const { id, jar } = await signedInBind(h);
+      ticking = true;
+      clock = base + first;
+      const one = await visit(h, copyOf(jar), consentPost(id));
+      if (second !== undefined) clock = base + second;
+      const two = await visit(h, copyOf(jar), consentPost(id));
+      ticking = false;
+      for (const reply of [one, two]) {
+        if (reply.status === 303) expect(reply.headers.location).toMatch(CONTINUED);
+        else expectEnded(reply);
+      }
+      if (two.status === 303) {
+        expect(two.headers.location, `pressed at ${first} and ${second}`).toBe(
+          one.headers.location,
+        );
+        repeated += 1;
+      }
+      base += 10 * BIND_TTL_SECONDS;
+    }
+    expect(repeated).toBeGreaterThan(0);
+  });
+
   it('a second Continue 60 seconds after the first gets no code acs-16.6', async () => {
     const h = await harness();
     const { id, jar } = await signedInBind(h);
@@ -1513,6 +1826,24 @@ describe('a bind that is over', () => {
     expect((await visit(h, jar, consentPost(id))).status).toBe(303);
     slow.resolve(SIGNED_IN);
     expectEnded(await waiting);
+  });
+
+  it.each([
+    'continue',
+    'cancel',
+  ] as const)('a password half sent when %s ends the bind is not checked acs-16.6', async (answer) => {
+    const h = await harness();
+    const jar = newJar();
+    const id = await startBind(h, jar);
+    const call = passwordPost(id);
+    const sendRest = sendHalf(h, cookiesFor(jar, call.path), call);
+    // The start and the half-sent post.
+    await h.taken.reached(2);
+    await signInByPassword(h, jar, id);
+    expect((await visit(h, jar, consentPost(id, answer))).status).toBe(303);
+    expectEnded(await sendRest());
+    // The one that signed in on the other connection.
+    expect(h.password.attempts).toHaveLength(1);
   });
 });
 
@@ -1592,6 +1923,16 @@ describe('a cookie that is not good for the bind', () => {
     const reply = await present(h, `_bind_${id}=bad; ${good}`, page(id));
     expectPage(reply, 200, consentPageOf(id));
   });
+
+  it('a good cookie is found behind a wrongly signed one of the same name acs-16.6', async () => {
+    const h = await harness();
+    const { id, jar } = await signedInBind(h);
+    const good = cookieValueOf(jar, id);
+    const bad = changedAt(good, good.length - 5);
+    expect(bad).toContain('.');
+    const reply = await present(h, `_bind_${id}=${bad}; _bind_${id}=${good}`, page(id));
+    expectPage(reply, 200, consentPageOf(id));
+  });
 });
 
 describe('a bind past its 600 seconds', () => {
@@ -1629,6 +1970,45 @@ describe('a bind past its 600 seconds', () => {
     clock = T0 + 599;
     expectPage(await visit(h, jar, page(id)), 200, consentPageOf(id));
     expect((await visit(h, jar, consentPost(id))).headers.location).toMatch(CONTINUED);
+  });
+
+  it('a password whose last byte comes after the bind ran out is not checked acs-16.6', async () => {
+    const h = await harness();
+    const jar = newJar();
+    const id = await startBind(h, jar);
+    const call = passwordPost(id);
+    const sendRest = sendHalf(h, cookiesFor(jar, call.path), call);
+    await h.taken.reached(2);
+    clock = T0 + 600;
+    expectEnded(await sendRest());
+    expect(h.password.attempts).toEqual([]);
+  });
+
+  it('a password whose last byte comes in the last second is checked acs-16.6', async () => {
+    const h = await harness();
+    const jar = newJar();
+    const id = await startBind(h, jar);
+    const call = passwordPost(id);
+    const sendRest = sendHalf(h, cookiesFor(jar, call.path), call);
+    await h.taken.reached(2);
+    clock = T0 + 599;
+    h.password.script.push(SIGNED_IN);
+    expectRedirect(await sendRest(), `/bind/${id}`);
+    expect(h.password.attempts).toEqual([[EMAIL, TYPED, ADDRESS]]);
+  });
+
+  it('a timer forgets the account of its Steam reply, though the clock stands still acs-16.6', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const h = await harness({ step: 'steam' });
+    const { id, jar, returnTo } = await steamBind(h);
+    h.steam.script.push(STEAM_SIGNED_IN, { kind: 'not-owned' });
+    await visit(h, copyOf(jar), steamReply(returnTo));
+    vi.advanceTimersByTime(599_000);
+    expectRedirect(await visit(h, copyOf(jar), steamReply(returnTo)), `/bind/${id}`);
+    expect(h.steam.completions).toHaveLength(1);
+    vi.advanceTimersByTime(2_000);
+    expectPage(await visit(h, copyOf(jar), steamReply(returnTo)), 403, notOwnedPage());
+    expect(h.steam.completions).toHaveLength(2);
   });
 
   it('a password checked until the bind ran out gives no cookie acs-16.6', async () => {
@@ -1715,7 +2095,61 @@ function expectBusyAddress(reply: Reply): void {
   expect(Number(retryAfter)).toBeLessThanOrEqual(600);
 }
 
+/** The status of a start given to the handler itself, without a socket. */
+function startDirectly(
+  route: ReturnType<typeof createBindRoutes>,
+  source: string,
+): Promise<number> {
+  const { method, path: url, headers: sent, body = '' } = goodStart();
+  const headers = { ...sent, host: new URL(ISSUER).host, [SOURCE_HEADER]: source };
+  const req = Object.assign(Readable.from([Buffer.from(body)]), { method, url, headers });
+  return new Promise((resolve, reject) => {
+    let status = 0;
+    const res = {
+      writeHead(code: number) {
+        status = code;
+      },
+      end() {
+        resolve(status);
+      },
+      destroy() {
+        reject(new Error('the answer could not be written'));
+      },
+    };
+    const taken = route(req as unknown as IncomingMessage, res as unknown as ServerResponse);
+    if (!taken) reject(new Error('the start is not for the bind'));
+  });
+}
+
 describe('the caps on binds started', () => {
+  it('without a cap given, all addresses together have the stated 20,000 acs-16.8', async () => {
+    const route = createBindRoutes({
+      issuer: ISSUER,
+      signIn: fakePassword(),
+      issueTicket: () => Promise.resolve({ kind: 'failed' }),
+      sourceAddress: (req) => String(req.headers[SOURCE_HEADER]),
+      loopback: false,
+      log: () => undefined,
+      now: () => clock,
+    });
+    const statuses = new Set<number>();
+    for (let begun = 0; begun < MAX_PENDING_BINDS; begun += 200) {
+      const source = `198.51.100.${Math.floor(begun / MAX_PENDING_BINDS_PER_ADDRESS)}`;
+      const batch = Array.from({ length: 200 }, () => startDirectly(route, source));
+      for (const status of await Promise.all(batch)) statuses.add(status);
+    }
+    expect(statuses).toEqual(new Set([303]));
+    expect(await startDirectly(route, ADDRESS)).toBe(503);
+  }, 60_000);
+
+  it('an address at its cap is told the seconds left of its window acs-16.8', async () => {
+    const h = await harness({ caps: { maxPendingBindsPerAddress: 1 } });
+    expect((await send(h, startFrom(ADDRESS))).status).toBe(303);
+    clock = T0 + 100;
+    const reply = await send(h, startFrom(ADDRESS));
+    expectPage(reply, 429, bindRefusedPage('busy'), { 'retry-after': '500' });
+  });
+
   it('the limits are the ones stated acs-16.8', () => {
     expect(MAX_PENDING_BINDS).toBe(20000);
     expect(MAX_PENDING_BINDS_PER_ADDRESS).toBe(600);
