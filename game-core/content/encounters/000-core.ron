@@ -44,6 +44,10 @@
     // Adding a low-band Earth or Dark form here would also break the e2e's
     // affinity-only danger heuristic: it flees "Water" wilds, but Shadelet is
     // Dark-affinity while carrying Aqua Jet (Water, 2x vs the Fire starter).
+    //
+    // The e2e's budgets do not read `pack_weights` or `battle_map_pool`;
+    // game-core tests hold both as literals (the frozen table in world.rs
+    // among them).
     // ---------------------------------------------------------------------
     (
         zone_id: 0,
@@ -73,8 +77,9 @@
     //
     // Tiering per GDD section 6 (commons / uncommons / rares), tuned so zone 0
     // goes quiet at player level 9+ — the "you have outgrown Verdant Hollow"
-    // signal. Weights and bands here are TUNING DATA and deliberately NOT
-    // pinned by any test: the playtest is the balance test.
+    // signal. Entry weights and bands here are TUNING DATA and deliberately NOT
+    // pinned by any test: the playtest is the balance test. A game-core test
+    // holds `pack_weights` and `battle_map_pool` as literals.
     // ---------------------------------------------------------------------
     (
         zone_id: 1,

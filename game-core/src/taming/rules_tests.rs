@@ -757,30 +757,30 @@ fn load_error_beside_its_clean_twin(fields: &[&str]) -> String {
 #[test]
 fn a_table_without_pack_weights_is_a_load_error_st79_2() {
     let err = load_error_beside_its_clean_twin(&[MAP_POOL_RON]);
-    assert!(err.contains("pack_weights"), "{err}");
+    assert!(err.contains("missing field `pack_weights`"), "{err}");
 }
 
 /// A table that omits `battle_map_pool` is refused, and the error names the key.
 #[test]
 fn a_table_without_a_battle_map_pool_is_a_load_error_st79_2() {
     let err = load_error_beside_its_clean_twin(&[PACK_WEIGHTS_RON]);
-    assert!(err.contains("battle_map_pool"), "{err}");
+    assert!(err.contains("missing field `battle_map_pool`"), "{err}");
 }
 
-/// A table that misspells `pack_weights` is refused, and the error names the key.
+/// A table that misspells `pack_weights` is refused, and the error names the misspelt key.
 #[test]
 fn a_misspelt_pack_weights_key_is_a_load_error_st79_2() {
     let misspelt = PACK_WEIGHTS_RON.replace("pack_weights", "pack_wieghts");
     let err = load_error_beside_its_clean_twin(&[misspelt.as_str(), MAP_POOL_RON]);
-    assert!(err.contains("pack_weights"), "{err}");
+    assert!(err.contains("`pack_wieghts`"), "{err}");
 }
 
-/// A table that misspells `battle_map_pool` is refused, and the error names the key.
+/// A table that misspells `battle_map_pool` is refused, and the error names the misspelt key.
 #[test]
 fn a_misspelt_battle_map_pool_key_is_a_load_error_st79_2() {
     let misspelt = MAP_POOL_RON.replace("battle_map_pool", "battle_map_pol");
     let err = load_error_beside_its_clean_twin(&[PACK_WEIGHTS_RON, misspelt.as_str()]);
-    assert!(err.contains("battle_map_pool"), "{err}");
+    assert!(err.contains("`battle_map_pol`"), "{err}");
 }
 
 /// A RON table whose rates name Water and Sand parses to those kinds at those

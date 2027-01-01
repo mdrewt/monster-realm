@@ -4056,16 +4056,16 @@ struct Bt13Run {
 /// the next, so call this BEFORE building the test's own fixture. Probes at most 300 map hits,
 /// then `None`.
 fn bt13_try_find_seed(map_id: u32, pack: u8, ok: impl Fn(&[u32]) -> bool) -> Option<u64> {
-    let zone = game_core::load_encounters()
+    let table = game_core::load_encounters()
         .expect("encounter content loads")
         .into_iter()
         .find(|t| t.zone_id == 0)
         .expect("zone 0 has an encounter table");
     let mut tried = 0;
     for seed in 1..100_000u64 {
-        let idx = game_core::tactics::pick_map_index(zone.battle_map_pool.len(), seed)
+        let idx = game_core::tactics::pick_map_index(table.battle_map_pool.len(), seed)
             .expect("zone 0 has a map pool");
-        if zone.battle_map_pool[idx] != map_id {
+        if table.battle_map_pool[idx] != map_id {
             continue;
         }
         if tried >= 300 {

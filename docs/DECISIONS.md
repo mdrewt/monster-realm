@@ -188,9 +188,10 @@ field RON may omit for a skill, a species or an encounter table; a second copy o
 server; a column on a content table for a field only the engine reads; a made-up tactical value in a
 content struct built from a table row (a rule takes the values it reads). Also ruled out: treating
 an encounter table as a zone's other half (it is a row of its own, and a zone has one or none); an
-`EncounterTable` built from an `encounter` table row; an `Option` for a zone with no wild
-encounters (it is two empty lists); a test fixture that gives an encounter table rates or entries
-its caller did not name, that production code calls, or that a release build contains.
+`EncounterTable` built from an `encounter` table row, or a rule-layer type that only holds a table's
+rates and entries together; an `Option` where a rule takes a zone's rates and entries (a zone with
+no table gives two empty lists); a test fixture that gives an encounter table rates or entries its
+caller did not name, that production code calls, or that a release build contains.
 
 ## Server authority: thin reducers in domain modules
 

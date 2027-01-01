@@ -1346,13 +1346,12 @@ fn validate_tactics_zones_accepts_the_live_and_a_fixture_registry_bt6_3() {
 }
 
 /// The shared fixture's pack weights and map pool are the ones its doc comment spells, and the
-/// weights and empty-pool checks accept them.
+/// weights are valid.
 #[test]
 fn the_encounter_table_fixture_holds_valid_pack_weights_and_a_non_empty_pool() {
     let table = fixtures::encounter_table(0, vec![], vec![]);
     assert_eq!(table.pack_weights, PackWeights::DEFAULT);
     assert_eq!(table.pack_weights.validate(), Ok(()));
-    assert!(!table.battle_map_pool.is_empty());
     assert_eq!(table.battle_map_pool, vec![1]);
 }
 
