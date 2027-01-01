@@ -9,12 +9,13 @@ import {
 import type { RawTileMap } from '../src/render/map';
 import { type Dir, safeTile, walkPath } from './controls';
 import {
-  explainingStep,
+  firstTileDrawnIdle,
   formatGap,
   formatHeldSteps,
   gapEndingAt,
   type HeldStep,
   heldSteps,
+  isExplained,
   repeatRecord,
   type StampedRow,
   type StreamFault,
@@ -52,10 +53,11 @@ import {
 //    release crosses the test process, which a loaded machine can hold up past the next tick: a
 //    held walk whose stream fails a stream check, when the server's dating shows a step that
 //    reached it late, or whose lateness it does not measure, where the failed check looks
-//    (`explainingStep` in heldStream.ts: for a step that missed two ticks, on the tile that ends a
+//    (`isExplained` in heldStream.ts: for a step that missed two ticks, on the tile that ends a
 //    gap the check names; for two changes on consecutive ticks, on the tile that starts or the tile
-//    that ends every gap it names; for a check that names no gap, anywhere in the walk), is
-//    recorded (a `setup-repeated` annotation with the walk's held steps), walked back unheld to
+//    that ends every gap it names, where the gap that starts on the tile next to the start tile
+//    counts as well when that tile was first drawn Idle; for a check that names no gap, anywhere in
+//    the walk), is recorded (a `setup-repeated` annotation with the walk's held steps), walked back unheld to
 //    (1,1) and held again, at most three held walks in all, and the test fails with `SETUP:` when
 //    none meets them. A failed check no late step explains fails the test at once with `STREAM:`.
 //    The last failed setup gets no `setup-repeated` annotation, since nothing repeats it: its
@@ -149,16 +151,11 @@ let holdWalkerSends = false;
  * only adds to the observer's frame and the release's trip, so it moves arrivals toward the
  * 200 ms edge, never toward 50 ms. Idle, at a wait of 100 ms, the arrival less the wait was
  * median 18, min 11, max 31 ms (20 runs, 100 steps, 00efc2aa, 2026-12-19). The wait is the
- * largest multiple of 5 ms that, plus that median, is at most 100 ms and, plus that min, is at
- * least 65 ms. The 100 ms target puts the median arrival halfway into the 200 ms step, so load
- * has 100 ms to push it before the 200 ms edge. The 65 ms target keeps the least idle arrival
- * 15 ms clear of the 50 ms edge, which load never moves arrivals toward, so only idle jitter
- * must stay inside that margin. Idle, at this wait, steps arrived median 107, min 92, max 135 ms
- * after the tick (20 runs, 100 steps, 2e164d4a, 2026-12-19): the median came out 7 ms above the
- * 98 ms the rule predicts (80 + 18), still inside the 125 ms the median was required to stay
- * within.
+ * smallest multiple of 5 ms that, plus that min, is at least 65 ms. That keeps the least idle
+ * arrival 15 ms clear of the 50 ms edge, which load never moves arrivals toward, so only idle
+ * jitter must stay inside that margin, and leaves load the most room before the 200 ms edge.
  */
-const RELEASE_DELAY_MS = 80;
+const RELEASE_DELAY_MS = 55;
 
 /** The held steps after the first of the walk `w`, dated by the server's stamps on the rows its
  *  watcher drew (`heldSteps` in heldStream.ts). */
@@ -170,7 +167,8 @@ function heldStepsOf(w: Walk): HeldStep[] {
 }
 
 /** The held walks the test with a step every other tick sets up at most: one, and a repeat for
- *  each of the first two whose stream fails a stream check that a late step explains. */
+ *  each of the first two whose stream fails a stream check that a late step explains
+ *  (`isExplained`). */
 const MAX_SETUPS = 3;
 
 /** The reducer a step calls. The SDK's CallReducer frame carries the name as text. */
@@ -803,10 +801,14 @@ test.describe
           checkWalk(w, 6);
           return;
         }
-        if (explainingStep(fault, steps) === undefined) {
+        const firstIdleTile = firstTileDrawnIdle(
+          w.frames.map((f) => ({ tileX: f.tile.x, action: f.action })),
+          w.start.x,
+        );
+        if (!isExplained(fault, steps, firstIdleTile)) {
           throw new Error(streamFailure(setup, fault, steps, failed));
         }
-        failed.push(repeatRecord(setup, fault, steps));
+        failed.push(repeatRecord(setup, fault, steps, firstIdleTile));
         // CI's e2e job lists a passing test's repeated setups (scripts/e2e-shard-union.mjs).
         if (setup < MAX_SETUPS) {
           test.info().annotations.push({ type: 'setup-repeated', description: failed[setup - 1] });

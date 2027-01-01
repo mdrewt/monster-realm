@@ -123,10 +123,12 @@ interface GameSnap {
 // ---------------------------------------------------------------------------
 // Tunable empirical constants.
 // ---------------------------------------------------------------------------
-/** Max walk steps per encounter hunt. The (1,2)↔(2,2) shuttle enters grass on
- *  every 2nd step (only the East step onto (2,2) rolls), so 80 steps ≈ 40 grass
- *  entries: P(no encounter) = 0.8^40 ≈ 1.3e-4. */
-const MAX_WALK_STEPS = 80;
+/** Max walk steps per encounter hunt. A battle starts when a drawn budget is spent and a short
+ *  grace has run out. Only the East step onto (2,2) of the (1,2)↔(2,2) shuttle spends the budget,
+ *  at zone 0's 200 per mille rate: the chance that n of them leave some of it is 0.8^n. 120 steps
+ *  are 60 East steps, and the grace costs at most 3: P(no encounter) = 0.8^57 ≈ 3e-6, about one
+ *  hunt in 330,000. */
+const MAX_WALK_STEPS = 120;
 /** R2: battles to try for a recruit. Recruit odds are 80‰ base + up to 500‰ for missing HP +
  *  150‰ bait (roughly 50-70 % per adjacent attempt, several attempts per battle;
  *  tactics-wild runs the same `fightToRecruit` loop on 5 battles); 10 leaves margin for kiting and
@@ -173,7 +175,7 @@ const WIN_HP = 999;
 // Grass tiles in zone 0. Spawn is (1,1); row y=1 is all floor x=1..8; (2,2) is the nearest grass
 // tile. shuttleDir is TILE-AWARE (not a fixed cycle): deriving the next direction from the
 // CURRENT authoritative tile keeps the walk pinned to the (1,2)↔(2,2) shuttle and self-corrects
-// any drift. Only the East step onto (2,2) rolls an encounter.
+// any drift. Only the East step onto (2,2) spends the encounter budget.
 // ---------------------------------------------------------------------------
 function shuttleDir(tile: Tile): string {
   if (tile.x === 1 && tile.y === 1) return 'South'; // spawn → (1,2)

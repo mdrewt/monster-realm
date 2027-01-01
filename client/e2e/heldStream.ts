@@ -171,7 +171,8 @@ function explainingTiles(check: StreamCheck, gap: StreamGap): readonly number[] 
 }
 
 /**
- * The first held step in walk order that explains `fault`, or undefined. For a check that names
+ * The first held step in walk order that explains `fault`, or undefined (`isExplained` also reads
+ * the step off the start tile, which is not a held step of the list). For a check that names
  * gaps, a late step on a tile of a named gap that explains it (`explainingTiles`): a step missing
  * two ticks needs one such gap; two changes on consecutive ticks need every named gap to have a
  * late step on its starting or its ending tile, and one step on a tile two gaps share serves
@@ -194,13 +195,66 @@ export function explainingStep(
   return steps.find((s) => fault.gaps.some((g) => explains(s, g)));
 }
 
-/** The record of a setup repeated after `fault`, with its held steps. */
+/** A watcher frame's view of the walker: the tile and the action of the row it holds. */
+export interface TileFrame {
+  readonly tileX: number;
+  readonly action: string;
+}
+
+/**
+ * The tile next to the start tile when the watcher first drew the walker on it Idle, from each
+ * frame in order and the start tile's x; undefined when it was first drawn Walking, or when the
+ * walker was first drawn off the start tile on another tile. The step onto that tile follows no
+ * step, so `heldSteps` does not date it. An Idle first row is the mark of a late one: a step that
+ * reaches the server just after a tick is published a tick late, and its slot is over by then.
+ */
+export function firstTileDrawnIdle(
+  frames: readonly TileFrame[],
+  startX: number,
+): number | undefined {
+  const first = frames.find((f) => f.tileX !== startX);
+  if (first === undefined || first.action !== 'Idle') return undefined;
+  return Math.abs(first.tileX - startX) === 1 ? first.tileX : undefined;
+}
+
+/** The named gap of a consecutive-ticks `fault` that starts on `firstIdleTile`, if any. */
+function firstStepGap(
+  fault: StreamFault,
+  firstIdleTile: number | undefined,
+): StreamGap | undefined {
+  if (fault.check !== 'consecutive-ticks') return undefined;
+  return fault.gaps.find((g) => g.startTile === firstIdleTile);
+}
+
+/**
+ * Whether the runner's delay explains `fault`: a late step does (`explainingStep`), or, for two
+ * changes on consecutive ticks, the step off the start tile does. That step explains the one gap
+ * that starts on the tile it moved onto, when that tile was first drawn Idle (`firstIdleTile`,
+ * from `firstTileDrawnIdle`); every other named gap still needs a late step of its own.
+ */
+export function isExplained(
+  fault: StreamFault,
+  steps: readonly HeldStep[],
+  firstIdleTile: number | undefined,
+): boolean {
+  const first = firstStepGap(fault, firstIdleTile);
+  if (first === undefined) return explainingStep(fault, steps) !== undefined;
+  const gaps = fault.gaps.filter((g) => g !== first);
+  return gaps.length === 0 || explainingStep({ ...fault, gaps }, steps) !== undefined;
+}
+
+/** The record of a setup repeated after `fault`, with its held steps, and the tile next to the
+ *  start tile when its being first drawn Idle explains a gap of the fault. */
 export function repeatRecord(
   setup: number,
   fault: StreamFault,
   steps: readonly HeldStep[],
+  firstIdleTile?: number,
 ): string {
-  return `setup ${setup}: ${fault.message}; held steps ${formatHeldSteps(steps) || '(none)'}`;
+  const record = `setup ${setup}: ${fault.message}; held steps ${formatHeldSteps(steps) || '(none)'}`;
+  return firstStepGap(fault, firstIdleTile) === undefined
+    ? record
+    : `${record}; tile ${firstIdleTile} first drawn Idle`;
 }
 
 /** The failure of a setup whose `fault` no late step explains, with the records of the setups

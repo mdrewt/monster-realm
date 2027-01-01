@@ -152,10 +152,12 @@ interface BattleView {
 // Tunable empirical constants (the recruit.spec.ts convention: every bound states
 // the arithmetic that justifies it).
 // ---------------------------------------------------------------------------
-/** Max walk steps per encounter hunt. The (1,2)<->(2,2) shuttle enters grass on
- *  every 2nd step (only the East step onto (2,2) rolls), so 80 steps is about 40
- *  grass entries: P(no encounter) = 0.8^40, about 1.3e-4. */
-const MAX_WALK_STEPS = 80;
+/** Max walk steps per encounter hunt. A battle starts when a drawn budget is spent and a
+ *  short grace has run out. Only the East step onto (2,2) of the (1,2)<->(2,2) shuttle
+ *  spends the budget, at zone 0's 200 per mille rate: the chance that n of them leave some
+ *  of it is 0.8^n. 120 steps are 60 East steps, and the grace costs at most 3:
+ *  P(no encounter) = 0.8^57, about 3e-6, one hunt in 330,000. */
+const MAX_WALK_STEPS = 120;
 /** Step-wait timeout per move (a 200 ms step + network + margin). */
 const STEP_WAIT_MS = 8_000;
 /** How long B is given to receive A's battle row before the absence is asserted.
@@ -196,7 +198,7 @@ const SEED_DEFENSE = 250;
 // ---------------------------------------------------------------------------
 function shuttleDir(tile: Tile): string {
   if (tile.x === 1 && tile.y === 1) return 'South'; // spawn -> (1,2)
-  if (tile.x === 1 && tile.y === 2) return 'East'; // -> (2,2) grass (rolls)
+  if (tile.x === 1 && tile.y === 2) return 'East'; // -> (2,2) grass (spends the encounter budget)
   if (tile.x === 2 && tile.y === 2) return 'West'; // -> (1,2) floor
   if (tile.y > 2) return 'North'; // drift recovery
   if (tile.x > 2) return 'West';
@@ -306,16 +308,12 @@ test.describe
     });
 
     test('EARS 15r-sec-a-2 + -4: B never receives A`s battle, while A holds it and keeps it across the anchor update a wild hit on A`s monster writes (sideA.hp strictly drops; bt-16: was a 1v1 turn advance)', async () => {
-      // Budget: the walk is bounded by MAX_WALK_STEPS x STEP_WAIT_MS = 640 s in the
-      // pathological case where every step times out; the realistic path is a few
-      // seconds (a step takes 200 ms and the shuttle rolls every
-      // other step). Everything after the walk is bounded by its own explicit
-      // timeouts. 300 s covers the realistic path with a wide margin without
-      // pretending to cover the pathological one — a hung walk should fail, not sit.
-      // bt-16: + clause (v)'s bounded own-turn loop (MAX_OWN_TURNS_FOR_WILD_HIT x
-      // OWN_TURN_WAIT_MS) and the strict HP_DROP_WAIT_MS.
-      // + up to MAX_HIT_HUNTS battles for (v)'s wild hit (flee, results and a re-hunt each).
-      test.setTimeout(1_200_000);
+      // Budget: one hunt whose every step times out (MAX_WALK_STEPS x STEP_WAIT_MS = 960 s),
+      // and 560 s for the rest: clause (v)'s own-turn loop, HP_DROP_WAIT_MS, and up to
+      // MAX_HIT_HUNTS battles with a flee, the results and a re-hunt each. A hunt whose steps
+      // land takes seconds (a step takes 200 ms, and every other one spends the encounter
+      // budget). Everything after the first hunt is bounded by its own explicit timeouts.
+      test.setTimeout(MAX_WALK_STEPS * STEP_WAIT_MS + 560_000);
 
       // --- both worlds must be loaded before anything below means anything -----
       await Promise.all([
@@ -405,7 +403,7 @@ test.describe
       }
       expect(
         encounterFound,
-        `A must reach a wild battle within ${MAX_WALK_STEPS} steps (P(miss) is about 1.3e-4). ` +
+        `A must reach a wild battle within ${MAX_WALK_STEPS} steps (P(miss) is about 3e-6). ` +
           'Without one there is nothing to be private ABOUT and every clause below would be ' +
           'vacuous',
       ).toBe(true);
