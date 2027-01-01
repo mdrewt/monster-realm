@@ -15,7 +15,7 @@
 //!   L50  (k = 22): P20 -> 440/50 + 2 = 10   P65 -> 1430/50 + 2 = 30
 //!   L100 (k = 42): P20 -> 840/50 + 2 = 18   P65 -> 2730/50 + 2 = 56
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::ai::Stance;
 use super::content::*;
@@ -255,6 +255,19 @@ fn live() -> Live {
 
 fn live_kits(l: &Live) -> Vec<SpeciesTactics> {
     build_kits(&l.species, &l.skills, &l.tspecies).expect("live build_kits")
+}
+
+/// Species id -> (`signature`, `footprint`) as the live rows spell them; a repeated id panics.
+fn live_levers(l: &Live) -> BTreeMap<u32, (Option<u32>, u8)> {
+    let mut map = BTreeMap::new();
+    for r in &l.tspecies {
+        let id = r.species_id;
+        assert!(
+            map.insert(id, (r.signature, r.footprint)).is_none(),
+            "species {id} twice"
+        );
+    }
+    map
 }
 
 fn skill_by_id(l: &Live, id: u32) -> &SkillDef {
@@ -2405,6 +2418,46 @@ fn build_kits_rejects_an_unloaded_skill_in_either_kit_slot() {
                 skill_id: 99
             }),
             "kit {kit_ids:?}"
+        );
+    }
+}
+
+/// The shipped content gives exactly these 20 species their `signature` and `footprint`, every
+/// value as a literal.
+#[test]
+fn the_twenty_shipped_species_hold_their_dormant_levers_st77_1() {
+    // Species id, signature, footprint.
+    let expected = [
+        (1, None, 1),
+        (2, None, 1),
+        (3, None, 1),
+        (4, None, 1),
+        (5, None, 1),
+        (6, None, 1),
+        (7, None, 1),
+        (8, None, 1),
+        (9, None, 1),
+        (10, None, 1),
+        (20, None, 1),
+        (21, None, 1),
+        (22, None, 1),
+        (23, None, 1),
+        (30, None, 1),
+        (31, None, 1),
+        (40, None, 1),
+        (41, None, 1),
+        (42, None, 1),
+        (43, None, 1),
+    ];
+
+    let levers = live_levers(&live());
+    assert_eq!(levers.len(), 20, "one entry per shipped species");
+
+    for (id, signature, footprint) in expected {
+        assert_eq!(
+            levers.get(&id),
+            Some(&(signature, footprint)),
+            "the dormant levers of species {id}"
         );
     }
 }
