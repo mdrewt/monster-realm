@@ -36,7 +36,7 @@ static HEAL_LOCATIONS: LazyLock<Result<Vec<game_core::HealLocationDef>, String>>
 static STARTER_KIT: LazyLock<Result<game_core::StarterKit, String>> =
     LazyLock::new(game_core::load_starter_kit);
 
-// bt-6: the four tactical registries (`game_core::tactics::content`).
+// The four tactical registries (`game_core::tactics::content`).
 static TACTICS_SPECIES: LazyLock<Result<Vec<game_core::TacticsSpeciesDef>, String>> =
     LazyLock::new(game_core::load_tactics_species);
 
