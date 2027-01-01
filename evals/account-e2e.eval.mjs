@@ -2824,8 +2824,9 @@ function requireArtefactProfile(repoRoot, wasmPath, label, want) {
 // alike; then a build of the patched copy that names no cargo feature carries
 // the `default` profile (enforcing, no dev reducers, no login issuer) and, on a
 // database of its own, refuses the anonymous and the entitled stub token at the
-// join and refuses a bind nonce because it holds no attestation key. Returns the
-// ownership tokens the pass detail begins with, then the no-feature token.
+// join and refuses the anonymous caller's unbind because it names no account
+// service. Returns the ownership tokens the pass detail begins with, then the
+// no-feature token.
 async function runOwnershipPhase({ repoRoot, tmp, targetDir, wasm, dbUrl, stub, cliConfig }) {
   // a. The dev-enforcing build overwrites the wasm the first publish used.
   const enforcingBuild = run(
@@ -2999,8 +3000,9 @@ async function runOwnershipPhase({ repoRoot, tmp, targetDir, wasm, dbUrl, stub, 
       `[no-feature] publish of the no-feature build failed: ${noFeaturePublish.stderr}`,
     );
   }
-  // The anonymous and the entitled stub token are refused at the join, and a
-  // bind nonce is refused because the build holds no attestation key.
+  // The anonymous and the entitled stub token are refused at the join, and the
+  // anonymous caller's unbind is refused because the build names no account
+  // service: a build that names one answers Ok to a caller holding no account.
   const noFeatureCalls = [
     {
       name: 'anon',
@@ -3015,9 +3017,9 @@ async function runOwnershipPhase({ repoRoot, tmp, targetDir, wasm, dbUrl, stub, 
       want: ERR_OWNERSHIP_REQUIRED_E2E,
     },
     {
-      name: 'bind',
-      label: 'request_bind_nonce, anonymous',
-      reply: await callReducer(dbUrl, NO_FEATURE_DB_NAME, 'request_bind_nonce', anon, []),
+      name: 'unbind',
+      label: 'unbind_world_account, anonymous',
+      reply: await callReducer(dbUrl, NO_FEATURE_DB_NAME, 'unbind_world_account', anon, []),
       want: 'this server takes no world binding',
     },
   ];

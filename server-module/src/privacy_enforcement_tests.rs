@@ -2627,10 +2627,12 @@ mod admission_roster {
     use std::collections::BTreeSet;
 
     /// The generated TypeScript bindings: one `<reducer>_reducer.ts` per client-callable
-    /// reducer. Only the directory listing is read, never a file.
+    /// reducer and one `<procedure>_procedure.ts` per client-callable procedure. Only the
+    /// directory listing is read, never a file.
     const BINDINGS_DIR: &str =
         concat!(env!("CARGO_MANIFEST_DIR"), "/../client/src/module_bindings");
     const REDUCER_FILE_SUFFIX: &str = "_reducer.ts";
+    const PROCEDURE_FILE_SUFFIX: &str = "_procedure.ts";
 
     const T0: i64 = 1_700_000_000_000;
 
@@ -2819,6 +2821,16 @@ mod admission_roster {
 
     /// The reducer names the generated bindings carry, from their file names.
     pub(super) fn generated_reducers() -> BTreeSet<String> {
+        generated_files(REDUCER_FILE_SUFFIX)
+    }
+
+    /// The procedure names the generated bindings carry, from their file names.
+    pub(super) fn generated_procedures() -> BTreeSet<String> {
+        generated_files(PROCEDURE_FILE_SUFFIX)
+    }
+
+    /// The names of the generated bindings files that end in `suffix`, without it.
+    fn generated_files(suffix: &str) -> BTreeSet<String> {
         let entries = std::fs::read_dir(BINDINGS_DIR)
             .unwrap_or_else(|e| panic!("the generated bindings directory {BINDINGS_DIR}: {e}"));
         entries
@@ -2829,7 +2841,7 @@ mod admission_roster {
                     .to_string_lossy()
                     .into_owned()
             })
-            .filter_map(|file| file.strip_suffix(REDUCER_FILE_SUFFIX).map(str::to_string))
+            .filter_map(|file| file.strip_suffix(suffix).map(str::to_string))
             .collect()
     }
 
@@ -4407,8 +4419,8 @@ mod lpw34_7_unstable {
 // ---------------------------------------------------------------------------
 
 /// The module's generated definition declares none of the 1v1 action, wild-battle and deadline
-/// tables, schedules no deadline reaper, and carries `player` and `world_access` with exactly
-/// the columns the consolidated schema names.
+/// tables and no attestation binding, schedules no deadline reaper, and carries `player` and
+/// `world_access` with exactly the columns the consolidated schema names.
 mod consolidated_schema {
     use crate::native_host_tests::fixture;
     use spacetimedb::sats::AlgebraicType;
@@ -4578,5 +4590,140 @@ mod consolidated_schema {
                 "the generated module def names the type `{gone}`"
             );
         }
+    }
+
+    /// The source names of the views `def` declares.
+    fn view_names(def: &RawModuleDefV10) -> BTreeSet<String> {
+        def.views()
+            .unwrap_or_else(|| panic!("the generated module def carries no Views section"))
+            .iter()
+            .map(|v| v.source_name.to_string())
+            .collect()
+    }
+
+    /// The generated definition holds no `world_binding` or `world_bind_nonce` table, no
+    /// `my_world_binding` or `my_bind_nonce` view and neither table's row type, and the
+    /// generated bindings carry none of the two nonce and two bind reducers. Each listing holds
+    /// a live name beside them.
+    ///
+    /// kills: either table, view or row type left declared; a nonce or bind reducer left
+    /// client-callable; a listing that reads empty.
+    #[test]
+    fn the_generated_definition_holds_no_binding_table_view_or_reducer_lpw33_1() {
+        let fx = fixture();
+        let def = fx.module_def();
+        let types: BTreeSet<String> = def
+            .types()
+            .unwrap_or_else(|| panic!("the generated module def carries no Types section"))
+            .iter()
+            .map(|t| t.source_name.source_name.to_string())
+            .collect();
+        for (kind, names, live, gone) in [
+            (
+                "table",
+                table_names(&def),
+                "world_account",
+                &["world_binding", "world_bind_nonce"][..],
+            ),
+            (
+                "view",
+                view_names(&def),
+                "my_world_account",
+                &["my_world_binding", "my_bind_nonce"][..],
+            ),
+            (
+                "reducer",
+                super::admission_roster::generated_reducers(),
+                "unbind_world_account",
+                &[
+                    "request_bind_nonce",
+                    "request_bind_nonce_for",
+                    "bind_world_account",
+                    "bind_world_account_for",
+                ][..],
+            ),
+            (
+                "type",
+                types,
+                "WorldAccount",
+                &["WorldBinding", "WorldBindNonce"][..],
+            ),
+        ] {
+            assert!(
+                names.contains(live),
+                "fixture: `{live}` is a generated {kind}; the listing is {names:?}"
+            );
+            let held: Vec<&str> = gone
+                .iter()
+                .copied()
+                .filter(|name| names.contains(*name))
+                .collect();
+            assert!(
+                held.is_empty(),
+                "the generated definition holds the {kind}s {held:?}"
+            );
+        }
+    }
+
+    /// The generated definition holds the world's own tables, views and reducers that stand
+    /// beside the account checks, 75 tables and 19 views in all; the generated bindings carry
+    /// 46 client-callable reducers and exactly the procedures `check_account` and
+    /// `check_account_for`.
+    ///
+    /// kills: a live table, view, reducer or procedure dropped with the binding; the unbind or
+    /// the owner's drop dropped with the bind reducers; one added in passing.
+    #[test]
+    fn the_generated_definition_keeps_every_other_table_view_reducer_and_procedure_lpw33_1() {
+        let fx = fixture();
+        let def = fx.module_def();
+        for (kind, names, live, count) in [
+            (
+                "table",
+                table_names(&def),
+                &[
+                    "world_name",
+                    "world_allowlist",
+                    "world_account",
+                    "world_access",
+                    "world_admission",
+                    "recheck_schedule",
+                ][..],
+                75,
+            ),
+            (
+                "view",
+                view_names(&def),
+                &["my_world_account", "my_world_move"][..],
+                19,
+            ),
+            (
+                "reducer",
+                super::admission_roster::generated_reducers(),
+                &[
+                    "set_world_names",
+                    "set_world_allowlist",
+                    "unbind_world_account",
+                    "drop_world_binding",
+                ][..],
+                46,
+            ),
+        ] {
+            for name in live {
+                assert!(
+                    names.contains(*name),
+                    "`{name}` is a generated {kind}; the listing is {names:?}"
+                );
+            }
+            assert_eq!(
+                names.len(),
+                count,
+                "the number of generated {kind}s; the listing is {names:?}"
+            );
+        }
+        assert_eq!(
+            super::admission_roster::generated_procedures(),
+            BTreeSet::from(["check_account".to_string(), "check_account_for".to_string()]),
+            "the generated client-callable procedures"
+        );
     }
 }

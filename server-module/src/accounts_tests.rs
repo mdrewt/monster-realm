@@ -5476,8 +5476,7 @@ mod acct_nh {
         admission: Handle<'a, WorldAdmission>,
         admission_attempt: Handle<'a, WorldAdmissionAttempt>,
         // The identity's world binding and its bind nonce, both on their `identity` key
-        // (the cascade's `world_binding::erase_world_binding` deletes through them; the
-        // export test seeds the binding through it to prove the export leaves it out).
+        // (the cascade's `world_binding::erase_world_binding` deletes through them).
         binding: Handle<'a, WorldBinding>,
         bind_nonce: Handle<'a, WorldBindNonce>,
         // The identity's checked account and its armed re-check, both on their `identity`
@@ -10935,32 +10934,41 @@ mod acct_nh {
                 last_wrong_at_ms: T0 - 40 + k,
             });
         }
-        // Both identities hold a world binding and an outstanding bind nonce.
-        for (who, k) in [(v, 1i64), (b, 2)] {
-            w.binding.seed(&WorldBinding {
+        // Both identities hold a checked account and an armed re-check. The cascade looks the
+        // subject's handle up on the host's list, which is empty here.
+        let _ = fx
+            .table_keyed::<crate::schema::WorldAllowlist, String>(
+                "world_allowlist",
+                "account_subject",
+                |r| r.account_subject.clone(),
+            )
+            .unique()
+            .writable();
+        for (who, k) in [(v, 1u32), (b, 2)] {
+            w.world_account.seed(&crate::account_checks::WorldAccount {
+                handle: format!("k1.cascade-{k}"),
                 identity: who,
-                account_subject: format!("dev:cascade-{k}"),
-                bound_at_ms: T0 - 30 + k,
                 entitled: true,
-                key_id: format!("kid-{k}"),
+                checked_at_ms: T0 - 30 + i64::from(k),
+                is_host: false,
             });
-            w.bind_nonce.seed(&WorldBindNonce {
+            w.recheck.seed(&crate::account_checks::RecheckSchedule {
+                scheduled_id: u64::from(k),
+                scheduled_at: ScheduleAt::Time(at(T0 + 300_000 + i64::from(k))),
                 identity: who,
-                nonce: format!("{k:032x}"),
-                expires_at_ms: T0 + 300_000 + k,
             });
         }
-        let binding_of = |w: &W<'_>, who: Identity| -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+        let checked_of = |w: &W<'_>, who: Identity| -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
             (
                 encs(
-                    &w.binding
+                    &w.world_account
                         .rows()
                         .into_iter()
                         .filter(|r| r.identity == who)
                         .collect::<Vec<_>>(),
                 ),
                 encs(
-                    &w.bind_nonce
+                    &w.recheck
                         .rows()
                         .into_iter()
                         .filter(|r| r.identity == who)
@@ -10968,8 +10976,8 @@ mod acct_nh {
                 ),
             )
         };
-        let victim_binding_before = binding_of(&w, v);
-        let bystander_binding_before = binding_of(&w, b);
+        let victim_checked_before = checked_of(&w, v);
+        let bystander_checked_before = checked_of(&w, b);
         let admission_of = |w: &W<'_>, who: Identity| -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
             (
                 encs(
@@ -11117,9 +11125,9 @@ mod acct_nh {
             "an early tick keeps the subject's world admission and attempt rows"
         );
         assert_eq!(
-            binding_of(&w, v),
-            victim_binding_before,
-            "an early tick keeps the subject's world binding and bind nonce"
+            checked_of(&w, v),
+            victim_checked_before,
+            "an early tick keeps the subject's checked account and its re-check"
         );
         let rearmed = del_reapers_of(&w, v);
         assert_eq!(rearmed.len(), 1, "an early tick re-arms exactly once");
@@ -11195,19 +11203,19 @@ mod acct_nh {
             "only the bystander's two access rows remain"
         );
         assert_eq!(
-            binding_of(&w, v),
+            checked_of(&w, v),
             (Vec::new(), Vec::new()),
-            "the cascade erases the subject's world binding and its bind nonce"
+            "the cascade erases the subject's checked account and its re-check"
         );
         assert_eq!(
-            binding_of(&w, b),
-            bystander_binding_before,
-            "the bystander's world binding and bind nonce are untouched"
+            checked_of(&w, b),
+            bystander_checked_before,
+            "the bystander's checked account and re-check are untouched"
         );
         assert_eq!(
-            w.binding.rows().len() + w.bind_nonce.rows().len(),
+            w.world_account.rows().len() + w.recheck.rows().len(),
             2,
-            "only the bystander's binding and nonce remain"
+            "only the bystander's checked account and re-check remain"
         );
 
         assert_eq!(
@@ -11538,11 +11546,7 @@ mod acct_nh {
     /// row list; the trailing dedup filter in rows_trade_offer,
     /// rows_battle_challenge, rows_battle or rows_battle_summary inverted (drops
     /// the second-column row and doubles the self-row); a rows_player_formation
-    /// that returns the other owner's formation. The world binding is seeded for
-    /// the caller and for a stranger and stays out of the export: no
-    /// `world_binding` chunk, and no chunk carries either account subject or
-    /// either key id — so an exporter added for the binding, or a binding column
-    /// copied into another table's rows, fails.
+    /// that returns the other owner's formation.
     #[test]
     fn acct_export_chunks_carry_exactly_the_callers_rows_per_table() {
         let fx = fixture();
@@ -11571,13 +11575,6 @@ mod acct_nh {
                 success: false,
             });
             w.formation.seed(&formation_row(who, k));
-            w.binding.seed(&WorldBinding {
-                identity: who,
-                account_subject: format!("dev:export-subject-{k}"),
-                bound_at_ms: 1_800_000_000_000 + k as i64,
-                entitled: k == 1,
-                key_id: format!("export-kid-{k}"),
-            });
             w.world_account.seed(&crate::account_checks::WorldAccount {
                 handle: format!("k1.export-handle-{k}"),
                 identity: who,
@@ -11686,51 +11683,6 @@ mod acct_nh {
             "the `player_handle` chunk carries the caller's discriminator and never the \
              stranger's: {handle}"
         );
-        let mut seeded: Vec<(String, String)> = w
-            .binding
-            .rows()
-            .into_iter()
-            .map(|r| (r.account_subject, r.key_id))
-            .collect();
-        seeded.sort_unstable();
-        assert_eq!(
-            seeded,
-            [
-                (
-                    "dev:export-subject-1".to_string(),
-                    "export-kid-1".to_string()
-                ),
-                (
-                    "dev:export-subject-2".to_string(),
-                    "export-kid-2".to_string()
-                ),
-            ],
-            "both bindings are seeded, so their absence from the export is not vacuous"
-        );
-        assert_eq!(
-            chunks
-                .iter()
-                .filter(|c| c.table_name == "world_binding")
-                .count(),
-            0,
-            "the export produces no `world_binding` chunk"
-        );
-        for needle in [
-            "dev:export-subject-1",
-            "dev:export-subject-2",
-            "export-kid-1",
-            "export-kid-2",
-        ] {
-            let carriers: Vec<&str> = chunks
-                .iter()
-                .filter(|c| c.payload_json.contains(needle))
-                .map(|c| c.table_name.as_str())
-                .collect();
-            assert!(
-                carriers.is_empty(),
-                "no chunk carries the world binding value `{needle}`; found in {carriers:?}"
-            );
-        }
         let mut covered: Vec<&str> = cases.iter().map(|(t, _, _)| *t).collect();
         covered.sort_unstable();
         assert_eq!(
@@ -15168,25 +15120,20 @@ mod acct_nh {
         }
     }
 
-    // --- the world's admission and binding rows across the claim and the cascade ----
+    // --- the world's admission and account rows across the claim and the cascade ----
 
     mod world_rows {
         use super::*;
         use crate::schema::{Config, WorldAccess, WorldAccessRule, WorldAllowlist};
 
-        /// A `kid` no build holds: a binding made under it counts for nothing.
-        const RETIRED_KID: &str = "kid-the-build-does-not-hold";
         const GUEST_SUB: &str = "dev:claim-guest";
+        /// [`GUEST_SUB`] with one character more.
+        const NEAR_GUEST_SUB: &str = "dev:claim-guest1";
         const CLAIMER_SUB: &str = "dev:claim-claimer";
         const BYSTANDER_SUB: &str = "dev:claim-bystander";
         const OWN_SUB: &str = "dev:cascade-own";
         const OTHER_SUB: &str = "dev:cascade-other";
         const KEPT_SUB: &str = "dev:cascade-kept";
-
-        /// The `kid` of a key the default test build holds: a binding under it counts.
-        fn dev_kid() -> &'static str {
-            crate::accounts::DEV_ATTESTATION_KEYS[0].kid
-        }
 
         /// The world owner the access-rule tests name in `config`.
         fn world_owner() -> Identity {
@@ -15254,38 +15201,20 @@ mod acct_nh {
             out
         }
 
-        fn bind(w: &W<'_>, who: Identity, subject: &str, kid: &str) {
-            w.binding.seed(&WorldBinding {
-                identity: who,
-                account_subject: subject.to_string(),
-                bound_at_ms: T0 - 30,
-                entitled: true,
-                key_id: kid.to_string(),
-            });
-        }
-
-        fn bind_nonce(w: &W<'_>, who: Identity, k: i64) {
-            w.bind_nonce.seed(&WorldBindNonce {
-                identity: who,
-                nonce: format!("{k:032x}"),
-                expires_at_ms: T0 + 300_000 + k,
-            });
-        }
-
         /// `who` holds a row of each of the four world tables: an admission, a
-        /// wrong-password record, a binding to `subject` under `kid` and a bind nonce.
-        fn seed_world_rows(w: &W<'_>, who: Identity, subject: &str, kid: &str, k: i64) {
+        /// wrong-password record, a checked account under `handle` and its armed re-check.
+        fn seed_world_rows(w: &W<'_>, who: Identity, handle: &str, k: u32) {
+            let k_ms = i64::from(k);
             w.admission.seed(&WorldAdmission {
                 identity: who,
-                admitted_at_ms: T0 - 100 + k,
+                admitted_at_ms: T0 - 100 + k_ms,
             });
             w.admission_attempt.seed(&WorldAdmissionAttempt {
                 identity: who,
-                wrong_at_ms: vec![T0 - 50 + k, T0 - 40 + k],
-                last_wrong_at_ms: T0 - 40 + k,
+                wrong_at_ms: vec![T0 - 50 + k_ms, T0 - 40 + k_ms],
+                last_wrong_at_ms: T0 - 40 + k_ms,
             });
-            bind(w, who, subject, kid);
-            bind_nonce(w, who, k);
+            checked(w, who, handle, u64::from(k));
         }
 
         /// `who`'s rows of the four world tables, per table, as sorted canonical bytes.
@@ -15312,9 +15241,9 @@ mod acct_nh {
                     ),
                 ),
                 (
-                    "world_binding",
+                    "world_account",
                     encs(
-                        &w.binding
+                        &w.world_account
                             .rows()
                             .into_iter()
                             .filter(|r| r.identity == who)
@@ -15322,9 +15251,9 @@ mod acct_nh {
                     ),
                 ),
                 (
-                    "world_bind_nonce",
+                    "recheck_schedule",
                     encs(
-                        &w.bind_nonce
+                        &w.recheck
                             .rows()
                             .into_iter()
                             .filter(|r| r.identity == who)
@@ -15339,8 +15268,8 @@ mod acct_nh {
             [
                 "world_admission",
                 "world_admission_attempt",
-                "world_binding",
-                "world_bind_nonce",
+                "world_account",
+                "recheck_schedule",
             ]
             .into_iter()
             .map(|table| (table, Vec::new()))
@@ -15389,8 +15318,8 @@ mod acct_nh {
 
         // --- the claim ---------------------------------------------------------------
 
-        /// The retired guest holds an admission, a wrong-password record, a dev-key binding
-        /// and a nonce; so do the claimer and a bystander. The claim answers `Ok`, moves the
+        /// The retired guest holds an admission, a wrong-password record, a checked account
+        /// and a re-check; so do the claimer and a bystander. The claim answers `Ok`, moves the
         /// guest's monster to the claimer, and leaves the guest no row of any of the four
         /// tables, while the claimer's and the bystander's rows stay byte for byte.
         ///
@@ -15403,9 +15332,9 @@ mod acct_nh {
             let w = world(&fx);
             let _list = listing(&fx);
             let (g, c, b) = (id(0xD1), id(0xD2), id(0xD3));
-            seed_world_rows(&w, g, GUEST_SUB, dev_kid(), 1);
-            seed_world_rows(&w, c, CLAIMER_SUB, dev_kid(), 2);
-            seed_world_rows(&w, b, BYSTANDER_SUB, dev_kid(), 3);
+            seed_world_rows(&w, g, GUEST_SUB, 1);
+            seed_world_rows(&w, c, CLAIMER_SUB, 2);
+            seed_world_rows(&w, b, BYSTANDER_SUB, 3);
             assert!(
                 world_rows_of(&w, g).iter().all(|(_, rows)| rows.len() == 1),
                 "fixture: the guest holds one row of each world table"
@@ -15421,7 +15350,7 @@ mod acct_nh {
             assert_eq!(
                 world_rows_of(&w, g),
                 no_world_rows(),
-                "the retired guest holds no admission, attempt, binding or nonce row"
+                "the retired guest holds no admission, attempt, account or re-check row"
             );
             assert_eq!(
                 world_rows_of(&w, c),
@@ -15435,27 +15364,7 @@ mod acct_nh {
             );
         }
 
-        /// A retired guest whose binding is under a key the build does not hold, with a
-        /// nonce and no admission row: the claim erases the binding and the nonce too.
-        ///
-        /// kills: a claim that erases only a binding the build counts.
-        #[test]
-        fn the_claim_erases_a_guest_binding_the_build_does_not_count_wr261127a_1() {
-            let fx = fixture();
-            let w = world(&fx);
-            let _list = listing(&fx);
-            let (g, c) = (id(0xD4), id(0xD5));
-            bind(&w, g, GUEST_SUB, RETIRED_KID);
-            bind_nonce(&w, g, 4);
-            assert_eq!(claim_guest(&fx, &w, g, c), Ok(()), "the claim completes");
-            assert_eq!(
-                world_rows_of(&w, g),
-                no_world_rows(),
-                "the uncounted binding and the nonce are gone"
-            );
-        }
-
-        /// The retired guest's subject, and another, are on the host's list: the claim
+        /// The retired guest's handle, and another, are on the host's list: the claim
         /// leaves the list unchanged, with no write call on it.
         ///
         /// kills (a control): a claim that writes `world_allowlist`.
@@ -15465,7 +15374,7 @@ mod acct_nh {
             let w = world(&fx);
             let list = listing(&fx);
             let (g, c) = (id(0xD6), id(0xD7));
-            seed_world_rows(&w, g, GUEST_SUB, dev_kid(), 6);
+            seed_world_rows(&w, g, GUEST_SUB, 6);
             enlist(&list, &[GUEST_SUB, BYSTANDER_SUB]);
             assert_eq!(claim_guest(&fx, &w, g, c), Ok(()), "the claim completes");
             assert_eq!(
@@ -15480,20 +15389,21 @@ mod acct_nh {
             );
         }
 
-        /// Beside the retired guest, bound to [`GUEST_SUB`] under the dev key, another
-        /// identity holds an admission, a wrong-password record, a dev-key binding to the
-        /// same [`GUEST_SUB`] and a nonce. The claim answers `Ok`, leaves the guest none of
-        /// the four rows, and leaves the other identity's four rows byte for byte.
+        /// Beside the retired guest, whose checked account is under [`GUEST_SUB`], another
+        /// identity holds an admission, a wrong-password record, a checked account under
+        /// [`NEAR_GUEST_SUB`] (a handle names one identity) and a re-check. The claim answers
+        /// `Ok`, leaves the guest none of the four rows, and leaves the other identity's four
+        /// rows byte for byte.
         ///
-        /// kills: a claim that erases every binding carrying the guest's subject.
+        /// kills: a claim that erases every account whose handle starts with the guest's.
         #[test]
         fn the_claim_leaves_another_identity_bound_to_the_guests_subject_wr261127a_1() {
             let fx = fixture();
             let w = world(&fx);
             let _list = listing(&fx);
             let (g, c, s) = (id(0xC1), id(0xC2), id(0xC3));
-            seed_world_rows(&w, g, GUEST_SUB, dev_kid(), 8);
-            seed_world_rows(&w, s, GUEST_SUB, dev_kid(), 9);
+            seed_world_rows(&w, g, GUEST_SUB, 8);
+            seed_world_rows(&w, s, NEAR_GUEST_SUB, 9);
             let other_before = world_rows_of(&w, s);
             assert!(
                 other_before.iter().all(|(_, rows)| rows.len() == 1),
@@ -15504,12 +15414,12 @@ mod acct_nh {
             assert_eq!(
                 world_rows_of(&w, g),
                 no_world_rows(),
-                "the retired guest holds no admission, attempt, binding or nonce row"
+                "the retired guest holds no admission, attempt, account or re-check row"
             );
             assert_eq!(
                 world_rows_of(&w, s),
                 other_before,
-                "the other identity bound to the guest's subject keeps all four rows"
+                "the other identity keeps all four rows"
             );
         }
 
@@ -15570,11 +15480,11 @@ mod acct_nh {
 
         // --- the cascade -------------------------------------------------------------
 
-        /// The deleted identity holds a checked account under a listed handle and a binding.
+        /// The deleted identity holds a checked account under a listed handle.
         /// The cascade removes exactly that list row: a spelling of it in other letter case, a
         /// longer one, a shorter one, a bystander's listed handle and an unrelated row all
-        /// stay. The deleted identity's account row and binding are erased; the bystander's
-        /// account row stays.
+        /// stay. The deleted identity's account row is erased; the bystander's account row
+        /// stays.
         ///
         /// kills: a cascade with no delist; the delist run after the account row is erased
         /// (the handle is gone by then); more than the one row removed, or the whole list
@@ -15586,7 +15496,6 @@ mod acct_nh {
             let list = listing(&fx);
             let (v, b) = (id(0xF1), id(0xF2));
             checked(&w, v, OWN_SUB, 21);
-            bind(&w, v, OWN_SUB, dev_kid());
             checked(&w, b, OTHER_SUB, 22);
             let near = ["DEV:CASCADE-OWN", "dev:cascade-own1", "dev:cascade-ow"];
             enlist(&list, &[OWN_SUB, OTHER_SUB, KEPT_SUB]);
@@ -15596,11 +15505,6 @@ mod acct_nh {
             want.extend(subjects(&near));
             want.sort();
             assert_eq!(listed(&list), want, "only the own handle's row is gone");
-            assert_eq!(
-                world_rows_of(&w, v)[2],
-                ("world_binding", Vec::new()),
-                "the deleted identity's binding is erased"
-            );
             assert!(
                 account_rows_of(&w, v).0.is_empty(),
                 "its account row is erased"
@@ -15612,37 +15516,17 @@ mod acct_nh {
             );
         }
 
-        /// Another identity holds an attestation binding to the same subject under the dev
-        /// key: the cascade of the deleted identity leaves that other binding in place.
+        /// The deleted identity holds no checked account: the list, a bystander's checked
+        /// handle on it included, is left unchanged, with no write call.
         ///
-        /// kills: a binding erase keyed on the subject rather than the identity.
-        #[test]
-        fn the_cascade_leaves_another_identitys_binding_to_the_same_subject_wr261127a_4() {
-            let fx = fixture();
-            let w = world(&fx);
-            let _list = listing(&fx);
-            let (v, twin) = (id(0xF7), id(0xF8));
-            bind(&w, v, OWN_SUB, dev_kid());
-            bind(&w, twin, OWN_SUB, dev_kid());
-            cascade(&fx, &w, v);
-            assert_eq!(
-                world_rows_of(&w, twin)[2].1.len(),
-                1,
-                "the other binding stays"
-            );
-        }
-
-        /// The deleted identity holds no binding: the list, a bound bystander's subject on it
-        /// included, is left unchanged, with no write call.
-        ///
-        /// kills: a list row removed, or the list cleared, for an identity with no binding.
+        /// kills: a list row removed, or the list cleared, for an identity with no account.
         #[test]
         fn an_identity_with_no_binding_leaves_the_list_untouched_wr261127a_4() {
             let fx = fixture();
             let w = world(&fx);
             let list = listing(&fx);
             let (v, b) = (id(0xF9), id(0xFA));
-            bind(&w, b, OTHER_SUB, dev_kid());
+            checked(&w, b, OTHER_SUB, 30);
             enlist(&list, &[OTHER_SUB, KEPT_SUB]);
             cascade(&fx, &w, v);
             assert_eq!(listed(&list), subjects(&[OTHER_SUB, KEPT_SUB]));
@@ -15653,8 +15537,8 @@ mod acct_nh {
             );
         }
 
-        /// The deleted identity holds a checked account, and a binding, under a handle the
-        /// list does not hold: the list is left unchanged, with no write call.
+        /// The deleted identity holds a checked account under a handle the list does not hold:
+        /// the list is left unchanged, with no write call.
         ///
         /// kills: a delete call on the list for a handle that is not listed.
         #[test]
@@ -15664,7 +15548,6 @@ mod acct_nh {
             let list = listing(&fx);
             let v = id(0xFB);
             checked(&w, v, OWN_SUB, 31);
-            bind(&w, v, OWN_SUB, dev_kid());
             enlist(&list, &[KEPT_SUB]);
             cascade(&fx, &w, v);
             assert_eq!(listed(&list), subjects(&[KEPT_SUB]));
@@ -15756,8 +15639,7 @@ mod acct_nh {
         /// listed handle, and an unrelated list row, stay byte for byte.
         ///
         /// kills: a cascade with no `world_account` step; the re-check left armed; the
-        /// bystander's rows erased; the delist still keyed on a binding (no binding is
-        /// seeded, so the handle would stay); the delist run after the row is erased.
+        /// bystander's rows erased; the delist run after the row is erased.
         #[test]
         fn the_cascade_erases_the_deleted_identitys_checked_account_and_no_others_lpw23_10() {
             let fx = fixture();
@@ -16207,28 +16089,6 @@ mod acs6_profile {
             attestation_keys,
             world_check_url: world_check_url_of(name),
         }
-    }
-
-    /// The two attestation key lists, by value: no production key, and the
-    /// one `local-dev` key as the account service publishes it (its `kid`, and
-    /// its 32 public bytes as the JWK's unpadded base64url `x`).
-    ///
-    /// kills: a dev key listed as production; a second or a missing dev key;
-    /// a wrong `kid`; a byte of the public key changed.
-    #[test]
-    fn acs6_profile_the_attestation_key_lists_hold_these_values() {
-        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-        use base64::Engine as _;
-        let none: &[AttestationKey] = &[];
-        assert_eq!(PRODUCTION_ATTESTATION_KEYS, none);
-        assert_eq!(DEV_ATTESTATION_KEYS.len(), 1, "exactly one dev key");
-        let key = DEV_ATTESTATION_KEYS[0];
-        let published_kid = "ZwdbDVawj1m0Ot-iNvOUMykc1_hgr1dD5wRMph3rgWE";
-        assert_eq!(key.kid, published_kid);
-        assert_eq!(
-            URL_SAFE_NO_PAD.encode(key.public_key),
-            "BWXfIXbop1k6-Ch0VTug3klcgULo4NNzTBCTjH2AFF4"
-        );
     }
 
     /// The three issuers, by value: the production placeholder alone, and the

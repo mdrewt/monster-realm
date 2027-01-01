@@ -862,8 +862,8 @@ mod owner_admits {
 }
 
 // =====================================================================================
-// An `Allowlist` world admits a bound identity by its account on the list, and an identity
-// with no trusted binding by its admission row.
+// An `Allowlist` world admits a bound identity (one holding a checked account) by its account
+// on the list, and an identity with no checked account by its admission row.
 // =====================================================================================
 
 mod allowlist {
@@ -1085,8 +1085,8 @@ mod allowlist {
         );
     }
 
-    /// kills: an unbound identity refused outright (no way in for a joiner who presents no
-    /// attestation).
+    /// kills: an unbound identity refused outright (no way in for a joiner with no checked
+    /// account).
     #[test]
     fn an_unbound_identity_admitted_before_is_admitted() {
         let fx = fixture();
@@ -1095,12 +1095,12 @@ mod allowlist {
         let seen = id(0x66);
         let new = id(0x67);
         a.w.admission.seed(&admission_row(seen, T0 - 20));
-        assert_admitted(&fx, &a, seen, T0, "no binding, admitted before");
+        assert_admitted(&fx, &a, seen, T0, "no account, admitted before");
         assert_eq!(admissions(&a.w), vec![(seen.to_byte_array(), T0 - 20)]);
-        assert_refused(&fx, &a, new, T0, "no binding, never admitted");
+        assert_refused(&fx, &a, new, T0, "no account, never admitted");
     }
 
-    /// kills: an `Allowlist` world that admits an identity with neither a binding nor an
+    /// kills: an `Allowlist` world that admits an identity with neither an account row nor an
     /// admission row; a refusal that records something.
     #[test]
     fn an_unbound_identity_never_admitted_is_refused_with_no_write() {
@@ -1109,10 +1109,10 @@ mod allowlist {
         enlist(&a, &[ALICE]);
         bind(&a, id(0x68), ALICE);
         a.w.admission.seed(&admission_row(id(0x69), T0 - 5));
-        assert_refused(&fx, &a, id(0x6A), T0, "no binding, no admission row");
+        assert_refused(&fx, &a, id(0x6A), T0, "no account, no admission row");
     }
 
-    /// The owner is admitted before the binding is read: with no binding and no admission
+    /// The owner is admitted before the account row is read: with no account and no admission
     /// row, and bound to an account that is not listed.
     ///
     /// kills: the owner clause dropped; the owner governed by the list when it is bound.
@@ -1223,7 +1223,7 @@ mod allowlist {
     /// is admitted; under `Password` a bound identity on the list is refused for want of an
     /// admission row; under `Allowlist` the bound one is admitted and the unbound one refused.
     ///
-    /// kills: the list read under `Password`; the binding read under `Open`.
+    /// kills: the list read under `Password`; the account row read under `Open`.
     #[test]
     fn the_list_counts_only_under_the_allowlist_rule() {
         let fx = fixture();
@@ -1377,9 +1377,9 @@ mod allowlist {
     }
 
     /// `Allowlist` to `Password`: of the live identities with no admission row only the one
-    /// the list admitted (bound under a key the build holds to a listed account) gets a row;
+    /// the list admitted (bound to a listed account) gets a row;
     /// one bound to an account that is not listed (delisted while connected) and one with no
-    /// binding get none and are refused under `Password`; a live unbound identity holding a
+    /// account get none and are refused under `Password`; a live unbound identity holding a
     /// row keeps it; the live owner gets none.
     ///
     /// kills: every live session admitted on a rule change (a delisted or never-admitted
@@ -1630,7 +1630,7 @@ mod allowlist {
 }
 
 // =====================================================================================
-// A switch to `Allowlist` lists the account of every trusted binding the rule in force
+// A switch to `Allowlist` lists the handle of every checked account the rule in force
 // admitted, keeps every account already listed, and stays within the list's bound; leaving
 // `Allowlist` keeps the list and reads it no more.
 // =====================================================================================
@@ -2170,12 +2170,12 @@ mod allowlist_seed {
         }
     }
 
-    /// From `Password` the bound counts only the accounts the rule admitted: of 300 trusted
-    /// bindings three identities hold an admission row; with the owner bound, the switch is
+    /// From `Password` the bound counts only the accounts the rule admitted: of 300 checked
+    /// accounts three identities hold an admission row; with the owner bound, the switch is
     /// accepted and lists those three, the owner's and the kept account.
     ///
-    /// kills: the bound counted on every binding whatever the rule (300 refused); every
-    /// binding seeded.
+    /// kills: the bound counted on every account row whatever the rule (300 refused); every
+    /// account row seeded.
     #[test]
     fn from_password_the_bound_counts_only_the_admitted_identities_accounts_lpw21_2() {
         let fx = fixture();
@@ -2205,7 +2205,7 @@ mod allowlist_seed {
     ///
     /// kills: the seed from `Password` written with no bound; the bound checked after the
     /// rule row, an admission or a list row is written; the owner's account left out of the
-    /// count (257 accepted); the unadmitted bindings counted (256 refused).
+    /// count (257 accepted); the unadmitted accounts counted (256 refused).
     #[test]
     fn from_password_a_seed_past_256_is_refused_with_no_write_lpw21_2() {
         for (admitted, accepted) in [(5usize, true), (6, false)] {
@@ -2260,7 +2260,7 @@ mod allowlist_seed {
     // --- leaving the rule --------------------------------------------------------------
 
     /// A seeded `Allowlist` world switched to `Open` admits as `Open` does: a stranger with
-    /// no binding, an identity bound to an account that is not listed, and one whose account
+    /// no account, an identity bound to an account that is not listed, and one whose account
     /// is listed; the list stays exactly as the switch left it, unwritten; no admission check
     /// hands out a list row, even for the identity whose bound account is a stored row.
     ///
@@ -2933,7 +2933,7 @@ mod admitted_outright {
 
 // =====================================================================================
 // A switch to `Allowlist` seeds the list with the handles of the checked accounts the rule
-// in force admitted; an attestation binding seeds nothing.
+// in force admitted.
 // =====================================================================================
 
 mod handle_seeding {
@@ -2960,7 +2960,6 @@ mod handle_seeding {
     struct S<'a> {
         w: W<'a>,
         accounts: Handle<'a, WorldAccount>,
-        binding: Handle<'a, WorldBinding>,
         list: Handle<'a, WorldAllowlist, String>,
     }
 
@@ -2970,14 +2969,14 @@ mod handle_seeding {
         let _ = fx
             .table_keyed::<WorldAccount, String>("world_account", "handle", |r| r.handle.clone())
             .unique();
+        let _ = fx
+            .table::<WorldBinding>("world_binding", "identity", |r| r.identity)
+            .unique()
+            .scannable();
         S {
             w: world(fx),
             accounts: fx
                 .table::<WorldAccount>("world_account", "identity", |r| r.identity)
-                .unique()
-                .scannable(),
-            binding: fx
-                .table::<WorldBinding>("world_binding", "identity", |r| r.identity)
                 .unique()
                 .scannable(),
             list: fx
@@ -3018,9 +3017,9 @@ mod handle_seeding {
     }
 
     /// Leaving `Open`, which admits everyone, for `Allowlist` lists every checked account's
-    /// handle, the owner's included; an identity bound by attestation alone adds nothing.
+    /// handle, the owner's included; an identity with no checked account is refused.
     ///
-    /// kills: the seed still read from bindings; the owner's handle left out.
+    /// kills: an empty seed; the owner's handle left out.
     #[test]
     fn leaving_open_for_allowlist_lists_every_checked_handle_lpw23_7() {
         let fx = fixture();
@@ -3029,13 +3028,6 @@ mod handle_seeding {
         checked(&s, alice(), HANDLE_A);
         checked(&s, bob(), HANDLE_B);
         checked(&s, owner(), HANDLE_OWNER);
-        s.binding.seed(&WorldBinding {
-            identity: carol(),
-            account_subject: "dev:carol-8b6c7d8e".to_string(),
-            bound_at_ms: T0 - 100,
-            entitled: true,
-            key_id: crate::accounts::DEV_ATTESTATION_KEYS[0].kid.to_string(),
-        });
         assert_eq!(
             set_access(&fx, owner(), WorldAccessRule::Allowlist, Vec::new(), T0),
             Ok(())
@@ -3049,7 +3041,7 @@ mod handle_seeding {
         assert_eq!(
             passes(&fx, carol(), T0 + 1),
             Err(REJECT_NOT_ADMITTED.to_string()),
-            "a binding alone is not"
+            "an identity with no checked account is not"
         );
     }
 
