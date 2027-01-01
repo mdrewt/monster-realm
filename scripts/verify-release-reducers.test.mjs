@@ -385,7 +385,6 @@ const MODULE_SCHEDULES = [
   ['movement_tick_schedule', 'movement_tick'],
   ['mr_heartbeat_schedule', 'mr_heartbeat'],
   ['battle_challenge_reaper_schedule', 'battle_challenge_reaper'],
-  ['trade_offer_reaper_schedule', 'trade_offer_reaper'],
   ['recheck_schedule', 'recheck_account'],
   ['host_check_schedule', 'host_account_check'],
 ];
@@ -401,8 +400,8 @@ const MODULE_PROCEDURES = [
 test('findDefinitionViolations passes the four procedures and every schedule of the module (lpw-23.9)', () => {
   assert.equal(
     MODULE_SCHEDULES.length,
-    15,
-    "fixture: the 13 reapers and ticks, the re-check and the host's check",
+    14,
+    "fixture: the 12 reapers and ticks, the re-check and the host's check",
   );
   assert.deepEqual(
     findDefinitionViolations(
@@ -527,7 +526,6 @@ test('the definition check allows exactly the module schedules, the host check a
     movement_tick_schedule: 'movement_tick',
     mr_heartbeat_schedule: 'mr_heartbeat',
     battle_challenge_reaper_schedule: 'battle_challenge_reaper',
-    trade_offer_reaper_schedule: 'trade_offer_reaper',
     recheck_schedule: 'recheck_account',
     host_check_schedule: 'host_account_check',
   });
@@ -558,7 +556,7 @@ test('rb-142 C1.2 ALLOWED_SCHEDULES is exactly the scheduled tables of the modul
       .filter(([, table]) => typeof table?.scheduled === 'string')
       .map(([accessor, table]) => [accessor, table.scheduled]),
   );
-  assert.equal(Object.keys(found).length, 15, JSON.stringify(found));
+  assert.equal(Object.keys(found).length, 14, JSON.stringify(found));
   assert.deepEqual(found, ALLOWED_SCHEDULES);
 });
 

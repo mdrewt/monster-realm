@@ -2165,7 +2165,7 @@ mod character_move {
         Inventory, LastPosition, LeaderboardTop, Monster, MonsterPub, MoveIntent,
         PendingEvolutionNotice, Player, PlayerConversation, PlayerDialogueStateRow,
         PlayerFormation, PlayerHandle, PlayerQuestRow, PlayerSession, PlayerWallet, Profile,
-        TradeOffer, TradeSession, WorldAdmissionAttempt, DATA_LIFECYCLE_MANIFEST,
+        TradeSession, WorldAdmissionAttempt, DATA_LIFECYCLE_MANIFEST,
     };
     use game_core::tactics::tuning::BattleKind;
     use game_core::{BattleOutcome, Direction};
@@ -2229,7 +2229,6 @@ mod character_move {
         deploy: Handle<'a, BattleDeploy, u64>,
         clock: Handle<'a, BattleClock, u64>,
         playtest: Handle<'a, PlaytestEvent, u64>,
-        trade: Handle<'a, TradeOffer>,
         trade_session: Handle<'a, TradeSession, u64>,
     }
 
@@ -2261,8 +2260,6 @@ mod character_move {
         let _ = fx.table::<MonsterPub>("monster_pub", "owner_identity", |r| r.owner_identity);
         let _ = fx.table_keyed::<Inventory, u64>("inventory", "inv_id", |r| r.inv_id);
         let _ = fx.table_keyed::<PlayerQuestRow, u64>("player_quest", "pq_id", |r| r.pq_id);
-        let _ = fx.table::<TradeOffer>("trade_offer", "counterparty", |r| r.counterparty);
-        let _ = fx.table_keyed::<TradeOffer, u64>("trade_offer", "trade_id", |r| r.trade_id);
         let _ = fx.table::<BattleChallenge>("battle_challenge", "target", |r| r.target);
         let _ = fx.table_keyed::<BattleChallenge, u64>("battle_challenge", "challenge_id", |r| {
             r.challenge_id
@@ -2425,9 +2422,6 @@ mod character_move {
                 .table_keyed::<PlaytestEvent, u64>("playtest_event", "event_id", |r| r.event_id)
                 .writable()
                 .scannable(),
-            trade: fx
-                .table::<TradeOffer>("trade_offer", "initiator", |r| r.initiator)
-                .writable(),
             trade_session: fx
                 .table_keyed::<TradeSession, u64>("trade_session", "session_id", |r| r.session_id)
                 .unique()
@@ -2738,24 +2732,6 @@ mod character_move {
             partner_confirmed: false,
             revision: 3,
             created_at_ms: NOW - 60_000,
-        }
-    }
-
-    fn trade_row(trade_id: u64, initiator: Identity, counterparty: Identity) -> TradeOffer {
-        TradeOffer {
-            trade_id,
-            initiator,
-            counterparty,
-            initiator_monster_ids: vec![],
-            initiator_items: vec![],
-            initiator_currency: 5,
-            counterparty_monster_ids: vec![],
-            counterparty_items: vec![],
-            counterparty_currency: 0,
-            initiator_cards: vec![],
-            counterparty_cards: vec![],
-            status: game_core::TradeStatus::Pending,
-            created_at_ms: 1,
         }
     }
 
@@ -3075,20 +3051,12 @@ mod character_move {
 
     /// The rows whose presence refuses a move.
     fn refusing_rows(m: &MW<'_>, who: Identity) -> Snapshot {
-        vec![
-            (
-                "trade_offer",
-                naming(m.trade.rows(), |r: &TradeOffer| {
-                    r.initiator == who || r.counterparty == who
-                }),
-            ),
-            (
-                "trade_session",
-                naming(m.trade_session.rows(), |r: &TradeSession| {
-                    r.opener == who || r.partner == who
-                }),
-            ),
-        ]
+        vec![(
+            "trade_session",
+            naming(m.trade_session.rows(), |r: &TradeSession| {
+                r.opener == who || r.partner == who
+            }),
+        )]
     }
 
     /// The rows a move leaves where they are.
@@ -3197,7 +3165,6 @@ mod character_move {
             ("battle_deploy", encs(&m.deploy.rows())),
             ("battle_clock", encs(&m.clock.rows())),
             ("playtest_event", encs(&m.playtest.rows())),
-            ("trade_offer", encs(&m.trade.rows())),
             ("trade_session", encs(&m.trade_session.rows())),
         ]
     }
@@ -3518,10 +3485,6 @@ mod character_move {
         (
             "playtest_event",
             Fate::Stays("telemetry of finished battles, left as the guest claim leaves it"),
-        ),
-        (
-            "trade_offer",
-            Fate::RefusedWhilePresent("a trade in either role"),
         ),
         (
             "trade_session",
@@ -3940,15 +3903,12 @@ mod character_move {
             "the source is a trade session's partner" => {
                 m.trade_session.seed(&session_row(42, carol(), bob()));
             }
-            "the source made a trade offer" => m.trade.seed(&trade_row(51, bob(), carol())),
-            "the source was offered a trade" => m.trade.seed(&trade_row(52, carol(), bob())),
             "the caller opened a trade session" => {
                 m.trade_session.seed(&session_row(43, alice(), carol()));
             }
             "the caller is a trade session's partner" => {
                 m.trade_session.seed(&session_row(44, carol(), alice()));
             }
-            "the caller made a trade offer" => m.trade.seed(&trade_row(53, alice(), carol())),
             "the source's account is pending deletion" => {
                 assert_eq!(
                     m.c.account.remove(bob()),
@@ -4028,14 +3988,12 @@ mod character_move {
         }
     }
 
-    /// kills: a trade guard blind to sessions, to offers, or to one role.
+    /// kills: a trade guard blind to sessions, or to one role.
     #[test]
     fn a_source_in_a_trade_is_refused_and_nothing_changes_lpw42_3() {
         for case in [
             "the source opened a trade session",
             "the source is a trade session's partner",
-            "the source made a trade offer",
-            "the source was offered a trade",
         ] {
             assert_refused_unchanged(case, REJECT_MOVE_NOT_NOW);
         }
@@ -4047,7 +4005,6 @@ mod character_move {
         for case in [
             "the caller opened a trade session",
             "the caller is a trade session's partner",
-            "the caller made a trade offer",
         ] {
             assert_refused_unchanged(case, REJECT_MOVE_NOT_NOW);
         }

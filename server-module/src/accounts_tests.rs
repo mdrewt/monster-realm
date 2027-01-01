@@ -813,8 +813,7 @@ use crate::schema::{DataLifecycleEntry, DeletionPolicy, DATA_LIFECYCLE_MANIFEST}
 /// verified against the real join column in source before being written here —
 /// `character.entity_id` -> `player.entity_id` (schema.rs),
 /// `battle_challenge_reaper_schedule.challenge_id` ->
-/// `battle_challenge`, `trade_offer_reaper_schedule.trade_id`
-/// -> `trade_offer`.
+/// `battle_challenge`.
 ///
 /// Kills: a quiet re-classification (moving `battle` from ANONYMIZE to ERASE
 ///        destroys settled ranked history that a surviving opponent's
@@ -848,7 +847,7 @@ fn data_lifecycle_partition_matches_spec_section3() {
     join_only.sort_unstable();
     not_owned.sort_unstable();
 
-    // Spec §3 ERASE (12) + this slice's own `export_bundle`
+    // Spec §3 ERASE (11) + this slice's own `export_bundle`
     // + rb-73's `player_session`
     // + 20r-d's `pending_evolution_notice`
     // + the five identity-bearing tactical tables
@@ -881,7 +880,6 @@ fn data_lifecycle_partition_matches_spec_section3() {
         "player_wallet",
         "playtest_event",
         "recheck_schedule",
-        "trade_offer",
         "trade_session",
         "world_account",
         "world_admission",
@@ -892,7 +890,7 @@ fn data_lifecycle_partition_matches_spec_section3() {
         erase, expected_erase,
         "T2 / spec §3 ERASE: the row-deleted set is wrong. Spec §3 names \
          monster, monster_pub, inventory, player_dialogue_state, player_quest, \
-         player_conversation, heal_cooldown, the wallet, playtest_event, trade_offer and \
+         player_conversation, heal_cooldown, the wallet, playtest_event and \
          battle_challenge, this slice adds `export_bundle` — a snapshot of \
          personal data is itself personal data — rb-73 adds `player_session` (ADR-0245 \
          D1), 20r-d adds `pending_evolution_notice` (ADR-0254 D2) and bt-7 adds the five \
@@ -906,7 +904,7 @@ fn data_lifecycle_partition_matches_spec_section3() {
          account a world checked \
          for an identity, and its armed re-check), and `world_move` (the identity a \
          character was moved away from, and when), and `encounter_budget` (the identity's \
-         encounter countdown): twenty-eight in all. A table moved OUT of \
+         encounter countdown): twenty-seven in all. A table moved OUT of \
          this set survives the cascade; a table moved IN is deleted when the spec says it \
          must survive."
     );
@@ -944,20 +942,19 @@ fn data_lifecycle_partition_matches_spec_section3() {
         ("move_intent", "player"),
         ("tactical_advance_sched", "battle"),
         ("tactical_deadline_sched", "battle"),
-        ("trade_offer_reaper_schedule", "trade_offer"),
         ("trade_session_reaper_schedule", "trade_session"),
         ("trade_session_snapshot", "trade_session"),
     ];
     assert_eq!(
         join_only, expected_join_only,
-        "T2 / spec §3 JOIN-ONLY: the thirteen structurally-invisible tables and their OWNING \
+        "T2 / spec §3 JOIN-ONLY: the twelve structurally-invisible tables and their OWNING \
          PARENTS are pinned by value. These tables carry no Identity column, so \
          findIdentityColumns cannot see them and nothing else in the repo can re-derive the \
          parent. Each parent here was checked against the real join column: \
          character.entity_id -> player.entity_id, move_intent.entity_id -> \
          player.entity_id, \
          battle_challenge_reaper_schedule.challenge_id -> battle_challenge, \
-         trade_offer_reaper_schedule.trade_id -> trade_offer, and bt-7's four tactical \
+         bt-7's four tactical \
          join tables (battle_tactical, battle_secret, battle_wild_unit, battle_event), each \
          keyed by battle_id -> battle, bt-8's three tactical schedule tables, keyed by \
          battle_id -> battle, and the two trade-session children, \
@@ -1045,12 +1042,12 @@ fn data_lifecycle_via_join_parents_live_and_unchained() {
     }
     assert_eq!(
         pairs.len(),
-        13,
+        12,
         "T3 non-vacuity: `character` and `move_intent` are swept via `player`, the battle \
-         challenge and trade offer reaper schedules via their parents, bt-7's four tactical \
+         challenge reaper schedule via its parent, bt-7's four tactical \
          join tables and bt-8's three tactical schedule tables via `battle`, and the two \
          trade-session children (snapshot and reaper schedule) via `trade_session`, so \
-         this scan must have thirteen parents to check. Zero ViaJoin \
+         this scan must have twelve parents to check. Zero ViaJoin \
          entries would make every clause below vacuously true."
     );
 
@@ -1171,7 +1168,7 @@ fn world_account_basis_states_what_the_owners_drop_keeps_rb170() {
 // T4 / X6 — EXPORT SCOPE, AS A POSITIVE BIJECTION.
 // ---------------------------------------------------------------------------
 
-/// the `exportable == true` set equals EXACTLY the twenty-one tables the export
+/// the `exportable == true` set equals EXACTLY the twenty tables the export
 /// scope admits — set equality, BOTH directions.
 ///
 /// a negative-only spot check ("guest_claim is false, export_bundle is false") is
@@ -1181,9 +1178,9 @@ fn world_account_basis_states_what_the_owners_drop_keeps_rb170() {
 /// Set equality in both directions is the only shape that rejects an over-broad
 /// AND an empty export scope.
 ///
-/// The twenty-one are fifteen ERASE tables (`player_handle`, `player_formation`,
+/// The twenty are fourteen ERASE tables (`player_handle`, `player_formation`,
 /// `world_account` and `world_move` among them) + five ANONYMIZE tables (`battle_summary`
-/// among them) + `character`: 15 + 5 + 1 = 21. The `false` side includes two the spec
+/// among them) + `character`: 14 + 5 + 1 = 20. The `false` side includes two the spec
 /// calls out by name:
 /// `guest_claim` (a live secret code) and `export_bundle` itself (the export's
 /// own output — including it makes the walk self-feeding).
@@ -1222,18 +1219,17 @@ fn data_lifecycle_export_scope_structurally_narrower() {
         "player_wallet",
         "playtest_event",
         "profile",
-        "trade_offer",
         "world_account",
         "world_move",
     ];
     assert_eq!(
         exportable, expected_exportable,
-        "T4 / spec §5: the exportable set is wrong. It must be EXACTLY the eleven spec §3 \
+        "T4 / spec §5: the exportable set is wrong. It must be EXACTLY the ten spec §3 \
          ERASE tables + the four ANONYMIZE tables + `character` + `player_handle` (the owner's \
          own discriminator) + `battle_summary` (the caller's side of each battle summary) \
          + `player_formation` (the caller's saved deploy order) + `world_account` (what \
          the world holds about the caller's account) + `world_move` (when a character was \
-         moved away from the caller): twenty-one. Both \
+         moved away from the caller): twenty. Both \
          directions matter: an \
          all-false manifest passes every negative spot check and ships an export feature \
          that returns an empty bundle for every request (§5's walk filters on \
@@ -2976,7 +2972,7 @@ fn m22s6_identity_bearing(ty: &AlgebraicType, depth: usize) -> bool {
 /// mirroring exactly what `data_lifecycle_partition_matches_spec_section3` (:3671)
 /// and `m22s3b_cascade_covers_manifest` (:9493) already do with those two names in
 /// this same file — every other accessor here (including `guest_claim`,
-/// `monster_pub`, `battle_challenge_reaper_schedule`, `trade_offer_reaper_schedule`)
+/// `monster_pub`, `battle_challenge_reaper_schedule`)
 /// is a bare literal there too, so this registry matches the established convention
 /// rather than inventing a stricter one.
 fn m22s6_table_row_types() -> Vec<(&'static str, AlgebraicType)> {
@@ -3213,14 +3209,6 @@ fn m22s6_table_row_types() -> Vec<(&'static str, AlgebraicType)> {
             <crate::tactics::TacticalDeadlineSched as SpacetimeType>::make_type(&mut ts),
         ),
         (
-            "trade_offer",
-            <crate::schema::TradeOffer as SpacetimeType>::make_type(&mut ts),
-        ),
-        (
-            "trade_offer_reaper_schedule",
-            <crate::trading::TradeOfferReaperSchedule as SpacetimeType>::make_type(&mut ts),
-        ),
-        (
             "trade_session",
             <crate::schema::TradeSession as SpacetimeType>::make_type(&mut ts),
         ),
@@ -3321,7 +3309,7 @@ fn m22s6_identity_column_count(accessor: &str, ty: &AlgebraicType) -> usize {
 
 /// the S6 row-type registry and `DATA_LIFECYCLE_MANIFEST`
 /// name the SAME set of tables, with no duplicates on either side, the census
-/// pinned at 75, and a non-vacuity floor on how many of the 75 are identity-bearing.
+/// pinned at 73, and a non-vacuity floor on how many of the 73 are identity-bearing.
 ///
 /// This is DISTINCT from `data_lifecycle_manifest_totality_bidirectional`,
 /// which proves every LIVE TABLE has a manifest entry by scanning table-attribute
@@ -3382,10 +3370,10 @@ fn m22s6_table_row_registry_matches_manifest() {
 
     let registry_len = registry.len();
     assert_eq!(
-        registry_len, 75,
+        registry_len, 73,
         "[m22s6/registry-census] the S6 row-type registry has {registry_len} entries; the live \
-         manifest carries exactly 75 (28 ERASE + 6 ANONYMIZE + 13 JOIN-ONLY + 28 NOT-OWNED) — \
-         37 base tables, plus `export_bundle_reaper_schedule` (ADR-0238), plus rb-73's \
+         manifest carries exactly 73 (27 ERASE + 6 ANONYMIZE + 12 JOIN-ONLY + 28 NOT-OWNED) — \
+         35 base tables, plus `export_bundle_reaper_schedule` (ADR-0238), plus rb-73's \
          `player_session` (ADR-0245), plus 20r-d's `pending_evolution_notice` (ADR-0254), plus \
          bt-7's ten tactical tables, plus bt-8's three tactical schedule tables, plus the three \
          trade-session tables (`trade_session`, `trade_session_snapshot`, \
@@ -3413,9 +3401,9 @@ fn m22s6_table_row_registry_matches_manifest() {
         }
     }
     assert_eq!(
-        identity_bearing, 38,
-        "[m22s6/registry-identity-floor] {identity_bearing} of the 75 registered row types \
-         carry an Identity column at some depth; exactly 38 is the live count (the 34 \
+        identity_bearing, 37,
+        "[m22s6/registry-identity-floor] {identity_bearing} of the 73 registered row types \
+         carry an Identity column at some depth; exactly 37 is the live count (the 33 \
          cascade-classified owner-keyed tables R1 below re-derives, plus the 4 frozen NotOwned \
          exceptions R3 below names). `encounter_budget` adds one (its `identity` key). \
          `world_egress` and `host_check_schedule` add none (a \
@@ -3518,9 +3506,9 @@ fn m22s6_owner_keyed_tables_are_erase_or_anonymize() {
         );
     }
     assert_eq!(
-        population, 34,
+        population, 33,
         "[m22s6/x1-population] {population} manifest entries are classified Erase or Anonymize; \
-         the live partition is exactly 34 (28 ERASE + 6 ANONYMIZE — the Erase \
+         the live partition is exactly 33 (27 ERASE + 6 ANONYMIZE — the Erase \
          `encounter_budget` (each identity's encounter countdown), the Erase `world_move` \
          (each identity a character was moved away from), the Erase `world_account` \
          (each identity's checked account) and `recheck_schedule` (each identity's armed \
@@ -3600,10 +3588,10 @@ fn m22s6_via_join_tables_carry_no_identity_column() {
         );
     }
     assert_eq!(
-        population, 13,
+        population, 12,
         "[m22s6/x2-population] {population} manifest entries are classified ViaJoin; the live \
-         set is exactly 13 (character, move_intent, \
-         battle_challenge_reaper_schedule, trade_offer_reaper_schedule, bt-7's \
+         set is exactly 12 (character, move_intent, \
+         battle_challenge_reaper_schedule, bt-7's \
          battle_tactical, battle_secret, battle_wild_unit, battle_event, bt-8's \
          tactical_deadline_sched, tactical_advance_sched, battle_gc_sched, and the two \
          trade-session children trade_session_snapshot and trade_session_reaper_schedule)."
@@ -4417,7 +4405,7 @@ fn rb65_cascade_line_composes_into_the_envelope() {
 /// deletion cascade — deletes NEITHER the `player` NOR the `character` presence
 /// row for the identity it resolves; `on_disconnect`'s own body does, after the
 /// dispatcher returns. Executed against the in-memory host with a seeded player +
-/// character row; The dispatcher's non-empty branches (live trades, challenges,
+/// character row; The dispatcher's non-empty branches (trade sessions, challenges,
 /// battles) are executed by the accounts cascade test
 /// (`acct_nh::acct_deletion_reaper_erases_every_owned_row_and_nothing_else`,
 /// whose subject keeps its player row) and battle_tests.rs `rb129_*`.
@@ -4503,7 +4491,7 @@ fn rb72_resolve_all_live_interactions_leaves_presence_rows() {
     );
 
     // --- S2: execute the shipped dispatcher ----------------------------------
-    // trade_offer / battle / battle_challenge are deliberately left
+    // trade_session / battle / battle_challenge are deliberately left
     // UNREGISTERED (see the host-wall paragraph above): every write syscall
     // on this host is unmodelled() and ABORTS THE PROCESS, so the four
     // callees' indexed .filter() scans must read empty here for the test to
@@ -4560,7 +4548,7 @@ fn rb72_resolve_all_live_interactions_leaves_presence_rows() {
 }
 
 /// `plan_declines_at_cancel` returns, in INPUT ORDER, the ids of exactly the
-/// offers refuses for the row it is handed.
+/// incoming sessions the stamp gate refuses for the row it is handed.
 ///
 /// The planner is the only place the sweep's decision is observable: the cancel
 /// reducer cannot be executed to its write (every
@@ -4574,7 +4562,7 @@ fn rb72_resolve_all_live_interactions_leaves_presence_rows() {
 /// the shipped wasm can hold them and every marker call site in `accounts.rs` is
 /// deliberately fail-closed on them.
 ///
-/// THE REQUEST STAMP IS NON-ZERO AND THE OFFER STAMPS STRADDLE IT, including two
+/// THE REQUEST STAMP IS NON-ZERO AND THE SESSION STAMPS STRADDLE IT, including two
 /// negatives and both `i64` extremes: at a request stamp of zero an `unwrap_or(0)`
 /// mis-spelling of the fail-closed arm is byte-invisible, because every wrong
 /// implementation agrees with the right one.
@@ -4587,7 +4575,7 @@ fn rb72_resolve_all_live_interactions_leaves_presence_rows() {
 /// WHAT EACH CLAUSE KILLS:
 ///
 ///   * `[rb83/table-multi]` — M6: a planner that returns the FIRST refused id
-///     (`.find(..).into_iter()`, `.next()`, `.take(1)`) declines one offer and
+///     (`.find(..).into_iter()`, `.next()`, `.take(1)`) declines one session and
 ///     leaves every other confederate's standing. The count is asserted before
 ///     the equality so a failure attributes.
 ///   * `[rb83/table-boundary]` — M4 and M5: the id stamped at EXACTLY the request
@@ -4596,19 +4584,17 @@ fn rb72_resolve_all_live_interactions_leaves_presence_rows() {
 ///     one millisecond earlier must NOT be (that is PRV1-10, and a blanket sweep
 ///     that ignores the stamp is the break this slice exists to avoid).
 ///   * `[rb83/table-order]` — the full vector, in input order.
-///   * `[rb83/table-empty]` — a planner handed no offers must return no ids; this
-///     is also what makes `[rb83/decline-empty]` in `trading_tests.rs` a
-///     reachable state rather than a hypothetical.
+///   * `[rb83/table-empty]` — a planner handed no sessions must return no ids.
 ///   * `[rb83/table-fail-closed]` — the illegal stamp-less `PendingDeletion`
 ///     shape and the terminal shape refuse at EVERY stamp, `i64::MIN` included,
-///     so every incoming offer is swept. `None => false` admits everything for
+///     so every incoming session is swept. `None => false` admits everything for
 ///     such a row; `unwrap_or(0)` admits exactly the negative stamps. Both
 ///     mis-spellings are byte-invisible to every source pin.
 ///   * `[rb83/table-active-admits]` — the ordinary player. An `Active` row is
 ///     outside the para-4.7 gate at every stamp including `i64::MAX`, so the
 ///     sweep can never fire on the AUTH-38 no-op path: an inverted polarity here
-///     would delete every incoming offer of every player who ever cancels.
-///   * `[rb83/table-laundering]` — the residual, as data. The SAME offers judged
+///     would delete every incoming session of every player who ever cancels.
+///   * `[rb83/table-laundering]` — the residual, as data. The SAME sessions judged
 ///     against the pre-cancel row return ids and judged against
 ///     `cancelled_deletion(row)` return none. That pair is why the sweep must be
 ///     sequenced BEFORE the status write, and it is the behavioural twin of
@@ -4635,9 +4621,9 @@ fn rb83_plan_declines_at_cancel_truth_table() {
         ..active.clone()
     };
 
-    // (trade_id, created_at_ms). Ids deliberately unsorted; stamps straddle the
+    // (session_id, created_at_ms). Ids deliberately unsorted; stamps straddle the
     // request instant and reach both i64 extremes and two negatives.
-    let offers: [(u64, i64); 6] = [
+    let sessions: [(u64, i64); 6] = [
         (17, i64::MAX),
         (9, req - 1),
         (7, req + 1),
@@ -4648,28 +4634,28 @@ fn rb83_plan_declines_at_cancel_truth_table() {
     let every_id: Vec<u64> = vec![17, 9, 7, 13, 3, 11];
 
     // --- the mid-grace row: the criterion itself -----------------------------
-    let swept = crate::accounts::plan_declines_at_cancel(&pending, &offers);
+    let swept = crate::accounts::plan_declines_at_cancel(&pending, &sessions);
 
     assert_eq!(
         swept.len(),
         3,
         "[rb83/table-multi] the planner returned {swept:?} for a mid-grace row requested at \
-         {req}; exactly THREE of the six offers are stamped at or after that instant, so it \
-         must return three ids. ONE means the planner stops at the first refused offer \
+         {req}; exactly THREE of the six sessions are stamped at or after that instant, so it \
+         must return three ids. ONE means the planner stops at the first refused session \
          (`.find(..)`, `.next()`, `.take(1)` all compile and read correctly) — the cancel then \
-         declines one confederate's offer and leaves every other one standing, which closes \
+         declines one confederate's session and leaves every other one standing, which closes \
          nothing. SIX means the stamp is not consulted at all: a blanket sweep destroys the \
-         PREDATING offers PRV1-10 protects."
+         PREDATING sessions PRV1-10 protects."
     );
     assert!(
         swept.contains(&3) && !swept.contains(&9),
         "[rb83/table-boundary] the planner returned {swept:?} for a mid-grace row requested at \
-         {req}. Offer 3 is stamped at EXACTLY the request millisecond and MUST be swept: both \
-         stamps come from the same ms-floored transaction clock, so an offer created in the \
+         {req}. Session 3 is stamped at EXACTLY the request millisecond and MUST be swept: both \
+         stamps come from the same ms-floored transaction clock, so a session created in the \
          request millisecond does not PREDATE the request, and the attack this closes is \
-         `request deletion, then have a confederate propose immediately` (ADR-0237 D1, \
+         `request deletion, then have a confederate open a trade at once` (ADR-0237 D1, \
          inherited verbatim by ADR-0252 D1 — never re-derived). A strict-greater-than flip in \
-         the SSOT drops offer 3 and nothing else in this suite. Offer 9 is stamped one \
+         the SSOT drops session 3 and nothing else in this suite. Session 9 is stamped one \
          millisecond EARLIER and must NOT be swept: that is the predating commitment PRV1-10 \
          keeps completable, and sweeping it is the spec break this whole design avoids."
     );
@@ -4680,7 +4666,7 @@ fn rb83_plan_declines_at_cancel_truth_table() {
          INPUT ORDER, which for this fixture is the strictly DESCENDING `[17, 7, 3]`. The \
          input ids are deliberately unsorted so this clause discriminates: a planner that \
          sorts, dedups, or collects through a set returns `[3, 7, 17]` and satisfies every \
-         other clause in this test. Order is behaviour here, not tidiness — `decline_offers` \
+         other clause in this test. Order is behaviour here, not tidiness — `decline_sessions` \
          disarms and deletes in the order it is handed, and a planner free to reorder is a \
          planner free to drop."
     );
@@ -4689,11 +4675,10 @@ fn rb83_plan_declines_at_cancel_truth_table() {
     assert_eq!(
         crate::accounts::plan_declines_at_cancel(&pending, &[]),
         Vec::<u64>::new(),
-        "[rb83/table-empty] the planner must return NO ids when handed no offers, whatever the \
+        "[rb83/table-empty] the planner must return NO ids when handed no sessions, whatever the \
          row's state. A planner that fabricates an id from the row (its own identity read as a \
-         number, a sentinel, a default) hands `decline_offers` a trade_id nobody proposed, and \
-         the delete that follows is a write nothing in this slice reviewed. This is also the \
-         state `[rb83/decline-empty]` in trading_tests.rs executes against the live host."
+         number, a sentinel, a default) hands `decline_sessions` a session_id nobody opened, and \
+         the delete that follows could end a stranger's session."
     );
 
     // --- the fail-closed shapes ----------------------------------------------
@@ -4703,7 +4688,7 @@ fn rb83_plan_declines_at_cancel_truth_table() {
             &illegal_no_stamp,
             "the SSOT spells the missing-stamp case as an explicit match arm returning TRUE \
              precisely so the gated-but-stamp-less row refuses at every instant. `None => \
-             false` admits every offer for such a row, and `unwrap_or(0)` admits exactly the \
+             false` admits every session for such a row, and `unwrap_or(0)` admits exactly the \
              NEGATIVE stamps — which is why this fixture carries `i64::MIN` and minus one as \
              well as the boundary",
         ),
@@ -4712,8 +4697,8 @@ fn rb83_plan_declines_at_cancel_truth_table() {
             &terminal,
             "the terminal marker is tested FIRST and OUTSIDE the stamp comparison: an \
              already-erased account is refused every commitment however old, so every incoming \
-             offer it still names is swept. Dropping that leading clause admits every offer \
-             older than the row's own request stamp",
+             session that still names it is swept. Dropping that leading clause admits every \
+             session older than the row's own request stamp",
         ),
         (
             "ILLEGAL Active-plus-marker row (a resurrected tombstone)",
@@ -4724,11 +4709,11 @@ fn rb83_plan_declines_at_cancel_truth_table() {
              re-deriving",
         ),
     ] {
-        let got = crate::accounts::plan_declines_at_cancel(account, &offers);
+        let got = crate::accounts::plan_declines_at_cancel(account, &sessions);
         assert_eq!(
             got, every_id,
             "[rb83/table-fail-closed] the planner returned {got:?} for the {label}; it must \
-             sweep EVERY offer, in input order — {why}. This is the fail-closed direction by \
+             sweep EVERY session, in input order — {why}. This is the fail-closed direction by \
              DELEGATION: the planner never inspects the stamp itself, so widening or narrowing \
              the SSOT moves this row with it (ADR-0225), and any answer here other than the \
              whole list means the planner grew a decision of its own."
@@ -4736,38 +4721,38 @@ fn rb83_plan_declines_at_cancel_truth_table() {
     }
 
     // --- the ordinary player --------------------------------------------------
-    let admitted = crate::accounts::plan_declines_at_cancel(&active, &offers);
+    let admitted = crate::accounts::plan_declines_at_cancel(&active, &sessions);
     assert_eq!(
         admitted,
         Vec::<u64>::new(),
         "[rb83/table-active-admits] the planner returned {admitted:?} for an `Active` row that \
-         never requested deletion; it must return NOTHING, even for the offer stamped at \
+         never requested deletion; it must return NOTHING, even for the session stamped at \
          `i64::MAX`. An Active account is outside the para-4.7 gate at every stamp, so this is \
          the SECOND reason (after the statement's placement behind the AUTH-38 gate) that the \
          sweep can never fire on the idempotent no-op path. An inverted polarity here deletes \
-         every incoming trade offer of every player who cancels a deletion — a silent \
+         every incoming trade session of every player who cancels a deletion — a silent \
          data-destroying outage that every source pin in this slice reports as correctly \
          wired, because the call text is byte-identical whichever way the decision runs."
     );
 
     // --- the residual, as data ------------------------------------------------
-    let before = crate::accounts::plan_declines_at_cancel(&pending, &offers);
-    let after = crate::accounts::plan_declines_at_cancel(&cancelled, &offers);
+    let before = crate::accounts::plan_declines_at_cancel(&pending, &sessions);
+    let after = crate::accounts::plan_declines_at_cancel(&cancelled, &sessions);
     assert!(
         !before.is_empty(),
-        "[rb83/table-laundering] the same offers judged against the PRE-cancel row returned \
+        "[rb83/table-laundering] the same sessions judged against the PRE-cancel row returned \
          {before:?}; they must return the post-request ids. With nothing to sweep before the \
          write, the pair below is vacuous and proves nothing about sequencing."
     );
     assert_eq!(
         after,
         Vec::<u64>::new(),
-        "[rb83/table-laundering] the SAME offers judged against `cancelled_deletion(row)` \
+        "[rb83/table-laundering] the SAME sessions judged against `cancelled_deletion(row)` \
          returned {after:?} and must return NOTHING — this pair IS residual \
          R-rb-47-CANCELLAUNDER written as data. Before the write the row still carries \
-         `PendingDeletion` and its request stamp, so the post-request offers are refused and \
+         `PendingDeletion` and its request stamp, so the post-request sessions are refused and \
          swept; after the write the row is `Active` with the stamp cleared (AUTH-29 / PRV1-3, \
-         which this slice does NOT change), so every one of those offers reads as admitted and \
+         which this slice does NOT change), so every one of those sessions reads as admitted and \
          a sweep placed there declines nothing at all. That is precisely why the read and the \
          plan must both precede the status write, and it is the behavioural twin of \
          `[rb83/sweep-before-write]`. Judged before: {before:?}. Judged after: {after:?}"
@@ -5173,7 +5158,7 @@ fn tactical_view_row_types_reach_no_secret_or_staging_field_bt7_3() {
 /// `battle`) and `player_formation` (the caller's saved deploy order), while the
 /// other eight are `exportable: false` — the transcripts are GC-bound and the
 /// staging rows are secrets. The export bundle's table set is EXACTLY the
-/// nineteen non-tactical exportable tables plus those two: 19 + 2 = 21.
+/// eighteen non-tactical exportable tables plus those two: 18 + 2 = 20.
 ///
 /// Kills: one of the eight other tactical tables flipped to `exportable: true`
 ///        (the export ships seeds, plans or staging rows to the subject's
@@ -5258,18 +5243,17 @@ fn tactical_manifest_entries_are_classified_and_only_summary_and_formation_expor
             "player_wallet",
             "playtest_event",
             "profile",
-            "trade_offer",
             "world_account",
             "world_move",
         ],
-        "[bt7/export-set] the exportable set must be EXACTLY the nineteen non-tactical \
+        "[bt7/export-set] the exportable set must be EXACTLY the eighteen non-tactical \
          exportable tables (`world_account` and `world_move` among them) plus `battle_summary` \
-         and `player_formation`: 19 + 2 = 21"
+         and `player_formation`: 18 + 2 = 20"
     );
     assert_eq!(
         DATA_LIFECYCLE_MANIFEST.len(),
-        75,
-        "[bt7/manifest-census] 40 pre-bt-7 entries plus the ten tactical tables plus bt-8's three \
+        73,
+        "[bt7/manifest-census] 38 pre-bt-7 entries plus the ten tactical tables plus bt-8's three \
          schedule tables plus the three trade-session tables plus move_intent plus last_position \
          plus player_handle plus battle_summary_reaper_schedule plus leaderboard_top plus \
          module_info plus lpw-9's world_access, world_admission and world_admission_attempt \
@@ -5319,10 +5303,9 @@ mod acct_nh {
         HealCooldown, Inventory, LastPosition, Monster, MonsterPub, MoveClassRow,
         PendingEvolutionNotice, Player, PlayerConversation, PlayerDialogueStateRow,
         PlayerFormation, PlayerHandle, PlayerQuestRow, PlayerSession, PlayerWallet, Profile,
-        SideRow, StanceRow, TradeOffer, TradeSession, TradeSessionSnapshot, WorldAdmission,
+        SideRow, StanceRow, TradeSession, TradeSessionSnapshot, WorldAdmission,
         WorldAdmissionAttempt, DATA_LIFECYCLE_MANIFEST,
     };
-    use crate::trading::TradeOfferReaperSchedule;
     use crate::trading_session::TradeSessionReaperSchedule;
     use game_core::tactics::tuning::BattleKind;
     use game_core::tactics::types::{MoveAction, QueuedAction};
@@ -5433,8 +5416,6 @@ mod acct_nh {
         ladder: Handle<'a, crate::schema::LeaderboardTop>,
         character: Handle<'a, Character, u64>,
         intent: Handle<'a, crate::schema::MoveIntent, u64>,
-        trade: Handle<'a, TradeOffer>,
-        trade_reaper: Handle<'a, TradeOfferReaperSchedule, u64>,
         challenge: Handle<'a, BattleChallenge>,
         challenge_reaper: Handle<'a, BattleChallengeReaperSchedule, u64>,
         playtest: Handle<'a, PlaytestEvent, u64>,
@@ -5513,13 +5494,6 @@ mod acct_nh {
         let _ = fx.table::<MonsterPub>("monster_pub", "owner_identity", |r| r.owner_identity);
         let _ = fx.table_keyed::<Inventory, u64>("inventory", "inv_id", |r| r.inv_id);
         let _ = fx.table_keyed::<PlayerQuestRow, u64>("player_quest", "pq_id", |r| r.pq_id);
-        let _ = fx.table::<TradeOffer>("trade_offer", "counterparty", |r| r.counterparty);
-        let _ = fx.table_keyed::<TradeOffer, u64>("trade_offer", "trade_id", |r| r.trade_id);
-        let _ = fx.table_keyed::<TradeOfferReaperSchedule, u64>(
-            "trade_offer_reaper_schedule",
-            "scheduled_id",
-            |r| r.scheduled_id,
-        );
         let _ = fx.table::<BattleChallenge>("battle_challenge", "target", |r| r.target);
         let _ = fx.table_keyed::<BattleChallenge, u64>("battle_challenge", "challenge_id", |r| {
             r.challenge_id
@@ -5720,16 +5694,6 @@ mod acct_nh {
                 .table_keyed::<crate::schema::MoveIntent, u64>("move_intent", "entity_id", |r| {
                     r.entity_id
                 })
-                .writable(),
-            trade: fx
-                .table::<TradeOffer>("trade_offer", "initiator", |r| r.initiator)
-                .writable(),
-            trade_reaper: fx
-                .table_keyed::<TradeOfferReaperSchedule, u64>(
-                    "trade_offer_reaper_schedule",
-                    "trade_id",
-                    |r| r.trade_id,
-                )
                 .writable(),
             challenge: fx
                 .table::<BattleChallenge>("battle_challenge", "challenger", |r| r.challenger)
@@ -5975,24 +5939,6 @@ mod acct_nh {
         let mut ids: Vec<u64> = w.intent.rows().into_iter().map(|r| r.entity_id).collect();
         ids.sort_unstable();
         ids
-    }
-
-    fn trade_row(trade_id: u64, initiator: Identity, counterparty: Identity) -> TradeOffer {
-        TradeOffer {
-            trade_id,
-            initiator,
-            counterparty,
-            initiator_monster_ids: vec![],
-            initiator_items: vec![],
-            initiator_currency: 5,
-            counterparty_monster_ids: vec![],
-            counterparty_items: vec![],
-            counterparty_currency: 0,
-            initiator_cards: vec![],
-            counterparty_cards: vec![],
-            status: game_core::TradeStatus::Pending,
-            created_at_ms: 1,
-        }
     }
 
     fn challenge_row(
@@ -6616,16 +6562,6 @@ mod acct_nh {
                         .rows()
                         .into_iter()
                         .filter(|r| r.identity == who)
-                        .collect::<Vec<_>>(),
-                ),
-            ),
-            (
-                "trade_offer",
-                encs(
-                    &w.trade
-                        .rows()
-                        .into_iter()
-                        .filter(|r| r.initiator == who || r.counterparty == who)
                         .collect::<Vec<_>>(),
                 ),
             ),
@@ -9107,8 +9043,8 @@ mod acct_nh {
         // claim (guard 10). A finished battle is not moved either: the claim
         // erases its per-battle rows and writes the tombstone identity over the
         // guest's side of its `battle` and `battle_summary` rows, as the
-        // deletion cascade does. A trade session is a live interaction like a
-        // trade offer: the claim deletes the claimer's sessions instead of
+        // deletion cascade does. A trade session is a live
+        // interaction: the claim deletes the claimer's sessions instead of
         // moving any onto it. A world admission and the wrong-password record
         // are not re-keyed either: a signed-in identity is a different
         // identity and passes the door itself, so a claim never moves an
@@ -9118,12 +9054,11 @@ mod acct_nh {
         // world checked: the claim erases the retired guest's and moves none. A move
         // record belongs to the identity a character was moved away from: the claim
         // erases the retired guest's and moves none.
-        const NOT_REKEYED: [&str; 20] = [
+        const NOT_REKEYED: [&str; 19] = [
             "player",
             "player_conversation",
             "player_session",
             "battle",
-            "trade_offer",
             "battle_challenge",
             "playtest_event",
             "export_bundle",
@@ -9871,11 +9806,10 @@ mod acct_nh {
     /// `in_battle_or_trade`, one identity per case: an `Ongoing` battle as player and as a
     /// non-wild opponent count; the wild sentinel opponent does not count for
     /// `WILD_IDENTITY` while that battle's player does; a finished battle in either role does
-    /// not count; a trade offer as initiator and as counterparty count; a trade session as
-    /// opener and as partner count; no row is not in one.
+    /// not count; a trade session as opener and as partner count; no row is not in one.
     ///
     /// kills: either battle arm dropped; the wild-sentinel exclusion dropped; a finished battle
-    /// counted; either offer arm or either session arm dropped; a predicate true for everyone.
+    /// counted; either session arm dropped; a predicate true for everyone.
     #[test]
     fn in_battle_or_trade_truth_table_lpw42_3() {
         let fx = fixture();
@@ -9895,14 +9829,12 @@ mod acct_nh {
         };
         let (as_player, as_opponent, wild_player) = (id(0xA1), id(0xA3), id(0xA5));
         let (done_player, done_opponent) = (id(0xA6), id(0xA8));
-        let (initiator, counterparty, opener, partner) = (id(0xAA), id(0xAC), id(0xAE), id(0xB0));
+        let (opener, partner) = (id(0xAE), id(0xB0));
         let nobody = id(0xB2);
         battle(5001, as_player, id(0xA2), true);
         battle(5002, id(0xA4), as_opponent, true);
         battle(5003, wild_player, crate::WILD_IDENTITY, true);
         battle(5004, done_player, done_opponent, false);
-        w.trade.seed(&trade_row(5101, initiator, id(0xAB)));
-        w.trade.seed(&trade_row(5102, id(0xAD), counterparty));
         w.trade_session
             .seed(&session_row(5201, opener, id(0xAF), T0));
         w.trade_session
@@ -9919,8 +9851,6 @@ mod acct_nh {
             ("the wild sentinel opponent", crate::WILD_IDENTITY, false),
             ("a finished battle as player", done_player, false),
             ("a finished battle as opponent", done_opponent, false),
-            ("a trade offer as initiator", initiator, true),
-            ("a trade offer as counterparty", counterparty, true),
             ("a trade session as opener", opener, true),
             ("a trade session as partner", partner, true),
             ("no battle and no trade", nobody, false),
@@ -10825,14 +10755,7 @@ mod acct_nh {
             bait_item_id: 0,
             success: true,
         });
-        // An offer the subject made (with its armed reaper) and a challenge in
-        // each role, one of them no longer pending.
-        w.trade.seed(&trade_row(900 + k, who, peer));
-        w.trade_reaper.seed(&TradeOfferReaperSchedule {
-            scheduled_id: 900 + k,
-            scheduled_at: ScheduleAt::Time(at(T0)),
-            trade_id: 900 + k,
-        });
+        // A challenge in each role, one of them no longer pending.
         w.challenge.seed(&challenge_row(
             1000 + k,
             who,
@@ -10857,15 +10780,16 @@ mod acct_nh {
         });
     }
 
-    /// `account_deletion_reaper` over a subject holding a
-    /// row in EVERY Erase table and a bystander holding the same population
-    /// (plus a trade and challenges that do not involve the subject). A
+    /// `account_deletion_reaper` over a subject holding the population of
+    /// `seed_cascade_population` and a bystander holding the same population
+    /// (plus challenges that do not involve the subject). Trade sessions have
+    /// their own cascade test, `ts2_deletion_reaper_erases_sessions_in_both_roles`. A
     /// non-scheduler caller is refused with nothing touched; a tick before the
     /// grace end erases nothing and re-arms from the row's own stamp; the due
     /// tick leaves the subject ONLY its Anonymize rows — player and profile
     /// display names tombstoned, the account anonymized and stamped terminal —
     /// erases every Erase row, the character via the player join, and every
-    /// reaper row keyed on an erased trade / challenge. The bystander's rows are
+    /// reaper row keyed on an erased challenge. The bystander's rows are
     /// byte-identical throughout. bt-7: the population includes the subject's
     /// tactical battles, so the subject may name no tactical row afterwards
     /// (its summaries survive tombstoned, so they no longer name it either),
@@ -10877,7 +10801,7 @@ mod acct_nh {
     /// wrong identity (the bystander loses rows); the terminal stamp written
     /// before / without the erasure; the not-yet-due branch erasing or failing
     /// to re-arm; the scheduler guard dropped; a disarm that leaves a reaper
-    /// firing on a deleted trade / challenge.
+    /// firing on a deleted challenge.
     #[test]
     fn acct_deletion_reaper_erases_every_owned_row_and_nothing_else() {
         let fx = fixture();
@@ -10994,13 +10918,6 @@ mod acct_nh {
                 .into_iter()
                 .map(|(t, rows)| {
                     let own = match t {
-                        "trade_offer" => encs(
-                            &w.trade
-                                .rows()
-                                .into_iter()
-                                .filter(|r| r.initiator == b)
-                                .collect::<Vec<_>>(),
-                        ),
                         "battle_challenge" => encs(
                             &w.challenge
                                 .rows()
@@ -11153,7 +11070,6 @@ mod acct_nh {
             vec![602],
             "the move_intent row reachable through the same join is erased, the bystander's kept"
         );
-        assert!(w.trade_reaper.rows().iter().all(|r| r.trade_id != 901));
         assert!(w
             .challenge_reaper
             .rows()
@@ -11197,7 +11113,6 @@ mod acct_nh {
             "the bystander's rows are untouched"
         );
         assert!(w.character.rows().iter().any(|r| r.entity_id == 602));
-        assert!(w.trade_reaper.rows().iter().any(|r| r.trade_id == 902));
         assert!(w
             .challenge_reaper
             .rows()
@@ -11505,8 +11420,8 @@ mod acct_nh {
 
     /// Every exportable table's chunk carries EXACTLY the caller's rows: one
     /// seeded own row per single-owner table (`player_formation` among them,
-    /// with a second owner's formation beside it), and for the four dual-column
-    /// tables (trade_offer, battle_challenge, battle, battle_summary) the row
+    /// with a second owner's formation beside it), and for the three dual-column
+    /// tables (battle_challenge, battle, battle_summary) the row
     /// the caller initiated, the row naming the caller only in the second
     /// column, and the caller's self-row — each exactly once — while a row
     /// between two strangers never appears. Rows are counted by their
@@ -11516,7 +11431,7 @@ mod acct_nh {
     /// owner-filter surface.)
     ///
     /// kills: any `rows_*` exporter replaced by an empty / blank / placeholder
-    /// row list; the trailing dedup filter in rows_trade_offer,
+    /// row list; the trailing dedup filter in
     /// rows_battle_challenge, rows_battle or rows_battle_summary inverted (drops
     /// the second-column row and doubles the self-row); a rows_player_formation
     /// that returns the other owner's formation.
@@ -11562,7 +11477,6 @@ mod acct_nh {
         }
         // Dual-column tables: a->b, b->a, a->a, b->c.
         for (n, x, y) in [(1u64, a, b), (2, b, a), (3, a, a), (4, b, c)] {
-            w.trade.seed(&trade_row(7300 + n, x, y));
             w.challenge
                 .seed(&challenge_row(7500 + n, x, y, ChallengeStatus::Pending));
             let mut bt = battle_row(x, y);
@@ -11596,11 +11510,6 @@ mod acct_nh {
             ("heal_cooldown", "owner_identity", vec![me.clone()]),
             ("player_wallet", "owner_identity", vec![me.clone()]),
             ("playtest_event", "event_id", vec![q("701".into())]),
-            (
-                "trade_offer",
-                "trade_id",
-                vec![q("7301".into()), q("7302".into()), q("7303".into())],
-            ),
             (
                 "battle_challenge",
                 "challenge_id",
@@ -11666,7 +11575,7 @@ mod acct_nh {
     }
 
     /// The shared disconnect/cascade dispatcher actually resolves: the
-    /// subject's live trade (as counterparty) is cancelled and its outgoing
+    /// subject's live trade session (as partner) is cancelled and its outgoing
     /// pending challenge withdrawn, while a trade and a challenge between two
     /// strangers are untouched. (The deletion cascade later erases these same
     /// rows by owner, which is why the cascade test cannot see the dispatcher.)
@@ -11677,14 +11586,19 @@ mod acct_nh {
         let fx = fixture();
         let w = world(&fx);
         let (a, b, c) = (id(0xE1), id(0xE2), id(0xE3));
-        w.trade.seed(&trade_row(1, b, a));
-        w.trade.seed(&trade_row(2, b, c));
+        seed_session(&w, &session_row(1, b, a, T0));
+        seed_session(&w, &session_row(2, b, c, T0));
         w.challenge
             .seed(&challenge_row(3, a, b, ChallengeStatus::Pending));
         w.challenge
             .seed(&challenge_row(4, b, c, ChallengeStatus::Pending));
         crate::resolve_all_live_interactions(&fx.ctx(), a);
-        let trades: Vec<u64> = w.trade.rows().iter().map(|t| t.trade_id).collect();
+        let trades: Vec<u64> = w
+            .trade_session
+            .rows()
+            .iter()
+            .map(|t| t.session_id)
+            .collect();
         assert_eq!(trades, vec![2], "a's trade cancelled, the strangers' kept");
         let challenges: Vec<u64> = w.challenge.rows().iter().map(|c| c.challenge_id).collect();
         assert_eq!(
@@ -12257,8 +12171,8 @@ mod acct_nh {
         );
         assert_eq!(
             generated.len(),
-            75,
-            "[bt7/manifest-totality-census] 40 pre-bt-7 tables plus the ten tactical tables plus \
+            73,
+            "[bt7/manifest-totality-census] 38 pre-bt-7 tables plus the ten tactical tables plus \
              bt-8's three schedule tables plus the three trade-session tables plus move_intent \
              plus last_position plus player_handle plus battle_summary_reaper_schedule plus \
              leaderboard_top plus module_info plus lpw-9's world_access, world_admission and \
@@ -14776,8 +14690,6 @@ mod acct_nh {
                 ("leaderboard_top", encs(&w.ladder.rows())),
                 ("character", encs(&w.character.rows())),
                 ("move_intent", encs(&w.intent.rows())),
-                ("trade_offer", encs(&w.trade.rows())),
-                ("trade_offer_reaper_schedule", encs(&w.trade_reaper.rows())),
                 ("battle_challenge", encs(&w.challenge.rows())),
                 (
                     "battle_challenge_reaper_schedule",

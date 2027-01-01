@@ -148,13 +148,6 @@ mod tests {
             (TradeError::DuplicateMonster, "duplicate"),
             (TradeError::DuplicateItem { item_id: 7 }, "duplicate"),
             (TradeError::OwnershipChanged, "ownership"),
-            (TradeError::NotInitiator, "initiator"),
-            (TradeError::NotCounterparty, "counterparty"),
-            (TradeError::NotPending, "Pending"),
-            (
-                TradeError::NotConfirmedByCounterparty,
-                "ConfirmedByCounterparty",
-            ),
             (
                 TradeError::InsufficientInventory { item_id: 3 },
                 "inventory",

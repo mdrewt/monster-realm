@@ -2188,12 +2188,10 @@ mod nh {
     };
     use crate::schema::{
         Battle, Character, HealCooldown, HealLocationRow, Inventory, ItemRow, Monster, MonsterPub,
-        Player, SpeciesRow, TradeOffer,
+        Player, SpeciesRow,
     };
     use crate::PARTY_SLOT_NONE;
-    use game_core::{
-        ActionState, Affinity, BattleOutcome, Direction, StatKind, TradeItem, TradeStatus,
-    };
+    use game_core::{ActionState, Affinity, BattleOutcome, Direction, StatKind, TradeItem};
     use spacetimedb::sats::bsatn::to_vec;
     use spacetimedb::{Identity, ReducerContext, ScheduleAt, Timestamp};
 
@@ -2342,31 +2340,13 @@ mod nh {
         }
     }
 
-    fn offer(initiator: Identity, counterparty: Identity) -> TradeOffer {
-        TradeOffer {
-            trade_id: 1,
-            initiator,
-            counterparty,
-            initiator_monster_ids: vec![],
-            initiator_items: vec![],
-            initiator_currency: 0,
-            counterparty_monster_ids: vec![],
-            counterparty_items: vec![],
-            counterparty_currency: 0,
-            initiator_cards: vec![],
-            counterparty_cards: vec![],
-            status: TradeStatus::Pending,
-            created_at_ms: T0,
-        }
-    }
-
     struct World<'a> {
         monsters: Handle<'a, Monster, u64>,
         pubs: Handle<'a, MonsterPub, u64>,
         stacks: Handle<'a, Inventory>,
         items: Handle<'a, ItemRow, u32>,
         battles: Handle<'a, Battle>,
-        offers: Handle<'a, TradeOffer>,
+        sessions: Handle<'a, crate::schema::TradeSession>,
         players: Handle<'a, Player>,
         chars: Handle<'a, Character, u64>,
         locs: Handle<'a, HealLocationRow, u32>,
@@ -2394,7 +2374,6 @@ mod nh {
             .writable()
             .unique();
         let _ = fx.table::<Battle>("battle", "opponent_identity", |r| r.opponent_identity);
-        let _ = fx.table::<TradeOffer>("trade_offer", "counterparty", |r| r.counterparty);
         let species = fx.table_keyed::<SpeciesRow, u32>("species_row", "id", |r| r.id);
         species.seed(&species1());
         World {
@@ -2403,7 +2382,7 @@ mod nh {
             stacks: fx.table::<Inventory>("inventory", "owner_identity", |r| r.owner_identity),
             items: fx.table_keyed::<ItemRow, u32>("item_row", "id", |r| r.id),
             battles: fx.table::<Battle>("battle", "player_identity", |r| r.player_identity),
-            offers: fx.table::<TradeOffer>("trade_offer", "initiator", |r| r.initiator),
+            sessions: sessions(fx),
             players: fx.table::<Player>("player", "identity", |r| r.identity),
             chars: fx
                 .table_keyed::<Character, u64>("character", "entity_id", |r| r.entity_id)
@@ -2569,9 +2548,9 @@ mod nh {
                     "monster escrowed",
                     a(),
                     |w| {
-                        let mut o = offer(b(), a());
-                        o.counterparty_monster_ids = vec![11];
-                        w.offers.seed(&o);
+                        let mut s = session(b(), &[], false, a(), &[], true);
+                        s.partner_offer.monster_ids = vec![11];
+                        w.sessions.seed(&s);
                     },
                     "monster is in an active trade",
                 ),
@@ -2795,7 +2774,7 @@ mod nh {
     }
 
     /// train refusals keep the food: a non-food item, a food stack fully
-    /// reserved by an active offer, and a caller who owns none (only a stranger
+    /// locked by the caller's confirmed session side, and a caller who owns none (only a stranger
     /// does) — each refused before any write.
     #[test]
     fn nh_train_refusals_never_burn_food() {
@@ -2811,12 +2790,8 @@ mod nh {
                 "food escrowed",
                 FOOD,
                 |w| {
-                    let mut o = offer(a(), b());
-                    o.initiator_items = vec![TradeItem {
-                        item_id: FOOD,
-                        qty: 3,
-                    }];
-                    w.offers.seed(&o);
+                    w.sessions
+                        .seed(&session(a(), &[(FOOD, 3)], true, b(), &[], false));
                 },
                 "item is in an active trade",
             ),
@@ -3606,7 +3581,7 @@ mod nh {
     // inventory write and refused before any write when the caller is short of it
     // or a trade lock leaves too little of it free; train and essence name a
     // shortfall when the caller holds none of the item. Locks are real
-    // `trade_session` / `trade_offer` rows under the indexes the lock reads use.
+    // `trade_session` rows under the indexes the lock reads use.
     // -----------------------------------------------------------------------
 
     const ITEM_IN_TRADE: &str = "item is in an active trade";
@@ -3694,11 +3669,10 @@ mod nh {
     }
 
     impl CostWorld<'_> {
-        /// Monsters, monster_pub, stacks, cooldowns, sessions, offers and wallets.
+        /// Monsters, monster_pub, stacks, cooldowns, sessions and wallets.
         fn rows(&self) -> Vec<Vec<u8>> {
             let mut all = self.w.snapshot();
             all.push(to_vec(&self.sessions.rows()).expect("sessions encode"));
-            all.push(to_vec(&self.w.offers.rows()).expect("offers encode"));
             all.push(to_vec(&self.wallets.rows()).expect("wallets encode"));
             all
         }
@@ -3772,10 +3746,9 @@ mod nh {
 
     /// A heal whose cost item the caller holds enough of, but a trade lock leaves too
     /// little of free, is refused with `"item is in an active trade"` before any write:
-    /// monsters, monster_pub, stacks, cooldown, wallet, sessions and offers
+    /// monsters, monster_pub, stacks, cooldown, wallet and sessions
     /// byte-identical, no write syscall. The lock is the caller's confirmed side of a
-    /// session (as opener and as partner) or a legacy offer (as initiator and as
-    /// counterparty). Controls in the same shape heal: the caller's side unconfirmed
+    /// session (as opener and as partner). Controls in the same shape heal: the caller's side unconfirmed
     /// (the partner's confirmed side listing the item is not the caller's lock), a
     /// lock leaving exactly `cost_qty` free, and a lock on another item.
     ///
@@ -3783,18 +3756,18 @@ mod nh {
     ///   - no lock check in heal_party (the locked item is consumed and the party
     ///     healed).
     ///   - a lock check after the cost debit or the heal (the stack or monster moved).
-    ///   - only one lock source read (sessions or offers), or only one role.
+    ///   - only one session role read.
     ///   - an unconfirmed side counted as a lock, or the partner's side read as the
     ///     caller's.
     ///   - `>=` for `>` (a lock leaving exactly cost_qty free is refused).
     ///   - the lock check run only when the stack holds MORE than cost_qty: a caller
     ///     holding exactly cost_qty, all of it locked, is healed and the locked stack
-    ///     consumed (the exact-cost rows, session and offer locks alike).
+    ///     consumed (the exact-cost rows).
     ///   - the lock compared without the item id (a lock on FOOD blocks NOT_FOOD).
     #[test]
     fn heal_party_refuses_a_cost_item_locked_by_a_confirmed_trade_session() {
         type Lock = fn(&CostWorld<'_>);
-        let locked: [(&str, Lock); 4] = [
+        let locked: [(&str, Lock); 2] = [
             ("A opened the session and confirmed 2", |cw| {
                 cw.sessions
                     .seed(&session(a(), &[(NOT_FOOD, 2)], true, b(), &[], false))
@@ -3802,22 +3775,6 @@ mod nh {
             ("A is the partner and confirmed 2", |cw| {
                 cw.sessions
                     .seed(&session(b(), &[], false, a(), &[(NOT_FOOD, 2)], true))
-            }),
-            ("a legacy offer A initiated lists 2", |cw| {
-                let mut o = offer(a(), b());
-                o.initiator_items = vec![TradeItem {
-                    item_id: NOT_FOOD,
-                    qty: 2,
-                }];
-                cw.w.offers.seed(&o);
-            }),
-            ("a legacy offer to A lists 2 of A's", |cw| {
-                let mut o = offer(b(), a());
-                o.counterparty_items = vec![TradeItem {
-                    item_id: NOT_FOOD,
-                    qty: 2,
-                }];
-                cw.w.offers.seed(&o);
             }),
         ];
         for (label, lock) in locked {
@@ -3894,7 +3851,7 @@ mod nh {
 
     /// A caller holding fewer cost items than the location asks is refused with
     /// `"not enough of that item"` before any write — with nothing locked, and also
-    /// when the one held item is locked by a confirmed session side or a legacy offer
+    /// when the one held item is locked by a confirmed session side
     /// (a shortfall is never reported as a trade). Holding exactly the cost heals.
     ///
     /// kills: a per-unit debit loop that spends the one held item before failing
@@ -3904,19 +3861,11 @@ mod nh {
     #[test]
     fn heal_party_short_of_the_cost_item_with_nothing_in_trade_gets_a_shortfall_reason() {
         type Lock = fn(&CostWorld<'_>);
-        let cases: [(&str, Lock); 3] = [
+        let cases: [(&str, Lock); 2] = [
             ("nothing locked", |_| {}),
             ("the 1 held is on A's confirmed session side", |cw| {
                 cw.sessions
                     .seed(&session(a(), &[(NOT_FOOD, 1)], true, b(), &[], false))
-            }),
-            ("the 1 held is in a legacy offer", |cw| {
-                let mut o = offer(a(), b());
-                o.initiator_items = vec![TradeItem {
-                    item_id: NOT_FOOD,
-                    qty: 1,
-                }];
-                cw.w.offers.seed(&o);
             }),
         ];
         for (label, lock) in cases {
@@ -4039,12 +3988,11 @@ mod nh {
                 .map(|r| r.balance)
         }
 
-        /// Sessions, offers, players, characters, heal locations and battles: rows a
+        /// Sessions, players, characters, heal locations and battles: rows a
         /// heal never writes.
         fn untouched_tables(&self) -> Vec<Vec<u8>> {
             vec![
                 to_vec(&self.sessions.rows()).expect("sessions encode"),
-                to_vec(&self.w.offers.rows()).expect("offers encode"),
                 to_vec(&self.w.players.rows()).expect("players encode"),
                 to_vec(&self.w.chars.rows()).expect("characters encode"),
                 to_vec(&self.w.locs.rows()).expect("locations encode"),
@@ -4310,19 +4258,19 @@ mod nh {
 
     /// A balance covering the price of 60 whose free part does not is refused with the
     /// active-trade text before any write. 41 of 100 locked leaves 59 free, by A's
-    /// confirmed session side (as opener and as partner), by a legacy offer (as
-    /// initiator and as counterparty), or by a session side (20) and an offer (21)
+    /// confirmed session side (as opener and as partner), or by two confirmed sides
+    /// (20 as opener, 21 as partner)
     /// that each leave enough alone. Controls heal and are charged 60: A's side
     /// unconfirmed while B's confirmed side offers 41, and each of the 20 and 21 locks
     /// alone.
     ///
-    /// kills: the currency-lock read dropped (escrow taken as 0); one lock source read
-    /// (sessions or offers), or one role; an unconfirmed side counted as a lock, or
+    /// kills: the currency-lock read dropped (escrow taken as 0); one session read, or
+    /// one role; an unconfirmed side counted as a lock, or
     /// the partner's side read as the caller's.
     #[test]
     fn pay_and_heal_refuses_a_price_the_currency_locked_in_trades_leaves_unpaid_rb155_2() {
         type Lock = fn(&CostWorld<'_>);
-        let locked: [(&str, Lock); 5] = [
+        let locked: [(&str, Lock); 3] = [
             ("A opened the session and confirmed 41", |cw| {
                 cw.sessions
                     .seed(&currency_session(a(), 41, true, b(), 0, false))
@@ -4331,23 +4279,17 @@ mod nh {
                 cw.sessions
                     .seed(&currency_session(b(), 0, false, a(), 41, true))
             }),
-            ("a legacy offer A initiated holds 41", |cw| {
-                let mut o = offer(a(), b());
-                o.initiator_currency = 41;
-                cw.w.offers.seed(&o);
-            }),
-            ("a legacy offer to A holds 41 of A's", |cw| {
-                let mut o = offer(b(), a());
-                o.counterparty_currency = 41;
-                cw.w.offers.seed(&o);
-            }),
-            ("A's confirmed side holds 20 and A's offer 21", |cw| {
-                cw.sessions
-                    .seed(&currency_session(a(), 20, true, b(), 0, false));
-                let mut o = offer(a(), b());
-                o.initiator_currency = 21;
-                cw.w.offers.seed(&o);
-            }),
+            (
+                "A's confirmed opener side holds 20, its partner side 21",
+                |cw| {
+                    cw.sessions
+                        .seed(&currency_session(a(), 20, true, b(), 0, false));
+                    cw.sessions.seed(&crate::schema::TradeSession {
+                        session_id: 2,
+                        ..currency_session(c(), 0, false, a(), 21, true)
+                    });
+                },
+            ),
         ];
         for (label, lock) in locked {
             let fx = fixture();
@@ -4366,10 +4308,9 @@ mod nh {
                 cw.sessions
                     .seed(&currency_session(a(), 20, true, b(), 0, false))
             }),
-            ("A's offer alone holds 21", |cw| {
-                let mut o = offer(a(), b());
-                o.initiator_currency = 21;
-                cw.w.offers.seed(&o);
+            ("A's confirmed partner side alone holds 21", |cw| {
+                cw.sessions
+                    .seed(&currency_session(c(), 0, false, a(), 21, true))
             }),
         ];
         for (label, lock) in free {
@@ -4515,7 +4456,6 @@ mod nh {
         let rows = |w: &World<'_>, s: &Handle<'_, crate::schema::TradeSession>| {
             let mut all = w.snapshot();
             all.push(to_vec(&s.rows()).expect("sessions encode"));
-            all.push(to_vec(&w.offers.rows()).expect("offers encode"));
             all
         };
         for (name, call, item, held) in calls {

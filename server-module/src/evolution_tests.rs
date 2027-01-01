@@ -51,10 +51,10 @@
 // ---------------------------------------------------------------------------
 
 use crate::schema::{
-    Battle, EssenceRequirementRow, EvolutionPathRow, Monster, MonsterPub, SpeciesRow, TradeOffer,
+    Battle, EssenceRequirementRow, EvolutionPathRow, Monster, MonsterPub, SpeciesRow, TradeSession,
 };
 use game_core::{
-    Affinity, BattleOutcome, BattleSide, BattleState, NatureKind, StatBlock, TradeStatus, TrustTier,
+    Affinity, BattleOutcome, BattleSide, BattleState, NatureKind, StatBlock, TrustTier,
 };
 use spacetimedb::Identity;
 
@@ -340,21 +340,24 @@ fn make_side_b_battle(
     }
 }
 
-/// An ACTIVE (Pending) trade offer escrowing `monster_id` on the initiator side.
-fn make_active_trade_offer(trade_id: u64, initiator: Identity, monster_id: u64) -> TradeOffer {
-    TradeOffer {
-        trade_id,
-        initiator,
-        counterparty: other_owner_id(),
-        initiator_monster_ids: vec![monster_id],
-        initiator_items: vec![],
-        initiator_currency: 0,
-        counterparty_monster_ids: vec![],
-        counterparty_items: vec![],
-        counterparty_currency: 0,
-        initiator_cards: vec![],
-        counterparty_cards: vec![],
-        status: TradeStatus::Pending,
+/// A trade session `opener` opened, its opener side listing `monster_id` and confirmed.
+fn make_confirmed_trade_session(
+    session_id: u64,
+    opener: Identity,
+    monster_id: u64,
+) -> TradeSession {
+    TradeSession {
+        session_id,
+        opener,
+        partner: other_owner_id(),
+        opener_offer: game_core::trading::TradeSessionOffer {
+            monster_ids: vec![monster_id],
+            ..Default::default()
+        },
+        partner_offer: game_core::trading::TradeSessionOffer::default(),
+        opener_confirmed: true,
+        partner_confirmed: false,
+        revision: 1,
         created_at_ms: 0,
     }
 }
@@ -501,18 +504,18 @@ fn evolve_allows_when_side_b_pvp_battle_is_completed() {
     );
 }
 
-/// The monster is escrowed in an ACTIVE trade offer -> "monster is in an active
-/// trade".
+/// The monster is on its owner's CONFIRMED trade session side -> "monster is in an
+/// active trade".
 ///
-/// kills: a missing `reject_if_monster_in_trade` call — an escrowed monster could
-///        be transformed mid-trade, so the counterparty would receive a different
-///        species than the offer card showed.
+/// kills: a missing trade-lock check — an escrowed monster could be transformed
+///        mid-trade, so the partner would receive a different species than the
+///        offer card showed.
 #[test]
 fn evolve_rejects_when_monster_in_trade_escrow() {
     let owner = owner_id();
     let mut db = TestEvolutionDb::new();
     seed_evolvable_world(&mut db, 1, owner);
-    db.insert_trade_offer(make_active_trade_offer(7, owner, 1));
+    db.insert_trade_session(make_confirmed_trade_session(7, owner, 1));
 
     let msg =
         evolve_seam(&mut db, owner, 1, 2).expect_err("an escrowed monster must not be evolvable");
@@ -1491,13 +1494,14 @@ pub(crate) fn evolve_seam(
         monster_id,
     )?;
 
-    // Trade escrow guard — both roles, same chain shape.
-    crate::guards::reject_if_monster_in_trade(
-        db.get_trade_offers()
-            .filter(|t| t.initiator == sender)
-            .chain(db.get_trade_offers().filter(|t| t.counterparty == sender)),
-        monster_id,
-    )?;
+    // Trade escrow guard — the sender's sessions in both roles (mirrors
+    // crate::guards::reject_if_monster_locked's message exactly).
+    let sessions = db
+        .get_trade_sessions()
+        .filter(|s| s.opener == sender || s.partner == sender);
+    if crate::guards::session_locked_monster_ids(sessions, sender).contains(&monster_id) {
+        return Err("monster is in an active trade".to_string());
+    }
 
     // ONE targeted row, keyed on BOTH endpoints (production reads the
     // from_species btree index and compares to_species).
@@ -1669,8 +1673,7 @@ pub(crate) fn check_and_evolve_seam(db: &mut TestEvolutionDb, monster_id: u64) -
 
 // ---------------------------------------------------------------------------
 // TestEvolutionDb — in-memory fake standing in for the `ctx.db` accessors the
-// `evolve` reducer uses. The `fusions` / `evolutions` maps are DELETED; an
-// `evolution_paths` list and a `trade_offers` list take their place.
+// `evolve` reducer uses.
 // ---------------------------------------------------------------------------
 
 /// In-memory fake DB for the evolve seam tests. All fields are public for
@@ -1681,7 +1684,7 @@ pub struct TestEvolutionDb {
     pub species: std::collections::HashMap<u32, SpeciesRow>,
     pub evolution_paths: Vec<EvolutionPathRow>,
     pub battles: Vec<Battle>,
-    pub trade_offers: Vec<TradeOffer>,
+    pub trade_sessions: Vec<TradeSession>,
     /// The `pending_evolution_notice` table, one row per
     /// owner. A `Vec` and not a `HashMap<Identity, _>` ON PURPOSE — the row is
     /// found by an `owner_identity` comparison, which needs only the `PartialEq`
@@ -1708,7 +1711,7 @@ impl TestEvolutionDb {
             species: Default::default(),
             evolution_paths: vec![],
             battles: vec![],
-            trade_offers: vec![],
+            trade_sessions: vec![],
             notices: vec![],
             now_ms: 0,
             next_monster_id: 100,
@@ -1775,8 +1778,8 @@ impl TestEvolutionDb {
         self.battles.push(b);
     }
 
-    pub fn insert_trade_offer(&mut self, t: TradeOffer) {
-        self.trade_offers.push(t);
+    pub fn insert_trade_session(&mut self, s: TradeSession) {
+        self.trade_sessions.push(s);
     }
 
     pub fn get_monster(&self, id: u64) -> Option<&Monster> {
@@ -1801,8 +1804,8 @@ impl TestEvolutionDb {
         self.battles.iter()
     }
 
-    pub fn get_trade_offers(&self) -> impl Iterator<Item = &TradeOffer> {
-        self.trade_offers.iter()
+    pub fn get_trade_sessions(&self) -> impl Iterator<Item = &TradeSession> {
+        self.trade_sessions.iter()
     }
 
     /// The targeted lookup: the ONE row matching BOTH endpoints (R1 guarantees
@@ -2527,9 +2530,10 @@ mod nh {
     use crate::native_host_tests::{fixture, Fixture, Handle};
     use crate::schema::{
         Battle, EssenceRequirementRow, EvolutionPathRow, EvolutionRevealRow, Monster, MonsterPub,
-        PendingEvolutionNotice, SpeciesRow, TradeOffer,
+        PendingEvolutionNotice, SpeciesRow, TradeSession,
     };
-    use game_core::{Affinity, BattleOutcome, TradeStatus};
+    use game_core::trading::TradeSessionOffer;
+    use game_core::{Affinity, BattleOutcome};
     use spacetimedb::sats::bsatn::to_vec;
     use spacetimedb::{Identity, Timestamp};
 
@@ -2685,20 +2689,34 @@ mod nh {
         }
     }
 
-    fn offer(trade_id: u64, initiator: Identity, counterparty: Identity) -> TradeOffer {
-        TradeOffer {
-            trade_id,
-            initiator,
-            counterparty,
-            initiator_monster_ids: vec![],
-            initiator_items: vec![],
-            initiator_currency: 0,
-            counterparty_monster_ids: vec![],
-            counterparty_items: vec![],
-            counterparty_currency: 0,
-            initiator_cards: vec![],
-            counterparty_cards: vec![],
-            status: TradeStatus::Pending,
+    /// Session 1 between `owner` and `other`. `owner` opened it (`owner_opens`) or is its
+    /// partner; `owner`'s side lists `monster_ids` and is confirmed, the other side is
+    /// empty and unconfirmed.
+    fn locking_session(
+        owner: Identity,
+        other: Identity,
+        owner_opens: bool,
+        monster_ids: Vec<u64>,
+    ) -> TradeSession {
+        let listed = TradeSessionOffer {
+            monster_ids,
+            ..Default::default()
+        };
+        let empty = TradeSessionOffer::default();
+        let (opener, partner, opener_offer, partner_offer) = if owner_opens {
+            (owner, other, listed, empty)
+        } else {
+            (other, owner, empty, listed)
+        };
+        TradeSession {
+            session_id: 1,
+            opener,
+            partner,
+            opener_offer,
+            partner_offer,
+            opener_confirmed: owner_opens,
+            partner_confirmed: !owner_opens,
+            revision: 1,
             created_at_ms: T0,
         }
     }
@@ -2713,7 +2731,7 @@ mod nh {
         paths: Handle<'a, EvolutionPathRow, u32>,
         notices: Handle<'a, PendingEvolutionNotice>,
         battles: Handle<'a, Battle>,
-        offers: Handle<'a, TradeOffer>,
+        sessions: Handle<'a, TradeSession>,
     }
 
     fn world(fx: &Fixture) -> World<'_> {
@@ -2739,10 +2757,10 @@ mod nh {
                 .writable()
                 .unique(),
             battles: fx.table::<Battle>("battle", "player_identity", |r| r.player_identity),
-            offers: fx.table::<TradeOffer>("trade_offer", "initiator", |r| r.initiator),
+            sessions: fx.table::<TradeSession>("trade_session", "opener", |r| r.opener),
         };
         let _ = fx.table::<Battle>("battle", "opponent_identity", |r| r.opponent_identity);
-        let _ = fx.table::<TradeOffer>("trade_offer", "counterparty", |r| r.counterparty);
+        let _ = fx.table::<TradeSession>("trade_session", "partner", |r| r.partner);
         w
     }
 
@@ -2880,7 +2898,8 @@ mod nh {
     }
 
     /// Refusals: unknown monster, non-owner, owner's monster in an ONGOING battle
-    /// (side A party and PvP side B), monster in trade escrow (both roles), and a
+    /// (side A party and PvP side B), monster on its owner's confirmed trade
+    /// session side (as opener and as partner), and a
     /// foreign / non-existent edge — each refused with the store byte-identical.
     #[test]
     fn nh_evolve_refusals_write_nothing() {
@@ -2923,26 +2942,22 @@ mod nh {
                 "monster is in an ongoing battle",
             ),
             (
-                "escrowed as initiator",
+                "escrowed as opener",
                 a(),
                 11,
                 2,
                 |w| {
-                    let mut o = offer(1, a(), b());
-                    o.initiator_monster_ids = vec![11];
-                    w.offers.seed(&o);
+                    w.sessions.seed(&locking_session(a(), b(), true, vec![11]));
                 },
                 "monster is in an active trade",
             ),
             (
-                "escrowed as counterparty",
+                "escrowed as partner",
                 a(),
                 11,
                 2,
                 |w| {
-                    let mut o = offer(1, b(), a());
-                    o.counterparty_monster_ids = vec![11];
-                    w.offers.seed(&o);
+                    w.sessions.seed(&locking_session(a(), b(), false, vec![11]));
                 },
                 "monster is in an active trade",
             ),
@@ -2967,8 +2982,8 @@ mod nh {
         }
     }
 
-    /// Control for the battle/escrow refusals: a COMPLETED battle and an offer
-    /// that escrows a DIFFERENT monster do not block the evolution.
+    /// Control for the battle/escrow refusals: a COMPLETED battle and a confirmed
+    /// session side that lists a DIFFERENT monster do not block the evolution.
     #[test]
     fn nh_evolve_completed_battle_and_foreign_escrow_do_not_block() {
         let fx = fixture();
@@ -2982,9 +2997,7 @@ mod nh {
             vec![11],
             BattleOutcome::SideAWins,
         ));
-        let mut o = offer(1, a(), b());
-        o.initiator_monster_ids = vec![12];
-        w.offers.seed(&o);
+        w.sessions.seed(&locking_session(a(), b(), true, vec![12]));
         assert_eq!(fx.run_as_at(a(), at(T0), |ctx| evolve(ctx, 11, 2)), Ok(()));
         assert_eq!(w.monster(11).species_id, 2);
     }

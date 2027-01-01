@@ -1030,9 +1030,9 @@ proptest! {
 // A trade hands the monster to a new trainer, so the bond the OLD trainer built
 // — Trust counters and Quality-Time accumulators, all seven fields of
 // `TrainerBond` — returns to the fresh-monster baseline: every field 0, whatever
-// it held (decision #479). The server's `confirm_trade` consumes this rule; the
-// native-host `nh_21re_` tests in server-module/src/trading_tests.rs prove the
-// wiring.
+// it held (decision #479). The server's `confirm_trade_session` consumes this rule
+// (`trading_session::apply_swap`); the native-host `nh_21re_` tests in
+// server-module/src/trading_tests.rs prove the wiring.
 // ---------------------------------------------------------------------------
 
 /// The fresh-monster baseline: every bond field 0. Spelled field by field (no

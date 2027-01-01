@@ -1289,7 +1289,7 @@ mod census {
 const DELIBERATE_EXEMPTIONS: &[(&str, &str)] = &[
     // (i) acts on an already-open commitment, which PRV1-10 and ADR-0227 D5 keep
     // completable while a deletion is pending. Every one of these except
-    // cancel_trade and cancel_trade_session (which only delete) reaches two
+    // cancel_trade_session (which only deletes) reaches two
     // INSERT-IF-ABSENT helpers on the way out -- economy::grant_currency
     // (player_wallet) and evolution::check_and_evolve (pending_evolution_notice).
     // That is accepted under PRV1-10: during the grace window nothing has been
@@ -1303,12 +1303,6 @@ const DELIBERATE_EXEMPTIONS: &[(&str, &str)] = &[
     // bt-17 (BT17.1): the five 1v1 battle rows (submit_attack, swap_active, flee,
     // use_battle_item, submit_pvp_action) are gone with the reducers themselves (deleted):
     // a fn that does not exist has no verdict, so its row would be stale.
-    (
-        "cancel_trade",
-        "unwinds an already-open trade offer (PRV1-10, ADR-0227 D5) by deleting the offer row \
-         and its reaper schedule row; it inserts and updates nothing, so it mints no row a \
-         deleting account could keep",
-    ),
     (
         "cancel_trade_session",
         "unwinds an already-open trade session (PRV1-10, ADR-0227 D5) by deleting the session \
@@ -1329,10 +1323,9 @@ const DELIBERATE_EXEMPTIONS: &[(&str, &str)] = &[
     ),
     // (ii) a decline arm that unwinds a commitment BEFORE a stamp-aware accept gate
     // (ADR-0237). No reducer has this shape, so the class is EMPTY:
-    // `respond_trade`'s only statement returns the retired-path error (it reads
-    // and writes nothing), and `confirm_trade_session` has no decline arm and runs
-    // its stamp-aware deletion gate before any write. A reducer of this shape
-    // needs a row here with its basis.
+    // `confirm_trade_session` has no decline arm and runs its stamp-aware deletion
+    // gate before any write. A reducer of this shape needs a row here with its
+    // basis.
     //
     // (iii) operator-only surface, unreachable by a player caller.
     (
@@ -1396,7 +1389,6 @@ const EXPECTED_MODULES: &[&str] = &[
     "tactics",
     "tactics_settle",
     "taming",
-    "trading",
     "trading_session",
     "world_binding",
     "dev_clock",
@@ -1416,7 +1408,6 @@ const EXPECTED_SCHEDULED: &[&str] = &[
     "playtest_reaper",
     "tactical_advance",
     "tactical_deadline_fire",
-    "trade_offer_reaper",
     "trade_session_reaper",
 ];
 
@@ -1463,30 +1454,26 @@ const EXPECTED_GATED: &[&str] = &[
     "unbind_world_account",
 ];
 
-/// Reducers that reach no classified write at all: the guest-claim start, the
-/// three retired legacy offer reducers, whose only statement is their fixed error,
-/// and the owner's two world-list setters, which write only the `NotOwned`
-/// `world_name`, `world_allowlist` and `host_check_schedule` tables.
+/// Reducers that reach no classified write at all: the guest-claim start and the
+/// owner's two world-list setters, which write only the `NotOwned` `world_name`,
+/// `world_allowlist` and `host_check_schedule` tables.
 const EXPECTED_NO_WRITES: &[&str] = &[
-    "confirm_trade",
-    "propose_trade",
-    "respond_trade",
     "set_world_allowlist",
     "set_world_names",
     "start_guest_claim",
 ];
 
-/// Vacuity floor for the manifest-derived classified set (the 47 tables the
+/// Vacuity floor for the manifest-derived classified set (the 45 tables the
 /// manifest classifies other than `NotOwned`, `world_account` and `world_move`
 /// among them): the set itself is derived in the test from
 /// `DATA_LIFECYCLE_MANIFEST`, so this only refuses a manifest that shrank.
-const CLASSIFIED_TABLE_FLOOR: usize = 47;
+const CLASSIFIED_TABLE_FLOOR: usize = 45;
 
-/// Reducer floor for the real corpus: the 65 reducer attributes it carries
+/// Reducer floor for the real corpus: the 60 reducer attributes it carries
 /// (the five trade-session reducers, the four world-binding reducers and the
 /// owner's host-identity reducer included), so the per-reducer verdict pin cannot
 /// be satisfied by an engine that finds almost none of them.
-const REDUCER_FLOOR: usize = 65;
+const REDUCER_FLOOR: usize = 60;
 
 // ---------------------------------------------------------------------------
 // Pure comparison helpers (test-side, never part of the engine)
@@ -2623,12 +2610,14 @@ mod admission_roster {
     use std::collections::BTreeSet;
 
     /// The generated TypeScript bindings: one `<reducer>_reducer.ts` per client-callable
-    /// reducer and one `<procedure>_procedure.ts` per client-callable procedure. Only the
-    /// directory listing is read, never a file.
+    /// reducer, one `<procedure>_procedure.ts` per client-callable procedure and one
+    /// `<name>_table.ts` per public table and view. Only the directory listing is read, never a
+    /// file.
     const BINDINGS_DIR: &str =
         concat!(env!("CARGO_MANIFEST_DIR"), "/../client/src/module_bindings");
     const REDUCER_FILE_SUFFIX: &str = "_reducer.ts";
     const PROCEDURE_FILE_SUFFIX: &str = "_procedure.ts";
+    const TABLE_FILE_SUFFIX: &str = "_table.ts";
 
     const T0: i64 = 1_700_000_000_000;
 
@@ -2688,9 +2677,6 @@ mod admission_roster {
             probe("cancel_queue", Player, |ctx| {
                 crate::tactics::cancel_queue(ctx, 0, 0)
             }),
-            probe("cancel_trade", Player, |ctx| {
-                crate::trading::cancel_trade(ctx, 0)
-            }),
             probe("cancel_trade_session", Player, |ctx| {
                 crate::trading_session::cancel_trade_session(ctx, 0)
             }),
@@ -2700,9 +2686,6 @@ mod admission_roster {
             }),
             probe("complete_guest_claim", Player, |ctx| {
                 crate::accounts::complete_guest_claim(ctx, String::new())
-            }),
-            probe("confirm_trade", Player, |ctx| {
-                crate::trading::confirm_trade(ctx, 0)
             }),
             probe("confirm_trade_session", Player, |ctx| {
                 crate::trading_session::confirm_trade_session(ctx, 0, 0)
@@ -2738,27 +2721,12 @@ mod admission_roster {
             probe("open_trade_session", Player, |ctx| {
                 crate::trading_session::open_trade_session(ctx, nobody())
             }),
-            probe("propose_trade", Player, |ctx| {
-                crate::trading::propose_trade(
-                    ctx,
-                    nobody(),
-                    Vec::new(),
-                    Vec::new(),
-                    0,
-                    Vec::new(),
-                    Vec::new(),
-                    0,
-                )
-            }),
             probe("release_move", Player, crate::movement::release_move),
             probe(
                 "request_data_export",
                 Player,
                 crate::privacy::request_data_export,
             ),
-            probe("respond_trade", Player, |ctx| {
-                crate::trading::respond_trade(ctx, 0, false)
-            }),
             probe("sell", Player, |ctx| crate::economy::sell(ctx, 0, 0)),
             probe("set_host_identity", OwnerOnly, |ctx| {
                 crate::account_checks::set_host_identity(ctx, nobody())
@@ -2809,6 +2777,11 @@ mod admission_roster {
     /// The procedure names the generated bindings carry, from their file names.
     pub(super) fn generated_procedures() -> BTreeSet<String> {
         generated_files(PROCEDURE_FILE_SUFFIX)
+    }
+
+    /// The public table and view names the generated bindings carry, from their file names.
+    pub(super) fn generated_client_tables() -> BTreeSet<String> {
+        generated_files(TABLE_FILE_SUFFIX)
     }
 
     /// The names of the generated bindings files that end in `suffix`, without it.
@@ -2976,8 +2949,8 @@ mod admission_roster {
         );
         assert_eq!(
             generated.len(),
-            46,
-            "the generated roster: forty-six client-callable reducers"
+            42,
+            "the generated roster: forty-two client-callable reducers"
         );
     }
 
@@ -3023,8 +2996,8 @@ mod admission_roster {
             );
         }
         assert_eq!(
-            checked, 39,
-            "thirty-nine player reducers are probed (`join_game` and \
+            checked, 35,
+            "thirty-five player reducers are probed (`join_game` and \
              `delete_account` among them)"
         );
         assert_eq!(
@@ -3211,18 +3184,16 @@ mod admission_roster {
     const UNGATED: [&str; 1] = ["unbind_world_account"];
 
     /// The gated set, pinned by name.
-    const GATED: [&str; 34] = [
+    const GATED: [&str; 30] = [
         "accept_challenge",
         "ack_evolution_notices",
         "advance_dialogue",
         "buy",
         "cancel_challenge",
         "cancel_queue",
-        "cancel_trade",
         "cancel_trade_session",
         "care",
         "challenge_pvp",
-        "confirm_trade",
         "confirm_trade_session",
         "consume_crystalized_essence",
         "decline_challenge",
@@ -3235,9 +3206,7 @@ mod admission_roster {
         "heal_party",
         "join_game",
         "open_trade_session",
-        "propose_trade",
         "release_move",
-        "respond_trade",
         "sell",
         "set_nickname",
         "set_party_slot",
@@ -3267,7 +3236,7 @@ mod admission_roster {
 
     /// Every reducer of the generated bindings is in exactly one of the four ownership kinds:
     /// the account's own five, the owner-only six and `unbind_world_account` by name, and the
-    /// gated set the rest, thirty-four, each pinned by name. Each reducer's ownership kind agrees
+    /// gated set the rest, thirty, each pinned by name. Each reducer's ownership kind agrees
     /// with its admission probe's kind.
     ///
     /// kills: a reducer added to the bindings outside the gated set with no pin naming it; an
@@ -3325,7 +3294,7 @@ mod admission_roster {
             names(&GATED),
             "the gated set is every generated reducer no exempt pin names"
         );
-        assert_eq!(gated.len(), 34, "thirty-four gated reducers");
+        assert_eq!(gated.len(), 30, "thirty gated reducers");
         assert_eq!(
             ACCOUNTS_OWN.len() + OWNER_ONLY.len() + UNGATED.len() + gated.len(),
             generated.len(),
@@ -3493,7 +3462,7 @@ mod admission_roster {
                     "`{name}` refusing {case} writes nothing"
                 );
             }
-            assert_eq!(checked, 34, "{case}: thirty-four gated reducers are probed");
+            assert_eq!(checked, 30, "{case}: thirty gated reducers are probed");
         }
 
         /// kills: a gated reducer that makes no ownership check (it runs on, answers its own
@@ -3787,10 +3756,7 @@ mod admission_roster {
                     "`{name}` called by {case}: exactly one reject line, under `{name}`"
                 );
             }
-            assert_eq!(
-                checked, 34,
-                "{case}: thirty-four gated reducers are checked"
-            );
+            assert_eq!(checked, 30, "{case}: thirty gated reducers are checked");
         }
 
         /// Each shipped gated reducer logs its ownership refusal exactly once, under its own
@@ -3930,12 +3896,10 @@ mod reducer_arguments {
         declare_reducer!(d, CLIENT, crate::accounts::cancel_account_deletion);
         declare_reducer!(d, CLIENT, crate::pvp::cancel_challenge);
         declare_reducer!(d, CLIENT, crate::tactics::cancel_queue);
-        declare_reducer!(d, CLIENT, crate::trading::cancel_trade);
         declare_reducer!(d, CLIENT, crate::trading_session::cancel_trade_session);
         declare_reducer!(d, CLIENT, crate::raising::care);
         declare_reducer!(d, CLIENT, crate::pvp::challenge_pvp);
         declare_reducer!(d, CLIENT, crate::accounts::complete_guest_claim);
-        declare_reducer!(d, CLIENT, crate::trading::confirm_trade);
         declare_reducer!(d, CLIENT, crate::trading_session::confirm_trade_session);
         declare_reducer!(d, CLIENT, crate::raising::consume_crystalized_essence);
         declare_reducer!(d, CLIENT, crate::pvp::decline_challenge);
@@ -3950,10 +3914,8 @@ mod reducer_arguments {
         declare_reducer!(d, CLIENT, crate::raising::heal_party);
         declare_reducer!(d, CLIENT, crate::movement::join_game);
         declare_reducer!(d, CLIENT, crate::trading_session::open_trade_session);
-        declare_reducer!(d, CLIENT, crate::trading::propose_trade);
         declare_reducer!(d, CLIENT, crate::movement::release_move);
         declare_reducer!(d, CLIENT, crate::privacy::request_data_export);
-        declare_reducer!(d, CLIENT, crate::trading::respond_trade);
         declare_reducer!(d, CLIENT, crate::economy::sell);
         declare_reducer!(d, CLIENT, crate::account_checks::set_host_identity);
         declare_reducer!(d, CLIENT, crate::monster_mgmt::set_nickname);
@@ -3981,7 +3943,6 @@ mod reducer_arguments {
         declare_reducer!(d, SCHEDULED, crate::tactics::tactical_deadline_fire);
         declare_reducer!(d, SCHEDULED, crate::tactics::tactical_advance);
         declare_reducer!(d, SCHEDULED, crate::tactics::battle_gc);
-        declare_reducer!(d, SCHEDULED, crate::trading::trade_offer_reaper);
         declare_reducer!(d, SCHEDULED, crate::trading_session::trade_session_reaper);
 
         declare_reducer!(d, LIFECYCLE, crate::init);
@@ -4384,8 +4345,10 @@ mod lpw34_7_unstable {
 // ---------------------------------------------------------------------------
 
 /// The module's generated definition declares none of the 1v1 action, wild-battle and deadline
-/// tables and no attestation binding, schedules no deadline reaper, and carries `player` and
-/// `world_access` with exactly the columns the consolidated schema names.
+/// tables, no attestation binding and no trade offer, schedules neither a deadline reaper nor a
+/// trade-offer reaper, carries `player` and `world_access` with exactly the columns the
+/// consolidated schema names, and holds exactly the tables, views, reducers and procedures
+/// listed here.
 mod consolidated_schema {
     use crate::native_host_tests::fixture;
     use spacetimedb::sats::AlgebraicType;
@@ -4631,8 +4594,8 @@ mod consolidated_schema {
     }
 
     /// The generated definition holds the world's own tables, views and reducers that stand
-    /// beside the account checks, 75 tables and 19 views in all; the generated bindings carry
-    /// 46 client-callable reducers and exactly the procedures `check_account` and
+    /// beside the account checks, 73 tables and 19 views in all; the generated bindings carry
+    /// 42 client-callable reducers and exactly the procedures `check_account` and
     /// `check_account_for`.
     ///
     /// kills: a live table, view, reducer or procedure dropped with the binding; the unbind or
@@ -4653,7 +4616,7 @@ mod consolidated_schema {
                     "world_admission",
                     "recheck_schedule",
                 ][..],
-                75,
+                73,
             ),
             (
                 "view",
@@ -4670,7 +4633,7 @@ mod consolidated_schema {
                     "unbind_world_account",
                     "drop_world_binding",
                 ][..],
-                46,
+                42,
             ),
         ] {
             for name in live {
@@ -4690,5 +4653,357 @@ mod consolidated_schema {
             BTreeSet::from(["check_account".to_string(), "check_account_for".to_string()]),
             "the generated client-callable procedures"
         );
+    }
+
+    /// Every table the module declares.
+    const TABLES: [&str; 73] = [
+        "account",
+        "account_deletion_reaper_schedule",
+        "battle",
+        "battle_challenge",
+        "battle_challenge_reaper_schedule",
+        "battle_clock",
+        "battle_deploy",
+        "battle_event",
+        "battle_gc_sched",
+        "battle_queue",
+        "battle_secret",
+        "battle_summary",
+        "battle_summary_reaper_schedule",
+        "battle_tactical",
+        "battle_unit",
+        "battle_wild_unit",
+        "character",
+        "config",
+        "encounter",
+        "encounter_budget",
+        "evolution_path",
+        "export_bundle",
+        "export_bundle_reaper_schedule",
+        "guest_claim",
+        "guest_claim_reaper_schedule",
+        "heal_cooldown",
+        "heal_location_row",
+        "host_check_schedule",
+        "inventory",
+        "item_row",
+        "last_position",
+        "leaderboard_top",
+        "module_info",
+        "monster",
+        "monster_pub",
+        "move_event",
+        "move_intent",
+        "movement_tick_schedule",
+        "mr_heartbeat_schedule",
+        "npc",
+        "pending_evolution_notice",
+        "player",
+        "player_conversation",
+        "player_dialogue_state",
+        "player_formation",
+        "player_handle",
+        "player_quest",
+        "player_session",
+        "player_wallet",
+        "playtest_event",
+        "playtest_reaper_schedule",
+        "profile",
+        "recheck_schedule",
+        "shop_item_row",
+        "shop_row",
+        "skill_row",
+        "species_row",
+        "tactical_advance_sched",
+        "tactical_deadline_sched",
+        "trade_session",
+        "trade_session_reaper_schedule",
+        "trade_session_snapshot",
+        "type_relation_row",
+        "world_access",
+        "world_account",
+        "world_admission",
+        "world_admission_attempt",
+        "world_allowlist",
+        "world_check_budget",
+        "world_egress",
+        "world_move",
+        "world_name",
+        "zone_def",
+    ];
+
+    /// Every view the module declares.
+    const VIEWS: [&str; 19] = [
+        "my_account",
+        "my_battle",
+        "my_battle_clock",
+        "my_battle_deploy",
+        "my_battle_events",
+        "my_battle_queue",
+        "my_battle_units",
+        "my_conversation",
+        "my_export_bundle",
+        "my_formation",
+        "my_inventory",
+        "my_monster_pub",
+        "my_pending_evolution_notices",
+        "my_player_quest",
+        "my_tactical_battle",
+        "my_trade_session",
+        "my_wallet",
+        "my_world_account",
+        "my_world_move",
+    ];
+
+    /// Every client-callable reducer the module declares.
+    const CLIENT_REDUCERS: [&str; 42] = [
+        "accept_challenge",
+        "ack_evolution_notices",
+        "advance_dialogue",
+        "buy",
+        "cancel_account_deletion",
+        "cancel_challenge",
+        "cancel_queue",
+        "cancel_trade_session",
+        "care",
+        "challenge_pvp",
+        "complete_guest_claim",
+        "confirm_trade_session",
+        "consume_crystalized_essence",
+        "decline_challenge",
+        "delete_account",
+        "deploy_units",
+        "dismiss_dialogue",
+        "drop_world_binding",
+        "enqueue_move",
+        "essence_train",
+        "evolve",
+        "forfeit",
+        "heal_party",
+        "join_game",
+        "open_trade_session",
+        "release_move",
+        "request_data_export",
+        "sell",
+        "set_host_identity",
+        "set_nickname",
+        "set_party_slot",
+        "set_profile_name",
+        "set_trade_offer",
+        "set_world_access",
+        "set_world_allowlist",
+        "set_world_names",
+        "start_guest_claim",
+        "submit_queue",
+        "sync_content",
+        "talk",
+        "train",
+        "unbind_world_account",
+    ];
+
+    /// Every reducer a scheduled table runs.
+    const SCHEDULED_REDUCERS: [&str; 12] = [
+        "account_deletion_reaper",
+        "battle_challenge_reaper",
+        "battle_gc",
+        "battle_summary_reaper",
+        "export_bundle_reaper",
+        "guest_claim_reaper",
+        "movement_tick",
+        "mr_heartbeat",
+        "playtest_reaper",
+        "tactical_advance",
+        "tactical_deadline_fire",
+        "trade_session_reaper",
+    ];
+
+    /// Every procedure a scheduled table runs.
+    const SCHEDULED_PROCEDURES: [&str; 2] = ["host_account_check", "recheck_account"];
+
+    /// Every lifecycle reducer.
+    const LIFECYCLE_REDUCERS: [&str; 3] = ["init", "on_connect", "on_disconnect"];
+
+    /// The reducers only a dev build declares, whether or not this build has their feature.
+    const DEV_REDUCERS: [&str; 3] = [
+        "dev_expire_tactical_window",
+        "dev_place_in_load_zone",
+        "grant_bait",
+    ];
+
+    fn set_of(lists: &[&[&str]]) -> BTreeSet<String> {
+        lists
+            .iter()
+            .flat_map(|list| list.iter())
+            .map(|name| (*name).to_string())
+            .collect()
+    }
+
+    /// The functions `def`'s scheduled tables run.
+    fn scheduled_functions(def: &RawModuleDefV10) -> BTreeSet<String> {
+        def.schedules()
+            .unwrap_or_else(|| panic!("the generated module def carries no Schedules section"))
+            .iter()
+            .map(|s| s.function_name.to_string())
+            .collect()
+    }
+
+    /// Every reducer the crate declares, client-callable, scheduled, lifecycle and dev alike.
+    fn declared_reducers() -> BTreeSet<String> {
+        super::census::census(
+            &super::census::real_sources().expect("real_sources must read the crate"),
+            &super::census::classified_tables(),
+            game_core::STATE_TRANSITION_OWNERS,
+        )
+        .expect("the real corpus must census cleanly")
+        .names_with(|v| !matches!(v, super::census::Verdict::Procedure { .. }))
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+    }
+
+    /// The module holds no `trade_offer` or `trade_offer_reaper_schedule` table (generated,
+    /// classified by the lifecycle manifest or readable by a client), none of the reducers
+    /// `propose_trade`, `respond_trade`, `confirm_trade`, `cancel_trade` and
+    /// `trade_offer_reaper` (declared, client-callable or scheduled) and none of the named types
+    /// `TradeOffer`, `TradeOfferReaperSchedule` and `TradeStatus`. Each listing holds its live
+    /// trade-session name beside them.
+    ///
+    /// kills: either table or its manifest entry left; any of the five reducers left declared,
+    /// the scheduler-only reaper included; a schedule that runs the reaper; an offer type left
+    /// reachable; a listing that reads empty.
+    #[test]
+    fn the_generated_definition_holds_no_trade_offer_table_or_reducer_lpw51_1() {
+        const GONE_TABLES: &[&str] = &["trade_offer", "trade_offer_reaper_schedule"];
+        const GONE_REDUCERS: &[&str] = &[
+            "propose_trade",
+            "respond_trade",
+            "confirm_trade",
+            "cancel_trade",
+            "trade_offer_reaper",
+        ];
+        let fx = fixture();
+        let def = fx.module_def();
+        let types: BTreeSet<String> = def
+            .types()
+            .unwrap_or_else(|| panic!("the generated module def carries no Types section"))
+            .iter()
+            .map(|t| t.source_name.source_name.to_string())
+            .collect();
+        let classified: BTreeSet<String> = crate::schema::DATA_LIFECYCLE_MANIFEST
+            .iter()
+            .map(|entry| entry.table.to_string())
+            .collect();
+        let mut held: Vec<String> = Vec::new();
+        for (kind, names, live, gone) in [
+            (
+                "generated table",
+                table_names(&def),
+                "trade_session",
+                GONE_TABLES,
+            ),
+            (
+                "lifecycle manifest table",
+                classified,
+                "trade_session",
+                GONE_TABLES,
+            ),
+            (
+                "client-readable table",
+                super::admission_roster::generated_client_tables(),
+                "my_trade_session",
+                GONE_TABLES,
+            ),
+            (
+                "declared reducer",
+                declared_reducers(),
+                "trade_session_reaper",
+                GONE_REDUCERS,
+            ),
+            (
+                "client-callable reducer",
+                super::admission_roster::generated_reducers(),
+                "open_trade_session",
+                GONE_REDUCERS,
+            ),
+            (
+                "scheduled function",
+                scheduled_functions(&def),
+                "trade_session_reaper",
+                GONE_REDUCERS,
+            ),
+            (
+                "named type",
+                types,
+                "TradeSession",
+                &["TradeOffer", "TradeOfferReaperSchedule", "TradeStatus"][..],
+            ),
+        ] {
+            assert!(
+                names.contains(live),
+                "fixture: `{live}` is a {kind}; the listing is {names:?}"
+            );
+            held.extend(
+                gone.iter()
+                    .filter(|name| names.contains(**name))
+                    .map(|name| format!("{kind} {name}")),
+            );
+        }
+        assert!(held.is_empty(), "the module still holds: {held:?}");
+    }
+
+    /// The module holds exactly [`TABLES`] and [`VIEWS`] in its generated definition, exactly
+    /// [`CLIENT_REDUCERS`], [`SCHEDULED_REDUCERS`], [`LIFECYCLE_REDUCERS`] and [`DEV_REDUCERS`]
+    /// as reducers, and exactly the client-callable procedures `check_account` and
+    /// `check_account_for`; its scheduled tables run exactly [`SCHEDULED_REDUCERS`] and
+    /// [`SCHEDULED_PROCEDURES`]; its lifecycle manifest classifies exactly [`TABLES`].
+    ///
+    /// kills: a live table, view, reducer or procedure dropped with the trade offer; one added
+    /// in passing; a trade-session table or reducer taken for a trade-offer one; a live table
+    /// that lost its manifest entry or its schedule.
+    #[test]
+    fn the_generated_definition_keeps_every_other_table_view_reducer_and_procedure_lpw51_1() {
+        let fx = fixture();
+        let def = fx.module_def();
+        let classified: BTreeSet<String> = crate::schema::DATA_LIFECYCLE_MANIFEST
+            .iter()
+            .map(|entry| entry.table.to_string())
+            .collect();
+        for (kind, got, want) in [
+            ("generated tables", table_names(&def), set_of(&[&TABLES])),
+            ("lifecycle manifest tables", classified, set_of(&[&TABLES])),
+            ("generated views", view_names(&def), set_of(&[&VIEWS])),
+            (
+                "client-callable reducers",
+                super::admission_roster::generated_reducers(),
+                set_of(&[&CLIENT_REDUCERS]),
+            ),
+            (
+                "scheduled functions",
+                scheduled_functions(&def),
+                set_of(&[&SCHEDULED_REDUCERS, &SCHEDULED_PROCEDURES]),
+            ),
+            (
+                "declared reducers",
+                declared_reducers(),
+                set_of(&[
+                    &CLIENT_REDUCERS,
+                    &SCHEDULED_REDUCERS,
+                    &LIFECYCLE_REDUCERS,
+                    &DEV_REDUCERS,
+                ]),
+            ),
+            (
+                "client-callable procedures",
+                super::admission_roster::generated_procedures(),
+                set_of(&[&["check_account", "check_account_for"]]),
+            ),
+        ] {
+            let missing: Vec<&String> = want.difference(&got).collect();
+            let extra: Vec<&String> = got.difference(&want).collect();
+            assert!(
+                missing.is_empty() && extra.is_empty(),
+                "the {kind}: missing {missing:?}, unexpected {extra:?}"
+            );
+        }
     }
 }

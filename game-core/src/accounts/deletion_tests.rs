@@ -357,9 +357,9 @@ fn state_transition_owners_is_exactly_the_three_spec_reducers() {
 /// an empty or `"*"` entry would exempt EVERY reducer that writes
 /// a manifest-classified table from the deletion gate — silently turning a
 /// targeted 3-reducer allowlist into a blanket bypass.
-/// `propose_trade`/`start_battle` are chosen as negative membership probes
+/// `open_trade_session`/`start_battle` are chosen as negative membership probes
 /// because both write manifest-classified tables
-/// (`trade_offer` is ERASE-policy; battle-start writes classified tables via
+/// (`trade_session` is ERASE-policy; battle-start writes classified tables via
 /// the PvP/battle path) and MUST go through the `should_reject_for_deletion`
 /// gate rather than being exempt.
 #[test]
@@ -382,9 +382,9 @@ fn state_transition_owners_admits_no_empty_wildcard_or_gameplay_entry() {
     }
 
     assert!(
-        !STATE_TRANSITION_OWNERS.contains(&"propose_trade"),
-        "STATE_TRANSITION_OWNERS must not exempt propose_trade — it writes an ERASE-policy \
-         table (trade_offer) and must go through the deletion gate, not around it"
+        !STATE_TRANSITION_OWNERS.contains(&"open_trade_session"),
+        "STATE_TRANSITION_OWNERS must not exempt open_trade_session — it writes an ERASE-policy \
+         table (trade_session) and must go through the deletion gate, not around it"
     );
     assert!(
         !STATE_TRANSITION_OWNERS.contains(&"start_battle"),

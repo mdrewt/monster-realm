@@ -28,7 +28,7 @@ use crate::schema::{
 };
 use crate::tactics::tactics_tests::{
     a, advance_args, at, b, changed, deadline_args, deploy, deploying_pair, enc, fire_advance,
-    fire_deadline, legacy_lost_anchor, light, live_pair, loaded, map_def, none, offer,
+    fire_deadline, held_session, legacy_lost_anchor, light, live_pair, loaded, map_def, none,
     party_monster, pick, rest, seat_in_light_range, seed_for, species_def, start, submit, time,
     world, Live, World, DAY_MS, PAIR, PVE_WINDOW_MS, QUAD, T0,
 };
@@ -2520,9 +2520,9 @@ fn bait_held_only_in_a_trade_escrow_is_refused_at_submit_and_never_debited_bt9_2
     let live = live_pair(&fx, &w);
     seat_adjacent(&w, live.u1, live.wild);
     give(&w, 1, 1);
-    let mut escrow = offer(1, a(), b(), Vec::new());
-    escrow.initiator_items = vec![TradeItem { item_id: 1, qty: 1 }];
-    w.offers.seed(&escrow);
+    let mut escrow = held_session(700, a(), b(), true, Vec::new());
+    escrow.opener_offer.items = vec![TradeItem { item_id: 1, qty: 1 }];
+    w.trade_sessions.seed(&escrow);
     let before = w.snapshot();
     let got = submit(
         &fx,

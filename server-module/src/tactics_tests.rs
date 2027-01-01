@@ -31,7 +31,6 @@ use crate::schema::{
     BattleSummary, BattleTactical, BattleUnit, BattleWildUnit, Character, Config, DeployPick,
     EncounterRow, EvolutionPathRow, Inventory, Monster, MonsterPub, MoveClassRow, Player,
     PlayerConversation, PlayerFormation, PlayerSession, PlayerWallet, SideRow, StanceRow,
-    TradeOffer,
 };
 use game_core::tactics::{
     load_battle_maps, load_tactics_tuning, pick_map_index, roll_pack_size, splitmix64, wild_seed,
@@ -42,7 +41,7 @@ use game_core::tactics::{
 };
 use game_core::{
     ActionState, BattleOutcome, Direction, EncounterTable, Level, MoveInput, Species, StatBlock,
-    TradeStatus, TypeChart,
+    TypeChart,
 };
 use spacetimedb::sats::bsatn::to_vec;
 use spacetimedb::{ConnectionId, Identity, ScheduleAt, Timestamp};
@@ -186,25 +185,35 @@ fn stats_of(m: &Monster) -> StatBlock {
     }
 }
 
-pub(crate) fn offer(
-    trade_id: u64,
-    initiator: Identity,
-    counterparty: Identity,
+/// A trade session between `holder` and `other` whose `holder` side lists `monster_ids` and is
+/// confirmed: `holder` opens it (`holder_opens`) or is its partner. `other`'s side is empty and
+/// unconfirmed.
+pub(crate) fn held_session(
+    session_id: u64,
+    holder: Identity,
+    other: Identity,
+    holder_opens: bool,
     monster_ids: Vec<u64>,
-) -> TradeOffer {
-    TradeOffer {
-        trade_id,
-        initiator,
-        counterparty,
-        initiator_monster_ids: monster_ids,
-        initiator_items: Vec::new(),
-        initiator_currency: 0,
-        counterparty_monster_ids: Vec::new(),
-        counterparty_items: Vec::new(),
-        counterparty_currency: 0,
-        initiator_cards: Vec::new(),
-        counterparty_cards: Vec::new(),
-        status: TradeStatus::Pending,
+) -> crate::schema::TradeSession {
+    use game_core::trading::TradeSessionOffer;
+    let held = TradeSessionOffer {
+        monster_ids,
+        ..Default::default()
+    };
+    let (opener, partner, opener_offer, partner_offer) = if holder_opens {
+        (holder, other, held, TradeSessionOffer::default())
+    } else {
+        (other, holder, TradeSessionOffer::default(), held)
+    };
+    crate::schema::TradeSession {
+        session_id,
+        opener,
+        partner,
+        opener_offer,
+        partner_offer,
+        opener_confirmed: holder_opens,
+        partner_confirmed: !holder_opens,
+        revision: 0,
         created_at_ms: T0,
     }
 }
@@ -384,7 +393,7 @@ pub(crate) struct World<'a> {
     pub(crate) monsters: Handle<'a, Monster, u64>,
     pub(crate) pubs: Handle<'a, MonsterPub, u64>,
     pub(crate) inventory: Handle<'a, Inventory, u64>,
-    pub(crate) offers: Handle<'a, TradeOffer, u64>,
+    pub(crate) trade_sessions: Handle<'a, crate::schema::TradeSession, u64>,
     pub(crate) accounts: Handle<'a, Account>,
     pub(crate) configs: Handle<'a, Config, u32>,
     pub(crate) players: Handle<'a, Player>,
@@ -430,8 +439,6 @@ pub(crate) fn world(fx: &Fixture) -> World<'_> {
     );
     let _ = fx.table::<MonsterPub>("monster_pub", "owner_identity", |r| r.owner_identity);
     let _ = fx.table::<Inventory>("inventory", "owner_identity", |r| r.owner_identity);
-    let _ = fx.table::<TradeOffer>("trade_offer", "initiator", |r| r.initiator);
-    let _ = fx.table::<TradeOffer>("trade_offer", "counterparty", |r| r.counterparty);
     let _ = fx.table_keyed::<PlayerSession, ConnectionId>("player_session", "connection_id", |r| {
         r.connection_id
     });
@@ -498,10 +505,7 @@ pub(crate) fn world(fx: &Fixture) -> World<'_> {
             .writable()
             .unique()
             .auto_inc(|r| r.inv_id, |r, id| r.inv_id = id),
-        offers: fx
-            .table_keyed::<TradeOffer, u64>("trade_offer", "trade_id", |r| r.trade_id)
-            .writable()
-            .unique(),
+        trade_sessions: trade_session_table(fx),
         accounts: fx
             .table::<Account>("account", "identity", |r| r.identity)
             .unique(),
@@ -715,7 +719,7 @@ impl World<'_> {
             ("monster", row_set(&self.monsters.rows())),
             ("monster_pub", row_set(&self.pubs.rows())),
             ("inventory", row_set(&self.inventory.rows())),
-            ("trade_offer", row_set(&self.offers.rows())),
+            ("trade_session", row_set(&self.trade_sessions.rows())),
             ("account", row_set(&self.accounts.rows())),
             ("config", row_set(&self.configs.rows())),
             ("player", row_set(&self.players.rows())),
@@ -1412,7 +1416,8 @@ fn assert_deploy_refused(
     w.seed_monster(&party_monster(b(), (27, 1, 0, 150)));
     let id = start(&fx, a(), seed_for(4, None), Some(2), T0);
     if let Some(mid) = traded {
-        w.offers.seed(&offer(1, a(), b(), vec![mid]));
+        w.trade_sessions
+            .seed(&held_session(700, a(), b(), true, vec![mid]));
     }
     let before = w.snapshot();
     let got = deploy(&fx, caller, T0 + 1_000, id, picks);
@@ -2383,7 +2388,8 @@ fn start_refuses_bad_packs_busy_or_unfit_parties_and_writes_nothing_bt8_2() {
         routine("monster is in an active trade"),
         |_, w| {
             w.seed_party(a(), &PAIR);
-            w.offers.seed(&offer(1, a(), b(), vec![12]));
+            w.trade_sessions
+                .seed(&held_session(700, a(), b(), true, vec![12]));
         },
     );
     assert_start_refused(
@@ -2417,18 +2423,15 @@ fn start_refuses_bad_packs_busy_or_unfit_parties_and_writes_nothing_bt8_2() {
 
 /// A forced pack of two waits in Deploying, so no auto-deploy dry run (whose own escrow guard
 /// refuses first on a pack of one) can mask the START-time escrow guard of `start_wild_tactical`:
-/// each of the trio's monsters (first, middle, last) escrowed in an active offer the walker
-/// initiates — and the middle one escrowed as the COUNTERPARTY of a third player's offer — is
-/// refused "monster is in an active trade" with nothing written.
-///
-/// Survivor of the `begin_encounter (encounter path)` row of
-/// `trading_tests::nh_escrowed_monster_is_refused_by_every_guarded_reducer`, deleted by bt-17
-/// (the pack-1 "party monster in a trade" arm of
+/// each of the trio's monsters (first, middle, last) on the walker's confirmed side of a session
+/// the walker opened — and the middle one on the walker's confirmed side as the PARTNER of a third
+/// player's session — is refused "monster is in an active trade" with nothing written. (The pack-1
+/// "party monster in a trade" arm of
 /// `start_refuses_bad_packs_busy_or_unfit_parties_and_writes_nothing_bt8_2` is shadowed by the
-/// auto-deploy guard).
+/// auto-deploy guard.)
 ///
-/// kills: `reject_if_monster_in_trade` dropped from `start_wild_tactical`; a guard reading only
-/// the initiator chain (the counterparty arm); a guard on one position of the party only.
+/// kills: `reject_if_monster_locked` dropped from `start_wild_tactical`; a guard reading only
+/// the opener index (the partner arm); a guard on one position of the party only.
 #[test]
 fn wild_start_refuses_an_escrowed_party_monster_for_a_deploying_pack_bt17_2() {
     for escrowed in [11u64, 12, 13] {
@@ -2438,20 +2441,19 @@ fn wild_start_refuses_an_escrowed_party_monster_for_a_deploying_pack_bt17_2() {
             routine("monster is in an active trade"),
             |_, w| {
                 w.seed_party(a(), &TRIO);
-                w.offers.seed(&offer(1, a(), b(), vec![escrowed]));
+                w.trade_sessions
+                    .seed(&held_session(700, a(), b(), true, vec![escrowed]));
             },
         );
     }
     assert_start_refused(
-        "pack 2, monster 12 asked for by a third player",
+        "pack 2, monster 12 offered by the walker in a third player's session",
         Some(2),
         routine("monster is in an active trade"),
         |_, w| {
             w.seed_party(a(), &TRIO);
-            w.offers.seed(&TradeOffer {
-                counterparty_monster_ids: vec![12],
-                ..offer(1, c(), a(), Vec::new())
-            });
+            w.trade_sessions
+                .seed(&held_session(700, a(), c(), false, vec![12]));
         },
     );
 }
@@ -2472,8 +2474,8 @@ fn trade_held_start(fx: &Fixture, seed: u64, pack: Option<u8>) -> Result<u64, Wi
     })
 }
 
-/// The trade-session tables `reject_if_monster_locked` reads, registered on top of the tactics
-/// world; returns the primary handle.
+/// The `trade_session` table under every index `reject_if_monster_locked` reads (`world` registers
+/// it too, and registering it again keeps its rows); returns the primary handle.
 pub(crate) fn trade_session_table(fx: &Fixture) -> Handle<'_, crate::schema::TradeSession, u64> {
     use crate::schema::TradeSession;
     let sessions = fx
@@ -2514,51 +2516,15 @@ fn walker_session(walker_opens: bool, confirmed: bool) -> crate::schema::TradeSe
 }
 
 /// A party monster held by a trade refuses the wild start as ROUTINE play with the trade text,
-/// and nothing is written: monster 12 of the walker's trio in an active offer the walker
-/// initiated, in another player's offer naming it on the walker's (counterparty) side, on the
-/// walker's confirmed side of a session it opened, and on the walker's confirmed side of a
-/// session it joined as partner. Each arm runs at a forced pack of two and at the natural pack
-/// of one. The control: the same sessions with the walker's side unconfirmed start the battle.
+/// and nothing is written: monster 12 of the walker's trio on the walker's confirmed side of a
+/// session it opened, and on the walker's confirmed side of a session it joined as partner. Each
+/// arm runs at a forced pack of two and at the natural pack of one. The control: the same
+/// sessions with the walker's side unconfirmed start the battle.
 ///
 /// kills: the trade-held refusal classed as a fault (the grass caller would log it and charge its
-/// limiter); its text changed; the session source left out of the start's trade guard.
+/// limiter); its text changed; either role left out of the start's trade guard.
 #[test]
 fn a_wild_start_refused_for_a_trade_held_party_monster_is_routine_and_writes_nothing_wr261204g_1() {
-    type OfferArm = (&'static str, fn() -> TradeOffer);
-    let offer_arms: [OfferArm; 2] = [
-        ("the walker's own offer lists monster 12", || {
-            offer(1, a(), b(), vec![12])
-        }),
-        (
-            "another player's offer asks the walker for monster 12",
-            || TradeOffer {
-                counterparty_monster_ids: vec![12],
-                ..offer(1, b(), a(), Vec::new())
-            },
-        ),
-    ];
-    for (arm, trade) in offer_arms {
-        for (call, seed, pack) in trade_held_calls() {
-            let fx = fixture();
-            let w = world(&fx);
-            w.join(a(), 1);
-            w.seed_party(a(), &TRIO);
-            w.offers.seed(&trade());
-            let before = w.snapshot();
-            assert_eq!(
-                trade_held_start(&fx, seed, pack),
-                Err(WildStartRefusal::Routine(
-                    "monster is in an active trade".to_string()
-                )),
-                "{arm}, {call}: a routine refusal with the trade text"
-            );
-            assert_eq!(
-                changed(&before, &w.snapshot()),
-                none(),
-                "{arm}, {call}: the refused start writes nothing"
-            );
-        }
-    }
     for (arm, walker_opens) in [
         ("the walker opened the session", true),
         ("the walker is the session's partner", false),
@@ -5498,21 +5464,18 @@ fn start_pvp_tactical_refuses_bad_formats_overlaps_unconscious_sides_and_busy_pl
     );
 }
 
-/// The PvP start refuses a side whose party monster is escrowed in an ACTIVE trade offer — on
-/// EITHER side, whichever chain the offer sits in (the owner as initiator offering it, or as
-/// counterparty asked for it) — with the escrow guard's text and nothing written. The offers name a
-/// third player so neither battle side's other monsters are involved.
-///
-/// Replaces the four 1v1 rows of `trading_tests::nh_escrowed_monster_is_refused_by_every_guarded_reducer`
-/// (`start_battle` party / opponent side, `start_pvp_battle`, `begin_encounter`) deleted by bt-17;
-/// the wild start's own arm is `start_refuses_bad_packs_busy_or_unfit_parties_and_writes_nothing_bt8_2`
+/// The PvP start refuses a side whose party monster is on a trade session side its owner has
+/// CONFIRMED — on EITHER battle side, whether the owner opened the session or joined it as
+/// partner — with the escrow guard's text and nothing written. The sessions are with a third
+/// player so neither battle side's other monsters are involved. The wild start's own arm is
+/// `start_refuses_bad_packs_busy_or_unfit_parties_and_writes_nothing_bt8_2`
 /// ("party monster in a trade").
 ///
-/// kills: the `reject_if_monster_in_trade` call in `load_side_party` dropped (all four arms); the
+/// kills: the `reject_if_monster_locked` call in `load_side_party` dropped (all four arms); the
 /// opponent side's loader skipping the guard (the two opponent arms); a guard that reads only the
-/// initiator chain (the two counterparty arms); a guard run after the first write (the snapshot);
-/// a guard on the LAST party id only (the two trio arms escrow the first); a refusal on ANY active
-/// offer of the owner (the control: offers escrowing only boxed, non-party monsters must admit).
+/// opener index (the two partner arms); a guard run after the first write (the snapshot);
+/// a guard on the LAST party id only (the two trio arms lock the first); a refusal on ANY confirmed
+/// session of the owner (the control: sides listing only boxed, non-party monsters must admit).
 #[test]
 fn pvp_start_refuses_either_sides_party_monster_in_an_active_trade_escrow_bt17_2() {
     let (pa, pb) = (ids(&PAIR), ids(&B_PAIR));
@@ -5524,20 +5487,19 @@ fn pvp_start_refuses_either_sides_party_monster_in_an_active_trade_escrow_bt17_2
         2,
         in_trade,
         |_, w| {
-            w.offers.seed(&offer(1, a(), c(), vec![12]));
+            w.trade_sessions
+                .seed(&held_session(700, a(), c(), true, vec![12]));
         },
     );
     assert_pvp_start_refused(
-        "the challenger's party monster 12 is asked for",
+        "the challenger offers its party monster 12 as the session's partner",
         (a(), &pa),
         (b(), &pb),
         2,
         in_trade,
         |_, w| {
-            w.offers.seed(&TradeOffer {
-                counterparty_monster_ids: vec![12],
-                ..offer(1, c(), a(), Vec::new())
-            });
+            w.trade_sessions
+                .seed(&held_session(700, a(), c(), false, vec![12]));
         },
     );
     assert_pvp_start_refused(
@@ -5547,37 +5509,36 @@ fn pvp_start_refuses_either_sides_party_monster_in_an_active_trade_escrow_bt17_2
         2,
         in_trade,
         |_, w| {
-            w.offers.seed(&offer(1, b(), c(), vec![22]));
+            w.trade_sessions
+                .seed(&held_session(700, b(), c(), true, vec![22]));
         },
     );
     assert_pvp_start_refused(
-        "the opponent's party monster 22 is asked for",
+        "the opponent offers its party monster 22 as the session's partner",
         (a(), &pa),
         (b(), &pb),
         2,
         in_trade,
         |_, w| {
-            w.offers.seed(&TradeOffer {
-                counterparty_monster_ids: vec![22],
-                ..offer(1, c(), b(), Vec::new())
-            });
+            w.trade_sessions
+                .seed(&held_session(700, b(), c(), false, vec![22]));
         },
     );
-    // Trios, the FIRST monster of each side escrowed: a guard on the last id alone admits these.
-    for (label, escrow) in [
+    // Trios, the FIRST monster of each side locked: a guard on the last id alone admits these.
+    for (label, session) in [
         (
             "the challenger's first trio monster 11",
-            offer(1, a(), c(), vec![11]),
+            held_session(700, a(), c(), true, vec![11]),
         ),
         (
             "the opponent's first trio monster 21",
-            offer(1, b(), c(), vec![21]),
+            held_session(700, b(), c(), true, vec![21]),
         ),
     ] {
         let fx = fixture();
         let w = world(&fx);
         pvp_parties(&w, &A_TRIO, &B_TRIO);
-        w.offers.seed(&escrow);
+        w.trade_sessions.seed(&session);
         let before = w.snapshot();
         let got = try_start_pvp(
             &fx,
@@ -5596,19 +5557,21 @@ fn pvp_start_refuses_either_sides_party_monster_in_an_active_trade_escrow_bt17_2
             "{label}: nothing written"
         );
     }
-    // Control: each side holds an active offer escrowing a NON-party (boxed) monster of its own,
+    // Control: each side's confirmed session side lists a NON-party (boxed) monster of its own,
     // so the guard must look at the PARTY ids — the start proceeds.
     let fx = fixture();
     let w = world(&fx);
     pvp_parties(&w, &PAIR, &B_PAIR);
     w.seed_monster(&party_monster(a(), (19, 1, crate::PARTY_SLOT_NONE, 160)));
     w.seed_monster(&party_monster(b(), (29, 1, crate::PARTY_SLOT_NONE, 140)));
-    w.offers.seed(&offer(1, a(), c(), vec![19]));
-    w.offers.seed(&offer(2, b(), c(), vec![29]));
+    w.trade_sessions
+        .seed(&held_session(700, a(), c(), true, vec![19]));
+    w.trade_sessions
+        .seed(&held_session(701, b(), c(), true, vec![29]));
     let got = try_start_pvp(&fx, a(), &pa, b(), &pb, 2, pvp_seed(7), T0);
     assert!(
         got.is_ok(),
-        "an offer escrowing only a non-party monster must not block the start, got {got:?}"
+        "a session side listing only a non-party monster must not block the start, got {got:?}"
     );
 }
 
@@ -12946,31 +12909,6 @@ fn bait_lock_session(
     }
 }
 
-/// An active legacy offer between `a()` and `b()` whose `a()` side lists `qty` of `item_id`:
-/// `a()` initiates it (`walker_initiates`) or is its counterparty. `b()`'s side lists 3 of the
-/// bait: it is never `a()`'s lock.
-fn bait_lock_offer(trade_id: u64, walker_initiates: bool, item_id: u32, qty: u32) -> TradeOffer {
-    use game_core::trading::TradeItem;
-    let walker_items = vec![TradeItem { item_id, qty }];
-    let stranger_items = vec![TradeItem {
-        item_id: LOCKED_BAIT,
-        qty: 3,
-    }];
-    if walker_initiates {
-        TradeOffer {
-            initiator_items: walker_items,
-            counterparty_items: stranger_items,
-            ..offer(trade_id, a(), b(), Vec::new())
-        }
-    } else {
-        TradeOffer {
-            initiator_items: stranger_items,
-            counterparty_items: walker_items,
-            ..offer(trade_id, b(), a(), Vec::new())
-        }
-    }
-}
-
 /// u2's pre-queued Recruit of the wild with the bait.
 fn baited_recruit(live: &Live) -> QueuedAction {
     QueuedAction::Recruit(RecruitAction {
@@ -12980,14 +12918,13 @@ fn baited_recruit(live: &Live) -> QueuedAction {
 }
 
 /// One arm over a fresh live battle: `a()` holds `stack` of the bait split over two inventory
-/// rows (a stranger holds 9 more), the given sessions and offers are seeded, and u2 pre-queues a
-/// Recruit with the bait. `stored`: the plan is stored and only `battle_queue` changes; otherwise
-/// it is refused with [`NO_FREE_BAIT`] and nothing is written.
+/// rows (a stranger holds 9 more), the given sessions are seeded, and u2 pre-queues a Recruit with
+/// the bait. `stored`: the plan is stored and only `battle_queue` changes; otherwise it is refused
+/// with [`NO_FREE_BAIT`] and nothing is written.
 fn assert_bait_submit(
     label: &str,
     stack: u32,
     sessions: &[crate::schema::TradeSession],
-    offers: &[TradeOffer],
     stored: bool,
 ) {
     let fx = fixture();
@@ -13005,9 +12942,6 @@ fn assert_bait_submit(
     for s in sessions {
         session_rows.seed(s);
     }
-    for o in offers {
-        w.offers.seed(o);
-    }
     let held: u32 = w
         .inventory
         .rows()
@@ -13016,8 +12950,8 @@ fn assert_bait_submit(
         .map(|r| r.count)
         .sum();
     assert_eq!(
-        (held, session_rows.rows().len(), w.offers.rows().len()),
-        (stack, sessions.len(), offers.len()),
+        (held, session_rows.rows().len()),
+        (stack, sessions.len()),
         "{label}: PRECONDITION: the walker's stack and every lock row are seeded"
     );
     assert!(
@@ -13054,7 +12988,7 @@ fn assert_bait_submit(
             none(),
             "{label}: the refusal writes nothing"
         );
-        for table in ["battle_queue", "inventory", "trade_offer", "trade_session"] {
+        for table in ["battle_queue", "inventory", "trade_session"] {
             assert_eq!(fx.writes_to(table), 0, "{label}: no write to {table}");
         }
     }
@@ -13072,52 +13006,29 @@ fn the_bait_count_nets_the_walkers_confirmed_session_side_rb155_1() {
             &format!("{role}, stack 5, locked 5"),
             5,
             &[bait_lock_session(710, walker_opens, true, LOCKED_BAIT, 5)],
-            &[],
             false,
         );
         assert_bait_submit(
             &format!("{role}, stack 5, locked 4"),
             5,
             &[bait_lock_session(710, walker_opens, true, LOCKED_BAIT, 4)],
-            &[],
             true,
         );
     }
 }
 
-/// An active legacy offer nets out of the bait count, whether the walker initiated it or is its
-/// counterparty: stack 5 under a lock of 5 has no free bait, under a lock of 4 it has one.
-/// kills: the hook reporting the raw stack; the initiator or the counterparty chain left out; the
-/// other party's offered items counted against the walker.
-#[test]
-fn the_bait_count_nets_the_walkers_legacy_offer_rb155_1() {
-    for (role, walker_initiates) in [("initiator", true), ("counterparty", false)] {
-        assert_bait_submit(
-            &format!("{role}, stack 5, locked 5"),
-            5,
-            &[],
-            &[bait_lock_offer(41, walker_initiates, LOCKED_BAIT, 5)],
-            false,
-        );
-        assert_bait_submit(
-            &format!("{role}, stack 5, locked 4"),
-            5,
-            &[],
-            &[bait_lock_offer(41, walker_initiates, LOCKED_BAIT, 4)],
-            true,
-        );
-    }
-}
-
-/// A confirmed session side (3) and a legacy offer (2) together lock 5: a stack of 5 has no free
-/// bait, a stack of 6 has exactly one.
-/// kills: netting only the sessions (5 − 3 = 2 free) or only the offers (5 − 2 = 3 free).
+/// The walker's confirmed sides of two sessions, one it opened (3) and one it joined (2), together
+/// lock 5: a stack of 5 has no free bait, a stack of 6 has exactly one.
+/// kills: netting only the sessions it opened (5 − 3 = 2 free) or only the ones it joined
+/// (5 − 2 = 3 free); the largest lock taken instead of the sum.
 #[test]
 fn the_bait_count_nets_a_session_and_an_offer_together_rb155_1() {
-    let session = [bait_lock_session(710, true, true, LOCKED_BAIT, 3)];
-    let legacy = [bait_lock_offer(41, true, LOCKED_BAIT, 2)];
-    assert_bait_submit("stack 5, locked 3 + 2", 5, &session, &legacy, false);
-    assert_bait_submit("stack 6, locked 3 + 2", 6, &session, &legacy, true);
+    let sessions = [
+        bait_lock_session(710, true, true, LOCKED_BAIT, 3),
+        bait_lock_session(711, false, true, LOCKED_BAIT, 2),
+    ];
+    assert_bait_submit("stack 5, locked 3 + 2", 5, &sessions, false);
+    assert_bait_submit("stack 6, locked 3 + 2", 6, &sessions, true);
 }
 
 /// An unconfirmed session side and locks on another item leave the whole stack free: a stack of
@@ -13130,43 +13041,44 @@ fn an_unconfirmed_side_or_another_items_lock_leaves_the_bait_free_rb155_1() {
             &format!("{role}, unconfirmed side locking 5 of the bait"),
             5,
             &[bait_lock_session(710, walker_opens, false, LOCKED_BAIT, 5)],
-            &[],
             true,
         );
     }
     assert_bait_submit(
-        "confirmed side and legacy offer locking 5 of another item",
+        "two confirmed sides each locking 5 of another item",
         5,
-        &[bait_lock_session(710, true, true, UNRELATED_ITEM, 5)],
-        &[bait_lock_offer(41, true, UNRELATED_ITEM, 5)],
+        &[
+            bait_lock_session(710, true, true, UNRELATED_ITEM, 5),
+            bait_lock_session(711, false, true, UNRELATED_ITEM, 5),
+        ],
         true,
     );
 }
 
 /// Locks past the stack leave no free bait (never a wrapped count): stack 5 under a confirmed
-/// side of 7, under a legacy offer of 7, and under both (7 + 7).
+/// side of 7 in a session the walker opened, in one it joined, and under both (7 + 7).
 /// kills: a bare `held - locked` (overflows); a wrapping subtraction that reports a huge count.
 #[test]
 fn locks_past_the_stack_leave_no_free_bait_rb155_1() {
     assert_bait_submit(
-        "stack 5, session lock 7",
+        "stack 5, opener side lock 7",
         5,
         &[bait_lock_session(710, true, true, LOCKED_BAIT, 7)],
-        &[],
         false,
     );
     assert_bait_submit(
-        "stack 5, offer lock 7",
-        5,
-        &[],
-        &[bait_lock_offer(41, false, LOCKED_BAIT, 7)],
-        false,
-    );
-    assert_bait_submit(
-        "stack 5, session lock 7 and offer lock 7",
+        "stack 5, partner side lock 7",
         5,
         &[bait_lock_session(710, false, true, LOCKED_BAIT, 7)],
-        &[bait_lock_offer(41, true, LOCKED_BAIT, 7)],
+        false,
+    );
+    assert_bait_submit(
+        "stack 5, partner side lock 7 and opener side lock 7",
+        5,
+        &[
+            bait_lock_session(710, false, true, LOCKED_BAIT, 7),
+            bait_lock_session(711, true, true, LOCKED_BAIT, 7),
+        ],
         false,
     );
 }

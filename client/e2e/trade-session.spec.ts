@@ -49,9 +49,9 @@ import {
 //   - the execute puts each received monster in the receiver's lowest free party slot once the
 //     receiver's own outgoing monsters have left (`arrival_slots`, D4), else Storage;
 //   - set_party_slot(id, 255) (to Storage) is legal, outside an ongoing battle, for any owned
-//     monster not in a LEGACY trade offer (check_party_slot: the box is always legal; no session
-//     guard), and its write seam (`update_monster_synced` → `cancel_sessions_listing`) deletes
-//     every session listing the monster once it is no longer in the party (the auto-cancel, ts-3.6).
+//     monster (check_party_slot: the box is always legal; no trade guard), and its write seam
+//     (`update_monster_synced` → `cancel_sessions_listing`) deletes every session listing the
+//     monster once it is no longer in the party (the auto-cancel, ts-3.6).
 //
 // A FRESH IDENTITY HOLDS THE STARTER KIT (the first join_game grants a starter monster, a wallet
 // of 200, Lure Berry x2 and Antidote x1). So each editor's own coins row reads a balance of 200, A
@@ -59,7 +59,7 @@ import {
 // (from a second session's coins rows): A 200 - 1 = 199, B 200 + 1 = 201, the total 400 kept.
 
 // The `__mrTrade` session functions, exactly as the ts-3 plan's hook contract states them (bigints
-// as decimal strings). The legacy functions the hook keeps are not used here.
+// as decimal strings).
 interface HookOffer {
   monsterIds: string[];
   items: { itemId: number; qty: number }[];
@@ -783,9 +783,9 @@ test.describe
     // -----------------------------------------------------------------------------------------
     // AUTO-CANCEL TRIGGER (ts-3.6): the owner moves its OFFERED monster to Storage from the
     // Monsters screen (V opens it on Party; A on the monster opens its sheet; Move; A). Legal for a
-    // fresh player with ONE party monster: set_party_slot's only trade guard is the LEGACY
-    // trade_offer one, and game-core check_party_slot always admits 255 (no last-party-monster
-    // rule), so no second monster is needed. The write seam then ends the session
+    // fresh player with ONE party monster: set_party_slot has no trade guard, and game-core
+    // check_party_slot always admits 255 (no last-party-monster rule), so no second monster is
+    // needed. The write seam then ends the session
     // (`update_monster_synced` → `cancel_sessions_listing`: party_slot 255 >= PARTY_SIZE makes the
     // monster no longer offerable). The owner's side stays UNCONFIRMED on purpose: the Move needs
     // no escrow exemption. The monster is left in Storage: this is the file's last test and the

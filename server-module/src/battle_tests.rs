@@ -481,7 +481,7 @@ fn is_wild_battle_true_only_for_wild_identity() {
 // THE `battle` ANONYMIZE STEP.
 //
 // WHY `battle` IS THE ONE GENUINE IDENTITY-SWAP CASE: unlike
-// `trade_offer` and `battle_challenge`, terminal `battle` rows demonstrably
+// `trade_session` and `battle_challenge`, terminal `battle` rows demonstrably
 // PERSIST — settle updates the row, it never deletes it, and the GC is lazy — so
 // a surviving opponent's `my_battle` view can still resolve a row naming the
 // deleted party months later.

@@ -1771,26 +1771,26 @@ fn rb128_dismiss_dialogue_refuses_only_a_deletion_gated_caller_and_keeps_its_row
 
 // --- ctx-bound trade escrow wrappers ------------------------------------------
 //
-// Each wrapper reads the owner's offers through the `initiator` index, then the
-// `counterparty` index, and hands that sequence to its pure predicate. The tests
+// Each wrapper reads the owner's trade sessions through the `opener` index, then the
+// `partner` index, and hands that sequence to its pure predicate. The tests
 // below run the shipped wrappers over real rows and compare them with literal
 // values AND with the pure predicate over a hand-listed sequence of the owner's
-// offers. In the four `ts0b_wrapper_*` tests the owner under test is never the
+// sessions. In the four `ts0b_wrapper_*` tests the owner under test is never the
 // context's sender; the `enqueue_move` test runs the reducer as its own caller.
 
 /// The owner under test.
 const TS0B_OWNER: u8 = 0x0A;
-/// The context's sender: party to offers of its own, with different contents.
+/// The context's sender: party to sessions of its own, with different contents.
 const TS0B_SENDER: u8 = 0x5E;
-/// An owner who is party to no offer at all.
+/// An owner who is party to no session at all.
 const TS0B_IDLE: u8 = 0x1D;
-/// An owner whose two offers sum past `u32::MAX` items and `u64::MAX` currency.
+/// An owner whose two confirmed sides sum past `u32::MAX` items and `u64::MAX` currency.
 const TS0B_SATURATED: u8 = 0x2A;
 /// The owner's first trading partner.
 const TS0B_PARTNER_1: u8 = 0xC1;
 /// The owner's second trading partner.
 const TS0B_PARTNER_2: u8 = 0xC2;
-/// One half of a stranger pair: the owner is party to neither side of their offer.
+/// One half of a stranger pair: the owner is party to neither side of their session.
 const TS0B_STRANGER_P: u8 = 0x71;
 /// The other half of the stranger pair.
 const TS0B_STRANGER_Q: u8 = 0x72;
@@ -1799,67 +1799,33 @@ fn ts0b_id(byte: u8) -> spacetimedb::Identity {
     spacetimedb::Identity::from_byte_array([byte; 32])
 }
 
-/// One side of an offer: the party, its monster ids, its `(item_id, qty)` stacks and its
-/// currency.
+/// One confirmed side of a session: the participant, its monster ids, its `(item_id, qty)`
+/// stacks and its currency.
 type Ts0bSide = (spacetimedb::Identity, Vec<u64>, Vec<(u32, u32)>, u64);
 
-/// A `trade_offer` row built from its two sides (no cards, a fixed creation stamp).
-fn ts0b_offer(
-    trade_id: u64,
-    initiator_side: Ts0bSide,
-    counterparty_side: Ts0bSide,
-    status: game_core::TradeStatus,
-) -> crate::schema::TradeOffer {
-    let stacks = |pairs: Vec<(u32, u32)>| -> Vec<game_core::TradeItem> {
-        pairs
-            .into_iter()
-            .map(|(item_id, qty)| game_core::TradeItem { item_id, qty })
-            .collect()
+/// A `trade_session` row whose two sides are both confirmed.
+fn ts0b_session(
+    session_id: u64,
+    opener_side: Ts0bSide,
+    partner_side: Ts0bSide,
+) -> crate::schema::TradeSession {
+    let confirmed = |(who, monster_ids, items, currency): Ts0bSide| -> Ts2Side {
+        (who, monster_ids, items, currency, true)
     };
-    let (initiator, initiator_monster_ids, initiator_items, initiator_currency) = initiator_side;
-    let (counterparty, counterparty_monster_ids, counterparty_items, counterparty_currency) =
-        counterparty_side;
-    crate::schema::TradeOffer {
-        trade_id,
-        initiator,
-        counterparty,
-        initiator_monster_ids,
-        initiator_items: stacks(initiator_items),
-        initiator_currency,
-        counterparty_monster_ids,
-        counterparty_items: stacks(counterparty_items),
-        counterparty_currency,
-        initiator_cards: vec![],
-        counterparty_cards: vec![],
-        status,
-        created_at_ms: 0,
-    }
-}
-
-/// Registers `trade_offer` under its `trade_id` key and BOTH role indexes. It is never
-/// made `.scannable()`, so a wrapper that reaches for a table-wide scan aborts the test
-/// process instead of passing.
-fn ts0b_offer_table(
-    fx: &crate::native_host_tests::Fixture,
-) -> crate::native_host_tests::Handle<'_, crate::schema::TradeOffer, u64> {
-    use crate::schema::TradeOffer;
-    let _ = fx.table::<TradeOffer>("trade_offer", "initiator", |r| r.initiator);
-    let _ = fx.table::<TradeOffer>("trade_offer", "counterparty", |r| r.counterparty);
-    fx.table_keyed::<TradeOffer, u64>("trade_offer", "trade_id", |r| r.trade_id)
+    ts2_session(session_id, confirmed(opener_side), confirmed(partner_side))
 }
 
 /// Seeds every escrow-wrapper row, in this store order (the order an index point scan
-/// yields), and returns them.
+/// yields), and returns them. Every side is confirmed.
 ///
-/// The owner is the initiator of offers 1 and 2 and the counterparty of offers 3 and 4,
-/// interleaved with the sender's offers (10 as initiator, 11 as counterparty), the stranger
-/// pair's offer 20 and the saturated owner's offers (30 as initiator, 31 as counterparty).
-/// Every offer carries nonzero, per-side-distinct items and currency, and item 7 on both
-/// sides; item 9 is a decoy on the owner's side of offers 1 and 3. Monster 102 is in two
-/// of the owner's offers. Monster 999 is in the sender's and the stranger pair's offers
+/// The owner is the opener of sessions 1 and 2 and the partner of sessions 3 and 4,
+/// interleaved with the sender's sessions (10 as opener, 11 as partner), the stranger
+/// pair's session 20 and the saturated owner's sessions (30 as opener, 31 as partner).
+/// Every session carries nonzero, per-side-distinct items and currency, and item 7 on both
+/// sides; item 9 is a decoy on the owner's side of sessions 1 and 3. Monster 102 is on two
+/// of the owner's sides. Monster 999 is in the sender's and the stranger pair's sessions
 /// only, and the stranger pair also carries 105 and 107.
-fn ts0b_seed_offers(fx: &crate::native_host_tests::Fixture) -> Vec<crate::schema::TradeOffer> {
-    use game_core::TradeStatus::{ConfirmedByCounterparty, Pending};
+fn ts0b_seed_sessions(fx: &crate::native_host_tests::Fixture) -> Vec<crate::schema::TradeSession> {
     let owner = ts0b_id(TS0B_OWNER);
     let sender = ts0b_id(TS0B_SENDER);
     let saturated = ts0b_id(TS0B_SATURATED);
@@ -1868,140 +1834,119 @@ fn ts0b_seed_offers(fx: &crate::native_host_tests::Fixture) -> Vec<crate::schema
     let sp = ts0b_id(TS0B_STRANGER_P);
     let sq = ts0b_id(TS0B_STRANGER_Q);
     let rows = vec![
-        ts0b_offer(
+        ts0b_session(
             10,
             (sender, vec![301, 999], vec![(7, 1000)], 10_000),
             (p1, vec![302], vec![(7, 2000)], 20_000),
-            Pending,
         ),
-        ts0b_offer(
+        ts0b_session(
             1,
-            (owner, vec![101, 102], vec![(7, 3), (9, 50)], 5),
-            (p1, vec![201], vec![(7, 40)], 600),
-            Pending,
+            (owner, vec![101, 102, 201], vec![(7, 3), (9, 50)], 5),
+            (p1, vec![211], vec![(7, 40)], 600),
         ),
-        ts0b_offer(
+        ts0b_session(
             20,
             (sp, vec![999, 105, 107], vec![(7, 5000)], 50_000),
             (sq, vec![402], vec![(7, 6000)], 60_000),
-            Pending,
         ),
-        ts0b_offer(
+        ts0b_session(
             3,
-            (p1, vec![205], vec![(7, 80)], 800),
-            (owner, vec![106], vec![(7, 10), (9, 60)], 20),
-            Pending,
+            (p1, vec![215], vec![(7, 80)], 800),
+            (owner, vec![205, 106], vec![(7, 10), (9, 60)], 20),
         ),
-        ts0b_offer(
+        ts0b_session(
             11,
             (p2, vec![303], vec![(7, 3000)], 30_000),
             (sender, vec![304], vec![(7, 4000)], 40_000),
-            ConfirmedByCounterparty,
         ),
-        ts0b_offer(
+        ts0b_session(
             2,
-            (owner, vec![103, 105], vec![(7, 4)], 6),
-            (p2, vec![203, 204], vec![(7, 70), (9, 2)], 700),
-            ConfirmedByCounterparty,
+            (owner, vec![103, 105, 203, 204], vec![(7, 4)], 6),
+            (p2, vec![213, 214], vec![(7, 70), (9, 2)], 700),
         ),
-        ts0b_offer(
+        ts0b_session(
             30,
             (saturated, vec![501], vec![(7, u32::MAX)], u64::MAX),
             (p1, vec![502], vec![(7, 9)], 7),
-            Pending,
         ),
-        ts0b_offer(
+        ts0b_session(
             4,
-            (p2, vec![206, 207], vec![(7, 90), (9, 1)], 900),
-            (owner, vec![102, 107], vec![(7, 30)], 40),
-            ConfirmedByCounterparty,
+            (p2, vec![216, 217], vec![(7, 90), (9, 1)], 900),
+            (owner, vec![206, 207, 102, 107], vec![(7, 30)], 40),
         ),
-        ts0b_offer(
+        ts0b_session(
             31,
             (p2, vec![503], vec![(7, 11)], 13),
             (saturated, vec![504], vec![(7, 5)], 1),
-            ConfirmedByCounterparty,
         ),
     ];
-    let table = ts0b_offer_table(fx);
+    let table = ts2_session_table(fx);
     for row in &rows {
         table.seed(row);
     }
     rows
 }
 
-/// The seeded rows with these trade ids, in the order listed: the hand-written sequence a
-/// wrapper's pure predicate must see.
-fn ts0b_pick<'a>(
-    rows: &'a [crate::schema::TradeOffer],
-    trade_ids: &[u64],
-) -> Vec<&'a crate::schema::TradeOffer> {
-    let mut picked = Vec::new();
-    for id in trade_ids {
-        let row = rows.iter().find(|r| r.trade_id == *id);
-        picked.push(row.expect("ts0b fixture: every hand-listed trade id is seeded"));
+/// What the pure predicate `session_locked_monster_ids` decides about `id` over `sessions`,
+/// as the refusal a wrapper returns.
+fn ts0b_pure_lock(
+    sessions: &[&crate::schema::TradeSession],
+    owner: spacetimedb::Identity,
+    id: u64,
+) -> Result<(), String> {
+    if session_locked_monster_ids(sessions.iter().copied(), owner).contains(&id) {
+        Err("monster is in an active trade".to_string())
+    } else {
+        Ok(())
     }
-    picked
 }
 
-/// `reject_if_monster_locked` refuses a monster in any of the owner's active offers, in
-/// either role and on either side, answers exactly what `reject_if_monster_in_trade`
-/// answers over the owner's offers (initiator role, then counterparty role), and reads
-/// the offers of the owner it is handed, never the context's sender.
+/// `reject_if_monster_locked` refuses a monster on any of the owner's confirmed session
+/// sides, in either role, answers exactly what `session_locked_monster_ids` answers over
+/// the owner's sessions (opener role, then partner role), and reads the sessions of the
+/// owner it is handed, never the context's sender.
 ///
-/// Every refused target sits in the SECOND offer of its role and LAST in its id list:
-/// 105 and 107 on the owner's own side, 204 and 207 on the partner's side. Monster 999
-/// is only in the sender's and the stranger pair's offers. The idle owner is party to no
-/// offer while the table holds offers carrying the ids asked about.
+/// Every refused target sits in the SECOND session of its role: 105 and 207 inside the
+/// owner's id list, 204 and 107 last in it. Monster 999 is only in the sender's and the
+/// stranger pair's sessions. The idle owner is party to no session while the table holds
+/// sessions carrying the ids asked about.
 ///
-/// kills: initiator index only (107 and 207 admitted) · counterparty index only (105 and
-/// 204 admitted) · first offer of a role only (every target admitted) · rows read for
-/// `ctx.sender()` (105 admitted, 999 refused) · a stranger's or table-wide read
-/// (999 and the idle owner refused) · a constant answer · any other error text.
+/// kills: opener index only (107 and 207 admitted) · partner index only (105 and 204
+/// admitted) · first session of a role only (every target admitted) · rows read for
+/// `ctx.sender()` (105 admitted) · a stranger's or table-wide read judged on any side (999
+/// and the idle owner refused) · a constant answer · any other error text.
 #[test]
 fn ts0b_wrapper_reject_if_monster_locked_refuses_a_monster_offered_in_either_role() {
     let fx = crate::native_host_tests::fixture();
-    let rows = ts0b_seed_offers(&fx);
+    let rows = ts0b_seed_sessions(&fx);
     let owner = ts0b_id(TS0B_OWNER);
     let sender = ts0b_id(TS0B_SENDER);
     let idle = ts0b_id(TS0B_IDLE);
-    let owners_offers = ts0b_pick(&rows, &[1, 2, 3, 4]);
+    let owners_sessions = ts2_pick(&rows, &[1, 2, 3, 4]);
     let locked: Result<(), String> = Err("monster is in an active trade".to_string());
 
     let targets = [
-        (
-            105,
-            "initiator role, second offer, the owner's own side, last id",
-        ),
-        (
-            204,
-            "initiator role, second offer, the partner's side, last id",
-        ),
-        (
-            107,
-            "counterparty role, second offer, the owner's own side, last id",
-        ),
-        (
-            207,
-            "counterparty role, second offer, the partner's side, last id",
-        ),
+        (105, "opener role, second session, second id"),
+        (204, "opener role, second session, last id"),
+        (107, "partner role, second session, last id"),
+        (207, "partner role, second session, second id"),
     ];
     for (id, place) in targets {
         let got = fx.run_as(sender, |ctx| reject_if_monster_locked(ctx, owner, id));
         assert_eq!(
             got, locked,
-            "ts-0b.2 FAIL: monster {id} is in one of the owner's active offers ({place}), so \
+            "ts-0b.2 FAIL: monster {id} is on one of the owner's confirmed sides ({place}), so \
              `reject_if_monster_locked` must refuse it with exactly {locked:?}; it returned \
              {got:?}. An `Ok` means the wrapper skipped that role's index, stopped at the first \
-             offer of the role, or read the offers of `ctx.sender()` instead of the owner it \
-             was handed."
+             session of the role, or read the sessions of `ctx.sender()` instead of the owner \
+             it was handed."
         );
-        let pure = reject_if_monster_in_trade(owners_offers.iter().copied(), id);
+        let pure = ts0b_pure_lock(&owners_sessions, owner, id);
         assert_eq!(
             got, pure,
             "ts-0b.2 FAIL: for monster {id} the wrapper returned {got:?} while the pure \
-             predicate over the owner's offers (initiator role, then counterparty role) \
-             returns {pure:?}; the wrapper must hand its predicate exactly those rows."
+             predicate over the owner's sessions (opener role, then partner role) returns \
+             {pure:?}; the wrapper must hand its predicate exactly those rows."
         );
     }
 
@@ -2009,123 +1954,121 @@ fn ts0b_wrapper_reject_if_monster_locked_refuses_a_monster_offered_in_either_rol
     assert_eq!(
         got,
         Ok(()),
-        "ts-0b.2 FAIL: monster 999 is in none of the owner's offers (only in the sender's and \
+        "ts-0b.2 FAIL: monster 999 is in none of the owner's sessions (only in the sender's and \
          the stranger pair's), so it must be admitted; it returned {got:?}. A refusal means \
-         the wrapper read the sender's offers or rows the owner is not party to."
+         the wrapper read the sender's sessions or rows the owner is not party to."
     );
-    let pure = reject_if_monster_in_trade(owners_offers.iter().copied(), 999);
+    let pure = ts0b_pure_lock(&owners_sessions, owner, 999);
     assert_eq!(
         got, pure,
         "ts-0b.2 FAIL: for monster 999 the wrapper returned {got:?} while the pure predicate \
-         over the owner's offers returns {pure:?}."
+         over the owner's sessions returns {pure:?}."
     );
 
-    let none = ts0b_pick(&rows, &[]);
+    let none = ts2_pick(&rows, &[]);
     for id in [105, 999] {
         let got = fx.run_as(sender, |ctx| reject_if_monster_locked(ctx, idle, id));
         assert_eq!(
             got,
             Ok(()),
-            "ts-0b.2 FAIL: the idle owner is party to no offer, so monster {id} must be admitted \
-             for them; it returned {got:?}. A refusal means the wrapper read offers the owner \
-             is not party to (the table, the sender's or the stranger pair's)."
+            "ts-0b.2 FAIL: the idle owner is party to no session, so monster {id} must be \
+             admitted for them; it returned {got:?}. A refusal means the wrapper read sessions \
+             the owner is not party to (the table, the sender's or the stranger pair's)."
         );
-        let pure = reject_if_monster_in_trade(none.iter().copied(), id);
+        let pure = ts0b_pure_lock(&none, idle, id);
         assert_eq!(
             got, pure,
             "ts-0b.2 FAIL: for the idle owner and monster {id} the wrapper returned {got:?} \
-             while the pure predicate over no offers returns {pure:?}."
+             while the pure predicate over no sessions returns {pure:?}."
         );
     }
 }
 
-/// `escrowed_item_qty_of` sums the owner's OWN side of every offer in both roles for the
-/// asked item, exactly as `escrowed_item_qty` does over the owner's offers with the same
-/// owner, and saturates at `u32::MAX`.
+/// `escrowed_item_qty_of` sums the owner's OWN confirmed side of every session in both roles
+/// for the asked item, exactly as `session_locked_item_qty` does over the owner's sessions
+/// with the same owner, and saturates at `u32::MAX`.
 ///
-/// Item 7 for the owner: 3 + 4 (initiator side of offers 1 and 2) + 10 + 30 (counterparty
-/// side of offers 3 and 4) = 47. Decoy item 9: 50 + 60 = 110. The idle owner: 0. The
+/// Item 7 for the owner: 3 + 4 (opener side of sessions 1 and 2) + 10 + 30 (partner side of
+/// sessions 3 and 4) = 47. Decoy item 9: 50 + 60 = 110. The idle owner: 0. The
 /// saturated owner: `u32::MAX` + 5, saturating to `u32::MAX`.
 ///
-/// kills: initiator index only (7) · counterparty index only (40) · the initiator side
-/// read when the owner is the counterparty (177) · the predicate handed `ctx.sender()` as
-/// its owner (150) · rows keyed on `ctx.sender()` · the item id ignored (157 for both) ·
-/// a stranger's or table-wide read (the idle owner) · a constant · a wrapping or
+/// kills: opener index only (7) · partner index only (40) · the opener side read when the
+/// owner is the partner (177) · the predicate handed `ctx.sender()` as its owner (0) · rows
+/// keyed on `ctx.sender()` · the item id ignored (157 for both) · a constant · a wrapping or
 /// panicking add (the saturated owner).
 #[test]
 fn ts0b_wrapper_escrowed_item_qty_of_sums_the_owners_side_across_both_roles() {
     let fx = crate::native_host_tests::fixture();
-    let rows = ts0b_seed_offers(&fx);
+    let rows = ts0b_seed_sessions(&fx);
     let owner = ts0b_id(TS0B_OWNER);
     let sender = ts0b_id(TS0B_SENDER);
     let idle = ts0b_id(TS0B_IDLE);
     let saturated = ts0b_id(TS0B_SATURATED);
-    let owners_offers = ts0b_pick(&rows, &[1, 2, 3, 4]);
+    let owners_sessions = ts2_pick(&rows, &[1, 2, 3, 4]);
 
     for (item_id, want) in [(7, 47), (9, 110)] {
         let got = fx.run_as(sender, |ctx| escrowed_item_qty_of(ctx, owner, item_id));
         assert_eq!(
             got, want,
             "ts-0b.2 FAIL: the owner's escrowed quantity of item {item_id} must be {want} (the \
-             owner's own side of offers 1 and 2 as initiator plus 3 and 4 as counterparty); it \
+             owner's own side of sessions 1 and 2 as opener plus 3 and 4 as partner); it \
              returned {got}. 7 / 40 is one role's index only, 177 the wrong side when the \
-             owner is the counterparty, 150 the predicate keyed on the sender, 157 the item id \
+             owner is the partner, 0 the predicate keyed on the sender, 157 the item id \
              ignored."
         );
-        let pure = escrowed_item_qty(owners_offers.iter().copied(), owner, item_id);
+        let pure = session_locked_item_qty(owners_sessions.iter().copied(), owner, item_id);
         assert_eq!(
             got, pure,
             "ts-0b.2 FAIL: for item {item_id} the wrapper returned {got} while the pure \
-             predicate over the owner's offers, with the same owner, returns {pure}."
+             predicate over the owner's sessions, with the same owner, returns {pure}."
         );
     }
 
     let got = fx.run_as(sender, |ctx| escrowed_item_qty_of(ctx, idle, 7));
     assert_eq!(
         got, 0,
-        "ts-0b.2 FAIL: the idle owner is party to no offer, so nothing of item 7 is escrowed \
-         for them; it returned {got}, which is a read of offers the owner is not party to."
+        "ts-0b.2 FAIL: the idle owner is party to no session, so nothing of item 7 is escrowed \
+         for them; it returned {got}, which is a read of sessions the owner is not party to."
     );
-    let none = ts0b_pick(&rows, &[]);
-    let pure = escrowed_item_qty(none.iter().copied(), idle, 7);
+    let none = ts2_pick(&rows, &[]);
+    let pure = session_locked_item_qty(none.iter().copied(), idle, 7);
     assert_eq!(
         got, pure,
         "ts-0b.2 FAIL: for the idle owner the wrapper returned {got} while the pure predicate \
-         over no offers returns {pure}."
+         over no sessions returns {pure}."
     );
 
     let got = fx.run_as(sender, |ctx| escrowed_item_qty_of(ctx, saturated, 7));
     assert_eq!(
         got,
         u32::MAX,
-        "ts-0b.2 FAIL: the saturated owner's two offers hold u32::MAX and 5 of item 7, which \
+        "ts-0b.2 FAIL: the saturated owner's two sides hold u32::MAX and 5 of item 7, which \
          must saturate to u32::MAX; it returned {got}."
     );
-    let saturated_offers = ts0b_pick(&rows, &[30, 31]);
-    let pure = escrowed_item_qty(saturated_offers.iter().copied(), saturated, 7);
+    let saturated_sessions = ts2_pick(&rows, &[30, 31]);
+    let pure = session_locked_item_qty(saturated_sessions.iter().copied(), saturated, 7);
     assert_eq!(
         got, pure,
         "ts-0b.2 FAIL: for the saturated owner the wrapper returned {got} while the pure \
-         predicate over that owner's offers returns {pure}."
+         predicate over that owner's sessions returns {pure}."
     );
 }
 
-/// `escrowed_currency_of` sums the owner's OWN side of every offer in both roles, exactly as
-/// `escrowed_currency_amount` does over the owner's offers with the same owner, and
-/// saturates at `u64::MAX`.
+/// `escrowed_currency_of` sums the owner's OWN confirmed side of every session in both roles,
+/// exactly as `session_locked_currency` does over the owner's sessions with the same owner,
+/// and saturates at `u64::MAX`.
 ///
-/// The owner: 5 + 6 (initiator side of offers 1 and 2) + 20 + 40 (counterparty side of
-/// offers 3 and 4) = 71. The idle owner: 0. The saturated owner: `u64::MAX` + 1,
-/// saturating to `u64::MAX`.
+/// The owner: 5 + 6 (opener side of sessions 1 and 2) + 20 + 40 (partner side of sessions 3
+/// and 4) = 71. The idle owner: 0. The saturated owner: `u64::MAX` + 1, saturating to
+/// `u64::MAX`.
 ///
-/// kills: initiator index only (11) · counterparty index only (60) · the initiator side
-/// read when the owner is the counterparty (1711) · the predicate handed `ctx.sender()`
-/// as its owner (1360) · rows keyed on `ctx.sender()` · a stranger's or table-wide read
-/// (the idle owner) · a constant · a wrapping or panicking add (the saturated owner).
+/// kills: opener index only (11) · partner index only (60) · the opener side read when the
+/// owner is the partner (1711) · the predicate handed `ctx.sender()` as its owner (0) · rows
+/// keyed on `ctx.sender()` · a constant · a wrapping or panicking add (the saturated owner).
 #[test]
 fn ts0b_wrapper_escrowed_currency_of_sums_the_owners_side_across_both_roles() {
     let fx = crate::native_host_tests::fixture();
-    let rows = ts0b_seed_offers(&fx);
+    let rows = ts0b_seed_sessions(&fx);
     let owner = ts0b_id(TS0B_OWNER);
     let sender = ts0b_id(TS0B_SENDER);
     let idle = ts0b_id(TS0B_IDLE);
@@ -2135,99 +2078,98 @@ fn ts0b_wrapper_escrowed_currency_of_sums_the_owners_side_across_both_roles() {
     assert_eq!(
         got, 71,
         "ts-0b.2 FAIL: the owner's escrowed currency must be 71 (the owner's own side of \
-         offers 1 and 2 as initiator plus 3 and 4 as counterparty); it returned {got}. 11 / \
-         60 is one role's index only, 1711 the wrong side when the owner is the counterparty, \
-         1360 the predicate keyed on the sender."
+         sessions 1 and 2 as opener plus 3 and 4 as partner); it returned {got}. 11 / \
+         60 is one role's index only, 1711 the wrong side when the owner is the partner, \
+         0 the predicate keyed on the sender."
     );
-    let owners_offers = ts0b_pick(&rows, &[1, 2, 3, 4]);
-    let pure = escrowed_currency_amount(owners_offers.iter().copied(), owner);
+    let owners_sessions = ts2_pick(&rows, &[1, 2, 3, 4]);
+    let pure = session_locked_currency(owners_sessions.iter().copied(), owner);
     assert_eq!(
         got, pure,
         "ts-0b.2 FAIL: the wrapper returned {got} while the pure predicate over the owner's \
-         offers, with the same owner, returns {pure}."
+         sessions, with the same owner, returns {pure}."
     );
 
     let got = fx.run_as(sender, |ctx| escrowed_currency_of(ctx, idle));
     assert_eq!(
         got, 0,
-        "ts-0b.2 FAIL: the idle owner is party to no offer, so no currency is escrowed for \
-         them; it returned {got}, which is a read of offers the owner is not party to."
+        "ts-0b.2 FAIL: the idle owner is party to no session, so no currency is escrowed for \
+         them; it returned {got}, which is a read of sessions the owner is not party to."
     );
-    let none = ts0b_pick(&rows, &[]);
-    let pure = escrowed_currency_amount(none.iter().copied(), idle);
+    let none = ts2_pick(&rows, &[]);
+    let pure = session_locked_currency(none.iter().copied(), idle);
     assert_eq!(
         got, pure,
         "ts-0b.2 FAIL: for the idle owner the wrapper returned {got} while the pure predicate \
-         over no offers returns {pure}."
+         over no sessions returns {pure}."
     );
 
     let got = fx.run_as(sender, |ctx| escrowed_currency_of(ctx, saturated));
     assert_eq!(
         got,
         u64::MAX,
-        "ts-0b.2 FAIL: the saturated owner's two offers hold u64::MAX and 1 of currency, which \
+        "ts-0b.2 FAIL: the saturated owner's two sides hold u64::MAX and 1 of currency, which \
          must saturate to u64::MAX; it returned {got}."
     );
-    let saturated_offers = ts0b_pick(&rows, &[30, 31]);
-    let pure = escrowed_currency_amount(saturated_offers.iter().copied(), saturated);
+    let saturated_sessions = ts2_pick(&rows, &[30, 31]);
+    let pure = session_locked_currency(saturated_sessions.iter().copied(), saturated);
     assert_eq!(
         got, pure,
         "ts-0b.2 FAIL: for the saturated owner the wrapper returned {got} while the pure \
-         predicate over that owner's offers returns {pure}."
+         predicate over that owner's sessions returns {pure}."
     );
 }
 
-/// `escrowed_monster_ids_of` lists, for every offer of the owner (initiator role first,
-/// then counterparty role, each in store order), the initiator's monster ids then the
-/// counterparty's, duplicates kept and nothing sorted, exactly as `escrowed_monster_ids`
-/// does over the owner's offers.
+/// `escrowed_monster_ids_of` lists the monster ids of the owner's own confirmed side of every
+/// session (opener role first, then partner role, each in store order), duplicates kept and
+/// nothing sorted, exactly as `session_locked_monster_ids` does over the owner's sessions.
 ///
-/// kills: one side's ids only · one role's index only · counterparty role read first ·
-/// de-duplication (102 is in offers 1 and 4) · sorting · rows keyed on `ctx.sender()` ·
-/// a stranger's or table-wide read (the idle owner) · a constant.
+/// kills: the other side's ids (211, 213, 214, 215, 216, 217) · one role's index only ·
+/// partner role read first · de-duplication (102 is in sessions 1 and 4) · sorting · rows
+/// keyed on `ctx.sender()` · a constant.
 #[test]
 fn ts0b_wrapper_escrowed_monster_ids_of_lists_every_monster_in_the_owners_offers() {
     let fx = crate::native_host_tests::fixture();
-    let rows = ts0b_seed_offers(&fx);
+    let rows = ts0b_seed_sessions(&fx);
     let owner = ts0b_id(TS0B_OWNER);
     let sender = ts0b_id(TS0B_SENDER);
     let idle = ts0b_id(TS0B_IDLE);
 
     let got = fx.run_as(sender, |ctx| escrowed_monster_ids_of(ctx, owner));
-    // Offer 1 (101 102 | 201), offer 2 (103 105 | 203 204), offer 3 (205 | 106), offer 4
-    // (206 207 | 102 107): initiator's ids, then counterparty's.
+    // The owner's side of session 1 (101 102 201), session 2 (103 105 203 204), session 3
+    // (205 106), session 4 (206 207 102 107).
     let want: Vec<u64> = vec![
         101, 102, 201, 103, 105, 203, 204, 205, 106, 206, 207, 102, 107,
     ];
     assert_eq!(
         got, want,
-        "ts-0b.2 FAIL: the owner's escrowed monster ids must be both sides of offers 1 and 2 \
-         (owner initiator) then of offers 3 and 4 (owner counterparty), in that order, with \
-         102 listed twice; it returned {got:?}. A shorter list is one side or one role only; \
+        "ts-0b.2 FAIL: the owner's escrowed monster ids must be its own side of sessions 1 and \
+         2 (owner opener) then of sessions 3 and 4 (owner partner), in that order, with \
+         102 listed twice; it returned {got:?}. A shorter list is one role only; \
          a reordered one is the roles read the other way round or a sort; a missing second \
          102 is de-duplication."
     );
-    let owners_offers = ts0b_pick(&rows, &[1, 2, 3, 4]);
-    let pure = escrowed_monster_ids(owners_offers.iter().copied());
+    let owners_sessions = ts2_pick(&rows, &[1, 2, 3, 4]);
+    let pure = session_locked_monster_ids(owners_sessions.iter().copied(), owner);
     assert_eq!(
         got, pure,
         "ts-0b.2 FAIL: the wrapper returned {got:?} while the pure predicate over the owner's \
-         offers returns {pure:?}."
+         sessions returns {pure:?}."
     );
 
     let got = fx.run_as(sender, |ctx| escrowed_monster_ids_of(ctx, idle));
     assert_eq!(
         got,
         Vec::<u64>::new(),
-        "ts-0b.2 FAIL: the idle owner is party to no offer, so no monster is escrowed for \
-         them; it returned {got:?}, which is a read of offers the owner is not party to."
+        "ts-0b.2 FAIL: the idle owner is party to no session, so no monster is escrowed for \
+         them; it returned {got:?}, which is a read of sessions the owner is not party to."
     );
-    let none = ts0b_pick(&rows, &[]);
-    let pure = escrowed_monster_ids(none.iter().copied());
+    let none = ts2_pick(&rows, &[]);
+    let pure = session_locked_monster_ids(none.iter().copied(), idle);
     assert_eq!(
         got, pure,
         "ts-0b.2 FAIL: for the idle owner the wrapper returned {got:?} while the pure \
-         predicate over no offers returns {pure:?}."
+         predicate over no sessions returns {pure:?}."
     );
 }
 
@@ -2282,7 +2224,7 @@ fn ts0b_boxed_monster(monster_id: u64, owner: spacetimedb::Identity) -> crate::s
 }
 
 /// With inputs applied at accept, `enqueue_move` for a joined caller with NO party monster
-/// and its private walk state seeded applies the move and asks the host for no `trade_offer`
+/// and its private walk state seeded applies the move and asks the host for no `trade_session`
 /// index and no `character` row. Positive control after the move: a direct
 /// `escrowed_monster_ids_of` call makes both role-index names appear in the recorder.
 #[test]
@@ -2359,11 +2301,10 @@ fn enqueue_move_without_a_party_reads_no_trade_offer_index_wr261204_x3() {
         encounter_hint: None,
     });
     monsters.seed(&ts0b_boxed_monster(61, me));
-    ts0b_offer_table(&fx).seed(&ts0b_offer(
+    ts2_session_table(&fx).seed(&ts0b_session(
         1,
-        (me, vec![61], vec![(7, 1)], 1),
-        (ts0b_id(TS0B_PARTNER_1), vec![62], vec![(7, 2)], 2),
-        game_core::TradeStatus::Pending,
+        (me, vec![61, 62], vec![(7, 1)], 1),
+        (ts0b_id(TS0B_PARTNER_1), vec![63], vec![(7, 2)], 2),
     ));
 
     let moved = fx.run_as(me, |ctx| {
@@ -2407,23 +2348,23 @@ fn enqueue_move_without_a_party_reads_no_trade_offer_index_wr261204_x3() {
     );
     let trade_reads: Vec<&String> = after_move
         .iter()
-        .filter(|name| name.starts_with("trade_offer_"))
+        .filter(|name| name.starts_with("trade_session_"))
         .collect();
     assert!(
         trade_reads.is_empty(),
-        "a caller with no party monster asks for no trade-offer index: {trade_reads:?}"
+        "a caller with no party monster asks for no trade-session index: {trade_reads:?}"
     );
 
     let escrowed = escrowed_monster_ids_of(&fx.ctx(), me);
     assert_eq!(
         escrowed,
         vec![61, 62],
-        "positive control: the caller's one active offer escrows monsters 61 and 62"
+        "positive control: the caller's one confirmed side escrows monsters 61 and 62"
     );
     let after_read = fx.requested_indexes();
     for name in [
-        "trade_offer_initiator_idx_btree",
-        "trade_offer_counterparty_idx_btree",
+        "trade_session_opener_idx_btree",
+        "trade_session_partner_idx_btree",
     ] {
         assert!(
             after_read.iter().any(|n| n.as_str() == name),
@@ -2439,13 +2380,14 @@ fn enqueue_move_without_a_party_reads_no_trade_offer_index_wr261204_x3() {
 // side is confirmed. Exclusivity (`session_lists_monster`) is wider: a monster
 // listed on either side of any session, confirmed or not, is taken. The pure
 // predicates are judged over hand-built rows; the four context wrappers and
-// `sessions_of` over real `trade_session` rows seeded in both roles beside
-// legacy `trade_offer` rows. Every amount is distinct per side and per session,
-// so a dropped session, a swapped side or a read of the wrong flag lands on a
-// different number than the expected one.
+// `sessions_of` over real `trade_session` rows seeded in both roles. Every
+// amount is distinct per side and per session, so a dropped session, a swapped
+// side or a read of the wrong flag lands on a different number than the
+// expected one.
 
 /// The owner under test: opener of sessions 1 (confirmed) and 2 (unconfirmed),
-/// partner of sessions 3 (confirmed) and 4 (unconfirmed), initiator of legacy offer 50.
+/// partner of sessions 3 (confirmed) and 4 (unconfirmed), opener of the large confirmed
+/// session 50.
 const TS2_OWNER: u8 = 0x3A;
 /// The context's sender: opener of confirmed session 10 with `TS2_Q1`.
 const TS2_SENDER: u8 = 0x3B;
@@ -2453,15 +2395,15 @@ const TS2_SENDER: u8 = 0x3B;
 const TS2_P1: u8 = 0x3C;
 /// The owner's partner in sessions 2 (confirmed) and 4 (confirmed opener).
 const TS2_P2: u8 = 0x3D;
-/// Party to both legacy offers and the unconfirmed partner of session 30.
+/// Confirmed partner of session 50 and opener of session 51, unconfirmed partner of session 30.
 const TS2_P3: u8 = 0x3E;
 /// Party to the stranger session 20 and to the sender's session 10.
 const TS2_Q1: u8 = 0x3F;
 /// The other half of the stranger session 20.
 const TS2_Q2: u8 = 0x40;
-/// Party to no session and no offer.
+/// Party to no session.
 const TS2_IDLE: u8 = 0x41;
-/// Holds a legacy lock just under each type's maximum plus a confirmed session.
+/// Holds one confirmed side just under each type's maximum (session 51) plus another (30).
 const TS2_SAT: u8 = 0x42;
 
 /// One session side: the participant, its monster ids, its `(item_id, qty)` stacks, its
@@ -2841,43 +2783,53 @@ fn ts2_session_table(
     fx.table_keyed::<TradeSession, u64>("trade_session", "session_id", |r| r.session_id)
 }
 
-/// Seeds every `ts2_sessions` row plus two legacy offers: offer 50 (the owner initiator:
-/// 501, item 7 x100000, 7000000 coins; P3 counterparty: 502, item 7 x2, 3 coins) and offer
-/// 51 (P3 initiator: 503, item 7 x9, 9 coins; the saturated owner counterparty: 504, item 7
-/// x(u32::MAX - 1), u64::MAX - 1 coins).
-fn ts2_seed_wrapper_world(fx: &crate::native_host_tests::Fixture) {
-    use game_core::TradeStatus::{ConfirmedByCounterparty, Pending};
+/// Seeds every `ts2_sessions` row.
+fn ts2_seed_sessions(
+    fx: &crate::native_host_tests::Fixture,
+) -> crate::native_host_tests::Handle<'_, crate::schema::TradeSession, u64> {
     let sessions = ts2_session_table(fx);
     for row in &ts2_sessions() {
         sessions.seed(row);
     }
+    sessions
+}
+
+/// Seeds every `ts2_sessions` row plus two sessions with both sides confirmed: session 50 (the
+/// owner opener: 501 502, item 7 x100000, 7000000 coins; P3 partner: 511, item 7 x2, 3 coins)
+/// and session 51 (P3 opener: 512, item 7 x9, 9 coins; the saturated owner partner: 503 504,
+/// item 7 x(u32::MAX - 1), u64::MAX - 1 coins).
+fn ts2_seed_wrapper_world(fx: &crate::native_host_tests::Fixture) {
+    let sessions = ts2_seed_sessions(fx);
     let owner = ts0b_id(TS2_OWNER);
     let p3 = ts0b_id(TS2_P3);
     let sat = ts0b_id(TS2_SAT);
-    let offers = ts0b_offer_table(fx);
-    offers.seed(&ts0b_offer(
+    sessions.seed(&ts2_session(
         50,
-        (owner, vec![501], vec![(7, 100_000)], 7_000_000),
-        (p3, vec![502], vec![(7, 2)], 3),
-        Pending,
+        (owner, vec![501, 502], vec![(7, 100_000)], 7_000_000, true),
+        (p3, vec![511], vec![(7, 2)], 3, true),
     ));
-    offers.seed(&ts0b_offer(
+    sessions.seed(&ts2_session(
         51,
-        (p3, vec![503], vec![(7, 9)], 9),
-        (sat, vec![504], vec![(7, u32::MAX - 1)], u64::MAX - 1),
-        ConfirmedByCounterparty,
+        (p3, vec![512], vec![(7, 9)], 9, true),
+        (
+            sat,
+            vec![503, 504],
+            vec![(7, u32::MAX - 1)],
+            u64::MAX - 1,
+            true,
+        ),
     ));
 }
 
-/// `reject_if_monster_locked` refuses, with the legacy message, a monster on the asked
-/// owner's CONFIRMED session side in either role, admits one on the owner's unconfirmed
-/// side and one on the other participant's side, and still refuses a legacy offer's monster.
+/// `reject_if_monster_locked` refuses, with the trade-lock message, a monster on the asked
+/// owner's CONFIRMED session side in either role, and admits one on the owner's unconfirmed
+/// side and one on the other participant's side.
 ///
 /// kills: sessions not consulted (101 admitted) · one role only (101 or 107 admitted) ·
-/// the confirmed flag ignored (103, 108 refused) · the other side's flag or ids read (201,
-/// 203, 205, 206 refused for the owner; 201 admitted for P1) · the sender's sessions read
-/// (301 refused) · a table-wide read (901, the idle owner) · the legacy arm dropped (501) ·
-/// any other error text.
+/// the first session of a role only (501, 502 admitted) · the confirmed flag ignored (103, 108
+/// refused) · the other side's flag or ids read (201, 203, 205, 206 refused for the owner; 201
+/// admitted for P1) · the sender's sessions read (301 refused) · a table-wide read (901, the
+/// idle owner) · any other error text.
 #[test]
 fn ts2_lock_at_confirm_reject_if_monster_locked_refuses_only_a_confirmed_sides_monster() {
     let fx = crate::native_host_tests::fixture();
@@ -2916,8 +2868,16 @@ fn ts2_lock_at_confirm_reject_if_monster_locked_refuses_only_a_confirmed_sides_m
             601,
             "the saturated owner's confirmed opener side of session 30",
         ),
-        (owner, 501, "the owner's own side of legacy offer 50"),
-        (owner, 502, "the other side of the owner's legacy offer 50"),
+        (
+            owner,
+            501,
+            "the owner's confirmed opener side of session 50",
+        ),
+        (
+            owner,
+            502,
+            "the owner's confirmed opener side of session 50, last id",
+        ),
     ];
     for (who, id, place) in refused {
         let got = fx.run_as(sender, |ctx| reject_if_monster_locked(ctx, who, id));
@@ -2965,7 +2925,7 @@ fn ts2_lock_at_confirm_reject_if_monster_locked_refuses_only_a_confirmed_sides_m
             "the sender's confirmed session 10, which the owner is not in",
         ),
         (owner, 901, "the stranger session 20"),
-        (owner, 999, "no session and no offer"),
+        (owner, 999, "no session"),
         (p1, 205, "P1's own UNCONFIRMED opener side of session 3"),
         (
             p1,
@@ -2986,10 +2946,10 @@ fn ts2_lock_at_confirm_reject_if_monster_locked_refuses_only_a_confirmed_sides_m
     }
 }
 
-/// `escrowed_item_qty_of` is the legacy escrow plus `owner`'s confirmed session sides.
+/// `escrowed_item_qty_of` is the sum of `owner`'s confirmed session sides.
 ///
-/// The owner, item 7: 100000 (legacy offer 50) + 3 + 10 = 100013; item 9: 50 + 60 = 110;
-/// item 8: 0. P1: 40. P2: 2090. P3: 2 + 9 = 11 from the legacy offers, its unconfirmed side
+/// The owner, item 7: 100000 (session 50) + 3 + 10 = 100013; item 9: 50 + 60 = 110;
+/// item 8: 0. P1: 40. P2: 2090. P3: 2 + 9 = 11 from sessions 50 and 51, its unconfirmed side
 /// of session 30 adds nothing. The sender: 700000. The saturated owner: u32::MAX - 1 + 5,
 /// saturating to u32::MAX. The idle owner: 0.
 #[test]
@@ -3002,9 +2962,9 @@ fn ts2_lock_at_confirm_escrowed_item_qty_of_adds_the_owners_confirmed_session_si
             TS2_OWNER,
             7u32,
             100_013u32,
-            "legacy 100000 + confirmed sides 3 + 10",
+            "confirmed sides 100000 + 3 + 10",
         ),
-        (TS2_OWNER, 9, 110, "confirmed sides 50 + 60, no legacy"),
+        (TS2_OWNER, 9, 110, "confirmed sides 50 + 60"),
         (TS2_OWNER, 8, 0, "item 8 is listed nowhere"),
         (TS2_P1, 7, 40, "P1's confirmed side of session 1 only"),
         (TS2_P2, 7, 2_090, "P2's two confirmed sides"),
@@ -3012,7 +2972,7 @@ fn ts2_lock_at_confirm_escrowed_item_qty_of_adds_the_owners_confirmed_session_si
             TS2_P3,
             7,
             11,
-            "legacy 2 + 9; the unconfirmed side of session 30 adds nothing",
+            "confirmed sides 2 + 9; the unconfirmed side of session 30 adds nothing",
         ),
         (
             TS2_SENDER,
@@ -3024,7 +2984,7 @@ fn ts2_lock_at_confirm_escrowed_item_qty_of_adds_the_owners_confirmed_session_si
             TS2_SAT,
             7,
             u32::MAX,
-            "legacy u32::MAX - 1 + confirmed 5, saturating",
+            "confirmed sides u32::MAX - 1 + 5, saturating",
         ),
         (TS2_IDLE, 7, 0, "the idle owner is in nothing"),
     ];
@@ -3039,7 +2999,7 @@ fn ts2_lock_at_confirm_escrowed_item_qty_of_adds_the_owners_confirmed_session_si
     }
 }
 
-/// `escrowed_currency_of` is the legacy escrow plus `owner`'s confirmed session sides.
+/// `escrowed_currency_of` is the sum of `owner`'s confirmed session sides.
 ///
 /// The owner: 7000000 + 5 + 20 = 7000025. P1: 600. P2: 200900. P3: 3 + 9 = 12. The
 /// saturated owner: u64::MAX - 1 + 5, saturating to u64::MAX. The idle owner: 0.
@@ -3049,22 +3009,18 @@ fn ts2_lock_at_confirm_escrowed_currency_of_adds_the_owners_confirmed_session_si
     ts2_seed_wrapper_world(&fx);
     let sender = ts0b_id(TS2_SENDER);
     let cases = [
-        (
-            TS2_OWNER,
-            7_000_025u64,
-            "legacy 7000000 + confirmed sides 5 + 20",
-        ),
+        (TS2_OWNER, 7_000_025u64, "confirmed sides 7000000 + 5 + 20"),
         (TS2_P1, 600, "P1's confirmed side of session 1 only"),
         (TS2_P2, 200_900, "P2's two confirmed sides"),
         (
             TS2_P3,
             12,
-            "legacy 3 + 9; the unconfirmed side of session 30 adds nothing",
+            "confirmed sides 3 + 9; the unconfirmed side of session 30 adds nothing",
         ),
         (
             TS2_SAT,
             u64::MAX,
-            "legacy u64::MAX - 1 + confirmed 5, saturating",
+            "confirmed sides u64::MAX - 1 + 5, saturating",
         ),
         (TS2_IDLE, 0, "the idle owner is in nothing"),
     ];
@@ -3079,8 +3035,8 @@ fn ts2_lock_at_confirm_escrowed_currency_of_adds_the_owners_confirmed_session_si
     }
 }
 
-/// `escrowed_monster_ids_of` is the legacy ids (both sides of each active offer) plus the
-/// ids of `owner`'s confirmed session sides; an unconfirmed side contributes none.
+/// `escrowed_monster_ids_of` is the ids of `owner`'s confirmed session sides; an unconfirmed
+/// side and the other participant's side contribute none.
 #[test]
 fn ts2_lock_at_confirm_escrowed_monster_ids_of_adds_the_owners_confirmed_session_sides() {
     let fx = crate::native_host_tests::fixture();
@@ -3090,19 +3046,20 @@ fn ts2_lock_at_confirm_escrowed_monster_ids_of_adds_the_owners_confirmed_session
         (
             TS2_OWNER,
             vec![101, 102, 106, 107, 501, 502],
-            "legacy offer 50 (501 502) + confirmed sides of sessions 1 and 3",
+            "confirmed sides of sessions 1, 3 and 50",
         ),
         (TS2_P1, vec![201], "P1's confirmed side of session 1 only"),
         (TS2_P2, vec![203, 206], "P2's two confirmed sides"),
         (
             TS2_P3,
-            vec![501, 502, 503, 504],
-            "both legacy offers; the unconfirmed side of session 30 adds nothing",
+            vec![511, 512],
+            "its confirmed sides of sessions 50 and 51; the unconfirmed side of session 30 adds \
+             nothing",
         ),
         (
             TS2_SAT,
             vec![503, 504, 601],
-            "legacy offer 51 + the confirmed side of session 30",
+            "confirmed sides of sessions 30 and 51",
         ),
         (TS2_IDLE, vec![], "the idle owner is in nothing"),
     ];
@@ -3125,7 +3082,7 @@ fn ts2_lock_at_confirm_escrowed_monster_ids_of_adds_the_owners_confirmed_session
 #[test]
 fn ts2_lock_at_confirm_sessions_of_yields_the_owners_sessions_in_both_roles() {
     let fx = crate::native_host_tests::fixture();
-    ts2_seed_wrapper_world(&fx);
+    let _ = ts2_seed_sessions(&fx);
     let sender = ts0b_id(TS2_SENDER);
     let cases: [(u8, Vec<u64>, &str); 5] = [
         (
