@@ -146,7 +146,7 @@ function selfTeeth() {
     Mode: { kind: 'enum', variants: ['Walk', 'Run', 'Swim', 'Fly'] },
   });
   const CYRILLIC_L = String.fromCodePoint(0x04cf);
-  const UNDECLARED = ['LPW-32', 'lpw-32 ', ' lpw-32', 'lpw-33', 'x', '', `${CYRILLIC_L}pw-32`];
+  const UNDECLARED = ['LPW-32', 'lpw-32 ', ' lpw-32', 'lpw-0', 'x', '', `${CYRILLIC_L}pw-32`];
   const NOT_STRINGS = [true, 1, 0, null, {}, ['lpw-32']];
 
   check('fixture: the tail-appended variant is legal', () => {
@@ -336,9 +336,9 @@ function selfTeeth() {
       },
     );
     check(
-      `with the merge-base list unreadable, the undeclared marker lpw-33 reports ${label} and names it`,
+      `with the merge-base list unreadable, the undeclared marker lpw-0 reports ${label} and names it`,
       () => {
-        return plusMarker(merge(PREV, marked(next, 'lpw-33'), null), breaks, 'lpw-33');
+        return plusMarker(merge(PREV, marked(next, 'lpw-0'), null), breaks, 'lpw-0');
       },
     );
     check(
