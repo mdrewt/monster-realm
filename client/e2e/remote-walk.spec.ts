@@ -154,6 +154,11 @@ let holdWalkerSends = false;
  * smallest multiple of 5 ms that, plus that min, is at least 65 ms. That keeps the least idle
  * arrival 15 ms clear of the 50 ms edge, which load never moves arrivals toward, so only idle
  * jitter must stay inside that margin, and leaves load the most room before the 200 ms edge.
+ *
+ * On a GitHub-hosted runner, at this wait, the held walk ran 40 times, alone on its shard
+ * (run 53090734805, job `e2e-shard (1)`, 2027-01-01). Of the 200 held steps of its first 40 walks,
+ * 7 arrived 200 ms or more after their tick and none at 50 ms or less: min 78, median 142, max
+ * 248 ms. Three walks were repeated, each for a step that missed two ticks, and all 40 runs passed.
  */
 const RELEASE_DELAY_MS = 55;
 
