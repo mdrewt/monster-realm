@@ -57,7 +57,7 @@ only `server-module` turns on its `spacetimedb` feature.
 | `types` | Shared data types (`CharacterState`, `Direction`, `MoveInput`, `Millis`, `TilePos`, `NpcInteraction`). |
 | `monster` | Individuality rolls (IVs, nature), stat derivation, levels and XP curve. |
 | `combat` | The types stored in `Battle.state` and the content rows, and the rules a production path calls: the damage formula and accuracy check, the type chart, lead selection, the status countdown, the XP rules, and the PvP forfeit and challenge rules. No rule applies an ability or sets, counts down or chips with the weather: the ability and weather types are content and stored data, and `docs/refactors/combat-carried-rules.md` records the values the removed rules produced. The Poison and Burn damage and the turn-skip rule are stated once, in `tactics/` (`status_tick_damage`, `status_blocks_turn`). |
-| `tactics` | Tactical-battle rules (M-battle-tactics): `geometry` (Manhattan metric, line of sight, the one skill target-set function, flank), `movement` (stride bands, terrain × class weights, Dijkstra pathing with an explicit `(cost, y, x)` tie-break, disengage), `map` (the battle-map validator), `tuning` (`TacticsTuning`, `BattleKind`), `economy` (AP costs, Exert, Guard), `initiative`, `resolve` (`TacticalState` and the damage pipeline), `upkeep`, `outcome` (KO sweep, adjudication), `types` (the storage enums `QueuedAction`, `TurnState`, `Phase`), `events` (the `battle_event` payload), `clock`, `queue` (`TacticalBattle`: the submit gate and executor), `ai`, `encounter`, `recruit`, `rewards`, and `content` (the sidecar registries and lints). `tactics::golden` runs a shared JSON fixture natively and through the `tactics_golden` wasm export to prove native = wasm. |
+| `tactics` | Tactical-battle rules (M-battle-tactics): `geometry` (Manhattan metric, line of sight, the one skill target-set function, flank), `movement` (stride bands, terrain × class weights, Dijkstra pathing with an explicit `(cost, y, x)` tie-break, disengage), `map` (the battle-map validator), `tuning` (`TacticsTuning`, `BattleKind`), `economy` (AP costs, Exert, Guard), `initiative`, `resolve` (`TacticalState` and the damage pipeline), `upkeep`, `outcome` (KO sweep, adjudication), `types` (the storage enums `QueuedAction`, `TurnState`, `Phase`), `events` (the `battle_event` payload), `clock`, `queue` (`TacticalBattle`: the submit gate and executor), `ai`, `encounter`, `recruit`, `rewards`, and `content` (the tactical blocks of skill, species and item rows, the zone sidecar registry, the battle maps and the lints). `tactics::golden` runs a shared JSON fixture natively and through the `tactics_golden` wasm export to prove native = wasm. |
 | `taming` | dev-only `grant_bait`; the tactical recruit is a `submit_queue` entry (the 1v1 `attempt_recruit` is deleted since bt-17) |
 | `evolution` | Evolution-graph eligibility and the transform. |
 | `raising` | Care cooldown (`CARE_COOLDOWN_MS`, 6 h) and focus training. |
@@ -196,14 +196,15 @@ Content is data, not code. Each registry is a directory under `game-core/content
 
 A skill's tactical tier and geometry are the `tactics` field of its row in `skills/`, and a
 species' battler levers and kit are the `tactics` field of its row in `species/`; RON must spell
-both. The rest of the tactical content lives in two registries keyed by another row's id
-(`tactics_items/`, `tactics_zones/`), beside `battle_maps/` and `tactics_tuning.ron`.
+both. A battle item's reach is the `battle_use` field of its row in `items/`, present exactly when
+the item has a `cure_status`. The rest of the tactical content lives in one registry keyed by
+another row's id (`tactics_zones/`), beside `battle_maps/` and `tactics_tuning.ron`.
 `validate_tactics_content` (`game-core/src/tactics/content.rs`) checks the skill rows, joins each
-species' kit to the skills it names, lints the kits and checks the two registries; the
-`game-core` tests run it over the shipped content, and `sync_content_inner` runs it in its
-validate phase, before any write.
-`docs/refactors/tactics-content.md` lists the slices that move each remaining field onto the
-row it describes.
+species' kit to the skills it names, lints the kits, checks each item's `battle_use` against its
+`cure_status` and checks the zone registry; the `game-core` tests run it over the shipped content,
+and `sync_content_inner` runs it in its validate phase, before any write.
+`docs/refactors/tactics-content.md` names the slice that moves the zone fields onto the row they
+describe.
 
 ## client-wasm: the prediction boundary
 
