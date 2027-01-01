@@ -413,12 +413,12 @@ store.onBatchApplied(recomputeExportAssembly);
 store.onBatchApplied(repaintOwnName);
 
 // Both gates go down once the player has joined: the own player row is in the store
-// (shell/menu.ts).
-store.onBatchApplied(lowerGateOnJoin);
-// A code a page load came back with answers the gate the player left to sign in at. Once this
-// identity has played on this page load, a gate is a later event, and answering it is the
-// player's press (`returnAnswersGate`, read where `connect` is handed its world gate).
+// (shell/menu.ts). The same listener ends a returned code's answer to a gate: the code answers
+// the gate the player left to sign in at, and once this identity has played on this page load a
+// gate is a later event, which the player's press answers (`returnAnswersGate`, read where
+// `connect` is handed its world gate).
 store.onBatchApplied(() => {
+  lowerGateOnJoin();
   if (returnAnswersGate && identity !== '' && store.player(identity) !== undefined) {
     returnAnswersGate = false;
   }
