@@ -2190,3 +2190,268 @@ fn unit_kit_joins_species_affinity_and_kit_moves_with_the_row_level_and_stats() 
         "live species 2 (Tidalin): the content join at level 31 with non-species stats"
     );
 }
+
+// ===========================================================================
+// The shipped kits, and a kit slot with an unloaded skill
+// ===========================================================================
+
+/// Every skill a shipped kit uses, as literals.
+const SHIPPED_KIT_SKILLS: [SkillTactics; 11] = [
+    SkillTactics {
+        skill_id: 1,
+        tier: Tier::Light,
+        affinity: Affinity::Fire,
+        power: 20,
+        accuracy: 100,
+        applies_status: None,
+        geometry: SkillGeometry {
+            range_min: 2,
+            range_max: 3,
+            origin: Origin::TargetUnit,
+            shape: Shape::Single,
+            radius: 0,
+            ff_filter: FfFilter::Enemies,
+        },
+    },
+    SkillTactics {
+        skill_id: 2,
+        tier: Tier::Heavy,
+        affinity: Affinity::Fire,
+        power: 70,
+        accuracy: 95,
+        applies_status: None,
+        geometry: SkillGeometry {
+            range_min: 1,
+            range_max: 1,
+            origin: Origin::TargetUnit,
+            shape: Shape::Single,
+            radius: 0,
+            ff_filter: FfFilter::Enemies,
+        },
+    },
+    SkillTactics {
+        skill_id: 3,
+        tier: Tier::Light,
+        affinity: Affinity::Water,
+        power: 20,
+        accuracy: 100,
+        applies_status: None,
+        geometry: SkillGeometry {
+            range_min: 1,
+            range_max: 2,
+            origin: Origin::TargetUnit,
+            shape: Shape::Single,
+            radius: 0,
+            ff_filter: FfFilter::Enemies,
+        },
+    },
+    SkillTactics {
+        skill_id: 4,
+        tier: Tier::Light,
+        affinity: Affinity::Water,
+        power: 20,
+        accuracy: 100,
+        applies_status: None,
+        geometry: SkillGeometry {
+            range_min: 1,
+            range_max: 1,
+            origin: Origin::TargetUnit,
+            shape: Shape::Single,
+            radius: 0,
+            ff_filter: FfFilter::Enemies,
+        },
+    },
+    SkillTactics {
+        skill_id: 5,
+        tier: Tier::Light,
+        affinity: Affinity::Plant,
+        power: 20,
+        accuracy: 100,
+        applies_status: None,
+        geometry: SkillGeometry {
+            range_min: 1,
+            range_max: 2,
+            origin: Origin::TargetUnit,
+            shape: Shape::Single,
+            radius: 0,
+            ff_filter: FfFilter::Enemies,
+        },
+    },
+    SkillTactics {
+        skill_id: 6,
+        tier: Tier::Heavy,
+        affinity: Affinity::Plant,
+        power: 70,
+        accuracy: 95,
+        applies_status: None,
+        geometry: SkillGeometry {
+            range_min: 2,
+            range_max: 3,
+            origin: Origin::TargetUnit,
+            shape: Shape::Diamond,
+            radius: 1,
+            ff_filter: FfFilter::Enemies,
+        },
+    },
+    SkillTactics {
+        skill_id: 11,
+        tier: Tier::Light,
+        affinity: Affinity::Dark,
+        power: 20,
+        accuracy: 100,
+        applies_status: Some(StatusKind::Poison),
+        geometry: SkillGeometry {
+            range_min: 1,
+            range_max: 2,
+            origin: Origin::TargetUnit,
+            shape: Shape::Single,
+            radius: 0,
+            ff_filter: FfFilter::Enemies,
+        },
+    },
+    SkillTactics {
+        skill_id: 40,
+        tier: Tier::Light,
+        affinity: Affinity::Electric,
+        power: 20,
+        accuracy: 100,
+        applies_status: None,
+        geometry: SkillGeometry {
+            range_min: 2,
+            range_max: 3,
+            origin: Origin::TargetUnit,
+            shape: Shape::Single,
+            radius: 0,
+            ff_filter: FfFilter::Enemies,
+        },
+    },
+    SkillTactics {
+        skill_id: 41,
+        tier: Tier::Heavy,
+        affinity: Affinity::Electric,
+        power: 70,
+        accuracy: 95,
+        applies_status: None,
+        geometry: SkillGeometry {
+            range_min: 1,
+            range_max: 1,
+            origin: Origin::TargetUnit,
+            shape: Shape::Single,
+            radius: 0,
+            ff_filter: FfFilter::Enemies,
+        },
+    },
+    SkillTactics {
+        skill_id: 42,
+        tier: Tier::Light,
+        affinity: Affinity::Light,
+        power: 20,
+        accuracy: 100,
+        applies_status: None,
+        geometry: SkillGeometry {
+            range_min: 0,
+            range_max: 0,
+            origin: Origin::Caster,
+            shape: Shape::Burst,
+            radius: 1,
+            ff_filter: FfFilter::Enemies,
+        },
+    },
+    SkillTactics {
+        skill_id: 43,
+        tier: Tier::Heavy,
+        affinity: Affinity::Light,
+        power: 70,
+        accuracy: 90,
+        applies_status: None,
+        geometry: SkillGeometry {
+            range_min: 1,
+            range_max: 2,
+            origin: Origin::TargetUnit,
+            shape: Shape::Single,
+            radius: 0,
+            ff_filter: FfFilter::Enemies,
+        },
+    },
+];
+
+/// The shipped content gives exactly these 20 kits, every field as a literal.
+#[test]
+fn the_twenty_shipped_kits_hold_their_values_st76_1() {
+    use MoveClass::{Fly, Nimble, Swim, Walk};
+    use Role::{Artillery, Guardian, Skirmisher, Striker, Support};
+    use Stance::{Aggressive, Skittish, Territorial};
+
+    // Species id, base speed, movement, role, stance, Light skill id, Heavy skill id.
+    let expected = [
+        (1, 65, Walk, Striker, Aggressive, 1, 2),
+        (2, 43, Swim, Guardian, Territorial, 3, 6),
+        (3, 45, Walk, Artillery, Skittish, 5, 6),
+        (4, 90, Nimble, Striker, Aggressive, 1, 2),
+        (5, 80, Walk, Striker, Aggressive, 1, 2),
+        (6, 70, Swim, Support, Territorial, 1, 2),
+        (7, 30, Walk, Guardian, Territorial, 1, 2),
+        (8, 74, Nimble, Skirmisher, Skittish, 11, 2),
+        (9, 38, Walk, Guardian, Territorial, 5, 6),
+        (10, 118, Nimble, Skirmisher, Aggressive, 11, 2),
+        (20, 68, Fly, Skirmisher, Skittish, 11, 2),
+        (21, 50, Fly, Artillery, Skittish, 4, 6),
+        (22, 100, Nimble, Striker, Aggressive, 11, 2),
+        (23, 66, Fly, Artillery, Skittish, 3, 6),
+        (30, 46, Swim, Guardian, Territorial, 3, 6),
+        (31, 92, Nimble, Striker, Aggressive, 11, 2),
+        (40, 82, Nimble, Skirmisher, Skittish, 40, 41),
+        (41, 98, Nimble, Striker, Aggressive, 40, 41),
+        (42, 46, Fly, Support, Skittish, 42, 43),
+        (43, 58, Fly, Support, Territorial, 42, 43),
+    ];
+    let skill = |id: u32| {
+        SHIPPED_KIT_SKILLS
+            .iter()
+            .find(|s| s.skill_id == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("skill {id} is not in SHIPPED_KIT_SKILLS"))
+    };
+
+    let kits = live_kits(&live());
+    assert_eq!(kits.len(), 20, "one kit per shipped species");
+    let ids: BTreeSet<u32> = kits.iter().map(|k| k.species_id).collect();
+    assert_eq!(ids.len(), 20, "no species id twice: {ids:?}");
+
+    for (species_id, base_speed, movement, role, stance, light_id, heavy_id) in expected {
+        let want = SpeciesTactics {
+            species_id,
+            base_speed,
+            movement,
+            role,
+            stance,
+            light: skill(light_id),
+            heavy: skill(heavy_id),
+        };
+        assert_eq!(
+            kits.iter().find(|k| k.species_id == species_id),
+            Some(&want),
+            "the kit of species {species_id}"
+        );
+    }
+}
+
+/// A skill id that is not loaded is `KitTier` naming that id, in either slot.
+#[test]
+fn build_kits_rejects_an_unloaded_skill_in_either_kit_slot() {
+    for kit_ids in [[99, 2], [1, 99]] {
+        assert_eq!(
+            build_kits(
+                &[species(1, 40)],
+                &base_skills(),
+                &base_tskills(),
+                &[srow(1, kit_ids)]
+            ),
+            Err(TacticsContentError::KitTier {
+                species_id: 1,
+                skill_id: 99
+            }),
+            "kit {kit_ids:?}"
+        );
+    }
+}
