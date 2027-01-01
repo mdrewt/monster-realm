@@ -14,8 +14,8 @@ bundle; what tells the Electron app of the overlay, and Steam's floating keyboar
 were measured on 2026-12-26 with the client at commit `7fea7caf`. The decisions drawn
 from it are in [`DECISIONS.md`](DECISIONS.md): "The desktop shell
 is Electron", "The Steam overlay's state comes from Steam's callback, through the project's own
-build of the binding", "Local-play budgets", "The attestation is signed with Ed25519 and checked by
-`ed25519-dalek` compiled into the module", the four access decisions: "A world that is not
+build of the binding", "Local-play budgets", "The attestation is signed with Ed25519, and no module
+build checks one", the four access decisions: "A world that is not
 open refuses an unadmitted identity at connect and in every reducer; the owner relays the door",
 "The official build holds no attestation key and a world build trusts no login issuer", "An
 attestation names the server as the player's own software authenticated it" and "Ownership is
@@ -2892,12 +2892,11 @@ issuer's keys (below).
 
 **Decided and built in part.** The issuer is our own account service, and the attestation is signed
 by a route beside it, with its own issuer name and signing key, neither trusted by the official
-server. The route exists (`account-service/src/attest.ts`), and the module's half is built
-(`server-module/src/world_binding.rs`); the binding it records grants nothing, because a world
-checks an account itself (`server-module/src/account_checks.rs`; DECISIONS.md,
+server. The route exists (`account-service/src/attest.ts`). No module build takes an attestation,
+because a world checks an account itself (`server-module/src/account_checks.rs`; DECISIONS.md,
 "A private world checks an account itself: a one-use ticket at first contact, then the account's handle"). No issuer is deployed (`PRODUCTION_LOGIN_ISSUERS` in
-`server-module/src/accounts.rs` is a placeholder; a test or dev build trusts the dev issuers) and no
-production attestation key is published (`PRODUCTION_ATTESTATION_KEYS` is empty). SpacetimeDB puts nothing in the way: a host verifies a
+`server-module/src/accounts.rs` is a placeholder; a test or dev build trusts the dev issuers).
+SpacetimeDB puts nothing in the way of an attestation: a host verifies a
 token from any issuer whose discovery document it can fetch, and a module reads every claim. The
 attestation is a signed token with an audience naming one world, a nonce the world chose, and a
 lifetime of minutes; what the audience is, is fork (c) of "The access and attestation design"
@@ -2905,7 +2904,8 @@ below.
 
 ### How a world server verifies an attestation
 
-**Answer.** As a reducer argument. Both routes exist at 2.11.0, and only one fits.
+**Answer.** As a reducer argument. Both routes exist at 2.11.0, and only one fits. This answers
+the question for a module that verifies an attestation; no module build does.
 
 - _As the connection token._ The host verifies it: on first sight of the issuer it fetches
   `<iss>/.well-known/openid-configuration` and the issuer's keys (cached, refreshed after 300 s,
@@ -2924,8 +2924,8 @@ below.
   (`crates/bindings/src/http.rs`), which a world that must work offline cannot depend on. Key
   rotation is therefore a module or content update.
 
-The verifier is Ed25519, the `ed25519-dalek` crate; the next subsection is the measurement behind
-that choice.
+The verifier chosen for it is Ed25519, the `ed25519-dalek` crate; the next subsection is the
+measurement behind that choice.
 
 **Rests on.** `crates/core/src/auth/token_validation.rs` lines 211 to 240 (the key cache and fetch);
 `crates/bindings/src/http.rs` (procedure HTTP); measured: a token naming an unreachable issuer made
@@ -3020,8 +3020,8 @@ service, and that host is not chosen. AWS KMS and Google Cloud KMS document Ed25
 on 2026-11-21, not tried); Azure Key Vault's support was not confirmed. If the host chosen cannot
 hold an Ed25519 key, ES256 is the verifier, and it fits the budget.
 
-**What the bind adds to the check.** The measurement is a signature check, not the bind. The bind
-(`server-module/src/world_binding.rs`) refuses a token longer than 4096 bytes before decoding it,
+**What the bind adds to the check.** The measurement is a signature check, not the bind, which no
+module build holds. The bind's design refuses a token longer than 4096 bytes before decoding it,
 requires exactly three non-empty segments, decodes base64url strictly, calls `verify_strict`, takes
 the key from the build's own key list by `kid` (the header's `alg` is never read), checks `aud`,
 `exp` (against the host clock) and the nonce, and keys replay on a claim (the world's spent nonce),
@@ -3046,8 +3046,9 @@ The attestation, presented as a reducer argument, is as narrow as what it names,
 module source runs on every server, the official one included. The rule that keeps it off the
 official server is fork (b) of "The access and attestation design" below: the official build holds
 no attestation key, so it takes accounts only as connection tokens from the account issuer. With
-that rule nothing a private host holds reaches an account on the official server. The module's half
-is built: the official build holds no attestation key (`server-module/src/accounts.rs`).
+that rule nothing a private host holds reaches an account on the official server. As built, no
+module build holds an attestation key or takes an attestation as an argument
+(`server-module/src/accounts.rs`, `server-module/src/world_binding.rs`).
 
 Replay to another private world is a separate question, and the design has to close it before a
 private server sees a real attestation. An audience and a nonce do not close it: a hostile host can
@@ -3163,9 +3164,12 @@ enforces ownership, and how a connection reaches the admission and binding calls
 `join_game`. Question (d), plaintext `ws:` to a friends server, is decided in DECISIONS.md ("Private
 servers carry their own encryption…"). Fork (a)'s module half is built (`server-module/src/access.rs`);
 of its gate half, the door and its password check are built (`desktop/electron/src/worldDoor.ts`) and
-closing a removed identity's sockets is not. The module halves of forks (b) and (c) are built
-(`server-module/src/world_binding.rs`), as are the certificate, the pin, the shell's naming of its
-world and opening a world to friends (§2, "The Electron app's encrypted transport"); the client's
+closing a removed identity's sockets is not. Of forks (b) and (c) the module holds the world's
+names, and the refusal of the unbind and the owner's drop on a build that names no account service
+(`server-module/src/world_binding.rs`). It holds no attestation verifier, attestation key, binding
+table or bind reducer: where the passages below speak of a bind, they record its design. The
+certificate, the pin, the shell's naming of its world and opening a world to friends are built (§2,
+"The Electron app's encrypted transport"); the client's
 bind flow, the rest of the shell and gate halves and the run over two real hosts are not. Fork (e) is
 built: its features, constants, check, artefact
 section and recipe (`server-module/Cargo.toml`, `server-module/src/accounts.rs`, `justfile`), and
@@ -3180,7 +3184,7 @@ it proves.
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | (a) An unadmitted connection      | A1: the connect reducer refuses an identity the rule has not admitted, every reducer a player can call makes the same check, connections open when the rule changes are admitted, and the owner relays the door                                                           | A2: row filters on every public table. A3: every table private behind a view. A1 at connect only                                    | lpw-9.2 and lpw-20.1 to lpw-20.3 in `server-module/src/access_tests.rs`; `mod admission_roster` and `mod reducer_arguments` in `server-module/src/privacy_enforcement_tests.rs`             |
 | (b) The official server's refusal | B1: the official build holds no attestation key, and a world build trusts no login issuer                                                                                                                                                                                 | B2: a row or flag in the database. B3: the world-name check and the route alone. B4: a database identity compiled in                | lpw-15.3 in `server-module/src/world_binding_tests.rs` (`mod official_build`, run under the `official` build; `mod binding_build` on every build)                                           |
-| (c) What the attestation names    | C2: the server as the player's own software authenticated it, `spki:<fingerprint>/<db>` or `dns:<host>:<port>/<db>`, bound from the desktop shell; a browser's way in, and `ip:<address>:<port>/<db>`, are "A browser binds a friends server it reached by address" below | C1: the key that verifies the client's world token. C3: the server's address or database identity. C2 with a browser flow built now | lpw-15.4 in `server-module/src/world_binding_tests.rs` (`mod bind_refuses`, `mod relay_rig`); the client's half is not built                                                                |
+| (c) What the attestation names    | C2: the server as the player's own software authenticated it, `spki:<fingerprint>/<db>` or `dns:<host>:<port>/<db>`, bound from the desktop shell; a browser's way in, and `ip:<address>:<port>/<db>`, are "A browser binds a friends server it reached by address" below | C1: the key that verifies the client's world token. C3: the server's address or database identity. C2 with a browser flow built now | lpw-15.4; neither the module's half, a bind, nor the client's half is built                                                                                                                 |
 | (e) The build input               | E2: a build enforces ownership unless the feature `open_join` is named; `official` and `world` are the two release builds                                                                                                                                                 | E1: a feature that switches enforcement on. E3: an environment variable at build time. E4: a row at run time                        | lpw-15.7 in `server-module/src/world_binding_tests.rs`; acs-6.1 to acs-6.5 in `server-module/src/accounts_tests.rs`, `server-module/src/movement_tests.rs` and `evals/account-e2e.eval.mjs`; lpw-37.1, the build that names no feature, in `evals/account-e2e.eval.mjs` |
 
 Each fork was scored by a judge from one evidence dossier, 1 (poor) to 5 (excellent) per criterion,
@@ -3231,7 +3235,7 @@ left a stranger 1 of its 20 rows over `/sql` and in a subscription, while the ow
   refusal, which is the same reducer).
 - _In every reducer._ Every reducer of the generated client roster except the owner-only ones
   (`sync_content`, `set_world_access`, `set_world_names`, `set_world_allowlist`,
-  `drop_world_binding` and the two relayed binding reducers) and `unbind_world_account`, which makes no admission check, makes the
+  `set_host_identity` and `drop_world_binding`) and `unbind_world_account`, which makes no admission check, makes the
   same check before anything else (through `access::require_admitted`, which also makes the ownership check, or through
   `access::require_rule_admits` in the five reducers of the account's own), because a connection opened while its identity
   was admitted, or while the rule was `Open`, is not checked again by the host. The test
@@ -3244,8 +3248,7 @@ left a stranger 1 of its 20 rows over `/sql` and in a subscription, while the ow
   sets it admits every identity that has a connection open at that moment (the `player_session`
   table), so no unadmitted connection is left open, with or without a gate. Among the owner's
   ways to remove an identity, `drop_world_binding` of one other than the owner's own that holds an
-  admission row and neither a `world_account` row nor a binding deletes the admission row and its
-  bind nonce. While the rule is not `Open`, a removed identity's reducer calls are refused at once.
+  admission row and no `world_account` row deletes the admission row. While the rule is not `Open`, a removed identity's reducer calls are refused at once.
   Its reads end when its socket closes. Designed, not built: the host gate records the identity
   behind each socket it forwards and closes the sockets of an identity the owner removes. Without
   that, a removed identity keeps reading what it subscribed to until it disconnects, and is refused
@@ -3274,7 +3277,7 @@ left a stranger 1 of its 20 rows over `/sql` and in a subscription, while the ow
   no feature.
 - _The door._ An unadmitted identity can call nothing but its own unbind, so admission is granted
   by reducers only the owner can call, each taking the joiner's identity as an argument: the admit
-  list of `set_world_access`, and under `Allowlist` the relayed bind. No reducer takes a password, a
+  list of `set_world_access`, and under `Allowlist` the relayed account check. No reducer takes a password, a
   hash of one or a value derived from one (operator ruling monster-realm#840), because the
   host's commit log keeps every committed call's arguments in the clear (the last row of the table
   below); `world_access` holds the `Password` rule with an empty salt and hash, and the module reads
@@ -3376,6 +3379,10 @@ arguments in the clear.
 
 #### (b) How the official server refuses attestation binding
 
+As built, no module build holds an attestation key or a binding table, or declares a bind reducer;
+`unbind_world_account` and `drop_world_binding` refuse on a build that names no account service
+(`server-module/src/world_binding.rs`). The design below is of a module that binds.
+
 **The design (B1).** The module's two trust lists are constants of the build (fork (e)): the login
 issuers whose tokens are accounts, and the attestation keys a bind accepts. The `official` build
 holds the production login issuer and no attestation key. The `world` build, which the shell and
@@ -3426,20 +3433,18 @@ world name (fork (c)), which leaves a wrong artefact nothing to accept. The resu
 host comes to offer a module a deploy-time value signed by a key only the official deployment
 holds, or if only one release artefact may exist, which leaves B4.
 
-**Proved by.** lpw-15.3, under the `official` build: given this identity's outstanding nonce and an
-attestation that the dev-enforcing build accepts byte for byte, `bind_world_account` returns the
-official build's fixed error and no table changes, the nonce row included, and the owner-relayed
-forms return the same error; then, with a binding row
-that carries the entitlement put in place for the caller, `join_game` returns the ownership
-refusal and writes no player row (`mod official_build`, which also has the build refuse before any
-other check). `mod binding_build`, on every build, shows that a build binds nothing exactly when it
-holds no attestation key, that a binding counts only under a profile holding its key, and holds the
-key lists to the generated `account-service/attestation-public-keys.json`. `just test` runs
+**Proved by.** `mod official_build` in `server-module/src/world_binding_tests.rs`: under the
+`official` build the unbind and the owner's drop refuse with no write, before any other check, and
+`join_game` returns the ownership refusal. `mod each_build`, on every build, shows that the two
+refuse exactly when the build names no account service. `just test` runs
 `official_build` on a build that names only `official` (`--no-default-features --features
 monster-realm-module/official`). acs-6.5 repeats the join half on the
 built `official` artefact, on a live host.
 
 #### (c) What the attestation names
+
+As built, the name is what a one-use ticket is issued for, and the module takes no attestation: a
+bind below is a design.
 
 The relay it must stop: a hostile host H connects to a victim world V as its own identity, takes
 V's nonce for that identity, tells its player's client to bind with that nonce while claiming V's
@@ -3475,9 +3480,9 @@ own software authenticated it:
   takes no argument): `spki:<pin>/<db>` under a pin, `spki:<certificate>/<db>` for a world it
   hosts, and the address only for a `wss:` server it did not pin
   (`docs/account-service.md`, "The desktop shell's world tickets").
-- _What the world holds._ Its own names, in a private table only its owner writes, and
-  `bind_world_account` accepts an attestation only when its `aud` equals one of them, byte for
-  byte. The shell and the standalone server write `spki:` for the world's own key; a certificate
+- _What the world holds._ Its own names, in a private table only its owner writes, and the name a
+  ticket was issued for must equal one of them, byte for byte; the design's bind holds an
+  attestation's `aud` to the same rule. The shell and the standalone server write `spki:` for the world's own key; a certificate
   for a domain from a certificate authority, or one the host supplies, is named only as `dns:`, so
   a renewal that changes its key changes no name. A `dns:` name is written only while the server
   holds an unexpired, publicly trusted certificate for it, and never for an address literal, a
@@ -3534,20 +3539,15 @@ names), or if a relay or proxy through the shell is shown to succeed with the ru
 place. The first condition holds under the operator's ruling on a browser joiner: the shell binds as
 this fork has it, and a browser as the browser design below has it.
 
-**Proved by.** lpw-15.4: given this identity's outstanding nonce and an attestation, valid in
-every other way, whose `aud` is another world's name, `bind_world_account` refuses with no write
-to the binding or the nonce, and passing that check unconditionally turns the test red
-(`mod bind_refuses`, in `server-module/src/world_binding_tests.rs`); `mod relay_rig` there runs the
-relay against two worlds' module state: the attestation fetched for the hostile host's own world is
-refused on the victim, and binds on a world that holds that name. That is the module's half. The
+**Proved by.** lpw-15.4 is the criterion for a bind: an attestation whose `aud` is another world's
+name is refused with no write. The module takes no bind. The
 client's half, that the name the client asks for is a function of the authenticated target alone,
 is not built: `client/src/net/attestation.ts`, the name function, the bind flow and the not-owned
 message for a bind do not exist. The run over two real hosts and their certificates (a relay, a
 proxy, invites that mix one world's fingerprint with the other's address) needs the gate, the pin
 and a world opened to friends, which are built; no slice's criterion asks for the run. Until it has
 run,
-the relay is closed by design and proved in halves, and no `world` build is given the production
-attestation keys (`PRODUCTION_ATTESTATION_KEYS` is empty).
+the relay is closed by design. No `world` build holds an attestation key.
 
 #### (e) The build input, and the order of calls
 
@@ -3557,34 +3557,34 @@ is not switched on: a build enforces ownership unless it names `open_join`.
 | Feature                           | What it does                                                                    |
 | --------------------------------- | ------------------------------------------------------------------------------- |
 | `official`                        | a release build: the production login issuer; no account service to ask         |
-| `world`                           | a release build: the production attestation keys and account service            |
-| `dev_issuers`                     | the dev login issuers, attestation keys and account service (`hosted-dev`); ownership is still enforced |
+| `world`                           | a release build: the production account service                                 |
+| `dev_issuers`                     | the dev login issuers and account service (`hosted-dev`); ownership is still enforced |
 | `open_join`                       | switches enforcement off; implies `dev_issuers`                                 |
 | `dev_reducers`, `load_test_zones` | as today; `dev_reducers` implies `open_join`                                    |
 
 The constants are computed in code from the features (`cfg!()`, so every branch is compiled and
 linted in every build), and a release feature wins over a dev feature: a build is a release when
 it names `official` or `world`; it enforces when it is a release or does not name `open_join`; it
-trusts the dev issuers and keys when it names `dev_issuers` and is not a release; it trusts the
-production login issuer when it names `official` and not `world`, and holds the production
-attestation keys when it names `world` and not `official`. The account service a world asks about
+trusts the dev issuers when it names `dev_issuers` and is not a release; it trusts the
+production login issuer when it names `official` and not `world`. No build holds an attestation
+key. The account service a world asks about
 an account follows the same rule (`BuildProfile::world_check_url`): the production one for
 `world`, `hosted-dev` for a dev build, none for `official`, for a build that names both release
 features and for one that names no feature, whose account-check procedures refuse every call.
 
-| Features named                                  | Enforces ownership | Login issuers trusted | Attestation keys held | What the build is                       |
-| ----------------------------------------------- | ------------------ | --------------------- | --------------------- | --------------------------------------- |
-| none                                            | yes                | none                  | none                  | the default build: nobody can join it   |
-| `dev_issuers`                                   | yes                | dev                   | dev                   | dev-enforcing                           |
-| `open_join`                                     | no                 | dev                   | dev                   | test                                    |
-| `dev_reducers`                                  | no                 | dev                   | dev                   | test, with the dev reducers             |
-| `load_test_zones`                               | no                 | dev                   | dev                   | load-test                               |
-| `official`                                      | yes                | production            | none                  | official                                |
-| `world`                                         | yes                | none                  | production            | world                                   |
-| `official`, `world`                             | yes                | none                  | none                  | trusts nothing                          |
-| `official`, `open_join`                         | yes                | production            | none                  | official: the dev feature has no effect |
-| `world`, `dev_issuers`                          | yes                | none                  | production            | world: the dev feature has no effect    |
-| `official`, `world`, `dev_issuers`, `open_join` | yes                | none                  | none                  | trusts nothing                          |
+| Features named                                  | Enforces ownership | Login issuers trusted | What the build is                       |
+| ----------------------------------------------- | ------------------ | --------------------- | --------------------------------------- |
+| none                                            | yes                | none                  | the default build: nobody can join it   |
+| `dev_issuers`                                   | yes                | dev                   | dev-enforcing                           |
+| `open_join`                                     | no                 | dev                   | test                                    |
+| `dev_reducers`                                  | no                 | dev                   | test, with the dev reducers             |
+| `load_test_zones`                               | no                 | dev                   | load-test                               |
+| `official`                                      | yes                | production            | official                                |
+| `world`                                         | yes                | none                  | world                                   |
+| `official`, `world`                             | yes                | none                  | trusts nothing                          |
+| `official`, `open_join`                         | yes                | production            | official: the dev feature has no effect |
+| `world`, `dev_issuers`                          | yes                | none                  | world: the dev feature has no effect    |
+| `official`, `world`, `dev_issuers`, `open_join` | yes                | none                  | trusts nothing                          |
 
 No row has production trust with enforcement off, and none has production and dev trust together.
 A release feature with `dev_reducers` is a compile error, since the constants cannot remove a
@@ -3596,8 +3596,8 @@ leaving every feature out gives a module that enforces ownership and admits nobo
 comes off only by naming a dev feature. `default = []` in `server-module/Cargo.toml`.
 `spacetime publish --module-path` and `spacetime generate` build with the default features unless
 `--build-options` passes others to the build, so a module published without saying so is that
-build: `join_game` answers `ownership required` to every caller and the bind reducers answer `this
-server takes no world binding`. One
+build: `join_game` answers `ownership required` to every caller and `unbind_world_account` answers
+`this server takes no world binding`. One
 recipe makes a module to ship, `just release-module <official|world>`: it refuses any other
 argument; it builds the module alone, with exactly that feature, `--locked` and
 `--no-default-features`, into a target directory of its
@@ -3656,16 +3656,18 @@ turn out to change the schema or the generated bindings; as built they change ne
 
 | Side of the switch | acs-6                                                                                                                                                                                                                                                                                                                                             | lpw-15                                                                                                                                                                                                                                           |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Enforcing          | acs-6.1 to acs-6.3 in `server-module/src/accounts_tests.rs` and `server-module/src/movement_tests.rs`, run under `dev_issuers`; `mod admission_roster` in `server-module/src/privacy_enforcement_tests.rs`, which under `dev_issuers` runs every gated reducer as an admitted caller who is not entitled; acs-6.5 in `evals/account-e2e.eval.mjs`, which builds through `just release-module` and, on a live host, requires an anonymous `join_game` refused, no account for a dev-issuer token, and the artefact's profile; lpw-37.1 in the same eval, which builds with no feature named and requires the artefact's profile to be `default` with no login issuer, `join_game` refused for an anonymous token and for an entitled dev-issuer token, and the bind refused | lpw-15.7 in `server-module/src/world_binding_tests.rs`, run under `dev_issuers`: an unbound caller, and one whose binding carried no entitlement, are refused by `join_game` under `Open`, `Password` and `Allowlist`; lpw-15.3 under `official` |
+| Enforcing          | acs-6.1 to acs-6.3 in `server-module/src/accounts_tests.rs` and `server-module/src/movement_tests.rs`, run under `dev_issuers`; `mod admission_roster` in `server-module/src/privacy_enforcement_tests.rs`, which under `dev_issuers` runs every gated reducer as an admitted caller who is not entitled; acs-6.5 in `evals/account-e2e.eval.mjs`, which builds through `just release-module` and, on a live host, requires an anonymous `join_game` refused, no account for a dev-issuer token, and the artefact's profile; lpw-37.1 in that eval, which builds with no feature named and requires the artefact's profile to be `default` with no login issuer, `join_game` refused for an anonymous token and for an entitled dev-issuer token, and the unbind refused    | lpw-15.7 in `server-module/src/world_binding_tests.rs`, run under `dev_issuers`: a caller with no `world_account` row, and one whose row is not entitled, are refused by `join_game` under `Open`, `Password` and `Allowlist`; `official_build` under `official` |
 | Not enforcing      | acs-6.4: the e2e suite's anonymous joins on the `dev_reducers` module (`client/e2e/global-setup.ts`), and the module's own joins in `server-module/src/movement_tests.rs` under `open_join`                                                                                                                                                       | the same joins by an unbound caller, accepted under `open_join`, in `server-module/src/world_binding_tests.rs`                                                                                                                                   |
 
-The rule itself is one function over the build's profile, the caller's claims and its binding, with
+The rule itself is one function over the build's profile, the caller's claims and its account row, with
 the profile an argument, so one test table in `server-module/src/accounts_tests.rs` covers every
 row of the table above in a single build; one more test per profile holds the constants to that
 table.
 
 **The order of calls.** Every reducer a player plays through asks whether the caller is entitled
-(the gate `access::require_admitted`), and a player row exists only through `join_game`.
+(the gate `access::require_admitted`), and a player row exists only through `join_game`. The
+bind calls below are the design's: the module declares none, and a world checks an account with
+`check_account` or the owner's `check_account_for` (`server-module/src/account_checks.rs`).
 
 - _The official server._ Connect with a login token from the production issuer, then `join_game`.
   The bind is refused.
@@ -3715,16 +3717,15 @@ attestation, when that page may be a hostile host's own code and must never hold
 half is built: it obtains a certificate for a domain or a public IPv4 address over ACME and lists
 the `dns:` or `ip:` name while it holds one (`desktop/electron/src/acme.ts`, `docs/hosting.md`).
 The bind is not: the account service has no bind route, the client no bind flow, the gate no
-`/bind-return`, and its door relays no bind. A bind asks nothing new of the module: a
-world's names are strings its owner writes, and
-`bind_world_account` compares an attestation's `aud` with them byte for byte
-(`server-module/src/world_binding.rs`). The one rule the design wants from it, refusing a second
-account for a bound identity, is the lpw-23 row of the last table.
+`/bind-return`, and its door relays no bind. The module takes no bind either: it holds the world's
+names (`server-module/src/world_binding.rs`) and no reducer that takes an attestation, so where the
+passages below speak of the module's bind they record the design. The one rule the design wants
+from it, refusing a second account for a bound identity, is the lpw-23 row of the last table.
 
 | Fork                                      | Chosen                                                                                                                                                                                                                                                                   | Rejected                                                                                                                                                                                                                                         | Proved by                                                                                                                                                                                                                                              |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| (f) A page a gate serves                  | F6: the page sends the browser to the account service's own origin; the player signs in and consents there; the service redirects back with a one-use code, and the page redeems it for an attestation whose `aud` the service derived from the address it redirected to | F1: the redirect carries the attestation itself. F5: a window on the account service's origin posts it back. F3: the page signs in with a token scoped to its origin. F2: the page signs in and calls `/attest`. F4: approval on a second device | `account-service/src/bind.test.ts`, `account-service/src/bindName.test.ts`, `client/src/net/attestation.test.ts` and `client/e2e/browser-bind.spec.ts`, none of them built; `mod bind_refuses` in `server-module/src/world_binding_tests.rs`, which is |
-| (g) A server reached by a bare IP address | G1: a publicly trusted certificate for the address, issued for the world's own key; the name is `ip:<address>:<port>/<db>`                                                                                                                                               | G4b: a public address named under the world's self-signed certificate. G2: a DNS name we issue for the server's key. G5: desktop only. G4: any address under any certificate. G3: the account service connects and names the key it saw          | `desktop/electron/src/acme.test.ts` and `desktop/e2e/acme.spec.ts`; the name vectors of `account-service/src/bindName.test.ts`, which is not built; `mod relay_rig` in `server-module/src/world_binding_tests.rs`, which is                            |
+| (f) A page a gate serves                  | F6: the page sends the browser to the account service's own origin; the player signs in and consents there; the service redirects back with a one-use code, and the page redeems it for an attestation whose `aud` the service derived from the address it redirected to | F1: the redirect carries the attestation itself. F5: a window on the account service's origin posts it back. F3: the page signs in with a token scoped to its origin. F2: the page signs in and calls `/attest`. F4: approval on a second device | `account-service/src/bind.test.ts`, `account-service/src/bindName.test.ts`, `client/src/net/attestation.test.ts` and `client/e2e/browser-bind.spec.ts`, none of them built                                                                              |
+| (g) A server reached by a bare IP address | G1: a publicly trusted certificate for the address, issued for the world's own key; the name is `ip:<address>:<port>/<db>`                                                                                                                                               | G4b: a public address named under the world's self-signed certificate. G2: a DNS name we issue for the server's key. G5: desktop only. G4: any address under any certificate. G3: the account service connects and names the key it saw          | `desktop/electron/src/acme.test.ts` and `desktop/e2e/acme.spec.ts`; the name vectors of `account-service/src/bindName.test.ts`, which is not built                                                                                                     |
 
 | The server                                                                                                             | How the joiner obtains an attestation                                                                                                                                                                          | The attestation's `aud`                                       | What authenticated it                                                                                                                                                                                                                                                                      |
 | ---------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -3819,7 +3820,7 @@ a release build accepts.
 | What the flow hands the page                                                                        | A login token the official server accepts | Why                                                                                                                                                                                                                 |
 | --------------------------------------------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | The code in the redirect's fragment                                                                 | no                                        | Random; spent by its first redemption and dead after a minute; worth nothing without the verifier; no token of any issuer                                                                                           |
-| The attestation the redemption returns, which carries the account's id and whether it owns the game | no                                        | Signed with the attestation key under the issuer name `<issuer>/attest`. The official build holds no attestation key and refuses every bind (fork (b)), and as a connection token it names an issuer no build lists |
+| The attestation the redemption returns, which carries the account's id and whether it owns the game | no                                        | Signed with the attestation key under the issuer name `<issuer>/attest`. No module build holds an attestation key or takes a bind (fork (b)), and as a connection token it names an issuer no build lists     |
 | An error word (`access_denied`, `not_entitled`)                                                     | no                                        | One of a fixed list, which says nothing the page could present anywhere                                                                                                                                             |
 | The verifier and the challenge                                                                      | no                                        | The page made them itself; they are good for one redemption of one bind                                                                                                                                             |
 | Nothing else                                                                                        | no                                        | No ID token, authorization code or refresh token is issued in a bind, and the bind's cookie is `HttpOnly` on the account service's origin, where the page's script cannot read it                                   |
@@ -3875,9 +3876,9 @@ Three more rules keep an honest page from binding what it should not:
   (c), "Stored tokens").
 - _A later bind never changes the account._ The page presents a new attestation for a bound
   identity only when its `sub` is the binding's account; otherwise it says the stored player
-  belongs to another account and offers a new one. The module as built replaces a binding with
-  whatever attestation an identity presents (`bind_identity`), so whoever holds an identity's
-  token can move it to an account of their own; until the module refuses that, this rule guards
+  belongs to another account and offers a new one. Under a bind that replaces a binding with
+  whatever attestation an identity presents, whoever holds an identity's
+  token can move it to an account of their own; unless the module refuses that, this rule guards
   the honest page and nothing else.
 - _The gate's door ties an identity to the caller._ Under `Allowlist` the door relays a nonce
   request or a bind only for the identity whose token the caller presents, so nobody binds
@@ -4073,9 +4074,8 @@ authority certifies is refused before any order. Built for http-01 on port 80 al
 tls-alpn-01 on 443, and not for an IPv6 address, which the command refuses: its listener binds
 IPv4, and its gate answers to no IPv6 address. The test that does not exist yet:
 `account-service/src/bindName.test.ts`, to hold the spelling of an address name and the refusal
-of every address outside the globally reachable ranges. In the module nothing is new: `mod bind_refuses` and `mod relay_rig` in
-`server-module/src/world_binding_tests.rs` already refuse an attestation whose `aud` is not one of
-the world's names, whatever its form.
+of every address outside the globally reachable ranges. The module takes no attestation; it holds
+the name a ticket was issued for to the world's names byte for byte, whatever its form.
 
 #### What a joiner is shown at a server whose address has no publicly trusted certificate
 
@@ -4144,13 +4144,11 @@ document's network-namespace rig, and that run was not made.
 
 The own-issuer design, with the attestation verified as a reducer argument under the world's own
 anonymous token, and the access design above. LP4 (sign in once, then offline) and LP6
-(private-server access) elaborate against it. The in-module verifier is measured: Ed25519,
-108.4 µs a check against a budget of 5 ms. Of the three conditions the design holds on, one is
-decided, an attestation route beside our own account service, which exists
-(`account-service/src/attest.ts`) and whose binding grants nothing (DECISIONS.md,
-"A private world checks an account itself: a one-use ticket at first contact, then the account's handle"), and two are built in the module and proved in its tests: the
-official server refusing attestation binding (fork (b)) and the relay between private worlds
-closed (fork (c)), the latter in halves. What is not built: the client's bind flow (asking for an
+(private-server access) elaborate against it. An in-module verifier is measured: Ed25519,
+108.4 µs a check against a budget of 5 ms. An attestation route beside our own account service
+exists (`account-service/src/attest.ts`). The module holds no verifier and takes no attestation: a
+world checks an account itself (DECISIONS.md,
+"A private world checks an account itself: a one-use ticket at first contact, then the account's handle"). What is not built: the module's bind, the client's bind flow (asking for an
 attestation, the name function `spki:`/`dns:`/`ip:` in `client/src/net/attestation.ts`, the
 not-owned message for a bind), the shell and gate halves beyond the certificate, the pin, the
 shell's naming of its world and opening a world to friends, the development recipe that writes a
@@ -4158,7 +4156,7 @@ world's names,
 the run over two real hosts, and everything of a browser's bind (the account service's bind route,
 the page's half). On a `world` build no account exists, so `delete_account` and
 `request_data_export` cannot be reached by a bound player there; the host owns that data and
-deletes rows over SQL or drops a binding with `drop_world_binding`, and a player erases their own link with `unbind_world_account`, which also erases the character their identity owns there (and is refused during a battle or a trade). The audience-scoped fallback
+deletes rows over SQL or drops an identity's account with `drop_world_binding`, and a player erases their own link with `unbind_world_account`, which also erases the character their identity owns there (and is refused during a battle or a trade). The audience-scoped fallback
 (tokens from the account issuer addressed to one server, with the official module's audience
 check as the single defence and a private host that learns official identities) is not the route:
 a verifier builds and fits the budget. Its one untested question is answered: the audience check

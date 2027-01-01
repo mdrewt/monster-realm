@@ -24,8 +24,8 @@ whose ticket a ticket is and what licence a player holds, the rule that turns th
 service with no Steam setting never reaches Steam.
 
 The service also signs world attestations at `POST /attest`: a statement, good for five minutes
-and addressed to one world, that an account owns the game. A `local` or `private` world's module
-checks it with a key it holds as data and records a binding that grants nothing.
+and addressed to one world, that an account owns the game. No module build holds an attestation key,
+and no world accepts an attestation.
 
 The service answers a world that checks an account itself (`docs/DECISIONS.md`, "A private world checks an account itself: a one-use ticket at first contact, then the account's handle"): `POST /ticket` gives a signed-in player a one-use ticket for one world, and `POST
 /world/check` lets that world's server redeem it, and later ask again, without a token of its
@@ -183,8 +183,8 @@ address. No client asks for a ticket yet.
     ASCII and an `aud` (`401 invalid_token`).
     Its `mr_ent` names `base-game` (`403 not_entitled`). The body (`415`, `413` or `400
     invalid_request`). The account's limit (`429 rate_limited`, with `Retry-After`). The account
-    itself, read again: an ID token outlives a cleared entitlement by up to an hour, and a binding
-    outlives both (`403 not_entitled`). An error is `{ "error": "<code>" }`; a failure of the
+    itself, read again: an ID token outlives a cleared entitlement by up to an hour
+    (`403 not_entitled`). An error is `{ "error": "<code>" }`; a failure of the
     service is `500 server_error`. The token is checked before any of the body is read.
   - *Which requests.* Exactly the path `/attest` under the issuer's `Host`; `OPTIONS` answers a
     browser's preflight and any method but `POST` and `OPTIONS` gets `405`. Any other spelling of
@@ -193,8 +193,8 @@ address. No client asks for a ticket yet.
     route reads no cookie, and every answer can be read from any origin
     (`Access-Control-Allow-Origin: *`), so the game client's page can call it: the token is the
     only way in, and a page that holds one could send it from anywhere. Whoever holds an account's
-    ID token can therefore have worlds bound to that account while the token lasts, 20 an hour,
-    and a binding outlasts the token.
+    ID token can therefore have attestations for that account issued while the token lasts, 20 an
+    hour.
   - *What is logged.* One line per attestation issued, with the account and the time, and one per
     failure of the service, with the account, the time, the step that failed and the error's
     class name. The account is the token's `sub`, which only this issuer writes and which holds
@@ -333,8 +333,8 @@ address. No client asks for a ticket yet.
   `{ "profile": "<profile>", "keys": [ <private JWK>, … ] }`, marked with the profile it was made
   for and refused by any other profile. A generated `kid` is the key's RFC 7638 thumbprint.
 - **Attestation keys.** An attestation is signed with an Ed25519 key of its own, never a login
-  key (`docs/DECISIONS.md`, "The attestation is signed with Ed25519 and checked by
-  `ed25519-dalek` compiled into the module"). The two key sets cannot stand in for each other: a
+  key (`docs/DECISIONS.md`, "The attestation is signed with Ed25519, and no module build checks
+  one"). The two key sets cannot stand in for each other: a
   P-256 key is refused as an attestation key and an Ed25519 key as a login key, an attestation
   key file that repeats a login key's `kid` is refused at start, and neither set verifies the
   other's tokens. The first attestation key signs. Where each profile's key lives is under "Attestation keys" below.
@@ -374,12 +374,11 @@ no external signer. Each dev issuer has its own keys.
 
 ## Attestation keys
 
-A build of the game module holds the attestation keys it accepts as data and cannot fetch them
-(`docs/local-play.md` §3, "How a world server verifies an attestation"), so a key signs nothing a
-world accepts until its public half is in a build.
+No build of the game module holds an attestation key, and no world accepts an attestation. The
+service signs them and publishes its public keys.
 
 - **The published list.** `account-service/attestation-public-keys.json` holds, per profile, the
-  public attestation keys a build may accept, each a JWK with its `kid` and `alg`. It is generated
+  public attestation keys, each a JWK with its `kid` and `alg`. It is generated
   from `publishedAttestationKeys()` in `src/keys.ts`, and a test compares the two. From
   `account-service/`:
 
@@ -388,15 +387,10 @@ world accepts until its public half is in a build.
   ```
 
   `hosted-dev` and `production` list no key. The service does not check that the key it signs
-  with is listed: an unlisted key signs attestations no build accepts.
+  with is listed.
 - **`local-dev`.** One fixed key, in `src/keys.ts`: its private bytes are the SHA-256 of a label
-  in this repository, so every machine signs with the same key and every dev build can hold its
-  public half. The repository is public, so anyone can sign with this key. A build that accepts
-  it accepts a binding anyone can forge: its ownership check in a `local` or `private` world
-  rehearses the flow and stops nobody. Every dev build accepts both dev lists
-  (`docs/local-play.md` §3, "The build input, and the order of calls"); a dev build that has to
-  hold against strangers needs a feature set that accepts the `hosted-dev` list alone, and there
-  is none. No other profile signs with this key: a key file that holds it is refused.
+  in this repository, so every machine signs with the same key. The repository is public, so anyone
+  can sign with this key. No other profile signs with this key: a key file that holds it is refused.
 - **`hosted-dev`.** The operator makes an Ed25519 key and keeps it in `attestation-keys.json` in
   the directory of the key file: `{ "profile": "hosted-dev", "keys": [ <private JWK>, … ] }`,
   each key `{ "kty": "OKP", "crv": "Ed25519", "kid": …, "x": …, "d": … }`. The first key signs.
@@ -408,9 +402,8 @@ world accepts until its public half is in a build.
   ```
 - **`production`.** An external signer holds the key, as it holds the login key; this build has
   none. It has to be a key service that signs with Ed25519. If the production host's key service
-  cannot, the attestation moves to ES256 and the module's verifier with it (`docs/DECISIONS.md`,
-  "The attestation is signed with Ed25519 and checked by `ed25519-dalek` compiled into the
-  module").
+  cannot, the attestation moves to ES256 (`docs/DECISIONS.md`, "The attestation is signed with
+  Ed25519, and no module build checks one").
 
 ## Steam
 
@@ -899,11 +892,10 @@ not sign; moved to the front it signs; taken out of the file it is published by 
 takes effect at the next start. The service and the admin command never edit the file; the
 runbook's rotation steps do.
 
-`attestation-keys.json` is an ordered list too, and its first key signs. A world accepts only
-the keys its module was built with, so a new attestation key is published before it signs: add
-its public half to `publishedAttestationKeys()` and regenerate the list, ship modules built with
-it, then move the key to the front of the file and restart. A key leaves the published list once
-no world should accept what it signed.
+`attestation-keys.json` is an ordered list too, and its first key signs. No world accepts an
+attestation, so no module ships with a key. A new key is published before it signs: add its public
+half to `publishedAttestationKeys()` and regenerate the list, then move the key to the front of the
+file and restart. A key leaves the published list once nothing it signed should be accepted.
 
 The handle key file is an ordered list too: its first key seals and every key opens. A new first
 key changes no account's standing, because a world that presents a handle under an older key is

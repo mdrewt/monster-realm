@@ -242,14 +242,13 @@ fn holds_an_account(ctx: &ReducerContext, who: Identity) -> bool {
     crate::account_checks::account_of(ctx, who).is_some()
 }
 
-/// Whether `who`'s `world_account` row stays with it through the owner's drop: `who` holds one
-/// and owns a character (`accounts::owns_character`). A handle freed while its identity keeps
-/// the character would let the same account check in from another identity under a fresh row
-/// and start a second character; a row that stays sends that check down the move path of
-/// `account_checks.rs`.
+/// Whether the `world_account` row `who` holds stays with it through the owner's drop: `who`
+/// owns a character (`accounts::owns_character`). A handle freed while its identity keeps the
+/// character would let the same account check in from another identity under a fresh row and
+/// start a second character; a row that stays sends that check down the move path of
+/// `account_checks.rs`. Asked only about an identity that holds a row ([`holds_an_account`]).
 fn keeps_account_row(ctx: &ReducerContext, who: Identity) -> bool {
-    crate::account_checks::account_of(ctx, who).is_some()
-        && crate::accounts::owns_character(ctx, who)
+    crate::accounts::owns_character(ctx, who)
 }
 
 /// Erase what the world holds about `who`'s account: the `world_account` row with its armed
@@ -280,11 +279,11 @@ fn forget_account(ctx: &ReducerContext, who: Identity) {
 /// and its `player` row is deleted (`crate::erase_player_row`). So its monsters, items, currency,
 /// quest and dialogue state, saved position and discriminator go, with its admission rows, its
 /// handle on the host's list, its `world_account` row and move record, and its `player_session`
-/// rows, live ones included. Its ladder entry goes too: after the sweep its `profile` row is deleted and
-/// the leaderboard's membership rescanned (`ranking::erase_profile`), so it holds no seat and
-/// no standing, and it owns no character afterwards. Each finished battle it fought stays,
-/// its side the tombstone identity as the cascade leaves it, and no opponent's `profile` row
-/// is written. The `account` row is not written and the cascade's log line is not emitted.
+/// rows, live ones included. Its ladder entry goes too: after the sweep its `profile` row is
+/// deleted and the leaderboard's membership rescanned (`ranking::erase_profile`), so it holds
+/// no seat and no standing, and it owns no character afterwards. Each finished battle it fought
+/// stays, its side the tombstone identity as the cascade leaves it, and no opponent's `profile`
+/// row is written. The `account` row is not written and the cascade's log line is not emitted.
 /// The account's next check, from any identity, stores a fresh row, and the join that follows
 /// grants a starter and the kit; the identity's next rated game starts its standing from the
 /// default rating with no wins and no losses.
@@ -341,13 +340,14 @@ pub fn unbind_world_account(ctx: &ReducerContext) -> Result<(), String> {
 /// its admission row gone, until the owner admits it or relays a check.
 ///
 /// An `identity` that owns a character keeps its `world_account` row ([`keeps_account_row`])
-/// with its armed re-check. The drop withdraws what admits it: its admission row, and its handle on the host's list ([`delist_account_of`]), which is what
-/// `Allowlist` reads for an identity that holds a row. The owner identity's own handle stays
-/// listed, under every rule. So under `Password` an identity other than the owner is refused
-/// until it is admitted again, and under `Allowlist` whichever identity holds the account's row
-/// is refused until the owner lists the handle again, since an admission row does not let in an
-/// identity that holds a row. Under `Open` it plays on, and a change from `Open` to `Allowlist`
-/// lists its handle like any other row's. A second drop of it answers `Ok` and writes nothing.
+/// with its armed re-check. The drop withdraws what admits it: its admission row, and its
+/// handle on the host's list ([`delist_account_of`]), which is what `Allowlist` reads for an
+/// identity that holds a row. The owner identity's own handle stays listed, under every rule.
+/// So under `Password` an identity other than the owner is refused until it is admitted again,
+/// and under `Allowlist` whichever identity holds the account's row is refused until the owner
+/// lists the handle again, since an admission row does not let in an identity that holds a
+/// row. Under `Open` it plays on, and a change from `Open` to `Allowlist` lists its handle like
+/// any other row's. A second drop of it answers `Ok` and writes nothing.
 #[spacetimedb::reducer]
 pub fn drop_world_binding(ctx: &ReducerContext, identity: Identity) -> Result<(), String> {
     if keeps_no_account(&BUILD_PROFILE) {
@@ -382,9 +382,9 @@ pub fn drop_world_binding(ctx: &ReducerContext, identity: Identity) -> Result<()
 /// Replace the names this world answers to. Owner-only. Refused with no write: more than
 /// [`MAX_WORLD_NAMES`], an entry that is not 1 to [`WORLD_NAME_MAX_BYTES`] visible ASCII
 /// characters, a repeated entry. An empty list leaves the world with no name, and a world with
-/// no name checks no account. A call that stores another set of names
-/// than the world held has the host's own account check ask at its next tick
-/// (`account_checks::names_changed`); the same names in another order are no change.
+/// no name checks no account. A call that stores another set of names than the world held has
+/// the host's own account check ask at its next tick (`account_checks::names_changed`); the
+/// same names in another order are no change.
 #[spacetimedb::reducer]
 pub fn set_world_names(ctx: &ReducerContext, names: Vec<String>) -> Result<(), String> {
     crate::access::require_world_owner(ctx, "set_world_names")?;

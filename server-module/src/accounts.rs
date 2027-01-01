@@ -1301,7 +1301,8 @@ pub fn complete_guest_claim(ctx: &ReducerContext, code: String) -> Result<(), St
     // below, once nothing can roll the claim back.
     let purged = crate::privacy::purge_export_bundles(ctx, guest);
     // The guest's world rows are not re-keyed either: its admission, its
-    // wrong-password record, its checked account and its move record go with the identity, so a later change to `Allowlist` does not list the handle
+    // wrong-password record, its checked account and its move record go with
+    // the identity, so a later change to `Allowlist` does not list the handle
     // of a guest that is gone. The host's list is not written here.
     crate::access::erase_admission(ctx, guest);
     crate::account_checks::erase_world_account(ctx, guest);

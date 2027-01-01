@@ -407,11 +407,13 @@ beside its rows and keeps the newest eight a character; the watcher draws from t
 watcher: remotes drawn from dated moves"). The table also carries a `Leave` row
 for a character that leaves its zone other than by a door (the same "The watcher" entry). The
 table is in the wire contract from protocol 13 and `Leave` from protocol 15; the protocol and the
-oldest protocol served are 17 (`game_core::PROTOCOL_VERSION`, `MIN_CLIENT_PROTOCOL`): a client
+oldest protocol served are 18 (`game_core::PROTOCOL_VERSION`, `MIN_CLIENT_PROTOCOL`): a client
 built before 15 cannot decode the variant; one built before 16 reads a `character` row by a
 column order the module does not write (it expects `move_queue`) and may call `set_move` or
-`clear_queue`, which the module does not have; and one built before 17 reads `my_tactical_battle`
-without its two whiteout columns, which the wire contract counts as a break.
+`clear_queue`, which the module does not have; one built before 17 reads `my_tactical_battle`
+without its two whiteout columns; and one built before 18 is generated with the views
+`my_world_binding` and `my_bind_nonce` and the bind reducers, which the module does not declare.
+The wire contract counts each as a break.
 
 **Why.** A public row written per input is delivered to every subscriber of the table, so the
 deliveries grow with the square of the players walking. With the input private, a walking character
@@ -3680,8 +3682,7 @@ not a credential. An identity reads its own row alone.
   row ("One character per account in a world: a check under a handle another identity holds moves
   the character").
 
-Only four procedures send a request. The attestation binding compiled beside them entitles and
-admits nobody. A caller who is not entitled is refused by every reducer a player plays through.
+Only four procedures send a request. A caller who is not entitled is refused by every reducer a player plays through.
 
 **Why.** A world's host owns its database and its signing key, and every standalone host calls
 itself the issuer `localhost`, so a world cannot prove its name to a third-party provider and an
@@ -3776,9 +3777,9 @@ source's account is pending deletion. A move admits nobody, and leaves the sourc
 the rule was refusing it. Finished battles and the rows about the source's own connection, admission
 and login stay under the source. A handle is never freed while its identity keeps the character. The
 owner's drop of an identity that owns a character keeps its `world_account` row, so the account's
-next check from another identity is a move: the drop erases the binding and nonce, withdraws the
-identity's admission row and takes its handle off the host's list, the owner identity's own handle
-excepted, and deletes no character. That identity's own unbind erases the character with the link:
+next check from another identity is a move: the drop withdraws the identity's admission row and
+takes its handle off the host's list, the owner identity's own handle excepted, and deletes no
+character. That identity's own unbind erases the character with the link:
 it runs the erase sweep of the account-deletion cascade (`accounts::erase_all`, the one list both
 callers run), then deletes the identity's ladder `profile` row, so the leaderboard loses the entry,
 and its `player` row. The account's next check, from any identity, is a new account's, and the join
@@ -3832,9 +3833,7 @@ refused as a caller that owns a character. The delete runs after the sweep, besi
 row's, so the sweep stays the one list and an account deletion still keeps its anonymized row; a
 finished battle is history shared with an opponent, so the battles stay and no opponent's rating,
 wins or losses are written. It is refused during a battle or a trade,
-as a move is, so a player cannot unlink out of a stake. The unbind tests ownership alone: a character
-owner that holds only an attestation binding is erased as well, since the ruling is about what the
-player asks for and not about which row records the link. The drop is the owner's call to put an
+as a move is, so a player cannot unlink out of a stake. The drop is the owner's call to put an
 identity out, so it is not
 refused: it withdraws what admits a row holder under each rule, the admission row under `Password`
 and the listed handle under `Allowlist`. The owner identity's own handle stays listed under every
@@ -3894,13 +3893,8 @@ What the unbind brings with it, as the operator ruled on
   starter marker and the done quests with the dialogue state, so the kit is granted at an
   identity's first join and again at its first join after its unlink erased its character: each
   unlink and check-in buys a new starter monster and kit and opens every quest reward again, all
-  of which a player can first trade to another account. Where the link is a checked account,
-  every round costs a check with the account service, which the check budget bounds. Where it is an attestation binding, a round costs
-  an attestation, and on the `test` and `dev-enforcing` builds the local development key is public,
-  so there a round costs nothing.
-- **A character owner linked by a binding alone is erased too**, on a build that binds and does not
-  check accounts included, and it loses its admission row, which the unbind of a caller with no
-  character withdraws only with a `world_account` row.
+  of which a player can first trade to another account. Every round costs a check with the account
+  service, which the check budget bounds.
 
 Also as built: the sweep erases the caller's live `player_session` rows, so until that identity
 reconnects a rule change away from `Open` gives it no admission row and the close of any one of its
@@ -3925,14 +3919,17 @@ What a move carries, deletes and leaves, its refusals, admission, deletion and e
 tests: `ARCHITECTURE.md` "server-module: the authority", Private worlds; the measured cost:
 `docs/local-play.md`, "One character per account: what a move carries and what it costs".
 
-## The attestation is signed with Ed25519 and checked by `ed25519-dalek` compiled into the module
+## The attestation is signed with Ed25519, and no module build checks one
 
 **Decision.** A world attestation, what the account service's `POST /attest` signs, is signed with
-an Ed25519 key, and the module checks the signature with the `ed25519-dalek` crate (3.0.0, no
-default features) through `verify_strict`, under the key the build's own `kid`-keyed list names,
-never one from the token; `alg` is never read. A token over 4096 bytes is refused before anything is
-decoded, and the payload is parsed only after the signature verifies. Replay is keyed on the world's
-spent nonce, never on the token's text. The binding the module records from one grants nothing.
+an Ed25519 key. No module build verifies a signature, holds an attestation key or takes an
+attestation: what a world holds about an account is the `world_account` row its own account check
+writes ("A private world checks an account itself: a one-use ticket at first contact, then the
+account's handle"). The verifier design for a module that checks one: `ed25519-dalek` (3.0.0, no
+default features) through `verify_strict`, under the key of the build's own `kid`-keyed list,
+never one from the token; `alg` never read; a token over 4096 bytes refused before anything is
+decoded; the payload parsed only after the signature verifies; replay keyed on the world's spent
+nonce, never on the token's text.
 
 **Why.** An ES256 verifier (`p256`) and an Ed25519 one both build for `wasm32-unknown-unknown` with
 no clock and no source of randomness, and both cost far less than the 5 ms one check may take
@@ -3940,7 +3937,7 @@ no clock and no source of randomness, and both cost far less than the 5 ms one c
 host and a flood of failing tokens use up; `verify_strict` refuses non-canonical signatures and
 small-order keys, where ECDSA accepts two forms of every signature; and an Ed25519 key cannot be
 loaded as a P-256 login key or the reverse, so attestation and login keys cannot verify each other's
-tokens by key type as well as by key list. The cap exists because a check hashes the whole token:
+tokens by key type as well as by key list. The cap is there because a check hashes the whole token:
 its cost grows with length and a token that fails costs what a valid one costs.
 
 **Rules out.** ES256 for the attestation, though it would keep one algorithm across the account
@@ -3969,10 +3966,10 @@ world and never from a page we did not serve. In the shell the main process comp
 the attestation route, refusing every certificate error, and the shell's page is given the
 attestation and no login token. For a browser joiner the browser authenticated the server, and the
 account service derives the name from the address it sends that browser back to. A world holds its
-own names, which its owner writes, and accepts an attestation only when its `aud` equals one of
-them, byte for byte. A `dns:` or an `ip:` name is listed only while the server holds an unexpired,
+own names, which its owner writes, and the name a ticket was issued for must equal one of
+them, byte for byte; no module build takes an attestation. A `dns:` or an `ip:` name is listed only while the server holds an unexpired,
 publicly trusted certificate for it; the certificate for an address is issued for the world's own
-key, so the shell's pin and `spki:` hold on the same listener. The module's half and the client's
+key, so the shell's pin and `spki:` hold on the same listener. The world's names and the client's
 derivation of a name (`client/src/net/worldTicket.ts`) are built; the desktop app and the standalone
 server write a world's `spki:` name, and the server also writes the `dns:` or `ip:` name of a
 domain or a public IPv4 address it certified (`docs/hosting.md`). The rest is designed and not
@@ -3997,9 +3994,8 @@ browsers itself); a name supplied by the world or by a page a gate served; an in
 document or address entry that carries a reconnect token; an `ip:` or `dns:` name kept after its
 certificate. Limits, a default the operator may overrule: an address or a domain name proves who
 answers there when the player binds, and nothing about before or after. A world that moved keeps
-accepting an attestation under its old address's name until its certificate expires (160 hours at
-most for an address, the certificate's life for a domain name), and a ticket under a `dns:` name
-as long. A ticket under an `ip:` name it refuses once the account service reports the world
+its old address's name until that certificate expires (160 hours at most for an address, the
+certificate's life for a domain name), and takes a ticket under a `dns:` name as long. A ticket under an `ip:` name it refuses once the account service reports the world
 another address, or, after a first report, none for 25 hours (see "A private world checks an
 account itself: a one-use ticket at first contact, then the account's handle"). A browser
 that loaded an earlier server's page at the same address and port may still run what that page
@@ -4025,7 +4021,8 @@ to the server before the player presses Continue or Cancel, and the address, dat
 reach no database, log or backup. A page asks for a bind when the world says it needs one and once a
 day otherwise, a default the operator may overrule. Operator ruling,
 <https://github.com/mdrewt/monster-realm/issues/833>: a player at a public computer joins a friend's
-server from a browser by its address, a static IP address included. Designed, not built.
+server from a browser by its address, a static IP address included. Designed, not built: the
+account service has no bind route and the module takes no attestation.
 
 **Why.** The account service cannot see which server a browser is talking to, and does not need to:
 the code exists only in a redirect to an address, and a browser completes that navigation only to
@@ -4056,28 +4053,25 @@ What the page posts, the route's checks, the measurements and the judge's scores
 ## The official build holds no attestation key and a world build trusts no login issuer
 
 **Decision.** A release build of the module is one of two. The `official` build trusts the
-production login issuer, holds no attestation key and names no account service to ask. The `world`
-build, which the desktop shell and the standalone server ship, holds the production attestation
-keys, names the production account service and trusts no login issuer. The lists and the address are
-constants of the build. No production attestation key is published, so a `world` build binds
-nothing; and the production service's address is a placeholder under a reserved name that answers
-nothing, so a `world` build entitles nobody until a real address ships. On a build with no key the
-binding reducers refuse as their first statement, before anything is decoded, read or written (the
-unbind and the drop only on a build that also names no account service to ask), and no rule reads a
-binding on any build. On a build that names no account service each account-check procedure answers
-`this server checks no account` as its first statement and the entitlement check reads no
-`world_account` row, so the official build has the login token as its one way in. On the `world`
-build every token is an anonymous guest's. The two builds have one schema and one set of client
-bindings.
+production login issuer and names no account service to ask. The `world` build, which the desktop
+shell and the standalone server ship, names the production account service and trusts no login
+issuer. No build holds an attestation key, and no reducer takes an attestation. The issuer list and
+the address are constants of the build. The production service's address is a placeholder under a
+reserved name that answers nothing, so a `world` build entitles nobody until a real address ships.
+On a build that names no account service each account-check procedure answers
+`this server checks no account` as its first statement, the unbind and the owner's drop answer
+`this server takes no world binding` before anything is read or written, and the entitlement check
+reads no `world_account` row, so the official build has the login token as its one way in. On the
+`world` build every token is an anonymous guest's. The two builds have one schema and one set of
+client bindings.
 
-**Why.** A ticket and an attestation are the only account credentials a private host ever sees,
-and the same module source runs on every server, so the official server must be unable to take
-either as an argument. A `world_account` row also admits by its stored status however old:
-accepted there, it would let an account outlive a refund or a ban that a login token, reissued
-within the hour, would catch. The refusal is what the compiled module holds. No row, call or
-publish option reaches it, a fresh or restored database is closed, and a `world_account` or
-binding row that reaches an official database admits nobody. With disjoint lists each release
-build has exactly one way to be entitled.
+**Why.** A ticket is the account credential a private host is given, and the same module source runs
+on every server, so the official server must be unable to accept one. A `world_account` row also
+admits by its stored status however old: accepted there, it would let an account outlive a refund
+or a ban that a login token, reissued within the hour, would catch. The refusal is what the
+compiled module holds. No row, call or publish option reaches it, a fresh or restored database is
+closed, and a `world_account` row that reaches an official database admits nobody. With disjoint
+trust each release build has exactly one way to be entitled.
 
 **Rules out.** A row or flag that marks a database official (its owner controls it, and a fresh
 database starts without it); relying on the world-name check and the attestation route alone; a
@@ -4087,8 +4081,8 @@ database identity compiled into the module; one release build that holds both li
 rows, so the official deploy publishes only an artefact whose recorded profile is `official`, and
 writes no world name.
 
-Each profile's keys and account service, the binding reducers' refusal, why the dev builds ask the
-hosted dev service, and the tests (one runs only under the `official` build): `ARCHITECTURE.md`
+Each profile's issuers and account service, the unbind's and the drop's refusal, why the dev builds
+ask the hosted dev service, and the tests (one runs only under the `official` build): `ARCHITECTURE.md`
 "server-module: the authority", Private worlds; the design: `docs/local-play.md` §3, fork (b).
 
 ## Private servers carry their own encryption: a real certificate for a domain, a pinned self-signed one otherwise; plaintext only on loopback
@@ -4132,7 +4126,7 @@ has no other choice. A home or LAN address changes; keying the reconnect token o
 keeps returning players' characters when it does. TLS adds one round trip when a connection opens
 and microseconds per message, which is negligible for long-lived WebSockets and the 32-connection
 cap. The fingerprint is also a world identity a hostile host cannot forge without that world's
-private key, and the account attestation names it to close the relay between private worlds, as
+private key, and the name an account ticket is issued for carries it to close the relay between private worlds, as
 Minecraft's online mode binds its session check to the server's key.
 
 **Rules out.** Plaintext `ws:` to any non-loopback address, LAN included, with or without a
@@ -4182,7 +4176,7 @@ answer. A world with no rule row is `Open`. Under `Password` the rule admits the
 identity holding an admission row. Under `Allowlist` it admits the owner; an identity that holds a
 `world_account` row exactly while that row's handle is on the host's private list, and nothing else
 counts for it, so delisting refuses at the next check; and an identity with no such row only when it
-holds an admission row. An attestation binding is not read. The list is read at every check and
+holds an admission row. The list is read at every check and
 nothing is stored from it. Admission rows are written only by the owner's rule change: to each
 identity the call names, and, when the rule changes to one that is not `Open`, to each live identity
 other than the owner that the rule in force before the call admitted (a live identity that rule
@@ -4190,8 +4184,8 @@ refused gets none unless the call names it). One is deleted with its identity's 
 by the player's own unbind and the owner's drop, by the deletion cascade and a guest claim (for the
 retired guest), and by a character move, for a source the rule was not admitting; the owner's drop
 also deletes it for an identity whose row stays because it owns a character and for an identity
-other than the owner's that holds neither a `world_account` row nor a binding, and the unbind of a
-character owner deletes it whichever row that identity holds. The list is the
+other than the owner's that holds no `world_account` row, and the unbind of a character owner
+deletes it. The list is the
 owner's to edit, at most 256 handles, and is made from the players already let in: a change to
 `Allowlist` adds the handle of every `world_account` row whose identity the rule in force admitted,
 the owner's own handle stays listed while the rule is `Allowlist`, a write that would take the list
@@ -4226,10 +4220,9 @@ identity's admission row with it under every rule, as its own unbind does, so th
 again a player it means to keep. The row of an identity that owns a character stays through a drop
 ("One character per account in a world"), which takes its admission row and its listed handle: it
 counts toward the bound under `Open`, and under `Password` it is not among the handles a change
-lists. The drop of an identity other than the owner's that holds an admission row and neither a
-`world_account` row nor a binding deletes that admission row and its bind nonce, so the owner can
-put out an identity that `Password` let in. A drop that erases a binding and no `world_account` row
-leaves the admission row, so putting out such an identity takes a second drop. A handle stands for one person's account in this world, and an
+lists. The drop of an identity other than the owner's that holds an admission row and no
+`world_account` row deletes that admission row, so the owner can put out an identity that
+`Password` let in. A handle stands for one person's account in this world, and an
 account's deletion erases what identifies its player, so the cascade delists it. That is a default taken while the
 operator's decision is open (<https://github.com/mdrewt/monster-realm/issues/886>): the alternative
 not taken is to keep the entry as host-owned data and document the retention. It is reversible: one
@@ -4351,8 +4344,8 @@ The issuer's ownership check, its policy function and the dev profiles' Steam se
 ## Ownership is enforced unless a dev feature switches it off
 
 **Decision.** A build enforces ownership unless it names the dev feature `open_join`, and the build
-that names no feature enforces: `default` is empty, and that build trusts no login issuer and holds
-no attestation key, so it admits nobody. A site that builds or publishes for anonymous play names
+that names no feature enforces: `default` is empty, and that build trusts no login issuer and asks
+no account service, so it admits nobody. A site that builds or publishes for anonymous play names
 `open_join` itself, and the dev-reducer features imply it. A release feature (`official`, `world`)
 wins over a dev feature, so no feature set yields production trust with enforcement off, and a
 release feature together with a dev-reducer feature does not compile. The ownership features add or
@@ -4365,8 +4358,7 @@ On an enforcing build the one gate every reducer a player plays through opens wi
 straight after the access rule and before the reducer reads or writes anything else. The caller's
 connection must carry a token from one of the build's login issuers, addressed to the module's
 audience, whose `mr_ent` claim names `base-game`, or the caller's `world_account` row must say its
-account owns the game, however long ago the account service said so; an attestation binding entitles
-nobody. Anyone else, an anonymous connection included, gets the one fixed error `ownership
+account owns the game, however long ago the account service said so. Anyone else, an anonymous connection included, gets the one fixed error `ownership
 required`, and nothing is written; this holds whether or not the identity has joined. An identity
 the access rule does not admit gets the admission refusal first, and nothing of ownership is read.
 The gate reads what is stored when the call runs and asks the account service nothing, so an
@@ -4392,9 +4384,7 @@ owner's reducers run the world, the host's own account check among them.
 anyone and trust the dev keys); an environment variable or a row as the switch; conditional
 compilation of the constants (a branch no build compiles is a branch nothing checks); making a
 module to ship any other way than the recipe; telling builds apart by `spacetime describe --json`,
-which reads the same for every one; a `local-dev` attestation key made per machine, as its login key
-is (a build's keys are constants computed from its features, and a key that differs per machine
-would need a build input the feature set does not have); an ownership call copied into each reducer,
+which reads the same for every one; an ownership call copied into each reducer,
 or a list of exempt names read inside the gate (its `reducer` argument is a log label); an ownership
 check on the account's deletion, export or claim reducers, on the unbind or on an owner-only
 reducer. Accepted cost: every site that builds or publishes for anonymous play names `open_join`,

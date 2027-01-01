@@ -18,18 +18,17 @@
 //! same check before it reads or writes anything else, because the host checks a connection
 //! only when it opens. The one exception is `world_binding::unbind_world_account`, which makes
 //! no admission check, so an identity the rule refuses can still erase, over a connection
-//! already open, its account's row and the character it plays under it. The reducers
-//! that exist only in a dev build
-//! (`dev_reducers`, `load_test_zones`) are outside that roster and make no check. The procedure
-//! `account_checks::check_account` makes the check before it sends anything and again before it
-//! stores the answer.
+//! already open, its account's row and the character it plays under it. The reducers that
+//! exist only in a dev build (`dev_reducers`, `load_test_zones`) are outside that roster and
+//! make no check. The procedure `account_checks::check_account` makes the check before it sends
+//! anything and again before it stores the answer.
 //!
 //! On a build that enforces ownership, a reducer a player plays through also refuses a caller
 //! who is not entitled (`accounts::entitled`), in the same statement: [`require_admitted`] is
 //! the access rule and then that check. Every reducer of the generated client roster calls it
-//! except the five an account
-//! reaches whatever it owns (`delete_account`, `cancel_account_deletion`,
-//! `request_data_export`, `start_guest_claim` and `complete_guest_claim`), which open with
+//! except the five an account reaches whatever it owns (`delete_account`,
+//! `cancel_account_deletion`, `request_data_export`, `start_guest_claim` and
+//! `complete_guest_claim`), which open with
 //! [`require_rule_admits`], the access rule alone; the owner-only reducers, which make their
 //! owner check; and `unbind_world_account`, which makes neither check. The connect reducer and
 //! the account-check procedures ask nothing about ownership: where a world checks accounts
