@@ -139,7 +139,7 @@ export interface BindRoutesOptions {
  * `POST /bind/<id>/consent` takes `answer`, `continue` or `cancel`, from a signed-in bind once:
  * the bind is spent, and the browser is sent to `<return>/bind-return` with `#code=<code>` or
  * `#error=access_denied`. A second press within the code's life is sent to the same address.
- * Nothing is sent to `return` before this answer.
+ * Nothing is sent to `return` until this answer.
  *
  * `POST /bind/redeem` takes a form of `code` and `verifier` and reads no cookie. A code is
  * redeemed once, within `BIND_CODE_TTL_SECONDS`, by a request whose verifier's SHA-256 is the
