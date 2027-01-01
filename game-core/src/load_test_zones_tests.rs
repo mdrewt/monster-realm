@@ -4,17 +4,19 @@
 //! - EVERY build: the load band's constants and the spawn tile's geometry, and that no shipped
 //!   zone id falls inside the band (the reducer that places a caller in a band zone must never
 //!   reach a shipped zone).
-//! - WITHOUT `load_test_zones` (`mod default_build`): the three live loaders return exactly the
-//!   shipped (authored) rows — the guard that the generated zones never reach a shipped build,
-//!   the e2e build or `client-wasm`. It cannot hold under the feature, so it is cfg'd out there
-//!   (the `just test` feature line runs game-core WITH it).
-//! - WITH `load_test_zones` (`mod load_build`): the live registries are the shipped rows followed
-//!   by the generated rows, every generated map built through the REAL map builders is 16×16,
-//!   all walkable, no grass, no warps, the spawn is walkable in each, and the zone-touching
-//!   content gate `sync_content_inner` runs passes on the LIVE registries.
+//! - WITHOUT `load_test_zones` (`mod default_build`): the two live loaders a hook extends
+//!   (`load_zones`, `load_zone_maps`) return exactly the shipped (authored) rows — the guard that
+//!   the generated zones never reach a shipped build, the e2e build or `client-wasm`. It cannot
+//!   hold under the feature, so it is cfg'd out there (the `just test` feature line runs
+//!   game-core WITH it).
+//! - WITH `load_test_zones` (`mod load_build`): the live zone and zone-map registries are the
+//!   shipped rows followed by the generated rows, every generated map built through the REAL map
+//!   builders is 16×16, all walkable, no grass, no warps, the spawn is walkable in each, and the
+//!   zone-touching content gate `sync_content_inner` runs passes on the LIVE registries.
 //!
 //! "Shipped" is what parsing the embedded RON parts gives, never a hard-coded list or a length,
-//! so a content edit to the shipped zones never breaks these tests.
+//! so a content edit to the shipped zones never breaks these tests. For the encounter tables that
+//! is the live `load_encounters()`, which no hook extends: a load-test zone has no encounter table.
 //!
 //! Run lines:
 //!   `cargo nextest run -p game-core -E 'test(/sr9b_1/)'`
@@ -22,10 +24,9 @@
 
 use super::{LOAD_ZONE_COUNT, LOAD_ZONE_FIRST_ID, LOAD_ZONE_IDS, LOAD_ZONE_SIDE, LOAD_ZONE_SPAWN};
 use crate::content::{
-    parse_parts, parse_zone_maps_parts, parse_zones_parts, WarpDef, ZoneDef, ZoneMapDef,
-    TACTICS_ZONES_RON_PARTS, ZONES_RON_PARTS, ZONE_MAPS_RON_PARTS,
+    load_encounters, parse_zone_maps_parts, parse_zones_parts, WarpDef, ZoneDef, ZoneMapDef,
+    ZONES_RON_PARTS, ZONE_MAPS_RON_PARTS,
 };
-use crate::tactics::TacticsZoneDef;
 use crate::types::TilePos;
 use crate::world::{can_resume_at, TileMap};
 
@@ -37,12 +38,6 @@ fn shipped_zones() -> Vec<ZoneDef> {
 /// The shipped zone maps: what parsing the embedded `zone_maps/` parts gives.
 fn shipped_zone_maps() -> Vec<ZoneMapDef> {
     parse_zone_maps_parts(ZONE_MAPS_RON_PARTS).expect("maps")
-}
-
-/// The shipped tactics rows: what parsing the embedded `tactics_zones/` parts gives.
-fn shipped_tactics_zones() -> Vec<TacticsZoneDef> {
-    parse_parts::<TacticsZoneDef>(TACTICS_ZONES_RON_PARTS, "tactics_zones")
-        .expect("the shipped tactics_zones parts parse")
 }
 
 /// `ZoneMapDef` has no `PartialEq`: every field, row by row.
@@ -91,8 +86,8 @@ fn the_load_zone_spawn_is_an_in_bounds_walkable_tile_of_a_16_square_map_sr9b_1()
     assert!(can_resume_at(&map, LOAD_ZONE_SPAWN), "spawn walkable");
 }
 
-/// No shipped zone, zone map or tactics row carries an id inside the load band, and the shipped
-/// registries are not empty (the check is not vacuous).
+/// No shipped zone, zone map or encounter table carries a zone id inside the load band, and the
+/// shipped registries are not empty (the check is not vacuous).
 ///
 /// WRONG IMPL KILLED: a band that overlaps the shipped ids (the placement reducer would become a
 /// teleport into a shipped zone, and the appended rows would duplicate a shipped id).
@@ -100,16 +95,16 @@ fn the_load_zone_spawn_is_an_in_bounds_walkable_tile_of_a_16_square_map_sr9b_1()
 fn no_shipped_zone_id_is_in_the_load_band_sr9b_1() {
     let zones = shipped_zones();
     let maps = shipped_zone_maps();
-    let tactics = shipped_tactics_zones();
+    let encounters = load_encounters().expect("encounters");
     assert!(
-        !zones.is_empty() && !maps.is_empty() && !tactics.is_empty(),
+        !zones.is_empty() && !maps.is_empty() && !encounters.is_empty(),
         "PRECONDITION: the shipped registries are non-empty"
     );
     let ids: Vec<u32> = zones
         .iter()
         .map(|z| z.id)
         .chain(maps.iter().map(|m| m.zone_id))
-        .chain(tactics.iter().map(|t| t.zone_id))
+        .chain(encounters.iter().map(|t| t.zone_id))
         .collect();
     let mut in_band = ids;
     in_band.retain(|id| LOAD_ZONE_IDS.contains(id));
@@ -122,9 +117,8 @@ fn no_shipped_zone_id_is_in_the_load_band_sr9b_1() {
 
 #[cfg(not(feature = "load_test_zones"))]
 mod default_build {
-    use super::{fields, shipped_tactics_zones, shipped_zone_maps, shipped_zones, LOAD_ZONE_IDS};
+    use super::{fields, shipped_zone_maps, shipped_zones, LOAD_ZONE_IDS};
     use crate::content::{load_zone_maps, load_zones};
-    use crate::tactics::load_tactics_zones;
 
     /// WRONG IMPL KILLED: the generated zones appended unconditionally (the hook ignores the
     /// feature); any extra or missing row in the default registry.
@@ -152,17 +146,6 @@ mod default_build {
             "no load zone map in the default registry"
         );
     }
-
-    /// WRONG IMPL KILLED: the generated tactics rows appended unconditionally.
-    #[test]
-    fn the_default_tactics_zone_registry_is_exactly_the_shipped_rows_sr9b_1() {
-        let live = load_tactics_zones().expect("the tactics zones load");
-        assert_eq!(live, shipped_tactics_zones(), "the shipped rows only");
-        assert!(
-            live.iter().all(|t| !LOAD_ZONE_IDS.contains(&t.zone_id)),
-            "no load zone tactics row in the default registry"
-        );
-    }
 }
 
 // ===========================================================================
@@ -171,19 +154,15 @@ mod default_build {
 
 #[cfg(feature = "load_test_zones")]
 mod load_build {
-    use super::{
-        fields, shipped_tactics_zones, shipped_zone_maps, shipped_zones, LOAD_ZONE_IDS,
-        LOAD_ZONE_SPAWN,
-    };
+    use super::{fields, shipped_zone_maps, shipped_zones, LOAD_ZONE_IDS, LOAD_ZONE_SPAWN};
     use crate::content::{
         load_dialogue_trees, load_encounters, load_heal_locations, load_items, load_npc_defs,
         load_quest_defs, load_skills, load_species, load_type_chart, load_zone_maps, load_zones,
         validate_content, validate_encounters, validate_npc_content, validate_zones,
     };
-    use crate::load_test_zones::{generated_tactics_zones, generated_zone_maps, generated_zones};
+    use crate::load_test_zones::{generated_zone_maps, generated_zones};
     use crate::tactics::{
-        load_battle_maps, load_tactics_tuning, load_tactics_zones, validate_tactics_content,
-        TacticsRegistries, TacticsZoneDef,
+        load_battle_maps, load_tactics_tuning, validate_tactics_content, TacticsRegistries,
     };
     use crate::types::TilePos;
     use crate::world::{can_resume_at, map_for, validate_zone_maps, ZoneTileMaps};
@@ -191,25 +170,6 @@ mod load_build {
     /// The band's ids in order, as the generated rows must carry them.
     fn band() -> Vec<u32> {
         (10_000..10_100).collect()
-    }
-
-    /// The shipped zone 0 tactics row.
-    fn zone_0_row(rows: &[TacticsZoneDef]) -> TacticsZoneDef {
-        rows.iter()
-            .find(|t| t.zone_id == 0)
-            .cloned()
-            .expect("PRECONDITION: a zone 0 tactics row")
-    }
-
-    /// `row` once per band id, with only `zone_id` replaced.
-    fn copied_over_the_band(row: &TacticsZoneDef) -> Vec<TacticsZoneDef> {
-        band()
-            .into_iter()
-            .map(|zone_id| TacticsZoneDef {
-                zone_id,
-                ..row.clone()
-            })
-            .collect()
     }
 
     /// Exactly ids 10000..=10099 in order, each `ZoneDef` 16×16.
@@ -329,67 +289,13 @@ mod load_build {
         }
     }
 
-    /// Each generated tactics row is the shipped zone 0 row with only `zone_id` replaced, one
-    /// per band id, in order.
-    ///
-    /// WRONG IMPL KILLED: zone 1's row copied (another battle-map pool); default pack weights or
-    /// an empty pool; the authored zone id left in place (duplicate zone 0 rows); a missing id.
-    #[test]
-    fn every_generated_tactics_row_is_zone_0s_shipped_row_with_its_own_id_sr9b_1() {
-        let shipped = shipped_tactics_zones();
-        let want = copied_over_the_band(&zone_0_row(&shipped));
-        assert_eq!(generated_tactics_zones(&shipped), want);
-    }
-
-    /// The copy is of the row whose `zone_id` is 0, wherever it sits in the authored list; with
-    /// no zone 0 row there is nothing to copy and no row is generated.
-    ///
-    /// WRONG IMPL KILLED: copying `authored[0]` (the shipped list happens to start with zone 0);
-    /// copying the last row; a panic on an authored list without zone 0.
-    #[test]
-    fn generated_tactics_rows_copy_the_zone_0_row_wherever_it_sits_sr9b_1() {
-        let shipped = shipped_tactics_zones();
-        let other = shipped
-            .iter()
-            .find(|t| t.zone_id != 0)
-            .cloned()
-            .expect("PRECONDITION: a shipped tactics row other than zone 0");
-        // A zone 0 row unlike any shipped row, listed second.
-        let z0 = TacticsZoneDef {
-            battle_map_pool: vec![6],
-            ..zone_0_row(&shipped)
-        };
-        assert_ne!(
-            z0.battle_map_pool, other.battle_map_pool,
-            "PRECONDITION: the two rows differ"
-        );
-        let got = generated_tactics_zones(&[other.clone(), z0.clone()]);
-        let want = copied_over_the_band(&z0);
-        assert_eq!(got, want, "zone 0's row is copied, not the first row");
-        let none = generated_tactics_zones(&[other]);
-        assert_eq!(none, vec![], "no zone 0 row: nothing generated");
-    }
-
-    /// The live tactics registry is the shipped rows followed by the generated ones.
-    ///
-    /// WRONG IMPL KILLED: the `load_tactics_zones` hook not wired (the tactics gate then refuses
-    /// every band zone: `MissingZoneEntry(10000)`), prepended, or appended twice.
-    #[test]
-    fn the_load_build_tactics_zone_registry_is_the_shipped_rows_then_the_generated_ones_sr9b_1() {
-        let shipped = shipped_tactics_zones();
-        let live = load_tactics_zones().expect("tactics zones load");
-        let mut want = shipped.clone();
-        want.extend(copied_over_the_band(&zone_0_row(&shipped)));
-        assert_eq!(live, want, "shipped rows, then the generated ones");
-    }
-
     /// The content gate `sync_content_inner` runs before any write (server-module
     /// `content.rs`) — every zone-touching validator plus `validate_content` — passes on the
     /// LIVE load-build registries: publishing the load build would otherwise fail its `init`.
     ///
     /// WRONG IMPL KILLED: a generated zone without a map or a map without a zone; a map larger
-    /// than its zone; a duplicate id; a band zone with no tactics row; a tactics row naming a
-    /// battle map that does not exist.
+    /// than its zone; a duplicate id; an encounter table keyed by a zone that is not loaded, or
+    /// whose pool names a battle map that does not exist.
     #[test]
     fn the_load_build_passes_the_content_gate_sync_content_runs_sr9b_1() {
         let zones = load_zones().expect("zones");
@@ -408,7 +314,6 @@ mod load_build {
         let dialogue_trees = load_dialogue_trees().expect("dialogue trees");
         let quest_defs = load_quest_defs().expect("quests");
         let heal_defs = load_heal_locations().expect("heal locations");
-        let tactics_zones = load_tactics_zones().expect("tactics zones");
         let battle_maps = load_battle_maps().expect("battle maps");
         let tuning = load_tactics_tuning().expect("tactics tuning");
 
@@ -432,8 +337,7 @@ mod load_build {
             species: &species,
             skills: &skills,
             items: &items,
-            zones: &zones,
-            tactics_zones: &tactics_zones,
+            encounters: &encounters,
             battle_maps: &battle_maps,
             tuning: &tuning,
         });

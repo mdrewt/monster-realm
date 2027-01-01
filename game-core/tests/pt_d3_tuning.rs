@@ -9,8 +9,8 @@ use game_core::tactics::{effective_pack, roll_pack_size, MAX_PACK};
 use game_core::{
     base_stat_total, battle_currency_reward, build_monster, derive_stats, eligible_evolution_paths,
     load_encounters, load_evolution_paths, load_heal_locations, load_items, load_npc_defs,
-    load_shops, load_species, load_starter_kit, load_tactics_zones, recruit_chance, roll_encounter,
-    EVs, EncounterTable, HealLocationDef, IVs, Level, Nature, NatureKind, NpcDef, ShopDef, Species,
+    load_shops, load_species, load_starter_kit, recruit_chance, roll_encounter, EVs,
+    EncounterTable, HealLocationDef, IVs, Level, Nature, NatureKind, NpcDef, ShopDef, Species,
     RECRUIT_BASE_RATE,
 };
 
@@ -594,18 +594,17 @@ fn shipped_heal_locations_charge_nothing() {
 // MAX_PACK conscious monsters; a smaller party meets smaller packs.
 #[test]
 fn recruit_heavy_zone0_battles_buy_a_lure_berry_within_the_battle_budget() {
-    let tactics_zones = load_tactics_zones().expect("tactics_zones registry must parse");
     let encounters = load_encounters().expect("encounters registry must parse");
     let species_rows = load_species().expect("species registry must parse");
     let shops = load_shops().expect("shops registry must parse");
     let npcs = load_npc_defs().expect("npc registry must parse");
 
-    let zone0 = tactics_zones
+    let table = encounters
         .iter()
-        .find(|zone| zone.zone_id == ZONE0_ID)
+        .find(|table| table.zone_id == ZONE0_ID)
         .unwrap_or_else(|| {
             panic!(
-                "zone {ZONE0_ID} has no row in game-core/content/tactics_zones/000-core.ron \
+                "zone {ZONE0_ID} has no table in game-core/content/encounters/000-core.ron \
                  (reasoning: docs/economy-tuning.md)"
             )
         });
@@ -613,10 +612,10 @@ fn recruit_heavy_zone0_battles_buy_a_lure_berry_within_the_battle_budget() {
     // The production pack roll over each per-mille residue once.
     let mut kos_per_1000: u64 = 0;
     for r in 0u64..1000 {
-        let rolled = roll_pack_size(&zone0.pack_weights, r).unwrap_or_else(|e| {
+        let rolled = roll_pack_size(&table.pack_weights, r).unwrap_or_else(|e| {
             panic!(
                 "roll_pack_size rejects zone {ZONE0_ID}'s pack_weights at r={r}: {e:?} — fix \
-                 `pack_weights` in game-core/content/tactics_zones/000-core.ron (reasoning: \
+                 `pack_weights` in game-core/content/encounters/000-core.ron (reasoning: \
                  docs/economy-tuning.md)"
             )
         });
@@ -632,18 +631,9 @@ fn recruit_heavy_zone0_battles_buy_a_lure_berry_within_the_battle_budget() {
         kos_per_1000 > 0,
         "zone {ZONE0_ID}'s pack_weights field only single-wild packs, so a recruit-heavy battle \
          KOs nothing and pays nothing: fix `pack_weights` in \
-         game-core/content/tactics_zones/000-core.ron (reasoning: docs/economy-tuning.md)"
+         game-core/content/encounters/000-core.ron (reasoning: docs/economy-tuning.md)"
     );
 
-    let table = encounters
-        .iter()
-        .find(|table| table.zone_id == ZONE0_ID)
-        .unwrap_or_else(|| {
-            panic!(
-                "zone {ZONE0_ID} has no table in game-core/content/encounters/000-core.ron \
-                 (reasoning: docs/economy-tuning.md)"
-            )
-        });
     let mut weight_sum: u64 = 0;
     let mut weighted_bst: u64 = 0;
     for entry in &table.entries {
@@ -676,8 +666,8 @@ fn recruit_heavy_zone0_battles_buy_a_lure_berry_within_the_battle_budget() {
         "{LURE_BERRY_BATTLE_BUDGET} recruit-heavy zone-{ZONE0_ID} battles pay \
          {LURE_BERRY_BATTLE_BUDGET} x {ko_reward} gold per KO x {kos_per_1000} KOs per 1000 \
          battles / 1000, short of the Lure Berry's {lure_price}: tune zone {ZONE0_ID}'s \
-         `pack_weights` (game-core/content/tactics_zones/000-core.ron), its encounter `weight`s \
-         (game-core/content/encounters/000-core.ron) or the Lure Berry's `buy_price` \
+         `pack_weights` or its encounter `weight`s \
+         (game-core/content/encounters/000-core.ron), or the Lure Berry's `buy_price` \
          (game-core/content/shops/000-core.ron) (reasoning: docs/economy-tuning.md)"
     );
 }

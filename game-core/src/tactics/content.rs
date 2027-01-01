@@ -1,13 +1,13 @@
 //! Tactical content — a skill's tier and geometry ([`TacticsSkillDef`], a field of its `SkillDef`
 //! row), a species' battler levers and kit ([`TacticsSpeciesDef`], a field of its `Species` row),
 //! a battle item's reach ([`TacticsItemDef`], the `battle_use` field of its `ItemDef` row), the
-//! zone SIDECAR registry keyed by zone id, the battle maps, a unit's kit ([`unit_kit`]), and the
-//! content lints.
+//! check of an encounter table's pack weights and battle-map pool ([`validate_tactics_zones`]), the
+//! battle maps, a unit's kit ([`unit_kit`]), and the content lints.
 //!
-//! A zone's pack is not a field of `ZoneDef`: `tactics_zones/` and `battle_maps/` each live in
-//! their own directory (glob-loaded by `build.rs`) beside the `tactics_tuning.ron` singleton, and
-//! [`build_kits`] is the parse-don't-validate boundary that checks every skill's row and joins
-//! each species' kit to the skill rows it names.
+//! A zone's pack weights and battle-map pool are fields of its `EncounterTable`, not of `ZoneDef`.
+//! `battle_maps/` lives in its own directory (glob-loaded by `build.rs`) beside the
+//! `tactics_tuning.ron` singleton, and [`build_kits`] is the parse-don't-validate boundary that
+//! checks every skill's row and joins each species' kit to the skill rows it names.
 //! The lints ([`lint_kits`], design §4.1) run over that join; [`validate_tactics_content`] is the
 //! one entry point the server's `sync_content` validate phase calls before any write, so CI and
 //! publish reject the same content.
@@ -19,7 +19,6 @@ use serde::{Deserialize, Serialize};
 
 use super::ai::Stance;
 use super::economy::Tier;
-use super::encounter::PackWeights;
 use super::geometry::{FfFilter, Origin, Shape, SkillGeometry};
 use super::map::{validate_battle_map, BattleMapDef, MapError};
 use super::movement::stride_for_base_speed;
@@ -30,11 +29,9 @@ use super::tuning::{TacticsTuning, TuningError};
 use crate::combat::damage::calc_damage;
 use crate::combat::type_chart::TypeChart;
 use crate::combat::types::BattleMonster;
-use crate::content::{
-    parse_parts, ItemDef, SkillDef, Species, ZoneDef, BATTLE_MAPS_RON_PARTS,
-    TACTICS_ZONES_RON_PARTS,
-};
+use crate::content::{parse_parts, ItemDef, SkillDef, Species, BATTLE_MAPS_RON_PARTS};
 use crate::monster::types::{Affinity, StatBlock};
+use crate::taming::types::EncounterTable;
 
 /// The embedded singleton (the `type_chart.ron` idiom: one file, not a glob registry).
 const TACTICS_TUNING_RON: &str = include_str!("../../content/tactics_tuning.ron");
@@ -134,16 +131,6 @@ pub struct TacticsItemDef {
     pub target_filter: ItemTarget,
 }
 
-/// One `tactics_zones` row (design §3.4): the zone's pack-size weights and its battle-map pool
-/// (ids into `battle_maps`; the map is `pool[encounter_seed % len]`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TacticsZoneDef {
-    pub zone_id: u32,
-    pub pack_weights: PackWeights,
-    pub battle_map_pool: Vec<u32>,
-}
-
 /// One `battle_maps` row: a stable id, a display name, whether it is a PvP map, and the map.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -208,39 +195,24 @@ pub enum TacticsContentError {
     DuplicateMap(u32),
     /// A map bt-1's validator rejects.
     BadMap { map_id: u32, error: MapError },
-    /// Two `tactics_zones` rows for one zone id.
-    DuplicateZoneEntry(u32),
-    /// A `tactics_zones` row for a zone that is not loaded.
-    UnknownZone(u32),
-    /// A loaded zone with no `tactics_zones` row.
-    MissingZoneEntry(u32),
-    /// `pack_weights` do not sum to 1000 ‰.
+    /// An encounter table whose `pack_weights` do not sum to 1000 ‰.
     PackWeights { zone_id: u32, sum: u32 },
-    /// An empty `battle_map_pool`.
+    /// An encounter table with an empty `battle_map_pool`.
     EmptyMapPool(u32),
     /// A pool id that names no loaded map, or a PvP map.
     PoolMap { zone_id: u32, map_id: u32 },
 }
 
-/// The seven registries [`validate_tactics_content`] checks: the carried rows, the zone sidecar,
+/// The six registries [`validate_tactics_content`] checks: the carried rows, the encounter tables,
 /// the battle maps and the tuning.
 #[derive(Clone, Copy, Debug)]
 pub struct TacticsRegistries<'a> {
     pub species: &'a [Species],
     pub skills: &'a [SkillDef],
     pub items: &'a [ItemDef],
-    pub zones: &'a [ZoneDef],
-    pub tactics_zones: &'a [TacticsZoneDef],
+    pub encounters: &'a [EncounterTable],
     pub battle_maps: &'a [BattleMapEntry],
     pub tuning: &'a TacticsTuning,
-}
-
-/// Parse the embedded `tactics_zones/` registry.
-///
-/// # Errors
-/// A malformed part (the message names the file).
-pub fn load_tactics_zones() -> Result<Vec<TacticsZoneDef>, String> {
-    crate::load_test_zones::tactics_zones!(parse_parts(TACTICS_ZONES_RON_PARTS, "tactics_zones"))
 }
 
 /// Parse the embedded `battle_maps/` registry (parse only — [`validate_battle_maps`] validates).
@@ -403,28 +375,6 @@ pub fn unit_kit(species: &Species, kit: &SpeciesTactics, level: u8, stats: StatB
     }
 }
 
-/// A sidecar keyed by id covers the loaded ids exactly once: no duplicate row, then no row for an
-/// unloaded id, then no loaded id without a row (each pass in registry order).
-fn cover(
-    rows: impl Iterator<Item = u32> + Clone,
-    loaded: &[u32],
-    duplicate: fn(u32) -> TacticsContentError,
-    unknown: fn(u32) -> TacticsContentError,
-    missing: fn(u32) -> TacticsContentError,
-) -> Result<(), TacticsContentError> {
-    let mut seen = std::collections::BTreeSet::new();
-    if let Some(id) = rows.clone().find(|&id| !seen.insert(id)) {
-        return Err(duplicate(id));
-    }
-    if let Some(id) = rows.clone().find(|id| !loaded.contains(id)) {
-        return Err(unknown(id));
-    }
-    match loaded.iter().find(|id| !seen.contains(id)) {
-        Some(&id) => Err(missing(id)),
-        None => Ok(()),
-    }
-}
-
 /// The row of skill `skill_id`, first failure wins: runnable geometry, the long-range floor, the
 /// `All` origin.
 fn check_skill_row(skill_id: u32, r: &TacticsSkillDef) -> Result<(), TacticsContentError> {
@@ -558,25 +508,17 @@ pub fn validate_tactics_items(items: &[ItemDef]) -> Result<(), TacticsContentErr
     }
 }
 
-/// The zone sidecar: unique rows naming loaded zones, every zone covered, then per row the pack
-/// weights (sum 1000 ‰), a non-empty pool, and every pool id a loaded non-PvP map.
+/// What a wild battle takes from each encounter table, per table in registry order: the pack
+/// weights (sum 1000 ‰), a non-empty pool, and every pool id a loaded non-PvP map. Which zone a
+/// table is for, and that a zone has one table at most, is `validate_encounters`' check.
 ///
 /// # Errors
 /// The first violation as a [`TacticsContentError`].
 pub fn validate_tactics_zones(
-    zones: &[ZoneDef],
-    tactics_zones: &[TacticsZoneDef],
+    encounters: &[EncounterTable],
     maps: &[BattleMapEntry],
 ) -> Result<(), TacticsContentError> {
-    let zone_ids: Vec<u32> = zones.iter().map(|z| z.id).collect();
-    cover(
-        tactics_zones.iter().map(|r| r.zone_id),
-        &zone_ids,
-        TacticsContentError::DuplicateZoneEntry,
-        TacticsContentError::UnknownZone,
-        TacticsContentError::MissingZoneEntry,
-    )?;
-    for r in tactics_zones {
+    for r in encounters {
         let w = &r.pack_weights;
         if w.validate().is_err() {
             return Err(TacticsContentError::PackWeights {
@@ -614,6 +556,6 @@ pub fn validate_tactics_content(
     let kits = build_kits(reg.species, reg.skills)?;
     lint_kits(&kits)?;
     validate_tactics_items(reg.items)?;
-    validate_tactics_zones(reg.zones, reg.tactics_zones, reg.battle_maps)?;
+    validate_tactics_zones(reg.encounters, reg.battle_maps)?;
     Ok(kits)
 }

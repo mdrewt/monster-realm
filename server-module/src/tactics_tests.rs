@@ -12,7 +12,7 @@
 //! - Party monsters are sturdy (300 HP, 250 defences) and fast (speed 170-200), so no wild hit can
 //!   KO them and every party unit precedes every wild in initiative: the chain of a fresh battle
 //!   stops at the fastest party member's window before any wild acts.
-//! - Content (species, kits, maps, zones, tuning, type chart) comes from game-core's embedded
+//! - Content (species, kits, maps, encounters, tuning, type chart) comes from game-core's embedded
 //!   registries, the same source the shell loads; no content table is seeded.
 //! - The native host never deletes a fired one-shot schedule row (the runtime does), so a test
 //!   that counts schedule rows after a fire filters the fired row out explicitly.
@@ -34,15 +34,15 @@ use crate::schema::{
     TradeOffer,
 };
 use game_core::tactics::{
-    load_battle_maps, load_tactics_tuning, load_tactics_zones, pick_map_index, roll_pack_size,
-    splitmix64, wild_seed, ActionKind, ActionTarget, BattleKind, BattleMapDef, EndHow,
-    EventPayload, HaltReason, Hooks, ItemAction, MoveAction, MoveClass, Phase, QueuedAction,
-    RecruitAction, Rules, Side, SkillAction, Stance, TacticalBattle, TacticalState, TacticsZoneDef,
-    TurnState, UnitState, Validated, BATTLE_START_CAP_MS,
+    load_battle_maps, load_tactics_tuning, pick_map_index, roll_pack_size, splitmix64, wild_seed,
+    ActionKind, ActionTarget, BattleKind, BattleMapDef, EndHow, EventPayload, HaltReason, Hooks,
+    ItemAction, MoveAction, MoveClass, Phase, QueuedAction, RecruitAction, Rules, Side,
+    SkillAction, Stance, TacticalBattle, TacticalState, TurnState, UnitState, Validated,
+    BATTLE_START_CAP_MS,
 };
 use game_core::{
-    ActionState, BattleOutcome, Direction, Level, MoveInput, Species, StatBlock, TradeStatus,
-    TypeChart,
+    ActionState, BattleOutcome, Direction, EncounterTable, Level, MoveInput, Species, StatBlock,
+    TradeStatus, TypeChart,
 };
 use spacetimedb::sats::bsatn::to_vec;
 use spacetimedb::{ConnectionId, Identity, ScheduleAt, Timestamp};
@@ -104,21 +104,18 @@ pub(crate) fn map_def(map_id: u32) -> BattleMapDef {
         .unwrap_or_else(|| panic!("battle map {map_id} is in the content"))
 }
 
-fn zone0() -> TacticsZoneDef {
-    load_tactics_zones()
-        .expect("tactics zone content loads")
+/// Zone 0's shipped encounter table.
+fn zone0() -> EncounterTable {
+    game_core::load_encounters()
+        .expect("encounter content loads")
         .into_iter()
-        .find(|z| z.zone_id == 0)
-        .expect("zone 0 has a tactics zone row")
+        .find(|t| t.zone_id == 0)
+        .expect("zone 0 has an encounter table")
 }
 
 /// Zone 0's encounter level band for `species_id`.
 fn zone0_band(species_id: u32) -> (u8, u8) {
-    let table = game_core::load_encounters()
-        .expect("encounter content loads")
-        .into_iter()
-        .find(|t| t.zone_id == 0)
-        .expect("zone 0 has an encounter table");
+    let table = zone0();
     let entry = table
         .entries
         .iter()
@@ -9044,26 +9041,21 @@ fn prev_of_lists_only_the_units_at_full_hp_mutw3() {
     );
 }
 
+/// Each shipped zone resolves to its whole encounter table; a zone with no table is refused by id.
 #[test]
-fn tactics_content_zone_finds_the_zone_with_that_id_mutw3() {
+fn tactics_content_encounter_finds_the_table_of_that_zone_mutw3() {
     let content = super::content().expect("tactics content loads");
-    let zones = load_tactics_zones().expect("tactics zone content loads");
+    let tables = game_core::load_encounters().expect("encounter content loads");
     assert!(
-        zones.len() >= 2,
-        "PRECONDITION: more than one zone to pick between"
+        tables.len() >= 2,
+        "PRECONDITION: more than one table to pick between"
     );
-    for z in &zones {
-        assert_eq!(
-            content
-                .zone(z.zone_id)
-                .expect("a content zone resolves")
-                .zone_id,
-            z.zone_id
-        );
+    for t in &tables {
+        assert_eq!(content.encounter(t.zone_id), Ok(t));
     }
     assert_eq!(
-        content.zone(u32::MAX).err(),
-        Some(format!("no tactics zone for zone {}", u32::MAX))
+        content.encounter(u32::MAX).err(),
+        Some(format!("no encounter table for zone {}", u32::MAX))
     );
 }
 

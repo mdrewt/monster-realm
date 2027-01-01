@@ -2670,8 +2670,9 @@ mod tests {
 ]
 "#;
 
-    /// Pre-migration encounters.ron — frozen inline snapshot (1 table, zone_id 0).
-    /// Kills: a migration that drops, reorders, or alters the table or its entries.
+    /// Zone 0's encounter table as shipped in `content/encounters/` — frozen inline snapshot.
+    /// Kills: an edit that drops, reorders, or alters the table, its entries, its pack weights
+    /// or its battle-map pool.
     const ENCOUNTERS_GOLDEN: &str = r#"// Encounter registry — DATA, not code. Per-zone weighted spawn tables.
 [
     (
@@ -2682,6 +2683,8 @@ mod tests {
             (species_id: 2, weight: 7, min_level: 3, max_level: 7),
             (species_id: 3, weight: 5, min_level: 4, max_level: 8),
         ],
+        pack_weights: (one: 600, two: 300, three: 100),
+        battle_map_pool: [1, 3, 4, 6],
     ),
 ]
 "#;
@@ -2887,13 +2890,13 @@ mod tests {
         );
     }
 
-    /// load_encounters() after migration returns the same rows as
+    /// load_encounters() returns the rows of
     /// parse_encounters_parts(&[("inline", ENCOUNTERS_GOLDEN)]) as a prefix.
     ///
     /// Kills: an impl that drops encounter tables or reorders them.
     #[test]
     fn m8_9e_encounters_migration_parity() {
-        let merged = load_encounters().expect("load_encounters must succeed after migration");
+        let merged = load_encounters().expect("load_encounters must succeed");
         let golden = parse_encounters_parts(&[("inline", ENCOUNTERS_GOLDEN)])
             .expect("golden encounters must parse");
         assert!(
@@ -2905,7 +2908,7 @@ mod tests {
         assert_eq!(
             &merged[..golden.len()],
             &golden[..],
-            "M8.9e TEETH: first {} encounter tables must be row-identical to pre-migration content",
+            "M8.9e TEETH: first {} encounter tables must be row-identical to ENCOUNTERS_GOLDEN",
             golden.len()
         );
     }
@@ -3222,6 +3225,8 @@ mod tests {
         entries: [
             (species_id: 1, weight: 10, min_level: 3, max_level: 7),
         ],
+        pack_weights: (one: 600, two: 300, three: 100),
+        battle_map_pool: [1],
     ),
 ]"#;
         let part_b = r#"[
@@ -3231,6 +3236,8 @@ mod tests {
         entries: [
             (species_id: 2, weight: 5, min_level: 5, max_level: 10),
         ],
+        pack_weights: (one: 600, two: 300, three: 100),
+        battle_map_pool: [1],
     ),
 ]"#;
 

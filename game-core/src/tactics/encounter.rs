@@ -2,8 +2,8 @@
 //! derivation, the map pick and the `spawn_b` placement — and the player side's deploy slot count.
 //!
 //! Everything here is a pure function of the ONE encounter seed the server already draws
-//! (`ctx.random()`, a u32 — widened to u64 by the shell) plus content parameters that bt-6 joins
-//! (`pack_weights`, `battle_map_pool`). Species and levels per slot stay with the carried pool
+//! (`ctx.random()`, a u32 — widened to u64 by the shell) plus two fields of the zone's encounter
+//! table (`pack_weights`, `battle_map_pool`). Species and levels per slot stay with the carried pool
 //! rules (`taming::rules`); this module exposes no species or level API. Reject, never clamp — except
 //! the design's own clamp `effective = min(rolled, 3, conscious_party_count)`, which is the rule.
 //! Every modulus is taken in u64 and narrowed afterwards: the server runs on wasm32.
@@ -29,7 +29,7 @@ pub fn deploy_slots(map: &BattleMapDef) -> u8 {
 /// The per-mille scale the weights are expressed in (the carried `roll % 1000 < threshold` idiom).
 const PER_MILLE: u32 = 1000;
 
-/// Per-mille pack-size weights (the zone's `pack_weights`, bt-6). Must sum to 1000.
+/// Per-mille pack-size weights (the `pack_weights` of a zone's encounter table). Must sum to 1000.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PackWeights {

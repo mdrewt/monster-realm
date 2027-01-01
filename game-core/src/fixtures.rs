@@ -6,7 +6,8 @@
 use crate::content::{ItemDef, SkillDef, Species};
 use crate::monster::types::{Affinity, StatBlock};
 use crate::tactics::{
-    FfFilter, MoveClass, Origin, Role, Shape, Stance, TacticsSkillDef, TacticsSpeciesDef, Tier,
+    FfFilter, MoveClass, Origin, PackWeights, Role, Shape, Stance, TacticsSkillDef,
+    TacticsSpeciesDef, Tier,
 };
 use crate::taming::types::{EncounterEntry, EncounterTable, KindRate};
 
@@ -103,8 +104,11 @@ pub fn item(id: u32) -> ItemDef {
 
 /// An encounter table with the given zone id, rates and entries.
 ///
-/// The caller names every field, so a table with no rates or no entries is one whose test wrote
-/// the empty list.
+/// The caller names those three, so a table with no rates or no entries is one whose test wrote
+/// the empty list. The other two fields hold values their own checks accept: `pack_weights` is
+/// `PackWeights::DEFAULT` (600/300/100, which sum to 1000) and `battle_map_pool` is `[1]` (not
+/// empty). Map 1 is a map only where the test loads one: a test that joins the pool to battle maps
+/// sets the pool.
 #[must_use]
 pub fn encounter_table(
     zone_id: u32,
@@ -115,5 +119,7 @@ pub fn encounter_table(
         zone_id,
         rates,
         entries,
+        pack_weights: PackWeights::DEFAULT,
+        battle_map_pool: vec![1],
     }
 }

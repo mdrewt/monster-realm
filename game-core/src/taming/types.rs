@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::monster::types::Level;
+use crate::tactics::encounter::PackWeights;
 use crate::types::{EncounterKind, TilePos};
 use crate::world::ZoneTileMaps;
 
@@ -35,9 +36,10 @@ pub struct KindRate {
     pub rate: u16,
 }
 
-/// A per-zone encounter table: one per-mille rate per encounter kind, and the
-/// weighted species pool every kind of the zone draws from. A key the struct
-/// does not have is a load error.
+/// A per-zone encounter table: one per-mille rate per encounter kind, the
+/// weighted species pool every kind of the zone draws from, and the pack
+/// weights and battle maps of a wild battle started in the zone. RON spells
+/// every field, and a key the struct does not have is a load error.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EncounterTable {
@@ -45,6 +47,12 @@ pub struct EncounterTable {
     /// A kind the list does not name has rate 0.
     pub rates: Vec<KindRate>,
     pub entries: Vec<EncounterEntry>,
+    /// The pack-size weights of a wild battle started in the zone, per mille
+    /// (they sum to 1000).
+    pub pack_weights: PackWeights,
+    /// The PvE battle maps a wild battle of the zone is fought on: ids into
+    /// `battle_maps/`; the map is `pool[encounter_seed % len]`.
+    pub battle_map_pool: Vec<u32>,
 }
 
 impl EncounterTable {

@@ -218,27 +218,14 @@ fn cached_items_ptr_eq_second_call() {
 }
 
 // ===========================================================================
-// The two tactical registries: `tactics_zones`, `battle_maps`
+// The tactical registry: `battle_maps`
 //
-// Each accessor must (a) return exactly what the game-core loader returns and
-// (b) parse once per process. Every row type derives `PartialEq + Eq`, so the
-// comparison is the whole `Vec`. The non-empty assertions keep a vacuous
-// `[] == []` from passing; the exact row counts are pinned by the game-core
+// The accessor must (a) return exactly what the game-core loader returns and
+// (b) parse once per process. The row type derives `PartialEq + Eq`, so the
+// comparison is the whole `Vec`. The non-empty assertion keeps a vacuous
+// `[] == []` from passing; the exact row count is pinned by the game-core
 // content tests, not here.
 // ===========================================================================
-
-/// `cached_tactics_zones()` == `game_core::load_tactics_zones()`.
-#[test]
-fn cached_tactics_zones_matches_load_bt6_6() {
-    let cached = cached_tactics_zones().expect("cached_tactics_zones() must succeed");
-    let loaded =
-        game_core::load_tactics_zones().expect("game_core::load_tactics_zones() must succeed");
-    assert!(!cached.is_empty(), "tactics_zones must not be empty");
-    assert_eq!(
-        *cached, loaded,
-        "cached_tactics_zones() data does not match game_core::load_tactics_zones()"
-    );
-}
 
 /// `cached_battle_maps()` == `game_core::load_battle_maps()`.
 #[test]
@@ -249,18 +236,6 @@ fn cached_battle_maps_matches_load_bt6_6() {
     assert_eq!(
         *cached, loaded,
         "cached_battle_maps() data does not match game_core::load_battle_maps()"
-    );
-}
-
-/// Two successive calls to `cached_tactics_zones()` return the SAME `Vec` pointer.
-#[test]
-fn cached_tactics_zones_ptr_eq_second_call_bt6_6() {
-    let first = cached_tactics_zones().expect("first call must succeed");
-    let second = cached_tactics_zones().expect("second call must succeed");
-    assert!(
-        std::ptr::eq(first as *const _, second as *const _),
-        "cached_tactics_zones() returned different pointers on two calls — \
-         LazyLock is not caching"
     );
 }
 
