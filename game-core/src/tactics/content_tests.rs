@@ -2,9 +2,9 @@
 //! criteria, the frozen API in `content.rs` and the plan's geometry assignment.
 //!
 //! Two kinds of test live here:
-//! - LIVE: the embedded RON registries (`tactics_items/`, `tactics_zones/`, `battle_maps/`,
-//!   `tactics_tuning.ron`) joined with the carried registries, where a `species/` row and a
-//!   `skills/` row each hold their own `tactics` block — exact values, not shapes;
+//! - LIVE: the embedded RON registries (`tactics_zones/`, `battle_maps/`, `tactics_tuning.ron`)
+//!   joined with the carried registries, where a `species/` row and a `skills/` row each hold their
+//!   own `tactics` block and an `items/` row its `battle_use` — exact values, not shapes;
 //! - FIXTURE: tiny hand-built registries that isolate ONE rejection (each `TacticsContentError`
 //!   variant with its offending id) and the documented check ORDER.
 //!
@@ -137,11 +137,18 @@ fn item(id: u32, cure: Option<StatusKind>) -> ItemDef {
     }
 }
 
-fn irow(item_id: u32) -> TacticsItemDef {
+fn reach() -> TacticsItemDef {
     TacticsItemDef {
-        item_id,
         range: 1,
         target_filter: ItemTarget::Ally,
+    }
+}
+
+/// A battle-usable item: a cure and a reach.
+fn usable(id: u32, cure: StatusKind) -> ItemDef {
+    ItemDef {
+        battle_use: Some(reach()),
+        ..item(id, Some(cure))
     }
 }
 
@@ -258,7 +265,6 @@ struct Live {
     skills: Vec<SkillDef>,
     items: Vec<ItemDef>,
     zones: Vec<ZoneDef>,
-    titems: Vec<TacticsItemDef>,
     tzones: Vec<TacticsZoneDef>,
     maps: Vec<BattleMapEntry>,
     tuning: TacticsTuning,
@@ -270,7 +276,6 @@ fn live() -> Live {
         skills: load_skills().expect("skills RON"),
         items: load_items().expect("items RON"),
         zones: load_zones().expect("zones RON"),
-        titems: load_tactics_items().expect("tactics_items RON"),
         tzones: load_tactics_zones().expect("tactics_zones RON"),
         maps: load_battle_maps().expect("battle_maps RON"),
         tuning: load_tactics_tuning().expect("tactics_tuning RON"),
@@ -295,6 +300,17 @@ fn live_levers(l: &Live) -> BTreeMap<u32, (Option<u32>, u8)> {
     map
 }
 
+/// The shipped battle-usable items as (item id, range, target filter), in id order.
+fn live_battle_uses(l: &Live) -> Vec<(u32, u8, ItemTarget)> {
+    let mut uses: Vec<_> = l
+        .items
+        .iter()
+        .filter_map(|i| i.battle_use.map(|b| (i.id, b.range, b.target_filter)))
+        .collect();
+    uses.sort_unstable_by_key(|u| u.0);
+    uses
+}
+
 fn skill_by_id(l: &Live, id: u32) -> &SkillDef {
     l.skills
         .iter()
@@ -315,7 +331,6 @@ struct Fx {
     skills: Vec<SkillDef>,
     items: Vec<ItemDef>,
     zones: Vec<ZoneDef>,
-    titems: Vec<TacticsItemDef>,
     tzones: Vec<TacticsZoneDef>,
     maps: Vec<BattleMapEntry>,
     tuning: TacticsTuning,
@@ -326,9 +341,8 @@ impl Fx {
         Fx {
             species: vec![species_kit(1, 40, [1, 2])],
             skills: base_skills(),
-            items: vec![item(1, None), item(3, Some(StatusKind::Poison))],
+            items: vec![item(1, None), usable(3, StatusKind::Poison)],
             zones: vec![zone(0)],
-            titems: vec![irow(3)],
             tzones: vec![zrow(0, PackWeights::DEFAULT, vec![1])],
             maps: vec![mentry(1, false, map7())],
             tuning: TacticsTuning::DESIGN,
@@ -341,7 +355,6 @@ impl Fx {
             skills: &self.skills,
             items: &self.items,
             zones: &self.zones,
-            tactics_items: &self.titems,
             tactics_zones: &self.tzones,
             battle_maps: &self.maps,
             tuning: &self.tuning,
@@ -1096,8 +1109,22 @@ fn per_row_species_checks_run_dormant_then_tier_then_weather_bt6_2() {
 }
 
 // ===========================================================================
-// BT6.3 — tactics_items + tactics_zones
+// BT6.3 — the items' battle use + tactics_zones
 // ===========================================================================
+
+/// The shipped battle-usable items: item 3 (the Antidote) reaches range 1 and targets an ally; no
+/// other item is usable in a battle.
+#[test]
+fn the_shipped_battle_usable_items_hold_their_reach_st78_1() {
+    let l = live();
+    assert_eq!(live_battle_uses(&l), vec![(3, 1, ItemTarget::Ally)]);
+    let cures: Vec<(u32, StatusKind)> = l
+        .items
+        .iter()
+        .filter_map(|i| i.cure_status.map(|cure| (i.id, cure)))
+        .collect();
+    assert_eq!(cures, vec![(3, StatusKind::Poison)]);
+}
 
 #[test]
 fn tactics_items_are_exactly_the_battle_usable_items_bt6_3() {
@@ -1108,12 +1135,17 @@ fn tactics_items_are_exactly_the_battle_usable_items_bt6_3() {
         .filter(|i| i.cure_status.is_some())
         .map(|i| i.id)
         .collect();
-    let mut rows: Vec<u32> = l.titems.iter().map(|r| r.item_id).collect();
+    let mut rows: Vec<u32> = l
+        .items
+        .iter()
+        .filter(|i| i.battle_use.is_some())
+        .map(|i| i.id)
+        .collect();
     rows.sort_unstable();
     assert_eq!(usable, vec![3], "today only Antidote cures a status");
     assert_eq!(
         rows, usable,
-        "one tactics_items row per battle-usable item, no extras"
+        "one battle_use per battle-usable item, no extras"
     );
 }
 
@@ -1151,62 +1183,147 @@ fn tactics_zones_cover_loaded_zones_with_valid_packs_and_pools_bt6_3() {
 #[test]
 fn validate_tactics_items_accepts_the_live_and_a_fixture_registry_bt6_3() {
     let l = live();
-    assert_eq!(validate_tactics_items(&l.items, &l.titems), Ok(()));
-    let items = vec![item(1, None), item(3, Some(StatusKind::Poison))];
-    assert_eq!(validate_tactics_items(&items, &[irow(3)]), Ok(()));
+    assert_eq!(validate_tactics_items(&l.items), Ok(()));
+    let items = [item(1, None), usable(3, StatusKind::Poison)];
+    assert_eq!(validate_tactics_items(&items), Ok(()));
 }
 
-#[test]
-fn validate_tactics_items_rejects_a_duplicate_row_bt6_3() {
-    let items = vec![item(3, Some(StatusKind::Poison))];
-    assert_eq!(
-        validate_tactics_items(&items, &[irow(3), irow(3)]),
-        Err(TacticsContentError::DuplicateItemEntry(3))
-    );
-}
-
-/// A row for a loaded item that is not battle-usable (Lure Berry, id 1) and a row for an unloaded
-/// id (999) are both `NotBattleUsable`.
+/// An item with a `battle_use` and no `cure_status` is `NotBattleUsable`.
 #[test]
 fn validate_tactics_items_rejects_a_non_battle_usable_row_bt6_3() {
-    let items = vec![item(1, None), item(3, Some(StatusKind::Poison))];
+    let items = [
+        ItemDef {
+            battle_use: Some(reach()),
+            ..item(1, None)
+        },
+        usable(3, StatusKind::Poison),
+    ];
     assert_eq!(
-        validate_tactics_items(&items, &[irow(3), irow(1)]),
+        validate_tactics_items(&items),
         Err(TacticsContentError::NotBattleUsable(1)),
-        "item 1 is loaded but has no cure_status"
-    );
-    assert_eq!(
-        validate_tactics_items(&items, &[irow(3), irow(999)]),
-        Err(TacticsContentError::NotBattleUsable(999)),
-        "item 999 is not loaded"
+        "item 1 has a reach and no cure_status"
     );
 }
 
 #[test]
 fn validate_tactics_items_rejects_an_uncovered_battle_usable_item_bt6_3() {
-    let items = vec![
-        item(3, Some(StatusKind::Poison)),
+    let items = [
+        usable(3, StatusKind::Poison),
         item(8, Some(StatusKind::Burn)),
     ];
     assert_eq!(
-        validate_tactics_items(&items, &[irow(3)]),
+        validate_tactics_items(&items),
         Err(TacticsContentError::MissingItemEntry(8))
     );
 }
 
-/// Duplicate, then NotBattleUsable, then Missing.
+/// A reach without a cure anywhere in the list is reported before a cure without a reach.
 #[test]
-fn item_sidecar_check_order_is_duplicate_usable_missing_bt6_3() {
-    let items = vec![item(3, Some(StatusKind::Poison))];
+fn item_check_order_is_reach_without_cure_then_cure_without_reach_bt6_3() {
+    let items = [
+        item(3, Some(StatusKind::Poison)),
+        ItemDef {
+            battle_use: Some(reach()),
+            ..item(999, None)
+        },
+    ];
     assert_eq!(
-        validate_tactics_items(&items, &[irow(999), irow(999)]),
-        Err(TacticsContentError::DuplicateItemEntry(999)),
-        "a duplicated unusable row is reported as a duplicate"
-    );
-    assert_eq!(
-        validate_tactics_items(&items, &[irow(999)]),
+        validate_tactics_items(&items),
         Err(TacticsContentError::NotBattleUsable(999)),
-        "an unusable row is reported before the uncovered item 3"
+        "a reach without a cure is reported before the cure without a reach on item 3"
+    );
+}
+
+/// Of two items with a reach and no cure, the first in the list is named, whatever the ids.
+#[test]
+fn a_reach_without_a_cure_names_the_first_such_item_st78_2() {
+    let mut items = [
+        item(1, None),
+        ItemDef {
+            battle_use: Some(reach()),
+            ..item(9, None)
+        },
+        ItemDef {
+            battle_use: Some(reach()),
+            ..item(4, None)
+        },
+    ];
+    assert_eq!(
+        validate_tactics_items(&items),
+        Err(TacticsContentError::NotBattleUsable(9))
+    );
+    items.swap(1, 2);
+    assert_eq!(
+        validate_tactics_items(&items),
+        Err(TacticsContentError::NotBattleUsable(4))
+    );
+}
+
+/// Of two items with a cure and no reach, the first in the list is named, whatever the ids.
+#[test]
+fn a_cure_without_a_reach_names_the_first_such_item_st78_2() {
+    let mut items = [
+        usable(3, StatusKind::Poison),
+        item(9, Some(StatusKind::Burn)),
+        item(4, Some(StatusKind::Poison)),
+    ];
+    assert_eq!(
+        validate_tactics_items(&items),
+        Err(TacticsContentError::MissingItemEntry(9))
+    );
+    items.swap(1, 2);
+    assert_eq!(
+        validate_tactics_items(&items),
+        Err(TacticsContentError::MissingItemEntry(4))
+    );
+}
+
+/// Range 0 reaches the user's own cell: a reach is present whatever its range.
+#[test]
+fn a_cure_with_a_reach_of_zero_is_accepted() {
+    let items = [ItemDef {
+        battle_use: Some(TacticsItemDef {
+            range: 0,
+            target_filter: ItemTarget::Ally,
+        }),
+        ..item(3, Some(StatusKind::Poison))
+    }];
+    assert_eq!(validate_tactics_items(&items), Ok(()));
+}
+
+/// A reach is present whatever its range: range 0 without a cure is refused.
+#[test]
+fn a_reach_of_zero_without_a_cure_is_refused_st78_2() {
+    let items = [ItemDef {
+        battle_use: Some(TacticsItemDef {
+            range: 0,
+            target_filter: ItemTarget::Ally,
+        }),
+        ..item(5, None)
+    }];
+    assert_eq!(
+        validate_tactics_items(&items),
+        Err(TacticsContentError::NotBattleUsable(5))
+    );
+}
+
+/// Any cure pairs with a reach, not Poison alone.
+#[test]
+fn a_burn_cure_with_a_reach_is_accepted() {
+    let items = [usable(7, StatusKind::Burn)];
+    assert_eq!(validate_tactics_items(&items), Ok(()));
+}
+
+/// The first row is checked too.
+#[test]
+fn a_cure_without_a_reach_in_the_first_row_is_refused_st78_2() {
+    let items = [
+        item(6, Some(StatusKind::Poison)),
+        usable(3, StatusKind::Poison),
+    ];
+    assert_eq!(
+        validate_tactics_items(&items),
+        Err(TacticsContentError::MissingItemEntry(6))
     );
 }
 
@@ -1954,7 +2071,6 @@ fn validate_tactics_content_on_live_registries_is_the_build_kits_join_bt6_5() {
         skills: &l.skills,
         items: &l.items,
         zones: &l.zones,
-        tactics_items: &l.titems,
         tactics_zones: &l.tzones,
         battle_maps: &l.maps,
         tuning: &l.tuning,
@@ -2007,7 +2123,7 @@ fn validate_tactics_content_checks_maps_before_kits_bt6_5() {
 fn validate_tactics_content_checks_the_join_before_items_bt6_5() {
     let mut fx = Fx::good();
     fx.skills[0].tactics = bad_row();
-    fx.titems.push(irow(3)); // duplicate item row
+    fx.items[0].battle_use = Some(reach()); // item 1: a reach and no cure
     assert_eq!(fx.validate(), Err(TacticsContentError::BadGeometry(1)));
 }
 
@@ -2016,7 +2132,7 @@ fn validate_tactics_content_checks_the_join_before_items_bt6_5() {
 fn validate_tactics_content_checks_lints_before_items_bt6_5() {
     let mut fx = Fx::good();
     fx.species[0].base_stats.speed = 100;
-    fx.titems.push(irow(3)); // duplicate item row
+    fx.items[0].battle_use = Some(reach()); // item 1: a reach and no cure
     assert_eq!(
         fx.validate(),
         Err(TacticsContentError::HeavyReach {
@@ -2030,12 +2146,9 @@ fn validate_tactics_content_checks_lints_before_items_bt6_5() {
 #[test]
 fn validate_tactics_content_checks_items_before_zones_bt6_5() {
     let mut fx = Fx::good();
-    fx.titems.push(irow(3)); // duplicate item row
+    fx.items[1].battle_use = None; // item 3: a cure and no reach
     fx.tzones.push(zrow(0, PackWeights::DEFAULT, vec![1])); // duplicate zone row
-    assert_eq!(
-        fx.validate(),
-        Err(TacticsContentError::DuplicateItemEntry(3))
-    );
+    assert_eq!(fx.validate(), Err(TacticsContentError::MissingItemEntry(3)));
 }
 
 /// Zones are the last gate: with everything else valid, a bad zone row is what surfaces.
@@ -2056,12 +2169,11 @@ fn validate_tactics_content_reaches_the_zone_gate_bt6_5() {
 // BT6.6 — registries wired through the glob loader
 // ===========================================================================
 
-/// The three `*_RON_PARTS` consts of the tactics registries are non-empty and filename-sorted, and
+/// The two `*_RON_PARTS` consts of the tactics registries are non-empty and filename-sorted, and
 /// each registry loads a non-empty row set.
 #[test]
 fn tactics_ron_parts_are_non_empty_sorted_and_load_rows_bt6_6() {
-    let registries: [(&str, &[(&str, &str)]); 3] = [
-        ("tactics_items", crate::content::TACTICS_ITEMS_RON_PARTS),
+    let registries: [(&str, &[(&str, &str)]); 2] = [
         ("tactics_zones", crate::content::TACTICS_ZONES_RON_PARTS),
         ("battle_maps", crate::content::BATTLE_MAPS_RON_PARTS),
     ];
@@ -2075,10 +2187,6 @@ fn tactics_ron_parts_are_non_empty_sorted_and_load_rows_bt6_6() {
             "{name}: filenames must be sorted, got {names:?}"
         );
     }
-    assert!(
-        !load_tactics_items().expect("items").is_empty(),
-        "tactics_items rows"
-    );
     assert!(
         !load_tactics_zones().expect("zones").is_empty(),
         "tactics_zones rows"

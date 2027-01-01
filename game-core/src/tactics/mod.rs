@@ -25,7 +25,7 @@
 //! - `encounter`  — multi-wild generation: the pack roll, the clamp, per-wild seeds, the map pick, `spawn_b` placement; the deploy slot count.
 //! - `recruit`    — the recruit rules behind the turn machine's gate: quantized odds + line items, preflight, the roll, the rebuild.
 //! - `rewards`    — the KO hook's in-battle ledger (XP split, essence, currency) and the battle-end payout.
-//! - `content`    — a skill row's and a species row's tactical block, the sidecar registries (items/zones/maps + tuning), the species kit join (`build_kits`), a unit's kit (`unit_kit`), the lints.
+//! - `content`    — a skill row's and a species row's tactical block, an item row's battle use, the zone sidecar registry, the battle maps and the tuning, the species kit join (`build_kits`), a unit's kit (`unit_kit`), the lints.
 
 pub mod ai;
 #[cfg(test)]
@@ -88,11 +88,11 @@ mod upkeep_tests;
 pub use ai::{is_exhausted, plan, Stance};
 pub use clock::{ClockError, ClockState, Expiry, Window};
 pub use content::{
-    build_kits, dmg_ref, lint_kits, load_battle_maps, load_tactics_items, load_tactics_tuning,
-    load_tactics_zones, parse_tactics_tuning, unit_kit, validate_battle_maps,
-    validate_tactics_content, validate_tactics_items, validate_tactics_zones, BattleMapEntry,
-    ItemTarget, Role, SpeciesTactics, TacticsContentError, TacticsItemDef, TacticsRegistries,
-    TacticsSkillDef, TacticsSpeciesDef, TacticsZoneDef,
+    build_kits, dmg_ref, lint_kits, load_battle_maps, load_tactics_tuning, load_tactics_zones,
+    parse_tactics_tuning, unit_kit, validate_battle_maps, validate_tactics_content,
+    validate_tactics_items, validate_tactics_zones, BattleMapEntry, ItemTarget, Role,
+    SpeciesTactics, TacticsContentError, TacticsItemDef, TacticsRegistries, TacticsSkillDef,
+    TacticsSpeciesDef, TacticsZoneDef,
 };
 pub use economy::{
     apply_flank, apply_guard, cost, guard_granted, plan_cost, spend, EconomyError, Entry, Tier,

@@ -79,10 +79,11 @@ pub fn species(id: u32, affinity: Affinity, base_stats: StatBlock) -> Species {
 ///
 /// The other fields are `name: "Item{id}"`, `description: "A test item."`, `recruit_bonus: 0`,
 /// `train_stat: None`, `train_amount: 0`, `sell_price: 0`, `cure_status: None`,
-/// `essence_affinity: None` and `essence_amount: 0`. A test that needs another value writes it over
-/// the fixture with struct-update syntax: `ItemDef { sell_price: 50, ..item(1) }`.
+/// `essence_affinity: None`, `essence_amount: 0` and `battle_use: None`. A test that needs another
+/// value writes it over the fixture with struct-update syntax:
+/// `ItemDef { sell_price: 50, ..item(1) }`.
 ///
-/// The checks of an item's own row accept those nine values.
+/// The checks of an item's own row accept those ten values.
 #[must_use]
 pub fn item(id: u32) -> ItemDef {
     ItemDef {
@@ -96,6 +97,7 @@ pub fn item(id: u32) -> ItemDef {
         cure_status: None,
         essence_affinity: None,
         essence_amount: 0,
+        battle_use: None,
     }
 }
 

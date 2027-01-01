@@ -182,8 +182,8 @@ mod load_build {
     };
     use crate::load_test_zones::{generated_tactics_zones, generated_zone_maps, generated_zones};
     use crate::tactics::{
-        load_battle_maps, load_tactics_items, load_tactics_tuning, load_tactics_zones,
-        validate_tactics_content, TacticsRegistries, TacticsZoneDef,
+        load_battle_maps, load_tactics_tuning, load_tactics_zones, validate_tactics_content,
+        TacticsRegistries, TacticsZoneDef,
     };
     use crate::types::TilePos;
     use crate::world::{can_resume_at, map_for, validate_zone_maps, ZoneTileMaps};
@@ -408,7 +408,6 @@ mod load_build {
         let dialogue_trees = load_dialogue_trees().expect("dialogue trees");
         let quest_defs = load_quest_defs().expect("quests");
         let heal_defs = load_heal_locations().expect("heal locations");
-        let tactics_items = load_tactics_items().expect("tactics items");
         let tactics_zones = load_tactics_zones().expect("tactics zones");
         let battle_maps = load_battle_maps().expect("battle maps");
         let tuning = load_tactics_tuning().expect("tactics tuning");
@@ -434,7 +433,6 @@ mod load_build {
             skills: &skills,
             items: &items,
             zones: &zones,
-            tactics_items: &tactics_items,
             tactics_zones: &tactics_zones,
             battle_maps: &battle_maps,
             tuning: &tuning,

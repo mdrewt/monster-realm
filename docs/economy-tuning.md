@@ -62,7 +62,7 @@ that gap in mind: monster supply is unbounded, and no price can depend on monste
 | The kit's currency alone buys one Lure Berry | kit `currency`; the Lure Berry's lowest `buy_price` in a shop an NPC opens | `starter_kit_currency_buys_one_lure_berry` |
 | Healing charges nothing | every heal location's three cost fields | `shipped_heal_locations_charge_nothing` |
 | Recruit-heavy play in zone 0 earns a Lure Berry within the battle budget | zone 0 `pack_weights`; zone 0 encounter `weight`s and their species' base stats; the divisor; the Lure Berry's price; `LURE_BERRY_BATTLE_BUDGET` in the test | `recruit_heavy_zone0_battles_buy_a_lure_berry_within_the_battle_budget` |
-| Every battle-usable item is for sale at or below its shop's median price | `game-core/content/tactics_items/`; the `buy_price`s of a shop an NPC opens | `every_battle_usable_item_sells_at_or_below_its_shop_median` |
+| Every battle-usable item is for sale at or below its shop's median price | the items of `game-core/content/items/` that have a `battle_use`; the `buy_price`s of a shop an NPC opens | `every_battle_usable_item_sells_at_or_below_its_shop_median` |
 | Buying and reselling never profits; every status cure is stocked | `sell_price`; `buy_price` in every shop | `pt_d3_5_cures_stocked_and_arbitrage_free` |
 | No price exceeds a fixed multiple of one KO of the best-paying wild | `buy_price` in every shop; the encounter tables' species | `pt_d3_content_sanity_bands` |
 | quest_001 pays its shipped reward, once | `reward.currency` | `m12c_quest_defs_parity_snapshot` (`game-core/src/content.rs`); `nh_quest_complete_grants_exactly_the_content_currency_reward` (`server-module/src/npc_tests.rs`); `client/e2e/dialogue.spec.ts` and `client/e2e/wallet-balance.spec.ts` |
@@ -111,9 +111,9 @@ Using an item in a tactical battle costs the same AP whatever the item is (`item
 `game-core/content/tactics_tuning.ron`). A flat cost is fair only while each use also costs the
 player something outside the battle (feedback item pt3-2026-10-145). Two things do that: the item
 is used up, and it has to be bought. `every_battle_usable_item_sells_at_or_below_its_shop_median`
-keeps the second half honest: every row of `game-core/content/tactics_items/` must be for sale, in
-a shop an NPC opens, at a price above zero and no higher than that shop's median. An item that
-becomes battle-usable without a shop price, or at a luxury price, fails it.
+keeps the second half honest: every item of `game-core/content/items/` that has a `battle_use` must
+be for sale, in a shop an NPC opens, at a price above zero and no higher than that shop's median.
+An item that becomes battle-usable without a shop price, or at a luxury price, fails it.
 
 ## Judgement calls and limits no test pins
 

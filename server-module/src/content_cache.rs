@@ -36,10 +36,7 @@ static HEAL_LOCATIONS: LazyLock<Result<Vec<game_core::HealLocationDef>, String>>
 static STARTER_KIT: LazyLock<Result<game_core::StarterKit, String>> =
     LazyLock::new(game_core::load_starter_kit);
 
-// The three tactical registries (`game_core::tactics::content`).
-static TACTICS_ITEMS: LazyLock<Result<Vec<game_core::TacticsItemDef>, String>> =
-    LazyLock::new(game_core::load_tactics_items);
-
+// The two tactical registries (`game_core::tactics::content`).
 static TACTICS_ZONES: LazyLock<Result<Vec<game_core::TacticsZoneDef>, String>> =
     LazyLock::new(game_core::load_tactics_zones);
 
@@ -105,14 +102,6 @@ pub(crate) fn cached_heal_locations() -> Result<&'static Vec<game_core::HealLoca
 /// Returns a clone of the cached parse error if the embedded RON was malformed.
 pub(crate) fn cached_starter_kit() -> Result<&'static game_core::StarterKit, String> {
     (*STARTER_KIT).as_ref().map_err(Clone::clone)
-}
-
-/// `tactics_items` sidecar registry: parsed once per process.
-///
-/// # Errors
-/// Returns a clone of the cached parse error if the embedded RON was malformed.
-pub(crate) fn cached_tactics_items() -> Result<&'static Vec<game_core::TacticsItemDef>, String> {
-    (*TACTICS_ITEMS).as_ref().map_err(Clone::clone)
 }
 
 /// `tactics_zones` sidecar registry: parsed once per process.

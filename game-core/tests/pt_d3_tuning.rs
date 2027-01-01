@@ -9,9 +9,9 @@ use game_core::tactics::{effective_pack, roll_pack_size, MAX_PACK};
 use game_core::{
     base_stat_total, battle_currency_reward, build_monster, derive_stats, eligible_evolution_paths,
     load_encounters, load_evolution_paths, load_heal_locations, load_items, load_npc_defs,
-    load_shops, load_species, load_starter_kit, load_tactics_items, load_tactics_zones,
-    recruit_chance, roll_encounter, EVs, EncounterTable, HealLocationDef, IVs, Level, Nature,
-    NatureKind, NpcDef, ShopDef, Species, RECRUIT_BASE_RATE,
+    load_shops, load_species, load_starter_kit, load_tactics_zones, recruit_chance, roll_encounter,
+    EVs, EncounterTable, HealLocationDef, IVs, Level, Nature, NatureKind, NpcDef, ShopDef, Species,
+    RECRUIT_BASE_RATE,
 };
 
 // ===========================================================================
@@ -695,30 +695,19 @@ fn median_buy_price(shop: &ShopDef) -> Option<u64> {
 // that shop's median buy price, so its flat AP cost is balanced by a price a player pays.
 #[test]
 fn every_battle_usable_item_sells_at_or_below_its_shop_median() {
-    let tactics_items = load_tactics_items().expect("tactics_items registry must parse");
-    let items = load_items().expect("items registry must parse");
+    let mut usable = load_items().expect("items registry must parse");
+    usable.retain(|item| item.battle_use.is_some());
     let shops = load_shops().expect("shops registry must parse");
     let npcs = load_npc_defs().expect("npc registry must parse");
 
     assert!(
-        !tactics_items.is_empty(),
-        "game-core/content/tactics_items/000-core.ron ships no battle-usable item, so there is \
+        !usable.is_empty(),
+        "game-core/content/items/000-core.ron ships no battle-usable item, so there is \
          nothing to check (reasoning: docs/economy-tuning.md)"
     );
 
     let opened = npc_opened_shops(&shops, &npcs);
-    for row in &tactics_items {
-        let item = items
-            .iter()
-            .find(|item| item.id == row.item_id)
-            .unwrap_or_else(|| {
-                panic!(
-                    "battle-usable item {} in game-core/content/tactics_items/000-core.ron is \
-                     missing from game-core/content/items/000-core.ron",
-                    row.item_id
-                )
-            });
-
+    for item in &usable {
         // (shop id, the item's price there, that shop's median)
         let offers: Vec<(u32, u64, u64)> = opened
             .iter()
@@ -726,7 +715,7 @@ fn every_battle_usable_item_sells_at_or_below_its_shop_median() {
                 let median = median_buy_price(shop);
                 shop.stock
                     .iter()
-                    .filter(|entry| entry.item_id == row.item_id)
+                    .filter(|entry| entry.item_id == item.id)
                     .map(move |entry| {
                         let median = median.unwrap_or_else(|| {
                             panic!(
