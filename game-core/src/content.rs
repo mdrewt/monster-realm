@@ -8,7 +8,7 @@ use serde::Deserialize;
 use crate::combat::ability::{AbilityEffect, StatusKind};
 use crate::combat::weather::WeatherKind;
 use crate::monster::types::{Affinity, Level, StatBlock, StatKind, EV_PER_STAT_CAP};
-use crate::tactics::{TacticsSkillDef, TacticsSpeciesDef};
+use crate::tactics::{TacticsItemDef, TacticsSkillDef, TacticsSpeciesDef};
 use crate::taming::types::EncounterTable;
 use crate::types::EncounterKind;
 use crate::types::TilePos;
@@ -191,6 +191,11 @@ pub struct ItemDef {
     /// non-essence items.
     #[serde(default)]
     pub essence_amount: u32,
+    /// The item's reach in a tactical battle; `None` means it is not used in one.
+    /// `validate_tactics_items` refuses an item that has this without a `cure_status`, or a
+    /// `cure_status` without this.
+    #[serde(default)]
+    pub battle_use: Option<TacticsItemDef>,
 }
 
 // ===========================================================================

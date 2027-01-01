@@ -1,12 +1,13 @@
 //! Tactical content — a skill's tier and geometry ([`TacticsSkillDef`], a field of its `SkillDef`
 //! row), a species' battler levers and kit ([`TacticsSpeciesDef`], a field of its `Species` row),
-//! the SIDECAR registries keyed by id, a unit's kit ([`unit_kit`]), and the content lints.
+//! a battle item's reach ([`TacticsItemDef`], the `battle_use` field of its `ItemDef` row), the
+//! zone SIDECAR registry keyed by zone id, the battle maps, a unit's kit ([`unit_kit`]), and the
+//! content lints.
 //!
-//! A battle item's reach and a zone's pack are not fields of `ItemDef` / `ZoneDef`: each registry
-//! lives in its own directory (`tactics_items/`, `tactics_zones/`, `battle_maps/`, glob-loaded by
-//! `build.rs`) plus the `tactics_tuning.ron` singleton, and [`build_kits`] is the
-//! parse-don't-validate boundary that checks every skill's row and joins each species' kit to the
-//! skill rows it names.
+//! A zone's pack is not a field of `ZoneDef`: `tactics_zones/` and `battle_maps/` each live in
+//! their own directory (glob-loaded by `build.rs`) beside the `tactics_tuning.ron` singleton, and
+//! [`build_kits`] is the parse-don't-validate boundary that checks every skill's row and joins
+//! each species' kit to the skill rows it names.
 //! The lints ([`lint_kits`], design §4.1) run over that join; [`validate_tactics_content`] is the
 //! one entry point the server's `sync_content` validate phase calls before any write, so CI and
 //! publish reject the same content.
@@ -31,7 +32,7 @@ use crate::combat::type_chart::TypeChart;
 use crate::combat::types::BattleMonster;
 use crate::content::{
     parse_parts, ItemDef, SkillDef, Species, ZoneDef, BATTLE_MAPS_RON_PARTS,
-    TACTICS_ITEMS_RON_PARTS, TACTICS_ZONES_RON_PARTS,
+    TACTICS_ZONES_RON_PARTS,
 };
 use crate::monster::types::{Affinity, StatBlock};
 
@@ -124,11 +125,11 @@ pub struct TacticsSpeciesDef {
     pub footprint: u8,
 }
 
-/// One `tactics_items` row: a battle-usable item's reach (Manhattan, 0 = self) and target filter.
+/// The `battle_use` field of an item's row: the item's reach in a tactical battle (Manhattan,
+/// 0 = self) and its target filter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TacticsItemDef {
-    pub item_id: u32,
     pub range: u8,
     pub target_filter: ItemTarget,
 }
@@ -199,11 +200,9 @@ pub enum TacticsContentError {
     Reach { species_id: u32, skill_id: u32 },
     /// `dmg_ref(heavy) ≤ 2 · dmg_ref(light)` at `level`.
     HeavyNotStrong { species_id: u32, level: u8 },
-    /// Two `tactics_items` rows for one item id.
-    DuplicateItemEntry(u32),
-    /// A `tactics_items` row for an item that is not loaded or not battle-usable.
+    /// An item with a `battle_use` and no `cure_status`.
     NotBattleUsable(u32),
-    /// A battle-usable item (`cure_status` set) with no `tactics_items` row.
+    /// An item with a `cure_status` and no `battle_use`.
     MissingItemEntry(u32),
     /// Two `battle_maps` rows with one id.
     DuplicateMap(u32),
@@ -223,25 +222,17 @@ pub enum TacticsContentError {
     PoolMap { zone_id: u32, map_id: u32 },
 }
 
-/// The eight registries [`validate_tactics_content`] joins: the carried rows and the sidecars.
+/// The seven registries [`validate_tactics_content`] checks: the carried rows, the zone sidecar,
+/// the battle maps and the tuning.
 #[derive(Clone, Copy, Debug)]
 pub struct TacticsRegistries<'a> {
     pub species: &'a [Species],
     pub skills: &'a [SkillDef],
     pub items: &'a [ItemDef],
     pub zones: &'a [ZoneDef],
-    pub tactics_items: &'a [TacticsItemDef],
     pub tactics_zones: &'a [TacticsZoneDef],
     pub battle_maps: &'a [BattleMapEntry],
     pub tuning: &'a TacticsTuning,
-}
-
-/// Parse the embedded `tactics_items/` registry.
-///
-/// # Errors
-/// A malformed part (the message names the file).
-pub fn load_tactics_items() -> Result<Vec<TacticsItemDef>, String> {
-    parse_parts(TACTICS_ITEMS_RON_PARTS, "tactics_items")
 }
 
 /// Parse the embedded `tactics_zones/` registry.
@@ -545,27 +536,26 @@ pub fn validate_battle_maps(maps: &[BattleMapEntry]) -> Result<(), TacticsConten
     Ok(())
 }
 
-/// The item sidecar: unique rows, each naming a loaded battle-usable item (`cure_status` set),
-/// and every battle-usable item covered.
+/// An item has a `battle_use` exactly when it has a `cure_status`: no item with a reach and no
+/// cure, then no item with a cure and no reach (each pass in registry order).
 ///
 /// # Errors
-/// The first violation as a [`TacticsContentError`].
-pub fn validate_tactics_items(
-    items: &[ItemDef],
-    tactics_items: &[TacticsItemDef],
-) -> Result<(), TacticsContentError> {
-    let usable: Vec<u32> = items
+/// [`TacticsContentError::NotBattleUsable`] or [`TacticsContentError::MissingItemEntry`], naming
+/// the first such item.
+pub fn validate_tactics_items(items: &[ItemDef]) -> Result<(), TacticsContentError> {
+    if let Some(item) = items
         .iter()
-        .filter(|i| i.cure_status.is_some())
-        .map(|i| i.id)
-        .collect();
-    cover(
-        tactics_items.iter().map(|r| r.item_id),
-        &usable,
-        TacticsContentError::DuplicateItemEntry,
-        TacticsContentError::NotBattleUsable,
-        TacticsContentError::MissingItemEntry,
-    )
+        .find(|i| i.battle_use.is_some() && i.cure_status.is_none())
+    {
+        return Err(TacticsContentError::NotBattleUsable(item.id));
+    }
+    match items
+        .iter()
+        .find(|i| i.cure_status.is_some() && i.battle_use.is_none())
+    {
+        Some(item) => Err(TacticsContentError::MissingItemEntry(item.id)),
+        None => Ok(()),
+    }
 }
 
 /// The zone sidecar: unique rows naming loaded zones, every zone covered, then per row the pack
@@ -623,7 +613,7 @@ pub fn validate_tactics_content(
     validate_battle_maps(reg.battle_maps)?;
     let kits = build_kits(reg.species, reg.skills)?;
     lint_kits(&kits)?;
-    validate_tactics_items(reg.items, reg.tactics_items)?;
+    validate_tactics_items(reg.items)?;
     validate_tactics_zones(reg.zones, reg.tactics_zones, reg.battle_maps)?;
     Ok(kits)
 }

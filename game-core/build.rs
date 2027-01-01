@@ -17,7 +17,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-/// The sixteen glob-loaded registries, each a directory of `*.ron` parts.
+/// The fifteen glob-loaded registries, each a directory of `*.ron` parts.
 const REGISTRIES: &[&str] = &[
     "zones",
     "species",
@@ -35,8 +35,8 @@ const REGISTRIES: &[&str] = &[
     // The empty-part guard below is a FILE-count check, so a lone part
     // containing `[]` is legal.
     "evolution_paths",
-    // bt-6: the tactical SIDECAR registries keyed by id (`tactics::content`).
-    "tactics_items",
+    // bt-6: the tactical zone SIDECAR registry keyed by zone id, and the battle maps
+    // (`tactics::content`).
     "tactics_zones",
     "battle_maps",
 ];
