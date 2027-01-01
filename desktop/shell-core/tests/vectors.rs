@@ -6,6 +6,10 @@
 use serde_json::Value;
 use shell_core::official_document;
 use shell_core::{
+    account_service_origin, content_security_policy_with_account_service, referrer_policy,
+    STEAM_SIGN_IN_ORIGIN,
+};
+use shell_core::{
     answer_request, bundle_file_refusal, connection_allowlist, document_script,
     external_open_allowed, Site, OPEN_EXTERNAL_GAP_MS,
 };
@@ -109,14 +113,75 @@ fn lpw_11_3_world_origin_vectors() {
     });
 }
 
-/// The policy file: worlds without telemetry, worlds with an endpoint, and refused endpoints.
+/// The policy file: worlds without telemetry, worlds with an endpoint, refused endpoints, and
+/// account services with and without a world.
 const POLICY_VECTORS: &str = include_str!("../vectors/policy.json");
+
+/// The one reason every refused account service is given.
+const SERVICE_REFUSED: &str =
+    "the account service must be https://host[:port], or http:// on localhost or 127.0.0.1";
+
+fn names_a_service(case: &Value) -> bool {
+    case["account_service"].is_string()
+}
+
+/// An account service is written again as its origin with its referrer policy, and a browser
+/// page's policy names it; anything else is refused with the one reason.
+#[test]
+fn acs_17_6_account_service_vectors() {
+    check_all(POLICY_VECTORS, |case| {
+        if !names_a_service(case) {
+            return Ok(());
+        }
+        let answer = account_service_origin(text(case, "account_service")?);
+        if case["refused"] == Value::Bool(true) {
+            return match answer {
+                Ok(accepted) => Err(format!("accepted as {:?}", accepted.as_str())),
+                Err(refusal) => compare(SERVICE_REFUSED, refusal.reason()),
+            };
+        }
+        let service = answer.map_err(|r| format!("the service was refused: {}", r.reason()))?;
+        compare(text(case, "origin")?, service.as_str())?;
+        compare(text(case, "referrer")?, referrer_policy(&service))?;
+        if case["uri"].is_null() {
+            return Ok(());
+        }
+        let origin = world_origin(text(case, "uri")?)
+            .map_err(|r| format!("the uri was refused: {}", r.reason()))?;
+        let policy = content_security_policy_with_account_service(&origin, &service);
+        compare(text(case, "expect")?, policy.as_str())
+    });
+}
+
+/// The policy file really holds refused services, accepted ones, and ones with a world.
+#[test]
+fn acs_17_6_policy_vectors_hold_account_service_cases() {
+    let parsed: Value = serde_json::from_str(POLICY_VECTORS).expect("the vector file is JSON");
+    let cases = parsed.as_array().expect("the vector file is an array");
+    let (refused, accepted): (Vec<&Value>, Vec<&Value>) = cases
+        .iter()
+        .filter(|case| names_a_service(case))
+        .partition(|case| case["refused"] == Value::Bool(true));
+    let worlds = accepted.iter().filter(|case| case["uri"].is_string());
+    assert!(refused.len() >= 30, "{} refused case(s)", refused.len());
+    assert!(accepted.len() >= 11, "{} accepted", accepted.len());
+    assert!(worlds.count() >= 4, "cases with a world");
+}
+
+/// Steam's sign-in origin is the one a sign-in is redirected to.
+#[test]
+fn acs_17_6_steam_sign_in_origin() {
+    assert_eq!(STEAM_SIGN_IN_ORIGIN, "https://steamcommunity.com");
+}
 
 /// The game page's policy names its world, and the telemetry endpoint a case gives, in
 /// connect-src; a refused endpoint has no policy; the launcher's connects nowhere.
 #[test]
 fn lpw_11_3_policy_vectors() {
     check_all(POLICY_VECTORS, |case| {
+        if names_a_service(case) {
+            return Ok(());
+        }
         if case["refused"] == Value::Bool(true) {
             return match telemetry_origin(text(case, "telemetry")?) {
                 Ok(accepted) => Err(format!("accepted as {:?}", accepted.as_str())),
@@ -147,8 +212,10 @@ fn lpw_11_3_policy_vectors() {
 fn lpw_16_4_policy_vectors_hold_telemetry_and_refused_cases() {
     let parsed: Value = serde_json::from_str(POLICY_VECTORS).expect("the vector file is JSON");
     let cases = parsed.as_array().expect("the vector file is an array");
-    let (with, without): (Vec<&Value>, Vec<&Value>) =
-        cases.iter().partition(|case| case["telemetry"].is_string());
+    let (with, without): (Vec<&Value>, Vec<&Value>) = cases
+        .iter()
+        .filter(|case| !names_a_service(case))
+        .partition(|case| case["telemetry"].is_string());
     let (refused, accepted): (Vec<&Value>, Vec<&Value>) = with
         .into_iter()
         .partition(|case| case["refused"] == Value::Bool(true));

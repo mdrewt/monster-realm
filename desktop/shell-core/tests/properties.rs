@@ -4,6 +4,10 @@ use proptest::prelude::*;
 use serde::Deserialize;
 use shell_core::official_document;
 use shell_core::{
+    account_service_origin, content_security_policy_with_account_service, referrer_policy,
+    AccountServiceOrigin, WorldOrigin, STEAM_SIGN_IN_ORIGIN,
+};
+use shell_core::{
     answer_request, connection_allowlist, document_script, Answer, Site, GAME_SCHEME,
 };
 use shell_core::{
@@ -470,6 +474,205 @@ proptest! {
         accepted(&format!("https://{host}{port}/"))?;
         let endpoint = format!("https://{host}{port}/{segment}");
         prop_assert!(telemetry_origin(&endpoint).is_err(), "{endpoint:?} was accepted");
+    }
+}
+
+/// A world's address the rules accept, in any letter case, with or without a path.
+fn valid_world() -> impl Strategy<Value = String> {
+    (
+        "[wW][sS][sS]?",
+        endpoint_host(),
+        endpoint_port(),
+        "(/[a-z]{0,4})?",
+    )
+        .prop_map(|(scheme, host, port, path)| format!("{scheme}://{host}{port}{path}"))
+}
+
+/// An account service on this computer over http, in any letter case.
+fn valid_local_service() -> impl Strategy<Value = String> {
+    (
+        "[hH][tT][tT][pP]",
+        r"[lL][oO][cC][aA][lL][hH][oO][sS][tT]|127\.0\.0\.1",
+        endpoint_port(),
+        "/?",
+    )
+        .prop_map(|(scheme, host, port, slash)| format!("{scheme}://{host}{port}{slash}"))
+}
+
+fn valid_service() -> impl Strategy<Value = String> {
+    prop_oneof![valid_endpoint(), valid_local_service()]
+}
+
+/// Account service text: well formed, nearly so, or anything at all.
+fn service_text() -> impl Strategy<Value = String> {
+    prop_oneof![
+        endpoint_text(),
+        valid_service(),
+        (
+            valid_local_service(),
+            any::<char>(),
+            any::<prop::sample::Index>()
+        )
+            .prop_map(|(mut text, c, at)| {
+                text.insert(at.index(text.len() + 1), c);
+                text
+            }),
+        r"http://(localhost|127\.0\.0\.[0-9]|[a-z]{1,5})[.:/@;,'* a-z0-9]{0,8}",
+    ]
+}
+
+/// The origin of a service the rules must accept.
+fn accepted_service(issuer: &str) -> Result<AccountServiceOrigin, TestCaseError> {
+    account_service_origin(issuer)
+        .map_err(|r| TestCaseError::fail(format!("{issuer:?} was refused: {}", r.reason())))
+}
+
+/// The origin of a world the rules must accept.
+fn accepted_world(uri: &str) -> Result<WorldOrigin, TestCaseError> {
+    world_origin(uri)
+        .map_err(|r| TestCaseError::fail(format!("{uri:?} was refused: {}", r.reason())))
+}
+
+/// Whether `text` is `http://`, `localhost` or `127.0.0.1`, and a canonical port or none.
+fn is_canonical_local_service(text: &str) -> bool {
+    text.strip_prefix("http://").is_some_and(|rest| {
+        let host = rest.split(':').next().unwrap_or(rest);
+        matches!(host, "localhost" | "127.0.0.1") && is_canonical_origin(&format!("ws://{rest}"))
+    })
+}
+
+/// The sources of the policy's one directive called `name`.
+fn sources_of<'a>(policy: &'a str, name: &str) -> Result<Vec<&'a str>, TestCaseError> {
+    let found: Vec<Vec<&str>> = policy
+        .split(';')
+        .map(|directive| directive.split_whitespace().collect::<Vec<&str>>())
+        .filter(|words| words.first() == Some(&name))
+        .collect();
+    prop_assert_eq!(found.len(), 1, "{} in {:?}", name, policy);
+    Ok(found[0][1..].to_vec())
+}
+
+proptest! {
+    /// Any text is refused with the one reason or answered as a canonical origin, accepted again unchanged.
+    #[test]
+    fn acs_17_6_account_service_origin_is_canonical_or_refused(issuer in service_text()) {
+        match account_service_origin(&issuer) {
+            Ok(service) => {
+                let text = service.as_str();
+                prop_assert!(
+                    is_canonical_endpoint(text) || is_canonical_local_service(text),
+                    "{issuer:?} answered {text:?}"
+                );
+                let again = accepted_service(text)?;
+                prop_assert_eq!(again.as_str(), text);
+            }
+            Err(refusal) => prop_assert_eq!(
+                refusal.reason(),
+                "the account service must be https://host[:port], or http:// on localhost or 127.0.0.1"
+            ),
+        }
+    }
+
+    /// Over https a service is taken, or refused, exactly as a telemetry endpoint is.
+    #[test]
+    fn acs_17_6_account_service_over_https_is_taken_as_an_endpoint_is(issuer in service_text()) {
+        let service = account_service_origin(&issuer).ok().map(|s| s.as_str().to_owned());
+        let endpoint = telemetry_origin(&issuer).ok().map(|t| t.as_str().to_owned());
+        prop_assert_eq!(service.filter(|text| text.starts_with("https:")), endpoint);
+    }
+
+    /// A well-formed service is answered in lower case without its final slash.
+    #[test]
+    fn acs_17_6_account_service_origin_folds_a_well_formed_service(issuer in valid_service()) {
+        let expected = issuer.strip_suffix('/').unwrap_or(&issuer).to_ascii_lowercase();
+        let service = accepted_service(&issuer)?;
+        prop_assert_eq!(service.as_str(), expected.as_str());
+    }
+
+    /// Over http a host other than localhost and 127.0.0.1 is refused, and taken over https.
+    #[test]
+    fn acs_17_6_account_service_over_http_is_on_this_computer(host in endpoint_host(), port in endpoint_port()) {
+        prop_assume!(!matches!(host.to_ascii_lowercase().as_str(), "localhost" | "127.0.0.1"));
+        accepted_service(&format!("https://{host}{port}"))?;
+        prop_assert!(account_service_origin(&format!("http://{host}{port}")).is_err());
+    }
+
+    /// The policy differs from the world's own in connect-src and form-action alone.
+    #[test]
+    fn acs_17_6_policy_with_a_service_differs_in_two_directives(uri in valid_world(), issuer in valid_service()) {
+        let world = accepted_world(&uri)?;
+        let service = accepted_service(&issuer)?;
+        let plain = content_security_policy(&world);
+        let policy = content_security_policy_with_account_service(&world, &service);
+        let plain: Vec<&str> = plain.split("; ").collect();
+        let policy: Vec<&str> = policy.split("; ").collect();
+        prop_assert_eq!(policy.len(), plain.len());
+        let changed: Vec<&str> = plain
+            .iter()
+            .zip(&policy)
+            .filter(|(before, after)| before != after)
+            .filter_map(|(before, _)| before.split(' ').next())
+            .collect();
+        prop_assert_eq!(changed, vec!["connect-src", "form-action"]);
+    }
+
+    /// connect-src names the page, the world's two origins and the service; form-action the service and Steam.
+    #[test]
+    fn acs_17_6_policy_with_a_service_names_exactly_its_sources(uri in valid_world(), issuer in valid_service()) {
+        let world = accepted_world(&uri)?;
+        let service = accepted_service(&issuer)?;
+        let policy = content_security_policy_with_account_service(&world, &service);
+        let http_origin = http_origin_of(world.as_str());
+        prop_assert_eq!(
+            sources_of(&policy, "connect-src")?,
+            vec!["'self'", world.as_str(), http_origin.as_str(), service.as_str()]
+        );
+        prop_assert_eq!(
+            sources_of(&policy, "form-action")?,
+            vec![service.as_str(), STEAM_SIGN_IN_ORIGIN]
+        );
+    }
+
+    /// Whatever text is accepted, it ends no directive and widens no source of the policy.
+    #[test]
+    fn acs_17_6_no_service_text_ends_or_widens_a_directive(issuer in service_text()) {
+        if let Ok(service) = account_service_origin(&issuer) {
+            prop_assert!(!service.as_str().contains([';', ',', '\'', '*']));
+            prop_assert!(!service.as_str().contains(char::is_whitespace));
+            let world = accepted_world("wss://friends.example.com:8443")?;
+            let policy = content_security_policy_with_account_service(&world, &service);
+            prop_assert_eq!(policy.matches(';').count(), GAME_POLICY_TEMPLATE.matches(';').count());
+            prop_assert_eq!(
+                sources_of(&policy, "form-action")?,
+                vec![service.as_str(), STEAM_SIGN_IN_ORIGIN]
+            );
+        }
+    }
+
+    /// One forbidden character anywhere in an accepted service's host makes it refused.
+    #[test]
+    fn acs_17_6_account_service_origin_refuses_a_forbidden_character_in_the_host(
+        host in endpoint_host(),
+        port in endpoint_port(),
+        bad in prop::sample::select(NOT_IN_A_HOST),
+        at in any::<prop::sample::Index>(),
+    ) {
+        accepted_service(&format!("https://{host}{port}"))?;
+        let cut = at.index(host.len() + 1);
+        let issuer = format!("https://{}{bad}{}{port}", &host[..cut], &host[cut..]);
+        prop_assert!(account_service_origin(&issuer).is_err(), "{issuer:?} was accepted");
+    }
+
+    /// The referrer policy sends the origin: under https not to http, under http always.
+    #[test]
+    fn acs_17_6_referrer_policy_follows_the_scheme(issuer in valid_service()) {
+        let service = accepted_service(&issuer)?;
+        let expected = if service.as_str().starts_with("https://") {
+            "strict-origin-when-cross-origin"
+        } else {
+            "origin"
+        };
+        prop_assert_eq!(referrer_policy(&service), expected);
     }
 }
 

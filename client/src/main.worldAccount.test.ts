@@ -26,6 +26,7 @@ import {
   wasmPkgWalkingMock,
   worldRendererMock,
 } from '../test-util/mainBootHarness';
+import { BIND_RETURN_PATH, BIND_VERIFIER_KEY, type BindTicketSource } from './net/bindTicket';
 import type { Connection, ConnectionOptions } from './net/connection';
 import { oidcFlowStorageKey } from './net/oidc';
 import { SHELL_CONFIG_GLOBAL, type ShellDocument } from './net/shellDocument';
@@ -41,6 +42,11 @@ const H = vi.hoisted(() => ({
   signIns: 0,
   /** How many times the connection is asked to check the account in again. */
   checkIns: 0,
+  /** How many OIDC clients the page built, and how many return legs it had them read. */
+  oidcClients: 0,
+  returnLegs: 0,
+  /** The address bar's replacements and the `connect()` call, in order. */
+  order: [] as string[],
 }));
 
 vi.mock('../../client-wasm/pkg/client_wasm.js', () => wasmPkgWalkingMock({ interact: () => [] }));
@@ -50,8 +56,9 @@ vi.mock('../../client-wasm/pkg/client_wasm.js', () => wasmPkgWalkingMock({ inter
 vi.mock('./net/connection', () => {
   const recording = connectionRecordingMock(H);
   return {
-    connect: (opts: ConnectionOptions): Connection =>
-      ({
+    connect: (opts: ConnectionOptions): Connection => {
+      H.order.push('connect');
+      return {
         ...(recording.connect(opts) as unknown as Record<string, unknown>),
         startSignIn: () => {
           H.signIns += 1;
@@ -60,7 +67,27 @@ vi.mock('./net/connection', () => {
           H.checkIns += 1;
         },
         join: () => undefined,
-      }) as unknown as Connection,
+      } as unknown as Connection;
+    },
+  };
+});
+
+// The real OIDC client, counted.
+vi.mock('./net/oidc', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./net/oidc')>();
+  return {
+    ...actual,
+    createOidcClient: (...args: Parameters<typeof actual.createOidcClient>) => {
+      H.oidcClients += 1;
+      const client = actual.createOidcClient(...args);
+      return {
+        ...client,
+        consumeReturnLeg: () => {
+          H.returnLegs += 1;
+          return client.consumeReturnLeg();
+        },
+      };
+    },
   };
 });
 
@@ -89,6 +116,8 @@ const PRIVATE_LOOPBACK_DOC: ShellDocument = {
 const PRIVATE_WSS_DOC: ShellDocument = {
   connection: { uri: 'wss://play.example.test/', db: DB, kind: 'private' },
 };
+/** The origin a page served by the gate of PRIVATE_WSS_DOC's world has. */
+const WORLD_ORIGIN = 'https://play.example.test';
 function operatedDoc(kind: 'official' | 'test'): ShellDocument {
   return { connection: { uri: 'wss://gate.example:4443/', db: DB, kind } };
 }
@@ -124,6 +153,13 @@ function drainPendingWork(): Promise<void> {
   return new Promise<void>((resolve) => {
     setTimeout(resolve, 0);
   });
+}
+
+const HOME_URL = window.location.href;
+/** Put the page at `url`, another origin included: `history` alone cannot change the origin. */
+function pageAt(url: string): void {
+  (globalThis as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(url);
+  expect(window.location.origin, 'precondition: the page`s origin').toBe(new URL(url).origin);
 }
 
 interface BootEnv {
@@ -180,6 +216,9 @@ beforeEach(() => {
   H.calls = [];
   H.signIns = 0;
   H.checkIns = 0;
+  H.oidcClients = 0;
+  H.returnLegs = 0;
+  H.order = [];
 });
 
 afterEach(() => {
@@ -191,6 +230,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   raf.cb = null;
+  pageAt(HOME_URL);
   window.history.replaceState(null, '', '/');
   sessionStorage.clear();
   localStorage.clear();
@@ -299,7 +339,8 @@ describe('the booted client hands connect() a world ticket source only for a wor
     expect(opts.world).toBeUndefined();
   });
 
-  it('a private document over wss hands connect() the dns world name with the default port [lpw-24.1]', async () => {
+  it('a private document over wss, on the world`s own page, hands connect() the dns world name with the default port [lpw-24.1]', async () => {
+    pageAt(WORLD_ORIGIN);
     const opts = await boot(PRIVATE_WSS_DOC, WITH_ISSUER);
     expect(opts.world?.name).toBe(`dns:play.example.test:443/${DB}`);
   });
@@ -640,4 +681,287 @@ describe('the booted client and the shell bridge`s worldTicket', () => {
       expect(H.signIns).toBe(0);
     });
   }
+});
+
+// --- a friends server's own page in a browser ------------------------------------------------------
+
+describe('a browser on the page a friends server serves', () => {
+  /** 43 characters each, the shapes of a code, a verifier and a ticket. */
+  const CODE = `Cd_-${'c'.repeat(39)}`;
+  const VERIFIER = `Vf.~_-${'v'.repeat(37)}`;
+  const TICKET = `Tk_-${'t'.repeat(39)}`;
+  const PRIVATE_FLOW = oidcFlowStorageKey(PRIVATE_WSS_DOC.connection.uri, DB);
+
+  function stubFetch() {
+    const fetchSpy = vi.fn((_url: unknown, _init?: unknown) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ ticket: TICKET }),
+      }),
+    );
+    vi.stubGlobal('fetch', fetchSpy);
+    return fetchSpy;
+  }
+
+  interface Submitted {
+    readonly action: string | null;
+    readonly fields: ReadonlyArray<readonly [string, string]>;
+  }
+  /** Records each form the page submits, as it stands then; nothing leaves. */
+  function recordSubmits(): Submitted[] {
+    const submits: Submitted[] = [];
+    vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(() => {
+      const form = Array.from(document.querySelectorAll('form')).at(-1);
+      submits.push({
+        action: form?.getAttribute('action') ?? null,
+        fields: Array.from(form?.querySelectorAll('input') ?? []).map((i) => [i.name, i.value]),
+      });
+    });
+    return submits;
+  }
+
+  /** The source connect() was handed. */
+  function bindSource(opts: ConnectionOptions): BindTicketSource {
+    const tickets = opts.world?.tickets;
+    if (tickets === undefined) throw new Error('main() hands connect() no world');
+    return tickets as BindTicketSource;
+  }
+
+  /** The page load a finished bind comes back with; `stored`: this tab holds its verifier. */
+  function bootReturned(stored = true): Promise<ConnectionOptions> {
+    pageAt(WORLD_ORIGIN);
+    if (stored) sessionStorage.setItem(BIND_VERIFIER_KEY, VERIFIER);
+    return boot(PRIVATE_WSS_DOC, WITH_ISSUER, `${BIND_RETURN_PATH}#code=${CODE}`);
+  }
+
+  function stubOidcEnv(): void {
+    vi.stubEnv('VITE_MR_OIDC_ISSUER', 'https://id.example.test');
+    vi.stubEnv('VITE_MR_OIDC_CLIENT_ID', 'client-a');
+    vi.stubEnv('VITE_MR_OIDC_REDIRECT_URI', `${WORLD_ORIGIN}/`);
+  }
+
+  afterEach(() => {
+    delete (globalThis as Record<string, unknown>)[SHELL_HOST_GLOBAL];
+  });
+
+  // --- before and at the press
+
+  it('sends the account service nothing and keeps no verifier through boot and the first snapshot acs-17.1', async () => {
+    const fetchSpy = stubFetch();
+    const submits = recordSubmits();
+    pageAt(WORLD_ORIGIN);
+    const opts = await boot(PRIVATE_WSS_DOC, WITH_ISSUER);
+    expect(bindSource(opts).holdsCode(), 'precondition: the bind source').toBe(false);
+    opts.onReady(H.identity);
+    await drainPendingWork();
+    expect(fetchSpy.mock.calls).toEqual([]);
+    expect(submits).toHaveLength(0);
+    expect(sessionStorage.getItem(BIND_VERIFIER_KEY) === null).toBe(true);
+  });
+
+  it('the source`s sign-in posts the page`s origin and the world`s database to the build`s account service acs-17.1', async () => {
+    const fetchSpy = stubFetch();
+    const submits = recordSubmits();
+    pageAt(WORLD_ORIGIN);
+    const opts = await boot(PRIVATE_WSS_DOC, WITH_ISSUER);
+    expect(await bindSource(opts).signIn()).toBe(true);
+    expect(submits).toHaveLength(1);
+    expect(submits[0]?.action).toBe(`${TICKET_ISSUER}/bind`);
+    expect(submits[0]?.fields.map(([name]) => name)).toEqual(['return', 'db', 'challenge']);
+    expect(submits[0]?.fields.slice(0, 2)).toEqual([
+      ['return', WORLD_ORIGIN],
+      ['db', DB],
+    ]);
+    expect(fetchSpy.mock.calls).toEqual([]);
+  });
+
+  // --- the return
+
+  it('a return takes the fragment off the address before connect(), and the source holds the code acs-17.2', async () => {
+    const fetchSpy = stubFetch();
+    const { history } = window;
+    const replaceState = history.replaceState.bind(history);
+    vi.spyOn(history, 'replaceState').mockImplementation((data, unused, url) => {
+      H.order.push(
+        String(url).startsWith(BIND_RETURN_PATH) ? 'arrived' : JSON.stringify([data, unused, url]),
+      );
+      replaceState(data, unused, url);
+    });
+    const opts = await bootReturned();
+    expect(H.order).toEqual(['arrived', JSON.stringify([null, '', '/']), 'connect']);
+    expect(window.location.hash === '').toBe(true);
+    expect(window.location.pathname).toBe('/');
+    expect(sessionStorage.getItem(BIND_VERIFIER_KEY) === null).toBe(true);
+    expect(bindSource(opts).holdsCode()).toBe(true);
+    expect(fetchSpy.mock.calls).toEqual([]);
+  });
+
+  it('the returned code is redeemed once, at the build`s account service acs-17.2', async () => {
+    const fetchSpy = stubFetch();
+    const source = bindSource(await bootReturned());
+    const first = await source.ticket('');
+    expect(first.kind === 'ticket' && first.ticket === TICKET).toBe(true);
+    expect(await source.ticket('')).toStrictEqual({ kind: 'sign-in-needed' });
+    expect(fetchSpy.mock.calls.map(([url]) => url)).toEqual([`${TICKET_ISSUER}/bind/redeem`]);
+  });
+
+  it('a return in a tab that started no bind holds no code acs-17.2', async () => {
+    const opts = await bootReturned(false);
+    expect(bindSource(opts).holdsCode()).toBe(false);
+    expect(window.location.hash === '').toBe(true);
+  });
+
+  // --- the world's gate and a held code
+
+  for (const event of [
+    { kind: 'not-entitled' },
+    { kind: 'moved', movedAtMs: MOVED_AT_MS },
+  ] as const satisfies readonly WorldGateEvent[]) {
+    it(`a report of ${event.kind} while a code is held shows the gate and checks the account in once, starting no sign-in acs-17.4`, async () => {
+      const submits = recordSubmits();
+      const opts = await bootReturned();
+      const signIn = vi.spyOn(bindSource(opts), 'signIn');
+      opts.onReady(H.identity);
+      worldGate(opts, event);
+      expect(menuShown(), 'the gate is shown').toBe(true);
+      expect(H.checkIns).toBe(1);
+      expect(signIn).not.toHaveBeenCalled();
+      expect(H.signIns).toBe(0);
+      expect(submits).toHaveLength(0);
+    });
+
+    it(`a report of ${event.kind} once the code is spent checks nothing in acs-17.4`, async () => {
+      stubFetch();
+      const opts = await bootReturned();
+      await bindSource(opts).ticket('');
+      opts.onReady(H.identity);
+      worldGate(opts, event);
+      expect(H.checkIns).toBe(0);
+    });
+
+    it(`a report of ${event.kind} on a page that came back with no code checks nothing in acs-17.4`, async () => {
+      pageAt(WORLD_ORIGIN);
+      const opts = await boot(PRIVATE_WSS_DOC, WITH_ISSUER);
+      expect(bindSource(opts).holdsCode(), 'precondition: the bind source').toBe(false);
+      opts.onReady(H.identity);
+      worldGate(opts, event);
+      expect(H.checkIns).toBe(0);
+    });
+
+    for (const [source, env] of [
+      ['the OIDC source', WITH_ISSUER],
+      ['no source', NO_ISSUER],
+    ] as const) {
+      it(`a report of ${event.kind} on a local page with ${source} checks nothing in acs-17.4`, async () => {
+        const opts = await boot(LOCAL_DOC, env);
+        opts.onReady(H.identity);
+        worldGate(opts, event);
+        expect(H.checkIns).toBe(0);
+      });
+    }
+  }
+
+  for (const event of [
+    { kind: 'entitled' },
+    { kind: 'sign-in-needed' },
+    { kind: 'unreachable' },
+    { kind: 'refused', reason: '' },
+  ] as const satisfies readonly WorldGateEvent[]) {
+    it(`a report of ${event.kind} while a code is held checks nothing in acs-17.4`, async () => {
+      const opts = await bootReturned();
+      expect(bindSource(opts).holdsCode(), 'precondition: a held code').toBe(true);
+      opts.onReady(H.identity);
+      worldGate(opts, event);
+      expect(H.checkIns).toBe(0);
+    });
+  }
+
+  for (const kind of ['sign-in-needed', 'unreachable'] as const) {
+    it(`a report of ${kind} shows the gate with a way to sign in, and starts no bind until the press acs-17.4`, async () => {
+      const submits = recordSubmits();
+      pageAt(WORLD_ORIGIN);
+      const opts = await boot(PRIVATE_WSS_DOC, WITH_ISSUER);
+      opts.onReady(H.identity);
+      worldGate(opts, { kind });
+      await drainPendingWork();
+      expect(menuShown(), 'the gate is shown').toBe(true);
+      expect(rowKeys()).toContain('signIn');
+      expect(H.checkIns).toBe(0);
+      expect(submits).toHaveLength(0);
+      tap('Enter');
+      expect(H.checkIns).toBe(1);
+    });
+  }
+
+  // --- which source a page gets
+
+  for (const oidcNamed of [false, true]) {
+    it(`on the world's own origin the page gets the bind source and builds no OIDC client, the OIDC names ${oidcNamed ? 'set' : 'unset'} acs-17.5`, async () => {
+      if (oidcNamed) stubOidcEnv();
+      const fetchSpy = stubFetch();
+      sessionStorage.setItem(`${PRIVATE_FLOW}|state`, 'y');
+      sessionStorage.setItem(`${PRIVATE_FLOW}|verifier`, 'acs17-pkce');
+      pageAt(WORLD_ORIGIN);
+      const opts = await boot(PRIVATE_WSS_DOC, WITH_ISSUER, '/?code=x&state=y');
+      expect(opts.world?.name).toBe(`dns:play.example.test:443/${DB}`);
+      expect(bindSource(opts).holdsCode()).toBe(false);
+      expect([H.oidcClients, H.returnLegs]).toEqual([0, 0]);
+      expect(window.location.search, 'the OIDC return leg stays unread').toBe('?code=x&state=y');
+      expect(sessionStorage.getItem(`${PRIVATE_FLOW}|state`)).toBe('y');
+      expect(fetchSpy.mock.calls).toEqual([]);
+    });
+
+    it(`on another origin the page gets no source, no gate frame and no OIDC client, the OIDC names ${oidcNamed ? 'set' : 'unset'} acs-17.5`, async () => {
+      if (oidcNamed) stubOidcEnv();
+      const fetchSpy = stubFetch();
+      pageAt('https://other.example.test');
+      const opts = await boot(PRIVATE_WSS_DOC, WITH_ISSUER, '/?code=x&state=y');
+      const { t } = await resolver();
+      expect(opts.world).toBeUndefined();
+      expect([H.oidcClients, H.returnLegs]).toEqual([0, 0]);
+      expect(window.location.search, 'the OIDC return leg stays unread').toBe('?code=x&state=y');
+      opts.onReady(H.identity);
+      worldGate(opts, { kind: 'unreachable' });
+      expect(menuShown(), 'no frame').toBe(false);
+      expect(statusText()).toBe(t('world.gate.unreachable.body'));
+      expect(fetchSpy.mock.calls).toEqual([]);
+    });
+  }
+
+  it.each([
+    'http://play.example.test',
+    'https://play.example.test:8443',
+    'https://www.play.example.test',
+  ])('a page at %s is not the world`s own and gets no source acs-17.5', async (origin) => {
+    pageAt(origin);
+    const opts = await boot(PRIVATE_WSS_DOC, WITH_ISSUER);
+    expect(opts.world).toBeUndefined();
+    expect(H.oidcClients).toBe(0);
+  });
+
+  it('with no account service named, the world`s own page gets no source acs-17.5', async () => {
+    pageAt(WORLD_ORIGIN);
+    const opts = await boot(PRIVATE_WSS_DOC, NO_ISSUER);
+    expect(opts.world).toBeUndefined();
+    expect(H.oidcClients).toBe(0);
+  });
+
+  it('a local page in a browser keeps the source that signs in by OIDC acs-17.5', async () => {
+    const opts = await boot(LOCAL_DOC, WITH_ISSUER);
+    expect(opts.world?.name).toBe(`spki:${FINGERPRINT}/${DB}`);
+    expect('holdsCode' in bindSource(opts)).toBe(false);
+    expect([H.oidcClients, H.returnLegs]).toEqual([1, 1]);
+  });
+
+  it('a private page in the desktop shell keeps the shell`s source acs-17.5', async () => {
+    const worldTicket = vi.fn(() => Promise.resolve({ kind: 'ticket', ticket: TICKET }));
+    (globalThis as Record<string, unknown>)[SHELL_HOST_GLOBAL] = { worldTicket };
+    pageAt(WORLD_ORIGIN);
+    const opts = await boot({ ...PRIVATE_WSS_DOC, host: 'desktop' }, WITH_ISSUER);
+    expect(opts.world?.name).toBe('');
+    expect((await bindSource(opts).ticket('')).kind).toBe('ticket');
+    expect(worldTicket).toHaveBeenCalledTimes(1);
+    expect(H.oidcClients).toBe(0);
+  });
 });

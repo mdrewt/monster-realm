@@ -6,8 +6,9 @@
 //! exports that throw are tested through the wasm build (desktop/electron/src/core.test.ts).
 
 use crate::{
-    answer_request, argon2id, bundle_file_refusal, content_security_policy, external_open_allowed,
-    official_document, telemetry_origin, Answer,
+    account_service_origin, answer_request, argon2id, browser_page_policy, bundle_file_refusal,
+    content_security_policy, external_open_allowed, official_document, referrer_policy,
+    telemetry_origin, Answer,
 };
 
 const PASSWORD: &[u8] = b"correct horse battery staple";
@@ -99,6 +100,46 @@ fn lpw_16_4_telemetry_origin_is_the_cores_answer() {
         telemetry_origin(ENDPOINT).ok().as_deref(),
         Some(endpoint().as_str())
     );
+}
+
+/// An account service under each of the two schemes.
+const SERVICES: [&str; 2] = ["HTTPS://Auth.Example:8443/", "http://LocalHost:4455"];
+
+fn service(issuer: &str) -> shell_core::AccountServiceOrigin {
+    shell_core::account_service_origin(issuer).expect("the service is accepted")
+}
+
+#[test]
+fn acs_17_6_account_service_origin_is_the_cores_answer() {
+    for issuer in SERVICES {
+        assert_eq!(
+            account_service_origin(issuer).ok().as_deref(),
+            Some(service(issuer).as_str())
+        );
+    }
+}
+
+#[test]
+fn acs_17_6_browser_page_policy_is_the_cores_with_the_service() {
+    for issuer in SERVICES {
+        assert_eq!(
+            browser_page_policy(WORLD, issuer).ok(),
+            Some(shell_core::content_security_policy_with_account_service(
+                &world(),
+                &service(issuer)
+            ))
+        );
+    }
+}
+
+#[test]
+fn acs_17_6_referrer_policy_is_the_cores_answer() {
+    for issuer in SERVICES {
+        assert_eq!(
+            referrer_policy(issuer).ok().as_deref(),
+            Some(shell_core::referrer_policy(&service(issuer)))
+        );
+    }
 }
 
 const SITE_FILES: [&str; 2] = ["index.html", "assets/a.js"];

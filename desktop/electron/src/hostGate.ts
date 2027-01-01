@@ -7,6 +7,8 @@
 // (`listenBeyond`): TLS 1.3 only, with the world's own certificate, under the same rules, and
 // serving the client page to a browser. It holds a bounded number of connections, and it alone
 // answers the world's door (./worldDoor), which the gate asks itself and never sends to the host.
+// Where the build names an account service, its pages carry a policy under which a browser can
+// sign in there, and it serves the page again at the path a sign-in comes back to.
 // The host itself never listens beyond loopback.
 //
 // These rules are TypeScript because the gate runs only where Node does: docs/DECISIONS.md "The
@@ -21,10 +23,13 @@ import { join, sep } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { renderShellConfigScript } from '../../../client/src/net/shellDocument';
 import {
+  account_service_origin,
+  browser_page_policy,
   content_security_policy,
   content_type,
   game_scheme,
   permissions_policy,
+  referrer_policy,
   served_file,
   world_origin,
 } from './core';
@@ -212,6 +217,9 @@ export interface BeyondFace {
   readonly files: readonly string[];
   /** Whether this listener has a door to ask. */
   readonly door?: boolean;
+  /** The account service this build's page signs a browser in at, as `account_service_origin`
+   *  writes it; absent: the build names none. */
+  readonly accountService?: string;
 }
 
 type Refusal = Extract<GateAnswer, { kind: 'refuse' }>;
@@ -229,14 +237,17 @@ type Route =
   | { readonly name: 'page'; readonly file: string };
 
 const DOCUMENT_FILE = 'shell-config.js';
+/** The one path the account service sends a browser back to after a sign-in. */
+const RETURN_PATH = '/bind-return';
 const NO_STORE: Headers = { 'Cache-Control': 'no-store' };
 
 /** The route of a request only the listener beyond loopback answers: a `POST` to the door when it
  *  has one, or a plain `GET` of the shell document or of a file of the bundle, by the target up to
- *  its query, nothing decoded. */
+ *  its query, nothing decoded. Where the build names an account service, the path a sign-in comes
+ *  back to is the page itself, what `/` serves. */
 function servedRoute(
   { method, target, upgrade }: GateRequest,
-  { files, door }: BeyondFace,
+  { files, door, accountService }: BeyondFace,
 ): Route | undefined {
   if (upgrade) return undefined;
   if (door === true && method === 'POST' && target === DOOR_TARGET) return { name: 'door' };
@@ -244,7 +255,8 @@ function servedRoute(
   const query = target.indexOf('?');
   const path = query < 0 ? target : target.slice(0, query);
   if (path === `/${DOCUMENT_FILE}`) return { name: 'document' };
-  const file = files[served_file(path, [...files]) ?? -1];
+  const asked = accountService !== undefined && path === RETURN_PATH ? '/' : path;
+  const file = files[served_file(asked, [...files]) ?? -1];
   return file === undefined ? undefined : { name: 'page', file };
 }
 
@@ -299,7 +311,10 @@ function checkedQuery(query: string): string | Refusal {
  *  files. A listener with a door adds `POST /v1/door`, from the game page or, like the shell's
  *  own ping, with neither header a browser adds: its body is JSON of a declared length up to
  *  `DOOR_BODY_MAX_BYTES`, and a token it carries passes the issuer rule. Every answer there
- *  forbids keeping it. */
+ *  forbids keeping it. A face that names an account service answers `GET /bind-return` with the
+ *  page, and sends the document and every page under the policy that lets a browser sign in at
+ *  that service, with the `Referrer-Policy` under which the sign-in's post carries the page's
+ *  origin. */
 export function gateAnswer(
   request: GateRequest,
   world: GateWorld,
@@ -414,8 +429,11 @@ function decided(
   if (route.name === 'page' || route.name === 'document') {
     const uri = `wss://${host}`;
     const file = route.name === 'page' ? route.file : DOCUMENT_FILE;
+    const service = beyond?.accountService;
     const headers: Headers = {
-      'Content-Security-Policy': content_security_policy(uri),
+      'Content-Security-Policy':
+        service === undefined ? content_security_policy(uri) : browser_page_policy(uri, service),
+      ...(service === undefined ? {} : { 'Referrer-Policy': referrer_policy(service) }),
       'X-Content-Type-Options': 'nosniff',
       'Permissions-Policy': permissions_policy(),
       'Content-Type': content_type(file) ?? 'application/octet-stream',
@@ -492,6 +510,8 @@ export interface BeyondOptions {
   readonly page: { readonly dir: string; readonly files: readonly string[] };
   /** The world's door: with it the listener answers `POST /v1/door` by asking it. */
   readonly door?: Door;
+  /** `BeyondFace.accountService`, as the build names it. */
+  readonly accountService?: string;
 }
 
 export interface BeyondListener {
@@ -524,8 +544,9 @@ export interface HostGate extends Gate {
    *
    *  Rejects, listening nowhere, for an `address` that is not an IPv4 address; an empty `names`; a
    *  name that is not a lower-case `host[:port]` as a browser writes it (so none ending in
-   *  `:443`); a port outside 1 to 65535; a certificate that is not the key's; a second listener
-   *  while one is open or opening; and once the gate is closed. */
+   *  `:443`); a port outside 1 to 65535; a certificate that is not the key's; an account service
+   *  the shell's rules refuse; a second listener while one is open or opening; and once the gate
+   *  is closed. */
   listenBeyond(options: BeyondOptions): Promise<BeyondListener>;
 }
 
@@ -1068,7 +1089,11 @@ export function startGate(options: GateOptions): Promise<HostGate> {
     }
     const names = [...given.names];
     let made: ReturnType<typeof securedServer>;
+    let accountService: string | undefined;
     try {
+      if (given.accountService !== undefined) {
+        accountService = account_service_origin(given.accountService);
+      }
       made = securedServer(given, names);
     } catch (error) {
       // Never the key: only what `securedServer` said, or the name of what Node could not read.
@@ -1080,7 +1105,12 @@ export function startGate(options: GateOptions): Promise<HostGate> {
     const counts = connectionCounts();
     const held: Held = new Set();
     serve(secure, held, {
-      face: { names, files: [...given.page.files], door: given.door !== undefined },
+      face: {
+        names,
+        files: [...given.page.files],
+        door: given.door !== undefined,
+        ...(accountService === undefined ? {} : { accountService }),
+      },
       root,
       door: given.door,
       addressOf: counts.addressOf,

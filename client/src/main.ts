@@ -12,10 +12,15 @@
 // assert on STATE (predicted vs authoritative tiles, presence, the zone map), never
 // pixels.
 
+// net/bindTicket.ts is the first module this file evaluates: a page load that came back from the
+// account service carries a code in its address, and evaluating that module takes it off before
+// any other code of the client runs, connects or sends.
+import { createBindTicketSource, PAGE_BIND_RETURN, pageIsWorld } from './net/bindTicket';
+
 // client-wasm (built `wasm-pack build client-wasm --target bundler`; resolved by
 // vite-plugin-wasm, awaited at module top level — see vite.config.ts / server.fs.allow). Imported
-// here, first, for that await: the instantiation starts before the rest of the graph evaluates,
-// and the wasm-ready mark (`shell/config.ts`) is taken once it settles.
+// here, ahead of the rest of the graph, for that await: the instantiation starts before that
+// graph evaluates, and the wasm-ready mark (`shell/config.ts`) is taken once it settles.
 import '../../client-wasm/pkg/client_wasm.js';
 import { browserStorage } from './input/bindingStore';
 import { PointerSource } from './input/pointerSource';
@@ -286,15 +291,20 @@ const TELEMETRY_CONFIG = resolveTelemetryConfig(
   TELEMETRY_OPTED_IN,
 );
 // A single-player world or a friends server checks the player's account itself, from a one-use
-// ticket this client gets for it (net/worldTicket.ts). A page in a browser gets that ticket by
-// signing in to the account service, and only where the build names the service for worlds:
-// WORLD_TICKET_ISSUER is the one read of that value, and the sign-in and the ticket route both
-// use it. The desktop shell's page holds no login token and signs in nowhere: where its shell
-// offers the `worldTicket` verb (a build that names an account service for worlds), the source
-// is that verb, and the shell names the world, so this page gives it no name. With no source, or
-// in a browser no name this page authenticated the server by (`worldNameFor` names only a `local`
-// or `private` target), `connect` gets no `world`: it joins as it would a server that checks
-// nothing, and the module's answer is shown.
+// ticket this client gets for it (net/worldTicket.ts). A page in a browser gets that ticket from
+// the account service, and only where the build names the service for worlds:
+// WORLD_TICKET_ISSUER is the one read of that value, and every route a source uses is under it.
+// The page of a single-player world signs in there by OIDC and holds the ID token. The page a
+// friends server's own gate served holds no token: it leaves for the service and comes back with
+// a code (net/bindTicket.ts), and a `private` target never gets the OIDC source, whatever the
+// build names. A `private` target on any other page has no source: only the gate's page is
+// allowed the post and the redemption, and only its origin is one the service returns to. The
+// desktop shell's page holds no login token and signs in nowhere: where its shell offers the
+// `worldTicket` verb (a build that names an account service for worlds), the source is that verb,
+// and the shell names the world, so this page gives it no name. With no source, or in a browser
+// no name this page authenticated the server by (`worldNameFor` names only a `local` or `private`
+// target), `connect` gets no `world`: it joins as it would a server that checks nothing, and the
+// module's answer is shown.
 const SHELL_WORLD_TICKET =
   DESKTOP_SHELL && (TARGET_KIND === 'local' || TARGET_KIND === 'private')
     ? readShellHost(globalThis).worldTicket
@@ -308,11 +318,24 @@ const WORLD_NAME = worldNameFor({
   db: DB,
   fingerprint: WORLD_FINGERPRINT,
 });
+const BIND_TICKETS =
+  TARGET_KIND === 'private' &&
+  WORLD_TICKET_ISSUER !== '' &&
+  pageIsWorld(window.location.origin, URI)
+    ? createBindTicketSource(globalThis, {
+        issuer: WORLD_TICKET_ISSUER,
+        db: DB,
+        returned: PAGE_BIND_RETURN,
+      })
+    : undefined;
 const WORLD_ACCESS = (() => {
   if (SHELL_WORLD_TICKET !== undefined) {
     return { name: '', tickets: createShellTicketSource(SHELL_WORLD_TICKET) };
   }
   if (WORLD_TICKET_ISSUER === '' || WORLD_NAME === undefined) return undefined;
+  if (TARGET_KIND === 'private') {
+    return BIND_TICKETS === undefined ? undefined : { name: WORLD_NAME, tickets: BIND_TICKETS };
+  }
   const oidc = createOidcClient(globalThis, {
     issuer: WORLD_TICKET_ISSUER,
     clientId: (import.meta.env.VITE_MR_OIDC_CLIENT_ID as string | undefined) ?? '',
@@ -869,7 +892,18 @@ async function main(): Promise<void> {
     targetKind: TARGET_KIND,
     desktop: DESKTOP_SHELL,
     world: WORLD_ACCESS,
-    onWorldGate: applyWorldGate,
+    onWorldGate: (event) => {
+      applyWorldGate(event);
+      // A world that knows this identity answers with its gate and asks for no ticket. A page
+      // that came back from a sign-in holds a code for exactly that check, so it is made here and
+      // not left to a second press.
+      if (
+        (event.kind === 'not-entitled' || event.kind === 'moved') &&
+        BIND_TICKETS?.holdsCode() === true
+      ) {
+        link.checkIn();
+      }
+    },
     clientProtocol: PROTOCOL_VERSION,
     clientContentVersion: CONTENT_VERSION,
     authIssuer: OIDC_ISSUER,

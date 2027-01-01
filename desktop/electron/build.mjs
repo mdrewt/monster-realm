@@ -24,6 +24,14 @@
 // shell's rules refuse, or one they read as another origin than the client posts to, fails the
 // build.
 //
+// The account service a browser signs in at, when it opened a friends server by its address, is
+// the client build's own value too, `VITE_MR_WORLD_TICKET_ISSUER`, read the same way. The main
+// process and the server command are built with its origin (`__MR_WORLD_TICKET_ISSUER__`, `""`
+// for none), and the listener a world opens to friends names it in the policy of the pages it
+// serves. A value the shell's rules refuse, or one that is not written as its own origin, fails
+// the build. It must be the service the embedded module asks about an account, which this build
+// cannot check.
+//
 // The official server is named by four environment variables, all or none: `MR_OFFICIAL_URI` and
 // `MR_OFFICIAL_DB` (where its game is), `MR_OFFICIAL_ISSUER` (the account service's origin) and
 // `MR_OFFICIAL_CLIENT_ID` (this app's client id there). The main process is built with them
@@ -200,6 +208,29 @@ function telemetryEndpoint() {
   return endpoint;
 }
 
+/** The origin of the account service the client's production build signs a browser in at;
+ *  `''`: none. */
+function worldTicketIssuer() {
+  const named = loadEnv('production', here('../../client'), 'VITE_').VITE_MR_WORLD_TICKET_ISSUER;
+  const issuer = (named ?? '').trim();
+  if (issuer === '') return '';
+  // The same package the main process loads: one rule for the build and for the policy.
+  const core = createRequire(import.meta.url)('../shell-core-wasm/pkg/shell_core_wasm.js');
+  let origin;
+  try {
+    origin = core.account_service_origin(issuer);
+  } catch (error) {
+    refuse(
+      `VITE_MR_WORLD_TICKET_ISSUER is refused: ${error instanceof Error ? error.message : error}`,
+    );
+  }
+  // The page posts to the text it was built with, so that text must be the origin itself.
+  if (issuer !== origin && issuer !== `${origin}/`) {
+    refuse(`VITE_MR_WORLD_TICKET_ISSUER must be written as the origin the page posts to, ${origin}`);
+  }
+  return origin;
+}
+
 /** Refuse an account service's origin or client id the app cannot sign in at. */
 function checkAccountService(issuerName, issuer, clientIdName, clientId) {
   let parsed;
@@ -279,6 +310,21 @@ console.log(
     : `desktop build: a world's ticket is asked for at ${worlds.issuer}, which must be the account service the embedded module asks`,
 );
 
+const ticketIssuer = worldTicketIssuer();
+if (ticketIssuer === '') {
+  console.log(
+    'desktop build: the client names no account service for a browser; a world opened to friends serves no sign-in',
+  );
+} else {
+  console.log(
+    `desktop build: a browser that opens a friends server signs in at ${ticketIssuer}${
+      ticketIssuer.startsWith('http://')
+        ? ', which is on this computer: a browser on another machine cannot sign in there'
+        : ''
+    }`,
+  );
+}
+
 const common = {
   bundle: true,
   platform: 'node',
@@ -299,6 +345,7 @@ await build({
     __MR_OTLP_ENDPOINT__: JSON.stringify(telemetryEndpoint()),
     __MR_OFFICIAL__: JSON.stringify(official),
     __MR_WORLDS__: JSON.stringify(worlds),
+    __MR_WORLD_TICKET_ISSUER__: JSON.stringify(ticketIssuer),
   },
   banner: { js: "const __mrFileUrl = require('node:url').pathToFileURL(__filename).href;" },
 });
@@ -313,7 +360,10 @@ await build({
     loader: 'ts',
   },
   outfile: here('./dist/server.cjs'),
-  define: { 'import.meta.url': '__mrFileUrl' },
+  define: {
+    'import.meta.url': '__mrFileUrl',
+    __MR_WORLD_TICKET_ISSUER__: JSON.stringify(ticketIssuer),
+  },
   banner: { js: "const __mrFileUrl = require('node:url').pathToFileURL(__filename).href;" },
   plugins: [
     {

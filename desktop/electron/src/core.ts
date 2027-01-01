@@ -42,6 +42,15 @@ export interface ShellCore {
   /** `https://host[:port]` of the telemetry endpoint a build names; throws an `Error` holding
    *  the reason. */
   telemetry_origin(endpoint: string): string;
+  /** `https://host[:port]`, or `http://` on this computer, of the account service a build's page
+   *  signs a browser in at; throws an `Error` holding the reason. */
+  account_service_origin(issuer: string): string;
+  /** The policy of a page the gate serves to a browser for the world at `uri`, which signs in at
+   *  `account_service`; throws as `world_origin` and `account_service_origin` do. */
+  browser_page_policy(uri: string, account_service: string): string;
+  /** The `Referrer-Policy` of a page that signs in at `account_service`; throws as
+   *  `account_service_origin` does. */
+  referrer_policy(account_service: string): string;
   launcher_policy(): string;
   permissions_policy(): string;
   /** The shell document for a typed address, as JSON; its kind is always `private`. */
@@ -81,6 +90,9 @@ export const {
   world_origin,
   content_security_policy,
   telemetry_origin,
+  account_service_origin,
+  browser_page_policy,
+  referrer_policy,
   launcher_policy,
   permissions_policy,
   private_document,

@@ -4,6 +4,7 @@
 
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, type Mock, vi } from 'vitest';
+import { createBindTicketSource } from './bindTicket';
 import type { RenewalOutcome } from './credentialDecision';
 import type { BeginSignInResult } from './oidc';
 import type { TargetKind } from './shellDocument';
@@ -12,6 +13,8 @@ import {
   createShellTicketSource,
   type FirstContactOutcome,
   firstContact,
+  TICKET_DEADLINE_MS,
+  TICKET_SHAPE,
   type TicketOutcome,
   type TicketSource,
   type WorldGateEvent,
@@ -1112,5 +1115,110 @@ describe('firstContact over a source with no ticket for this world, or a failed 
     expect(outcome).toStrictEqual(expected);
     expect(check).not.toHaveBeenCalled();
     expect(t.signIn).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// firstContact over the source of a page a friends server serves
+// ---------------------------------------------------------------------------
+
+describe('the shape and the deadline every source shares', () => {
+  it('a ticket is 43 characters of the base64url alphabet and nothing else acs-17.3', () => {
+    expect(TICKET_SHAPE.test(TICKET)).toBe(true);
+    for (const other of [TICKET.slice(1), `${TICKET}a`, `+${TICKET.slice(1)}`, `${TICKET}\n`, '']) {
+      expect(TICKET_SHAPE.test(other)).toBe(false);
+    }
+  });
+
+  it('a source gives the account service 15 seconds acs-17.4', () => {
+    expect(TICKET_DEADLINE_MS).toBe(15_000);
+  });
+});
+
+describe('firstContact over a bind source that holds a code', () => {
+  const CODE = `Cd_-${'c'.repeat(39)}`;
+  const VERIFIER = `Vf.~_-${'v'.repeat(37)}`;
+
+  function bound(fetchImpl: FetchFn, check: (ticket: string) => Promise<unknown>) {
+    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => {}),
+    );
+    const fetch = vi.fn<FetchFn>(fetchImpl);
+    const source = createBindTicketSource(
+      { fetch },
+      { issuer: ISSUER, db: DB, returned: { code: CODE, verifier: VERIFIER } },
+    );
+    const checked = vi.fn(check);
+    return {
+      fetch,
+      checked,
+      run: () => firstContact({ tickets: source, world: WORLD, check: checked, live: () => true }),
+      logged: () => spies.reduce((sum, spy) => sum + spy.mock.calls.length, 0),
+    };
+  }
+
+  it('hands the redeemed ticket, and it alone, to the world`s check and is entitled when the world accepts acs-17.3', async () => {
+    const b = bound(
+      async () => reply(200, { ticket: TICKET }),
+      async () => ({ ok: true }),
+    );
+    expect(await b.run()).toStrictEqual({ kind: 'entitled' });
+    expect(b.checked).toHaveBeenCalledTimes(1);
+    const args = b.checked.mock.calls[0] ?? [];
+    expect(args).toHaveLength(1);
+    expect(args[0] === TICKET).toBe(true);
+    expect(b.logged()).toBe(0);
+  });
+
+  type Failure = readonly [
+    label: string,
+    fetchImpl: FetchFn,
+    check: () => Promise<unknown>,
+    kind: FirstContactOutcome['kind'],
+  ];
+  const good: FetchFn = async () => reply(200, { ticket: TICKET });
+  const entitles = async (): Promise<unknown> => ({ ok: true });
+  const FAILURES: readonly Failure[] = [
+    [
+      'a request failing with the code and the verifier in its error',
+      () => Promise.reject(new TypeError(`failed: code=${CODE}&verifier=${VERIFIER}`)),
+      entitles,
+      'unreachable',
+    ],
+    [
+      'a refused code echoed in the body',
+      async () => reply(403, { error: CODE }),
+      entitles,
+      'unreachable',
+    ],
+    ['a service failure', async () => reply(500, { ticket: TICKET }), entitles, 'unreachable'],
+    [
+      'a body that does not parse',
+      async () => ({
+        ok: true,
+        status: 200,
+        json: () => Promise.reject(new Error(`bad json: ${TICKET}`)),
+      }),
+      entitles,
+      'unreachable',
+    ],
+    ['an account the world does not admit', good, async () => ({ ok: false }), 'not-entitled'],
+    [
+      'a check failing with the ticket in its error',
+      good,
+      () => Promise.reject(new Error(`failed: ${TICKET}`)),
+      'refused',
+    ],
+  ];
+
+  it.each(
+    FAILURES,
+  )('%s reaches neither a log nor the outcome acs-17.3', async (_label, fetchImpl, check, kind) => {
+    const b = bound(fetchImpl, check);
+    const outcome = await b.run();
+    expect(outcome.kind).toBe(kind);
+    const said = JSON.stringify(outcome);
+    expect([CODE, VERIFIER, TICKET].some((secret) => said.includes(secret))).toBe(false);
+    expect(b.logged()).toBe(0);
   });
 });
