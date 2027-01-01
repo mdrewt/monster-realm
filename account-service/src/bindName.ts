@@ -159,7 +159,10 @@ function isPublicDomain(host: string): boolean {
   return suffix > 0 && labels.length > suffix;
 }
 
-/** Whether `host`, a URL's IPv4 address or bracketed IPv6 address, is globally reachable. */
+/**
+ * Whether `host`, a URL's IPv4 address or bracketed IPv6 address, is outside the special-purpose
+ * blocks.
+ */
 function isPublicAddress(host: string): boolean {
   if (!host.startsWith('[')) return !special.ipv4.check(host, 'ipv4');
   const address = host.slice(1, -1);

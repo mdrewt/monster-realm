@@ -4010,8 +4010,10 @@ to the server before the player presses Continue or Cancel, and the address and 
 reach no log: the ticket's record holds the world's name with the account until the ticket is spent
 or its 60 seconds pass. A page asks at every browser session. Operator ruling,
 <https://github.com/mdrewt/monster-realm/issues/833>: a player at a public computer joins a friend's
-server from a browser by its address, a static IP address included. Designed, not built: the
-account service has no bind route.
+server from a browser by its address, a static IP address included. The account service's half is
+built (`POST /bind` and `POST /bind/redeem`, `docs/account-service.md`; on `local-dev` alone the
+route also takes a loopback `http:` origin). No page starts a bind yet: the client's flow and the
+gate's `/bind-return` are not built.
 
 **Why.** The account service cannot see which server a browser is talking to, and does not need to:
 the code exists only in a redirect to an address, and a browser completes that navigation only to
@@ -4103,8 +4105,8 @@ gate's TLS listener, and opening a world to friends with its door; in the standa
 same listener with the world's certificate, with a certificate and key the host gives as files, or
 with a certificate it obtains and renews for a domain or a public IPv4 address over ACME
 (`docs/hosting.md`). The Tauri app refuses an address with a fingerprint. Not built: a browser
-joiner's password prompt, a certificate from a certificate authority in the app, and a browser's
-bind (`docs/local-play.md` §2, "The Electron app's encrypted transport").
+joiner's password prompt, a certificate from a certificate authority in the app, and the page's
+half of a browser's bind (`docs/local-play.md` §2, "The Electron app's encrypted transport").
 
 **Why.** The case that matters is a player hosting for friends over the internet, by bare IP or
 domain, the way Minecraft servers are run. A home host has no certificate a browser trusts, so

@@ -152,15 +152,10 @@ export function createTicketIssuer(options: {
   };
 }
 
-/** Who a valid bearer ID token names. */
-interface IdTokenHolder {
-  readonly sub: string;
-}
-
 const BEARER = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i;
 
 /**
- * Builds the check of an `Authorization` header: the holder of a bearer ID token that a login key
+ * Builds the check of an `Authorization` header: the `sub` of a bearer ID token that a login key
  * signed with ES256, from this issuer, unexpired at `now`, with a bounded visible-ASCII `sub` and
  * an `aud`; undefined for anything else.
  */
@@ -168,7 +163,7 @@ function createIdTokenCheck(options: {
   readonly issuer: string;
   readonly loginKeys: SigningKeys;
   readonly now: () => number;
-}): (authorization: string | undefined) => Promise<IdTokenHolder | undefined> {
+}): (authorization: string | undefined) => Promise<string | undefined> {
   const { issuer, now } = options;
   const loginKeys = createLocalJWKSet({
     keys: options.loginKeys.keys.map(({ kty, crv, alg, use, kid, x, y }) => ({
@@ -194,7 +189,7 @@ function createIdTokenCheck(options: {
       });
       const { sub, aud } = payload;
       if (!isVisibleAscii(sub, MAX_SUBJECT_LENGTH) || typeof aud !== 'string') return undefined;
-      return { sub };
+      return sub;
     } catch {
       return undefined;
     }
@@ -347,8 +342,8 @@ export function createWorldRoutes(
       refuse(405, 'method_not_allowed', { allow: 'POST, OPTIONS', ...UNREAD });
       return;
     }
-    const holder = await idToken(req.headers.authorization);
-    if (holder === undefined) {
+    const account = await idToken(req.headers.authorization);
+    if (account === undefined) {
       refuse(401, 'invalid_token', { 'www-authenticate': 'Bearer', ...UNREAD });
       return;
     }
@@ -368,7 +363,7 @@ export function createWorldRoutes(
       return;
     }
 
-    const issued = await issueTicket(holder.sub, world);
+    const issued = await issueTicket(account, world);
     switch (issued.kind) {
       case 'ticket':
         sendJson(res, 200, { ticket: issued.ticket }, TICKET_HEADERS);

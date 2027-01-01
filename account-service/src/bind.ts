@@ -38,9 +38,8 @@ const RANDOM_BYTES = 32;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
 const PAGE_ROUTE = /^\/bind\/([A-Za-z0-9_-]{43})(\/steam|\/consent)?$/;
-/** How often the binds remembered in memory are searched for expired ones. */
-const SWEEP_SECONDS = 60;
-/** On an answer sent while the request's body is unread: the connection is not reused. */
+/** On the answer to a body over its limit, and on a redemption's answer to a body it does not
+ * read: the connection is not reused. */
 const UNREAD = { connection: 'close' } as const;
 
 type Headers = Readonly<Record<string, string>>;
@@ -66,12 +65,20 @@ interface BindCookie {
 
 /** What memory holds about a bind that is spent or signed in through Steam, until it expires. */
 interface BindRecord {
-  readonly expiresAt: number;
   spent: boolean;
-  /** The account Steam's reply signed in: a second load of that reply gets the same way on. */
-  account?: string;
+  /**
+   * The account a reply of Steam's signed in, and the SHA-256 of that reply's query: a second
+   * load of the same reply goes the same way on.
+   */
+  signedIn?: { readonly account: string; readonly reply: string };
   /** Where Continue or Cancel sent the browser, repeated to a second press until `until`. */
-  answered?: { readonly location: string; readonly until: number };
+  answered?: { readonly location: string; readonly until: number } | undefined;
+}
+
+/** A reply of Steam's that is being decided, by the SHA-256 of its query. */
+interface SteamDecision {
+  readonly reply: string;
+  readonly answer: Promise<Answer>;
 }
 
 /** What a code stands for until it is redeemed or `expiresAt` comes. */
@@ -132,9 +139,10 @@ export interface BindRoutesOptions {
  *
  * `/bind/<id>` is the bind's page: the password form and its post, a redirect to Steam when
  * Steam is the only step, and the consent once signed in. `/bind/<id>/steam` is where Steam
- * sends the browser back; one reply is decided per bind at a time, a reply that is refused or
- * that Steam gives no answer about ends the bind, and a second load of a reply that signed in
- * goes the same way on. An account that does not own the game ends on the step's own page.
+ * sends the browser back; one reply is decided per bind at a time, and a reply that is refused
+ * or that Steam gives no answer about ends the bind. A second load of the same reply, while it is
+ * decided or once it has signed in, gets that reply's answer; no other request is signed in by
+ * it. An account that does not own the game ends on the step's own page.
  *
  * `POST /bind/<id>/consent` takes `answer`, `continue` or `cancel`, from a signed-in bind once:
  * the bind is spent, and the browser is sent to `<return>/bind-return` with `#code=<code>` or
@@ -150,8 +158,9 @@ export interface BindRoutesOptions {
  *
  * Until Continue a bind is in its cookie alone. Memory holds, until a bind's expiry, that it is
  * spent and the account a Steam reply signed in; and for a code's life, the account, the name,
- * `return` and the challenge. None of it is stored or logged: the only line written here says
- * that the service failed, with the time and the error's class.
+ * `return`, the challenge and where the browser was sent. A timer drops each when its time has
+ * passed. None of it is stored or logged: the only line written here says that the service
+ * failed, with the time and the error's class.
  */
 export function createBindRoutes(
   options: BindRoutesOptions,
@@ -174,8 +183,7 @@ export function createBindRoutes(
   const stateKey = randomBytes(RANDOM_BYTES);
   const binds = new Map<string, BindRecord>();
   const codes = new Map<string, CodeRecord>();
-  const deciding = new Map<string, Promise<Answer>>();
-  let sweepAt = 0;
+  const deciding = new Map<string, SteamDecision>();
 
   const started = createRateLimiter({
     limit: options.maxPendingBinds ?? MAX_PENDING_BINDS,
@@ -235,17 +243,18 @@ export function createBindRoutes(
   const over = (cookie: BindCookie): boolean =>
     now() >= cookie.expiresAt || binds.get(cookie.id)?.spent === true;
 
+  /** Runs `drop` once the epoch second `at` has passed; the process does not stay up for it. */
+  const dropAfter = (at: number, drop: () => void): void => {
+    setTimeout(drop, (at - now() + 1) * 1000).unref();
+  };
+
   /** What memory holds about `cookie`'s bind, made when there is nothing yet. */
   const recordOf = (cookie: BindCookie): BindRecord => {
-    const time = now();
-    if (time >= sweepAt) {
-      for (const [id, record] of binds) if (time >= record.expiresAt) binds.delete(id);
-      sweepAt = time + SWEEP_SECONDS;
-    }
     let record = binds.get(cookie.id);
     if (record === undefined) {
-      record = { expiresAt: cookie.expiresAt, spent: false };
+      record = { spent: false };
       binds.set(cookie.id, record);
+      dropAfter(cookie.expiresAt, () => binds.delete(cookie.id));
     }
     return record;
   };
@@ -364,6 +373,8 @@ export function createBindRoutes(
       if (cookie.account !== undefined) return redirect(bindPath(id));
       const body = await bodyOf(req, MAX_BIND_BODY_BYTES, refusal(413, 'request', UNREAD));
       if (typeof body !== 'string') return body.answer;
+      // The body may have been long in coming: a bind that ended meanwhile asks the step nothing.
+      if (over(cookie)) return ended();
       const fields = new URLSearchParams(body);
       const emails = fields.getAll('email');
       const passwords = fields.getAll('password');
@@ -406,17 +417,21 @@ export function createBindRoutes(
     );
   };
 
-  /** Decides one reply of Steam's for `cookie`'s bind, which is live and not signed in. */
+  /**
+   * Decides one reply of Steam's for `cookie`'s bind, which is live and not signed in: `query` is
+   * the reply, and `reply` its SHA-256.
+   */
   const decideSteamReply = async (
     step: NonNullable<typeof steam>,
     cookie: BindCookie,
-    reply: URLSearchParams,
+    query: string,
+    reply: string,
   ): Promise<Answer> => {
-    const outcome = await step.complete(reply, expectedOf(cookie.id));
+    const outcome = await step.complete(new URLSearchParams(query), expectedOf(cookie.id));
     switch (outcome.kind) {
       case 'signed-in':
         if (over(cookie)) return ended();
-        recordOf(cookie).account = outcome.sub;
+        recordOf(cookie).signedIn = { account: outcome.sub, reply };
         return signedIn(cookie, outcome.sub);
       case 'not-owned':
         return page(403, notOwnedPage());
@@ -436,20 +451,30 @@ export function createBindRoutes(
     query: string,
   ): Promise<Answer | undefined> => {
     if (req.method !== 'GET') return refusal(405, 'request', { allow: 'GET' });
-    // Only the browser that holds the bind's cookie is given a decision, its own or one in flight.
-    const cookie = liveCookie(req, id);
-    if (cookie === undefined) return ended();
-    // Steam vouches for a reply once: a second load of one that signed in goes the same way on.
-    const account = cookie.account ?? binds.get(id)?.account;
-    if (account !== undefined) return signedIn(cookie, account);
-    let decision = deciding.get(id);
-    if (decision === undefined) {
-      decision = decideSteamReply(step, cookie, new URLSearchParams(query)).finally(() => {
-        deciding.delete(id);
-      });
-      deciding.set(id, decision);
+    // A bind's cookie from before its sign-in is not a secret of the player who signed in: the
+    // reply is. So a decision made for one reply is given only to a request that brings that reply.
+    const reply = createHash('sha256').update(query).digest('base64url');
+    for (;;) {
+      const cookie = liveCookie(req, id);
+      if (cookie === undefined) return ended();
+      if (cookie.account !== undefined) return signedIn(cookie, cookie.account);
+      // Steam vouches for a reply once: a second load of one that signed in goes the same way on.
+      const first = binds.get(id)?.signedIn;
+      if (first !== undefined && sameText(first.reply, reply)) {
+        return signedIn(cookie, first.account);
+      }
+      const current = deciding.get(id);
+      if (current === undefined) {
+        const answer = decideSteamReply(step, cookie, query, reply).finally(() => {
+          deciding.delete(id);
+        });
+        deciding.set(id, { reply, answer });
+        return answer;
+      }
+      if (sameText(current.reply, reply)) return current.answer;
+      // Another reply is being decided for this bind: this one is decided after it.
+      await current.answer.catch(() => undefined);
     }
-    return decision;
   };
 
   const answerConsent = async (req: IncomingMessage, id: string): Promise<Answer | undefined> => {
@@ -474,14 +499,9 @@ export function createBindRoutes(
     const named = deriveBindName(cookie.returnAddress, cookie.db, { loopback });
     if (named.kind === 'refused') return ended();
     const until = now() + BIND_CODE_TTL_SECONDS;
+    const code = randomBytes(RANDOM_BYTES).toString('base64url');
     let fragment = 'error=access_denied';
     if (answer === 'continue') {
-      // Codes live one fixed time, so the oldest are first.
-      for (const [code, held] of codes) {
-        if (now() < held.expiresAt) break;
-        codes.delete(code);
-      }
-      const code = randomBytes(RANDOM_BYTES).toString('base64url');
       codes.set(code, {
         account: cookie.account,
         name: named.name,
@@ -495,6 +515,10 @@ export function createBindRoutes(
     const location = `${cookie.returnAddress}${BIND_RETURN_PATH}#${fragment}`;
     record.spent = true;
     record.answered = { location, until };
+    dropAfter(until, () => {
+      codes.delete(code);
+      record.answered = undefined;
+    });
     return redirect(location, clearCookie(id));
   };
 
@@ -530,13 +554,8 @@ export function createBindRoutes(
       'access-control-allow-origin': held.returnAddress,
       'access-control-expose-headers': 'retry-after',
     };
-    let issued: Awaited<ReturnType<TicketIssuer>>;
-    try {
-      issued = await issueTicket(held.account, held.name);
-    } catch (error) {
-      codes.delete(code);
-      throw error;
-    }
+    // Were this to throw, the code would stay taken: refused until its time has passed.
+    const issued = await issueTicket(held.account, held.name);
     switch (issued.kind) {
       case 'ticket':
         codes.delete(code);

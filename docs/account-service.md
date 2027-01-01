@@ -31,6 +31,10 @@ its build names: `hosted-dev` for a dev build, since the host refuses a request 
 address. The game client's page asks for a ticket (`client/src/net/worldTicket.ts`), and the desktop
 shell asks from its main process (`desktop/electron/src/steamTicket.ts`).
 
+The service also serves its half of the browser bind, which signs a player in on the service's own
+origin and gets the page of a friend's server a ticket (Design, "The browser bind"). No page starts
+a bind.
+
 ## Design
 
 - **Provider.** [`oidc-provider`](https://github.com/panva/node-oidc-provider) 9.x carries the
@@ -48,7 +52,8 @@ shell asks from its main process (`desktop/electron/src/steamTicket.ts`).
   forged `Host` would put another origin's `jwks_uri` in the discovery document. The provider sees
   the socket's address as the client's, never one a request names. Of a request's cookies it is
   given only the sign-in step's own four (`_interaction`, `_interaction_resume` and their
-  signatures); without a sign-in step it is given none.
+  signatures); without a sign-in step it is given none. The world-ticket, world-check and bind
+  routes take their own paths before the provider (World tickets, World checks, The browser bind).
 - **Sign-in.** An authorization request (`/auth`) for a registered client redirects the browser to
   `/interaction/<uid>`, the sign-in step, answered by `src/interactions/router.ts`. The profile's
   sign-in method decides the step: `dev-password` shows the email and password form
@@ -196,8 +201,8 @@ shell asks from its main process (`desktop/electron/src/steamTicket.ts`).
     (`access-control-allow-origin: *`, `access-control-expose-headers: retry-after,
     www-authenticate`), so the game client's page can call it: the token is the only way in, and
     a page that holds one could send it from anywhere.
-  - *One place makes a ticket:* `issue` of `createWorldTickets`. A sign-in built for a browser at
-    a friend's server issues its ticket through it.
+  - *One place makes a ticket:* `createTicketIssuer`, which `POST /ticket` and the browser bind's
+    redemption share, with its limit of 10 tickets a minute per account across both.
 - **World checks.** `POST /world/check` is called by a world's server. It takes no token, and
   nothing identifies its caller. The body is JSON, at most 16 KiB, in exactly one of two forms.
   `world` in both is the calling world's database identity, 64 lower-case hex digits.
@@ -239,6 +244,116 @@ shell asks from its main process (`desktop/electron/src/steamTicket.ts`).
     and neither does an answered handle check, whose caller is anonymous: no caller can write
     lines at will. No line holds a world, a name, a handle, a ticket, an address or an error's
     message.
+- **The browser bind.** A page at a friend's server gets a ticket without ever holding a login
+  token (`src/bind.ts`; the name rule, `src/bindName.ts`; the design, `docs/local-play.md` §3, "A
+  browser binds a friends server it reached by address"). The page posts to `POST /bind`, the
+  player signs in and consents on the service's own origin, and the page redeems the code it gets
+  back at `POST /bind/redeem`. The sign-in step is called directly, never through the OpenID
+  provider: a bind starts no session and issues no ID token, authorization code or refresh token.
+  It is served wherever there is a sign-in step.
+  - *Which requests.* `/bind`, `/bind/<id>`, `/bind/<id>/steam`, `/bind/<id>/consent` and
+    `/bind/redeem` under the issuer's `Host`, `<id>` being 43 base64url characters. Any other
+    host, `/bind?x`, `/bind/` and a target over 2,048 characters are not the bind's: they are
+    answered as every other request is (`404` or `421`).
+  - *The start.* `POST /bind` is a top-level form post (`application/x-www-form-urlencoded`, at
+    most 8,192 bytes) of exactly `return`, `db` and `challenge`, each once, and no other field.
+    Where the browser sends `Sec-Fetch-Mode` and `Sec-Fetch-Dest` they must be `navigate` and
+    `document`: a `fetch` or a frame starts no bind. `return` is the page's own origin, `https:`,
+    exactly as the URL parser serializes it (no path, no trailing slash, no written `:443`, lower
+    case), and the `Origin` header must equal it; `db` is `[A-Za-z0-9_-]+`, and the name derived
+    from the two is at most 512 characters; `challenge` is the SHA-256 of the page's verifier, 43
+    base64url characters. On `local-dev` alone `return` may also be `http://localhost[:port]`,
+    `http://127.0.0.1[:port]` or `http://[::1][:port]`, named `dns:localhost:<port>/<db>`,
+    `ip:127.0.0.1:<port>/<db>` and `ip:[::1]:<port>/<db>` (no port is written as 80).
+  - *The host it names.* A domain with at least one label below a suffix of the public suffix
+    list's ICANN section (the list's default rule is not applied; its wildcard and exception rules
+    are, and the name a wildcard rule stands under is itself a suffix), nothing under `arpa` or
+    `onion`, labels of letters, digits and inner hyphens of at most 63, the host at most 253, no
+    trailing dot; or an IPv4 address outside the special-purpose blocks (IANA's registry and
+    `224.0.0.0/4`); or an IPv6 address inside `2000::/3` and outside the IPv6 registry's blocks.
+    Port 0 is refused.
+  - *The start's answers.* Accepted: `303` to `/bind/<id>` with the cookie `_bind_<id>`: signed,
+    `HttpOnly`, host-only, `SameSite=Lax`, `Path=/bind/<id>`, `Secure` under an `https:` issuer,
+    `Max-Age` the 600 s a bind has. It holds `return`, `db`, `challenge`, the expiry and, once
+    signed in, the account; until Continue or Cancel the bind is in this cookie, and in memory
+    only as *Memory* (below) says. Its signing key is made at each start, so a restart ends the
+    binds in progress. Refused: a page of the service's own, with no redirect, no cookie and
+    nothing counted: `405` (`Allow: POST`), `415`, `413`, `400` (the request's shape, `db`, `challenge`,
+    an unknown source address, and the address page for a `return` it will not name), `403`
+    (`Origin`), `429` with `Retry-After` (600 binds started per source address per 600 s; an IPv6
+    source counts under its /64) and `503` (20,000 in all per 600 s). These caps are apart from
+    the caps on sign-ins started.
+  - *The pages.* Each sends the sign-in pages' headers and `Cross-Origin-Opener-Policy:
+    same-origin`. `GET /bind/<id>` is the password form on a dev profile (with the Steam link when
+    Steam is configured), or `303` to Steam when Steam is the only step; once signed in it is the
+    consent page: the server's address as the name carries it (`host:port`), the database, that
+    the host will learn the account's id and whether it owns the game, Continue and Cancel.
+    `POST /bind/<id>` is the password form's post, taken from the issuer's own origin, with the
+    game sign-in's outcomes: wrong `400`, locked `429`, busy `503`, not owned `403` on the
+    not-owned page (the bind ends there for that account, nothing is sent to the server, and
+    another account may sign in). `GET /bind/<id>/steam?state=...` is Steam's reply, checked by the
+    Steam step against this address and a state that is an HMAC of the id; one reply is decided
+    per bind at a time, a refused reply or Steam not answering ends the bind, and a second load of
+    a reply that signed in goes on.
+  - *The consent.* `POST /bind/<id>/consent` takes `answer=continue` or `cancel`, from the
+    issuer's own origin. The bind is spent, the cookie cleared, and the browser sent (`303`) to
+    `<return>/bind-return#code=<code>` (43 base64url characters) or
+    `<return>/bind-return#error=access_denied`. A second press within 60 s gets the same address
+    again; no second code is made. Nothing is sent to `return` before this. A missing, changed or
+    expired cookie, another bind's cookie or a spent bind gets the ended page (`400`).
+  - *The redemption.* `POST /bind/redeem` is a form post (`application/x-www-form-urlencoded`, at
+    most 1,024 bytes) of exactly `code` and `verifier` (43 to 128 characters of
+    `[A-Za-z0-9._~-]`), with the browser's `Origin`. It reads no cookie. It answers
+    `200 { "ticket" }` once, when the code is under 60 s old, base64url(SHA-256(verifier)) is the
+    bind's challenge and `Origin` is the bind's `return`. The ticket is made then, by the issuer
+    `POST /ticket` uses and under its limit per account, for the derived name; it lives 60 s from
+    the redemption, and `POST /world/check` answers it for the account that signed in.
+  - *The redemption's refusals.* `403 { "error": "code_refused" }` for an unknown, spent or
+    expired code, another verifier or another origin: one fixed answer, and the code stays good
+    for the right redemption. `429 { "error": "rate_limited" }` with `Retry-After` when the account
+    is at its ticket limit (the code stays good until its own expiry). `500
+    { "error": "server_error" }` when the service fails (the code is spent). `405`, `415`, `413`
+    and `400` carry `{ "error": "method_not_allowed" }` or `{ "error": "invalid_request" }`.
+  - *What the page must do.* Start the bind with a navigation under a `Referrer-Policy` that
+    discloses its origin (`Origin: null` is refused). Post the start and the redemption as
+    `application/x-www-form-urlencoded`; the redemption is then a CORS simple request, with no
+    preflight. Only `200`, `429` and that `500` carry `Access-Control-Allow-Origin: <return>`
+    (never `*`, no credentials) and `Access-Control-Expose-Headers: retry-after`; every other
+    answer, the refusals of the redemption included, carries no CORS header, so the page sees a
+    failed request. Every answer of the redemption carries `Cache-Control: no-store` and `Vary:
+    Origin`.
+  - *Memory.* It holds only that a bind is spent and the account a Steam reply signed in, until
+    the bind's expiry, and for a code's 60 s the account, the name, `return` and the challenge.
+    The database gets only the ticket's record at the redemption. The account is not read after
+    the sign-in step: the world's check answers for it, so a password reset between the sign-in
+    and Continue does not end a bind.
+  - *What is logged.* `account-service: ticket sub=<sub> at=<time>` per ticket, the issuer's line;
+    `account-service: bind failed at=<time> error=<class>` when the service fails; and the sign-in
+    step's own lines. No line or record holds a return address, database, name, challenge,
+    verifier or code.
+  - *Not built.* The page's and the gate's half: the client has no bind flow, the gate serves no
+    `/bind-return` and sets no referrer or content security policy for it, and its door relays
+    nothing of a bind. No page starts a bind.
+  - *The snapshots.* The name rule reads two, refreshed with a release. A suffix the first lacks
+    is refused; a block the second lacks is signed until the refresh.
+    - `src/publicSuffixes.ts` holds the ICANN section of
+      `https://publicsuffix.org/list/public_suffix_list.dat` as published (VERSION
+      2026-12-23_14-22-00_UTC, fetched 2027-01-01, 6,953 rules) and keeps the list's MPL-2.0
+      notice. To refresh: fetch the list from that address; take the lines between
+      `// ===BEGIN ICANN DOMAINS===` and `// ===END ICANN DOMAINS===`; drop comment lines (`//`)
+      and blank lines; replace the rules of `PUBLIC_SUFFIX_RULES` with them in the list's order;
+      set `PUBLIC_SUFFIX_VERSION` to the list's `// VERSION:` value and `PUBLIC_SUFFIX_FETCHED`
+      to the day; run `just account-test`.
+    - `SPECIAL_PURPOSE_BLOCKS` in `src/bindName.ts` holds every block of
+      `https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry-1.csv`
+      and
+      `https://www.iana.org/assignments/iana-ipv6-special-registry/iana-ipv6-special-registry-1.csv`
+      (fetched 2027-01-01), plus `224.0.0.0/4`. To refresh: fetch both files; the blocks are the
+      first column (one IPv4 row holds two); keep `224.0.0.0/4`; set `fetched`. The IPv4 blocks
+      must stay inside the list of `desktop/electron/src/acme.ts` (a test holds that), so a new
+      IPv4 block is added there too.
+  - *The shared table.* `src/bindName.vectors.json` (190 rows) is the table both name rules are
+    held to, read by `src/bindName.test.ts` and `client/src/net/worldTicket.test.ts`.
 - **Handles.** A handle (`src/worldHandle.ts`) is the account's subject and one world's database
   identity, encrypted so that only the service reads them; a world keeps it in place of the
   account. It is `<kid>.<base64url>`: the handle key's `kid`, then the tag and ciphertext of
@@ -249,13 +364,13 @@ shell asks from its main process (`desktop/electron/src/steamTicket.ts`).
   handle under any other key holds is answered sealed under the first. Only the one spelling the
   service writes opens.
 - **Source address.** `address` in an answer, and the address a limit counts (a world check's,
-  a Steam ticket exchange's, and the sign-in's: sign-ins started and password attempts), is the
-  address at the other end of the request's socket. When that address is inside `MR_ACCOUNT_TRUSTED_PROXY`
+  a Steam ticket exchange's, the sign-in's (sign-ins started and password attempts) and the
+  bind's starts), is the address at the other end of the request's socket. When that address is inside `MR_ACCOUNT_TRUSTED_PROXY`
   (the reverse proxy in front), it is instead the last address in the request's
   `X-Forwarded-For`, the one that proxy wrote; from anyone else the header is not read
   (`createSourceAddress` in `src/rateLimit.ts`). A trusted proxy that wrote no address leaves
-  the source unknown, and the check, the exchange, an authorization request or a post of the
-  password form answers `400`: the proxy's own address is never given as a caller's. A
+  the source unknown, and the check, the exchange, an authorization request, a post of the
+  password form or a bind's start answers `400`: the proxy's own address is never given as a caller's. A
   deployment behind a proxy that is not in the setting counts every caller under the proxy's
   address, so they share one limit; for the sign-in that is one address's share of the sign-ins
   started and of the password hashes for everyone. An address is written in one spelling: dotted IPv4, IPv6 in lower case with its
@@ -306,7 +421,9 @@ shell asks from its main process (`desktop/electron/src/steamTicket.ts`).
   source triples. Past its bound a limit refuses every key it does not already hold (`429`)
   until old hits die, so a flood from that many sources refuses new callers for as long as it
   lasts. These numbers are this build's own; a world that re-checks its players sizes its bursts
-  against them (`docs/refactors/account-checks.md` §5.1).
+  against them (`docs/refactors/account-checks.md` §5.1). The browser bind has caps of its own on
+  binds started, apart from the sign-ins': 600 per source address and 20,000 in all per 600 s; its
+  redemptions draw on the account's 10 tickets a minute.
 - **Keys.** ES256 (P-256) signing keys, each with a `kid`. The first key in the file signs; the
   public half of every key is published at `/jwks`. `src/keys.ts` loads them from a JSON key file,
   `{ "profile": "<profile>", "keys": [ <private JWK>, … ] }`, marked with the profile it was made
@@ -327,7 +444,7 @@ shell asks from its main process (`desktop/electron/src/steamTicket.ts`).
   that can be presented; accounts, clients, grants and the sign-in step's records are stored under
   their own ids. A world ticket is stored under the SHA-256 of its text too, for its 60 seconds,
   and is taken out by one statement that deletes the record and returns it (`take`), so no two
-  presentations are both given it.
+  presentations are both given it. A browser bind writes nothing here but its ticket's record.
 - **No build step.** Node runs the TypeScript sources directly (`node src/server.ts`), so the
   sources use only syntax Node can strip (`erasableSyntaxOnly` in `tsconfig.json`) and relative
   imports name the `.ts` file.
@@ -344,6 +461,9 @@ shell asks from its main process (`desktop/electron/src/steamTicket.ts`).
 
 The `production` profile loads and checks its settings and then refuses to start: this build holds
 no external signer. Each dev issuer has its own keys.
+
+The browser bind is served on every profile that has a sign-in step. Only `local-dev` takes a
+loopback `return`.
 
 ## Steam
 
