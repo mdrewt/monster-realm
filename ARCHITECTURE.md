@@ -259,7 +259,7 @@ writes:
 | `ranking` | `set_profile_name` |
 | `accounts` | `start_guest_claim`, `complete_guest_claim`, `delete_account`, `cancel_account_deletion`, scheduled `guest_claim_reaper` and `account_deletion_reaper` |
 | `access` | `set_world_access` (owner-only): the world's access rule (`Open`, `Password` or `Allowlist`) and the admission list; `require_admitted` (the access rule, then ownership) opens every non-owner-only client reducer but `unbind_world_account` and the account's own five, which open with `require_rule_admits`, the access rule alone |
-| `world_binding` | `request_bind_nonce`, `bind_world_account` and their owner-relayed forms `request_bind_nonce_for`, `bind_world_account_for`; `unbind_world_account`, the one client reducer outside the owner-only set with no admission check, which erases the caller's `world_account` row with its armed re-check, its binding and its nonce, and withdraws its admission row when a `world_account` row went; owner-only `set_world_names`, `set_world_allowlist` (the list holds handles) and `drop_world_binding` (the same erasure for a named identity, which leaves the list as it is when it erases the row). For an identity that owns a character the two part ways: its own unbind runs the erase sweep of the deletion cascade (`accounts::erase_all`) and deletes its ladder `profile` row (`ranking::erase_profile`) and its `player` row, so the character goes with the link, and is refused with no write during a battle or a trade; the drop deletes no character, keeps the `world_account` row, erases the binding and nonce, withdraws the admission row and takes the handle off the list (the owner identity's own handle excepted). Owns `world_binding`, `world_bind_nonce`, `world_name` and `world_allowlist`, and verifies the attestation (`verify_attestation`), whose binding grants nothing; a build with no attestation key refuses the four nonce and bind reducers; `delist_account_of`, the erase sweep's step and the drop's for a row that stays, takes an identity's handle off the list |
+| `world_binding` | `unbind_world_account`, the one client reducer outside the owner-only set with no admission check, which erases the caller's `world_account` row with its armed re-check and withdraws its admission row; owner-only `set_world_names`, `set_world_allowlist` (the list holds handles) and `drop_world_binding` (the same erasure for a named identity, which leaves the list as it is when it erases the row). For an identity that owns a character the two part ways: its own unbind runs the erase sweep of the deletion cascade (`accounts::erase_all`) and deletes its ladder `profile` row (`ranking::erase_profile`) and its `player` row, so the character goes with the link, and is refused with no write during a battle or a trade; the drop deletes no character, keeps the `world_account` row, withdraws the admission row and takes the handle off the list (the owner identity's own handle excepted). Owns `world_name` and `world_allowlist`; a build that names no account service refuses the unbind and the drop; `delist_account_of`, the erase sweep's step and the drop's for a row that stays, takes an identity's handle off the list |
 | `account_checks` | procedures `check_account` (a client's one-use ticket), `check_account_for` (owner-only relay), scheduled `recheck_account` (the database only, armed by the connect reducer) and scheduled `host_account_check` (the database only: the account the world's host plays under): the world asks the account service the build names (`POST /world/check`, 3 s timeout) whether an account owns the game and stores the answer. Owns `world_account`, `world_check_budget`, `recheck_schedule`, `world_move`, `world_egress` and `host_check_schedule`; `entitled` and the `Allowlist` rule read `world_account` |
 | `privacy` | `request_data_export`, scheduled `export_bundle_reaper` |
 | `observability` | scheduled `mr_heartbeat` |
@@ -679,8 +679,8 @@ row is an NPC. Should a player character ever lack one, the row is created from 
   implies `dev_issuers`, and `dev_reducers` implies `open_join`. A release feature wins over a dev
   feature, so no feature set yields production trust with enforcement off. `build_profile`, a `const
   fn` in `server-module/src/accounts.rs`, computes a `BuildProfile` from the features: its name,
-  whether it enforces ownership, the login issuers it trusts, the attestation keys it holds and
-  whether it compiles a dev reducer. It applies cargo's implications itself, so a feature handed to
+  whether it enforces ownership, the login issuers it trusts, whether it compiles a dev reducer and
+  the account service it asks. It applies cargo's implications itself, so a feature handed to
   the compiler from outside cargo yields no other profile. `BUILD_PROFILE` is this build's, and
   `ALLOWED_ISSUERS` is its login-issuer list: the two dev issuers (`http://localhost:4455`,
   `https://auth.monster-realm.spookyowltech.com`) on a test or dev-enforcing build,
@@ -690,7 +690,7 @@ row is an NPC. Should a player character ever lack one, the row is created from 
   skipped under clippy, whose `--all-features` run names every feature). The ownership features add
   or remove no table, reducer, view or type.
 - **The build that names no feature.** `default` in `server-module/Cargo.toml` is empty, so a build
-  that names no feature enforces ownership, trusts no login issuer and holds no attestation key: it
+  that names no feature enforces ownership, trusts no login issuer and names no account service: it
   admits nobody. A site that builds for anonymous play names `open_join` itself. `just build`, `just
   publish`, the playtest recipes, `scripts/smoke-republish.sh`, the nightly load smoke and the local
   fallback of `client/e2e/global-setup.ts` hand it to the CLI's build: `spacetime build --features
@@ -733,7 +733,8 @@ row is an NPC. Should a player character ever lack one, the row is created from 
   artefact cargo builds when no feature is named (its section reads `profile=default`,
   `enforces_ownership=true`, `dev_reducers=false` and no login issuer; `join_game` answers
   `ownership required` to an anonymous token and to the entitled token the dev-enforcing build
-  admits, and `request_bind_nonce` answers `this server takes no world binding`).
+  admits, and `unbind_world_account`, called anonymously, answers `this server takes no world
+  binding`).
 - **`dev_expire_tactical_window`** is callable only by the module owner (the `config` row's
   `owner_identity`, the check `sync_content` makes). It moves the named side's open turn window
   deadline to the call's time and arms one deadline fire there, through the dev-gated forwarder
@@ -853,7 +854,8 @@ same at every check, and not a credential.
   reducer of the client roster the access rule does not gate, so a player whose handle the host took
   off the list can still erase its account's link, over a connection the connect reducer let in
   while the player was admitted. When a row goes, that identity's `world_admission` row goes with
-  it, under every rule. The unbind of any caller that holds a row or a binding is refused with no
+  it, under every rule. A build that names no account service refuses both calls first (`this
+  server takes no world binding`). The unbind of any caller that holds a row is refused with no
   write while that caller is in an ongoing battle or a trade (`this identity is in a battle or a
   trade; unlink when it ends`), after the deletion gate. A handle is never freed while its identity
   keeps a character (`accounts::owns_character`), so for such an identity the two calls differ.
@@ -861,8 +863,8 @@ same at every check, and not a credential.
     the account-deletion cascade runs (`accounts::erase_all`, one function for both callers) and
     deletes the identity's `player` row (`erase_player_row`): its monsters, items, currency, quest
     and dialogue state, saved position and discriminator go, with its `character`, `move_intent`
-    and `player_session` rows, its admission rows, its handle on the host's list, its binding,
-    nonce, `world_account` row with the armed re-check, and its `world_move` row. Its ladder
+    and `player_session` rows, its admission rows, its handle on the host's list, its
+    `world_account` row with the armed re-check, and its `world_move` row. Its ladder
     entry goes too: after the sweep, `ranking::erase_profile` deletes its `profile` row and
     rescans `leaderboard_top`, so the board loses the entry; where it held a seat and more
     profiles stand than the board holds, the highest-ranked profile outside the board takes it.
@@ -874,22 +876,20 @@ same at every check, and not a credential.
     `profile` row, and the identity's first rated game starts one from the default rating with no
     wins and no losses. Only that first join after an unlink starts over: a reconnect, or a join
     from another client of the account after that client's check moved the character to it,
-    finds the character, its standing and its quests as they were. A character owner that holds a binding and no `world_account` row is erased the same
-    way.
+    finds the character, its standing and its quests as they were.
   - The owner's drop deletes no character. The row stays whole, with its armed re-check, so the
     account's next check from another identity moves that character (A character move, below) and
-    starts no second one. The drop erases the identity's binding and nonce, deletes its
-    `world_admission` row and takes its handle off the host's list, the owner identity's own handle
-    excepted.
+    starts no second one. The drop deletes the identity's `world_admission` row and takes its handle
+    off the host's list, the owner identity's own handle excepted.
 
   After such a drop, under `Password` an identity other
   than the owner is refused until it is admitted again, and under `Allowlist` whichever
   identity holds the account's row is refused until the owner lists the handle again; under `Open`
   it plays on. A second drop of it answers `Ok` with no write. A caller with nothing to erase gets
   `Ok` with no write. The owner's drop of an identity other than its own that holds an admission
-  row and neither a `world_account` row nor a binding deletes that admission row and its bind nonce
-  and answers `Ok` (under `Open` that identity plays on); of an identity holding neither of those
-  two rows, when it holds no admission row or is the owner's own, it answers `that identity holds no world binding` with no write; and an account
+  row and no `world_account` row deletes that admission row
+  and answers `Ok` (under `Open` that identity plays on); of an identity with no `world_account`
+  row, when it holds no admission row or is the owner's own, it answers `that identity holds no world binding` with no write; and an account
   pending deletion is refused by the deletion gate. The deletion cascade takes the identity's handle
   off the host's list and erases the row and the identity's `world_move` row; a guest claim erases
   both for the guest identity it retires and moves none; the data export carries the caller's own
@@ -927,11 +927,10 @@ same at every check, and not a credential.
   by `evals/client-surface-privacy.eval.mjs`, and the wire contract records each procedure's
   arguments and return type.
 
-The attestation binding is compiled beside it (`server-module/src/world_binding.rs`: the tables
-`world_binding` and `world_bind_nonce`, their two views, the four nonce and bind reducers and the
-verifier). It records a binding that nothing reads: it entitles and admits nobody, and it is to be
-removed with `POST /attest`. A caller who is not entitled is refused by every reducer a player plays
-through (The ownership gate, below). Proved by `server-module/src/account_checks_tests.rs` and, for
+A world verifies no signature: what it holds about an account is the `world_account` row its check
+writes (`account_checks.rs`). The account service's `POST /attest` signs attestations that the module
+takes none of. A caller who is not entitled is refused by every reducer a player plays through (The
+ownership gate, below). Proved by `server-module/src/account_checks_tests.rs` and, for
 the host's own check, `server-module/src/account_checks_host_tests.rs` on the native test host, with
 every answer of the service stubbed. That host runs a scheduled procedure as the scheduler would
 call it and runs no scheduler, so the hourly tick and a request to a check name are not measured on
@@ -968,7 +967,7 @@ play here`), so checking in again with the same account moves the character back
 - **What stays under the source.** Its `world_move` row; finished battles and what records them
   (`battle`, `battle_summary`, the tactical rows until their sweep, `playtest_event`); and the rows
   about that identity's own connection, admission and login (`player_session`, `world_admission`,
-  `world_admission_attempt`, `world_binding`, `world_bind_nonce`, `account`).
+  `world_admission_attempt`, `account`).
 - **Admission.** A move admits nobody. The source's `world_admission` row is deleted when the access
   rule was not admitting the source before the move, which is a source under `Allowlist` whose
   handle is off the host's list, and is kept otherwise, so the first client can connect, read its
@@ -986,45 +985,28 @@ tests of `accounts::move_character`, `movement::move_position` and `ranking::mov
 `docs/local-play.md` ("One character per account: what a move carries and what it costs") holds the
 measured cost.
 
-**The attestation check.** `world_binding::verify_attestation(keys, attestation)` runs these checks
-in order: a token over 4096 bytes is refused before anything is decoded; three non-empty segments of
-strict unpadded base64url (`base64` 0.21); a header that is a JSON object, of which only `kid` is
-read (`alg` never is); the key from the build's own `kid`-keyed list, never from the token; a
-64-byte signature that `verify_strict` accepts over `<header>.<payload>`. The payload is parsed only
-after the signature verifies (`serde` derive over `serde_json`): string `sub`, `aud` and `nonce`,
-integer `exp`, optional `mr_ent` array of strings, a repeated or wrongly typed member refused, `sub`
-1 to 255 visible ASCII. `iss`, `iat` and `jti` are not read.
-
 **World names.** A browser page's names for a ticket are computed by `worldNameFor` in
 `client/src/net/worldTicket.ts`. A world holds its own names in a private table its owner writes
 with `set_world_names` (at most 16, each 1 to 512 visible ASCII characters; a world with no name
-accepts no binding), and `bind_world_account` accepts an attestation only when its `aud` equals one
-of them, byte for byte. The module's half is proved by `mod bind_refuses` and `mod relay_rig` in
+checks no account), and the name a ticket was issued for must equal one of them, byte for byte
+(The world's address, above). The setter is proved by `mod bind_accepts` and `mod bind_refuses` in
 `server-module/src/world_binding_tests.rs`.
 
 **Build profiles.** A release build of the module is one of two. The `official` build trusts the
-production login issuer and holds no attestation key. The `world` build, which the desktop shell and
-the standalone server ship, holds the production attestation keys and trusts no login issuer. Both
-lists are constants of the build: `BuildProfile::attestation_keys` is empty on `official`, `default`
-and `conflict`, `PRODUCTION_ATTESTATION_KEYS` on `world` (empty, since no production key is
-published, so a `world` build binds nothing) and `DEV_ATTESTATION_KEYS` (the published `local-dev`
-key; `hosted-dev` publishes none) on `test` and `dev-enforcing`; a test holds the lists to the
-generated `account-service/attestation-public-keys.json`. On a build with no key the six binding
-reducers (`bind_world_account`, `request_bind_nonce`, the owner-relayed form of each,
-`unbind_world_account` and `drop_world_binding`) return `this server takes no world binding` as
-their first statement, before anything is decoded, read or written; the unbind and the drop do so
-only on a build that also names no account service to ask. A binding records the `kid` that signed
-it, and no rule reads a binding on any build. On the `world` build every token is an anonymous
-guest's. The two builds have one schema and one set of client bindings. The builds also differ by
-the account service a world asks about an account (`BuildProfile::world_check_url`, the `POST
-/world/check` address). `official`, `default` and `conflict` name none: each of the four
-account-check procedures answers `this server checks no account` as its first statement, and
-`entitled(ctx, profile)` reads no `world_account` row there, so the official build has the login
+production login issuer. The `world` build, which the desktop shell and the standalone server ship,
+trusts no login issuer. The issuer lists are constants of the build. No build holds an attestation
+key. On the `world` build every token is an anonymous guest's. The two builds have one schema and one
+set of client bindings. The builds also differ by the account service a world asks about an account
+(`BuildProfile::world_check_url`, the `POST /world/check` address). `official`, `default` and
+`conflict` name none: each of the four account-check procedures answers
+`this server checks no account` as its first statement, `unbind_world_account` and
+`drop_world_binding` answer `this server takes no world binding` before anything is read or written,
+and `entitled(ctx, profile)` reads no `world_account` row there, so the official build has the login
 token as its one way in. `world` names the production service, a placeholder under a reserved name
 that answers nothing, so a `world` build entitles nobody until a real address ships. `test` and
 `dev-enforcing` name `hosted-dev`, because the host refuses a procedure's request to `local-dev` on
 loopback (`docs/refactors/account-checks.md`, row P2). The artefact's `mr_build_profile` section
-does not carry the address. Proved by `mod binding_build` and `mod official_build` in
+does not carry the address. Proved by `mod binding_build`, `mod each_build` and `mod official_build` in
 `server-module/src/world_binding_tests.rs` (the second under the `official` build, which one line
 of `just test` makes: `--no-default-features --features monster-realm-module/official`).
 `docs/local-play.md` §3, fork (b).
@@ -1038,16 +1020,15 @@ then the account's handle"). The five reducers an account reaches whatever it ow
 `access::require_rule_admits`, the access rule alone; the others make it through
 `access::require_admitted`, which makes it and then the ownership check (The ownership gate, below,
 names the five). The owner-only ones are `sync_content`, `set_world_access`, `set_world_names`,
-`set_world_allowlist`, `set_host_identity`, `drop_world_binding` and the two relayed binding
-reducers. The binding reducers answer their build's refusal before that check; it reads nothing. The
+`set_world_allowlist`, `set_host_identity` and `drop_world_binding`. `drop_world_binding` answers
+its build's refusal before that check; it reads nothing. The
 procedure `check_account` makes the admission check before it sends anything and again before it
 stores an answer, and `check_account_for` the owner check. A world with no `world_access` row is
 `Open`. Under `Password`, `is_admitted` admits the owner and an identity in `world_admission`. Under
 `Allowlist` it admits the owner; an identity that holds a `world_account` row exactly while that
 row's handle is a row of private `world_allowlist` (at most 256 handles of 1 to 1024 visible ASCII,
 in the column named `account_subject`), and nothing else counts for it, so delisting refuses at the
-next check; and an identity with no such row only when it holds a `world_admission` row. An
-attestation binding is not read. The list is read at every check and nothing is stored from it. When
+next check; and an identity with no such row only when it holds a `world_admission` row. The list is read at every check and nothing is stored from it. When
 the rule changes to one that is not `Open`, `set_world_access` gives an admission row to each live
 identity other than the owner that the rule in force before the call admitted; a live identity that
 rule refused gets one only when the call names it. A new joiner's way in under `Allowlist` is the
@@ -1058,8 +1039,8 @@ either erases a `world_account` row, by that drop for an identity whose row stay
 character, by the erase sweep (the deletion cascade, and the unbind of an identity that owns a
 character) and a guest claim (for the guest identity it retires), by a character
 move, for a source the rule was not admitting (A character move, above), and by the owner's drop
-of an identity other than the owner's that holds an admission row and neither a `world_account`
-row nor a binding.
+of an identity other than the owner's that holds an admission row and no `world_account`
+row.
 A retired guest identity that reconnects holds no world row: in a `Password` or `Allowlist` world it
 is refused until the owner admits it or relays a check for it.
 
@@ -1112,8 +1093,7 @@ reducer a player plays through opens with, makes the ownership check straight af
 and before the reducer reads or writes anything else (`accounts::require_entitled` under
 `BUILD_PROFILE`). The caller's connection must carry a token from one of the build's login issuers,
 addressed to `ALLOWED_AUDIENCE`, whose `mr_ent` claim names `base-game`, or the caller's
-`world_account` row must say its account owns the game, as below (an attestation binding entitles
-nobody). Anyone else, an anonymous connection included, gets the one fixed error `ownership
+`world_account` row must say its account owns the game, as below. Anyone else, an anonymous connection included, gets the one fixed error `ownership
 required`, and nothing is written; this holds whether or not the identity has joined. An identity
 the access rule does not admit gets the admission refusal first, and nothing of ownership is read. A
 build that does not enforce admits everyone and never reads the token. The claim is read by a small
@@ -1121,12 +1101,11 @@ scanner over the token's raw payload, since the module has no JSON crate
 (`token_names_entitlement`): exactly one top-level `mr_ent`, an array holding the string; a
 duplicate key, an escaped key or text the scanner cannot follow fails closed.
 
-The 51 reducers of the generated client roster split four ways. 37 are gated, `join_game` among them
+The 46 reducers of the generated client roster split four ways. 34 are gated, `join_game` among them
 and reducers that need no `player` row, such as `care`, `train`, `evolve`, `set_nickname` and
-`set_party_slot`; the two player binding reducers answer their build's refusal (`this server takes
-no world binding`) before the gate. 5 are the account's own and open with
+`set_party_slot`. 5 are the account's own and open with
 `access::require_rule_admits`, the access rule alone: `delete_account`, `cancel_account_deletion`,
-`request_data_export`, `start_guest_claim` and `complete_guest_claim`. 8 are owner-only and make
+`request_data_export`, `start_guest_claim` and `complete_guest_claim`. 6 are owner-only and make
 their owner check and no ownership check (named in Access, above). `unbind_world_account` makes
 neither the admission check nor the ownership check. The connect reducer and the four account-check
 procedures of `server-module/src/account_checks.rs` ask nothing about ownership: where a world
@@ -1145,8 +1124,8 @@ row that says its account owns the game, however long ago the account service sa
 (`docs/DECISIONS.md`, "A private world checks an account itself: a one-use ticket at first contact,
 then the account's handle"). `require_entitled` writes nothing, and reads `world_account` only when
 the token does not entitle and the profile names an account service. So on a dev-enforcing build a
-connection with no row, one whose row says the account does not own the game and one that holds only
-an attestation binding are all refused by `join_game` with `ownership required`, under `Open`,
+connection with no row and one whose row says the account does not own the game are both refused by
+`join_game` with `ownership required`, under `Open`,
 `Password` and `Allowlist` (`mod acs6_enforcing_bound` in
 `server-module/src/world_binding_tests.rs`; `mod open_join_unbound` holds an unbound join accepted
 under `open_join`). Every other gated reducer refuses them the same way.
@@ -1192,7 +1171,7 @@ part of the schema:
 | Public content | `species_row`, `skill_row`, `item_row`, `type_relation_row`, `zone_def`, `shop_row`, `shop_item_row`, `heal_location_row`, `npc`, `evolution_path`, `config` | direct subscription |
 | Public world state | `character`, `player`, `profile`, `leaderboard_top`, `battle_challenge` | direct subscription; `character` only for the own row and per zone (see "Connection and store"); `profile` only for the `leaderboard_top` members (a join) and the own row |
 | Public, drain-only | `trade_offer` | none in the client: no query subscribes to it and the store holds no offer state |
-| Private, owner-readable | `monster_pub`, `inventory`, `player_quest`, `player_wallet`, `player_conversation`, `account`, `pending_evolution_notice`, `export_bundle`, `world_binding`, `world_bind_nonce`, `world_account` | views `my_monster_pub`, `my_inventory`, `my_player_quest`, `my_wallet`, `my_conversation`, `my_account`, `my_pending_evolution_notices`, `my_export_bundle`, `my_world_binding`, `my_bind_nonce`, `my_world_account` |
+| Private, owner-readable | `monster_pub`, `inventory`, `player_quest`, `player_wallet`, `player_conversation`, `account`, `pending_evolution_notice`, `export_bundle`, `world_account` | views `my_monster_pub`, `my_inventory`, `my_player_quest`, `my_wallet`, `my_conversation`, `my_account`, `my_pending_evolution_notices`, `my_export_bundle`, `my_world_account` |
 | Private, owner-readable (tactical) | `battle_queue`, `battle_deploy`, `player_formation` | views `my_battle_queue`, `my_battle_deploy`, `my_formation` |
 | Private, participant-readable | `battle`, `battle_tactical`, `battle_unit`, `battle_event`, `battle_clock`, `trade_session` | views `my_battle`, `my_tactical_battle`, `my_battle_units`, `my_battle_events`, `my_battle_clock` (either side, joined through `battle`), `my_trade_session` (opener or partner) |
 | Private, server only | `monster`, `encounter`, `battle_secret`, `battle_wild_unit`, `battle_summary`, `trade_session_snapshot`, `player_dialogue_state`, `heal_cooldown`, `last_position`, `guest_claim`, `player_session`, `encounter_budget`, `world_access`, `world_admission`, `world_admission_attempt`, `world_name`, `world_allowlist`, all schedule tables | none |
@@ -2572,7 +2551,7 @@ their elements with its `el`.
   quests and dialogue state, heal cooldown, saved position, wallet, profile, formation and
   handle) onto the account; the retired guest keeps a tombstone dialogue row (see The
   starter). Then the guest's export bundles are purged; its world rows (admission and
-  wrong-password record, binding and bind nonce, `world_account` row with its armed
+  wrong-password record, `world_account` row with its armed
   re-check, move record) are erased, not moved, so a retired guest identity that reconnects
   holds no world row; its finished battles are erased as the deletion cascade erases its
   subject's (`schema::erase_tactical_rows`, then `battle::anonymize_battles`: the per-battle

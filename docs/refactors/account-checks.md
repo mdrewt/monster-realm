@@ -3,13 +3,17 @@
 The design record for lpw-35 (harness spec `M-local-play.spec.md`). It decides how a single-player
 or friends world learns whether a player's account owns the game: at the player's first contact
 with the world, at each later connection, and once a day for the account that hosts the world,
-with the world asking our account service itself through SpacetimeDB procedures. None of it is
-built. The building slices are named in section 5.8. Measurements were made on SpacetimeDB 2.16.1
+with the world asking our account service itself through SpacetimeDB procedures. What is built is
+stated in `ARCHITECTURE.md` ("server-module: the authority", Private worlds). The building slices
+are named in section 5.8. Measurements were made on SpacetimeDB 2.16.1
 (the pinned host) on 2026-11-23, on this machine (`docs/local-play.md` §7).
 
 ## 1. What is built, and what binds every alternative
 
-Built:
+This section states the base the alternatives are weighed against. The module holds none of the
+attestation binding described here (section 5.8); `POST /attest` is a route of the account service.
+
+The base:
 
 - **The attestation binding** (lpw-15, lpw-21, lpw-22; `server-module/src/world_binding.rs`). A
   client asks `POST /attest` (acs-3, `account-service/src/attest.ts`) for a five-minute Ed25519
@@ -506,13 +510,14 @@ differs from the request's source address. That would close the window at once a
 - **lpw-41** (new): the native test host runs procedures, with the HTTP answer stubbed
   (`vendor/native-host.patch`, `server-module/src/native_host_tests.rs`).
 - **lpw-23** and **lpw-24**, rewritten as above.
-- **lpw-33** removes the module items the chosen design leaves dead.
+- **lpw-33**: the module holds none of the items the chosen design leaves dead (first table below).
 - **acs-15** (new, after lpw-33): removes `POST /attest`, the attestation key files and
-  `account-service/attestation-public-keys.json`.
+  `account-service/attestation-public-keys.json`. These remain in the account service.
 - **The operator** decided `bundled-host-module-http=enabled` (#874), on which the judge's result
   rests (section 4).
 
-lpw-15's items that the chosen design leaves dead, for lpw-33 to remove:
+lpw-15's items that the chosen design leaves dead. The module holds none of them; `base64` is in
+its dependency tree through `ron`, which `game-core` uses, and is no direct dependency:
 
 | Item | Kind | Where |
 | --- | --- | --- |
@@ -532,8 +537,8 @@ lpw-15's items that the chosen design leaves dead, for lpw-33 to remove:
 | `PRODUCTION_ATTESTATION_KEYS` | key list | `server-module/src/accounts.rs` |
 | `LOCAL_DEV_ATTESTATION_KEY` | key list | `server-module/src/accounts.rs` |
 
-The deletion manifest's entries for the two tables go with them, together with the functions that
-serve only them: `verify_attestation`, `trusted_binding`, `bound_entitled`, `bound_accounts`,
+Nor does it hold a deletion-manifest entry for either table, or the functions that serve only
+them: `verify_attestation`, `trusted_binding`, `bound_entitled`, `bound_accounts`,
 `erase_world_binding` and `binds_nothing`.
 
 lpw-15's items the chosen design keeps:

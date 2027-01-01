@@ -250,6 +250,15 @@ describe('checkProtocol against the numbers this build publishes', () => {
     expect(checkProtocol(row(), 6)).toBe('update-game');
   });
 
+  it('asks every client of protocol 7 to 17 to update the game, 17 being the last protocol built before the second consolidation [lpw-33.4]', () => {
+    // WRONG IMPL KILLED: the floor left at or below any protocol from 7 to 17, which admits a
+    // client generated with binding views and bind reducers the module does not declare.
+    expect(published.protocol, 'the wasm pkg was read').toBeGreaterThan(0);
+    for (const client of [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]) {
+      expect(checkProtocol(row(), client), `a client of protocol ${client}`).toBe('update-game');
+    }
+  });
+
   it('admits a client built at the protocol_version this build publishes [lpw-32.4]', () => {
     // WRONG IMPL KILLED: the floor raised above the protocol, which turns away every client.
     expect(published.protocol, 'the wasm pkg was read').toBeGreaterThan(0);

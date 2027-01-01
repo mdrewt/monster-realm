@@ -2218,49 +2218,7 @@ pub struct WorldAdmissionAttempt {
     pub last_wrong_at_ms: i64,
 }
 
-/// The account an identity of this world is bound to: what a verified attestation said, and the
-/// `kid` of the key that signed it. PRIVATE; an identity reads its own row through
-/// `my_world_binding`. Written only by `world_binding.rs`; erased by the deletion cascade, by a
-/// guest claim for the guest identity it retires, by the identity's own unbind and by the
-/// owner's drop.
-#[spacetimedb::table(accessor = world_binding)]
-pub struct WorldBinding {
-    #[primary_key]
-    pub identity: Identity,
-    pub account_subject: String,
-    pub bound_at_ms: i64,
-    /// The attestation's `mr_ent` named the base game.
-    pub entitled: bool,
-    pub key_id: String,
-}
-
-/// Owner-scoped read path for `world_binding`: the sender's own row.
-#[spacetimedb::view(accessor = my_world_binding, public)]
-fn my_world_binding(ctx: &spacetimedb::ViewContext) -> Option<WorldBinding> {
-    ctx.db.world_binding().identity().find(ctx.sender())
-}
-
-/// The one outstanding bind nonce of an identity: 32 lowercase hex characters the world chose,
-/// good until `expires_at_ms`. PRIVATE; an identity reads its own row through `my_bind_nonce`.
-/// Written only by `world_binding.rs`: spent by a bind, deleted with the binding by an unbind
-/// or the owner's drop, erased by the deletion cascade and by a guest claim for the guest
-/// identity it retires, and swept once expired by a later nonce request.
-#[spacetimedb::table(accessor = world_bind_nonce)]
-pub struct WorldBindNonce {
-    #[primary_key]
-    pub identity: Identity,
-    pub nonce: String,
-    #[index(btree)]
-    pub expires_at_ms: i64,
-}
-
-/// Owner-scoped read path for `world_bind_nonce`: the sender's own row.
-#[spacetimedb::view(accessor = my_bind_nonce, public)]
-fn my_bind_nonce(ctx: &spacetimedb::ViewContext) -> Option<WorldBindNonce> {
-    ctx.db.world_bind_nonce().identity().find(ctx.sender())
-}
-
-/// A name of this world: what an attestation's `aud` must equal, byte for byte, to bind here.
+/// A name of this world: what the name a ticket was issued for must equal, byte for byte.
 /// PRIVATE. Written only by the owner's `set_world_names`.
 #[spacetimedb::table(accessor = world_name)]
 pub struct WorldName {
@@ -2489,18 +2447,6 @@ pub const DATA_LIFECYCLE_MANIFEST: &[DataLifecycleEntry] = &[
         exportable: false,
     },
     DataLifecycleEntry {
-        table: "world_binding",
-        policy: DeletionPolicy::Erase,
-        basis: "names the account an identity is bound to in this world, deleted outright at cascade time; a guest claim deletes the retired guest's row and moves none; the identity's own unbind and the owner's drop delete it too; not exported",
-        exportable: false,
-    },
-    DataLifecycleEntry {
-        table: "world_bind_nonce",
-        policy: DeletionPolicy::Erase,
-        basis: "an identity and the one bind nonce the world chose for it, good for five minutes, deleted outright at cascade time; not exported: it is spent or expired within minutes",
-        exportable: false,
-    },
-    DataLifecycleEntry {
         table: "world_account",
         policy: DeletionPolicy::Erase,
         basis: "the handle of the account an identity plays under in this world and whether it owns the game, deleted outright at cascade time; a guest claim deletes the retired guest's row and moves none; a ticket check of the same account from another identity moves the row to that identity; the identity's own unbind deletes it too, and so does the owner's drop unless the identity owns a character: then the drop keeps the row and takes its handle off the host's list, the owner identity's own handle excepted; a re-check answered under a newer handle that no other identity holds replaces the row, and its handle where the host's list holds it; exported as what the world holds about the player's account",
@@ -2678,7 +2624,7 @@ pub const DATA_LIFECYCLE_MANIFEST: &[DataLifecycleEntry] = &[
     DataLifecycleEntry {
         table: "world_name",
         policy: DeletionPolicy::NotOwned,
-        basis: "the names this world answers to in an attestation: no Identity column, written only by the module owner",
+        basis: "the names this world answers to when a ticket is checked: no Identity column, written only by the module owner",
         exportable: false,
     },
     DataLifecycleEntry {

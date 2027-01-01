@@ -37,8 +37,6 @@ import {
 import AcceptChallengeReducer from "./accept_challenge_reducer";
 import AckEvolutionNoticesReducer from "./ack_evolution_notices_reducer";
 import AdvanceDialogueReducer from "./advance_dialogue_reducer";
-import BindWorldAccountReducer from "./bind_world_account_reducer";
-import BindWorldAccountForReducer from "./bind_world_account_for_reducer";
 import BuyReducer from "./buy_reducer";
 import CancelAccountDeletionReducer from "./cancel_account_deletion_reducer";
 import CancelChallengeReducer from "./cancel_challenge_reducer";
@@ -65,8 +63,6 @@ import JoinGameReducer from "./join_game_reducer";
 import OpenTradeSessionReducer from "./open_trade_session_reducer";
 import ProposeTradeReducer from "./propose_trade_reducer";
 import ReleaseMoveReducer from "./release_move_reducer";
-import RequestBindNonceReducer from "./request_bind_nonce_reducer";
-import RequestBindNonceForReducer from "./request_bind_nonce_for_reducer";
 import RequestDataExportReducer from "./request_data_export_reducer";
 import RespondTradeReducer from "./respond_trade_reducer";
 import SellReducer from "./sell_reducer";
@@ -106,7 +102,6 @@ import MyBattleDeployRow from "./my_battle_deploy_table";
 import MyBattleEventsRow from "./my_battle_events_table";
 import MyBattleQueueRow from "./my_battle_queue_table";
 import MyBattleUnitsRow from "./my_battle_units_table";
-import MyBindNonceRow from "./my_bind_nonce_table";
 import MyConversationRow from "./my_conversation_table";
 import MyExportBundleRow from "./my_export_bundle_table";
 import MyFormationRow from "./my_formation_table";
@@ -118,7 +113,6 @@ import MyTacticalBattleRow from "./my_tactical_battle_table";
 import MyTradeSessionRow from "./my_trade_session_table";
 import MyWalletRow from "./my_wallet_table";
 import MyWorldAccountRow from "./my_world_account_table";
-import MyWorldBindingRow from "./my_world_binding_table";
 import MyWorldMoveRow from "./my_world_move_table";
 import NpcRow from "./npc_table";
 import PlayerRow from "./player_table";
@@ -427,13 +421,6 @@ const tablesSchema = __schema({
     constraints: [
     ],
   }, MyBattleUnitsRow),
-  myBindNonce: __table({
-    name: 'my_bind_nonce',
-    indexes: [
-    ],
-    constraints: [
-    ],
-  }, MyBindNonceRow),
   myConversation: __table({
     name: 'my_conversation',
     indexes: [
@@ -511,13 +498,6 @@ const tablesSchema = __schema({
     constraints: [
     ],
   }, MyWorldAccountRow),
-  myWorldBinding: __table({
-    name: 'my_world_binding',
-    indexes: [
-    ],
-    constraints: [
-    ],
-  }, MyWorldBindingRow),
   myWorldMove: __table({
     name: 'my_world_move',
     indexes: [
@@ -532,8 +512,6 @@ const reducersSchema = __reducers(
   __reducerSchema("accept_challenge", AcceptChallengeReducer),
   __reducerSchema("ack_evolution_notices", AckEvolutionNoticesReducer),
   __reducerSchema("advance_dialogue", AdvanceDialogueReducer),
-  __reducerSchema("bind_world_account", BindWorldAccountReducer),
-  __reducerSchema("bind_world_account_for", BindWorldAccountForReducer),
   __reducerSchema("buy", BuyReducer),
   __reducerSchema("cancel_account_deletion", CancelAccountDeletionReducer),
   __reducerSchema("cancel_challenge", CancelChallengeReducer),
@@ -560,8 +538,6 @@ const reducersSchema = __reducers(
   __reducerSchema("open_trade_session", OpenTradeSessionReducer),
   __reducerSchema("propose_trade", ProposeTradeReducer),
   __reducerSchema("release_move", ReleaseMoveReducer),
-  __reducerSchema("request_bind_nonce", RequestBindNonceReducer),
-  __reducerSchema("request_bind_nonce_for", RequestBindNonceForReducer),
   __reducerSchema("request_data_export", RequestDataExportReducer),
   __reducerSchema("respond_trade", RespondTradeReducer),
   __reducerSchema("sell", SellReducer),
@@ -631,8 +607,6 @@ type __SchemaWithTableAccessorAliases = Omit<typeof tablesSchema.schemaType, "ta
     readonly "my_battle_queue": Omit<typeof tablesSchema.schemaType.tables["myBattleQueue"], "accessorName"> & { readonly accessorName: "my_battle_queue" };
     /** @deprecated Use `myBattleUnits` instead. This alias will be removed in the next major version. */
     readonly "my_battle_units": Omit<typeof tablesSchema.schemaType.tables["myBattleUnits"], "accessorName"> & { readonly accessorName: "my_battle_units" };
-    /** @deprecated Use `myBindNonce` instead. This alias will be removed in the next major version. */
-    readonly "my_bind_nonce": Omit<typeof tablesSchema.schemaType.tables["myBindNonce"], "accessorName"> & { readonly accessorName: "my_bind_nonce" };
     /** @deprecated Use `myConversation` instead. This alias will be removed in the next major version. */
     readonly "my_conversation": Omit<typeof tablesSchema.schemaType.tables["myConversation"], "accessorName"> & { readonly accessorName: "my_conversation" };
     /** @deprecated Use `myExportBundle` instead. This alias will be removed in the next major version. */
@@ -655,8 +629,6 @@ type __SchemaWithTableAccessorAliases = Omit<typeof tablesSchema.schemaType, "ta
     readonly "my_wallet": Omit<typeof tablesSchema.schemaType.tables["myWallet"], "accessorName"> & { readonly accessorName: "my_wallet" };
     /** @deprecated Use `myWorldAccount` instead. This alias will be removed in the next major version. */
     readonly "my_world_account": Omit<typeof tablesSchema.schemaType.tables["myWorldAccount"], "accessorName"> & { readonly accessorName: "my_world_account" };
-    /** @deprecated Use `myWorldBinding` instead. This alias will be removed in the next major version. */
-    readonly "my_world_binding": Omit<typeof tablesSchema.schemaType.tables["myWorldBinding"], "accessorName"> & { readonly accessorName: "my_world_binding" };
     /** @deprecated Use `myWorldMove` instead. This alias will be removed in the next major version. */
     readonly "my_world_move": Omit<typeof tablesSchema.schemaType.tables["myWorldMove"], "accessorName"> & { readonly accessorName: "my_world_move" };
   };
@@ -698,7 +670,6 @@ const tableAccessorAliases = {
   "my_battle_events": "myBattleEvents",
   "my_battle_queue": "myBattleQueue",
   "my_battle_units": "myBattleUnits",
-  "my_bind_nonce": "myBindNonce",
   "my_conversation": "myConversation",
   "my_export_bundle": "myExportBundle",
   "my_formation": "myFormation",
@@ -710,7 +681,6 @@ const tableAccessorAliases = {
   "my_trade_session": "myTradeSession",
   "my_wallet": "myWallet",
   "my_world_account": "myWorldAccount",
-  "my_world_binding": "myWorldBinding",
   "my_world_move": "myWorldMove",
 } as const;
 
@@ -776,8 +746,6 @@ export type Tables = __TablesBase & {
   readonly "my_battle_queue": __TablesBase["myBattleQueue"];
   /** @deprecated Use `myBattleUnits` instead. This alias will be removed in the next major version. */
   readonly "my_battle_units": __TablesBase["myBattleUnits"];
-  /** @deprecated Use `myBindNonce` instead. This alias will be removed in the next major version. */
-  readonly "my_bind_nonce": __TablesBase["myBindNonce"];
   /** @deprecated Use `myConversation` instead. This alias will be removed in the next major version. */
   readonly "my_conversation": __TablesBase["myConversation"];
   /** @deprecated Use `myExportBundle` instead. This alias will be removed in the next major version. */
@@ -800,8 +768,6 @@ export type Tables = __TablesBase & {
   readonly "my_wallet": __TablesBase["myWallet"];
   /** @deprecated Use `myWorldAccount` instead. This alias will be removed in the next major version. */
   readonly "my_world_account": __TablesBase["myWorldAccount"];
-  /** @deprecated Use `myWorldBinding` instead. This alias will be removed in the next major version. */
-  readonly "my_world_binding": __TablesBase["myWorldBinding"];
   /** @deprecated Use `myWorldMove` instead. This alias will be removed in the next major version. */
   readonly "my_world_move": __TablesBase["myWorldMove"];
 };

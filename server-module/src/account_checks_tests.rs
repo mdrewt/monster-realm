@@ -17,7 +17,7 @@ use crate::native_host_tests::{
 };
 use crate::schema::{
     Account, AccountStatus, Config, WorldAccess, WorldAccessRule, WorldAdmission, WorldAllowlist,
-    WorldBindNonce, WorldBinding, WorldName,
+    WorldName,
 };
 use crate::world_binding::REJECT_TOO_MANY_ALLOWLIST_ACCOUNTS;
 use spacetimedb::sats::bsatn;
@@ -184,8 +184,7 @@ struct W<'a> {
 /// Registers what the checks, the arming, the view and the unbind touch. `config`,
 /// `world_access` and `account` are read-only: a write to one aborts the test. The account
 /// rows are read on both their keys; the re-check rows on both of theirs, the key drawn from a
-/// sequence; the binding and nonce tables are registered for the unbind's erasure; the
-/// world's addresses are found, updated and inserted by `family`.
+/// sequence; the world's addresses are found, updated and inserted by `family`.
 fn world(fx: &Fixture) -> W<'_> {
     let _ = fx
         .table_keyed::<WorldAccount, String>("world_account", "handle", |r| r.handle.clone())
@@ -193,14 +192,6 @@ fn world(fx: &Fixture) -> W<'_> {
     let _ = fx
         .table_keyed::<RecheckSchedule, u64>("recheck_schedule", "scheduled_id", |r| r.scheduled_id)
         .unique();
-    let _ = fx
-        .table::<WorldBinding>("world_binding", "identity", |r| r.identity)
-        .unique()
-        .writable();
-    let _ = fx
-        .table::<WorldBindNonce>("world_bind_nonce", "identity", |r| r.identity)
-        .unique()
-        .writable();
     W {
         config: fx
             .table_keyed::<Config, u32>("config", "id", |r| r.id)
@@ -822,7 +813,7 @@ mod first_contact {
 
     /// Under `Allowlist`, the owner's own check lists its handle beside the list's rows.
     ///
-    /// kills: the owner's rule of the binding not carried over to handles.
+    /// kills: the owner's check leaving its own handle off the list.
     #[test]
     fn under_allowlist_the_owners_own_check_lists_its_handle_lpw23_1() {
         let fx = fixture();
@@ -2207,8 +2198,6 @@ mod character_move {
 
     pub(super) struct MW<'a> {
         pub(super) c: W<'a>,
-        binding: Handle<'a, WorldBinding>,
-        bind_nonce: Handle<'a, WorldBindNonce>,
         admission_attempt: Handle<'a, WorldAdmissionAttempt>,
         player: Handle<'a, Player>,
         session: Handle<'a, PlayerSession>,
@@ -2317,14 +2306,6 @@ mod character_move {
             .table::<Profile>("profile", "identity", |r| r.identity)
             .writable();
         MW {
-            binding: fx
-                .table::<WorldBinding>("world_binding", "identity", |r| r.identity)
-                .unique()
-                .writable(),
-            bind_nonce: fx
-                .table::<WorldBindNonce>("world_bind_nonce", "identity", |r| r.identity)
-                .unique()
-                .writable(),
             admission_attempt: fx
                 .table::<WorldAdmissionAttempt>("world_admission_attempt", "identity", |r| {
                     r.identity
@@ -3148,14 +3129,6 @@ mod character_move {
                 }),
             ),
             (
-                "world_binding",
-                naming(m.binding.rows(), |r: &WorldBinding| r.identity == who),
-            ),
-            (
-                "world_bind_nonce",
-                naming(m.bind_nonce.rows(), |r: &WorldBindNonce| r.identity == who),
-            ),
-            (
                 "account",
                 naming(m.c.account.rows(), |r: &Account| r.identity == who),
             ),
@@ -3187,8 +3160,6 @@ mod character_move {
             ("world_account", encs(&m.c.accounts.rows())),
             ("recheck_schedule", encs(&m.c.rechecks.rows())),
             ("world_move", encs(&m.c.moves.rows())),
-            ("world_binding", encs(&m.binding.rows())),
-            ("world_bind_nonce", encs(&m.bind_nonce.rows())),
             ("world_admission_attempt", encs(&m.admission_attempt.rows())),
             ("player", encs(&m.player.rows())),
             ("player_session", encs(&m.session.rows())),
@@ -3576,14 +3547,6 @@ mod character_move {
         (
             "world_admission_attempt",
             Fate::Stays("about the identity's own admission, not the character"),
-        ),
-        (
-            "world_binding",
-            Fate::Stays("an attestation-era binding that entitles nobody"),
-        ),
-        (
-            "world_bind_nonce",
-            Fate::Stays("an attestation-era nonce that entitles nobody"),
         ),
         ("world_account", Fate::Redeem),
         ("recheck_schedule", Fate::Redeem),

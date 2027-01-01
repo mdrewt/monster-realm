@@ -251,7 +251,7 @@ export function appendOnlyViolations(prev, next) {
 // The slices whose spec declares a consolidation, each by its exact id. The eval reads this line
 // from its own merge-base copy (declaredConsolidationsIn), so it stays one line-start declaration
 // of single-quoted ids.
-export const DECLARED_CONSOLIDATIONS = ['lpw-32', 'wr261204-r', 'wr261204-z'];
+export const DECLARED_CONSOLIDATIONS = ['lpw-32', 'wr261204-r', 'wr261204-z', 'lpw-33'];
 
 // A baseline file's marker and its entries. A string under the key is the marker and leaves the
 // entries; any other value stays an entry, which the drift layer reports.
@@ -514,7 +514,7 @@ function selfTeeth() {
   ];
   const LEGAL = withMid(e(['id', 'b', 'c', 'n'], { defaults: ['n'] }));
   const CYRILLIC_L = String.fromCodePoint(0x04cf);
-  const UNDECLARED = ['LPW-32', 'lpw-32 ', ' lpw-32', 'lpw-33', 'x', '', `${CYRILLIC_L}pw-32`];
+  const UNDECLARED = ['LPW-32', 'lpw-32 ', ' lpw-32', 'lpw-0', 'x', '', `${CYRILLIC_L}pw-32`];
   const NOT_STRINGS = [true, 1, 0, null, {}, ['lpw-32']];
 
   check('fixture: the tail append with a default is legal', () => {
@@ -750,9 +750,9 @@ function selfTeeth() {
       },
     );
     check(
-      `with the merge-base list unreadable, the undeclared marker lpw-33 reports ${label} and names it`,
+      `with the merge-base list unreadable, the undeclared marker lpw-0 reports ${label} and names it`,
       () => {
-        return plusMarker(merge(PREV, marked(next, 'lpw-33'), null), breaks, 'lpw-33');
+        return plusMarker(merge(PREV, marked(next, 'lpw-0'), null), breaks, 'lpw-0');
       },
     );
     check(`snapshotFailures reports ${label} under a spent lpw-32, plus the spent marker`, () => {

@@ -95,9 +95,9 @@ docker compose --profile hosted-dev up -d
 curl -fsS https://auth.monster-realm.spookyowltech.com/.well-known/openid-configuration
 ```
 
-The command prints the attestation key's public half; a world accepts attestations from it only
-once it is in `publishedAttestationKeys()` and a module built with it ships
-(`docs/account-service.md`, "Attestation keys"). `flag: "wx"` refuses to overwrite a key file.
+The command prints the attestation key's public half. No module build holds an attestation key and
+no world accepts an attestation (`docs/account-service.md`, "Attestation keys"). `flag: "wx"`
+refuses to overwrite a key file.
 Back up the keys volume now (section 5): `handle-keys.json` can never be made again.
 
 Then check, from another machine, that the service sees where a request comes from. The answer's
@@ -181,11 +181,10 @@ A left-over `keys.json.next` (a step that stopped between its write and its rena
 step refuse; remove it with `docker compose --profile "$P" exec "account-$P" rm
 /var/lib/account-service/keys/keys.json.next`.
 
-On `hosted-dev`, `attestation-keys.json` rotates with the same three steps on that file, except
-that a world accepts only the attestation keys its module was built with: `rotate
+On `hosted-dev`, `attestation-keys.json` rotates with the same three steps on that file: `rotate
 attestation-keys.json publish` prints the new key's public half, which goes into
-`publishedAttestationKeys()` and ships in modules (`docs/account-service.md`, "Attestation keys")
-before the key is promoted.
+`publishedAttestationKeys()` (`docs/account-service.md`, "Attestation keys") before the key is
+promoted. No module ships with it.
 
 `handle-keys.json` rotates with the first two steps and no wait: `rotate handle-keys.json
 publish`, then `rotate handle-keys.json promote <new kid>`. Only the service reads a handle, so

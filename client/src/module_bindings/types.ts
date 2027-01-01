@@ -1635,22 +1635,6 @@ export const WorldAllowlist = __t.object("WorldAllowlist", {
 });
 export type WorldAllowlist = __Infer<typeof WorldAllowlist>;
 
-export const WorldBindNonce = __t.object("WorldBindNonce", {
-  identity: __t.identity(),
-  nonce: __t.string(),
-  expiresAtMs: __t.i64(),
-});
-export type WorldBindNonce = __Infer<typeof WorldBindNonce>;
-
-export const WorldBinding = __t.object("WorldBinding", {
-  identity: __t.identity(),
-  accountSubject: __t.string(),
-  boundAtMs: __t.i64(),
-  entitled: __t.bool(),
-  keyId: __t.string(),
-});
-export type WorldBinding = __Infer<typeof WorldBinding>;
-
 export const WorldCheckBudget = __t.object("WorldCheckBudget", {
   id: __t.u32(),
   minuteStartMs: __t.i64(),
