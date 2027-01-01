@@ -1,12 +1,13 @@
 // net/bindTicket.test.ts — the ticket source of a page a friends server's gate serves: what the
 // page load came back with, the press that leaves for the account service, and the one redemption.
 // Every dependency (the address bar, history, this tab's storage, crypto, the document, fetch, the
-// timer) is an injected fake, so the suite runs in node with no network and no DOM. Codes,
+// timer, the clock) is an injected fake, so the suite runs in node with no network and no DOM. Codes,
 // verifiers and tickets are compared as booleans, so no assertion message prints one.
 
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  BIND_CODE_LIFE_MS,
   BIND_RETURN_PATH,
   BIND_VERIFIER_KEY,
   type BindReturn,
@@ -233,6 +234,15 @@ function makePage(opts: PageOptions = {}) {
 
   const fetch = vi.fn<FetchFn>(opts.fetch ?? (async () => reply(200, { ticket: TICKET })));
   const setTimeout = vi.fn<TimerFn>(() => 1);
+  /** What the page's clock answers, and how many times it was asked. */
+  const clock = { ms: 5_000, reads: 0 };
+  const performance = {
+    now(this: unknown): number {
+      onlyOn(performance, this);
+      clock.reads += 1;
+      return clock.ms;
+    },
+  };
   const host = {
     location,
     history,
@@ -242,9 +252,11 @@ function makePage(opts: PageOptions = {}) {
     document,
     fetch,
     setTimeout,
+    performance,
   };
   return {
     host,
+    clock,
     log,
     store,
     writes,
@@ -503,7 +515,7 @@ describe('pageIsWorld', () => {
 // ---------------------------------------------------------------------------
 
 describe('createBindTicketSource before the player`s press', () => {
-  it('creation and holdsCode() read nothing from the host acs-17.1', () => {
+  it('creation and holdsCode() read nothing from the host, or only its clock with a returned code acs-17.1', () => {
     const read: string[] = [];
     const host = new Proxy(makePage().host, {
       get(target, key, receiver) {
@@ -512,8 +524,9 @@ describe('createBindTicketSource before the player`s press', () => {
       },
     });
     createBindTicketSource(host, { issuer: ISSUER, db: DB, returned: undefined }).holdsCode();
+    expect(read, 'with nothing returned').toEqual([]);
     createBindTicketSource(host, { issuer: ISSUER, db: DB, returned: RETURNED }).holdsCode();
-    expect(read).toEqual([]);
+    expect([...new Set(read)], 'with a returned code').toEqual(['performance']);
   });
 
   it('a ticket() with no code sends nothing, stores nothing and answers sign-in-needed acs-17.1', async () => {
@@ -917,6 +930,164 @@ describe('createBindTicketSource: a redemption that gives no ticket', () => {
     expect(page.submits).toHaveLength(0);
     expect(await source.signIn()).toBe(true);
     expect(page.submits).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// how long a returned code is held
+// ---------------------------------------------------------------------------
+
+describe('createBindTicketSource: the life of a returned code', () => {
+  it('a returned code is held for the 60 s the account service redeems one acs-17.4', () => {
+    expect(BIND_CODE_LIFE_MS).toBe(60_000);
+  });
+
+  it('creation with a returned code reads the clock once acs-17.4', () => {
+    const page = makePage();
+    sourceOf(page, RETURNED);
+    expect(page.clock.reads).toBe(1);
+  });
+
+  /** A page whose clock reads `start` when the source is made, and `start + after` from then on. */
+  function heldFor(after: number, start = 5_000) {
+    const page = makePage();
+    page.clock.ms = start;
+    const source = sourceOf(page, RETURNED);
+    page.clock.ms = start + after;
+    return { page, source };
+  }
+
+  // A page whose clock starts at 0 has a reading too.
+  describe.each([0, 5_000])('a code that came back at %i ms', (start) => {
+    it('is still held 1 ms before its life ends acs-17.4', () => {
+      expect(heldFor(BIND_CODE_LIFE_MS - 1, start).source.holdsCode()).toBe(true);
+    });
+
+    it('is redeemed by a ticket() 1 ms before its life ends acs-17.4', async () => {
+      const { page, source } = heldFor(BIND_CODE_LIFE_MS - 1, start);
+      expect(isTicket(await source.ticket(WORLD))).toBe(true);
+      expect(page.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('is no longer held when its life ends acs-17.4', () => {
+      expect(heldFor(BIND_CODE_LIFE_MS, start).source.holdsCode()).toBe(false);
+    });
+
+    it('is not sent by a ticket() when its life ends, which answers sign-in-needed acs-17.4', async () => {
+      const { page, source } = heldFor(BIND_CODE_LIFE_MS, start);
+      expect((await source.ticket(WORLD)).kind).toBe('sign-in-needed');
+      await flush();
+      expect(page.fetch).not.toHaveBeenCalled();
+      expect(page.submits, 'no bind by itself').toHaveLength(0);
+    });
+  });
+
+  it('a lapsed code stays forgotten when the clock reads an earlier value acs-17.4', async () => {
+    const { page, source } = heldFor(BIND_CODE_LIFE_MS);
+    expect(source.holdsCode()).toBe(false);
+    page.clock.ms = 5_000;
+    expect(source.holdsCode(), 'with the clock set back').toBe(false);
+    expect((await source.ticket(WORLD)).kind).toBe('sign-in-needed');
+    expect(page.fetch).not.toHaveBeenCalled();
+  });
+
+  it('a press after the code lapsed starts a new bind acs-17.4', async () => {
+    const { page, source } = heldFor(BIND_CODE_LIFE_MS);
+    expect((await source.ticket(WORLD)).kind).toBe('sign-in-needed');
+    expect(await source.signIn()).toBe(true);
+    expect(page.submits).toHaveLength(1);
+    expect(page.submits[0]?.action).toBe(`${ISSUER}/bind`);
+    expect(page.submits[0]?.stored === VERIFIER, 'a verifier of its own').toBe(false);
+    expect(page.fetch).not.toHaveBeenCalled();
+  });
+
+  it('the clock is not read after the first ticket() call acs-17.4', async () => {
+    const page = makePage();
+    const source = sourceOf(page, RETURNED);
+    const asked = source.ticket(WORLD);
+    const { reads } = page.clock;
+    expect(reads, 'precondition: creation and ticket() read it').toBeGreaterThanOrEqual(2);
+    source.holdsCode();
+    await asked;
+    await source.ticket(WORLD);
+    source.holdsCode();
+    expect(page.clock.reads).toBe(reads);
+  });
+
+  it('a redemption sent in time gives its ticket though the code`s life ends meanwhile acs-17.4', async () => {
+    const pending = deferred<Reply>();
+    const page = makePage({ fetch: () => pending.promise });
+    const asked = sourceOf(page, RETURNED).ticket(WORLD);
+    page.clock.ms += BIND_CODE_LIFE_MS;
+    pending.resolve(reply(200, { ticket: TICKET }));
+    expect(isTicket(await asked)).toBe(true);
+  });
+
+  it('signIn() does not read the clock acs-17.4', async () => {
+    const page = makePage();
+    const source = sourceOf(page, RETURNED);
+    const { reads } = page.clock;
+    expect(reads, 'precondition: creation read it').toBe(1);
+    expect(await source.signIn()).toBe(true);
+    expect(page.clock.reads).toBe(reads);
+  });
+
+  const refuse = (): never => {
+    throw new Error('refused');
+  };
+  const BROKEN_CLOCKS: ReadonlyArray<readonly [label: string, performance: () => unknown]> = [
+    ['no performance', () => undefined],
+    ['a null performance', () => null],
+    ['a performance that throws', refuse],
+    ['a performance with no now', () => ({})],
+    ['a now that is not a function', () => ({ now: 5_000 })],
+    ['a now that throws', () => ({ now: refuse })],
+    ['a now that answers nothing', () => ({ now: () => undefined })],
+    ['a now that answers NaN', () => ({ now: () => Number.NaN })],
+    ['a now that answers Infinity', () => ({ now: () => Number.POSITIVE_INFINITY })],
+    ['a now that answers -Infinity', () => ({ now: () => Number.NEGATIVE_INFINITY })],
+    ['a now that answers the text of zero', () => ({ now: () => '0' })],
+    ['a now that answers the text of a late time', () => ({ now: () => '9000000' })],
+  ];
+
+  /** The page's host, its `performance` read through `clock.read`, which a test may replace. */
+  function withClock(page: Page, read: () => unknown) {
+    const clock = { read };
+    const host = {
+      ...page.host,
+      get performance(): unknown {
+        return clock.read();
+      },
+    };
+    return { host, clock };
+  }
+
+  it.each(
+    BROKEN_CLOCKS,
+  )('with %s at creation the code is held until the first ticket(), however late acs-17.4', async (_label, broken) => {
+    const page = makePage();
+    const { host, clock } = withClock(page, broken);
+    const source = createBindTicketSource(host, { issuer: ISSUER, db: DB, returned: RETURNED });
+    expect(source.holdsCode(), 'while the clock is broken').toBe(true);
+    clock.read = () => page.host.performance;
+    page.clock.ms += 10 * BIND_CODE_LIFE_MS;
+    expect(source.holdsCode(), 'once the clock works').toBe(true);
+    expect(isTicket(await source.ticket(WORLD))).toBe(true);
+    expect(source.holdsCode(), 'after the redemption').toBe(false);
+    expect(page.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(
+    BROKEN_CLOCKS,
+  )('with %s after creation the code is held until the first ticket() acs-17.4', async (_label, broken) => {
+    const page = makePage();
+    const { host, clock } = withClock(page, () => page.host.performance);
+    const source = createBindTicketSource(host, { issuer: ISSUER, db: DB, returned: RETURNED });
+    clock.read = broken;
+    expect(source.holdsCode()).toBe(true);
+    expect(isTicket(await source.ticket(WORLD))).toBe(true);
+    expect(source.holdsCode(), 'after the redemption').toBe(false);
+    expect(page.fetch).toHaveBeenCalledTimes(1);
   });
 });
 

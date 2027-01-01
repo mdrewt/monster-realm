@@ -15,10 +15,11 @@ import {
   test,
 } from '@playwright/test';
 import type { BeyondListener, HostGate } from '../../desktop/electron/src/hostGate';
-import { t } from '../src/ui/i18n/resolver';
+import { t, tf } from '../src/ui/i18n/resolver';
 
 // browser-bind.spec.ts: a browser that opened a friends server's page by its address signs in at
-// the account service, comes back to that page with a ticket for that address, and joins.
+// the account service, comes back to that page with a ticket for that address, and hands the
+// ticket to the world.
 //
 // THE RIG lives in this file and starts everything in `beforeAll`:
 //   1. the account service (`local-dev` profile) on port 4455 with a data directory of this run,
@@ -30,8 +31,12 @@ import { t } from '../src/ui/i18n/resolver';
 //   4. the gate, in this process, in front of the suite's own database, listening with TLS under a
 //      public-looking name;
 //   5. a Chromium that maps that name to loopback and trusts the one key the gate serves.
-// Nothing runs at import. The suite's module answers `check_account` with "this server checks no
-// account" and spends no ticket, so the test itself asks the service about the ticket.
+// Nothing runs at import.
+//
+// The suite's module names an account service on the internet, and its world has no name:
+// `check_account` refuses before it sends anything, so the page does not join and the ticket is
+// not spent. The test shows the world's refusal on the page and asks the local service about the
+// ticket itself. The rig gives the world no name: with one, the module would call the internet.
 //
 // No failure message holds a password, a token, a code, a verifier or a ticket.
 
@@ -65,12 +70,14 @@ const CLIENT_DIR = join(REPO_ROOT, 'client');
 const ACCOUNT_DIR = join(REPO_ROOT, 'account-service');
 
 const SERVICE_PORT = 4455;
-const SERVICE_ORIGIN = 'http://localhost:4455';
+const SERVICE_ORIGIN = `http://localhost:${SERVICE_PORT}`;
 const DISCOVERY_URL = `${SERVICE_ORIGIN}/.well-known/openid-configuration`;
 const BIND_URL = `${SERVICE_ORIGIN}/bind`;
 const REDEEM_URL = `${SERVICE_ORIGIN}/bind/redeem`;
 const PAGE_HOST = 'bind-e2e.example.com';
 const VERIFIER_KEY = 'mr.bindVerifier.v1';
+/** The refusal of `check_account` in a world without a name (server-module account_checks.rs). */
+const WORLD_UNNAMED = 'this world has no name to check an account under';
 /** 32 bytes as unpadded base64url: a challenge, and a ticket. */
 const TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 /** The prefixes of the keys the client keeps credentials under. */
@@ -181,6 +188,7 @@ async function stopChild(child: RigChild): Promise<void> {
   if (pid === undefined) return;
   signalGroup(pid, 'SIGTERM');
   const until = Date.now() + 5_000;
+  // e2e-lint-ok: polls for the end of a child process the rig started; there is no page to wait on
   while (child.ended === undefined && Date.now() < until) await sleep(100);
   signalGroup(pid, 'SIGKILL');
 }
@@ -198,6 +206,7 @@ function installExitHandler(): void {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((done) => {
+    // e2e-lint-ok: the pause between two polls of a process or a port of the rig, not of a page
     setTimeout(done, ms);
   });
 }
@@ -271,6 +280,7 @@ async function waitReady(
     } catch (err) {
       last = (err as Error).message;
     }
+    // e2e-lint-ok: polls the port of a server the rig started; there is no page to wait on
     await sleep(250);
   }
   throw new Error(
@@ -301,18 +311,18 @@ function createAccount(email: string, dataDir: string): DevAccount {
     timeoutMs: 60_000,
   });
   const lines = out.split('\n').map((line) => line.trim());
-  const valueOf = (name: string): string => {
+  const printed = (name: string): string => {
     const line = lines.find((l) => l.startsWith(`${name}=`));
     const value = line?.slice(name.length + 1) ?? '';
     if (value === '') throw new Error(`${label}: no ${name} line in its output\n${tail(out)}`);
     return value;
   };
-  if (valueOf('entitled') !== 'true') {
+  if (printed('entitled') !== 'true') {
     throw new Error(`${label}: the account does not own the game\n${tail(out)}`);
   }
-  const password = valueOf(['pass', 'word'].join(''));
+  const password = printed(['pass', 'word'].join(''));
   hidden.add(password);
-  return { email, password, sub: valueOf('sub') };
+  return { email, password, sub: printed('sub') };
 }
 
 /** The suite's database and the SpacetimeDB host it is on, from the environment of the run. */
@@ -323,6 +333,7 @@ function suiteTarget(): {
 } {
   const server = process.env.STDB_SERVER?.trim() || 'local';
   const db = process.env.VITE_STDB_DB?.trim() || 'monster-realm';
+  // e2e-lint-ok: the address the spacetime CLI's nickname `local` stands for, used only for it
   const url = new URL(server === 'local' ? 'http://127.0.0.1:3000' : server);
   if (url.protocol !== 'http:') {
     throw new Error('STDB_SERVER is neither `local` nor an http:// address the gate can reach');
@@ -530,10 +541,11 @@ test.describe('a browser on a page that a friends server serves', () => {
       await expect(signInTitle, 'step 1: the gate asks for a sign-in').toBeVisible({
         timeout: 30_000,
       });
-      await expect(
-        page.locator('#menu-overlay .mr-frame-feedback'),
-        'step 1: the line says what the world checks',
-      ).toHaveText(t('world.gate.signIn.body'));
+      // The first join of a server on a device shows the host notice on the gate's line.
+      const line = page.locator('#menu-overlay .mr-frame-feedback');
+      await expect(line, 'step 1: the line says what the host can read').toHaveText(
+        t('chrome.status.privateHostNotice'),
+      );
       const rows = page.locator('#menu-overlay #menu-rows [data-nav-key]');
       await expect(rows, 'step 1: the gate has one row').toHaveCount(1);
       await expect(rows, 'step 1: the row signs in').toContainText(t('world.gate.signIn.row'));
@@ -638,14 +650,22 @@ test.describe('a browser on a page that a friends server serves', () => {
       );
       expect(kept, 'step 4: no credential key on the device').toEqual([]);
 
-      // Step 5: the same identity joins.
-      await expect
-        .poll(() => hasPlayer(r, own, 'step 5: players'), {
-          message: 'step 5: the identity of the tab has a player',
-          timeout: 20_000,
-        })
-        .toBe(true);
-      await expect(signInTitle, 'step 5: the gate is gone').toBeHidden({ timeout: 10_000 });
+      // Step 5: the page handed the ticket to the world on the tab's connection, and shows the
+      // world's answer. Only `check_account` gives this reason, and the page calls it only with a
+      // ticket. The world has no name, so it refuses and the tab's identity does not join.
+      await expect(line, 'step 5: the line is the answer of the world').toHaveText(
+        tf('world.gate.refused.body', { reason: WORLD_UNNAMED }),
+        { timeout: 20_000 },
+      );
+      await expect(title, 'step 5: the gate is at the account check').toHaveText(
+        t('world.gate.check.title'),
+      );
+      await expect(rows, 'step 5: the gate has one row').toHaveCount(1);
+      await expect(rows, 'step 5: the row tries again').toContainText(t('world.gate.retry.row'));
+      expect(
+        await hasPlayer(r, own, 'step 5: players'),
+        'step 5: a refused check makes no player',
+      ).toBe(false);
 
       // Step 6: the page sent the service the start and the redemption, and nothing else.
       expect(sent, 'step 6: what the page sent to the account service').toEqual([

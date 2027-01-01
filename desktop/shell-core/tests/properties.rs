@@ -594,7 +594,8 @@ proptest! {
     fn acs_17_6_account_service_over_http_is_on_this_computer(host in endpoint_host(), port in endpoint_port()) {
         prop_assume!(!matches!(host.to_ascii_lowercase().as_str(), "localhost" | "127.0.0.1"));
         accepted_service(&format!("https://{host}{port}"))?;
-        prop_assert!(account_service_origin(&format!("http://{host}{port}")).is_err());
+        let issuer = format!("http://{host}{port}");
+        prop_assert!(account_service_origin(&issuer).is_err());
     }
 
     /// The policy differs from the world's own in connect-src and form-action alone.

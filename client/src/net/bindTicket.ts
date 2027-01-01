@@ -25,6 +25,9 @@ export const BIND_RETURN_PATH = '/bind-return';
 /** The sessionStorage key a tab keeps its verifier under, from the press to the return. */
 export const BIND_VERIFIER_KEY = 'mr.bindVerifier.v1';
 
+/** How long a returned code is held: the account service redeems one for this long. */
+export const BIND_CODE_LIFE_MS = 60_000;
+
 const BIND_ROUTE = '/bind';
 const REDEEM_ROUTE = '/bind/redeem';
 const VERIFIER_BYTES = 32;
@@ -44,6 +47,7 @@ export interface BindHost {
   readonly document?: unknown;
   readonly fetch?: unknown;
   readonly setTimeout?: unknown;
+  readonly performance?: unknown;
 }
 
 /** A code a page load came back with, and this tab's verifier for it; `undefined`: nothing to
@@ -196,7 +200,9 @@ interface FormDocument {
  * before that request is awaited, so it is sent once whatever the answer; with no code there is
  * no request and the answer is `sign-in-needed`. A redemption that gives no ticket (a refusal,
  * which the page sees as a failed request, a limit, an error, no answer within the deadline) is
- * `unreachable`, and starts no bind by itself.
+ * `unreachable`, and starts no bind by itself. A code never asked for is forgotten once the
+ * host's clock says `BIND_CODE_LIFE_MS` have passed since the source was made: the service would
+ * refuse it. A host with no clock keeps the code until it is asked for.
  *
  * `signIn` is the player's press: it makes a verifier, keeps it in this tab's storage, and posts
  * the page's origin, the database and the verifier's challenge to the account service as a
@@ -210,6 +216,29 @@ export function createBindTicketSource(
   const { db } = options;
   let held = options.returned;
   let pressing = false;
+
+  /** The host's clock, in milliseconds; `undefined` when it has none that answers a number. */
+  function clock(): number | undefined {
+    try {
+      const performance = host?.performance as { readonly now?: unknown } | null | undefined;
+      if (typeof performance?.now !== 'function') return undefined;
+      // Called on `performance`: the browser's `now` refuses any other receiver.
+      const now: unknown = (performance as { now(): unknown }).now();
+      return typeof now === 'number' && Number.isFinite(now) ? now : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  const heldSince = held === undefined ? undefined : clock();
+
+  /** The code still held, after one that outlived its life is forgotten. */
+  function heldNow(): BindReturn {
+    if (held !== undefined && heldSince !== undefined) {
+      const now = clock();
+      if (now !== undefined && now - heldSince >= BIND_CODE_LIFE_MS) held = undefined;
+    }
+    return held;
+  }
 
   async function redeem(returned: NonNullable<BindReturn>): Promise<TicketOutcome> {
     try {
@@ -278,10 +307,10 @@ export function createBindTicketSource(
   }
 
   return {
-    holdsCode: () => held !== undefined,
+    holdsCode: () => heldNow() !== undefined,
 
     ticket() {
-      const returned = held;
+      const returned = heldNow();
       held = undefined;
       if (returned === undefined) return Promise.resolve({ kind: 'sign-in-needed' });
       const asked = redeem(returned);
