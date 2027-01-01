@@ -311,6 +311,16 @@ fn live_battle_uses(l: &Live) -> Vec<(u32, u8, ItemTarget)> {
     uses
 }
 
+/// The shipped zones as (zone id, pack weights, battle-map pool), in registry order; the generated
+/// load-test zones are left out.
+fn live_zone_packs(l: &Live) -> Vec<(u32, PackWeights, Vec<u32>)> {
+    l.tzones
+        .iter()
+        .filter(|z| !crate::load_test_zones::LOAD_ZONE_IDS.contains(&z.zone_id))
+        .map(|z| (z.zone_id, z.pack_weights, z.battle_map_pool.clone()))
+        .collect()
+}
+
 fn skill_by_id(l: &Live, id: u32) -> &SkillDef {
     l.skills
         .iter()
@@ -1124,6 +1134,20 @@ fn the_shipped_battle_usable_items_hold_their_reach_st78_1() {
         .filter_map(|i| i.cure_status.map(|cure| (i.id, cure)))
         .collect();
     assert_eq!(cures, vec![(3, StatusKind::Poison)]);
+}
+
+/// The shipped zones' wild battles: zone 0 and zone 1 each hold their pack-size weights (one, two
+/// or three wilds, per mille) and their pool of battle maps, and no other shipped zone holds any.
+#[test]
+fn the_shipped_zones_hold_their_pack_weights_and_map_pools_st79_1() {
+    let l = live();
+    assert_eq!(
+        live_zone_packs(&l),
+        vec![
+            (0, weights(600, 300, 100), vec![1, 3, 4, 6]),
+            (1, weights(600, 300, 100), vec![1, 2, 4, 5]),
+        ]
+    );
 }
 
 #[test]

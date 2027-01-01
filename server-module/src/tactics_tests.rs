@@ -1796,6 +1796,96 @@ fn pack_of_one_start_inserts_every_row_and_runs_the_chain_to_the_first_player_wi
     assert!(w.gcs_of(id).is_empty());
 }
 
+/// A wild battle of a character standing in zone 1 is fought on a map of zone 1's pool, against a
+/// wild zone 1's encounter table lists.
+///
+/// Zone 1's pool is `[1, 2, 4, 5]` and zone 0's is `[1, 3, 4, 6]`, so an encounter seed whose map
+/// index is 1 lands map 2 in zone 1 and map 3 in zone 0.
+///
+/// kills: the pool or the encounter entries read from zone 0's content whatever zone the character
+/// stands in.
+#[test]
+fn a_zone_1_wild_start_draws_its_map_and_its_wilds_from_zone_1s_table() {
+    /// Battles started. For the level-5 lead zone 1 draws species 2 (weight 10) or species 21
+    /// (weight 7), so 7 wilds in 17 are a species zone 0 does not list: about 5 of 12. All 12
+    /// would be species 2 for about 1 run of fixed seeds in 600.
+    const PROBES: usize = 12;
+    /// Each zone's pool holds this many maps.
+    const POOL_LEN: usize = 4;
+    const ZONE_0_SPECIES: [u32; 3] = [1, 2, 3];
+
+    let listed = |zone_id: u32| -> Vec<u32> {
+        game_core::load_encounters()
+            .expect("encounter content loads")
+            .into_iter()
+            .find(|t| t.zone_id == zone_id)
+            .unwrap_or_else(|| panic!("zone {zone_id} has an encounter table"))
+            .entries
+            .iter()
+            .map(|e| e.species_id)
+            .collect()
+    };
+    assert_eq!(
+        listed(0),
+        ZONE_0_SPECIES,
+        "PRECONDITION: the species zone 0's table lists"
+    );
+    let zone_1_species = listed(1);
+
+    let seeds = (1u64..)
+        .filter(|&s| pick_map_index(POOL_LEN, s).expect("the pool is not empty") == 1)
+        .take(PROBES);
+    let mut wild_species: Vec<u32> = Vec::new();
+    for seed in seeds {
+        let fx = fixture();
+        let w = world(&fx);
+        w.join(a(), 1);
+        let joined = w
+            .characters
+            .rows()
+            .into_iter()
+            .find(|c| c.entity_id == 1)
+            .expect("the joined player has a character");
+        assert_eq!(w.characters.remove(1), 1);
+        w.characters.seed(&Character {
+            zone_id: 1,
+            ..joined
+        });
+        w.seed_party(a(), &PAIR);
+        let zones: Vec<u32> = w.characters.rows().iter().map(|c| c.zone_id).collect();
+        assert_eq!(
+            zones,
+            vec![1],
+            "PRECONDITION: the one character stands in zone 1"
+        );
+        assert_eq!(
+            w.monster(PAIR[0].0).level,
+            5,
+            "PRECONDITION: the lead's level, which the encounter entries are filtered by"
+        );
+
+        let id = start(&fx, a(), seed, Some(1), T0);
+
+        assert_eq!(
+            w.tactical(id).map_id,
+            2,
+            "seed {seed}: index 1 of zone 1's pool is map 2"
+        );
+        let wilds = w.wild_units_of(id);
+        assert_eq!(wilds.len(), 1, "seed {seed}: a pack of one");
+        assert!(
+            zone_1_species.contains(&wilds[0].species_id),
+            "seed {seed}: species {} is not in zone 1's table",
+            wilds[0].species_id
+        );
+        wild_species.push(wilds[0].species_id);
+    }
+    assert!(
+        wild_species.iter().any(|s| !ZONE_0_SPECIES.contains(s)),
+        "no wild is a species only zone 1 lists: {wild_species:?}"
+    );
+}
+
 #[test]
 fn forced_pack_of_two_starts_deploying_with_one_deploy_window_row_and_no_units_bt8_2() {
     let fx = fixture();
