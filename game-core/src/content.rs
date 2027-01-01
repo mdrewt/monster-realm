@@ -176,10 +176,7 @@ pub struct ItemDef {
     /// 0 means the item cannot be sold — the `sell` reducer rejects it.
     #[serde(default)]
     pub sell_price: u64,
-    /// Status condition this item cures when used via `use_battle_item` during an
-    /// ongoing battle. `None` means not a battle-use item.
-    /// Reject-not-clamp: `use_battle_item` rejects if the active monster does not
-    /// have the matching status (items are not wasted on a healthy monster).
+    /// Status condition this item cures; `None` for an item that cures nothing.
     #[serde(default)]
     pub cure_status: Option<StatusKind>,
     /// Crystalized-essence affinity granted by `consume_crystalized_essence`.

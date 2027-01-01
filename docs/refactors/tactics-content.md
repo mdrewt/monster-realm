@@ -159,11 +159,10 @@ table leaves the content keeps its row, the trigger keeps firing there, and
   write phase once: it writes the species, skill, item, shop, encounter, type-chart and
   evolution rows again, a `zone_def` row only where it differs, and re-derives every `monster`
   and `monster_pub` row from the species' base stats. A tactical battle in progress is closed
-  at its next deadline or advance after the publish, or when its player disconnects
-  (`tactics.rs::load` refuses a battle stamped with another content version, and a refused
-  `submit_queue`, `cancel_queue` or `forfeit` only rejects the call): as fled, with each unit's
-  HP written back, the faint penalty applied and no reward paid. Every content edit costs this,
-  once per publish however many rises the publish carries.
+  at its next load after the publish (`tactics.rs::load` refuses a battle stamped with another
+  content version): as fled, with each unit's HP written back, the faint penalty applied and
+  no reward paid. Every content edit costs this, once per publish however many rises the
+  publish carries.
 
 ### 1.6 A wild encounter at `0c0df251`
 
@@ -569,7 +568,7 @@ does not name, and a content retune could change its result.
 | Surface | Change |
 | --- | --- |
 | `CONTENT_VERSION` | Rises by one in line 8, which edits `game-core/content/`: from 35, its value with the item rows carrying `battle_use`, to 36 if nothing else raises it between. Line 8 regenerates `evals/baselines/content-hash.json`. |
-| A database that holds players | At a publish that carries a rise, the owner's `sync_content` runs its write phase once. A tactical battle from before the rise is not closed by a load: `tactics.rs::load` refuses a battle stamped with another content version, and `submit_queue`, `cancel_queue` and `forfeit` only reject the call. The battle closes at its next deadline or advance (`tactical_deadline_fire`, `tactical_advance`), or when its player disconnects, as fled with no reward paid: a battle under way has each unit's HP written back and, if wild, the faint penalty applied, and one still deploying writes nothing. Every content field the sync writes equals the value it replaces (no fold line changes a field a table holds, a base stat, or a value the engine reads); the auto-increment ids of the rows it clears and inserts again (`type_relation_row.id`, `shop_item_id`, `path_id`) are minted anew. A publish that carries several rises costs this once; a world that holds players takes the rises of the skill, species and item rows and that of line 8 in one publish. |
+| A database that holds players | At a publish that carries a rise, the owner's `sync_content` runs its write phase once. A tactical battle from before the rise is not closed by a load: `tactics.rs::load` refuses a battle stamped with another content version, and `submit_queue`, `cancel_queue` and `forfeit` only reject the call. A battle under way closes at its next deadline or advance (`tactical_deadline_fire`, `tactical_advance`), or when its player disconnects, as fled with no reward paid, with each unit's HP written back and, in a wild battle, the faint penalty applied. A battle still deploying is not loaded: a deploy, or a PvP or practice deploy window that expires with units to field, starts it under the stamp it has, and it then closes as a battle under way does; a wild deploy window that expires, or a disconnect, closes it with no HP written. Every content field the sync writes equals the value it replaces (no fold line changes a field a table holds, a base stat, or a value the engine reads); the auto-increment ids of the rows it clears and inserts again (`type_relation_row.id`, `shop_item_id`, `path_id`) are minted anew. A publish that carries several rises costs this once; a world that holds players takes the rises of the skill, species and item rows and that of line 8 in one publish. |
 | `species_row` | No column added, removed or re-typed. |
 | `skill_row` | No column added, removed or re-typed. |
 | `item_row` | No column added, removed or re-typed. `cure_status` stays a field of `ItemDef` and a column. |

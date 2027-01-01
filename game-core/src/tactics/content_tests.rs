@@ -1291,6 +1291,42 @@ fn a_cure_with_a_reach_of_zero_is_accepted() {
     assert_eq!(validate_tactics_items(&items), Ok(()));
 }
 
+/// A reach is present whatever its range: range 0 without a cure is refused.
+#[test]
+fn a_reach_of_zero_without_a_cure_is_refused_st78_2() {
+    let items = [ItemDef {
+        battle_use: Some(TacticsItemDef {
+            range: 0,
+            target_filter: ItemTarget::Ally,
+        }),
+        ..item(5, None)
+    }];
+    assert_eq!(
+        validate_tactics_items(&items),
+        Err(TacticsContentError::NotBattleUsable(5))
+    );
+}
+
+/// Any cure pairs with a reach, not Poison alone.
+#[test]
+fn a_burn_cure_with_a_reach_is_accepted() {
+    let items = [usable(7, StatusKind::Burn)];
+    assert_eq!(validate_tactics_items(&items), Ok(()));
+}
+
+/// The first row is checked too.
+#[test]
+fn a_cure_without_a_reach_in_the_first_row_is_refused_st78_2() {
+    let items = [
+        item(6, Some(StatusKind::Poison)),
+        usable(3, StatusKind::Poison),
+    ];
+    assert_eq!(
+        validate_tactics_items(&items),
+        Err(TacticsContentError::MissingItemEntry(6))
+    );
+}
+
 fn zone_maps() -> Vec<BattleMapEntry> {
     vec![mentry(1, false, map7()), mentry(2, true, map7())]
 }
