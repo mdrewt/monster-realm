@@ -997,6 +997,13 @@ fn build_kits_rejects_a_dormant_signature_bt6_2() {
         build_kits(&[dormant_species(1)], &base_skills()),
         Err(TacticsContentError::DormantLever(1))
     );
+    let mut zero = dormant_species(1);
+    zero.tactics.signature = Some(0);
+    assert_eq!(
+        build_kits(&[zero], &base_skills()),
+        Err(TacticsContentError::DormantLever(1)),
+        "Some(0) is a signature too"
+    );
 }
 
 #[test]
