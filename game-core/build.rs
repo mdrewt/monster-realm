@@ -35,7 +35,7 @@ const REGISTRIES: &[&str] = &[
     // The empty-part guard below is a FILE-count check, so a lone part
     // containing `[]` is legal.
     "evolution_paths",
-    // bt-6: the tactical zone SIDECAR registry keyed by zone id, and the battle maps
+    // The tactical zone SIDECAR registry keyed by zone id, and the battle maps
     // (`tactics::content`).
     "tactics_zones",
     "battle_maps",
