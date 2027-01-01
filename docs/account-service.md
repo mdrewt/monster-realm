@@ -293,8 +293,10 @@ a bind.
     not-owned page (the bind ends there for that account, nothing is sent to the server, and
     another account may sign in). `GET /bind/<id>/steam?state=...` is Steam's reply, checked by the
     Steam step against this address and a state that is an HMAC of the id; one reply is decided
-    per bind at a time, a refused reply or Steam not answering ends the bind, and a second load of
-    a reply that signed in goes on.
+    per bind at a time, and a refused reply or Steam not answering ends the bind. A second load of
+    the same reply, while it is decided or once it has signed in, gets that reply's answer. A
+    request that brings another query is decided as a reply of its own, after the one in flight:
+    the cookie from before a sign-in is signed in by nobody's reply but the one it brings.
   - *The consent.* `POST /bind/<id>/consent` takes `answer=continue` or `cancel`, from the
     issuer's own origin. The bind is spent, the cookie cleared, and the browser sent (`303`) to
     `<return>/bind-return#code=<code>` (43 base64url characters) or
@@ -322,9 +324,11 @@ a bind.
     answer, the refusals of the redemption included, carries no CORS header, so the page sees a
     failed request. Every answer of the redemption carries `Cache-Control: no-store` and `Vary:
     Origin`.
-  - *Memory.* It holds only that a bind is spent and the account a Steam reply signed in, until
-    the bind's expiry, and for a code's 60 s the account, the name, `return` and the challenge.
-    The database gets only the ticket's record at the redemption. The account is not read after
+  - *Memory.* It holds only that a bind is spent and the account a Steam reply signed in (with
+    the SHA-256 of that reply's query), until the bind's expiry, and for a code's 60 s the account,
+    the name, `return`, the challenge and the address the browser was sent to. A timer drops each
+    a second after its time, whether or not another request comes. The database gets only the
+    ticket's record at the redemption. The account is not read after
     the sign-in step: the world's check answers for it, so a password reset between the sign-in
     and Continue does not end a bind.
   - *What is logged.* `account-service: ticket sub=<sub> at=<time>` per ticket, the issuer's line;
@@ -352,7 +356,7 @@ a bind.
       first column (one IPv4 row holds two); keep `224.0.0.0/4`; set `fetched`. The IPv4 blocks
       must stay inside the list of `desktop/electron/src/acme.ts` (a test holds that), so a new
       IPv4 block is added there too.
-  - *The shared table.* `src/bindName.vectors.json` (190 rows) is the table both name rules are
+  - *The shared table.* `src/bindName.vectors.json` (192 rows) is the table both name rules are
     held to, read by `src/bindName.test.ts` and `client/src/net/worldTicket.test.ts`.
 - **Handles.** A handle (`src/worldHandle.ts`) is the account's subject and one world's database
   identity, encrypted so that only the service reads them; a world keeps it in place of the
