@@ -541,8 +541,8 @@ does not name, and a content retune could change its result.
 | `battle_map_pool` | `EncounterTable.battle_map_pool` | required |
 
 - `SkillDef.tactics` is a `TacticsSkillDef`, and `Species.tactics` a `TacticsSpeciesDef`: neither
-  type has an id key. Each keeps `deny_unknown_fields`, so
-  a misspelt lever is a parse error that names the file. A skills row reads
+  type has an id key. Each keeps `deny_unknown_fields`, so a misspelt lever is a parse error that
+  names the file. A skills row reads
   `(id: 2, name: "Fire Fang", affinity: Fire, power: 70, accuracy: 95, pp: 15, tactics: (tier: Heavy, range_min: 1, range_max: 1, origin: TargetUnit, shape: Single, radius: 0, ff_filter: Enemies))`.
 - `ItemDef.battle_use` is an `Option<TacticsItemDef>` with a serde default of `None`; RON spells
   a present one `battle_use: Some((range: 1, target_filter: Ally))`. `validate_tactics_items`
@@ -559,9 +559,8 @@ does not name, and a content retune could change its result.
 - `SkillTactics`, `UnitKit` and `SpeciesTactics` keep their fields. They are the engine's view
   of a skill and a battler, and `client-wasm` serialises them. `build_kits(species, skills)`
   returns one `SpeciesTactics` per species, in the order of `species/` (every reader looks a kit
-  up by species id). It refuses a kit
-  whose skill is not loaded or has the wrong tier (`KitTier`), which is a reference between two
-  rows and not a join of two halves of one.
+  up by species id). It refuses a kit whose skill is not loaded or has the wrong tier (`KitTier`),
+  which is a reference between two rows and not a join of two halves of one.
 
 ### 4.3 What the fold changes
 
@@ -613,10 +612,9 @@ Each line is one slice, merges alone and is a refactor: nothing a player or a ca
 can observe changes, and `standards/testing-tdd.md` ("Behavior-preserving changes") is its proof.
 Together the lines are the fold. Each of them starts with a characterization test, written by a
 tester before the first production edit, that holds as literals the values the engine reads from the
-shipped content (the item entry for line 7;
-the two zones' pack weights and pools for line 8); it stays green through the move. The slice for a
-line deletes that line and brings `ARCHITECTURE.md` and the decision entry's last sentence in line
-with what it leaves; line 8 deletes this file.
+shipped content (the item entry for line 7; the two zones' pack weights and pools for line 8); it
+stays green through the move. The slice for a line deletes that line and brings `ARCHITECTURE.md`
+and the decision entry's last sentence in line with what it leaves; line 8 deletes this file.
 
 | Line | After | Kind |
 | --- | --- | --- |

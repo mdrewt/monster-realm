@@ -7,7 +7,7 @@
 // id=23 and id=30 cannot form a Light + Heavy kit from their learnable skills
 // yet (only Lights and weather setters are learnable, and no Water, Dark,
 // Earth or Wind Heavy exists). Their kits borrow an existing Heavy until the
-// species registry gains one; a test pins this exact set.
+// skill registry gains one they can learn; a test pins this exact set.
 [
     (
         id: 1,

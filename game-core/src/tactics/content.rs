@@ -349,7 +349,7 @@ pub fn dmg_ref(skill: &SkillTactics, level: u8) -> u16 {
 ///
 /// An unknown kit skill id is a [`TacticsContentError::KitTier`] (it is neither a Light nor a
 /// Heavy). NOT checked yet: kit ⊆ the species' `learnable_skill_ids` (spec BT6.2) — deferred
-/// until the species registry gains Water / Dark / Earth / Wind Heavies; the provisional kits are
+/// until the skill registry gains Water / Dark / Earth / Wind Heavies; the provisional kits are
 /// listed in `species/000-core.ron` and pinned by `kit_outside_learnable_set_is_pinned_bt6_2`.
 ///
 /// # Errors
