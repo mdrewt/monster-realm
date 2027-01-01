@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use super::tuning::TacticsTuning;
 
-/// Attack tier — content decides which (bt-6's `tactics_skills`); the economy prices it.
+/// Attack tier — content decides which (a skill row's `tactics.tier`); the economy prices it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Tier {
     Light,

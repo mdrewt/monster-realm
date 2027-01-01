@@ -1,12 +1,12 @@
-//! Tactical content — the SIDECAR registries keyed by id, their join, a unit's kit ([`unit_kit`]),
-//! and the content lints.
+//! Tactical content — a skill's tier and geometry ([`TacticsSkillDef`], a field of its `SkillDef`
+//! row), the SIDECAR registries keyed by id, their join, a unit's kit ([`unit_kit`]), and the
+//! content lints.
 //!
-//! The tactical data does not add fields to `SkillDef` / `Species` / `ItemDef` / `ZoneDef`: a new
-//! field on those structs breaks ~100 hand-built struct literals and the `encounter` table round
-//! trip (spec bt-6, measured layout deviation from design §8.2). Instead each registry lives in
-//! its own directory (`tactics_skills/`, `tactics_species/`, `tactics_items/`, `tactics_zones/`,
-//! `battle_maps/`, glob-loaded by `build.rs`) plus the `tactics_tuning.ron` singleton, and
-//! [`build_kits`] is the parse-don't-validate boundary that joins them onto the carried rows.
+//! A species' battler levers, a battle item's reach and a zone's pack are not fields of `Species` /
+//! `ItemDef` / `ZoneDef`: each registry lives in its own directory (`tactics_species/`,
+//! `tactics_items/`, `tactics_zones/`, `battle_maps/`, glob-loaded by `build.rs`) plus the
+//! `tactics_tuning.ron` singleton, and [`build_kits`] is the parse-don't-validate boundary that
+//! checks every skill's row and joins the species sidecar onto the carried rows.
 //! The lints ([`lint_kits`], design §4.1) run over that join; [`validate_tactics_content`] is the
 //! one entry point the server's `sync_content` validate phase calls before any write, so CI and
 //! publish reject the same content.
@@ -31,8 +31,7 @@ use crate::combat::type_chart::TypeChart;
 use crate::combat::types::BattleMonster;
 use crate::content::{
     parse_parts, ItemDef, SkillDef, Species, ZoneDef, BATTLE_MAPS_RON_PARTS,
-    TACTICS_ITEMS_RON_PARTS, TACTICS_SKILLS_RON_PARTS, TACTICS_SPECIES_RON_PARTS,
-    TACTICS_ZONES_RON_PARTS,
+    TACTICS_ITEMS_RON_PARTS, TACTICS_SPECIES_RON_PARTS, TACTICS_ZONES_RON_PARTS,
 };
 use crate::monster::types::{Affinity, StatBlock};
 
@@ -67,11 +66,10 @@ pub enum ItemTarget {
     Ally,
 }
 
-/// One `tactics_skills` row: the design §3.1 skill geometry plus the AP tier, keyed by `skill_id`.
+/// The `tactics` field of a skill's row: the design §3.1 skill geometry plus the AP tier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TacticsSkillDef {
-    pub skill_id: u32,
     pub tier: Tier,
     pub range_min: u8,
     pub range_max: u8,
@@ -92,6 +90,20 @@ impl TacticsSkillDef {
             shape: self.shape,
             radius: self.radius,
             ff_filter: self.ff_filter,
+        }
+    }
+
+    /// The row with this tier and geometry: the inverse of [`TacticsSkillDef::geometry`].
+    #[must_use]
+    pub(crate) fn of(tier: Tier, geometry: SkillGeometry) -> Self {
+        Self {
+            tier,
+            range_min: geometry.range_min,
+            range_max: geometry.range_max,
+            origin: geometry.origin,
+            shape: geometry.shape,
+            radius: geometry.radius,
+            ff_filter: geometry.ff_filter,
         }
     }
 }
@@ -140,7 +152,7 @@ pub struct BattleMapEntry {
 }
 
 /// The join of one species: its carried base speed, its battler levers, and its two-skill kit
-/// as resolved [`SkillTactics`] (carried power / accuracy / affinity + sidecar geometry).
+/// as resolved [`SkillTactics`] (the skill row's power / accuracy / affinity and its geometry).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpeciesTactics {
     pub species_id: u32,
@@ -162,12 +174,6 @@ pub enum TacticsContentError {
     /// A tuning value no turn can run on (`max_windows_per_turn`, `autopass_forfeit`, a zero
     /// window or deploy clock, or `ap_turn` below the cheapest action): the field's name.
     TuningFloor(&'static str),
-    /// Two `tactics_skills` rows for one skill id.
-    DuplicateSkillEntry(u32),
-    /// A `tactics_skills` row for a skill id that is not loaded.
-    UnknownSkill(u32),
-    /// A loaded skill with no `tactics_skills` row.
-    MissingSkillEntry(u32),
     /// A skill whose geometry `target_set` cannot run (range_min > range_max, a radius the shape
     /// forbids, or a reserved shape).
     BadGeometry(u32),
@@ -221,27 +227,18 @@ pub enum TacticsContentError {
     PoolMap { zone_id: u32, map_id: u32 },
 }
 
-/// The ten registries [`validate_tactics_content`] joins: the carried rows and the sidecars.
+/// The nine registries [`validate_tactics_content`] joins: the carried rows and the sidecars.
 #[derive(Clone, Copy, Debug)]
 pub struct TacticsRegistries<'a> {
     pub species: &'a [Species],
     pub skills: &'a [SkillDef],
     pub items: &'a [ItemDef],
     pub zones: &'a [ZoneDef],
-    pub tactics_skills: &'a [TacticsSkillDef],
     pub tactics_species: &'a [TacticsSpeciesDef],
     pub tactics_items: &'a [TacticsItemDef],
     pub tactics_zones: &'a [TacticsZoneDef],
     pub battle_maps: &'a [BattleMapEntry],
     pub tuning: &'a TacticsTuning,
-}
-
-/// Parse the embedded `tactics_skills/` registry.
-///
-/// # Errors
-/// A malformed part (the message names the file).
-pub fn load_tactics_skills() -> Result<Vec<TacticsSkillDef>, String> {
-    parse_parts(TACTICS_SKILLS_RON_PARTS, "tactics_skills")
 }
 
 /// Parse the embedded `tactics_species/` registry.
@@ -352,15 +349,16 @@ pub fn dmg_ref(skill: &SkillTactics, level: u8) -> u16 {
         pp: 1,
         sets_weather: None,
         applies_status: None,
+        tactics: TacticsSkillDef::of(skill.tier, skill.geometry),
     };
     calc_damage(&monster, &monster, &def, &TypeChart::new(&[]), 100, None).0
 }
 
-/// Join the sidecars onto the carried skill and species rows (the parse-don't-validate boundary).
-/// Checks, first failure wins: the skill sidecar (duplicate → unknown → missing → per-row geometry,
-/// `LongRangeMin`, `AllNeedsTargetOrigin`), then the species sidecar (duplicate → unknown → missing
-/// → per-row dormant levers, kit tier, weather setter). Returns one [`SpeciesTactics`] per
-/// `tactics_species` row, in that order.
+/// Check every skill's row and join the species sidecar onto the carried skill and species rows
+/// (the parse-don't-validate boundary). Checks, first failure wins: each skill in the order of
+/// `skills` (geometry, `LongRangeMin`, `AllNeedsTargetOrigin`), then the species sidecar (duplicate
+/// → unknown → missing → per-row dormant levers, kit tier, weather setter). Returns one
+/// [`SpeciesTactics`] per `tactics_species` row, in that order.
 ///
 /// An unknown kit skill id is a [`TacticsContentError::KitTier`] (it is neither a Light nor a
 /// Heavy). NOT checked yet: kit ⊆ the species' `learnable_skill_ids` (spec BT6.2) — deferred
@@ -372,19 +370,10 @@ pub fn dmg_ref(skill: &SkillTactics, level: u8) -> u16 {
 pub fn build_kits(
     species: &[Species],
     skills: &[SkillDef],
-    tactics_skills: &[TacticsSkillDef],
     tactics_species: &[TacticsSpeciesDef],
 ) -> Result<Vec<SpeciesTactics>, TacticsContentError> {
-    let skill_ids: Vec<u32> = skills.iter().map(|s| s.id).collect();
-    cover(
-        tactics_skills.iter().map(|r| r.skill_id),
-        &skill_ids,
-        TacticsContentError::DuplicateSkillEntry,
-        TacticsContentError::UnknownSkill,
-        TacticsContentError::MissingSkillEntry,
-    )?;
-    for r in tactics_skills {
-        check_skill_row(r)?;
+    for s in skills {
+        check_skill_row(s.id, &s.tactics)?;
     }
     let species_ids: Vec<u32> = species.iter().map(|s| s.id).collect();
     cover(
@@ -401,8 +390,8 @@ pub fn build_kits(
                 return Err(TacticsContentError::DormantLever(r.species_id));
             }
             let [light_id, heavy_id] = r.kit;
-            let light = kit_skill(r.species_id, light_id, Tier::Light, skills, tactics_skills)?;
-            let heavy = kit_skill(r.species_id, heavy_id, Tier::Heavy, skills, tactics_skills)?;
+            let light = kit_skill(r.species_id, light_id, Tier::Light, skills)?;
+            let heavy = kit_skill(r.species_id, heavy_id, Tier::Heavy, skills)?;
             for (id, def) in [(light_id, light.1), (heavy_id, heavy.1)] {
                 if def.sets_weather.is_some() {
                     return Err(TacticsContentError::KitWeatherSetter {
@@ -471,8 +460,9 @@ fn cover(
     }
 }
 
-/// One skill row, first failure wins: runnable geometry, the long-range floor, the `All` origin.
-fn check_skill_row(r: &TacticsSkillDef) -> Result<(), TacticsContentError> {
+/// The row of skill `skill_id`, first failure wins: runnable geometry, the long-range floor, the
+/// `All` origin.
+fn check_skill_row(skill_id: u32, r: &TacticsSkillDef) -> Result<(), TacticsContentError> {
     let radius_ok = match r.shape {
         Shape::Line | Shape::Cone => false,
         Shape::Single => r.radius == 0,
@@ -480,38 +470,32 @@ fn check_skill_row(r: &TacticsSkillDef) -> Result<(), TacticsContentError> {
         Shape::Burst => r.radius == 1,
     };
     if !radius_ok || r.range_min > r.range_max {
-        return Err(TacticsContentError::BadGeometry(r.skill_id));
+        return Err(TacticsContentError::BadGeometry(skill_id));
     }
     if r.range_max >= LONG_RANGE && r.range_min != LONG_RANGE_MIN {
-        return Err(TacticsContentError::LongRangeMin(r.skill_id));
+        return Err(TacticsContentError::LongRangeMin(skill_id));
     }
     if r.ff_filter == FfFilter::All && r.origin != Origin::TargetUnit {
-        return Err(TacticsContentError::AllNeedsTargetOrigin(r.skill_id));
+        return Err(TacticsContentError::AllNeedsTargetOrigin(skill_id));
     }
     Ok(())
 }
 
-/// Resolve one kit slot to its joined [`SkillTactics`] (and the carried row), requiring `tier`.
-fn kit_skill<'a>(
+/// Resolve one kit slot to its [`SkillTactics`] (and the skill's row), requiring `tier`.
+fn kit_skill(
     species_id: u32,
     skill_id: u32,
     tier: Tier,
-    skills: &'a [SkillDef],
-    tactics_skills: &[TacticsSkillDef],
-) -> Result<(SkillTactics, &'a SkillDef), TacticsContentError> {
+    skills: &[SkillDef],
+) -> Result<(SkillTactics, &SkillDef), TacticsContentError> {
     let wrong_tier = TacticsContentError::KitTier {
         species_id,
         skill_id,
     };
-    let row = tactics_skills
-        .iter()
-        .find(|r| r.skill_id == skill_id)
-        .ok_or_else(|| wrong_tier.clone())?;
-    let def = skills
-        .iter()
-        .find(|s| s.id == skill_id)
-        .ok_or_else(|| wrong_tier.clone())?;
-    if row.tier != tier {
+    let Some(def) = skills.iter().find(|s| s.id == skill_id) else {
+        return Err(wrong_tier);
+    };
+    if def.tactics.tier != tier {
         return Err(wrong_tier);
     }
     let joined = SkillTactics {
@@ -521,7 +505,7 @@ fn kit_skill<'a>(
         power: def.power,
         accuracy: def.accuracy,
         applies_status: def.applies_status,
-        geometry: row.geometry(),
+        geometry: def.tactics.geometry(),
     };
     Ok((joined, def))
 }
@@ -663,12 +647,7 @@ pub fn validate_tactics_content(
 ) -> Result<Vec<SpeciesTactics>, TacticsContentError> {
     check_tuning(reg.tuning)?;
     validate_battle_maps(reg.battle_maps)?;
-    let kits = build_kits(
-        reg.species,
-        reg.skills,
-        reg.tactics_skills,
-        reg.tactics_species,
-    )?;
+    let kits = build_kits(reg.species, reg.skills, reg.tactics_species)?;
     lint_kits(&kits)?;
     validate_tactics_items(reg.items, reg.tactics_items)?;
     validate_tactics_zones(reg.zones, reg.tactics_zones, reg.battle_maps)?;

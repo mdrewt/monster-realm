@@ -8,6 +8,7 @@ use serde::Deserialize;
 use crate::combat::ability::{AbilityEffect, StatusKind};
 use crate::combat::weather::WeatherKind;
 use crate::monster::types::{Affinity, Level, StatBlock, StatKind, EV_PER_STAT_CAP};
+use crate::tactics::TacticsSkillDef;
 use crate::taming::types::EncounterTable;
 use crate::types::EncounterKind;
 use crate::types::TilePos;
@@ -116,7 +117,8 @@ pub struct AbilityDef {
     pub effect: AbilityEffect,
 }
 
-/// A skill (move) definition — affinity, power, accuracy, PP, optional weather setter.
+/// A skill (move) definition — affinity, power, accuracy, PP, optional weather setter, and the
+/// tactical tier and geometry.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct SkillDef {
     pub id: u32,
@@ -136,6 +138,9 @@ pub struct SkillDef {
     /// status (no stacking). `#[serde(default)]` keeps existing RON files valid.
     #[serde(default)]
     pub applies_status: Option<StatusKind>,
+    /// The AP tier and the grid geometry a tactical battle reads. RON must spell it: a row without
+    /// it does not parse.
+    pub tactics: TacticsSkillDef,
 }
 
 /// A type effectiveness relation — attacker/defender affinity pair.

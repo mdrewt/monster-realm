@@ -94,11 +94,11 @@ pub use ranking::{
     LEADERBOARD_TOP_K,
 };
 pub use tactics::{
-    find_path, load_battle_maps, load_tactics_items, load_tactics_skills, load_tactics_species,
-    load_tactics_tuning, load_tactics_zones, parse_battle_map, resolve_attack, run_golden,
-    run_upkeep, target_set, validate_tactics_content, BattleMapEntry, EventPayload, QueuedAction,
-    TacticalBattle, TacticsItemDef, TacticsRegistries, TacticsSkillDef, TacticsSpeciesDef,
-    TacticsTuning, TacticsZoneDef,
+    find_path, load_battle_maps, load_tactics_items, load_tactics_species, load_tactics_tuning,
+    load_tactics_zones, parse_battle_map, resolve_attack, run_golden, run_upkeep, target_set,
+    validate_tactics_content, BattleMapEntry, EventPayload, QueuedAction, TacticalBattle,
+    TacticsItemDef, TacticsRegistries, TacticsSkillDef, TacticsSpeciesDef, TacticsTuning,
+    TacticsZoneDef,
 };
 pub use taming::{
     attempt_recruit, draw_budget, encounter_cost, encounter_step_cost, predicted_stop,
@@ -143,7 +143,7 @@ pub const MIN_CLIENT_PROTOCOL: u32 = 17;
 /// module reseeds its content tables when the stored `config.content_version` differs from it and
 /// then stores it; `client-wasm` exports it as `content_version()`, and a client leaves a server
 /// whose stored number is not its own.
-pub const CONTENT_VERSION: u32 = 32;
+pub const CONTENT_VERSION: u32 = 33;
 
 /// a pure, deterministic state transition over an
 /// explicit seed (splitmix64-style mix). Identical `(state, input, seed)`
