@@ -3949,9 +3949,8 @@ feature (a few percent faster, for a larger module). Any crate feature that brin
 not always refuse it, so the built module's import list is the check. Audience-scoped account
 tokens, the fallback for a verifier that did not fit.
 
-The checks in order and the payload's rules: `ARCHITECTURE.md` "server-module: the authority",
-Private worlds; the measurements and the judge's scores: `docs/local-play.md` §3, "What a signature
-check costs inside a reducer".
+The measurements and the judge's scores: `docs/local-play.md` §3, "What a signature check costs
+inside a reducer".
 
 ## An attestation names the server as the player's own software authenticated it
 
