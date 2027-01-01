@@ -13022,7 +13022,7 @@ fn the_bait_count_nets_the_walkers_confirmed_session_side_rb155_1() {
 /// kills: netting only the sessions it opened (5 − 3 = 2 free) or only the ones it joined
 /// (5 − 2 = 3 free); the largest lock taken instead of the sum.
 #[test]
-fn the_bait_count_nets_a_session_and_an_offer_together_rb155_1() {
+fn the_bait_count_nets_an_opened_and_a_joined_session_together_rb155_1() {
     let sessions = [
         bait_lock_session(710, true, true, LOCKED_BAIT, 3),
         bait_lock_session(711, false, true, LOCKED_BAIT, 2),

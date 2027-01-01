@@ -2957,7 +2957,7 @@ fn an_offer_of_the_free_amount_beside_a_confirmed_session_is_accepted_and_one_mo
 /// kills: netting only the sessions she opened (8 items, 430 coins free) or only the ones she
 /// joined (9, 450); the largest lock taken instead of the sum.
 #[test]
-fn an_offer_of_the_free_amount_beside_a_session_and_an_offer_together_rb155_1() {
+fn an_offer_of_the_free_amount_beside_an_opened_and_a_joined_session_together_rb155_1() {
     use TradeSessionError as E;
     let seed = |w: &S2World<'_>| {
         w.seed_session(
