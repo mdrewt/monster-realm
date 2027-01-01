@@ -14,7 +14,6 @@ flake: add an entry.
 | 1 | `ui-feedback.spec.ts` UIF4B.2 rename: the name field stays hidden after N | signature forced, flake not reproduced | read the trace of its next rerun listing |
 | 3 | `zone-scope.spec.ts` "A walks to the warp": no frame sampled before the warp | not studied | read the trace run 43690080900 kept |
 | 4 | `remote-walk.spec.ts` np-a.9: the sprite stands still past its bound | not studied here | its own row, `R-np-a-flake` |
-| 6 | `recruit.spec.ts` R3: no wild battle within 80 steps | not reproduced | read the trace run 48964150739 kept |
 | 7 | `tactics-wild.spec.ts` BT12-5-WILD-RECRUIT: no recruit within 5 battles | reproduced, cause not studied | study the kept trace and the five battles of a failing run |
 
 ## How the recipes were run
@@ -180,38 +179,6 @@ timing threshold.
 
 **Next step.** Its own row, `R-np-a-flake`.
 
-## 6. recruit R3: no wild battle within 80 steps
-
-**Test.** `client/e2e/recruit.spec.ts`, "R3: a battle won by buttons shows the victory title and
-spacetime sql confirms SideAWins …".
-
-**Run.** 48964150739 attempt 1 (`master` `31ce9e6d`, shard 2 of 5, 2026-12-12). The next `master`
-run, 48965435711, passed it. Seen once.
-
-**Signature.**
-
-```
-Error: R3 battle 0: a wild battle within MAX_WALK_STEPS=80
-```
-
-`huntEncounter` shuttles between (1,2) and (2,2) of zone 0 for at most 80 steps and found no
-battle. Only the step onto (2,2) rolls an encounter (200 in 1,000), so 80 steps that all land
-give 40 rolls and miss with probability 0.8^40 = 1.3e-4. A step that times out counts as one of
-the 80 (the `catch` around `stepOne` in `huntEncounter`), so a run whose steps did not land rolls
-fewer times.
-
-**Attempts.**
-
-| Recipe | What it does | Runs | Signature |
-|---|---|---|---|
-| the spec | `recruit.spec.ts` at `7b128af6`, `--repeat-each=6` | 6 repeats, one process | 0 |
-
-**Verdict.** Not reproduced. How many of the 80 steps landed is not known; the kept trace has
-not been read.
-
-**Next step.** A study of the trace this run kept: artifact `e2e-failure-2-1` of run
-48964150739, until 2026-12-26. Count the steps that landed.
-
 ## 7. tactics-wild BT12-5-WILD-RECRUIT: no recruit within 5 battles
 
 **Test.** `client/e2e/tactics-wild.spec.ts`, "BT12-5-WILD-RECRUIT: a grass encounter with a
@@ -283,7 +250,6 @@ no failed test.
 |---|---|---|
 | 1 | `R-th-1-RENAME-HIDDEN` | the rename test is next listed as passed on a rerun |
 | 3 | `R-th-1-ZONESCOPE-FRAMES` | the zone-scope test is next listed as passed on a rerun, or a study of the kept trace names a cause |
-| 6 | `R-ci-fix-20261212T1111-X6` | a study of the kept trace names a cause, or the recruit test is next listed as passed on a rerun |
 | 7 | `R-ci-fix-20261212T1347-NOTEAE707F` | a study names a cause, or its fix merges |
 
 Entry 4's row, `R-np-a-flake`, lifts with its own follow-up.

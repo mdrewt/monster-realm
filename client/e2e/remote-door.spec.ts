@@ -64,6 +64,10 @@ const STAND_EPS = 1 / 32;
  *  measured by the rig; before the change the stand was 266-367 ms. 120 leaves room for two 60 Hz
  *  frames on each page and the headless frame clock. */
 const ARRIVAL_STAND_MAX_MS = 120;
+/** The whole doorway stand the watcher may draw, in ms. A watcher that draws the zone change
+ *  when its row arrives shows a stand of 266 ms or more; one that draws it on the timeline has
+ *  measured up to 200 ms on a CI runner. */
+const WATCHER_STAND_MAX_MS = 240;
 const SPAWN: Tile = { x: 1, y: 1 };
 /** The warp source in zone 0. */
 const WARP_FROM: Tile = { x: 1, y: 5 };
@@ -616,11 +620,10 @@ test.describe('remote door — the watcher draws a walk through a warp', () => {
         `the watcher's doorway stand (${bStand.toFixed(1)} ms) exceeds the walker's own ` +
           `(${aStand.toFixed(1)} ms) by under ${ARRIVAL_STAND_MAX_MS} ms`,
       ).toBeLessThan(ARRIVAL_STAND_MAX_MS);
-      // One step: a remote drawn on receipt stands in the doorway longer than a whole step.
       expect(
         bStand,
-        `the watcher draws the arrived walker standing on the arrival tile for ${bStand.toFixed(1)} ms, under 200 ms`,
-      ).toBeLessThan(200);
+        `the watcher draws the arrived walker standing on the arrival tile for ${bStand.toFixed(1)} ms, under ${WATCHER_STAND_MAX_MS} ms`,
+      ).toBeLessThan(WATCHER_STAND_MAX_MS);
     } finally {
       await browser.close();
     }

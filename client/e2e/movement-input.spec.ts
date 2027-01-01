@@ -6,6 +6,7 @@ import {
   type Page,
   test,
 } from '@playwright/test';
+import { countTrail, type OwnRowObs } from './ownRowTrail';
 
 // movement-input e2e.
 //
@@ -86,15 +87,6 @@ interface KeyEvt {
    *  main.ts's frame body is a self-re-arming rAF callback too, so one count is one run of it).
    *  Read only by scenario B, to prove a frame boundary fell between its two keydowns. */
   frame: number;
-}
-
-/** One distinct state of the own character row, as scenario G's in-page recorder saw it. */
-interface OwnRowObs {
-  zone: number;
-  x: number;
-  y: number;
-  /** The row's `ackedSeq` (a u64 on the wire; these runs stay far below 2^53). */
-  ack: number;
 }
 
 /** ADR-0158's contract band: a press of <= 140ms is a TAP and must move exactly one tile
@@ -899,8 +891,9 @@ test.describe
       // The server publishes position and accepted seq in ONE character row write. A write
       // split in two would show the client an in-between row: the new tile without the ack
       // of the step that made it, or the ack ahead of the tile. An in-page recorder reads the
-      // own row once per animation frame, which is finer than the server's write cadence, and
-      // keeps every distinct state it sees.
+      // own row once per animation frame and keeps every distinct state it sees. A frame can
+      // show two steps at once: it counts as two moves, and its ack must have risen by two or more
+      // (`countTrail`).
       //
       // The path: (1,1) south down the zone-0 x=1 column to (1,5), the warp tile to zone 1.
       await recenter(page, 1, 'South');
@@ -984,25 +977,13 @@ test.describe
       });
       const trail = log.map((o) => `z${o.zone}(${o.x},${o.y}) ack${o.ack}`).join(' → ');
 
-      let moves = 0;
-      let warps = 0;
-      let acks = 0;
-      for (let i = 1; i < log.length; i += 1) {
-        const prev = log[i - 1];
-        const cur = log[i];
-        const moved = cur.zone !== prev.zone || cur.x !== prev.x || cur.y !== prev.y;
-        if (cur.ack > prev.ack) acks += 1;
-        if (!moved) continue;
-        moves += 1;
-        if (cur.zone !== prev.zone) warps += 1;
-        expect(
-          cur.ack,
-          `the row that shows z${cur.zone}(${cur.x},${cur.y}) must carry the ack of the input ` +
-            `that moved the character there, above the previous row's ${prev.ack}. A tile that ` +
-            `arrives without its ack means the position and the ack were written apart. ` +
-            `Trail: ${trail}`,
-        ).toBeGreaterThan(prev.ack);
-      }
+      const { moves, warps, unacked, ackOnly } = countTrail(log);
+      expect(
+        unacked,
+        'every row that shows a new tile must carry the ack of the input that moved the character ' +
+          "there, above the previous row's by one, or by two when it is two tiles on. A tile that arrives " +
+          `without its ack means the position and the ack were written apart. Trail: ${trail}`,
+      ).toEqual([]);
       expect(
         moves,
         `ANTI-VACUITY: the recorder must have seen the walk (4 tiles: three down the column ` +
@@ -1010,10 +991,10 @@ test.describe
       ).toBeGreaterThanOrEqual(4);
       expect(warps, `exactly one zone change was recorded. Trail: ${trail}`).toBe(1);
       expect(
-        acks,
+        ackOnly,
         `every ack arrived on a row that moved the character: an ack that advances on a row ` +
           `of its own was published apart from its step. Trail: ${trail}`,
-      ).toBe(moves);
+      ).toBe(0);
       const last = log[log.length - 1];
       expect(
         { zone: last.zone, x: last.x, y: last.y },

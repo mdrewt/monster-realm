@@ -299,15 +299,17 @@ interface Tile {
   y: number;
 }
 
-/** Max walk steps to trigger one encounter. 80 steps ≈ 40 grass entries.
- *  P(no encounter) = 0.8^40 ≈ 1.3e-4. */
-const MAX_WALK_STEPS = 80;
+/** Max walk steps to trigger one encounter. A battle starts when a drawn budget is spent and a
+ *  short grace has run out. Only the East step onto (2,2) spends the budget, at zone 0's 200 per
+ *  mille rate: the chance that n of them leave some of it is 0.8^n. 120 steps are 60 East steps,
+ *  and the grace costs at most 3: P(no encounter) = 0.8^57 ≈ 3e-6, about one hunt in 330,000. */
+const MAX_WALK_STEPS = 120;
 
 /** Per-step wait timeout (a 200ms step + network + margin). */
 const STEP_WAIT_MS = 8_000;
 
 /** shuttleDir: tile-aware direction for the (1,2)↔(2,2) shuttle.
- *  Only the East step onto (2,2) rolls an encounter. */
+ *  Only the East step onto (2,2) spends the encounter budget. */
 function shuttleDir(tile: Tile): string {
   if (tile.x === 1 && tile.y === 1) return 'South';
   if (tile.x === 1 && tile.y === 2) return 'East';
@@ -427,7 +429,9 @@ test.describe
     //       broken and (i) would refuse for the wrong reason (the exact text pins the reason).
     // -------------------------------------------------------------------------
     test('battle↔trade interlock 17.5f-2: a confirmed session side`s monster cannot enter a battle, an unconfirmed side`s can, and a monster in an ongoing battle cannot be offered', async () => {
-      test.setTimeout(240_000);
+      // 2 s a step for the hunt, where a step that lands takes under half a second, and 80 s for the
+      // rest. A hunt whose every step waits out STEP_WAIT_MS is not covered: it fails here.
+      test.setTimeout(MAX_WALK_STEPS * 2_000 + 80_000);
       await closeAll(pageA);
       await closeAll(pageB);
 

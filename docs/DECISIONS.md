@@ -3480,13 +3480,15 @@ test repeats its setup: np-a.9's held walk (the remote-walk test with a step eve
 up its held walk at most three times in all (at most two repeats), never its assertions. When a held
 walk's stream fails one of its stream checks (`PRECONDITION:` or `INCONCLUSIVE:`), the test repeats
 the setup only if a held step reached the server late: 200 ms or more after the tick that wrote the
-walker's Idle row, or with its lateness not measured from that tick (`≤50`, `?`). For the checks
-that name the gaps they fail on, only a late step on a tile of a named gap counts (a step is on the
-tile it moved onto). A step that missed two ticks is explained by a late step on the tile that ends
+walker's Idle row, or with its lateness not measured from that tick (`≤50`, `?`), or, for one gap
+named below, if the step off the start tile did. For the checks that name the gaps they fail on,
+only a late step on a tile of a named gap counts (a step is on the tile it moved onto). A step that missed two ticks is explained by a late step on the tile that ends
 any one of the named gaps. Two changes on consecutive ticks are explained only when every named gap
 has a late step on the tile that starts it or the tile that ends it (one step on a tile two gaps
-share serves both). For the checks that name no gap (the Idle-row count, the two median checks, the
-inconclusive check), a late step anywhere in the walk explains the failure. When a failed check is
+share serves both). The step off the start tile follows no step and is not dated, so the rule reads
+it from the watcher's frames: when the tile next to the start tile is first drawn Idle, the one gap
+that starts on it counts as explained, and the record names the tile. For the checks that name no
+gap (the Idle-row count, the two median checks, the inconclusive check), a late step anywhere in the walk explains the failure. When a failed check is
 explained, the test records it with the held steps, walks the walker back unheld and holds a new
 walk; when three held walks fail, it fails with a message that begins `SETUP:`. A failed check that
 no late step explains fails the test at once with a message that begins `STREAM:`, with the held
@@ -3495,11 +3497,10 @@ where the rule reads them still excuse a check, so a fault that coincides with t
 rule reads only the first check a stream fails, so a setup repeated for that check is not examined
 by the checks after it; a check broken on the watcher's side (a frame stall of about 100 ms or more)
 with every held step on time fails at once, a false red the rule accepts to catch a fault that
-leaves the server's dating on time; and the step off the start tile follows no step and is not
-dated, so two changes on consecutive ticks whose gap starts on the tile it moved onto fail at once
-when the step that ends the gap is on time, a false red of the same kind. The FIXTURE checks run on
-every held walk and every walk back; the drawing checks run once, on the first stream that meets
-every stream check. A failure of either fails the test at once. Each list goes to a table in the
+leaves the server's dating on time; and a watcher's frame stall that hides the Walking row on the
+tile next to the start tile makes it first drawn Idle, and so can excuse the gap after it. The
+FIXTURE checks run on every held walk and every walk back; the drawing checks run once, on the first
+stream that meets every stream check. A failure of either fails the test at once. Each list goes to a table in the
 run's step summary, complete and on a failing run too, and to one annotation per test. The listing
 changes no verdict: a green highest attempt still passes the job. Playwright `retries` is unset, so
 a rerun of failed jobs is the only second attempt of a test, and a report's `flaky` count stays a
@@ -3521,16 +3522,17 @@ then delays that path past the tick, a delay no player's client has. Repeating o
 one walk's runner delay on the release path, where the rule can see it, from failing a run, while
 the drawing is asserted once, so a product fault in what the watcher draws stays red, and every
 repeat stays visible beside the rerun-passed tests. Every recorded stream failure that no forced
-fault caused had a held step that reached the server 200 ms or more after its tick. In every
-recorded failure of a step missing two ticks the late step was on the tile that ended the failing
-gap: a late step lengthens the gap it ends, and cannot lengthen the gap after it. In the two CI
+fault caused had a held step that reached the server 200 ms or more after its tick, or a step off
+the start tile that was published a tick late. In every recorded failure of a step
+missing two ticks the late step was on the tile that ended the failing gap: a late step lengthens the gap it ends, and cannot lengthen the gap after it. In the two CI
 `STREAM:` failures of two changes on consecutive ticks that were studied, the late step was on the
 tile that started the gap, 200 ms after its tick, and the step that ended the gap was on time: a
 step that reaches the server just after a tick is published one tick late, and when its slot is over
 by then that tick writes its tile as an Idle row at once; the walker releases the next step on that
 row, and the two tiles reach the watcher one tick apart. Passing runs under load had late steps
-too, so a repeat needs a late step where the failed check looks: an intermittent server- or
-store-side fault with every held step on time fails at once rather than passing as runner noise.
+too, so a repeat needs a late step where the failed check looks. A late step off the start tile
+shows the same way, as an Idle first row on the tile it moved onto. An intermittent server- or
+store-side fault with every step on time fails at once rather than passing as runner noise.
 
 **Rules out.** Failing the `e2e` job for a test that passed on a rerun; a silent repeat of any
 assertion, or of a setup the job does not list; a flake entry that outlives its merged fix; a second
