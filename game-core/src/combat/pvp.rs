@@ -85,7 +85,7 @@ mod pvp_tests {
 //
 // a Pending battle_challenge whose age reaches
 // CHALLENGE_TTL_MS SHALL be considered stale (>= boundary, saturating
-// arithmetic — mirrors the is_offer_stale suite in trading/rules.rs).
+// arithmetic).
 //
 // these tests are VALUE-INVARIANT — they reference
 // CHALLENGE_TTL_MS by name and never assert its numeric value.  Retuning the

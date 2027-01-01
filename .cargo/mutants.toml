@@ -6,12 +6,6 @@
 #    `dy > 0` and `dy >= 0` are indistinguishable on the reachable domain.
 #    Line-pinned: drift resurfaces the mutant → nightly red → re-pin consciously.
 #
-# 3. TradeStatus::is_active (trading/types.rs:56:9): `replace TradeStatus::is_active
-#    -> bool with true` is equivalent. Both Pending and ConfirmedByCounterparty return
-#    true; terminal state is a DELETED ROW not an enum variant, so `is_active()` is
-#    correctly always true. No behavioral test can distinguish correct-always-true from
-#    mutation-always-true. Line-pinned.
-#
 # 4. RETIRED by slice EG3 (2026-08-05). The fourth entry
 #    (content.rs:624:5 load_evolution_paths -> Ok(vec![])) was CONTINGENTLY
 #    equivalent — only while content/evolution_paths/ was deliberately empty.
@@ -118,7 +112,6 @@ exclude_re = [
     "tiled_import\\.rs:\\d+:30: replace \\+= with -= in Parser<'a>::parse_array",
     "tiled_import\\.rs:(66:22|190:22|196:26|206:26): replace \\+= with \\*= in Parser<'a>::(skip_whitespace|parse_number)",
     "npc/rules\\.rs:61:15: replace > with >= in toward_home",
-    "trading/types\\.rs:56:9: replace TradeStatus::is_active -> bool with true",
     "tactics/movement\\.rs:\\d+:60: replace < with > in dijkstra",
     "tactics/queue\\.rs:\\d+:25: replace < with <= in TacticalBattle::cancel_queue",
     "taming\\.rs:\\d+:27: replace == with != in grant_bait",

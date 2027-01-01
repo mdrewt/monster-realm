@@ -50,7 +50,6 @@ mod summary_reaper;
 mod tactics;
 mod tactics_settle;
 mod taming;
-mod trading;
 mod trading_session;
 mod world_binding;
 
@@ -72,6 +71,10 @@ mod privacy_enforcement_tests;
 #[cfg(test)]
 #[path = "lifecycle_tests.rs"]
 mod lifecycle_tests;
+
+#[cfg(test)]
+#[path = "trading_tests.rs"]
+mod trading_tests;
 
 // --- Crate-wide constants ---------------------------------------------------
 pub(crate) const ZONE_0: u32 = 0;
@@ -250,7 +253,7 @@ pub fn on_connect(ctx: &ReducerContext) -> Result<(), String> {
 }
 
 /// Force-resolve every live interaction for `identity` — the tactical resolver
-/// first, then trade offers, trade sessions, PvP battles, legacy wild battles
+/// first, then trade sessions, PvP battles, legacy wild battles
 /// and challenges.
 /// Shared by BOTH `on_disconnect` and the erase sweep (`accounts::erase_all`,
 /// which the deletion cascade and a character owner's unbind run), so a resolver
@@ -263,7 +266,7 @@ pub fn on_connect(ctx: &ReducerContext) -> Result<(), String> {
 /// list silently drops the wild-battle resolve (no reaper covers wild rows)
 /// and soft-locks the abandoned battle forever. Performs no row write itself;
 /// each callee owns its own tables' writes. Call order notes, unchanged from
-/// the original body: trade offers and trade sessions end before any
+/// the original body: trade sessions end before any
 /// player-row deletion so the lookups still resolve identity (no assets move —
 /// never physically escrowed); the PvP forfeit and the
 /// wild resolve both need identity lookups in write_back to resolve; the
@@ -271,7 +274,6 @@ pub fn on_connect(ctx: &ReducerContext) -> Result<(), String> {
 /// classes).
 pub(crate) fn resolve_all_live_interactions(ctx: &ReducerContext, identity: Identity) {
     tactics::resolve_tactical_on_disconnect(ctx, identity);
-    trading::cancel_trades_on_disconnect(ctx, identity);
     trading_session::delete_sessions_of(ctx, identity);
     pvp::forfeit_on_disconnect(ctx, identity);
     battle::resolve_wild_battle_on_disconnect(ctx, identity);

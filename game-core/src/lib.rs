@@ -106,11 +106,10 @@ pub use taming::{
     RECRUIT_BASE_RATE,
 };
 pub use trading::{
-    authorize_confirm, authorize_respond, build_swap_plan, check_currency_headroom, check_headroom,
-    check_item_headroom, is_offer_stale, make_monster_card, validate_proposal, ApplyStep,
-    CurrencyTransfer, ItemStack, ItemTransfer, LiveMonsterOwner, MonsterCard, MonsterTransfer,
-    ProposalSide, SwapPlan, TradeError, TradeItem, TradeSide, TradeStatus, MAX_ITEM_STACK,
-    MAX_TRADE_MONSTERS_PER_SIDE, TRADE_OFFER_TTL_MS,
+    build_swap_plan, check_currency_headroom, check_headroom, check_item_headroom,
+    make_monster_card, validate_proposal, ApplyStep, CurrencyTransfer, ItemStack, ItemTransfer,
+    LiveMonsterOwner, MonsterCard, MonsterTransfer, ProposalSide, SwapPlan, TradeError, TradeItem,
+    TradeSide, MAX_ITEM_STACK, MAX_TRADE_MONSTERS_PER_SIDE,
 };
 pub use types::{
     ActionState, CharacterState, Direction, EncounterKind, Millis, MoveEventKind, MoveInput,
@@ -131,12 +130,12 @@ pub use world::{
 /// records the new number's entry (`client/src/net/wireContract.test.ts` fails the client test run
 /// until both are done). The module records it in `module_info.protocol`, and `client-wasm`
 /// exports it as `protocol_version()`.
-pub const PROTOCOL_VERSION: u32 = 18;
+pub const PROTOCOL_VERSION: u32 = 19;
 /// The oldest client protocol a server of this build still speaks to, recorded in
 /// `module_info.min_client_protocol`; `client-wasm` exports it as `min_client_protocol()`. It
 /// rises above every entry of `client/src/net/wireContract.json` that the current bindings break
 /// (the wire-contract test names them), and only then, and it never exceeds [`PROTOCOL_VERSION`].
-pub const MIN_CLIENT_PROTOCOL: u32 = 18;
+pub const MIN_CLIENT_PROTOCOL: u32 = 19;
 /// The version of the content compiled into this build: the RON under `game-core/content/`. It
 /// rises with every edit there (`evals/content-version.eval.mjs` fails until it does). The server
 /// module reseeds its content tables when the stored `config.content_version` differs from it and

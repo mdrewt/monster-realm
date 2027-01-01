@@ -673,20 +673,20 @@ pub(crate) fn should_reject_for_deletion(account: &Account) -> bool {
 
 /// The stamp-aware refinement of the gate: true
 /// when a deletion-gated account must be refused a commitment that was OPENED
-/// at `opened_at_ms` — a trade offer created at that instant, judged for the
-/// accepting counterparty. PRV1-10 keeps commitments that PREDATE the deletion
-/// request completable, so a mid-grace row refuses only offers stamped at or
-/// after its own request. Inclusive on purpose: both stamps come from the same
-/// ms-floored transaction clock, so an offer created IN the request millisecond
-/// does not predate it, and the attack this closes is "request deletion, then
-/// have a confederate propose immediately".
+/// at `opened_at_ms` — a trade session or a battle opened at that instant, judged
+/// for the player who would complete it. PRV1-10 keeps commitments that PREDATE
+/// the deletion request completable, so a mid-grace row refuses only commitments
+/// stamped at or after its own request. Inclusive on purpose: both stamps come
+/// from the same ms-floored transaction clock, so a commitment opened IN the
+/// request millisecond does not predate it, and the attack this closes is
+/// "request deletion, then have a confederate open a trade immediately".
 ///
 /// Composed DIRECTLY over the two SSOT halves, never re-derived: the mid-grace
 /// arm delegates to `should_reject_for_deletion` (a third disjunct added there
 /// widens this consumer with it), and the terminal marker is tested
 /// FIRST and OUTSIDE the stamp comparison, because an already-erased account is
-/// refused every commitment however old — the cascade has emptied it, sweeping
-/// both offer columns in the same transaction that stamps the marker, so this
+/// refused every commitment however old — the cascade has emptied it, deleting
+/// its sessions in both roles in the same transaction that stamps the marker, so this
 /// clause is unreachable in production and kept as the stated contract. Unlike
 /// `reaper_should_run_cascade`, which is defined DIRECTLY so the gate can never
 /// widen what the reaper erases, this consumer WANTS to widen with the gate —
@@ -802,25 +802,25 @@ pub(crate) fn plan_deletion_rearms(
         .collect()
 }
 
-/// Which of the caller's live INCOMING trade offers must
+/// Which of the caller's live INCOMING trade sessions must
 /// be declined when a pending deletion is cancelled — given the row as it
-/// stands BEFORE the cancel writes it, and the offers as `(trade_id,
-/// created_at_ms)` pairs, the ids of every offer the stamp gate refuses
+/// stands BEFORE the cancel writes it, and the sessions as `(session_id,
+/// created_at_ms)` pairs, the ids of every session the stamp gate refuses
 /// for that row, in input order. Composed DIRECTLY over
 /// `opened_commitment_is_refused`: the inclusive boundary, the terminal arm and
 /// the fail-closed missing-stamp arm are all inherited, so on the illegal
-/// stamp-less `PendingDeletion` shape every incoming offer is swept, and on an
+/// stamp-less `PendingDeletion` shape every incoming session is swept, and on an
 /// `Active` row nothing is. Judged after the row has flipped to `Active` it
 /// would sweep nothing — which is why the call site reads `&account` before
 /// `cancelled_deletion(account)` moves it. Mirrors the `plan_deletion_rearms`
-/// pure-planner shape; the ctx halves live in `trading`
-/// (`open_offers_addressed_to` / `decline_offers`) because only that module
-/// reads and writes `trade_offer`.
-pub(crate) fn plan_declines_at_cancel(account: &Account, offers: &[(u64, i64)]) -> Vec<u64> {
-    offers
+/// pure-planner shape; the ctx halves live in `trading_session`
+/// (`open_sessions_addressed_to` / `decline_sessions`) because only that module
+/// reads and writes `trade_session`.
+pub(crate) fn plan_declines_at_cancel(account: &Account, sessions: &[(u64, i64)]) -> Vec<u64> {
+    sessions
         .iter()
         .filter(|(_, opened_at_ms)| opened_commitment_is_refused(account, *opened_at_ms))
-        .map(|(trade_id, _)| *trade_id)
+        .map(|(session_id, _)| *session_id)
         .collect()
 }
 
@@ -889,11 +889,10 @@ pub(crate) fn owns_character(ctx: &ReducerContext, identity: Identity) -> bool {
     ctx.db.player().identity().find(identity).is_some() || account_has_game_data(ctx, identity)
 }
 
-/// Whether `identity` is in a battle or a trade: an ongoing battle in either role, a trade
-/// offer in either role, or a trade session.
+/// Whether `identity` is in a battle or a trade: an ongoing battle in either role, or a
+/// trade session in either role.
 pub(crate) fn in_battle_or_trade(ctx: &ReducerContext, identity: Identity) -> bool {
     is_in_ongoing_battle(ctx, identity)
-        || crate::guards::offers_of(ctx, identity).next().is_some()
         || crate::guards::sessions_of(ctx, identity).next().is_some()
 }
 
@@ -993,7 +992,6 @@ pub(crate) fn erase_all(ctx: &ReducerContext, identity: Identity) -> usize {
     crate::onboarding::erase_handle(ctx, identity);
     crate::economy::erase_wallet(ctx, identity);
     crate::playtest::erase_playtest_events(ctx, identity);
-    crate::trading::erase_trade_offers(ctx, identity);
     crate::trading_session::delete_sessions_of(ctx, identity);
     crate::pvp::erase_pvp_rows(ctx, identity);
     let export_chunks = crate::privacy::purge_export_bundles(ctx, identity);
@@ -1475,15 +1473,11 @@ pub fn cancel_account_deletion(ctx: &ReducerContext) -> Result<(), String> {
     if !needs_cancel_write(account.status) {
         return Ok(());
     }
-    // Decline every incoming offer the stamp gate
+    // Decline every incoming session the stamp gate
     // refused for THIS pre-cancel row — the confederate's post-request
-    // proposals — so the cancel cannot launder them into an accept.
+    // sessions — so the cancel cannot launder them into a confirm.
     // and before the status write, because `account` is moved into the
     // constructor below and a row judged after the flip refuses nothing.
-    crate::trading::decline_offers(
-        ctx,
-        &plan_declines_at_cancel(&account, &crate::trading::open_offers_addressed_to(ctx, me)),
-    );
     crate::trading_session::decline_sessions(
         ctx,
         &plan_declines_at_cancel(

@@ -64,7 +64,7 @@ pub fn evolve(ctx: &ReducerContext, monster_id: u64, to_species: u32) -> Result<
             .chain(ctx.db.battle().opponent_identity().filter(m.owner_identity)),
         monster_id,
     )?;
-    // Trade escrow guard: monster in an active offer cannot be evolved.
+    // Trade escrow guard: a monster on a confirmed trade session side cannot be evolved.
     reject_if_monster_locked(ctx, m.owner_identity, monster_id)?;
 
     // The ONE targeted row, keyed on BOTH endpoints. R1 guarantees at

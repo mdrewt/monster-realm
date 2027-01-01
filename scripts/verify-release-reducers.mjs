@@ -147,7 +147,6 @@ export const ALLOWED_SCHEDULES = {
   movement_tick_schedule: 'movement_tick',
   mr_heartbeat_schedule: 'mr_heartbeat',
   battle_challenge_reaper_schedule: 'battle_challenge_reaper',
-  trade_offer_reaper_schedule: 'trade_offer_reaper',
   recheck_schedule: 'recheck_account',
   host_check_schedule: 'host_account_check',
 };

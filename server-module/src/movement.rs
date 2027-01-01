@@ -831,8 +831,8 @@ fn accrue_walk_quality_time(ctx: &ReducerContext) {
     let Some(party_ids) = lead_party_ids(ctx, ctx.sender()) else {
         return;
     };
-    // Trade escrow: a party monster a trade holds (an active offer, or a
-    // session side its owner has confirmed) stays in the party until the
+    // Trade escrow: a party monster a trade holds (on a session side its
+    // owner has confirmed) stays in the party until the
     // trade ends, so without this it would keep accruing Quality Time and
     // could AUTO-EVOLVE under the trade. care, train and evolve refuse a
     // held monster (`reject_if_monster_locked`).

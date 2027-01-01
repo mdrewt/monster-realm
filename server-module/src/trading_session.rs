@@ -15,16 +15,15 @@
 
 use crate::economy::{grant_currency, spend_currency, wallet_balance};
 use crate::guards::{
-    characters_in_interact_range, either_tile_is_early, escrowed_currency_amount,
-    escrowed_item_qty, is_in_ongoing_battle, json_escape, log_reject, offers_of,
-    reject_if_in_battle, reject_if_monster_in_trade, session_lists_monster,
-    session_locked_currency, session_locked_item_qty, sessions_of, ERR_MOVING,
+    characters_in_interact_range, either_tile_is_early, is_in_ongoing_battle, json_escape,
+    log_reject, reject_if_in_battle, session_lists_monster, session_locked_currency,
+    session_locked_item_qty, sessions_of, ERR_MOVING,
 };
 use crate::inventory::{consume_n, grant_item, item_count};
 use crate::marshal::{now_ms, pub_from_monster};
 use crate::schema::{
     battle, inventory, item_row, monster, monster_pub, player, trade_session,
-    trade_session_snapshot, Battle, Monster, TradeOffer, TradeSession, TradeSessionSnapshot,
+    trade_session_snapshot, Battle, Monster, TradeSession, TradeSessionSnapshot,
 };
 use game_core::raising::rules::{reset_bond_on_trade, TrainerBond};
 use game_core::trading::{
@@ -879,18 +878,17 @@ impl SideLive {
     }
 }
 
-/// Read `who`'s side of session `session_id` for `offer`. `who`'s legacy
-/// offers, other sessions and battles are each collected once, so the work is
-/// bounded by those rows plus the offer's length. Locks and the
-/// already-in-a-trade fact count every trade of `who` EXCEPT this session:
-/// its own confirmed side must not count against itself.
+/// Read `who`'s side of session `session_id` for `offer`. `who`'s other
+/// sessions and battles are each collected once, so the work is bounded by
+/// those rows plus the offer's length. Locks and the already-in-a-trade fact
+/// count every session of `who` EXCEPT this one: its own confirmed side must
+/// not count against itself.
 fn read_side(
     ctx: &ReducerContext,
     who: Identity,
     session_id: u64,
     offer: &TradeSessionOffer,
 ) -> SideLive {
-    let legacy: Vec<TradeOffer> = offers_of(ctx, who).collect();
     let others: Vec<TradeSession> = sessions_of(ctx, who)
         .filter(|s| s.session_id != session_id)
         .collect();
@@ -913,8 +911,7 @@ fn read_side(
             monster_id: m.monster_id,
             party_slot: m.party_slot,
             current_hp: m.current_hp,
-            in_other_trade: reject_if_monster_in_trade(legacy.iter(), m.monster_id).is_err()
-                || session_lists_monster(others.iter(), m.monster_id),
+            in_other_trade: session_lists_monster(others.iter(), m.monster_id),
             in_battle: reject_if_in_battle(battles.iter(), m.monster_id).is_err(),
         })
         .collect();
@@ -939,8 +936,7 @@ fn read_side(
         .iter()
         .map(|item| ItemStack {
             item_id: item.item_id,
-            current_count: escrowed_item_qty(legacy.iter(), who, item.item_id)
-                .saturating_add(session_locked_item_qty(others.iter(), who, item.item_id)),
+            current_count: session_locked_item_qty(others.iter(), who, item.item_id),
         })
         .collect();
     SideLive {
@@ -949,8 +945,7 @@ fn read_side(
         stacks,
         locked_stacks,
         balance: wallet_balance(ctx, who),
-        locked_currency: escrowed_currency_amount(legacy.iter(), who)
-            .saturating_add(session_locked_currency(others.iter(), who)),
+        locked_currency: session_locked_currency(others.iter(), who),
         owned_monster_count: ctx.db.monster().owner_identity().filter(who).count(),
         owned,
     }
