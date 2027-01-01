@@ -1270,3 +1270,82 @@ describe('controlsScreen — the Pad column', () => {
     });
   });
 });
+
+/** One state of the page, reached by real presses. */
+interface PageCase {
+  readonly name: string;
+  readonly from: ControlsState;
+  /** What waits over the rows: nothing, a capture, or the Reset all prompt on an answer. */
+  readonly over: 'nothing' | 'capture' | 'yes' | 'no';
+  /** The buttons the state has a use for. */
+  readonly uses: readonly VButton[];
+}
+
+/** The rows of each tab, a key and a pad capture, and the Reset all prompt on No and on Yes. */
+function pageCases(): readonly PageCase[] {
+  const rows: readonly VButton[] = ['Up', 'Down', 'LB', 'RB', 'A', 'B', 'Start', 'Select'];
+  const cells: readonly VButton[] = [...rows, 'Left', 'Right'];
+  const answers: readonly VButton[] = ['Up', 'Down', 'A', 'B', 'Start'];
+  const prompt = walk(walkTo('buttons', 'reset'), ['A']);
+  const cases: readonly PageCase[] = [
+    { name: 'Buttons', from: walkTo('buttons', 'A_1'), over: 'nothing', uses: cells },
+    { name: 'Shortcuts', from: walkTo('shortcuts', 'I_clear'), over: 'nothing', uses: cells },
+    { name: 'Display', from: walkTo('display', 'large'), over: 'nothing', uses: rows },
+    {
+      name: 'a key capture',
+      from: walk(walkTo('buttons', 'A_0'), ['A']),
+      over: 'capture',
+      uses: ['B', 'Start'],
+    },
+    {
+      name: 'a pad capture',
+      from: walk(walkTo('shortcuts', 'I_pad'), ['A']),
+      over: 'capture',
+      uses: ['B', 'Start'],
+    },
+    { name: 'the prompt on No', from: prompt, over: 'no', uses: answers },
+    { name: 'the prompt on Yes', from: walk(prompt, ['Up']), over: 'yes', uses: answers },
+  ];
+  for (const { name, from, over } of cases) {
+    const shown = from.capturing === null ? (from.confirm?.item ?? 'nothing') : 'capture';
+    expect(shown, `fixture: ${name}`).toBe(over);
+  }
+  return cases;
+}
+
+describe('controlsScreen — held and unused buttons in every state', () => {
+  it('a held Start, Select or B is swallowed and leaves the page, a capture and the Reset all prompt as they were, where a fresh Start leaves and a fresh B goes back one step [rb-186 C1.3]', () => {
+    for (const { name, from, over } of pageCases()) {
+      for (const button of ['Start', 'Select', 'B'] as const) {
+        const held = press(from, rep(button));
+        expect(held.result, `${name}: a held ${button}`).toBe('consumed');
+        expect(held.state, `${name}: a held ${button} changes nothing`).toEqual(from);
+      }
+      const onRows = over === 'nothing';
+      expect(press(from, 'Start').result, `${name}: Start`).toEqual(POP_TO_BASE);
+      expect(press(from, 'Select').result, `${name}: Select`).toEqual(
+        onRows ? TOGGLE_HELP : 'consumed',
+      );
+      const b = press(from, 'B');
+      expect(b.result, `${name}: B`).toEqual(onRows ? POP : 'consumed');
+      expect(b.state, `${name}: B closes what waits over the rows`).toEqual({
+        ...from,
+        capturing: null,
+        confirm: null,
+      });
+    }
+  });
+
+  it('a button the state has no use for changes nothing, fresh or held: X and Y on the rows are left to the browser page, every other one is swallowed [rb-186 C1.3]', () => {
+    for (const { name, from, over, uses } of pageCases()) {
+      for (const button of VBUTTONS.filter((b) => !uses.includes(b))) {
+        const toPage = over === 'nothing' && (button === 'X' || button === 'Y');
+        for (const input of [button, rep(button)]) {
+          const step = press(from, input);
+          expect(step.result, `${name}: ${label(input)}`).toBe(toPage ? 'unhandled' : 'consumed');
+          expect(step.state, `${name}: ${label(input)} changes nothing`).toEqual(from);
+        }
+      }
+    }
+  });
+});

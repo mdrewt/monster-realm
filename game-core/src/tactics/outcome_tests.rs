@@ -8,7 +8,7 @@
 //! (0) and `splitmix64(0x1_8B9E_F457)` = `tick_seed(0xDEAD_BEEF, 0x1234_5678, 0x9ABC_DEF0)` (0).
 //! Test names end in the criterion tag `_bt2_<k>`.
 
-use crate::combat::types::BattleOutcome;
+use crate::combat::types::{BattleOutcome, StatusEffect};
 use crate::monster::types::Affinity;
 
 use super::geometry::{FfFilter, Side};
@@ -385,6 +385,58 @@ fn a_double_wipe_by_surge_is_adjudicated_from_the_pre_upkeep_snapshot_bt2_9() {
     );
     assert_eq!(st.round, 9);
     assert_eq!(st.outcome, BattleOutcome::SideBWins);
+}
+
+/// A double wipe by status damage, in the last round before the Surge, is adjudicated from the
+/// PRE-upkeep snapshot: 1/200 (0 %) loses to 1/20 (5 %) by HP percent, for either side, although
+/// the loser has dealt more attack damage (which decides on a post-tick 0/0 against 0/0). A is
+/// poisoned (max/8) and B burned (max/16); the faster B ticks first, the KOs follow the units
+/// order, and the round does not advance.
+/// Kills: the snapshot taken after the status ticks; the upkeep continuing past the battle end.
+#[test]
+fn a_double_wipe_by_status_damage_is_judged_on_the_hp_before_it_rb186_c1_5() {
+    let cases = [
+        ([200, 20], [25, 1], [7, 0], BattleOutcome::SideBWins),
+        ([20, 200], [2, 12], [0, 7], BattleOutcome::SideAWins),
+    ];
+    for ([a, b], [poison, burn], dealt, outcome) in cases {
+        let mut st = state(
+            BattleKind::Pvp,
+            23,
+            vec![
+                unit(1, Side::A, 0, c(0, 0), water(a, CHIP_DEF, 40, vec![]), 1),
+                unit(2, Side::B, 0, c(6, 6), water(b, CHIP_DEF, 50, vec![]), 1),
+            ],
+        );
+        st.unit_mut(1).expect("unit 1").status = Some(StatusEffect::Poison);
+        st.unit_mut(2).expect("unit 2").status = Some(StatusEffect::Burn);
+        let round = design().surge_start_round - 1;
+        st.round = round;
+        st.attack_damage_dealt = dealt;
+        assert_eq!(
+            run_upkeep(&mut st, &design()),
+            vec![
+                TacticalEvent::StatusTick {
+                    unit: 2,
+                    status: StatusEffect::Burn,
+                    amount: burn
+                },
+                TacticalEvent::StatusTick {
+                    unit: 1,
+                    status: StatusEffect::Poison,
+                    amount: poison
+                },
+                TacticalEvent::Ko { unit: 1 },
+                TacticalEvent::Ko { unit: 2 },
+                TacticalEvent::BattleEnd {
+                    outcome,
+                    how: BattleEndHow::Adjudicated(Adjudication::HpPercent)
+                },
+            ]
+        );
+        assert_eq!(st.round, round);
+        assert_eq!(st.outcome, outcome);
+    }
 }
 
 // ===========================================================================

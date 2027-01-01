@@ -71,7 +71,7 @@ import {
   party_slot_none,
 } from '../../../../client-wasm/pkg/client_wasm.js';
 import { DEFAULT_BINDINGS } from '../../input/bindings';
-import type { VButton } from '../../input/buttons';
+import { VBUTTONS, type VButton } from '../../input/buttons';
 import type {
   AffinityName,
   EssenceByAffinity,
@@ -3025,5 +3025,117 @@ describe('monstersScreen uif-7: one sheet at a time (UIF7.3) and the Summary pag
     // The list is live: A on the new tab's cursor opens ITS sheet.
     const toParty = press(vm, stoSummary, 'RB').state;
     expect(press(vm, toParty, 'A').state.phase).toEqual(sheetPhase(11n, 'summary'));
+  });
+});
+
+/** One phase of the frame, reached by real presses. */
+interface PhaseCase {
+  readonly from: MonstersScreenState;
+  readonly phase: MonstersScreenState['phase'];
+  /** The phase B steps back to; null: B pops the frame. */
+  readonly back: MonstersScreenState['phase'] | null;
+  readonly select: ScreenResult;
+  /** The buttons the phase has a use for. */
+  readonly uses: readonly VButton[];
+}
+
+/** Every phase, on Kip (11), over a view model with food and two evolution choices. */
+function phaseCases(vm: MonstersVm): readonly PhaseCase[] {
+  const rows: readonly VButton[] = ['Up', 'Down', 'A', 'B', 'Start', 'Select'];
+  const cases: readonly PhaseCase[] = [
+    {
+      from: swallowed(vm, monstersScreen.init(vm), ['RB']),
+      phase: { kind: 'list' },
+      back: null,
+      select: TOGGLE_HELP,
+      uses: [...rows, 'Left', 'Right', 'LB', 'RB', 'X'],
+    },
+    {
+      from: kipOn(vm, 'care'),
+      phase: sheetPhase(11n, 'care'),
+      back: { kind: 'list' },
+      select: TOGGLE_HELP,
+      uses: rows,
+    },
+    {
+      from: swallowed(vm, kipOn(vm, 'summary'), ['A']),
+      phase: { kind: 'summary', monsterId: 11n },
+      back: sheetPhase(11n, 'summary'),
+      select: TOGGLE_HELP,
+      uses: ['A', 'B', 'LB', 'RB', 'Start', 'Select'],
+    },
+    {
+      from: swallowed(vm, kipOn(vm, 'nickname'), ['A']),
+      phase: { kind: 'nickname', monsterId: 11n, edit: 1 },
+      back: sheetPhase(11n, 'nickname'),
+      select: 'consumed',
+      uses: ['A', 'B', 'Start'],
+    },
+    {
+      from: swallowed(vm, kipOn(vm, 'feed'), ['A']),
+      phase: feedPhase(11n, String(BAIT)),
+      back: sheetPhase(11n, 'feed'),
+      select: TOGGLE_HELP,
+      uses: rows,
+    },
+    {
+      from: swallowed(vm, kipOn(vm, 'evolve'), ['A']),
+      phase: evolvePhase(11n, '20'),
+      back: sheetPhase(11n, 'evolve'),
+      select: TOGGLE_HELP,
+      uses: rows,
+    },
+    {
+      from: swallowed(vm, kipOn(vm, 'evolve'), ['A', 'A']),
+      phase: confirmPhase(11n, '20', false),
+      back: evolvePhase(11n, '20'),
+      select: TOGGLE_HELP,
+      uses: rows,
+    },
+  ];
+  for (const { from, phase } of cases) {
+    expect(from.phase, `fixture: the ${phase.kind} phase`).toEqual(phase);
+  }
+  return cases;
+}
+
+describe('monstersScreen — held and unused buttons in every phase', () => {
+  const vm = vmOf(world({ inventory: FOODS3, paths: TWO_MET }));
+
+  it('a held Start, Select or B answers as a fresh one in every phase: Start pops to the base, Select toggles help (the nickname row swallows it), B goes back one step [rb-186 C1.3]', () => {
+    for (const { from, phase, back, select } of phaseCases(vm)) {
+      for (const input of ['Start', rep('Start'), 'Select', rep('Select')] as const) {
+        const { button } = asInput(input);
+        const step = press(vm, from, input);
+        expect(step.result, `${phase.kind}: ${label(input)}`).toEqual(
+          button === 'Start' ? POP_TO_BASE : select,
+        );
+        expect(step.state, `${phase.kind}: ${label(input)} changes nothing`).toBe(from);
+      }
+      for (const input of ['B', rep('B')] as const) {
+        const step = press(vm, from, input);
+        expect(step.result, `${phase.kind}: ${label(input)}`).toEqual(
+          back === null ? POP : 'consumed',
+        );
+        expect(step.state.phase, `${phase.kind}: ${label(input)} steps back`).toEqual(
+          back ?? phase,
+        );
+        expect(step.state.nav, `${phase.kind}: ${label(input)} keeps the cursor`).toEqual(from.nav);
+      }
+    }
+  });
+
+  it('a button the phase has no use for changes nothing, fresh or held: the list leaves it to the page, every other phase swallows it [rb-186 C1.3]', () => {
+    for (const { from, phase, uses } of phaseCases(vm)) {
+      for (const button of VBUTTONS.filter((b) => !uses.includes(b))) {
+        for (const input of [button, rep(button)]) {
+          const step = press(vm, from, input);
+          expect(step.result, `${phase.kind}: ${label(input)}`).toBe(
+            phase.kind === 'list' ? 'unhandled' : 'consumed',
+          );
+          expect(step.state, `${phase.kind}: ${label(input)} changes nothing`).toBe(from);
+        }
+      }
+    }
   });
 });

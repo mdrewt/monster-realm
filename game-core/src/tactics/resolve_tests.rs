@@ -1532,6 +1532,60 @@ fn an_applied_status_is_the_carried_m14_status_bt2_5() {
     }
 }
 
+/// For every `StatusKind`, a hit that applies the status its target already has lands (1 HP
+/// removed), announces nothing but the hit, and leaves that status as it was: Sleep keeps its 1
+/// or 2 turns left.
+/// Kills: the same kind applied again (a `StatusApplied` for any kind, Sleep back at 3 turns).
+#[test]
+fn a_hit_leaves_the_status_its_target_already_has_as_it_was_rb186_c1_6() {
+    let cases = [
+        (StatusKind::Poison, StatusEffect::Poison),
+        (StatusKind::Burn, StatusEffect::Burn),
+        (StatusKind::Paralysis, StatusEffect::Paralysis),
+        (
+            StatusKind::Sleep,
+            StatusEffect::Sleep { turns_remaining: 1 },
+        ),
+        (
+            StatusKind::Sleep,
+            StatusEffect::Sleep { turns_remaining: 2 },
+        ),
+        (StatusKind::Freeze, StatusEffect::Freeze),
+    ];
+    for (kind, prior) in cases {
+        let skill = SkillTactics {
+            applies_status: Some(kind),
+            ..light(10, Affinity::Fire, melee())
+        };
+        let (status, events) = status_after(
+            skill,
+            water(100, CHIP_DEF, 40, vec![]),
+            100,
+            Some(prior),
+            true,
+            &chart(),
+        );
+        assert_eq!(status, Some(prior), "{kind:?} onto {prior:?}");
+        assert_eq!(
+            events,
+            vec![TacticalEvent::Executed {
+                attacker: 1,
+                skill_id: 10,
+                results: vec![TargetResult {
+                    unit: 2,
+                    hit: true,
+                    damage: 1,
+                    effectiveness: NVE,
+                    flank: false,
+                    guard: false,
+                    ko: false,
+                }],
+            }],
+            "{kind:?} onto {prior:?}"
+        );
+    }
+}
+
 // ===========================================================================
 // BT2.1 — the TurnStart refresh
 // ===========================================================================

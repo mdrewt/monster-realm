@@ -4361,3 +4361,19 @@ describe('battle policy: which deadline the countdown follows (bt-15, BT15.1)', 
     }
   });
 });
+
+describe('context stack: the Social frame and the deferred open', () => {
+  it('an open Social frame blocks a player open, alone and above or below a closing dialogue, and the dialogue alone does not [rb-186 C1.4]', () => {
+    const social = screen(SOCIAL_FRAME);
+    const dialogue = screen('dialogueView');
+    const rows: ReadonlyArray<readonly [string, Stack, boolean]> = [
+      ['Social alone', stackOf(WORLD, social), true],
+      ['Social above the dialogue', stackOf(WORLD, dialogue, social), true],
+      ['Social below the dialogue', stackOf(WORLD, social, dialogue), true],
+      ['the dialogue alone', stackOf(WORLD, dialogue), false],
+    ];
+    for (const [name, stack, blocks] of rows) {
+      expect(blocksPlayerOpen(deepFrozen(stack)), name).toBe(blocks);
+    }
+  });
+});
