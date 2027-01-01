@@ -468,12 +468,7 @@ jobs:
           VITE_STDB_URI: ws://127.0.0.1:3000
           VITE_STDB_DB: monster-realm
           MR_DEV_MODULE_WASM: ${{ github.workspace }}/target/wasm32-unknown-unknown/release/monster_realm_module.wasm
-        run: |
-          if [ "${{ matrix.shard }}" = 1 ]; then
-            just e2e e2e/remote-walk.spec.ts --project=default --repeat-each=40 -g "'with a step every other tick'"
-          else
-            just e2e --shard=${{ matrix.shard }}/${{ strategy.job-total }}
-          fi
+        run: just e2e --shard=${{ matrix.shard }}/${{ strategy.job-total }}
       # The whole suite's test list, for the `e2e` job to compare the shards' union against.
       # Taken here because this runner already has everything the spec files import.
       - name: List the whole suite
