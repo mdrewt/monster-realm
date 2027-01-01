@@ -867,16 +867,9 @@ fn essence_columns(m: &Monster) -> [u32; 8] {
 /// other roles `None` per validation rule R9).
 fn essence_item(affinity: Affinity, amount: u32) -> game_core::ItemDef {
     game_core::ItemDef {
-        id: 4,
-        name: "Tidewell Shard".to_string(),
-        description: "A crystalized shard humming with essence.".to_string(),
-        recruit_bonus: 0,
-        train_stat: None,
-        train_amount: 0,
-        sell_price: 200,
-        cure_status: None,
         essence_affinity: Some(affinity),
         essence_amount: amount,
+        ..game_core::fixtures::item(4)
     }
 }
 
@@ -884,16 +877,10 @@ fn essence_item(affinity: Affinity, amount: u32) -> game_core::ItemDef {
 /// essence (`essence_affinity: None`). The EG2-10 wrong-item fixture.
 fn training_food_item() -> game_core::ItemDef {
     game_core::ItemDef {
-        id: 2,
-        name: "Protein Cube".to_string(),
-        description: "Focus-training food.".to_string(),
-        recruit_bonus: 0,
         train_stat: Some(StatKind::Attack),
         train_amount: 64,
-        sell_price: 40,
-        cure_status: None,
         essence_affinity: None,
-        essence_amount: 0,
+        ..game_core::fixtures::item(2)
     }
 }
 

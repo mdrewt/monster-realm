@@ -81,11 +81,13 @@ treats clippy warnings as errors. Arithmetic is integer-only; the release and be
 profiles keep overflow checks on. The `spacetimedb` Cargo feature adds the `SpacetimeType`
 derives the server needs; the client builds without it.
 
-A test builds a skill with `fixtures::skill(id, affinity, power, accuracy)`
-(`game-core/src/fixtures.rs`) and writes any other field it depends on over it with
-struct-update syntax. The module is compiled for `game-core`'s own unit tests and under the
-`fixtures` Cargo feature. Of the manifests, only `server-module`'s turns the feature on, in its
-`[dev-dependencies]`, so no module or client build contains it.
+A test builds a content row with a function of `game-core/src/fixtures.rs`:
+`fixtures::skill(id, affinity, power, accuracy)`, `fixtures::species(id, affinity, base_stats)`,
+`fixtures::item(id)` or `fixtures::encounter_table(zone_id, rates, entries)`. It writes any other
+field it depends on over the row with struct-update syntax. The module is compiled for
+`game-core`'s own unit tests and under the `fixtures` Cargo feature. Of the manifests, only
+`server-module`'s turns the feature on, in its `[dev-dependencies]`, so no module or client build
+contains it.
 
 Damage is `combat::damage::calc_damage`, with `u64` intermediates and a `u16` result:
 `base = (2·level/5 + 2)·power·attack/defense/50 + 2`, then STAB ×3/2, type

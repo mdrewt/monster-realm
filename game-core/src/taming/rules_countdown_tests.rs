@@ -2,6 +2,7 @@
 //! stop the client predicts over its pending inputs.
 
 use crate::content::{load_encounters, load_zone_maps, WarpDef, ZoneMapDef};
+use crate::fixtures;
 use crate::monster::types::Level;
 use crate::taming::rules::{
     draw_budget, encounter_cost, encounter_step_cost, predicted_stop, stop_bound, stop_owed,
@@ -873,16 +874,12 @@ fn fixture_maps() -> ZoneTileMaps {
 
 fn fixture_tables() -> Vec<EncounterTable> {
     vec![
-        EncounterTable {
-            zone_id: ZONE_A,
-            rates: grass_rate(200),
-            entries: vec![entry(1, 3, 8), entry(2, 14, 16)],
-        },
-        EncounterTable {
-            zone_id: ZONE_B,
-            rates: grass_rate(150),
-            entries: vec![entry(3, 5, 12)],
-        },
+        fixtures::encounter_table(
+            ZONE_A,
+            grass_rate(200),
+            vec![entry(1, 3, 8), entry(2, 14, 16)],
+        ),
+        fixtures::encounter_table(ZONE_B, grass_rate(150), vec![entry(3, 5, 12)]),
     ]
 }
 
@@ -1551,11 +1548,11 @@ fn steps_after_a_warp_give_no_stop_in_the_destination_zone_wr261204_m5() {
 #[test]
 fn a_rate_listed_for_the_none_kind_never_fires_on_floor_wr261204i_4() {
     let maps = fixture_maps();
-    let tables = vec![EncounterTable {
-        zone_id: ZONE_A,
-        rates: grass_and_none_at_200(),
-        entries: vec![entry(1, 3, 8)],
-    }];
+    let tables = vec![fixtures::encounter_table(
+        ZONE_A,
+        grass_and_none_at_200(),
+        vec![entry(1, 3, 8)],
+    )];
     let content = EncounterContent {
         maps: &maps,
         tables: &tables,
@@ -1680,11 +1677,11 @@ fn stop_owed_is_false_for_a_lead_in_no_band_wr261204_m4() {
 fn stop_owed_is_false_in_a_zone_with_no_map_wr261204_m4() {
     let maps = fixture_maps();
     let mut tables = fixture_tables();
-    tables.push(EncounterTable {
-        zone_id: NO_MAP_ZONE,
-        rates: grass_rate(200),
-        entries: vec![entry(1, 3, 8)],
-    });
+    tables.push(fixtures::encounter_table(
+        NO_MAP_ZONE,
+        grass_rate(200),
+        vec![entry(1, 3, 8)],
+    ));
     let row = at(2, 1, Direction::East);
     assert!(!owed_with(&maps, &tables, row, NO_MAP_ZONE, hint(0, 0), 5));
     assert!(owed_with(&maps, &tables, row, ZONE_A, hint(0, 0), 5));

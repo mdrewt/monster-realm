@@ -5,17 +5,16 @@ tactical battle data stays in registries of its own, keyed by the id of the row 
 describes, or becomes part of that row; and how a test that needs a content row builds one. It
 also decides what the encounter rules take, given that a wild encounter is a countdown (sections
 1.6, 2.2 and 3.4).
-Of it, the skill fixture of section 4.1 is built; `evolve`, `build_monster` and `roll_starter` take
-a species id and its base stats; `game-core` rolls no encounter for a step, with
+Of it, the fixtures of section 4.1 are built; `evolve`, `build_monster` and `roll_starter` take a
+species id and its base stats; `game-core` rolls no encounter for a step, with
 `encounter_step_cost` among the budgeted paths (R2 of section 2.2); and the encounter rules take the
 rates and entries they read (S of section 2.2). The decision and what it rules out are in
 `docs/DECISIONS.md` ("Tactical content is part of the row it describes"). The slices that build the
 rest are in section 5.
 
 Sections 1 to 3 describe the code at commit `26e1e085`, and every count in this file is measured
-there, except where a passage names another commit: sections 1.6, 2.2 and 3.4 and lines 4 and 8
-of section 5 are measured at `0c0df251`, bar line 4's count of `EncounterTable` literals, which is
-taken with the encounter rules on slices. "Production" is Rust outside `*_tests.rs` files, outside
+there, except where a passage names another commit: sections 1.6, 2.2 and 3.4 and line 8 of
+section 5 are measured at `0c0df251`. "Production" is Rust outside `*_tests.rs` files, outside
 `tests/` directories and outside `#[cfg(test)]` items, in `game-core/src`, `server-module/src`,
 `client-wasm/src` and `sim-harness`. A "struct literal" is an expression `Type { … }`; a return
 type, a pattern and the declaration are not counted.
@@ -564,7 +563,7 @@ does not name, and a content retune could change its result.
 
 | Surface | Change |
 | --- | --- |
-| `CONTENT_VERSION` | Rises by one in each of lines 5 to 8, the four that edit `game-core/content/`: from 32, its value at `0c0df251`, to 36 if nothing else raises it between. Each regenerates `evals/baselines/content-hash.json`. Line 4 does not touch it. |
+| `CONTENT_VERSION` | Rises by one in each of lines 5 to 8, the four that edit `game-core/content/`: from 32, its value at `0c0df251`, to 36 if nothing else raises it between. Each regenerates `evals/baselines/content-hash.json`. |
 | A database that holds players | At a publish that carries a rise, the owner's `sync_content` runs its write phase once and every tactical battle in progress is closed at its next load (section 1.5). Every value the sync writes equals the value it replaces: no fold line changes a field a table holds, a base stat, or a value the engine reads. A publish that carries all four rises costs this once; a world that holds players takes lines 5 to 8 in one publish. |
 | `species_row` | No column added, removed or re-typed. |
 | `skill_row` | No column added, removed or re-typed. |
@@ -608,38 +607,25 @@ it, so this design does not ask for it.
 
 Each line is one slice, merges alone and is a refactor: nothing a player or a caller of a reducer
 can observe changes, and `standards/testing-tdd.md` ("Behavior-preserving changes") is its proof.
-Line 4 moves test scaffolding, which is a tester's edit. Lines 5 to 8 are the fold. Each of them
-starts with a characterization test, written by a tester before the first production edit, that
-holds as literals the values the engine reads from the shipped content (the 20 kits, looked up by
-species id, for lines 5 and 6; the item entry for line 7; the two zones' pack weights and pools for
-line 8); it stays green through the move. The slice for a line deletes that line and brings
-`ARCHITECTURE.md` and the decision entry's last sentence in line with what it leaves; line 8 deletes
-this file.
+Together the lines are the fold. Each of them starts with a characterization test, written by a
+tester before the first production edit, that holds as literals the values the engine reads from the
+shipped content (the 20 kits, looked up by species id, for lines 5 and 6; the item entry for line 7;
+the two zones' pack weights and pools for line 8); it stays green through the move. The slice for a
+line deletes that line and brings `ARCHITECTURE.md` and the decision entry's last sentence in line
+with what it leaves; line 8 deletes this file.
 
 | Line | After | Kind |
 | --- | --- | --- |
-| 4 | nothing | refactor |
-| 5 | line 4 | refactor |
+| 5 | nothing | refactor |
 | 6 | line 5 | refactor |
 | 7 | line 6 | refactor |
 | 8 | line 7 | refactor |
 
-A line keeps its number when another is deleted, and the table gives the order: line 4 comes first.
-Each line edits files the next one edits (`game-core/src/content.rs` and `tactics/content_tests.rs`;
-then `CONTENT_VERSION`, `build.rs`, `tactics/content.rs`, `load_test_zones_tests.rs` and the two
+A line keeps its number when another is deleted, and the table gives the order: line 5 comes first.
+Each line edits files the next one edits (`game-core/src/content.rs`, `tactics/content_tests.rs`,
+`CONTENT_VERSION`, `build.rs`, `tactics/content.rs`, `load_test_zones_tests.rs` and the two
 `TacticsRegistries` call sites), so the table orders them one after another.
 
-4. **A test builds a species, an item and an encounter table in one place.** Adds
-   `fixtures::species`, `fixtures::item` and `fixtures::encounter_table` to
-   `game-core/src/fixtures.rs`. The test literals of `Species` and `ItemDef` become calls of them.
-   At `0c0df251` there are 7 of `Species` in 5 files (`content.rs`, `combat/ability_tests.rs`,
-   `tactics/content_tests.rs`, `tactics/recruit_tests.rs`, `taming/rules_tests.rs`) and 10 of
-   `ItemDef` in 4 files (`content.rs`, `monster/rolls_tests.rs`, `tactics/content_tests.rs` and the
-   server's `raising_tests.rs`). There are 17 test literals of `EncounterTable` in 6 files
-   (`content.rs`, `world.rs`, `grass_encounter_tests.rs`, `taming/rules_tests.rs`,
-   `taming/rules_countdown_tests.rs` and the server's `marshal_tests.rs`), since a test of an
-   encounter rule passes lists; 16 of them become calls, and the frozen table of section 4.1 stays a
-   literal.
 5. **A skill's tier and geometry join its row.** `SkillDef.tactics`; the 15 entries of
    `tactics_skills/` move into the two files of `skills/`; `TacticsSkillDef` loses `skill_id`;
    `build_kits` loses its `tactics_skills` argument and `TacticsRegistries` its field;

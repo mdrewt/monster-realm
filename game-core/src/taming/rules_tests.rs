@@ -13,6 +13,7 @@ use crate::content::{
     load_encounters, load_species, load_zones, parse_encounters_parts, validate_encounters,
     ItemDef, Species, ZoneDef,
 };
+use crate::fixtures;
 use crate::monster::types::{Affinity, Level, StatBlock};
 use crate::taming::rules::{attempt_recruit, recruit_chance, roll_encounter, MISSING_HP_FACTOR};
 use crate::taming::types::{EncounterEntry, EncounterTable, KindRate};
@@ -38,14 +39,14 @@ fn make_entry(species_id: u32, weight: u16, min: u8, max: u8) -> EncounterEntry 
 }
 
 fn make_table(zone_id: u32, grass_rate: u16, entries: Vec<EncounterEntry>) -> EncounterTable {
-    EncounterTable {
+    fixtures::encounter_table(
         zone_id,
-        rates: vec![KindRate {
+        vec![KindRate {
             kind: EncounterKind::Grass,
             rate: grass_rate,
         }],
         entries,
-    }
+    )
 }
 
 fn valid_base_stats() -> StatBlock {
@@ -60,15 +61,7 @@ fn valid_base_stats() -> StatBlock {
 }
 
 fn fixture_species(id: u32) -> Species {
-    Species {
-        id,
-        name: format!("Species{id}"),
-        base_stats: valid_base_stats(),
-        affinity: Affinity::Fire,
-        learnable_skill_ids: vec![],
-        ability: None,
-        tier: 0,
-    }
+    fixtures::species(id, Affinity::Fire, valid_base_stats())
 }
 
 fn fixture_zone(id: u32) -> ZoneDef {
@@ -571,14 +564,14 @@ fn rejects_inverted_level_range() {
 #[test]
 fn rejects_encounter_rate_above_1000() {
     let entry = make_entry(1, 10, 1, 10);
-    let bad_table = EncounterTable {
-        zone_id: 0,
-        rates: vec![KindRate {
+    let bad_table = fixtures::encounter_table(
+        0,
+        vec![KindRate {
             kind: EncounterKind::Grass,
             rate: 1001,
         }],
-        entries: vec![entry],
-    };
+        vec![entry],
+    );
     let species = vec![fixture_species(1)];
     let zones = vec![fixture_zone(0)];
     let result = validate_encounters(&[bad_table], &species, &zones);
@@ -599,11 +592,7 @@ fn validate_one(table: EncounterTable) -> Result<(), String> {
 
 /// A zone-0 table with one valid entry and the given rates.
 fn table_with_rates(rates: Vec<KindRate>) -> EncounterTable {
-    EncounterTable {
-        zone_id: 0,
-        rates,
-        entries: vec![make_entry(1, 10, 1, 10)],
-    }
+    fixtures::encounter_table(0, rates, vec![make_entry(1, 10, 1, 10)])
 }
 
 fn grass(rate: u16) -> KindRate {
@@ -660,11 +649,7 @@ fn a_kind_listed_twice_is_refused_wr261204i_3() {
 /// A kind with a rate above 0 and no entries is refused; the same table with an entry is valid.
 #[test]
 fn a_positive_rate_with_no_entries_is_refused_wr261204i_3() {
-    let empty = EncounterTable {
-        zone_id: 0,
-        rates: vec![grass(200)],
-        entries: vec![],
-    };
+    let empty = fixtures::encounter_table(0, vec![grass(200)], vec![]);
     assert!(validate_one(empty).is_err());
     assert_eq!(validate_one(table_with_rates(vec![grass(200)])), Ok(()));
 }

@@ -8,6 +8,7 @@ pub mod passive_system {
     use crate::content::{
         parse_abilities_parts, parse_species_parts, validate_abilities, AbilityDef, Species,
     };
+    use crate::fixtures;
     use crate::monster::types::{Affinity, StatBlock};
 
     // ---------------------------------------------------------------------------
@@ -37,13 +38,8 @@ pub mod passive_system {
     /// Build a minimal valid Species with the given ability id.
     fn make_species(id: u32, ability: Option<u32>) -> Species {
         Species {
-            id,
-            name: format!("Species{id}"),
-            base_stats: make_stat_block(),
-            affinity: Affinity::Water,
-            learnable_skill_ids: vec![1],
             ability,
-            tier: 0,
+            ..fixtures::species(id, Affinity::Water, make_stat_block())
         }
     }
 

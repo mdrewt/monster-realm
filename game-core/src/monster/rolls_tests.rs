@@ -17,6 +17,7 @@
 //! Each test names the wrong implementation it kills.
 
 use crate::content::{validate_content, ItemDef};
+use crate::fixtures;
 use crate::monster::rolls::{build_monster, roll_individuality, roll_starter};
 use crate::monster::rules::{derive_stats, xp_for_level};
 use crate::monster::types::{EVs, Level, StatBlock, StatKind};
@@ -43,16 +44,8 @@ const FIXTURE_STATS: StatBlock = StatBlock {
 
 fn fixture_item(id: u32, recruit_bonus: u16) -> ItemDef {
     ItemDef {
-        id,
-        name: format!("Item{id}"),
-        description: "Test item".to_string(),
         recruit_bonus,
-        train_stat: None,
-        train_amount: 0,
-        sell_price: 0,
-        cure_status: None,
-        essence_affinity: None,
-        essence_amount: 0,
+        ..fixtures::item(id)
     }
 }
 

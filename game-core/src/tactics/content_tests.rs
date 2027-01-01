@@ -79,10 +79,10 @@ fn sk(id: u32, power: u16, accuracy: u8, affinity: Affinity) -> SkillDef {
 }
 
 fn species(id: u32, speed: u16) -> Species {
-    Species {
+    fixtures::species(
         id,
-        name: format!("Species{id}"),
-        base_stats: StatBlock {
+        Affinity::Fire,
+        StatBlock {
             hp: 50,
             attack: 50,
             defense: 50,
@@ -90,11 +90,7 @@ fn species(id: u32, speed: u16) -> Species {
             sp_attack: 50,
             sp_defense: 50,
         },
-        affinity: Affinity::Fire,
-        learnable_skill_ids: vec![1, 2],
-        ability: None,
-        tier: 0,
-    }
+    )
 }
 
 fn srow(species_id: u32, kit: [u32; 2]) -> TacticsSpeciesDef {
@@ -111,16 +107,8 @@ fn srow(species_id: u32, kit: [u32; 2]) -> TacticsSpeciesDef {
 
 fn item(id: u32, cure: Option<StatusKind>) -> ItemDef {
     ItemDef {
-        id,
-        name: format!("Item{id}"),
-        description: String::new(),
-        recruit_bonus: 0,
-        train_stat: None,
-        train_amount: 0,
-        sell_price: 10,
         cure_status: cure,
-        essence_affinity: None,
-        essence_amount: 0,
+        ..fixtures::item(id)
     }
 }
 
@@ -2068,10 +2056,10 @@ fn tactics_ron_parts_are_non_empty_sorted_and_load_rows_bt6_6() {
 /// movement class defaulted.
 #[test]
 fn unit_kit_joins_species_affinity_and_kit_moves_with_the_row_level_and_stats() {
-    let sp = Species {
-        id: 41,
-        name: "Fixture41".to_string(),
-        base_stats: StatBlock {
+    let sp = fixtures::species(
+        41,
+        Affinity::Dark,
+        StatBlock {
             hp: 90,
             attack: 81,
             defense: 72,
@@ -2079,11 +2067,7 @@ fn unit_kit_joins_species_affinity_and_kit_moves_with_the_row_level_and_stats() 
             sp_attack: 54,
             sp_defense: 45,
         },
-        affinity: Affinity::Dark,
-        learnable_skill_ids: vec![501, 502],
-        ability: None,
-        tier: 0,
-    };
+    );
     let light = SkillTactics {
         skill_id: 501,
         tier: Tier::Light,

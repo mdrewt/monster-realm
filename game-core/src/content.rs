@@ -2004,13 +2004,8 @@ mod tests {
 
     fn fixture_species(id: u32, skill_ids: Vec<u32>) -> Species {
         Species {
-            id,
-            name: format!("Species{id}"),
-            base_stats: valid_base_stats(),
-            affinity: Affinity::Fire,
             learnable_skill_ids: skill_ids,
-            ability: None,
-            tier: 0,
+            ..fixtures::species(id, Affinity::Fire, valid_base_stats())
         }
     }
 
@@ -3094,16 +3089,9 @@ mod tests {
     /// are fixed noise values so the test focuses on the training fields.
     fn fixture_training_item(id: u32, train_stat: Option<StatKind>, train_amount: u16) -> ItemDef {
         ItemDef {
-            id,
-            name: format!("TrainingFood{id}"),
-            description: "A training food.".to_string(),
-            recruit_bonus: 0,
             train_stat,
             train_amount,
-            sell_price: 0,
-            cure_status: None,
-            essence_affinity: None,
-            essence_amount: 0,
+            ..fixtures::item(id)
         }
     }
 
@@ -3179,16 +3167,10 @@ mod tests {
     fn validate_content_accepts_non_training_item() {
         // Mirrors the existing ITEMS_GOLDEN Lure-Berry shape.
         let item = ItemDef {
-            id: 1,
-            name: "Lure Berry".to_string(),
-            description: "Sweet bait that calms a wild monster, easing recruitment.".to_string(),
             recruit_bonus: 150,
             train_stat: None,
             train_amount: 0,
-            sell_price: 0,
-            cure_status: None,
-            essence_affinity: None,
-            essence_amount: 0,
+            ..fixtures::item(1)
         };
         let result = validate_content(&[], &[], &[], &[item]);
         assert!(
@@ -3233,16 +3215,10 @@ mod tests {
     #[test]
     fn validate_content_rejects_item_with_both_cure_status_and_train_stat() {
         let dual_purpose_item = ItemDef {
-            id: 201,
-            name: "Incoherent Item".to_string(),
-            description: "Both cures and trains — semantically incoherent.".to_string(),
-            recruit_bonus: 0,
             train_stat: Some(StatKind::Attack),
             train_amount: 10,
-            sell_price: 0,
             cure_status: Some(StatusKind::Poison),
-            essence_affinity: None,
-            essence_amount: 0,
+            ..fixtures::item(201)
         };
         let result = validate_content(&[], &[], &[], &[dual_purpose_item]);
         assert!(
@@ -3316,13 +3292,8 @@ mod tests {
     /// A species with an explicit evolution-graph tier.
     fn eg1_species(id: u32, tier: u8) -> Species {
         Species {
-            id,
-            name: format!("EG1Species{id}"),
-            base_stats: valid_base_stats(),
-            affinity: Affinity::Fire,
-            learnable_skill_ids: vec![1],
-            ability: None,
             tier,
+            ..fixtures::species(id, Affinity::Fire, valid_base_stats())
         }
     }
 
@@ -3345,13 +3316,13 @@ mod tests {
 
     /// One encounter table for `zone_id` listing `species_ids` as wild spawns.
     fn eg1_encounters(zone_id: u32, species_ids: &[u32]) -> Vec<EncounterTable> {
-        vec![EncounterTable {
+        vec![fixtures::encounter_table(
             zone_id,
-            rates: vec![crate::taming::types::KindRate {
+            vec![crate::taming::types::KindRate {
                 kind: crate::world::EncounterKind::Grass,
                 rate: 200,
             }],
-            entries: species_ids
+            species_ids
                 .iter()
                 .map(|&species_id| EncounterEntry {
                     species_id,
@@ -3360,22 +3331,16 @@ mod tests {
                     max_level: Level::new(5).expect("5 is a valid level"),
                 })
                 .collect(),
-        }]
+        )]
     }
 
     /// An inert item: no bait bonus, no training, no cure, no essence.
     fn eg1_item(id: u32) -> ItemDef {
         ItemDef {
-            id,
-            name: format!("EG1Item{id}"),
-            description: "EG1 fixture item".to_string(),
-            recruit_bonus: 0,
             train_stat: None,
-            train_amount: 0,
-            sell_price: 0,
             cure_status: None,
             essence_affinity: None,
-            essence_amount: 0,
+            ..fixtures::item(id)
         }
     }
 
@@ -5371,7 +5336,7 @@ mod tests {
     #[test]
     fn encounter_validator_accepts_exact_boundaries() {
         use crate::monster::types::Level;
-        use crate::taming::types::{EncounterEntry, EncounterTable, KindRate};
+        use crate::taming::types::{EncounterEntry, KindRate};
         use crate::world::EncounterKind;
         let grass = |rate: u16| {
             vec![KindRate {
@@ -5381,30 +5346,30 @@ mod tests {
         };
         let species = load_species().expect("embedded species parse");
         let zones = load_zones().expect("embedded zones parse");
-        let table = EncounterTable {
-            zone_id: zones[0].id,
-            rates: grass(999), // the largest valid per-mille rate
-            entries: vec![EncounterEntry {
+        let table = fixtures::encounter_table(
+            zones[0].id,
+            grass(999), // the largest valid per-mille rate
+            vec![EncounterEntry {
                 species_id: species[0].id,
                 weight: 1,
                 min_level: Level::new(3).expect("valid"),
                 max_level: Level::new(3).expect("valid"), // min == max: valid
             }],
-        };
+        );
         validate_encounters(&[table], &species, &zones)
             .expect("rate == 999 and min_level == max_level must both be valid");
 
         // And one past each boundary must still be rejected.
-        let mut bad_rate = EncounterTable {
-            zone_id: zones[0].id,
-            rates: grass(1000),
-            entries: vec![EncounterEntry {
+        let mut bad_rate = fixtures::encounter_table(
+            zones[0].id,
+            grass(1000),
+            vec![EncounterEntry {
                 species_id: species[0].id,
                 weight: 1,
                 min_level: Level::new(3).expect("valid"),
                 max_level: Level::new(3).expect("valid"),
             }],
-        };
+        );
         assert!(validate_encounters(std::slice::from_ref(&bad_rate), &species, &zones).is_err());
         bad_rate.rates = grass(999);
         bad_rate.entries[0].min_level = Level::new(4).expect("valid");
@@ -5914,21 +5879,6 @@ mod tests {
         }
     }
 
-    fn fixture_item_def_m12c(id: u32) -> ItemDef {
-        ItemDef {
-            id,
-            name: format!("Item{id}"),
-            description: "A test item.".to_string(),
-            recruit_bonus: 0,
-            train_stat: None,
-            train_amount: 0,
-            sell_price: 0,
-            cure_status: None,
-            essence_affinity: None,
-            essence_amount: 0,
-        }
-    }
-
     fn fixture_minimal_tree_m12c(id: &str) -> crate::dialogue::DialogueTree {
         use crate::dialogue::{DialogueNode, DialogueTree};
         DialogueTree {
@@ -6397,7 +6347,7 @@ mod tests {
     #[test]
     fn m12c_validate_npc_teeth_heal_cost_item_dangling() {
         let zone = fixture_zone_m12c(0);
-        let item = fixture_item_def_m12c(1);
+        let item = fixtures::item(1);
         // Heal location with cost_item_id=Some(999) — item 999 doesn't exist.
         let heal = HealLocationDef {
             location_id: 1,
@@ -6863,16 +6813,8 @@ mod tests {
     /// Kills: an ItemDef that does not have sell_price.
     fn fixture_item_with_sell_price(id: u32, sell_price: u64) -> ItemDef {
         ItemDef {
-            id,
-            name: format!("Item{id}"),
-            description: "A shop item.".to_string(),
-            recruit_bonus: 0,
-            train_stat: None,
-            train_amount: 0,
             sell_price,
-            cure_status: None,
-            essence_affinity: None,
-            essence_amount: 0,
+            ..fixtures::item(id)
         }
     }
 
@@ -7395,9 +7337,9 @@ mod tests {
     fn validate_npc_content_rejects_grant_item_unknown_item_id() {
         use crate::dialogue::{Condition, DialogueEffect, DialogueNode, DialogueTree};
         let zone = fixture_zone_m12c(0);
-        let item = fixture_item_def_m12c(1); // only item id 1 exists
-                                             // Node grants item 999 (does not exist), but IS properly gated (NotFlag+SetFlag)
-                                             // — the test isolates the item-id cross-ref failure.
+        let item = fixtures::item(1); // only item id 1 exists
+                                      // Node grants item 999 (does not exist), but IS properly gated (NotFlag+SetFlag)
+                                      // — the test isolates the item-id cross-ref failure.
         let tree = DialogueTree {
             id: "tree_a".to_string(),
             root_node_id: "root".to_string(),
@@ -7431,7 +7373,7 @@ mod tests {
     fn validate_npc_content_rejects_grant_item_without_gate_in_auto_effects() {
         use crate::dialogue::{DialogueEffect, DialogueNode, DialogueTree};
         let zone = fixture_zone_m12c(0);
-        let item = fixture_item_def_m12c(1);
+        let item = fixtures::item(1);
         let tree = DialogueTree {
             id: "tree_a".to_string(),
             root_node_id: "root".to_string(),
@@ -7457,7 +7399,7 @@ mod tests {
     fn validate_npc_content_rejects_grant_item_mismatched_flag_names() {
         use crate::dialogue::{Condition, DialogueEffect, DialogueNode, DialogueTree};
         let zone = fixture_zone_m12c(0);
-        let item = fixture_item_def_m12c(1);
+        let item = fixtures::item(1);
         let tree = DialogueTree {
             id: "tree_a".to_string(),
             root_node_id: "root".to_string(),
@@ -7486,7 +7428,7 @@ mod tests {
     fn validate_npc_content_rejects_grant_item_without_gate_in_choice_effects() {
         use crate::dialogue::{DialogueChoice, DialogueEffect, DialogueNode, DialogueTree};
         let zone = fixture_zone_m12c(0);
-        let item = fixture_item_def_m12c(1);
+        let item = fixtures::item(1);
         let tree = DialogueTree {
             id: "tree_a".to_string(),
             root_node_id: "root".to_string(),
@@ -7517,7 +7459,7 @@ mod tests {
     fn validate_npc_content_accepts_well_gated_grant_item_in_auto_effects() {
         use crate::dialogue::{Condition, DialogueEffect, DialogueNode, DialogueTree};
         let zone = fixture_zone_m12c(0);
-        let item = fixture_item_def_m12c(1);
+        let item = fixtures::item(1);
         let tree = DialogueTree {
             id: "tree_a".to_string(),
             root_node_id: "root".to_string(),
@@ -8972,7 +8914,7 @@ mod tests {
 
     /// The item registry the kit rules are checked against: items 1 and 3 exist.
     fn eo1_items() -> Vec<ItemDef> {
-        vec![fixture_item_def_m12c(1), fixture_item_def_m12c(3)]
+        vec![fixtures::item(1), fixtures::item(3)]
     }
 
     /// `kit` is refused and the error names `needle`.
