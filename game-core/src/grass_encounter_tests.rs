@@ -21,6 +21,7 @@
 //!
 //! Each test names the wrong implementation it kills.
 
+use crate::fixtures;
 use crate::monster::types::Level;
 use crate::taming::types::{EncounterEntry, EncounterTable, KindRate};
 use crate::types::{TileKind, TilePos};
@@ -46,14 +47,14 @@ fn make_entry(species_id: u32, weight: u16, min: u8, max: u8) -> EncounterEntry 
 }
 
 fn make_table(zone_id: u32, grass_rate: u16, entries: Vec<EncounterEntry>) -> EncounterTable {
-    EncounterTable {
+    fixtures::encounter_table(
         zone_id,
-        rates: vec![KindRate {
+        vec![KindRate {
             kind: EncounterKind::Grass,
             rate: grass_rate,
         }],
         entries,
-    }
+    )
 }
 
 /// A small map with a known grass layout for `is_grass` truth-table tests:
@@ -568,15 +569,11 @@ fn rate_of_reads_the_listed_kind_and_zero_otherwise() {
     let t = make_table(0, 200, wide_entries());
     assert_eq!(t.rate_of(EncounterKind::Grass), 200);
     assert_eq!(t.rate_of(EncounterKind::None), 0);
-    let empty = EncounterTable {
-        zone_id: 0,
-        rates: vec![],
-        entries: wide_entries(),
-    };
+    let empty = fixtures::encounter_table(0, vec![], wide_entries());
     assert_eq!(empty.rate_of(EncounterKind::Grass), 0);
-    let both = EncounterTable {
-        zone_id: 0,
-        rates: vec![
+    let both = fixtures::encounter_table(
+        0,
+        vec![
             KindRate {
                 kind: EncounterKind::None,
                 rate: 7,
@@ -586,8 +583,8 @@ fn rate_of_reads_the_listed_kind_and_zero_otherwise() {
                 rate: 150,
             },
         ],
-        entries: wide_entries(),
-    };
+        wide_entries(),
+    );
     assert_eq!(both.rate_of(EncounterKind::Grass), 150);
     assert_eq!(both.rate_of(EncounterKind::None), 7);
 }

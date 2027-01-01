@@ -28,6 +28,7 @@ use proptest::prelude::*;
 use crate::combat::type_chart::TypeChart;
 use crate::combat::types::BattleOutcome;
 use crate::content::Species;
+use crate::fixtures;
 use crate::monster::derive_stats;
 use crate::monster::rolls::roll_individuality;
 use crate::monster::rules::xp_for_level;
@@ -1219,10 +1220,10 @@ fn a_failed_recruit_consumes_the_turn_and_repeats_the_same_odds_bt5_4() {
 }
 
 fn species() -> Species {
-    Species {
-        id: 1,
-        name: "Flameling".to_string(),
-        base_stats: StatBlock {
+    fixtures::species(
+        1,
+        Affinity::Fire,
+        StatBlock {
             hp: 45,
             attack: 49,
             defense: 49,
@@ -1230,11 +1231,7 @@ fn species() -> Species {
             sp_attack: 65,
             sp_defense: 45,
         },
-        affinity: Affinity::Fire,
-        learnable_skill_ids: vec![1, 2],
-        ability: None,
-        tier: 0,
-    }
+    )
 }
 
 /// BT5.4: `rebuild_recruited(seed, species, level)` is the recruited monster itself: the exact

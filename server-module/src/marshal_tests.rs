@@ -370,13 +370,13 @@ fn m7b_loser_base_stat_total_max_stats_no_overflow() {
 // -------------------------------------------------------------------------
 
 fn m8b_test_encounter_table() -> game_core::EncounterTable {
-    game_core::EncounterTable {
-        zone_id: 42,
-        rates: vec![KindRate {
+    game_core::fixtures::encounter_table(
+        42,
+        vec![KindRate {
             kind: EncounterKind::Grass,
             rate: 350,
         }],
-        entries: vec![
+        vec![
             game_core::EncounterEntry {
                 species_id: 1,
                 weight: 60,
@@ -396,7 +396,7 @@ fn m8b_test_encounter_table() -> game_core::EncounterTable {
                 max_level: game_core::Level::new(15).expect("valid level"),
             },
         ],
-    }
+    )
 }
 
 // -------------------------------------------------------------------------
@@ -556,14 +556,14 @@ fn encounter_rows_from_table_preserves_distinct_levels() {
 /// Kills: any impl that indexes entries[0] unconditionally.
 #[test]
 fn encounter_rows_from_table_empty_entries() {
-    let table = game_core::EncounterTable {
-        zone_id: 99,
-        rates: vec![KindRate {
+    let table = game_core::fixtures::encounter_table(
+        99,
+        vec![KindRate {
             kind: EncounterKind::Grass,
             rate: 100,
         }],
-        entries: vec![],
-    };
+        vec![],
+    );
 
     // Must not panic — B1 blocks empties before seeding, but the helper
     // must be total regardless.
