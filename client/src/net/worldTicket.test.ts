@@ -2,6 +2,7 @@
 // the world gate. Every dependency (fetch, the address bar, the OIDC client, the world's
 // `check_account` call) is an injected fake, so the suite runs in node with no network and no DOM.
 
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, type Mock, vi } from 'vitest';
 import type { RenewalOutcome } from './credentialDecision';
 import type { BeginSignInResult } from './oidc';
@@ -244,6 +245,49 @@ const NAME_ROWS: readonly NameRow[] = [
 describe('worldNameFor', () => {
   it.each(NAME_ROWS)('%s [lpw-24.1]', (_label, kind, uri, fingerprint, expected) => {
     expect(worldNameFor({ kind, uri, db: DB, fingerprint })).toBe(expected);
+  });
+});
+
+/** The account service's table of the addresses a browser bind may come back to. */
+interface BindRow {
+  readonly return: string;
+  /** Overrides the table's own `db`. */
+  readonly db?: string;
+  /** The name a ticket of the bind is for; null when the service refuses the address. */
+  readonly name: string | null;
+  /** The name the service's local-dev profile alone gives a loopback address. */
+  readonly loopback?: string;
+}
+
+describe('worldNameFor, held to the table the account service names a bind from', () => {
+  const table = JSON.parse(
+    readFileSync(
+      new URL('../../../account-service/src/bindName.vectors.json', import.meta.url),
+      'utf8',
+    ),
+  ) as { readonly db: string; readonly rows: readonly BindRow[] };
+  const nameOf = (row: BindRow, scheme: string) =>
+    worldNameFor({
+      kind: 'private',
+      uri: `${scheme}//${row.return.slice(row.return.indexOf('//') + 2)}`,
+      db: row.db ?? table.db,
+      fingerprint: undefined,
+    });
+
+  it('gives every address the service signs the name the table gives acs-16.2', () => {
+    const signed = table.rows.filter((row) => row.name !== null);
+    expect(signed).toHaveLength(50);
+    expect(signed.map((row) => [row.return, nameOf(row, 'wss:')])).toEqual(
+      signed.map((row) => [row.return, row.name]),
+    );
+  });
+
+  it('names no loopback address reached over a plain connection acs-16.2', () => {
+    const loopback = table.rows.filter((row) => row.loopback !== undefined);
+    expect(loopback).toHaveLength(4);
+    expect(loopback.map((row) => [row.return, nameOf(row, WS)])).toEqual(
+      loopback.map((row) => [row.return, undefined]),
+    );
   });
 });
 
