@@ -349,6 +349,9 @@ describe('takeBindReturn', () => {
     ['a code after a space', `#code= ${CODE}`],
     ['a second field after the code', `#code=${CODE}&x=1`],
     ['a field before the code', `#x=1&code=${CODE}`],
+    ['a field and a hash mark before the code', `#x=1#code=${CODE}`],
+    ['two hash marks before the code', `##code=${CODE}`],
+    ['text between two hash marks before the code', `#a#code=${CODE}`],
     ['two codes', `#code=${CODE}&code=${CODE}`],
     ['another letter case of the field', `#Code=${CODE}`],
     ['no hash mark', `code=${CODE}`],
@@ -642,9 +645,19 @@ describe('createBindTicketSource: signIn()', () => {
     body: page.host.document.body,
     createElement: (tag: string) => Object.assign(page.element(tag), { submit }),
   });
+  /** A crypto whose digest answers `length` bytes. */
+  const digestOf = (length: number) => () => ({
+    crypto: {
+      getRandomValues: (bytes: Uint8Array) => bytes,
+      subtle: { digest: async () => new Uint8Array(length).buffer },
+    },
+  });
   const BROKEN: ReadonlyArray<
     readonly [label: string, broken: (page: Page) => Record<string, unknown>]
   > = [
+    ['a digest of no bytes', digestOf(0)],
+    ['a digest of 20 bytes', digestOf(20)],
+    ['a digest of 33 bytes', digestOf(33)],
     ['no crypto', () => ({ crypto: undefined })],
     ['no getRandomValues', (page) => ({ crypto: { subtle: page.host.crypto.subtle } })],
     [
@@ -949,8 +962,8 @@ describe('createBindTicketSource: the life of a returned code', () => {
   });
 
   /** A page whose clock reads `start` when the source is made, and `start + after` from then on. */
-  function heldFor(after: number, start = 5_000) {
-    const page = makePage();
+  function heldFor(after: number, start = 5_000, opts: PageOptions = {}) {
+    const page = makePage(opts);
     page.clock.ms = start;
     const source = sourceOf(page, RETURNED);
     page.clock.ms = start + after;
@@ -972,28 +985,36 @@ describe('createBindTicketSource: the life of a returned code', () => {
     it('is no longer held when its life ends acs-17.4', () => {
       expect(heldFor(BIND_CODE_LIFE_MS, start).source.holdsCode()).toBe(false);
     });
+  });
 
-    it('is not sent by a ticket() when its life ends, which answers sign-in-needed acs-17.4', async () => {
-      const { page, source } = heldFor(BIND_CODE_LIFE_MS, start);
-      expect((await source.ticket(WORLD)).kind).toBe('sign-in-needed');
-      await flush();
-      expect(page.fetch).not.toHaveBeenCalled();
+  // The ask itself is never refused for the code's age: the service's answer is the source's.
+  describe.each([
+    ['when its life ends', BIND_CODE_LIFE_MS],
+    ['long after its life ended', 100 * BIND_CODE_LIFE_MS],
+  ])('a lapsed code asked for %s', (_label, after) => {
+    it('is redeemed once, and a ticket the service gives is answered acs-17.4', async () => {
+      const { page, source } = heldFor(after);
+      expect(source.holdsCode(), 'precondition: the code lapsed').toBe(false);
+      expect(isTicket(await source.ticket(WORLD))).toBe(true);
+      expect(await source.ticket(WORLD), 'the next ask').toStrictEqual({ kind: 'sign-in-needed' });
+      expect(page.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('is redeemed once, and the service`s refusal is unreachable acs-17.4', async () => {
+      const { page, source } = heldFor(after, 5_000, {
+        fetch: async () => reply(403, { error: 'code_refused' }),
+      });
+      expect(source.holdsCode(), 'precondition: the code lapsed').toBe(false);
+      expect(await source.ticket(WORLD)).toStrictEqual({ kind: 'unreachable' });
+      expect(await source.ticket(WORLD), 'the next ask').toStrictEqual({ kind: 'sign-in-needed' });
+      expect(page.fetch).toHaveBeenCalledTimes(1);
       expect(page.submits, 'no bind by itself').toHaveLength(0);
     });
   });
 
-  it('a lapsed code stays forgotten when the clock reads an earlier value acs-17.4', async () => {
-    const { page, source } = heldFor(BIND_CODE_LIFE_MS);
-    expect(source.holdsCode()).toBe(false);
-    page.clock.ms = 5_000;
-    expect(source.holdsCode(), 'with the clock set back').toBe(false);
-    expect((await source.ticket(WORLD)).kind).toBe('sign-in-needed');
-    expect(page.fetch).not.toHaveBeenCalled();
-  });
-
   it('a press after the code lapsed starts a new bind acs-17.4', async () => {
     const { page, source } = heldFor(BIND_CODE_LIFE_MS);
-    expect((await source.ticket(WORLD)).kind).toBe('sign-in-needed');
+    expect(source.holdsCode(), 'precondition: the code lapsed').toBe(false);
     expect(await source.signIn()).toBe(true);
     expect(page.submits).toHaveLength(1);
     expect(page.submits[0]?.action).toBe(`${ISSUER}/bind`);
@@ -1001,12 +1022,22 @@ describe('createBindTicketSource: the life of a returned code', () => {
     expect(page.fetch).not.toHaveBeenCalled();
   });
 
+  it('ticket() does not read the clock acs-17.4', async () => {
+    const page = makePage();
+    const source = sourceOf(page, RETURNED);
+    expect(source.holdsCode(), 'precondition: a held code').toBe(true);
+    const { reads } = page.clock;
+    expect(reads, 'precondition: creation and holdsCode() read it').toBeGreaterThanOrEqual(2);
+    expect(isTicket(await source.ticket(WORLD))).toBe(true);
+    expect(page.clock.reads).toBe(reads);
+  });
+
   it('the clock is not read after the first ticket() call acs-17.4', async () => {
     const page = makePage();
     const source = sourceOf(page, RETURNED);
     const asked = source.ticket(WORLD);
     const { reads } = page.clock;
-    expect(reads, 'precondition: creation and ticket() read it').toBeGreaterThanOrEqual(2);
+    expect(reads, 'precondition: creation read it').toBeGreaterThanOrEqual(1);
     source.holdsCode();
     await asked;
     await source.ticket(WORLD);

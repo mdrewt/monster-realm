@@ -200,9 +200,12 @@ interface FormDocument {
  * before that request is awaited, so it is sent once whatever the answer; with no code there is
  * no request and the answer is `sign-in-needed`. A redemption that gives no ticket (a refusal,
  * which the page sees as a failed request, a limit, an error, no answer within the deadline) is
- * `unreachable`, and starts no bind by itself. A code never asked for is forgotten once the
- * host's clock says `BIND_CODE_LIFE_MS` have passed since the source was made: the service would
- * refuse it. A host with no clock keeps the code until it is asked for.
+ * `unreachable`, and starts no bind by itself.
+ *
+ * `holdsCode` answers whether a code waits that the service would still take: it is false once
+ * the host's clock says `BIND_CODE_LIFE_MS` have passed since the source was made, and a host
+ * with no clock counts no time. `ticket` reads no clock: a code it is asked for is sent once
+ * whatever its age, and the service's refusal of a lapsed one is `unreachable`.
  *
  * `signIn` is the player's press: it makes a verifier, keeps it in this tab's storage, and posts
  * the page's origin, the database and the verifier's challenge to the account service as a
@@ -231,13 +234,11 @@ export function createBindTicketSource(
   }
   const heldSince = held === undefined ? undefined : clock();
 
-  /** The code still held, after one that outlived its life is forgotten. */
-  function heldNow(): BindReturn {
-    if (held !== undefined && heldSince !== undefined) {
-      const now = clock();
-      if (now !== undefined && now - heldSince >= BIND_CODE_LIFE_MS) held = undefined;
-    }
-    return held;
+  /** Whether the held code has outlived its life, by the host's clock. */
+  function lapsed(): boolean {
+    if (heldSince === undefined) return false;
+    const now = clock();
+    return now !== undefined && now - heldSince >= BIND_CODE_LIFE_MS;
   }
 
   async function redeem(returned: NonNullable<BindReturn>): Promise<TicketOutcome> {
@@ -307,10 +308,10 @@ export function createBindTicketSource(
   }
 
   return {
-    holdsCode: () => heldNow() !== undefined,
+    holdsCode: () => held !== undefined && !lapsed(),
 
     ticket() {
-      const returned = heldNow();
+      const returned = held;
       held = undefined;
       if (returned === undefined) return Promise.resolve({ kind: 'sign-in-needed' });
       const asked = redeem(returned);

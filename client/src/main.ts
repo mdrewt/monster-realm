@@ -14,7 +14,7 @@
 
 // net/bindTicket.ts is the first module this file evaluates: a page load that came back from the
 // account service carries a code in its address, and evaluating that module takes it off before
-// any other code of the client runs, connects or sends.
+// the client connects or sends anything of its own.
 import { createBindTicketSource, PAGE_BIND_RETURN, pageIsWorld } from './net/bindTicket';
 
 // client-wasm (built `wasm-pack build client-wasm --target bundler`; resolved by
@@ -328,6 +328,7 @@ const BIND_TICKETS =
         returned: PAGE_BIND_RETURN,
       })
     : undefined;
+let returnAnswersGate = BIND_TICKETS !== undefined;
 const WORLD_ACCESS = (() => {
   if (SHELL_WORLD_TICKET !== undefined) {
     return { name: '', tickets: createShellTicketSource(SHELL_WORLD_TICKET) };
@@ -414,6 +415,14 @@ store.onBatchApplied(repaintOwnName);
 // Both gates go down once the player has joined: the own player row is in the store
 // (shell/menu.ts).
 store.onBatchApplied(lowerGateOnJoin);
+// A code a page load came back with answers the gate the player left to sign in at. Once this
+// identity has played on this page load, a gate is a later event, and answering it is the
+// player's press (`returnAnswersGate`, read where `connect` is handed its world gate).
+store.onBatchApplied(() => {
+  if (returnAnswersGate && identity !== '' && store.player(identity) !== undefined) {
+    returnAnswersGate = false;
+  }
+});
 
 /** The catalogued line for a server this client cannot speak to, or whose content is not this
  *  client's: it says which side must update.
@@ -898,6 +907,7 @@ async function main(): Promise<void> {
       // that came back from a sign-in holds a code for exactly that check, so it is made here and
       // not left to a second press.
       if (
+        returnAnswersGate &&
         (event.kind === 'not-entitled' || event.kind === 'moved') &&
         BIND_TICKETS?.holdsCode() === true
       ) {

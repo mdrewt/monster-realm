@@ -831,6 +831,46 @@ describe('a browser on the page a friends server serves', () => {
       expect(submits).toHaveLength(0);
     });
 
+    it(`a report of ${event.kind} once this identity has joined shows the gate and checks nothing in, though a code is held acs-17.4`, async () => {
+      const opts = await bootReturned();
+      opts.onReady(H.identity);
+      joinWorld(opts);
+      expect(bindSource(opts).holdsCode(), 'precondition: a held code').toBe(true);
+      worldGate(opts, event);
+      expect(menuShown(), 'the gate is shown').toBe(true);
+      expect(H.checkIns).toBe(0);
+    });
+
+    // A dropped link empties the store, and the gate may report before the own row is back.
+    it(`a report of ${event.kind} after a reconnect of an identity that had joined checks nothing in, though a code is held acs-17.4`, async () => {
+      const opts = await bootReturned();
+      opts.onReady(H.identity);
+      joinWorld(opts);
+      opts.store.reset();
+      opts.onReconnect(H.identity);
+      expect(opts.store.player(H.identity), 'precondition: no own row').toBeUndefined();
+      expect(bindSource(opts).holdsCode(), 'precondition: a held code').toBe(true);
+      worldGate(opts, event);
+      expect(H.checkIns).toBe(0);
+    });
+
+    it(`a report of ${event.kind} after a batch with another player's row alone checks the account in once while a code is held acs-17.4`, async () => {
+      const opts = await bootReturned();
+      opts.onReady(H.identity);
+      opts.store.upsertPlayer({
+        identity: 'ab'.repeat(32),
+        entityId: 8n,
+        name: 'Q',
+        online: true,
+        discriminator: 0,
+        leadLevel: 0,
+      });
+      opts.store.flushBatch();
+      expect(bindSource(opts).holdsCode(), 'precondition: a held code').toBe(true);
+      worldGate(opts, event);
+      expect(H.checkIns).toBe(1);
+    });
+
     it(`a report of ${event.kind} once the code is spent checks nothing in acs-17.4`, async () => {
       stubFetch();
       const opts = await bootReturned();
@@ -861,6 +901,18 @@ describe('a browser on the page a friends server serves', () => {
       });
     }
   }
+
+  it('a press on the moved gate checks the account in once after this identity has joined, while a code is held acs-17.4', async () => {
+    const opts = await bootReturned();
+    opts.onReady(H.identity);
+    joinWorld(opts);
+    expect(bindSource(opts).holdsCode(), 'precondition: a held code').toBe(true);
+    worldGate(opts, { kind: 'moved', movedAtMs: MOVED_AT_MS });
+    expect(menuShown(), 'precondition: the gate is up').toBe(true);
+    const before = H.checkIns;
+    tap('Enter');
+    expect(H.checkIns - before).toBe(1);
+  });
 
   for (const event of [
     { kind: 'entitled' },

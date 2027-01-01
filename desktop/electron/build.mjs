@@ -211,8 +211,9 @@ function telemetryEndpoint() {
 /** The origin of the account service the client's production build signs a browser in at;
  *  `''`: none. */
 function worldTicketIssuer() {
-  const named = loadEnv('production', here('../../client'), 'VITE_').VITE_MR_WORLD_TICKET_ISSUER;
-  const issuer = (named ?? '').trim();
+  // Read as the client reads it, untrimmed: the page posts to exactly this text.
+  const issuer =
+    loadEnv('production', here('../../client'), 'VITE_').VITE_MR_WORLD_TICKET_ISSUER ?? '';
   if (issuer === '') return '';
   // The same package the main process loads: one rule for the build and for the policy.
   const core = createRequire(import.meta.url)('../shell-core-wasm/pkg/shell_core_wasm.js');

@@ -238,8 +238,6 @@ export function doorOwner(
   };
 }
 
-const CLOSED_MEANWHILE = 'the world was closed to friends while it was opening';
-
 /** The account service the client bundle signs a browser in at (`VITE_MR_WORLD_TICKET_ISSUER`),
  *  as the build checked it (build.mjs); `""`: the build names none. */
 declare const __MR_WORLD_TICKET_ISSUER__: string | undefined;
@@ -250,6 +248,8 @@ function builtAccountService(): string | undefined {
   const named = typeof __MR_WORLD_TICKET_ISSUER__ === 'string' ? __MR_WORLD_TICKET_ISSUER__ : '';
   return named === '' ? undefined : named;
 }
+
+const CLOSED_MEANWHILE = 'the world was closed to friends while it was opening';
 export const NO_FRIENDS_WINDOW =
   'this world is being played without its friends window; close the game and open it to friends from the list';
 
