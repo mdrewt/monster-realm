@@ -295,6 +295,17 @@ fn live_levers(l: &Live) -> BTreeMap<u32, (Option<u32>, u8)> {
     map
 }
 
+/// The shipped battle-usable items as (item id, range, target filter), in id order.
+fn live_battle_uses(l: &Live) -> Vec<(u32, u8, ItemTarget)> {
+    let mut uses: Vec<_> = l
+        .titems
+        .iter()
+        .map(|r| (r.item_id, r.range, r.target_filter))
+        .collect();
+    uses.sort_unstable_by_key(|u| u.0);
+    uses
+}
+
 fn skill_by_id(l: &Live, id: u32) -> &SkillDef {
     l.skills
         .iter()
@@ -1098,6 +1109,20 @@ fn per_row_species_checks_run_dormant_then_tier_then_weather_bt6_2() {
 // ===========================================================================
 // BT6.3 — tactics_items + tactics_zones
 // ===========================================================================
+
+/// The shipped battle-usable items: item 3 (the Antidote) reaches range 1 and targets an ally; no
+/// other item is usable in a battle.
+#[test]
+fn the_shipped_battle_usable_items_hold_their_reach_st78_1() {
+    let l = live();
+    assert_eq!(live_battle_uses(&l), vec![(3, 1, ItemTarget::Ally)]);
+    let cures: Vec<(u32, StatusKind)> = l
+        .items
+        .iter()
+        .filter_map(|i| i.cure_status.map(|cure| (i.id, cure)))
+        .collect();
+    assert_eq!(cures, vec![(3, StatusKind::Poison)]);
+}
 
 #[test]
 fn tactics_items_are_exactly_the_battle_usable_items_bt6_3() {
