@@ -74,8 +74,8 @@ A world asks the check name of the address family it listens on, so the service 
 it, the address of that family its requests leave from. A host with no IPv6 address leaves the
 `ipv6.` name without a record; Caddy keeps retrying that one certificate and serves the rest.
 
-The service never writes a `hosted-dev` key file, so make all three key files in the volume
-once, before the first start:
+The service never writes a `hosted-dev` key file, so make both key files in the volume once,
+before the first start:
 
 ```sh
 docker compose --profile hosted-dev build
@@ -86,19 +86,19 @@ docker compose --profile hosted-dev run --rm -T --no-deps --entrypoint node acco
     fs.writeFileSync(dir + name, JSON.stringify({ profile: "hosted-dev", keys: [key] }, null, 2) + "\n", { mode: 0o600, flag: "wx" });
   import("/app/src/keys.ts").then((k) => {
     write("keys.json", k.generateSigningKey());
-    const attest = k.generateAttestationKey();
-    write("attestation-keys.json", attest);
     write("handle-keys.json", k.generateHandleKey());
-    console.log(JSON.stringify(k.publicAttestationKey(attest)));
   });'
 docker compose --profile hosted-dev up -d
 curl -fsS https://auth.monster-realm.spookyowltech.com/.well-known/openid-configuration
 ```
 
-The command prints the attestation key's public half. No module build holds an attestation key and
-no world accepts an attestation (`docs/account-service.md`, "Attestation keys"). `flag: "wx"`
-refuses to overwrite a key file.
-Back up the keys volume now (section 5): `handle-keys.json` can never be made again.
+`flag: "wx"` refuses to overwrite a key file. Back up the keys volume now (section 5):
+`handle-keys.json` can never be made again.
+
+An `attestation-keys.json` in the keys volume is unused: the service does not open, change or
+delete it, and it does not stop a start, whatever it holds. You may delete it. An image that
+serves `/attest` refuses a `hosted-dev` start without that file, so keep it while you may roll
+back to such an image.
 
 Then check, from another machine, that the service sees where a request comes from. The answer's
 `address` must be that machine's own public address, of the family the name stands for:
@@ -137,16 +137,16 @@ at `/jwks`. A module's host caches the key set (SpacetimeDB 2.11.0 refreshes it 
 drops it after 7,200 s), so a key is published before it signs and stays published until nothing
 it signed is still in use. Each step edits the file in place and restarts the account container.
 A restart ends the sign-ins in progress (the player starts again from the game) and clears the
-in-process limits: password lockouts, the sign-in cap, attestation and ticket counts, and the
-world-check limits.
+in-process limits: password lockouts, the sign-in cap, ticket counts, and the world-check
+limits.
 
 ```sh
 P=hosted-dev   # or local-dev
-rotate() {     # rotate <keys.json|attestation-keys.json|handle-keys.json> publish | promote <kid> | retire <kid>
+rotate() {     # rotate <keys.json|handle-keys.json> publish | promote <kid> | retire <kid>
   docker compose --profile "$P" exec -T "account-$P" node -e '
     const fs = require("node:fs");
     const [name, step, kid] = process.argv.slice(1);
-    const make = { "keys.json": "generateSigningKey", "attestation-keys.json": "generateAttestationKey", "handle-keys.json": "generateHandleKey" }[name];
+    const make = { "keys.json": "generateSigningKey", "handle-keys.json": "generateHandleKey" }[name];
     if (make === undefined) throw new Error("which key file?");
     if (name === "handle-keys.json" && step === "retire") throw new Error("a handle key stays in its file");
     const file = "/var/lib/account-service/keys/" + name;
@@ -156,7 +156,6 @@ rotate() {     # rotate <keys.json|attestation-keys.json|handle-keys.json> publi
       if (step === "publish") {
         const key = k[make]();
         set.keys.push(key);
-        if (name === "attestation-keys.json") console.log("public=" + JSON.stringify(k.publicAttestationKey(key)));
       } else if (step === "promote" && at > 0) set.keys.unshift(...set.keys.splice(at, 1));
       else if (step === "retire" && at > 0) set.keys.splice(at, 1);
       else throw new Error("publish, promote <kid> or retire <kid>, where the kid is listed and does not sign");
@@ -180,11 +179,6 @@ Back up the keys volume after each step (section 5). A step that fails leaves th
 A left-over `keys.json.next` (a step that stopped between its write and its rename) makes the next
 step refuse; remove it with `docker compose --profile "$P" exec "account-$P" rm
 /var/lib/account-service/keys/keys.json.next`.
-
-On `hosted-dev`, `attestation-keys.json` rotates with the same three steps on that file: `rotate
-attestation-keys.json publish` prints the new key's public half, which goes into
-`publishedAttestationKeys()` (`docs/account-service.md`, "Attestation keys") before the key is
-promoted. No module ships with it.
 
 `handle-keys.json` rotates with the first two steps and no wait: `rotate handle-keys.json
 publish`, then `rotate handle-keys.json promote <new kid>`. Only the service reads a handle, so

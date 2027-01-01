@@ -920,9 +920,9 @@ same at every check, and not a credential.
   arguments and return type.
 
 A world verifies no signature: what it holds about an account is the `world_account` row its check
-writes (`account_checks.rs`). The account service's `POST /attest` signs attestations that the module
-takes none of. A caller who is not entitled is refused by every reducer a player plays through (The
-ownership gate, below). Proved by `server-module/src/account_checks_tests.rs` and, for
+writes (`account_checks.rs`). The account service issues a world's tickets and answers its checks
+(`account-service/src/worldTicket.ts`). A caller who is not entitled is refused by every reducer a
+player plays through (The ownership gate, below). Proved by `server-module/src/account_checks_tests.rs` and, for
 the host's own check, `server-module/src/account_checks_host_tests.rs` on the native test host, with
 every answer of the service stubbed. That host runs a scheduled procedure as the scheduler would
 call it and runs no scheduler, so the hourly tick and a request to a check name are not measured on

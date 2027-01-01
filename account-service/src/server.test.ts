@@ -1,5 +1,5 @@
-import { type ChildProcess, spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -26,14 +27,7 @@ import { ConfigError, HOSTED_DEV_ISSUER } from './config.ts';
 import { denyList, steamAccounts } from './denyList.ts';
 import { PASSWORD_FAILURE_LIMIT } from './interactions/devPassword.ts';
 import { notOwnedPage, signInPage } from './interactions/pages.ts';
-import {
-  ATTESTATION_KEY_FILE_NAME,
-  generateAttestationKey,
-  generateHandleKey,
-  generateSigningKey,
-  HANDLE_KEY_FILE_NAME,
-  publishedAttestationKeys,
-} from './keys.ts';
+import { generateHandleKey, generateSigningKey, HANDLE_KEY_FILE_NAME } from './keys.ts';
 import { MAX_PENDING_SIGN_INS_PER_ADDRESS } from './provider.ts';
 import { type RunningServer, startServer, steamEntitlement } from './server.ts';
 import { parseSteamId, type SteamId } from './steam/ownership.ts';
@@ -312,13 +306,6 @@ describe('startServer, in process', () => {
     const keyFile = join(dataDir, 'keys.json');
     writeFileSync(keyFile, JSON.stringify({ profile: 'hosted-dev', keys: [key] }), { mode: 0o600 });
     chmodSync(keyFile, 0o600);
-    const attestationKeyFile = join(dataDir, ATTESTATION_KEY_FILE_NAME);
-    writeFileSync(
-      attestationKeyFile,
-      JSON.stringify({ profile: 'hosted-dev', keys: [generateAttestationKey()] }),
-      { mode: 0o600 },
-    );
-    chmodSync(attestationKeyFile, 0o600);
     writeHandleKeyFile(join(dataDir, HANDLE_KEY_FILE_NAME), 'hosted-dev');
     const lines: string[] = [];
     const server = await start(
@@ -690,16 +677,13 @@ describe('a local-dev server with a client and an account made by the admin comm
   });
 });
 
-// ---- the attestation route, served by startServer ----
+// ---- an account signed in to a server of startServer ----
 
 const CLIENT_ID = 'monster-realm';
 const REDIRECT_URI = 'http://localhost:5290/';
-const LOCAL_ATTEST_ISSUER = 'http://localhost:4455/attest';
 const HOSTED_HOST_HEADER = new URL(HOSTED_DEV_ISSUER).host;
 const WORLD = 'dns:play.example.com:3000/c200a1b2c3d4';
 const NONCE = 'n-9d2c7e4a1f';
-const WORLD_MARK = 'dns:WORLDMARK-r8Ys3WuJo2Kn.example:3000/WORLDMARK-e93b1a7c';
-const NONCE_MARK = 'NONCEMARK-5Gx1Pq7ZtRmC2v';
 
 /** A cookie jar, as `flowBrowser`, for a server answering as `host`. */
 function hostBrowser(port: number, host: string) {
@@ -770,7 +754,7 @@ async function signInToIdToken(options: {
     client_id: CLIENT_ID,
     redirect_uri: REDIRECT_URI,
     scope: 'openid',
-    state: 'attest-test',
+    state: 'sign-in-test',
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     code_challenge_method: 'S256',
   });
@@ -809,42 +793,11 @@ async function signInToIdToken(options: {
   return idToken as string;
 }
 
-function postAttest(
-  port: number,
-  idToken: string,
-  body: string,
-  extra: Record<string, string> = {},
-): Promise<FlowReply> {
-  return flowSend(
-    port,
-    'POST',
-    '/attest',
-    {
-      host: LOCAL_HOST_HEADER,
-      authorization: `Bearer ${idToken}`,
-      'content-type': 'application/json',
-      ...extra,
-    },
-    body,
-  );
-}
-
-function attestationIn(reply: FlowReply): string {
-  expect(reply.status, reply.body).toBe(200);
-  const json = JSON.parse(reply.body) as Record<string, unknown>;
-  expect(Object.keys(json)).toEqual(['attestation']);
-  return json.attestation as string;
-}
-
 function claimsOf(jwt: string): Record<string, unknown> {
   return JSON.parse(Buffer.from(jwt.split('.')[1] ?? '', 'base64url').toString('utf8')) as Record<
     string,
     unknown
   >;
-}
-
-function publishedLocalSet() {
-  return createLocalJWKSet({ keys: [...publishedAttestationKeys()['local-dev']] });
 }
 
 interface SignedInLocal {
@@ -861,7 +814,7 @@ interface SignedInLocal {
 async function signedInLocal(lines: string[] = []): Promise<SignedInLocal> {
   const dataDir = join(root, 'data');
   const adminEnv: Env = { MR_ACCOUNT_PROFILE: 'local-dev', MR_ACCOUNT_DATA_DIR: dataDir };
-  const email = 'attest.test@example.com';
+  const email = 'signed.in@example.com';
   await admin(adminEnv, ['set-client', CLIENT_ID, REDIRECT_URI]);
   const made = await admin(adminEnv, ['create-account', email]);
   const server = await start(localEnv(dataDir), lines);
@@ -898,249 +851,6 @@ function writeOwnerOnly(path: string, content: string): void {
   writeFileSync(path, content, { mode: 0o600 });
   chmodSync(path, 0o600);
 }
-
-describe('the attestation route served by startServer', () => {
-  test('on local-dev a real ID token gets an attestation that verifies under the published local-dev key acs-3.1', async () => {
-    const local = await signedInLocal();
-    const reply = await postAttest(
-      local.port,
-      local.idToken,
-      JSON.stringify({ world: WORLD, nonce: NONCE }),
-    );
-    const attestation = attestationIn(reply);
-    const verified = await jwtVerify(attestation, publishedLocalSet(), {
-      issuer: LOCAL_ATTEST_ISSUER,
-      audience: WORLD,
-      algorithms: ['Ed25519'],
-    });
-    expect(verified.payload.iss).toBe('http://localhost:4455/attest');
-    expect(verified.payload.sub).toBe(local.sub);
-    expect(verified.payload.aud).toBe(WORLD);
-    expect(verified.payload.nonce).toBe(NONCE);
-    expect(verified.payload.mr_ent).toEqual(['base-game']);
-    expect(verified.protectedHeader.kid).toBe(publishedAttestationKeys()['local-dev'][0]!.kid);
-  });
-
-  test('the attestation does not verify under the key set the server publishes at /jwks acs-3.1', async () => {
-    const local = await signedInLocal();
-    const attestation = attestationIn(
-      await postAttest(local.port, local.idToken, JSON.stringify({ world: WORLD, nonce: NONCE })),
-    );
-    const served = await getJson(local.port, '/jwks', LOCAL_HOST_HEADER);
-    expect(served.status).toBe(200);
-    const loginSet = createLocalJWKSet(served.json as unknown as JSONWebKeySet);
-    // The control: the ID token verifies under it.
-    await expect(jwtVerify(local.idToken, loginSet)).resolves.toBeDefined();
-    await expect(jwtVerify(attestation, loginSet)).rejects.toThrow();
-  });
-
-  test('a local-dev start on an empty data directory writes no attestation key file, before or after an attestation acs-3.1', async () => {
-    const fresh = join(root, 'fresh');
-    await start(localEnv(fresh));
-    expect(readdirSync(fresh)).not.toContain(ATTESTATION_KEY_FILE_NAME);
-    const local = await signedInLocal();
-    attestationIn(
-      await postAttest(local.port, local.idToken, JSON.stringify({ world: WORLD, nonce: NONCE })),
-    );
-    expect(readdirSync(local.dataDir)).not.toContain(ATTESTATION_KEY_FILE_NAME);
-    expect(readdirSync(fresh)).not.toContain(ATTESTATION_KEY_FILE_NAME);
-  });
-
-  test('hosted-dev without attestation-keys.json is refused naming MR_ACCOUNT_KEY_FILE, writes nothing and listens on nothing acs-3.1', async () => {
-    const dataDir = join(root, 'hosted');
-    mkdirSync(dataDir, { mode: 0o700 });
-    writeOwnerOnly(
-      join(dataDir, 'keys.json'),
-      JSON.stringify({ profile: 'hosted-dev', keys: [generateSigningKey()] }),
-    );
-    const port = await freePort();
-    const lines: string[] = [];
-    let error: unknown;
-    try {
-      await start(
-        {
-          MR_ACCOUNT_PROFILE: 'hosted-dev',
-          MR_ACCOUNT_DATA_DIR: dataDir,
-          MR_ACCOUNT_PORT: String(port),
-        },
-        lines,
-      );
-    } catch (caught) {
-      error = caught;
-    }
-    expect(error).toBeInstanceOf(ConfigError);
-    expect((error as ConfigError).setting).toBe('MR_ACCOUNT_KEY_FILE');
-    expect((error as ConfigError).message).toContain(ATTESTATION_KEY_FILE_NAME);
-    expect(readdirSync(dataDir)).toEqual(['keys.json']);
-    expect(lines).toEqual([]);
-    expect(await connectOutcome(port)).toBe('refused');
-  });
-
-  test('hosted-dev refused for its attestation key file creates no data directory and writes nothing beside the key file acs-3.1', async () => {
-    const dataDir = join(root, 'not-yet', 'data');
-    const keyDir = join(root, 'keys');
-    mkdirSync(keyDir, { mode: 0o700 });
-    const keyFile = join(keyDir, 'login.json');
-    writeOwnerOnly(
-      keyFile,
-      JSON.stringify({ profile: 'hosted-dev', keys: [generateSigningKey()] }),
-    );
-    const lines: string[] = [];
-    let error: unknown;
-    try {
-      await start(
-        {
-          MR_ACCOUNT_PROFILE: 'hosted-dev',
-          MR_ACCOUNT_DATA_DIR: dataDir,
-          MR_ACCOUNT_KEY_FILE: keyFile,
-          MR_ACCOUNT_PORT: '0',
-        },
-        lines,
-      );
-    } catch (caught) {
-      error = caught;
-    }
-    expect(error).toBeInstanceOf(ConfigError);
-    expect((error as ConfigError).setting).toBe('MR_ACCOUNT_KEY_FILE');
-    expect(existsSync(dataDir)).toBe(false);
-    expect(existsSync(join(root, 'not-yet'))).toBe(false);
-    expect(readdirSync(keyDir)).toEqual(['login.json']);
-    expect(lines).toEqual([]);
-  });
-
-  test("hosted-dev with attestation-keys.json signs with that file's key acs-3.1", async () => {
-    const dataDir = join(root, 'hosted');
-    mkdirSync(dataDir, { mode: 0o700 });
-    const attestationKey = generateAttestationKey();
-    writeOwnerOnly(
-      join(dataDir, 'keys.json'),
-      JSON.stringify({ profile: 'hosted-dev', keys: [generateSigningKey()] }),
-    );
-    writeOwnerOnly(
-      join(dataDir, ATTESTATION_KEY_FILE_NAME),
-      JSON.stringify({ profile: 'hosted-dev', keys: [attestationKey] }),
-    );
-    writeHandleKeyFile(join(dataDir, HANDLE_KEY_FILE_NAME), 'hosted-dev');
-    const env: Env = { MR_ACCOUNT_PROFILE: 'hosted-dev', MR_ACCOUNT_DATA_DIR: dataDir };
-    const email = 'hosted.attest@example.com';
-    await admin(env, ['set-client', CLIENT_ID, REDIRECT_URI]);
-    const made = await admin(env, ['create-account', email]);
-    const server = await start({ ...env, MR_ACCOUNT_PORT: '0' });
-    const port = portOf(server.url);
-    const idToken = await signInToIdToken({
-      port,
-      host: HOSTED_HOST_HEADER,
-      origin: HOSTED_DEV_ISSUER,
-      email,
-      password: made.get('password')!,
-    });
-    const attestation = attestationIn(
-      await postAttest(port, idToken, JSON.stringify({ world: WORLD, nonce: NONCE }), {
-        host: HOSTED_HOST_HEADER,
-      }),
-    );
-    const fileSet = createLocalJWKSet({
-      keys: [{ kty: 'OKP', crv: 'Ed25519', x: attestationKey.x, kid: attestationKey.kid }],
-    });
-    const verified = await jwtVerify(attestation, fileSet, {
-      issuer: `${HOSTED_DEV_ISSUER}/attest`,
-      audience: WORLD,
-      algorithms: ['Ed25519'],
-    });
-    expect(verified.protectedHeader.kid).toBe(attestationKey.kid);
-    expect(verified.payload.sub).toBe(made.get('sub'));
-    await expect(jwtVerify(attestation, publishedLocalSet())).rejects.toThrow();
-  });
-
-  test("POST /attest under another Host gets the provider's 421 and no attestation", async () => {
-    const local = await signedInLocal();
-    const reply = await postAttest(
-      local.port,
-      local.idToken,
-      JSON.stringify({ world: WORLD, nonce: NONCE }),
-      { host: 'example.com' },
-    );
-    expect(reply.status).toBe(421);
-    expect(reply.body).not.toContain('attestation');
-  });
-
-  test('after the entitlement is cleared with the admin command, a still-valid ID token gets 403 not_entitled acs-3.1', async () => {
-    const local = await signedInLocal();
-    const body = JSON.stringify({ world: WORLD, nonce: NONCE });
-    attestationIn(await postAttest(local.port, local.idToken, body));
-    await admin(local.adminEnv, ['set-entitlement', local.email, 'not-entitled']);
-    const refused = await postAttest(local.port, local.idToken, body);
-    expect(refused.status).toBe(403);
-    expect(refused.body).toBe(JSON.stringify({ error: 'not_entitled' }));
-  });
-
-  test('the log keeps its one start line, gains one line with the sub per attestation, and never a world or nonce acs-3.5', async () => {
-    const lines: string[] = [];
-    const local = await signedInLocal(lines);
-    expect(lines).toHaveLength(1);
-    expect(START_LINE.exec(lines[0]!), lines[0]).not.toBeNull();
-    const marked = JSON.stringify({ world: WORLD_MARK, nonce: NONCE_MARK });
-
-    const attestation = attestationIn(await postAttest(local.port, local.idToken, marked));
-    expect(lines).toHaveLength(2);
-    expect(lines[1]).toContain(local.sub);
-
-    const refusals: ReadonlyArray<readonly [string, Promise<FlowReply>]> = [
-      [
-        'no token',
-        flowSend(
-          local.port,
-          'POST',
-          '/attest',
-          { host: LOCAL_HOST_HEADER, 'content-type': 'application/json' },
-          marked,
-        ),
-      ],
-      [
-        'a wrong content type',
-        postAttest(local.port, local.idToken, marked, { 'content-type': 'text/plain' }),
-      ],
-      [
-        'a third member',
-        postAttest(
-          local.port,
-          local.idToken,
-          JSON.stringify({ world: WORLD_MARK, nonce: NONCE_MARK, x: 1 }),
-        ),
-      ],
-      [
-        'a world with a space',
-        postAttest(
-          local.port,
-          local.idToken,
-          JSON.stringify({ world: `${WORLD_MARK} x`, nonce: NONCE_MARK }),
-        ),
-      ],
-      [
-        'GET',
-        flowSend(local.port, 'GET', '/attest', {
-          host: LOCAL_HOST_HEADER,
-          authorization: `Bearer ${local.idToken}`,
-        }),
-      ],
-      ['another Host', postAttest(local.port, local.idToken, marked, { host: 'example.com' })],
-    ];
-    for (const [name, pending] of refusals) {
-      const reply = await pending;
-      expect(reply.status, name).not.toBe(200);
-    }
-    expect(lines).toHaveLength(2);
-    for (const line of lines) {
-      expect(line).not.toContain('WORLDMARK');
-      expect(line).not.toContain('NONCEMARK');
-      expect(line).not.toContain(local.idToken);
-      expect(line).not.toContain(attestation);
-      for (const part of [...local.idToken.split('.'), ...attestation.split('.')]) {
-        expect(line).not.toContain(part);
-      }
-    }
-  });
-});
 
 // ---- the world ticket routes, served by startServer ----
 
@@ -1244,15 +954,12 @@ function databaseBytes(dataDir: string): Buffer {
   return Buffer.concat(files.map((name) => readFileSync(join(dataDir, name))));
 }
 
-function hostedKeyFiles(dataDir: string): void {
+/** Writes a hosted-dev login key file, and no other file, into `dataDir`. */
+function hostedLoginKeyFile(dataDir: string): void {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   writeOwnerOnly(
     join(dataDir, 'keys.json'),
     JSON.stringify({ profile: 'hosted-dev', keys: [generateSigningKey()] }),
-  );
-  writeOwnerOnly(
-    join(dataDir, ATTESTATION_KEY_FILE_NAME),
-    JSON.stringify({ profile: 'hosted-dev', keys: [generateAttestationKey()] }),
   );
 }
 
@@ -1386,6 +1093,72 @@ describe('the world ticket routes served by startServer', () => {
     }
   });
 
+  test('the log keeps its one start line, gains one line with the sub and time for a ticket issued and none for a ticket request refused, and never a world or a token acs-14.8', async () => {
+    const lines: string[] = [];
+    const local = await signedInLocal(lines);
+    expect(lines).toHaveLength(1);
+    expect(START_LINE.exec(lines[0]!), lines[0]).not.toBeNull();
+
+    const ticket = await ticketFor(local.port, local.idToken);
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain(local.sub);
+    expect(lines[1]).toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/);
+
+    const good = { authorization: `Bearer ${local.idToken}` };
+    const named = { world: TICKET_NAME };
+    const refusals: ReadonlyArray<readonly [string, number, () => Promise<FlowReply>]> = [
+      ['no token', 401, () => postJson(local.port, '/ticket', named)],
+      [
+        'a wrong content type',
+        415,
+        () => postJson(local.port, '/ticket', named, { ...good, 'content-type': 'text/plain' }),
+      ],
+      [
+        'a member more',
+        400,
+        () => postJson(local.port, '/ticket', { ...named, x: TICKET_NAME }, good),
+      ],
+      [
+        'a world with a space',
+        400,
+        () => postJson(local.port, '/ticket', { world: `${TICKET_NAME} x` }, good),
+      ],
+      [
+        'GET',
+        405,
+        () => flowSend(local.port, 'GET', '/ticket', { host: LOCAL_HOST_HEADER, ...good }),
+      ],
+      [
+        'another Host',
+        421,
+        () => postJson(local.port, '/ticket', named, { ...good, host: 'example.com' }),
+      ],
+    ];
+    for (const [name, status, send] of refusals) {
+      expect((await send()).status, name).toBe(status);
+    }
+    expect(lines).toHaveLength(2);
+    for (const line of lines) {
+      expect(line).not.toContain('NAMEMARK');
+      expect(line).not.toContain(ticket);
+      expect(line).not.toContain(local.idToken);
+      for (const part of local.idToken.split('.')) expect(line).not.toContain(part);
+    }
+  });
+
+  test('a cleared entitlement is seen at the next check: the handle answers entitled true, and false after the admin command clears it acs-14.4', async () => {
+    const local = await signedInLocal();
+    const ticket = await ticketFor(local.port, local.idToken);
+    const handle = String(redeemedIn(await redeemTicket(local.port, ticket)).handle);
+    const entitled = await checkHandleAt(local.port, handle);
+    expect(entitled.status, entitled.body).toBe(200);
+    expect(bodyOf(entitled)).toEqual({ handle, entitled: true, address: PEER_ADDRESS });
+    await admin(local.adminEnv, ['set-entitlement', local.email, 'not-entitled']);
+    const cleared = await checkHandleAt(local.port, handle);
+    expect(cleared.status, cleared.body).toBe(200);
+    expect(bodyOf(cleared)).toEqual({ handle, entitled: false, address: PEER_ADDRESS });
+  });
+
   test('the database file holds no ticket text, issued or spent acs-14.8', async () => {
     const local = await signedInLocal();
     const spent = await ticketFor(local.port, local.idToken);
@@ -1430,9 +1203,9 @@ describe('the world ticket routes served by startServer', () => {
 });
 
 describe('the handle key file at start', () => {
-  test('hosted-dev with its login and attestation key files and no handle key file is refused naming the setting, writing and listening on nothing', async () => {
+  test('hosted-dev with its login key file and no handle key file is refused naming the setting, writing and listening on nothing', async () => {
     const dataDir = join(root, 'hosted');
-    hostedKeyFiles(dataDir);
+    hostedLoginKeyFile(dataDir);
     const port = await freePort();
     const lines: string[] = [];
     const error = await startRefusal(
@@ -1445,7 +1218,9 @@ describe('the handle key file at start', () => {
     );
     expect(error).toBeInstanceOf(ConfigError);
     expect((error as ConfigError).setting).toBe(HANDLE_SETTING);
-    expect(readdirSync(dataDir).sort()).toEqual([ATTESTATION_KEY_FILE_NAME, 'keys.json'].sort());
+    expect((error as ConfigError).message).toContain(HANDLE_SETTING);
+    expect((error as ConfigError).message).not.toContain(LEFTOVER_NAME);
+    expect(readdirSync(dataDir)).toEqual(['keys.json']);
     expect(lines).toEqual([]);
     expect(await connectOutcome(port)).toBe('refused');
   });
@@ -1460,7 +1235,7 @@ describe('the handle key file at start', () => {
   >)('hosted-dev refuses a handle key file that %s, naming the setting and no part of its key', async (_name, profile, mode) => {
     if (!POSIX && mode !== 0o600) return;
     const dataDir = join(root, 'hosted');
-    hostedKeyFiles(dataDir);
+    hostedLoginKeyFile(dataDir);
     const key = writeHandleKeyFile(join(dataDir, HANDLE_KEY_FILE_NAME), profile, mode);
     const lines: string[] = [];
     const error = await startRefusal(
@@ -1477,7 +1252,7 @@ describe('the handle key file at start', () => {
   test("hosted-dev with MR_ACCOUNT_HANDLE_KEY_FILE elsewhere starts, leaves that file as it is, and seals under that file's key", async () => {
     const { createHandleCodec } = await import('./worldHandle.ts');
     const dataDir = join(root, 'hosted');
-    hostedKeyFiles(dataDir);
+    hostedLoginKeyFile(dataDir);
     const handleFile = join(root, 'handle-elsewhere', 'hosted-handle.json');
     const key = writeHandleKeyFile(handleFile, 'hosted-dev');
     const bytes = readFileSync(handleFile);
@@ -1692,6 +1467,617 @@ describe('a local-dev start whose handle key path is unusable', () => {
     expect(existsSync(dirname(keyFile))).toBe(false);
     expect(lines).toEqual([]);
     expect(await connectOutcome(port)).toBe('refused');
+  });
+});
+
+// ---- a path the service does not serve, and a file it does not use ----
+
+/** A path the service has never served, as long as `/attest`. */
+const NEVER_SERVED_PATH = '/absent';
+const LEFTOVER_NAME = 'attestation-keys.json';
+const DATABASE_NAME = 'account.sqlite';
+const ATTEST_BODY = JSON.stringify({ world: WORLD, nonce: NONCE });
+
+const DEV_ORIGINS = {
+  'local-dev': 'http://localhost:4455',
+  'hosted-dev': HOSTED_DEV_ISSUER,
+} as const;
+type DevProfile = keyof typeof DEV_ORIGINS;
+const DEV_PROFILE_NAMES: readonly DevProfile[] = ['local-dev', 'hosted-dev'];
+
+/**
+ * Sends one request to the control path and the same one to `/attest`, and expects the two
+ * answers to be equal: status, every header but `date`, and body. Returns the one to `/attest`.
+ */
+async function sameAsNeverServed(
+  send: (path: string) => Promise<FlowReply>,
+  name = '',
+): Promise<FlowReply> {
+  const described = (reply: FlowReply) => ({
+    status: reply.status,
+    headers: describingHeaders(reply),
+    body: reply.body,
+  });
+  const control = await send(NEVER_SERVED_PATH);
+  const reply = await send('/attest');
+  expect(described(reply), name).toEqual(described(control));
+  return reply;
+}
+
+/** The service's answer to a path it does not serve, with no header that opens it to a page. */
+function expectNotServed(reply: FlowReply, name = ''): void {
+  expect(reply.status, name).toBe(404);
+  expect(reply.headers['content-type'], name).toBe('text/plain; charset=utf-8');
+  expect(reply.body, name).toBe('Not Found');
+  expect(
+    Object.keys(reply.headers).filter((header) => header.startsWith('access-control-')),
+    name,
+  ).toEqual([]);
+}
+
+/** A POST whose body goes in chunks, with no Content-Length. */
+function postInChunks(port: number, path: string, chunks: readonly string[]): Promise<FlowReply> {
+  return new Promise((resolveReply, reject) => {
+    const req = request(
+      {
+        host: '127.0.0.1',
+        port,
+        path,
+        method: 'POST',
+        headers: {
+          host: LOCAL_HOST_HEADER,
+          'content-type': 'application/json',
+          'transfer-encoding': 'chunked',
+        },
+        agent: false,
+      },
+      (res) => {
+        const received: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => {
+          received.push(chunk);
+        });
+        res.on('end', () => {
+          resolveReply({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(received).toString('utf8'),
+          });
+        });
+        res.on('error', reject);
+      },
+    );
+    req.on('error', reject);
+    for (const chunk of chunks) req.write(chunk);
+    req.end();
+  });
+}
+
+/** Writes a login key file and a handle key file for `profile` into `dir`; returns the login key. */
+function devKeyFiles(dir: string, profile: DevProfile): ReturnType<typeof generateSigningKey> {
+  const key = generateSigningKey();
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeOwnerOnly(join(dir, 'keys.json'), JSON.stringify({ profile, keys: [key] }));
+  writeHandleKeyFile(join(dir, HANDLE_KEY_FILE_NAME), profile);
+  return key;
+}
+
+/** The text of a well-formed key file of one new Ed25519 key. */
+function ed25519KeyFile(profile: string, kid = 'leftover-key'): string {
+  const jwk = generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' });
+  return JSON.stringify({ profile, keys: [{ ...jwk, alg: 'Ed25519', use: 'sig', kid }] });
+}
+
+/** What is at `path`, links not followed: its kind, identity, mode and content. */
+function entryAt(path: string): Record<string, unknown> {
+  const stat = lstatSync(path);
+  const mode = stat.mode & 0o777;
+  const entry = { mode, ino: stat.ino, mtimeMs: stat.mtimeMs };
+  if (stat.isSymbolicLink()) return { ...entry, kind: 'link', target: readlinkSync(path) };
+  if (stat.isDirectory()) {
+    const held = readdirSync(path)
+      .sort()
+      .map((name) => [name, entryAt(join(path, name))]);
+    return { ...entry, kind: 'directory', held };
+  }
+  if (!stat.isFile()) return { ...entry, kind: stat.isFIFO() ? 'fifo' : 'other' };
+  // A file of mode 0000 is opened up for the read alone.
+  if (mode === 0) chmodSync(path, 0o600);
+  const sha256 = createHash('sha256').update(readFileSync(path)).digest('hex');
+  if (mode === 0) chmodSync(path, 0);
+  return { ...entry, kind: 'file', size: stat.size, sha256 };
+}
+
+async function expectDiscovery(port: number, profile: DevProfile): Promise<void> {
+  const origin = DEV_ORIGINS[profile];
+  const discovery = await getJson(port, '/.well-known/openid-configuration', new URL(origin).host);
+  expect(discovery.status).toBe(200);
+  expect(discovery.json.issuer).toBe(origin);
+}
+
+/**
+ * A client and an account made by the admin command, a server on `dataDir`, a sign-in, a ticket
+ * and its two checks. Returns the server, still running.
+ */
+async function signInAndJoin(dataDir: string, profile: DevProfile): Promise<RunningServer> {
+  const env: Env = { MR_ACCOUNT_PROFILE: profile, MR_ACCOUNT_DATA_DIR: dataDir };
+  const origin = DEV_ORIGINS[profile];
+  const { host } = new URL(origin);
+  const email = 'joins@example.com';
+  await admin(env, ['set-client', CLIENT_ID, REDIRECT_URI]);
+  const made = await admin(env, ['create-account', email]);
+  const server = await start({ ...env, MR_ACCOUNT_PORT: '0' });
+  const port = portOf(server.url);
+  const idToken = await signInToIdToken({
+    port,
+    host,
+    origin,
+    email,
+    password: made.get('password')!,
+  });
+  const ticket = await ticketFor(port, idToken, host);
+  const answer = redeemedIn(await redeemTicket(port, ticket, { host }));
+  expect(answer).toMatchObject({ entitled: true, address: PEER_ADDRESS, name: TICKET_NAME });
+  const { handle } = answer;
+  const checked = await checkHandleAt(port, String(handle), { host });
+  expect(checked.status, checked.body).toBe(200);
+  expect(bodyOf(checked)).toEqual({ handle, entitled: true, address: PEER_ADDRESS });
+  return server;
+}
+
+describe('POST /attest is answered as a path the service does not serve', () => {
+  test.each([
+    ['POST', ATTEST_BODY],
+    ['GET', undefined],
+    ['OPTIONS', undefined],
+    ['PUT', ATTEST_BODY],
+    ['DELETE', undefined],
+    ['PATCH', ATTEST_BODY],
+  ] as ReadonlyArray<
+    readonly [string, string | undefined]
+  >)('%s /attest gets the 404 of a path never served acs-15.1', async (method, body) => {
+    const port = portOf((await start(localEnv(join(root, 'data')))).url);
+    const reply = await sameAsNeverServed((path) =>
+      flowSend(
+        port,
+        method,
+        path,
+        { host: LOCAL_HOST_HEADER, 'content-type': 'application/json' },
+        body,
+      ),
+    );
+    expectNotServed(reply);
+  });
+
+  test('HEAD /attest gets the bodiless 404 of a path never served acs-15.1', async () => {
+    const port = portOf((await start(localEnv(join(root, 'data')))).url);
+    const reply = await sameAsNeverServed((path) =>
+      flowSend(port, 'HEAD', path, { host: LOCAL_HOST_HEADER }),
+    );
+    expect(reply.status).toBe(404);
+    expect(reply.body).toBe('');
+  });
+
+  test("an entitled account's real ID token with a world and a nonce gets that 404, and nothing is logged or written acs-15.1", async () => {
+    const lines: string[] = [];
+    const local = await signedInLocal(lines);
+    // The name, mode, time and bytes of every file there, the database's included.
+    const before = entryAt(local.dataDir);
+    const reply = await sameAsNeverServed((path) =>
+      postJson(local.port, path, ATTEST_BODY, { authorization: `Bearer ${local.idToken}` }),
+    );
+    expectNotServed(reply);
+    expect(reply.body).not.toContain('attestation');
+    expect(lines).toHaveLength(1);
+    expect(entryAt(local.dataDir)).toEqual(before);
+    // The control: the same token is good for a ticket.
+    await ticketFor(local.port, local.idToken);
+  });
+
+  test('a CORS preflight of /attest gets that 404 and no access-control header acs-15.1', async () => {
+    const port = portOf((await start(localEnv(join(root, 'data')))).url);
+    const reply = await sameAsNeverServed((path) =>
+      flowSend(port, 'OPTIONS', path, {
+        host: LOCAL_HOST_HEADER,
+        origin: 'https://example.com',
+        'access-control-request-method': 'POST',
+        'access-control-request-headers': 'authorization, content-type',
+      }),
+    );
+    expectNotServed(reply);
+  });
+
+  test('a body of over 1024 bytes sent to /attest gets that 404 acs-15.1', async () => {
+    const port = portOf((await start(localEnv(join(root, 'data')))).url);
+    const body = JSON.stringify({ world: WORLD, nonce: 'n'.repeat(1025) });
+    expectNotServed(await sameAsNeverServed((path) => postJson(port, path, body)));
+  });
+
+  test('a body sent to /attest in chunks with no Content-Length gets that 404 acs-15.1', async () => {
+    const port = portOf((await start(localEnv(join(root, 'data')))).url);
+    const chunks = [ATTEST_BODY.slice(0, 10), ATTEST_BODY.slice(10)];
+    expectNotServed(await sameAsNeverServed((path) => postInChunks(port, path, chunks)));
+  });
+
+  test.each([
+    '?x=1',
+    '/',
+  ])('/attest%s gets the 404 of a path never served with the same ending acs-15.1', async (ending) => {
+    const port = portOf((await start(localEnv(join(root, 'data')))).url);
+    expectNotServed(
+      await sameAsNeverServed((path) => postJson(port, `${path}${ending}`, ATTEST_BODY)),
+    );
+  });
+
+  test("under another Host and under the issuer's ipv4. and ipv6. names /attest gets the 421 of a path never served there, a real ID token or not acs-15.1", async () => {
+    const local = await signedInLocal();
+    const authorization = `Bearer ${local.idToken}`;
+    for (const host of [
+      'example.com',
+      'evil.example',
+      LOCAL_IPV4_CHECK_HOST,
+      LOCAL_IPV6_CHECK_HOST,
+    ]) {
+      const replies = [
+        await sameAsNeverServed(
+          (path) => postJson(local.port, path, ATTEST_BODY, { host, authorization }),
+          `POST ${host}`,
+        ),
+        await sameAsNeverServed(
+          (path) => postJson(local.port, path, ATTEST_BODY, { host }),
+          `POST with no token ${host}`,
+        ),
+        await sameAsNeverServed(
+          (path) => flowSend(local.port, 'OPTIONS', path, { host }),
+          `OPTIONS ${host}`,
+        ),
+      ];
+      for (const reply of replies) {
+        expect(reply.status, host).toBe(421);
+        expect(reply.body, host).toBe('this server answers only as http://localhost:4455\n');
+      }
+    }
+  });
+
+  test('on hosted-dev /attest gets the answer of a path never served, 404 under the hosted host and 421 under its ipv4. and ipv6. names, a real ID token or not acs-15.1', async () => {
+    const dataDir = join(root, 'hosted');
+    devKeyFiles(dataDir, 'hosted-dev');
+    const env: Env = { MR_ACCOUNT_PROFILE: 'hosted-dev', MR_ACCOUNT_DATA_DIR: dataDir };
+    const email = 'hosted.attest@example.com';
+    await admin(env, ['set-client', CLIENT_ID, REDIRECT_URI]);
+    const made = await admin(env, ['create-account', email]);
+    const lines: string[] = [];
+    const server = await start({ ...env, MR_ACCOUNT_PORT: '0' }, lines);
+    const port = portOf(server.url);
+    const host = HOSTED_HOST_HEADER;
+    const idToken = await signInToIdToken({
+      port,
+      host,
+      origin: HOSTED_DEV_ISSUER,
+      email,
+      password: made.get('password')!,
+    });
+    const signedIn = { authorization: `Bearer ${idToken}` };
+
+    const cases: ReadonlyArray<readonly [string, string, Record<string, string>]> = [
+      ['POST', 'POST', {}],
+      ['POST with a token', 'POST', signedIn],
+      ['GET', 'GET', {}],
+      ['GET with a token', 'GET', signedIn],
+      ['OPTIONS', 'OPTIONS', {}],
+      ['HEAD', 'HEAD', {}],
+    ];
+    const compared = (at: string, name: string, method: string, extra: Record<string, string>) =>
+      sameAsNeverServed(
+        (path) =>
+          method === 'POST'
+            ? postJson(port, path, ATTEST_BODY, { host: at, ...extra })
+            : flowSend(port, method, path, { host: at, ...extra }),
+        `${name} ${at}`,
+      );
+    for (const [name, method, extra] of cases) {
+      const reply = await compared(host, name, method, extra);
+      if (method === 'HEAD') {
+        expect(reply.status, name).toBe(404);
+        expect(reply.body, name).toBe('');
+      } else {
+        expectNotServed(reply, name);
+      }
+    }
+    for (const at of [`ipv4.${host}`, `ipv6.${host}`]) {
+      for (const [name, method, extra] of cases) {
+        const reply = await compared(at, name, method, extra);
+        expect(reply.status, `${name} ${at}`).toBe(421);
+      }
+    }
+    expect(lines).toHaveLength(1);
+    // The control: the same token is good for a ticket.
+    await ticketFor(port, idToken, host);
+  });
+});
+
+describe('the service starts without an attestation key and leaves a leftover file alone', () => {
+  test('hosted-dev with its login and handle key files alone starts, serves discovery and the login key, and makes no other key file acs-15.2', async () => {
+    const dataDir = join(root, 'hosted');
+    const key = devKeyFiles(dataDir, 'hosted-dev');
+    const lines: string[] = [];
+    const server = await start(
+      { MR_ACCOUNT_PROFILE: 'hosted-dev', MR_ACCOUNT_DATA_DIR: dataDir, MR_ACCOUNT_PORT: '0' },
+      lines,
+    );
+    const port = portOf(server.url);
+    await expectDiscovery(port, 'hosted-dev');
+    expect(await publishedKeys(port, HOSTED_HOST_HEADER)).toEqual([
+      { kid: key.kid, x: key.x, y: key.y },
+    ]);
+    expect(lines).toHaveLength(1);
+    expect(START_LINE.exec(lines[0] ?? '')?.[4]).toBe(key.kid);
+    await server.close();
+    expect(readdirSync(dataDir).sort()).toEqual([DATABASE_NAME, HANDLE_KEY_FILE_NAME, 'keys.json']);
+  });
+
+  test('hosted-dev with MR_ACCOUNT_KEY_FILE naming a login key file called attestation-keys.json starts, publishes exactly its key and leaves the file as it is acs-15.2', async () => {
+    const dataDir = join(root, 'hosted');
+    const keyDir = join(root, 'keys');
+    const keyFile = join(keyDir, LEFTOVER_NAME);
+    const key = generateSigningKey();
+    mkdirSync(keyDir, { mode: 0o700 });
+    writeOwnerOnly(keyFile, JSON.stringify({ profile: 'hosted-dev', keys: [key] }));
+    writeHandleKeyFile(join(keyDir, HANDLE_KEY_FILE_NAME), 'hosted-dev');
+    const before = entryAt(keyFile);
+    const server = await start({
+      MR_ACCOUNT_PROFILE: 'hosted-dev',
+      MR_ACCOUNT_DATA_DIR: dataDir,
+      MR_ACCOUNT_KEY_FILE: keyFile,
+      MR_ACCOUNT_PORT: '0',
+    });
+    expect(await publishedKeys(portOf(server.url), HOSTED_HOST_HEADER)).toEqual([
+      { kid: key.kid, x: key.x, y: key.y },
+    ]);
+    await server.close();
+    expect(entryAt(keyFile)).toEqual(before);
+  });
+
+  test('hosted-dev with its handle key setting naming a handle key file called attestation-keys.json starts and leaves the file as it is acs-15.2', async () => {
+    const dataDir = join(root, 'hosted');
+    hostedLoginKeyFile(dataDir);
+    const handleFile = join(root, 'handle', LEFTOVER_NAME);
+    writeHandleKeyFile(handleFile, 'hosted-dev');
+    const before = entryAt(handleFile);
+    const server = await start({
+      MR_ACCOUNT_PROFILE: 'hosted-dev',
+      MR_ACCOUNT_DATA_DIR: dataDir,
+      [HANDLE_SETTING]: handleFile,
+      MR_ACCOUNT_PORT: '0',
+    });
+    await expectDiscovery(portOf(server.url), 'hosted-dev');
+    await server.close();
+    expect(entryAt(handleFile)).toEqual(before);
+  });
+
+  test('hosted-dev refused for its handle key file creates no data directory and writes nothing beside the login key file acs-15.2', async () => {
+    const dataDir = join(root, 'not-yet', 'data');
+    const keyDir = join(root, 'keys');
+    mkdirSync(keyDir, { mode: 0o700 });
+    const keyFile = join(keyDir, 'login.json');
+    writeOwnerOnly(
+      keyFile,
+      JSON.stringify({ profile: 'hosted-dev', keys: [generateSigningKey()] }),
+    );
+    const lines: string[] = [];
+    const error = await startRefusal(
+      {
+        MR_ACCOUNT_PROFILE: 'hosted-dev',
+        MR_ACCOUNT_DATA_DIR: dataDir,
+        MR_ACCOUNT_KEY_FILE: keyFile,
+        MR_ACCOUNT_PORT: '0',
+      },
+      lines,
+    );
+    expect(error).toBeInstanceOf(ConfigError);
+    expect((error as ConfigError).setting).toBe(HANDLE_SETTING);
+    expect(existsSync(dataDir)).toBe(false);
+    expect(existsSync(join(root, 'not-yet'))).toBe(false);
+    expect(readdirSync(keyDir)).toEqual(['login.json']);
+    expect(lines).toEqual([]);
+  });
+
+  // A start that blocks reading a FIFO freezes the thread, so the runner's timeout could never fire.
+  // A writer that opens the FIFO every 2 seconds lets such a read end, and leaves a mark when it
+  // found a reader: the row fails instead of hanging. With no reader the writer waits in its open,
+  // and the cleanup of the tracked processes ends it.
+  const FIFO_WRITER = 'while sleep 2; do { : > "$2"; printf x; } > "$1"; done';
+  const fifoReadMark = (): string => join(root, 'fifo-was-read');
+
+  interface Leftover {
+    readonly name: string;
+    readonly posixOnly?: boolean;
+    /** Whether the row signs in and joins a world too. */
+    readonly joins?: boolean;
+    /** Puts the entry at `path`, beside the two key files of `profile`. */
+    readonly put: (path: string, profile: DevProfile, loginKid: string) => void;
+  }
+
+  const LEFTOVERS: readonly Leftover[] = [
+    {
+      name: 'a well-formed file',
+      joins: true,
+      put: (path, profile) => writeOwnerOnly(path, ed25519KeyFile(profile)),
+    },
+    {
+      name: 'a file that is not JSON',
+      joins: true,
+      put: (path) => writeOwnerOnly(path, 'not JSON'),
+    },
+    { name: 'an empty file', put: (path) => writeOwnerOnly(path, '') },
+    {
+      name: 'a file marked for another profile',
+      put: (path, profile) =>
+        writeOwnerOnly(path, ed25519KeyFile(profile === 'local-dev' ? 'hosted-dev' : 'local-dev')),
+    },
+    {
+      name: 'a file of 65537 bytes',
+      put: (path, profile) => writeOwnerOnly(path, ed25519KeyFile(profile).padEnd(65_537)),
+    },
+    {
+      name: 'a file whose key has the kid of the login key',
+      put: (path, profile, loginKid) => writeOwnerOnly(path, ed25519KeyFile(profile, loginKid)),
+    },
+    {
+      name: 'a file of mode 0644',
+      posixOnly: true,
+      put: (path, profile) => {
+        writeOwnerOnly(path, ed25519KeyFile(profile));
+        chmodSync(path, 0o644);
+      },
+    },
+    {
+      name: 'a file of mode 0000',
+      posixOnly: true,
+      put: (path, profile) => {
+        writeOwnerOnly(path, ed25519KeyFile(profile));
+        chmodSync(path, 0);
+      },
+    },
+    { name: 'an empty directory', joins: true, put: (path) => mkdirSync(path, { mode: 0o700 }) },
+    {
+      name: 'a directory with a file in it',
+      put: (path, profile) => {
+        mkdirSync(path, { mode: 0o700 });
+        writeOwnerOnly(join(path, 'held.json'), ed25519KeyFile(profile));
+      },
+    },
+    {
+      name: 'a symbolic link that points at nothing',
+      posixOnly: true,
+      joins: true,
+      put: (path) => symlinkSync(join(dirname(path), 'nowhere.json'), path),
+    },
+    {
+      name: 'a symbolic link to the login key file',
+      posixOnly: true,
+      put: (path) => symlinkSync(join(dirname(path), 'keys.json'), path),
+    },
+    {
+      name: 'a symbolic link to the handle key file',
+      posixOnly: true,
+      put: (path) => symlinkSync(join(dirname(path), HANDLE_KEY_FILE_NAME), path),
+    },
+    {
+      name: 'a FIFO',
+      posixOnly: true,
+      put: (path) => {
+        execFileSync('mkfifo', [path]);
+        track('sh', ['-c', FIFO_WRITER, 'sh', path, fifoReadMark()], root, childEnv({}), true);
+      },
+    },
+  ];
+
+  test.each(
+    DEV_PROFILE_NAMES.flatMap((profile) => LEFTOVERS.map((leftover) => ({ profile, ...leftover }))),
+  )('on $profile $name at attestation-keys.json does not stop the start, and is left as it is acs-15.2', async ({
+    profile,
+    put,
+    posixOnly = false,
+    joins = false,
+  }) => {
+    if (posixOnly && !POSIX) return;
+    const dir = join(root, 'data');
+    const key = devKeyFiles(dir, profile);
+    put(join(dir, LEFTOVER_NAME), profile, key.kid);
+    const held = [LEFTOVER_NAME, HANDLE_KEY_FILE_NAME, 'keys.json'];
+    const before = held.map((name) => entryAt(join(dir, name)));
+    const server = joins
+      ? await signInAndJoin(dir, profile)
+      : await start({
+          MR_ACCOUNT_PROFILE: profile,
+          MR_ACCOUNT_DATA_DIR: dir,
+          MR_ACCOUNT_PORT: '0',
+        });
+    await expectDiscovery(portOf(server.url), profile);
+    await server.close();
+    expect(existsSync(fifoReadMark())).toBe(false);
+    expect(held.map((name) => entryAt(join(dir, name)))).toEqual(before);
+    expect(readdirSync(dir).sort()).toEqual([DATABASE_NAME, ...held].sort());
+  });
+
+  test.each(
+    DEV_PROFILE_NAMES,
+  )('on %s with MR_ACCOUNT_KEY_FILE in another directory, a leftover file there and one in the data directory are both left as they are acs-15.2', async (profile) => {
+    const dataDir = join(root, 'data');
+    const keyDir = join(root, 'keys');
+    devKeyFiles(keyDir, profile);
+    mkdirSync(dataDir, { mode: 0o700 });
+    const leftovers = [join(dataDir, LEFTOVER_NAME), join(keyDir, LEFTOVER_NAME)];
+    for (const path of leftovers) writeOwnerOnly(path, ed25519KeyFile(profile));
+    const before = leftovers.map(entryAt);
+    const server = await start({
+      MR_ACCOUNT_PROFILE: profile,
+      MR_ACCOUNT_DATA_DIR: dataDir,
+      MR_ACCOUNT_KEY_FILE: join(keyDir, 'keys.json'),
+      MR_ACCOUNT_PORT: '0',
+    });
+    await expectDiscovery(portOf(server.url), profile);
+    await server.close();
+    expect(leftovers.map(entryAt)).toEqual(before);
+    expect(readdirSync(dataDir).sort()).toEqual([DATABASE_NAME, LEFTOVER_NAME]);
+    expect(readdirSync(keyDir).sort()).toEqual([LEFTOVER_NAME, HANDLE_KEY_FILE_NAME, 'keys.json']);
+  });
+
+  test('hosted-dev with a leftover attestation-keys.json and no handle key file is refused naming MR_ACCOUNT_HANDLE_KEY_FILE, and the file is left as it is acs-15.2', async () => {
+    const dataDir = join(root, 'hosted');
+    hostedLoginKeyFile(dataDir);
+    const leftover = join(dataDir, LEFTOVER_NAME);
+    writeOwnerOnly(leftover, ed25519KeyFile('hosted-dev'));
+    const before = entryAt(leftover);
+    const lines: string[] = [];
+    const error = await startRefusal(
+      { MR_ACCOUNT_PROFILE: 'hosted-dev', MR_ACCOUNT_DATA_DIR: dataDir, MR_ACCOUNT_PORT: '0' },
+      lines,
+    );
+    expect(error).toBeInstanceOf(ConfigError);
+    expect((error as ConfigError).setting).toBe('MR_ACCOUNT_HANDLE_KEY_FILE');
+    expect(entryAt(leftover)).toEqual(before);
+    expect(readdirSync(dataDir).sort()).toEqual([LEFTOVER_NAME, 'keys.json']);
+    expect(lines).toEqual([]);
+  });
+
+  test('production with a leftover attestation-keys.json beside its handle key file is refused exactly as without it, writing nothing acs-15.2', async () => {
+    const dataDir = join(root, 'data');
+    const handleFile = productionHandleKeyFile();
+    const env: Env = {
+      MR_ACCOUNT_PROFILE: 'production',
+      MR_ACCOUNT_ISSUER: 'https://accounts.example.com',
+      MR_ACCOUNT_DATA_DIR: dataDir,
+      [HANDLE_SETTING]: handleFile,
+      MR_ACCOUNT_PORT: '0',
+    };
+    const lines: string[] = [];
+    const without = await startRefusal(env, lines);
+    const leftover = join(dirname(handleFile), LEFTOVER_NAME);
+    writeOwnerOnly(leftover, ed25519KeyFile('production'));
+    const before = entryAt(leftover);
+    const beside = await startRefusal(env, lines);
+    expect(without).toBeInstanceOf(ConfigError);
+    expect(beside).toBeInstanceOf(ConfigError);
+    expect((beside as ConfigError).setting).toBe('MR_ACCOUNT_PROFILE');
+    expect((without as ConfigError).setting).toBe('MR_ACCOUNT_PROFILE');
+    expect((beside as ConfigError).message).toBe((without as ConfigError).message);
+    expect(entryAt(leftover)).toEqual(before);
+    expect(readdirSync(dirname(handleFile)).sort()).toEqual([LEFTOVER_NAME, HANDLE_KEY_FILE_NAME]);
+    expect(existsSync(dataDir)).toBe(false);
+    expect(lines).toEqual([]);
+  });
+
+  test('a local-dev start on an empty data directory makes its login key file, its handle key file and its database alone, before and after a ticket is issued and redeemed acs-15.2', async () => {
+    const made = ['account.sqlite', 'handle-keys.json', 'keys.json'];
+    const fresh = join(root, 'fresh');
+    await start(localEnv(fresh));
+    expect(readdirSync(fresh).sort()).toEqual(made);
+    const local = await signedInLocal();
+    expect(readdirSync(local.dataDir).sort()).toEqual(made);
+    redeemedIn(await redeemTicket(local.port, await ticketFor(local.port, local.idToken)));
+    expect(readdirSync(local.dataDir).sort()).toEqual(made);
+    expect(readdirSync(fresh).sort()).toEqual(made);
   });
 });
 
@@ -2758,19 +3144,27 @@ describe('the browser Steam sign-in served by startServer', () => {
     expect(claimsOf(String(tokens.id_token)).sub).toBe('steam:76561198000000307');
   });
 
-  test("a browser Steam sign-in's ID token gets an attestation and a world ticket for its steam: sub, and the attestation stops once the flag is cleared", async () => {
-    const local = await steamLocal();
+  test("a browser Steam sign-in's ID token gets a world ticket for its steam: sub, and a check of its handle answers entitled false once the flag is cleared", async () => {
+    const lines: string[] = [];
+    const local = await steamLocal({}, lines);
     const steamId = '76561198000000308';
     await setSteamEntitlement(local.adminEnv, steamId, 'entitled');
     const idToken = String((await steamBrowserTokens(local, steamId)).id_token);
-    const body = JSON.stringify({ world: WORLD, nonce: NONCE });
-    const attestation = attestationIn(await postAttest(local.port, idToken, body));
-    expect(claimsOf(attestation).sub).toBe('steam:76561198000000308');
+    const before = lines.length;
     const ticket = await ticketFor(local.port, idToken);
-    expect(redeemedIn(await redeemTicket(local.port, ticket)).entitled).toBe(true);
+    const answer = redeemedIn(await redeemTicket(local.port, ticket));
+    expect(answer.entitled).toBe(true);
+    // The line of the issue and the line of the redemption each name whose ticket it is.
+    const ticketLines = lines.slice(before);
+    expect(ticketLines).toHaveLength(2);
+    for (const line of ticketLines) expect(line).toContain('sub=steam:76561198000000308 ');
+
+    const handle = String(answer.handle);
+    expect(bodyOf(await checkHandleAt(local.port, handle)).entitled).toBe(true);
     await setSteamEntitlement(local.adminEnv, steamId, 'not-entitled');
-    const refused = await postAttest(local.port, idToken, body);
-    expect(refused.status).toBe(403);
+    const cleared = await checkHandleAt(local.port, handle);
+    expect(cleared.status, cleared.body).toBe(200);
+    expect(bodyOf(cleared)).toEqual({ handle, entitled: false, address: PEER_ADDRESS });
   });
 });
 

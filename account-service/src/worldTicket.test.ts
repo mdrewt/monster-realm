@@ -1,7 +1,23 @@
-import { createHash, createPrivateKey, randomBytes, sign } from 'node:crypto';
+import {
+  createHash,
+  createHmac,
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  type KeyObject,
+  randomBytes,
+  sign,
+} from 'node:crypto';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import { Agent, createServer, type IncomingHttpHeaders, request, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import {
+  Agent,
+  createServer,
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+  request,
+  type Server,
+} from 'node:http';
+import { type AddressInfo, connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { importJWK, type JWTPayload, SignJWT } from 'jose';
@@ -51,6 +67,8 @@ const SUB2 = 'dev:0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
 const STEAM_SUB = 'steam:76561198000000001';
 // Before the wall clock, so a route reading the system clock refuses a token this clock calls fresh.
 const T0 = 1_600_000_000;
+// After the wall clock, so a route reading the system clock takes a token this clock calls expired.
+const LATER = 4_000_000_000;
 const NAME = 'dns:play.example.com:3000/c200a1b2c3d4e5f6';
 const OTHER_NAME = 'spki:Zm9vYmFyYmF6cXV4LV9-QUJD+/=/c200a1b2c3d4e5f6';
 const WORLD = hex64('the first world');
@@ -63,9 +81,13 @@ const IPV6_OTHER_64 = '2001:db8:0:2::7';
 const JSON_TYPE = 'application/json';
 /** The request header this file's fake source address reads. */
 const SOURCE_HEADER = 'x-test-source';
+const NUL = String.fromCharCode(0x00);
 const TAB = String.fromCharCode(0x09);
+const LINE_FEED = String.fromCharCode(0x0a);
+const CARRIAGE_RETURN = String.fromCharCode(0x0d);
 const DEL = String.fromCharCode(0x7f);
 const E_ACUTE = String.fromCharCode(0xe9);
+const GRINNING_FACE = String.fromCodePoint(0x1f600);
 const EVERY_VISIBLE_ASCII = Array.from({ length: 0x7e - 0x21 + 1 }, (_, i) =>
   String.fromCharCode(0x21 + i),
 ).join('');
@@ -104,15 +126,27 @@ interface Call {
   readonly body?: string | Buffer;
 }
 
+/** How issuing a ticket fails: with a promise that rejects, or with a throw before there is one. */
+interface IssueFailure {
+  readonly kind: 'reject' | 'throw';
+  readonly value: unknown;
+}
+
 interface State {
   /** When set, the account lookup rejects with this value. */
   failure: { readonly value: unknown } | undefined;
   /** When true, the ticket store's writes reject. */
   storeFails: boolean;
+  /** When set, issuing a ticket fails this way. */
+  issueFailure: IssueFailure | undefined;
+  /** When true, the log throws and records nothing. */
+  logThrows: boolean;
   /** How many ticket records reached the store. */
   upserts: number;
   fallbacks: number;
   readonly reads: string[];
+  /** Each is called once, with the next request a route has taken. */
+  readonly taken: Array<(req: IncomingMessage) => void>;
 }
 
 interface Harness {
@@ -137,12 +171,14 @@ interface HarnessOptions {
 const servers: Server[] = [];
 const stores: AccountStore[] = [];
 const dirs: string[] = [];
+const cleanups: Array<() => void> = [];
 
 beforeEach(() => {
   clock = T0;
 });
 
 afterEach(async () => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
   vi.restoreAllMocks();
   for (const server of servers.splice(0)) {
     await new Promise<void>((resolve) => {
@@ -182,11 +218,14 @@ async function harness(options: HarnessOptions = {}): Promise<Harness> {
   const state: State = {
     failure: undefined,
     storeFails: false,
+    issueFailure: undefined,
+    logThrows: false,
     upserts: 0,
     fallbacks: 0,
     reads: [],
+    taken: [],
   };
-  const tickets = createWorldTickets({
+  const stored = createWorldTickets({
     adapter: (model) => {
       const inner = store.adapter(model);
       return {
@@ -200,6 +239,15 @@ async function harness(options: HarnessOptions = {}): Promise<Harness> {
     },
     take: (model, id) => store.take(model, id),
   });
+  const tickets: WorldTickets = {
+    issue: (account, world) => {
+      const failure = state.issueFailure;
+      if (failure === undefined) return stored.issue(account, world);
+      if (failure.kind === 'throw') throw failure.value;
+      return Promise.reject(failure.value);
+    },
+    spend: (ticket) => stored.spend(ticket),
+  };
   const route = createWorldRoutes({
     issuer: options.issuer ?? ISSUER,
     loginKeys,
@@ -216,12 +264,16 @@ async function harness(options: HarnessOptions = {}): Promise<Harness> {
       return typeof value === 'string' ? value : undefined;
     },
     log: (line) => {
+      if (state.logThrows) throw new Error('the log cannot be written');
       lines.push(line);
     },
     now: () => clock,
   });
   const server = createServer((req, res) => {
-    if (route(req, res)) return;
+    if (route(req, res)) {
+      for (const waiter of state.taken.splice(0)) waiter(req);
+      return;
+    }
     state.fallbacks += 1;
     res.writeHead(418, { 'content-type': 'text/plain' });
     res.end('fallback');
@@ -308,9 +360,27 @@ function forge(header: unknown, payload: unknown, signer: Signer): string {
   return `${input}.${signer(Buffer.from(input, 'ascii')).toString('base64url')}`;
 }
 
-function es(key: SigningJwk): Signer {
+function es(key: SigningJwk, hash = 'sha256'): Signer {
   const privateKey = createPrivateKey({ key: { ...key }, format: 'jwk' });
-  return (input) => sign('sha256', input, { key: privateKey, dsaEncoding: 'ieee-p1363' });
+  return (input) => sign(hash, input, { key: privateKey, dsaEncoding: 'ieee-p1363' });
+}
+
+function ed(key: KeyObject): Signer {
+  return (input) => sign(null, input, key);
+}
+
+function hs256(key: string): Signer {
+  return (input) => createHmac('sha256', key).update(input).digest();
+}
+
+/** The public half of a login key as its JWK text, built here from the members. */
+function publicJwkText({ kty, crv, x, y, kid, alg }: SigningJwk): string {
+  return JSON.stringify({ kty, crv, x, y, kid, alg, use: 'sig' });
+}
+
+function publicPem({ kty, crv, x, y }: SigningJwk): string {
+  const key = createPublicKey({ key: { kty, crv, x, y }, format: 'jwk' });
+  return String(key.export({ type: 'spki', format: 'pem' }));
 }
 
 const NO_SIGNATURE: Signer = () => Buffer.alloc(0);
@@ -345,6 +415,9 @@ async function joseToken(
 }
 
 const otherLogin = generateSigningKey();
+const edKeys = generateKeyPairSync('ed25519');
+/** A kid none of the service's login keys has. */
+const FOREIGN_KID = 'foreign-ed25519-key';
 
 // ---- requests ----
 
@@ -430,6 +503,46 @@ function expectJsonHeaders(reply: Reply): void {
 function expectTicketHeaders(reply: Reply): void {
   expectJsonHeaders(reply);
   expect(reply.headers['access-control-allow-origin']).toBe('*');
+  expect(reply.headers['content-type']).toBe('application/json; charset=utf-8');
+  expect(reply.headers['access-control-expose-headers']).toBe('retry-after, www-authenticate');
+}
+
+/** What `/ticket` refuses each status with; `connection: close` where the body is unread. */
+const TICKET_ERRORS: Readonly<
+  Record<number, { readonly code: string; readonly headers: Readonly<Record<string, string>> }>
+> = {
+  400: { code: 'invalid_request', headers: {} },
+  401: { code: 'invalid_token', headers: { 'www-authenticate': 'Bearer', connection: 'close' } },
+  405: { code: 'method_not_allowed', headers: { allow: 'POST, OPTIONS', connection: 'close' } },
+  413: { code: 'invalid_request', headers: { connection: 'close' } },
+  415: { code: 'invalid_request', headers: { connection: 'close' } },
+  429: { code: 'rate_limited', headers: {} },
+  500: { code: 'server_error', headers: {} },
+};
+
+/** A refusal of `/ticket`, exactly: the status, the body text, the route's and the status's headers. */
+function expectTicketRefusal(reply: Reply, status: number): void {
+  const { code, headers } = TICKET_ERRORS[status]!;
+  expect(reply.status, reply.body).toBe(status);
+  expectTicketHeaders(reply);
+  expect(reply.body).toBe(JSON.stringify({ error: code }));
+  expect(Object.hasOwn(jsonOf(reply), 'ticket')).toBe(false);
+  for (const [name, value] of Object.entries(headers)) {
+    expect(reply.headers[name], name).toBe(value);
+  }
+}
+
+/** The answer to `OPTIONS /ticket`, exactly. */
+function expectPreflight(reply: Reply): void {
+  expect(reply.status).toBe(204);
+  expect(reply.body).toBe('');
+  expect(reply.headers['cache-control']).toBe('no-store');
+  expect(reply.headers['x-content-type-options']).toBe('nosniff');
+  expect(reply.headers['access-control-allow-origin']).toBe('*');
+  expect(reply.headers['access-control-expose-headers']).toBe('retry-after, www-authenticate');
+  expect(reply.headers['access-control-allow-methods']).toBe('POST');
+  expect(reply.headers['access-control-allow-headers']).toBe('authorization, content-type');
+  expect(reply.headers['access-control-max-age']).toBe('600');
 }
 
 function expectCheckHeaders(reply: Reply): void {
@@ -516,8 +629,25 @@ async function expectTicketsLeft(h: Harness, sub = SUB): Promise<void> {
   for (let i = 1; i <= TICKET_LIMIT; i += 1) {
     const reply = await send(h.port, ticketCall(token));
     expect(reply.status, `ticket ${i}: ${reply.body}`).toBe(200);
+    expect(h.tickets.spend(ticketOf(reply))).toEqual({ account: sub, world: NAME });
   }
-  expectError(await send(h.port, ticketCall(token)), 429);
+  const refused = await send(h.port, ticketCall(token));
+  expectError(refused, 429);
+  expectTicketRefusal(refused, 429);
+  expect(retryAfterOf(refused)).toBeLessThanOrEqual(TICKET_WINDOW_SECONDS);
+}
+
+/** Every rejection nothing handles, until the test ends. */
+function watchUnhandled(): unknown[] {
+  const seen: unknown[] = [];
+  const listener = (reason: unknown): void => {
+    seen.push(reason);
+  };
+  process.on('unhandledRejection', listener);
+  cleanups.push(() => {
+    process.off('unhandledRejection', listener);
+  });
+  return seen;
 }
 
 function splitHandle(handle: string): { readonly kid: string; readonly body: string } {
@@ -670,8 +800,22 @@ describe('POST /ticket issues a ticket to a valid ID token', () => {
     const second = generateSigningKey();
     const h = await harness({ loginKeys: { keys: [first, second] } });
     const bySecond = forge({ alg: 'ES256', kid: second.kid }, claims(), es(second));
-    ticketOf(await send(h.port, ticketCall(bySecond)));
-    ticketOf(await send(h.port, ticketCall(await joseToken(first))));
+    const ofSecond = ticketOf(await send(h.port, ticketCall(bySecond)));
+    const ofFirst = ticketOf(await send(h.port, ticketCall(await joseToken(first))));
+    expect(h.tickets.spend(ofSecond)).toEqual({ account: SUB, world: NAME });
+    expect(h.tickets.spend(ofFirst)).toEqual({ account: SUB, world: NAME });
+  });
+
+  test.each([
+    ['upper-case letters', 'dev:6F1C2A3B-0D4E-4F5A-8B6C-7D8E9F0A1B2C'],
+    ['digits after a colon', 'steam:76561198000000001'],
+    ['mixed case and punctuation', 'Dev:Ab-Cd_Ef.Gh~Ij+Kl/Mn=Op!'],
+  ])('a sub with %s reaches the ticket and the log line byte for byte acs-14.1', async (_name, sub) => {
+    const h = await harness();
+    const ticket = ticketOf(await send(h.port, ticketCall(good(h, claims({ sub })))));
+    expect(h.tickets.spend(ticket)).toEqual({ account: sub, world: NAME });
+    expect(h.lines).toHaveLength(1);
+    expect(h.lines[0]).toContain(sub);
   });
 
   interface Accepted {
@@ -721,6 +865,20 @@ describe('POST /ticket issues a ticket to a valid ID token', () => {
       name: 'a body of exactly MAX_TICKET_BODY_BYTES',
       build: (h) => ticketCall(good(h), padded(worldBody(), MAX_TICKET_BODY_BYTES)),
     },
+    { name: 'the scheme written bearer', build: (h) => withAuthorization(`bearer ${good(h)}`) },
+    { name: 'the scheme written BEARER', build: (h) => withAuthorization(`BEARER ${good(h)}`) },
+    {
+      name: 'APPLICATION/JSON',
+      build: (h) => ticketCall(good(h), worldBody(), 'APPLICATION/JSON'),
+    },
+    {
+      name: 'application/json with a space before its parameter',
+      build: (h) => ticketCall(good(h), worldBody(), 'application/json ; charset=utf-8'),
+    },
+    {
+      name: 'Host LOCALHOST:4455',
+      build: (h) => ({ ...ticketCall(good(h)), host: 'LOCALHOST:4455' }),
+    },
   ];
 
   test.each(ACCEPTED)('$name gets a ticket for that sub and world acs-14.1', async ({
@@ -762,6 +920,8 @@ const TICKET_REFUSALS: readonly Refusal[] = [
     }),
     status: 405,
   },
+  { name: 'PATCH', build: (h) => ({ ...ticketCall(good(h)), method: 'PATCH' }), status: 405 },
+  { name: 'GET with no token', build: () => ({ path: TICKET_PATH, method: 'GET' }), status: 405 },
   // the Authorization header
   { name: 'no Authorization header', build: () => ticketCall(undefined), status: 401 },
   {
@@ -769,14 +929,127 @@ const TICKET_REFUSALS: readonly Refusal[] = [
     build: () => withAuthorization(`Basic ${Buffer.from('a:b').toString('base64')}`),
     status: 401,
   },
+  {
+    name: 'a good token under the Basic scheme',
+    build: (h) => withAuthorization(`Basic ${good(h)}`),
+    status: 401,
+  },
   { name: 'Bearer with nothing', build: () => withAuthorization('Bearer'), status: 401 },
+  {
+    name: 'Bearer and two spaces before the token',
+    build: (h) => withAuthorization(`Bearer  ${good(h)}`),
+    status: 401,
+  },
+  {
+    name: 'Bearer joined to the token',
+    build: (h) => withAuthorization(`Bearer${good(h)}`),
+    status: 401,
+  },
   { name: 'a token with no scheme', build: (h) => withAuthorization(good(h)), status: 401 },
   {
     name: 'a token followed by a second word',
     build: (h) => withAuthorization(`Bearer ${good(h)} more`),
     status: 401,
   },
+  {
+    name: 'a token of two segments',
+    build: (h) => ticketCall(good(h).split('.').slice(0, 2).join('.')),
+    status: 401,
+  },
+  {
+    name: 'a token of four segments',
+    build: (h) => ticketCall(`${good(h)}.${segment({})}`),
+    status: 401,
+  },
+  {
+    name: 'a token whose header is not JSON',
+    build: (h) => {
+      const notJson = Buffer.from('not json').toString('base64url');
+      return ticketCall(`${notJson}.${good(h).split('.').slice(1).join('.')}`);
+    },
+    status: 401,
+  },
   // the signature
+  {
+    name: 'alg none with no kid and an empty signature',
+    build: () => ticketCall(forge({ alg: 'none' }, claims(), NO_SIGNATURE)),
+    status: 401,
+  },
+  {
+    name: 'HS256 keyed with the login public key as PEM',
+    build: (h) =>
+      ticketCall(forge({ alg: 'HS256', kid: h.login.kid }, claims(), hs256(publicPem(h.login)))),
+    status: 401,
+  },
+  {
+    name: 'HS256 keyed with the login public key as JWK JSON',
+    build: (h) =>
+      ticketCall(
+        forge({ alg: 'HS256', kid: h.login.kid }, claims(), hs256(publicJwkText(h.login))),
+      ),
+    status: 401,
+  },
+  {
+    name: 'ES384 over the login key',
+    build: (h) =>
+      ticketCall(forge({ alg: 'ES384', kid: h.login.kid }, claims(), es(h.login, 'sha384'))),
+    status: 401,
+  },
+  {
+    name: 'an Ed25519 signature under alg Ed25519 and the login kid',
+    build: (h) =>
+      ticketCall(forge({ alg: 'Ed25519', kid: h.login.kid }, claims(), ed(edKeys.privateKey))),
+    status: 401,
+  },
+  {
+    name: 'an Ed25519 signature under alg EdDSA and the login kid',
+    build: (h) =>
+      ticketCall(forge({ alg: 'EdDSA', kid: h.login.kid }, claims(), ed(edKeys.privateKey))),
+    status: 401,
+  },
+  {
+    name: 'an Ed25519 signature under alg ES256 and the login kid',
+    build: (h) =>
+      ticketCall(forge({ alg: 'ES256', kid: h.login.kid }, claims(), ed(edKeys.privateKey))),
+    status: 401,
+  },
+  {
+    name: 'an Ed25519 signature under alg ES256 and a foreign kid',
+    build: () =>
+      ticketCall(forge({ alg: 'ES256', kid: FOREIGN_KID }, claims(), ed(edKeys.privateKey))),
+    status: 401,
+  },
+  {
+    name: 'an Ed25519 signature under alg Ed25519 and a foreign kid',
+    build: () =>
+      ticketCall(forge({ alg: 'Ed25519', kid: FOREIGN_KID }, claims(), ed(edKeys.privateKey))),
+    status: 401,
+  },
+  {
+    name: 'an Ed25519 token of a foreign kid, from a path under this issuer, for a world',
+    build: () => {
+      const payload = claims({ iss: `${ISSUER}/attest`, aud: NAME, nonce: 'n-1', jti: 'j-1' });
+      return ticketCall(
+        forge({ alg: 'Ed25519', kid: FOREIGN_KID }, payload, ed(edKeys.privateKey)),
+      );
+    },
+    status: 401,
+  },
+  {
+    name: 'a signature with one bit flipped',
+    build: (h) => {
+      const [header, payload, signature] = good(h).split('.');
+      const bytes = Buffer.from(String(signature), 'base64url');
+      bytes.writeUInt8(bytes.readUInt8(10) ^ 0x01, 10);
+      return ticketCall(`${header}.${payload}.${bytes.toString('base64url')}`);
+    },
+    status: 401,
+  },
+  {
+    name: 'a payload that is a JSON array',
+    build: (h) => ticketCall(forge({ alg: 'ES256', kid: h.login.kid }, [claims()], es(h.login))),
+    status: 401,
+  },
   {
     name: 'alg none naming the login kid',
     build: (h) => ticketCall(forge({ alg: 'none', kid: h.login.kid }, claims(), NO_SIGNATURE)),
@@ -828,6 +1101,25 @@ const TICKET_REFUSALS: readonly Refusal[] = [
     status: 401,
   },
   { name: 'no iss', build: (h) => ticketCall(good(h, claims({}, 'iss'))), status: 401 },
+  {
+    name: 'an issuer that is a path under this one',
+    build: (h) => ticketCall(good(h, claims({ iss: 'http://localhost:4455/attest' }))),
+    status: 401,
+  },
+  {
+    name: 'exp as a string',
+    build: (h) => ticketCall(good(h, claims({ exp: String(clock + 3600) }))),
+    status: 401,
+  },
+  { name: 'exp null', build: (h) => ticketCall(good(h, claims({ exp: null }))), status: 401 },
+  {
+    name: 'exp one second before a clock that is past the wall clock',
+    build: (h) => {
+      clock = LATER;
+      return ticketCall(good(h, claims({ exp: LATER - 1 })));
+    },
+    status: 401,
+  },
   // sub and aud
   { name: 'an empty sub', build: (h) => ticketCall(good(h, claims({ sub: '' }))), status: 401 },
   { name: 'no sub', build: (h) => ticketCall(good(h, claims({}, 'sub'))), status: 401 },
@@ -853,6 +1145,36 @@ const TICKET_REFUSALS: readonly Refusal[] = [
     status: 401,
   },
   { name: 'no aud', build: (h) => ticketCall(good(h, claims({}, 'aud'))), status: 401 },
+  { name: 'a numeric aud', build: (h) => ticketCall(good(h, claims({ aud: 1 }))), status: 401 },
+  { name: 'an array sub', build: (h) => ticketCall(good(h, claims({ sub: [SUB] }))), status: 401 },
+  {
+    name: 'a sub holding a tab',
+    build: (h) => ticketCall(good(h, claims({ sub: `${SUB}${TAB}x` }))),
+    status: 401,
+  },
+  {
+    name: 'a sub holding a line feed and a forged log line',
+    build: (h) => {
+      const sub = `${SUB}${LINE_FEED}account-service: ticket sub=${SUB2}`;
+      return ticketCall(good(h, claims({ sub })));
+    },
+    status: 401,
+  },
+  {
+    name: 'a sub holding a carriage return',
+    build: (h) => ticketCall(good(h, claims({ sub: `${SUB}${CARRIAGE_RETURN}x` }))),
+    status: 401,
+  },
+  {
+    name: 'a sub holding NUL',
+    build: (h) => ticketCall(good(h, claims({ sub: `${SUB}${NUL}` }))),
+    status: 401,
+  },
+  {
+    name: 'a sub holding DEL',
+    build: (h) => ticketCall(good(h, claims({ sub: `${SUB}${DEL}` }))),
+    status: 401,
+  },
   // the order of the rows: the token before anything of the body
   {
     name: 'an expired token with a bad body',
@@ -892,6 +1214,12 @@ const TICKET_REFUSALS: readonly Refusal[] = [
     build: (h) => ticketCall(good(h), worldBody(), 'application/json-patch+json'),
     status: 415,
   },
+  { name: 'text/json', build: (h) => ticketCall(good(h), worldBody(), 'text/json'), status: 415 },
+  {
+    name: 'application/json with a parameter but no semicolon',
+    build: (h) => ticketCall(good(h), worldBody(), 'application/json charset=utf-8'),
+    status: 415,
+  },
   // the body's size
   {
     name: 'a body one byte over MAX_TICKET_BODY_BYTES',
@@ -906,6 +1234,14 @@ const TICKET_REFUSALS: readonly Refusal[] = [
         ...call,
         headers: { ...call.headers, 'content-length': String(MAX_TICKET_BODY_BYTES + 1) },
       };
+    },
+    status: 413,
+  },
+  {
+    name: 'a declared Content-Length of a million on a short body',
+    build: (h) => {
+      const call = ticketCall(good(h));
+      return { ...call, headers: { ...call.headers, 'content-length': '1000000' } };
     },
     status: 413,
   },
@@ -966,6 +1302,54 @@ const TICKET_REFUSALS: readonly Refusal[] = [
     build: (h) => ticketCall(good(h), worldBody(`dns:${E_ACUTE}`)),
     status: 400,
   },
+  { name: 'a form-encoded body', build: (h) => ticketCall(good(h), 'world=a'), status: 400 },
+  { name: 'a JSON number', build: (h) => ticketCall(good(h), '42'), status: 400 },
+  {
+    name: 'one member that is not world',
+    build: (h) => ticketCall(good(h), JSON.stringify({ nonce: 'n-1' })),
+    status: 400,
+  },
+  {
+    name: 'constructor as a second member',
+    build: (h) => ticketCall(good(h), `{"world":${JSON.stringify(NAME)},"constructor":"x"}`),
+    status: 400,
+  },
+  { name: 'a null world', build: (h) => ticketCall(good(h), worldBody(null)), status: 400 },
+  {
+    name: 'a world that is an object',
+    build: (h) => ticketCall(good(h), worldBody({ name: NAME })),
+    status: 400,
+  },
+  { name: 'a boolean world', build: (h) => ticketCall(good(h), worldBody(true)), status: 400 },
+  {
+    name: 'a world with a line feed',
+    build: (h) => ticketCall(good(h), worldBody(`w${LINE_FEED}w`)),
+    status: 400,
+  },
+  {
+    name: 'a world with a carriage return',
+    build: (h) => ticketCall(good(h), worldBody(`w${CARRIAGE_RETURN}w`)),
+    status: 400,
+  },
+  {
+    name: 'a world with NUL',
+    build: (h) => ticketCall(good(h), worldBody(`w${NUL}w`)),
+    status: 400,
+  },
+  {
+    name: 'a world with an astral character',
+    build: (h) => ticketCall(good(h), worldBody(`w${GRINNING_FACE}`)),
+    status: 400,
+  },
+  {
+    name: 'a world holding a byte that is not UTF-8',
+    build: (h) =>
+      ticketCall(
+        good(h),
+        Buffer.concat([Buffer.from('{"world":"w'), Buffer.from([0xff]), Buffer.from('"}')]),
+      ),
+    status: 400,
+  },
 ];
 
 describe('POST /ticket issues none to anything else', () => {
@@ -981,6 +1365,7 @@ describe('POST /ticket issues none to anything else', () => {
     expectTicketHeaders(reply);
     if (status === 401) expect(reply.headers['www-authenticate']).toBe('Bearer');
     if (status === 405) expect(String(reply.headers.allow)).toContain('POST');
+    expectTicketRefusal(reply, status);
     expect(h.state.upserts).toBe(0);
     expect(h.state.reads).toEqual([]);
     expect(h.state.fallbacks).toBe(0);
@@ -994,8 +1379,20 @@ describe('POST /ticket issues none to anything else', () => {
     clock = T0 + 99;
     ticketOf(await send(h.port, ticketCall(token)));
     clock = T0 + 100;
-    expectError(await send(h.port, ticketCall(token)), 401);
+    const refused = await send(h.port, ticketCall(token));
+    expectError(refused, 401);
+    expectTicketRefusal(refused, 401);
     expect(h.state.upserts).toBe(1);
+  });
+
+  test("under the hosted issuer's host a token of the local issuer is refused 401 acs-14.1", async () => {
+    const h = await harness({ issuer: HOSTED_DEV_ISSUER });
+    const host = new URL(HOSTED_DEV_ISSUER).host;
+    expectTicketRefusal(await send(h.port, { ...ticketCall(good(h)), host }), 401);
+    expect(h.state.upserts).toBe(0);
+    // The control: the same host takes its own issuer's token.
+    const own = good(h, claims({ iss: HOSTED_DEV_ISSUER }));
+    ticketOf(await send(h.port, { ...ticketCall(own), host }));
   });
 
   test('OPTIONS is a CORS preflight: 204 allowing POST with authorization and content-type, issuing nothing', async () => {
@@ -1018,8 +1415,35 @@ describe('POST /ticket issues none to anything else', () => {
     const allowed = String(reply.headers['access-control-allow-headers']).toLowerCase();
     expect(allowed).toContain('authorization');
     expect(allowed).toContain('content-type');
+    expectPreflight(reply);
     expect(h.state.upserts).toBe(0);
+    expect(h.state.reads).toEqual([]);
     expect(h.lines).toEqual([]);
+    await expectTicketsLeft(h);
+  });
+
+  test.each([
+    ['a valid token', (h: Harness) => `Bearer ${good(h)}`],
+    ['an invalid token', () => 'Bearer a.b.c'],
+  ] as ReadonlyArray<
+    readonly [string, (h: Harness) => string]
+  >)('OPTIONS with %s is answered as the preflight it is, issuing nothing', async (_name, authorization) => {
+    const h = await harness();
+    const reply = await send(h.port, {
+      path: TICKET_PATH,
+      method: 'OPTIONS',
+      headers: {
+        origin: 'http://localhost:5290',
+        'access-control-request-method': 'POST',
+        'access-control-request-headers': 'authorization, content-type',
+        authorization: authorization(h),
+      },
+    });
+    expectPreflight(reply);
+    expect(h.state.upserts).toBe(0);
+    expect(h.state.reads).toEqual([]);
+    expect(h.lines).toEqual([]);
+    await expectTicketsLeft(h);
   });
 
   const NOT_TAKEN: ReadonlyArray<readonly [string, Partial<Call>]> = [
@@ -1033,6 +1457,15 @@ describe('POST /ticket issues none to anything else', () => {
     ['Host localhost:4456', { host: 'localhost:4456' }],
     ['Host example.com', { host: 'example.com' }],
     ['Host evil.localhost:4455', { host: 'evil.localhost:4455' }],
+    ['/ticket?', { path: '/ticket?' }],
+    ['/Ticket', { path: '/Ticket' }],
+    ['an absolute-form target', { path: 'http://localhost:4455/ticket' }],
+    ['OPTIONS /ticket/', { path: '/ticket/', method: 'OPTIONS', headers: {}, body: undefined }],
+    ['GET /ticket?x=1', { path: '/ticket?x=1', method: 'GET', headers: {}, body: undefined }],
+    ['Host localhost', { host: 'localhost' }],
+    ['Host 127.0.0.1:4455', { host: '127.0.0.1:4455' }],
+    ['Host localhost:44550', { host: 'localhost:44550' }],
+    ['Host localhost:4455.evil.example', { host: 'localhost:4455.evil.example' }],
   ];
 
   test.each(
@@ -1043,6 +1476,8 @@ describe('POST /ticket issues none to anything else', () => {
     expect(reply.status).toBe(418);
     expect(reply.body).toBe('fallback');
     expect(reply.headers['cache-control']).toBeUndefined();
+    expect(reply.headers['access-control-allow-origin']).toBeUndefined();
+    expect(h.state.reads).toEqual([]);
     expect(h.state.fallbacks).toBe(1);
     expect(h.state.upserts).toBe(0);
     expect(h.lines).toEqual([]);
@@ -1058,9 +1493,52 @@ describe('the ticket limit of TICKET_LIMIT per account in TICKET_WINDOW_SECONDS'
     const refused = await send(h.port, ticketCall(token));
     expectError(refused, 429);
     expectTicketHeaders(refused);
+    expectTicketRefusal(refused, 429);
     expect(retryAfterOf(refused)).toBeLessThanOrEqual(TICKET_WINDOW_SECONDS);
     expect(h.state.upserts).toBe(TICKET_LIMIT);
     expect(h.lines).toHaveLength(TICKET_LIMIT);
+  });
+
+  test('retry-after counts to the oldest ticket of the window turning a window old', async () => {
+    const h = await harness();
+    const token = good(h);
+    for (let i = 0; i < TICKET_LIMIT; i += 1) {
+      clock = T0 + i;
+      ticketOf(await send(h.port, ticketCall(token)));
+    }
+    clock = T0 + 25;
+    const refused = await send(h.port, ticketCall(token));
+    expectTicketRefusal(refused, 429);
+    expect(refused.headers['retry-after']).toBe('35');
+    expect(h.state.upserts).toBe(TICKET_LIMIT);
+    expect(h.lines).toHaveLength(TICKET_LIMIT);
+  });
+
+  test('tickets issued two seconds apart leave the window one by one', async () => {
+    const h = await harness();
+    const token = good(h);
+    for (let i = 0; i < TICKET_LIMIT; i += 1) {
+      clock = T0 + i * 2;
+      ticketOf(await send(h.port, ticketCall(token)));
+    }
+    clock = T0 + 59;
+    const last = await send(h.port, ticketCall(token));
+    expectTicketRefusal(last, 429);
+    expect(last.headers['retry-after']).toBe('1');
+    clock = T0 + 60;
+    ticketOf(await send(h.port, ticketCall(token)));
+    const next = await send(h.port, ticketCall(token));
+    expectTicketRefusal(next, 429);
+    expect(next.headers['retry-after']).toBe('2');
+    clock = T0 + 62;
+    ticketOf(await send(h.port, ticketCall(token)));
+  });
+
+  test('two accounts whose subs differ only by letter case are limited apart', async () => {
+    const h = await harness();
+    const upper = 'dev:6F1C2A3B-0D4E-4F5A-8B6C-7D8E9F0A1B2C';
+    await expectTicketsLeft(h, upper);
+    await expectTicketsLeft(h, upper.toLowerCase());
   });
 
   test('the window slides: refused a second before the first hit leaves it, answered at that second', async () => {
@@ -1070,6 +1548,7 @@ describe('the ticket limit of TICKET_LIMIT per account in TICKET_WINDOW_SECONDS'
     clock = T0 + TICKET_WINDOW_SECONDS - 1;
     const refused = await send(h.port, ticketCall(token));
     expectError(refused, 429);
+    expectTicketRefusal(refused, 429);
     expect(retryAfterOf(refused)).toBe(1);
     clock = T0 + TICKET_WINDOW_SECONDS;
     ticketOf(await send(h.port, ticketCall(token)));
@@ -1079,7 +1558,9 @@ describe('the ticket limit of TICKET_LIMIT per account in TICKET_WINDOW_SECONDS'
     const h = await harness();
     const token = good(h);
     for (let i = 0; i < TICKET_LIMIT; i += 1) ticketOf(await send(h.port, ticketCall(token)));
-    expectError(await send(h.port, ticketCall(token)), 429);
+    const refused = await send(h.port, ticketCall(token));
+    expectError(refused, 429);
+    expectTicketRefusal(refused, 429);
     await expectTicketsLeft(h, SUB2);
   });
 
@@ -1089,7 +1570,9 @@ describe('the ticket limit of TICKET_LIMIT per account in TICKET_WINDOW_SECONDS'
       const token = good(h, claims({ iat: T0 - i, aud: `client-${i}` }));
       ticketOf(await send(h.port, ticketCall(token)));
     }
-    expectError(await send(h.port, ticketCall(good(h, claims({ iat: T0 - 999 })))), 429);
+    const refused = await send(h.port, ticketCall(good(h, claims({ iat: T0 - 999 }))));
+    expectError(refused, 429);
+    expectTicketRefusal(refused, 429);
   });
 
   test('a store that fails answers 500, issues nothing and takes no hit', async () => {
@@ -1100,6 +1583,7 @@ describe('the ticket limit of TICKET_LIMIT per account in TICKET_WINDOW_SECONDS'
       const reply = await send(h.port, ticketCall(token, worldBody(NAME)));
       expectError(reply, 500);
       expectTicketHeaders(reply);
+      expectTicketRefusal(reply, 500);
     }
     h.state.storeFails = false;
     expect(h.state.upserts).toBe(0);
@@ -2080,6 +2564,152 @@ describe('what the routes log and store', () => {
   });
 });
 
+describe('what /ticket logs of a token, and of a ticket it fails to issue', () => {
+  /** Spies on everything a line could reach the process's output through. */
+  const watchOutput = () => [
+    vi.spyOn(console, 'log'),
+    vi.spyOn(console, 'error'),
+    vi.spyOn(console, 'warn'),
+    vi.spyOn(console, 'info'),
+    vi.spyOn(process.stdout, 'write'),
+    vi.spyOn(process.stderr, 'write'),
+  ];
+  const textsOf = (token: string): string[] => [token, ...token.split('.')];
+
+  test('no line holds an ID token or a segment of one, of a request answered or refused acs-14.8', async () => {
+    const spies = watchOutput();
+    const h = await harness();
+    const token = good(h);
+    const forged = forge({ alg: 'ES256', kid: h.login.kid }, claims(), es(otherLogin));
+    const expired = good(h, claims({ exp: clock }));
+    ticketOf(await send(h.port, ticketCall(token, worldBody(NAME_MARK))));
+    expect(h.lines).toHaveLength(1);
+    for (const refused of [forged, expired]) {
+      const reply = await send(h.port, ticketCall(refused, worldBody(NAME_MARK)));
+      expectTicketRefusal(reply, 401);
+    }
+    expect(h.lines).toHaveLength(1);
+    expectCleanLines(h.lines, [token, forged, expired].flatMap(textsOf));
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+  });
+
+  // Each value is made inside its test, so the runner never formats the unreadable one.
+  const message = `ERRMARK the store is down for ${NAME_MARK}`;
+  const failures: ReadonlyArray<readonly [string, () => IssueFailure, string]> = [
+    ['rejects with an Error', () => ({ kind: 'reject', value: new Error(message) }), 'Error'],
+    ['rejects with a string', () => ({ kind: 'reject', value: message }), 'unknown'],
+    ['rejects with undefined', () => ({ kind: 'reject', value: undefined }), 'unknown'],
+    [
+      'rejects with a value whose every property read throws',
+      () => ({
+        kind: 'reject',
+        value: new Proxy(
+          {},
+          {
+            get() {
+              throw new Error(message);
+            },
+          },
+        ),
+      }),
+      'unknown',
+    ],
+    [
+      'throws a TypeError synchronously',
+      () => ({ kind: 'throw', value: new TypeError(message) }),
+      'TypeError',
+    ],
+    ['throws a string synchronously', () => ({ kind: 'throw', value: message }), 'unknown'],
+  ];
+
+  test.each(
+    failures,
+  )('a ticket store that %s is a 500 with one line naming the sub, the time, the step and the class of the error, and no hit taken acs-14.8', async (_name, failure, errorClass) => {
+    const spies = watchOutput();
+    const unhandled = watchUnhandled();
+    const h = await harness();
+    const token = good(h);
+    clock = T0 + 9;
+    h.state.issueFailure = failure();
+    expectTicketRefusal(await send(h.port, ticketCall(token, worldBody(NAME_MARK))), 500);
+    expect(h.lines).toHaveLength(1);
+    const line = h.lines[0]!;
+    expect(line).toContain(SUB);
+    expect(line).toContain(iso(T0 + 9));
+    expect(line).toContain('step=store');
+    expect(line).toMatch(new RegExp(`error=${errorClass}$`));
+    expectCleanLines(h.lines, textsOf(token));
+    h.state.issueFailure = undefined;
+    // The next request is answered, and the whole limit is left.
+    await expectTicketsLeft(h);
+    expect(unhandled).toEqual([]);
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+  });
+
+  test('a ticket that cannot be logged is not handed out: 500, the hit given back, and the service goes on acs-14.8', async () => {
+    const unhandled = watchUnhandled();
+    const h = await harness();
+    const token = good(h);
+    h.state.logThrows = true;
+    for (let i = 0; i < 5; i += 1) {
+      expectTicketRefusal(await send(h.port, ticketCall(token)), 500);
+    }
+    h.state.logThrows = false;
+    expect(h.lines).toEqual([]);
+    await expectTicketsLeft(h);
+    expect(unhandled).toEqual([]);
+  });
+});
+
+describe('a /ticket request whose sender goes away', () => {
+  test('one destroyed after half its body takes no hit, and the next is answered', async () => {
+    const unhandled = watchUnhandled();
+    const h = await harness();
+    // The half that arrives is a whole request body by itself; the declared size says more follows.
+    const half = worldBody();
+    const arrived = new Promise<IncomingMessage>((resolve) => {
+      h.state.taken.push(resolve);
+    });
+    const socket = connect(h.port, '127.0.0.1');
+    socket.on('error', () => {
+      // destroyed on purpose
+    });
+    await new Promise<void>((resolve) => {
+      socket.once('connect', () => {
+        resolve();
+      });
+    });
+    socket.write(
+      `POST ${TICKET_PATH} HTTP/1.1\r\nHost: ${HOST}\r\nAuthorization: Bearer ${good(h)}\r\n` +
+        `Content-Type: ${JSON_TYPE}\r\nContent-Length: ${half.length * 2}\r\n\r\n${half}`,
+    );
+    const req = await arrived;
+    // The sender goes away only once the route has read the bytes that arrived.
+    await vi.waitFor(
+      () => {
+        expect(req.readableDidRead).toBe(true);
+      },
+      { interval: 5, timeout: 10_000 },
+    );
+    const closed = new Promise<void>((resolve) => {
+      req.once('close', () => {
+        resolve();
+      });
+    });
+    socket.destroy();
+    await closed;
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(h.state.upserts).toBe(0);
+    expect(h.lines).toEqual([]);
+    await expectTicketsLeft(h);
+    expect(h.state.upserts).toBe(TICKET_LIMIT);
+    expect(h.lines).toHaveLength(TICKET_LIMIT);
+    expect(unhandled).toEqual([]);
+  });
+});
+
 // ---- the documented numbers ----
 
 describe('the numbers a world sizes itself against', () => {
@@ -2187,8 +2817,19 @@ describe('a body sent with no Content-Length is bounded by the bytes that arrive
     const reply = await sendChunked(h.port, ticketCall(good(h), body), 100);
     expectError(reply, 413);
     expectTicketHeaders(reply);
+    expectTicketRefusal(reply, 413);
     expect(h.state.upserts).toBe(0);
+    expect(h.state.reads).toEqual([]);
+    expect(h.state.fallbacks).toBe(0);
     expect(h.lines).toEqual([]);
+    await expectTicketsLeft(h);
+  });
+
+  test('a /ticket body whose world name arrives in several pieces is read whole', async () => {
+    const h = await harness();
+    const call = ticketCall(good(h), worldBody(OTHER_NAME));
+    const ticket = ticketOf(await sendChunked(h.port, call, 10));
+    expect(h.tickets.spend(ticket)).toEqual({ account: SUB, world: OTHER_NAME });
   });
 
   test('a chunked /ticket body of exactly MAX_TICKET_BODY_BYTES is answered as the request it is', async () => {

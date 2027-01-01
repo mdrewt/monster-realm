@@ -23,16 +23,13 @@ whose ticket a ticket is and what licence a player holds, the rule that turns th
 "owns the game", our own deny-list, and the settings that say which Steam app a profile checks. A
 service with no Steam setting never reaches Steam.
 
-The service also signs world attestations at `POST /attest`: a statement, good for five minutes
-and addressed to one world, that an account owns the game. No module build holds an attestation key,
-and no world accepts an attestation.
-
 The service answers a world that checks an account itself (`docs/DECISIONS.md`, "A private world checks an account itself: a one-use ticket at first contact, then the account's handle"): `POST /ticket` gives a signed-in player a one-use ticket for one world, and `POST
 /world/check` lets that world's server redeem it, and later ask again, without a token of its
 own. The module calls `POST /world/check` from its procedures `check_account`,
 `check_account_for` and `recheck_account` (`server-module/src/account_checks.rs`), at the address
 its build names: `hosted-dev` for a dev build, since the host refuses a request to a loopback
-address. No client asks for a ticket yet.
+address. The game client's page asks for a ticket (`client/src/net/worldTicket.ts`), and the desktop
+shell asks from its main process (`desktop/electron/src/steamTicket.ts`).
 
 ## Design
 
@@ -169,38 +166,6 @@ address. No client asks for a ticket yet.
     two lines: the namespace and `is_valid:false`. Its answer to a reply it does vouch for is
     read here as OpenID 2.0 states it; every test of this sign-in runs against a fake of Steam,
     and none signs in through Steam itself.
-- **Attestations.** `POST /attest` (`src/attest.ts`) takes `Authorization: Bearer <ID token>` and
-  the JSON body `{ "world": "…", "nonce": "…" }`, and answers `{ "attestation": "<JWT>" }`. The
-  attestation is a compact JWT with the header `{ "alg": "Ed25519", "kid": … }` and exactly eight
-  claims: `iss` (the issuer followed by `/attest`, a name no login token carries), `sub` (the
-  account), `aud` (the world, as it was given), `nonce` (as it was given), `mr_ent:
-  ["base-game"]`, `iat`, `exp` five minutes later, and a random `jti`. `world` and `nonce` are
-  opaque to the service: 1 to 512 and 1 to 128 characters of visible ASCII (`0x21` to `0x7E`), in
-  a body of at most 1024 bytes that holds nothing else, so an attestation stays under 2 KiB. What
-  a world's name is: `docs/local-play.md` §3, "What the attestation names".
-  - *The checks, in order; the first failure answers.* The token: signed by a login key with
-    ES256, `iss` this issuer, `exp` in the future, a `sub` of 1 to 255 characters of visible
-    ASCII and an `aud` (`401 invalid_token`).
-    Its `mr_ent` names `base-game` (`403 not_entitled`). The body (`415`, `413` or `400
-    invalid_request`). The account's limit (`429 rate_limited`, with `Retry-After`). The account
-    itself, read again: an ID token outlives a cleared entitlement by up to an hour
-    (`403 not_entitled`). An error is `{ "error": "<code>" }`; a failure of the
-    service is `500 server_error`. The token is checked before any of the body is read.
-  - *Which requests.* Exactly the path `/attest` under the issuer's `Host`; `OPTIONS` answers a
-    browser's preflight and any method but `POST` and `OPTIONS` gets `405`. Any other spelling of
-    the path, and any other `Host`, is answered as every other request is (see Requests).
-  - *Who may call.* An ID token of this issuer, whichever registered client it was issued to. The
-    route reads no cookie, and every answer can be read from any origin
-    (`Access-Control-Allow-Origin: *`), so the game client's page can call it: the token is the
-    only way in, and a page that holds one could send it from anywhere. Whoever holds an account's
-    ID token can therefore have attestations for that account issued while the token lasts, 20 an
-    hour.
-  - *What is logged.* One line per attestation issued, with the account and the time, and one per
-    failure of the service, with the account, the time, the step that failed and the error's
-    class name. The account is the token's `sub`, which only this issuer writes and which holds
-    no space or line break. A refusal logs nothing, so a caller cannot write lines at will. No line holds a
-    world, a nonce, a token or an error's message, and the service keeps no record of the world
-    an attestation was for.
 - **World tickets.** `POST /ticket` (`src/worldTicket.ts`) takes `Authorization: Bearer <ID
   token>` and the JSON body `{ "world": "…" }`, the name of the world the player is joining as
   the player's own software authenticated it (`docs/local-play.md` §3, "What the attestation
@@ -209,13 +174,28 @@ address. No client asks for a ticket yet.
   else of it. A ticket opens nothing by itself: it says who asked and for which world, and the
   check that redeems it answers for the account. So one is issued whether or not the account
   still owns the game or still exists.
-  - *The checks, in order; the first failure answers.* The token, as `/attest` checks it but with
-    no `mr_ent` needed (`401 invalid_token`). The body: `application/json`, at most 1024 bytes,
-    exactly `world`, 1 to 512 characters of visible ASCII (`415`, `413` or `400
-    invalid_request`). The account's limit (`429 rate_limited`, with `Retry-After`). A failure
-    of the service is `500 server_error`. The token is checked before any of the body is read.
-  - *Which requests.* Exactly the path `/ticket` under the issuer's `Host`, with `OPTIONS`, `405`
-    and readable-from-any-origin answers as `/attest` has them: the game client's page calls it.
+  - *The checks, in order; the first failure answers.* The token (`Authorization: Bearer`):
+    signed by a login key with ES256, `iss` this issuer, `exp` in the future, a `sub` of 1 to
+    255 characters of visible ASCII and an `aud` that is a string (`401 invalid_token`). The
+    body: `application/json`, at most 1024 bytes, exactly `world`, 1 to 512 characters of
+    visible ASCII (`0x21` to `0x7E`) (`415`, `413` or `400 invalid_request`). The account's
+    limit (`429 rate_limited`, with `Retry-After`). A failure of the service is `500
+    server_error`. An error is `{ "error": "<code>" }`. The token is checked before any of the
+    body is read. A `sub` holds no space and no line break, so the log line that carries it
+    cannot be forged into two.
+  - *What the limit counts.* Requests that reached it with a valid token and body; one the
+    service failed gives its place back. Whoever holds an account's ID token can draw on that
+    account's 10 tickets a minute until the token expires.
+  - *Which requests.* Exactly the path `/ticket` under the issuer's `Host`. `OPTIONS` answers a
+    browser's preflight (`204`, allowing `POST` with `authorization, content-type`,
+    `access-control-max-age: 600`), and any method but `POST` and `OPTIONS` gets `405` with
+    `allow: POST, OPTIONS`. Any other spelling of the path, and any other `Host`, is answered as
+    every other request is (see Requests).
+  - *Who may call.* An ID token of this issuer, whichever registered client it was issued to. The
+    route reads no cookie, and every answer can be read from any origin
+    (`access-control-allow-origin: *`, `access-control-expose-headers: retry-after,
+    www-authenticate`), so the game client's page can call it: the token is the only way in, and
+    a page that holds one could send it from anywhere.
   - *One place makes a ticket:* `issue` of `createWorldTickets`. A sign-in built for a browser at
     a friend's server issues its ticket through it.
 - **World checks.** `POST /world/check` is called by a world's server. It takes no token, and
@@ -314,10 +294,9 @@ address. No client asks for a ticket yet.
   as long as it lasts. A Steam ticket exchange has both of its own
   limits (Steam ticket sign-in): 60 in any minute per source address and 30 in any hour per
   SteamID, each holding at most 1,000,000 keys and refusing a new one past that. An account gets
-  at most 20 attestations in any hour. The count is of requests that reached it with a valid token and body: one refused because
-  the account is gone or not entitled still counts, and one the service failed does not. It lives
-  in the process too, so each instance counts alone. An account gets at most 10 tickets in any
-  minute, counted the same way. A source address gets at most 120 world checks in any minute,
+  at most 10 tickets in any minute. The count is of requests that reached it with a valid token
+  and body; one the service failed does not count. It lives in the process too, so each instance
+  counts alone. A source address gets at most 120 world checks in any minute,
   whatever their bodies and answers; and one account in one world is checked by handle from one
   source address at most 12 times in any hour, so a caller who harvested handles cannot use up
   what the player's own world may ask. A limit counts an IPv6 source under its /64. A handle
@@ -332,12 +311,6 @@ address. No client asks for a ticket yet.
   public half of every key is published at `/jwks`. `src/keys.ts` loads them from a JSON key file,
   `{ "profile": "<profile>", "keys": [ <private JWK>, … ] }`, marked with the profile it was made
   for and refused by any other profile. A generated `kid` is the key's RFC 7638 thumbprint.
-- **Attestation keys.** An attestation is signed with an Ed25519 key of its own, never a login
-  key (`docs/DECISIONS.md`, "The attestation is signed with Ed25519, and no module build checks
-  one"). The two key sets cannot stand in for each other: a
-  P-256 key is refused as an attestation key and an Ed25519 key as a login key, an attestation
-  key file that repeats a login key's `kid` is refused at start, and neither set verifies the
-  other's tokens. The first attestation key signs. Where each profile's key lives is under "Attestation keys" below.
 - **Handle keys.** A handle key is 64 random bytes with a `kid`, held in a handle key file of the
   login key file's form: `{ "profile": "<profile>", "keys": [ { "kty": "oct", "kid": …, "k": … },
   … ] }`, marked with its profile, the first key sealing. A handle key is never replaced by a
@@ -363,47 +336,14 @@ address. No client asks for a ticket yet.
 
 `MR_ACCOUNT_PROFILE` selects one; there is no default.
 
-| Profile | Issuer | Sign-in method | Steam app | Signing keys | Attestation key | Handle keys | Data directory |
-|---|---|---|---|---|---|---|---|
-| `local-dev` | `http://localhost:4455` | `dev-password` | none, or `480` | a key file, generated on the first start | one fixed key, the same on every machine | `handle-keys.json` beside the key file, generated on the first start | `account-service/.data` (ignored by git) unless set |
-| `hosted-dev` | `https://auth.monster-realm.spookyowltech.com` | `dev-password` | none, or `480` | a key file the operator provides, with no access for group or others | `attestation-keys.json` beside the key file, provided by the operator under the same rules | `handle-keys.json` beside the key file, provided by the operator under the same rules | set by the operator |
-| `production` | `MR_ACCOUNT_ISSUER` | `steam` | none, or the game's own (never `480`) | an external signer | an external signer | the file `MR_ACCOUNT_HANDLE_KEY_FILE` names | set by the operator |
+| Profile | Issuer | Sign-in method | Steam app | Signing keys | Handle keys | Data directory |
+|---|---|---|---|---|---|---|
+| `local-dev` | `http://localhost:4455` | `dev-password` | none, or `480` | a key file, generated on the first start | `handle-keys.json` beside the key file, generated on the first start | `account-service/.data` (ignored by git) unless set |
+| `hosted-dev` | `https://auth.monster-realm.spookyowltech.com` | `dev-password` | none, or `480` | a key file the operator provides, with no access for group or others | `handle-keys.json` beside the key file, provided by the operator under the same rules | set by the operator |
+| `production` | `MR_ACCOUNT_ISSUER` | `steam` | none, or the game's own (never `480`) | an external signer | the file `MR_ACCOUNT_HANDLE_KEY_FILE` names | set by the operator |
 
 The `production` profile loads and checks its settings and then refuses to start: this build holds
 no external signer. Each dev issuer has its own keys.
-
-## Attestation keys
-
-No build of the game module holds an attestation key, and no world accepts an attestation. The
-service signs them and publishes its public keys.
-
-- **The published list.** `account-service/attestation-public-keys.json` holds, per profile, the
-  public attestation keys, each a JWK with its `kid` and `alg`. It is generated
-  from `publishedAttestationKeys()` in `src/keys.ts`, and a test compares the two. From
-  `account-service/`:
-
-  ```sh
-  node -e "import('./src/keys.ts').then((m) => process.stdout.write(JSON.stringify(m.publishedAttestationKeys(), null, 2) + '\n'))" > attestation-public-keys.json
-  ```
-
-  `hosted-dev` and `production` list no key. The service does not check that the key it signs
-  with is listed.
-- **`local-dev`.** One fixed key, in `src/keys.ts`: its private bytes are the SHA-256 of a label
-  in this repository, so every machine signs with the same key. The repository is public, so anyone
-  can sign with this key. No other profile signs with this key: a key file that holds it is refused.
-- **`hosted-dev`.** The operator makes an Ed25519 key and keeps it in `attestation-keys.json` in
-  the directory of the key file: `{ "profile": "hosted-dev", "keys": [ <private JWK>, … ] }`,
-  each key `{ "kty": "OKP", "crv": "Ed25519", "kid": …, "x": …, "d": … }`. The first key signs.
-  The instance refuses to start without the file, and the service never writes it. From
-  `account-service/`, this makes one with a new key:
-
-  ```sh
-  (umask 077 && node -e "import('./src/keys.ts').then((m) => console.log(JSON.stringify({ profile: 'hosted-dev', keys: [m.generateAttestationKey()] }, null, 2)))" > /path/to/attestation-keys.json)
-  ```
-- **`production`.** An external signer holds the key, as it holds the login key; this build has
-  none. It has to be a key service that signs with Ed25519. If the production host's key service
-  cannot, the attestation moves to ES256 (`docs/DECISIONS.md`, "The attestation is signed with
-  Ed25519, and no module build checks one").
 
 ## Steam
 
@@ -741,10 +681,6 @@ The service refuses to start, naming the setting on stderr and exiting 1, when:
 - a key file is missing (except on `local-dev`), not a regular file, larger than 64 KiB,
   malformed, marked for another profile, holds anything but P-256 private keys with distinct
   `kid`s, or, on `hosted-dev`, grants group or others any access;
-- on `hosted-dev`, `attestation-keys.json` is missing from the key file's directory, breaks any
-  of those rules of form, holds anything but Ed25519 private keys with distinct `kid`s whose `x`
-  is the public half of their `d`, repeats a login key's `kid`, or holds the `local-dev`
-  attestation key (the refusal names the file);
 - `production` has no `MR_ACCOUNT_HANDLE_KEY_FILE`, or names a path with no file; `hosted-dev`
   has no handle key file; `MR_ACCOUNT_HANDLE_KEY_FILE` names the key file or the database; the
   handle key path is a link that points at nothing; or a handle key file breaks any of the key
@@ -799,13 +735,6 @@ nothing written.
   MR_ACCOUNT_PROFILE=local-dev node src/admin/cli.ts set-entitlement steam:<steamid64> entitled
   MR_ACCOUNT_PROFILE=local-dev node src/admin/cli.ts deny steam:<steamid64>
   ```
-- An attestation, given an ID token from a sign-in:
-
-  ```sh
-  curl -sS http://localhost:4455/attest \
-    -H "Authorization: Bearer $ID_TOKEN" -H 'Content-Type: application/json' \
-    -d '{"world":"spki:<fingerprint>/<database>","nonce":"<the nonce that world issued>"}'
-  ```
 - A ticket for a world, given an ID token, then that world's check and its later re-check:
 
   ```sh
@@ -839,10 +768,8 @@ commits it. No other input is recorded.
 | An ordinary Steam Web API key for the dev profiles | the operator; it stays in a file outside every repository | that it exists (never the key) |
 | The Steam app id and a publisher Web API key | the operator; the key goes only into the production deployment's secret store, which hands it to the service as `MR_STEAM_PUBLISHER_KEY` | the app id (never the key) |
 | The production host and issuer domain | the operator | the issuer URL every release module trusts |
-| The `hosted-dev` attestation key | the operator makes it and keeps the private half on the host | its public half, in `publishedAttestationKeys()` and the generated list |
 | The `hosted-dev` handle key | the operator makes it on the host and backs it up with the login key | that it exists (never the key) |
 | The two check names of each hosted issuer | the operator gives `ipv4.<issuer host>` an `A` record alone and `ipv6.<issuer host>` an `AAAA` record alone, both to the host that runs the service | the names and the date |
-| The production key service | the operator, with the production host | that it signs with Ed25519, or that it cannot |
 
 ## Runbook
 
@@ -854,9 +781,15 @@ section holds the rules those procedures follow.
 
 `just account-dev` runs `local-dev` from the checkout; `docker compose --profile <profile> up -d`
 in `ops/auth/` runs the image. A `hosted-dev` instance needs `MR_ACCOUNT_DATA_DIR`, a key file
-marked `hosted-dev`, and `attestation-keys.json` and `handle-keys.json` beside it, marked the
-same; the service never writes any of them (the runbook makes all three in the keys volume). The
-recipe sets `MR_ACCOUNT_TRUSTED_PROXY` to the ranges its Caddy connects from.
+marked `hosted-dev`, and `handle-keys.json` beside it, marked the same; the service writes neither
+(the runbook makes both in the keys volume). The recipe sets `MR_ACCOUNT_TRUSTED_PROXY` to the
+ranges its Caddy connects from.
+
+An `attestation-keys.json` in a key or data directory is unused: the service does not open, change
+or delete it, and it does not stop a start, whatever it holds. The operator may delete it. An image
+that serves `/attest` refuses a `hosted-dev` start without that file, so an operator who may roll
+back to such an image keeps the file until then. A file of that name is read only if
+`MR_ACCOUNT_KEY_FILE` or `MR_ACCOUNT_HANDLE_KEY_FILE` names it, and is then that setting's file.
 
 ### Admin accounts
 
@@ -892,11 +825,6 @@ not sign; moved to the front it signs; taken out of the file it is published by 
 takes effect at the next start. The service and the admin command never edit the file; the
 runbook's rotation steps do.
 
-`attestation-keys.json` is an ordered list too, and its first key signs. No world accepts an
-attestation, so no module ships with a key. A new key is published before it signs: add its public
-half to `publishedAttestationKeys()` and regenerate the list, then move the key to the front of the
-file and restart. A key leaves the published list once nothing it signed should be accepted.
-
 The handle key file is an ordered list too: its first key seals and every key opens. A new first
 key changes no account's standing, because a world that presents a handle under an older key is
 answered with the new one and stores it. A key taken out of the file strands every handle still
@@ -906,9 +834,9 @@ sealed.
 
 ### Backup and restore
 
-Everything to keep is the key file, the handle key file, `attestation-keys.json` on
-`hosted-dev`, and `account.sqlite`. Losing the handle key file loses every world's link between
-an account and its character, as losing the database loses the accounts. Copy the database with the service stopped, or through SQLite's own backup
+Everything to keep is the key file, the handle key file and `account.sqlite`. Losing the handle
+key file loses every world's link between an account and its character, as losing the database
+loses the accounts. Copy the database with the service stopped, or through SQLite's own backup
 (the runbook uses `VACUUM INTO` on the running service): a plain copy of a file being written
 can be torn. The
 database holds the accounts (emails and password hashes), the clients and the refresh-token chains
@@ -919,5 +847,5 @@ undoes what changed after it (the runbook's "What a restore brings back").
 
 A module derives an account's identity from the issuer URL and the subject of its token
 (`docs/DECISIONS.md`, "Accounts, guest identity and the claim flow"), so the issuer's name moves
-with the service; the key file, the attestation key file, the handle key file and the database
-move with it, and the two check names move to the new host with the issuer's.
+with the service; the key file, the handle key file and the database move with it, and the two
+check names move to the new host with the issuer's.
