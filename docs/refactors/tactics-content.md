@@ -8,9 +8,10 @@ also decides what the encounter rules take, given that a wild encounter is a cou
 Of it, the fixtures of section 4.1 are built; `evolve`, `build_monster` and `roll_starter` take a
 species id and its base stats; `game-core` rolls no encounter for a step, with
 `encounter_step_cost` among the budgeted paths (R2 of section 2.2); the encounter rules take the
-rates and entries they read (S of section 2.2); and a skill's tier and geometry are the `tactics`
-field of its row, with `tactics_skills/`, its loader and its three join errors gone (section 4.2).
-The decision and what it rules out are in
+rates and entries they read (S of section 2.2); a skill's tier and geometry are the `tactics`
+field of its row, with `tactics_skills/`, its loader and its three join errors gone; and a species'
+battler levers and kit are the `tactics` field of its row, with `tactics_species/`, its loader, its
+server cache and its three join errors gone (section 4.2). The decision and what it rules out are in
 `docs/DECISIONS.md` ("Tactical content is part of the row it describes"). The slices that build the
 rest are in section 5.
 
@@ -539,8 +540,8 @@ does not name, and a content retune could change its result.
 | `pack_weights` | `EncounterTable.pack_weights` | required |
 | `battle_map_pool` | `EncounterTable.battle_map_pool` | required |
 
-- `SkillDef.tactics` is a `TacticsSkillDef`, and `Species.tactics` a `TacticsSpeciesDef`: the
-  type the species registry holds today, without the id key. Each keeps `deny_unknown_fields`, so
+- `SkillDef.tactics` is a `TacticsSkillDef`, and `Species.tactics` a `TacticsSpeciesDef`: neither
+  type has an id key. Each keeps `deny_unknown_fields`, so
   a misspelt lever is a parse error that names the file. A skills row reads
   `(id: 2, name: "Fire Fang", affinity: Fire, power: 70, accuracy: 95, pp: 15, tactics: (tier: Heavy, range_min: 1, range_max: 1, origin: TargetUnit, shape: Single, radius: 0, ff_filter: Enemies))`.
 - `ItemDef.battle_use` is an `Option<TacticsItemDef>` with a serde default of `None`; RON spells
@@ -557,8 +558,8 @@ does not name, and a content retune could change its result.
   entries.
 - `SkillTactics`, `UnitKit` and `SpeciesTactics` keep their fields. They are the engine's view
   of a skill and a battler, and `client-wasm` serialises them. `build_kits(species, skills)`
-  still returns one `SpeciesTactics` per species, in the order of `species/` where it follows
-  `tactics_species/` today (every reader looks a kit up by species id). It still refuses a kit
+  returns one `SpeciesTactics` per species, in the order of `species/` (every reader looks a kit
+  up by species id). It refuses a kit
   whose skill is not loaded or has the wrong tier (`KitTier`), which is a reference between two
   rows and not a join of two halves of one.
 
@@ -566,18 +567,18 @@ does not name, and a content retune could change its result.
 
 | Surface | Change |
 | --- | --- |
-| `CONTENT_VERSION` | Rises by one in each of lines 6 to 8, which edit `game-core/content/`: from 33, its value with the skill rows carrying `tactics`, to 36 if nothing else raises it between. Each regenerates `evals/baselines/content-hash.json`. |
-| A database that holds players | At a publish that carries a rise, the owner's `sync_content` runs its write phase once and every tactical battle in progress is closed at its next load (section 1.5). Every value the sync writes equals the value it replaces: no fold line changes a field a table holds, a base stat, or a value the engine reads. A publish that carries several rises costs this once; a world that holds players takes the rise of the skill rows and those of lines 6 to 8 in one publish. |
+| `CONTENT_VERSION` | Rises by one in each of lines 7 and 8, which edit `game-core/content/`: from 34, its value with the species rows carrying `tactics`, to 36 if nothing else raises it between. Each regenerates `evals/baselines/content-hash.json`. |
+| A database that holds players | At a publish that carries a rise, the owner's `sync_content` runs its write phase once and every tactical battle in progress is closed at its next load (section 1.5). Every value the sync writes equals the value it replaces: no fold line changes a field a table holds, a base stat, or a value the engine reads. A publish that carries several rises costs this once; a world that holds players takes the rises of the skill and species rows and those of lines 7 and 8 in one publish. |
 | `species_row` | No column added, removed or re-typed. |
 | `skill_row` | No column added, removed or re-typed. |
 | `item_row` | No column added, removed or re-typed. `cure_status` stays a field of `ItemDef` and a column. |
 | `zone_def` | No column added, removed or re-typed. `ZoneDef` does not change. |
 | `encounter` | No column added, removed or re-typed. It keeps its reader. The second schema consolidation takes no change to it from this design, so the spec's clause that it takes the fold's `encounter` change has nothing to take. |
 | Generated bindings, `PROTOCOL_VERSION`, `MIN_CLIENT_PROTOCOL`, the schema baselines | Unchanged. No table, view, reducer or `SpacetimeType` changes. |
-| `client-wasm` exports | None of the 50 at `0c0df251` changes its name, its arguments or the shape of its result. `load_tactics_content` calls `build_kits(&species, &skills)` and stops loading the species registry. The module's bytes change with the content it embeds. |
-| `game-core` content API | `build_kits` takes two slices. `TacticsRegistries` holds `species`, `skills`, `items`, `encounters`, `battle_maps` and `tuning`. `load_tactics_species`, `load_tactics_items`, `load_tactics_zones`, `TacticsZoneDef`, `cover` and seven variants of `TacticsContentError` go: the six "two sides disagree" variants for species and zones, and `DuplicateItemEntry`. |
-| `game-core/build.rs` | Its registry list goes from seventeen directories to fourteen, one in each of lines 6 to 8. |
-| `server-module/src/content_cache.rs` | The three statics and three accessors left of section 1.1's four go, one pair in each of lines 6 to 8. |
+| `client-wasm` exports | None of the 50 at `0c0df251` changes its name, its arguments or the shape of its result. `load_tactics_content` takes each species' levers and kit from `load_species` and calls `build_kits(&species, &skills)`. The module's bytes change with the content it embeds. |
+| `game-core` content API | Done: `build_kits` takes two slices, and `load_tactics_species` and the three species variants of `TacticsContentError` are gone. Left for lines 7 and 8: `TacticsRegistries` comes to hold `species`, `skills`, `items`, `encounters`, `battle_maps` and `tuning`; `load_tactics_items`, `load_tactics_zones`, `TacticsZoneDef`, `cover` and four variants of `TacticsContentError` go (`DuplicateItemEntry` and the three "two sides disagree" variants for zones). |
+| `game-core/build.rs` | Its registry list goes from sixteen directories to fourteen, one in each of lines 7 and 8. |
+| `server-module/src/content_cache.rs` | The two sidecar pairs of a static and an accessor left of section 1.1's four (items and zones) go, one in each of lines 7 and 8. |
 | `load_test_zones` | `tactics_zones!` and `generated_tactics_zones` go; a load-test zone has no encounter table and needs nothing. |
 
 ### 4.4 Production code that builds a carried struct, after the fold
@@ -612,35 +613,21 @@ Each line is one slice, merges alone and is a refactor: nothing a player or a ca
 can observe changes, and `standards/testing-tdd.md` ("Behavior-preserving changes") is its proof.
 Together the lines are the fold. Each of them starts with a characterization test, written by a
 tester before the first production edit, that holds as literals the values the engine reads from the
-shipped content (the 20 kits, looked up by species id, for line 6; the item entry for line 7;
+shipped content (the item entry for line 7;
 the two zones' pack weights and pools for line 8); it stays green through the move. The slice for a
 line deletes that line and brings `ARCHITECTURE.md` and the decision entry's last sentence in line
 with what it leaves; line 8 deletes this file.
 
 | Line | After | Kind |
 | --- | --- | --- |
-| 6 | nothing | refactor |
-| 7 | line 6 | refactor |
+| 7 | nothing | refactor |
 | 8 | line 7 | refactor |
 
-A line keeps its number when another is deleted, and the table gives the order: line 6 comes first.
+A line keeps its number when another is deleted, and the table gives the order: line 7 comes first.
 Each line edits files the next one edits (`game-core/src/content.rs`, `tactics/content_tests.rs`,
 `CONTENT_VERSION`, `build.rs`, `tactics/content.rs`, `load_test_zones_tests.rs` and the two
 `TacticsRegistries` call sites), so the table orders them one after another.
 
-6. **A species' battler levers and kit join its row.** `Species.tactics`; the 20
-   entries of `tactics_species/` move into the eight files of `species/`; `TacticsSpeciesDef`
-   loses `species_id`; `build_kits` takes two slices and `TacticsRegistries` loses a field;
-   `load_tactics_species`, `DuplicateSpeciesEntry`, `UnknownSpecies`, `MissingSpeciesEntry`,
-   `cached_tactics_species` and `client-wasm`'s load go. Callers outside `game-core/src/tactics/`:
-   `client-wasm/src/lib.rs` and its `tactics_tests.rs`, `game-core/benches/hot_paths.rs`,
-   `game-core/tests/tactics_pacing.rs`, `server-module/src/content.rs`, `content_cache.rs` with
-   its tests, `tactics.rs`, `tactics_tests.rs` and `tactics_settle_tests.rs`, the re-exports in
-   `game-core/src/lib.rs` and `tactics/mod.rs`, and `game-core/src/load_test_zones_tests.rs`,
-   whose `TacticsRegistries` literal compiles only with the `load_test_zones` feature, which
-   `just ci` builds. The comments that cite `tactics_species` in `client/src/tactics/`
-   (`provisionalBoard.test.ts`, `queueStrip.test.ts`, `wasm.test.ts`) are brought in line.
-   `CONTENT_VERSION` rises.
 7. **A battle item's reach joins its row.** `ItemDef.battle_use`; the one entry of
    `tactics_items/` moves into `items/`; `TacticsItemDef` loses `item_id`;
    `load_tactics_items`, `DuplicateItemEntry` and `cached_tactics_items` go, and
