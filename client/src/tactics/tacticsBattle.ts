@@ -1894,7 +1894,8 @@ export class TacticsBattle implements BattleOpsView {
       }
       rowEl.addEventListener('click', () => {
         this.#atomic(() => {
-          if (this.#mode.kind !== 'menu') return;
+          // A greyed row takes no click: the cursor stays on the row painted as selected.
+          if (this.#mode.kind !== 'menu' || !row.enabled) return;
           this.#mode = { ...this.#mode, index: i };
           this.#chooseRow(i);
         });
