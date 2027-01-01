@@ -2127,7 +2127,7 @@ mod tests {
         assert_eq!(validate_content(&species, &skills, &[], &[]), Ok(()));
     }
 
-    /// #62:validate_content rejects dangling skill references.
+    /// #62: validate_content rejects dangling skill references.
     /// Kills: an impl that does not cross-check species.learnable_skill_ids
     /// against the skill registry.
     #[test]

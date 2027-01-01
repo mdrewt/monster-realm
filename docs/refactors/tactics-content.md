@@ -638,8 +638,9 @@ Each line edits files the next one edits (`game-core/src/content.rs`, `tactics/c
    its tests, `tactics.rs`, `tactics_tests.rs` and `tactics_settle_tests.rs`, the re-exports in
    `game-core/src/lib.rs` and `tactics/mod.rs`, and `game-core/src/load_test_zones_tests.rs`,
    whose `TacticsRegistries` literal compiles only with the `load_test_zones` feature, which
-   `just ci` builds. The comments in `client/src/tactics/provisionalBoard.test.ts` are brought in
-   line. `CONTENT_VERSION` rises.
+   `just ci` builds. The comments that cite `tactics_species` in `client/src/tactics/`
+   (`provisionalBoard.test.ts`, `queueStrip.test.ts`, `wasm.test.ts`) are brought in line.
+   `CONTENT_VERSION` rises.
 7. **A battle item's reach joins its row.** `ItemDef.battle_use`; the one entry of
    `tactics_items/` moves into `items/`; `TacticsItemDef` loses `item_id`;
    `load_tactics_items`, `DuplicateItemEntry` and `cached_tactics_items` go, and
