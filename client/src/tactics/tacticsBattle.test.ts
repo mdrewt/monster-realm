@@ -5981,6 +5981,37 @@ describe('TacticsBattle: what a tap and a button do', () => {
     expect(rowIds(k.root), 'unit 2`s pre-queue menu').toContain('submit');
   });
 
+  it('a tap on another own unit while a menu is open selects that unit and opens its menu, and sends, cancels and forfeits nothing [rb-186 C1.1]', () => {
+    const k = make();
+    k.shell.render(tacVm('wild'));
+    openMenuAt(k, c(1, 1), 'unit 1');
+    expect(k.shell.selectedUnitId, 'fixture: unit 1 is selected').toBe(1);
+    expect(rowIds(k.root), 'fixture: its live menu').not.toContain('submit');
+    click(tileAt(k.root, c(3, 2)));
+    expect(k.shell.selectedUnitId).toBe(2);
+    expect(rowIds(k.root), 'unit 2`s pre-queue menu').toContain('submit');
+    expect([k.sent, k.cancels, k.forfeits]).toEqual([[], [], []]);
+  });
+
+  it('a click on a confirm row acts on the clicked row, not on the highlighted one [rb-186 C1.1]', () => {
+    const forfeit = make();
+    forfeit.shell.render(tacVm('pvp'));
+    openMenuAt(forfeit, c(1, 1), 'forfeit');
+    choose(forfeit, 'forfeit');
+    expect(selectedRowId(forfeit.root), 'fixture: on Keep fighting').toBe('forfeitNo');
+    click(menuRow(forfeit.root, 'forfeitYes'));
+    expect(forfeit.forfeits, 'a click on Yes forfeits once').toEqual([1n]);
+    expect(menuOf(forfeit.root), 'and closes the menu').toBeNull();
+
+    const clear = holdableKit('clear');
+    openMenuAt(clear, c(3, 2), 'clear');
+    choose(clear, 'clear');
+    expect(selectedRowId(clear.root), 'fixture: on Yes').toBe('clearYes');
+    click(menuRow(clear.root, 'clearNo'));
+    expect(clear.cancels, 'a click on No cancels nothing').toEqual([]);
+    expect(menuOf(clear.root), 'and closes the menu').toBeNull();
+  });
+
   it('a tap on an empty tile or a foe closes the open menu, at the root, in a sub-list and in a confirm, and sends, cancels and forfeits nothing [rb-186 C1.1]', () => {
     const live = tacVm('wild');
     const levels: readonly (readonly [string, string, Cell, TacticsBattleVM])[] = [
@@ -6309,6 +6340,24 @@ describe('TacticsBattle: what a new row and a throw leave', () => {
     expect(panelText(k, 'bait')).toBe(baitLine(en('tactics.menu.noBait')));
     pressA(k);
     expect(k.sent).toEqual([sentBy(1, wireRecruit(3, undefined))]);
+  });
+
+  it('when the root menu loses the row under the cursor, the cursor is on the first row and A acts on it [rb-186 C1.2]', () => {
+    const k = holdableKit('root menu');
+    openMenuAt(k, c(3, 2), 'root menu');
+    menuTo(k, 'clear');
+    const before = rowIds(k.root);
+    expect(before.at(-1), 'fixture: Clear plan is the last row').toBe('clear');
+    k.shell.render(tacVm('wild', FOE_TURN));
+    expect(rowIds(k.root), 'fixture: only that row is gone').toEqual(before.slice(0, -1));
+    expect(selectedRowId(k.root)).toBe('move');
+    expect(stripActions(k.root), 'fixture: nothing is planned').toEqual([]);
+    pressA(k);
+    expect(menuOf(k.root), 'A leaves the menu for the Move aim').toBeNull();
+    expect(tileHas(k.root, c(3, 1), 'tactics-tile--reach2'), 'fixture: in reach').toBe(true);
+    cursorTo(k, c(3, 1));
+    pressA(k);
+    expect(stripActions(k.root), 'A on a tile in reach plans the Move').toEqual(['Move']);
   });
 
   it('when the selected unit faints on a foe`s turn, the first own unit is selected and the open menu or aim closes [rb-186 C1.2]', () => {
