@@ -50,7 +50,7 @@ test:
     # the line that build whatever the manifest's `default` holds.
     cargo nextest run --workspace --no-default-features --features monster-realm-module/dev_issuers -E 'package(monster-realm-module) & test(/acs6_enforcing/)'
     # `mod official_build` compiles only on a build that names `official` and not `world`: the
-    # official build's refusals of every binding reducer, run on that build.
+    # official build's refusals of the unbind, the owner's drop and the join, run on that build.
     cargo nextest run --workspace --no-default-features --features monster-realm-module/official --no-tests=fail -E 'package(monster-realm-module) & test(/::world_binding_tests::official_build::/)'
     cargo test --doc --workspace
     door() {
