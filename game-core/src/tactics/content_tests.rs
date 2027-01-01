@@ -882,6 +882,45 @@ fn build_kits_names_the_second_species_for_its_wrong_tier_kit() {
     );
 }
 
+/// A wrong-tier Heavy slot or a weather setter in either slot, on a species behind a valid
+/// one, is refused naming that species.
+#[test]
+fn build_kits_names_the_second_species_for_its_heavy_slot_and_weather_errors() {
+    assert_eq!(
+        build_kits(
+            &[species_kit(11, 40, [1, 2]), species_kit(12, 40, [1, 1])],
+            &base_skills()
+        ),
+        Err(TacticsContentError::KitTier {
+            species_id: 12,
+            skill_id: 1
+        }),
+        "a Light in the second species' Heavy slot"
+    );
+    assert_eq!(
+        build_kits(
+            &[species_kit(11, 40, [1, 2]), species_kit(12, 40, [3, 2])],
+            &skills_with_setters()
+        ),
+        Err(TacticsContentError::KitWeatherSetter {
+            species_id: 12,
+            skill_id: 3
+        }),
+        "a weather setter in the second species' Light slot"
+    );
+    assert_eq!(
+        build_kits(
+            &[species_kit(11, 40, [1, 2]), species_kit(12, 40, [1, 4])],
+            &skills_with_setters()
+        ),
+        Err(TacticsContentError::KitWeatherSetter {
+            species_id: 12,
+            skill_id: 4
+        }),
+        "a weather setter in the second species' Heavy slot"
+    );
+}
+
 /// The first species' weather check runs before the second species' lever check.
 #[test]
 fn build_kits_reports_a_first_species_weather_setter_before_a_second_dormant_lever() {
