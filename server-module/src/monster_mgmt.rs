@@ -6,11 +6,10 @@
 //! copy-forward dual-write every plain monster update in the crate uses.
 
 use crate::guards::{
-    is_in_ongoing_battle, log_reject, reject_if_monster_in_trade, reject_if_monster_locked,
-    require_owner, validate_name,
+    is_in_ongoing_battle, log_reject, reject_if_monster_locked, require_owner, validate_name,
 };
 use crate::marshal::pub_from_monster;
-use crate::schema::{monster, monster_pub, trade_offer, Monster};
+use crate::schema::{monster, monster_pub, Monster};
 use crate::PARTY_SLOT_NONE;
 use spacetimedb::{Identity, ReducerContext};
 
@@ -104,19 +103,10 @@ pub fn set_party_slot(ctx: &ReducerContext, monster_id: u64, slot: u8) -> Result
         log_reject("set_party_slot", me, &e);
         return Err(e);
     }
-    // Trade-offer guard, read directly by design: this check judges legacy
-    // trade offers and nothing else. A trade session never makes this reducer
-    // reject — moving an offered monster to Storage ends the session instead
-    // (`update_monster_synced`) — so it must not share
+    // No trade check: a trade session never refuses a party move. Moving an
+    // offered monster to Storage ends the session instead
+    // (`update_monster_synced`), so this reducer does not call
     // `guards::reject_if_monster_locked`, which counts confirmed session sides.
-    reject_if_monster_in_trade(
-        ctx.db
-            .trade_offer()
-            .initiator()
-            .filter(m.owner_identity)
-            .chain(ctx.db.trade_offer().counterparty().filter(m.owner_identity)),
-        monster_id,
-    )?;
     // The PARTY slots of the caller's OTHER monsters: the `owner_party` range below
     // PARTY_SLOT_NONE never visits a boxed monster, and the one being moved is excluded.
     let occupied: Vec<u8> = ctx

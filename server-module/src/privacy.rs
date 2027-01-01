@@ -45,18 +45,14 @@ use crate::schema::{
     account, battle, battle_challenge, battle_summary, character, export_bundle,
     export_bundle__view, heal_cooldown, inventory, monster, monster_pub, player,
     player_conversation, player_dialogue_state, player_formation, player_handle, player_quest,
-    player_wallet, profile, trade_offer, Account, AccountStatus, Battle, BattleChallenge,
-    BattleSummary, ChallengeStatus, Character, DataLifecycleEntry, ExportBundle, HealCooldown,
-    Inventory, Monster, MonsterPub, Player, PlayerConversation, PlayerDialogueStateRow,
-    PlayerFormation, PlayerHandle, PlayerQuestRow, PlayerWallet, Profile, TradeOffer,
-    DATA_LIFECYCLE_MANIFEST,
+    player_wallet, profile, Account, AccountStatus, Battle, BattleChallenge, BattleSummary,
+    ChallengeStatus, Character, DataLifecycleEntry, ExportBundle, HealCooldown, Inventory, Monster,
+    MonsterPub, Player, PlayerConversation, PlayerDialogueStateRow, PlayerFormation, PlayerHandle,
+    PlayerQuestRow, PlayerWallet, Profile, DATA_LIFECYCLE_MANIFEST,
 };
 use game_core::tactics::events::EndHow;
 use game_core::tactics::tuning::BattleKind;
-use game_core::{
-    ActionState, BattleOutcome, Direction, MonsterCard, NatureKind, TradeItem, TradeStatus,
-    TrustTier, EXPORT_CHUNK_ROWS,
-};
+use game_core::{ActionState, BattleOutcome, Direction, NatureKind, TrustTier, EXPORT_CHUNK_ROWS};
 use spacetimedb::{Identity, ReducerContext, ScheduleAt, Table};
 use std::time::Duration;
 
@@ -324,14 +320,6 @@ fn json_trust_tier_into(out: &mut String, v: &TrustTier) {
     json_str_into(out, name);
 }
 
-fn json_trade_status_into(out: &mut String, v: &TradeStatus) {
-    let name = match v {
-        TradeStatus::Pending => stringify!(Pending),
-        TradeStatus::ConfirmedByCounterparty => stringify!(ConfirmedByCounterparty),
-    };
-    json_str_into(out, name);
-}
-
 fn json_challenge_status_into(out: &mut String, v: &ChallengeStatus) {
     let name = match v {
         ChallengeStatus::Pending => stringify!(Pending),
@@ -406,71 +394,6 @@ fn json_action_state_into(out: &mut String, v: &ActionState) {
         ActionState::Jumping => stringify!(Jumping),
     };
     json_str_into(out, name);
-}
-
-fn json_trade_item_into(out: &mut String, v: &TradeItem) {
-    let TradeItem { item_id, qty } = v;
-    let mut first = true;
-    out.push('{');
-    json_field_into(out, &mut first, stringify!(item_id));
-    json_u32_into(out, *item_id);
-    json_field_into(out, &mut first, stringify!(qty));
-    json_u32_into(out, *qty);
-    out.push('}');
-}
-
-fn json_trade_items_into(out: &mut String, items: &[TradeItem]) {
-    out.push('[');
-    let mut first = true;
-    for v in items {
-        if first {
-            first = false;
-        } else {
-            out.push(',');
-        }
-        json_trade_item_into(out, v);
-    }
-    out.push(']');
-}
-
-fn json_monster_card_into(out: &mut String, v: &MonsterCard) {
-    let MonsterCard {
-        monster_id,
-        species_id,
-        nickname,
-        level,
-        current_hp,
-        stat_hp,
-    } = v;
-    let mut first = true;
-    out.push('{');
-    json_field_into(out, &mut first, stringify!(monster_id));
-    json_u64_into(out, *monster_id);
-    json_field_into(out, &mut first, stringify!(species_id));
-    json_u32_into(out, *species_id);
-    json_field_into(out, &mut first, stringify!(nickname));
-    json_str_into(out, nickname);
-    json_field_into(out, &mut first, stringify!(level));
-    json_u8_into(out, *level);
-    json_field_into(out, &mut first, stringify!(current_hp));
-    json_u16_into(out, *current_hp);
-    json_field_into(out, &mut first, stringify!(stat_hp));
-    json_u16_into(out, *stat_hp);
-    out.push('}');
-}
-
-fn json_monster_cards_into(out: &mut String, items: &[MonsterCard]) {
-    out.push('[');
-    let mut first = true;
-    for v in items {
-        if first {
-            first = false;
-        } else {
-            out.push(',');
-        }
-        json_monster_card_into(out, v);
-    }
-    out.push(']');
 }
 
 // ===========================================================================
@@ -804,55 +727,6 @@ fn json_playtest_event(row: &PlaytestEvent) -> String {
     json_u32_into(&mut out, *bait_item_id);
     json_field_into(&mut out, &mut first, stringify!(success));
     json_bool_into(&mut out, *success);
-    out.push('}');
-    out
-}
-
-fn json_trade_offer(row: &TradeOffer) -> String {
-    let TradeOffer {
-        trade_id,
-        initiator,
-        counterparty,
-        initiator_monster_ids,
-        initiator_items,
-        initiator_currency,
-        counterparty_monster_ids,
-        counterparty_items,
-        counterparty_currency,
-        initiator_cards,
-        counterparty_cards,
-        status,
-        created_at_ms,
-    } = row;
-    let mut out = String::new();
-    let mut first = true;
-    out.push('{');
-    json_field_into(&mut out, &mut first, stringify!(trade_id));
-    json_u64_into(&mut out, *trade_id);
-    json_field_into(&mut out, &mut first, stringify!(initiator));
-    json_identity_into(&mut out, *initiator);
-    json_field_into(&mut out, &mut first, stringify!(counterparty));
-    json_identity_into(&mut out, *counterparty);
-    json_field_into(&mut out, &mut first, stringify!(initiator_monster_ids));
-    json_u64_array_into(&mut out, initiator_monster_ids);
-    json_field_into(&mut out, &mut first, stringify!(initiator_items));
-    json_trade_items_into(&mut out, initiator_items);
-    json_field_into(&mut out, &mut first, stringify!(initiator_currency));
-    json_u64_into(&mut out, *initiator_currency);
-    json_field_into(&mut out, &mut first, stringify!(counterparty_monster_ids));
-    json_u64_array_into(&mut out, counterparty_monster_ids);
-    json_field_into(&mut out, &mut first, stringify!(counterparty_items));
-    json_trade_items_into(&mut out, counterparty_items);
-    json_field_into(&mut out, &mut first, stringify!(counterparty_currency));
-    json_u64_into(&mut out, *counterparty_currency);
-    json_field_into(&mut out, &mut first, stringify!(initiator_cards));
-    json_monster_cards_into(&mut out, initiator_cards);
-    json_field_into(&mut out, &mut first, stringify!(counterparty_cards));
-    json_monster_cards_into(&mut out, counterparty_cards);
-    json_field_into(&mut out, &mut first, stringify!(status));
-    json_trade_status_into(&mut out, status);
-    json_field_into(&mut out, &mut first, stringify!(created_at_ms));
-    json_i64_into(&mut out, *created_at_ms);
     out.push('}');
     out
 }
@@ -1437,7 +1311,6 @@ const EXPORTERS: &[(&str, ExportRows)] = &[
     (stringify!(heal_cooldown), rows_heal_cooldown),
     (stringify!(player_wallet), rows_player_wallet),
     (stringify!(playtest_event), rows_playtest_event),
-    (stringify!(trade_offer), rows_trade_offer),
     (stringify!(battle_challenge), rows_battle_challenge),
     (stringify!(player_formation), rows_player_formation),
     (stringify!(player_handle), rows_player_handle),
@@ -1515,7 +1388,7 @@ const _: () = assert!(exporters_cover_manifest(DATA_LIFECYCLE_MANIFEST, EXPORTER
 // owner (derived from ctx.sender() by the reducer — the sole identity source).
 // Index-backed except playtest_event, which has no identity
 // index and takes a bounded full scan narrowed IMMEDIATELY by the pure own-row
-// predicate. The four two-sided tables (trade_offer, battle_challenge, battle,
+// predicate. The three two-sided tables (battle_challenge, battle,
 // battle_summary) dedup with the my_battle chain idiom — the trailing exclusion is dedup by construction, so a practice
 // battle arrives exactly once (never a self-comparison of the two columns,
 // which would delete every practice battle from its own export).
@@ -1603,23 +1476,6 @@ fn rows_playtest_event(ctx: &ReducerContext, owner: Identity) -> Result<Vec<Stri
         .iter()
         .filter(|row| playtest_event_is_own(row, owner))
         .map(|row| json_playtest_event(&row))
-        .collect())
-}
-
-fn rows_trade_offer(ctx: &ReducerContext, owner: Identity) -> Result<Vec<String>, String> {
-    Ok(ctx
-        .db
-        .trade_offer()
-        .initiator()
-        .filter(owner)
-        .chain(
-            ctx.db
-                .trade_offer()
-                .counterparty()
-                .filter(owner)
-                .filter(|t| t.initiator != owner),
-        )
-        .map(|row| json_trade_offer(&row))
         .collect())
 }
 
@@ -1942,7 +1798,7 @@ pub(crate) const EXPORT_REAP_MAX_READ_PER_TICK: usize = 256;
 // most this many stamps — and a stamp is exactly one
 // bundle minted since then, because the write site refuses a stamp a live row
 // already carries. Sixteen
-// minimum-size bundles (21 chunks, one per exportable table) is 336 rows, more
+// minimum-size bundles (20 chunks, one per exportable table) is 320 rows, more
 // than the 256-row read window: a window in ascending stamp order holds at most
 // twelve whole bundles and one straddler, so over bundles this module writes
 // the read window binds first and this cap bounds a window of shorter stamps.
@@ -1954,7 +1810,7 @@ pub(crate) const EXPORT_REAP_MAX_STAMPS_PER_TICK: usize = 16;
 // the reaper retires in one whole retention window, so the write side cannot
 // outpace the drain. the inequality it rests on: EXPORT_REAP_MAX_STAMPS_PER_TICK *
 // EXPORT_MIN_BUNDLE_ROWS
-// >= EXPORT_REAP_MAX_READ_PER_TICK (16 * 21 = 336 >= 256), which is what makes
+// >= EXPORT_REAP_MAX_READ_PER_TICK (16 * 20 = 320 >= 256), which is what makes
 // a tick retire at least as many rows as it read. Stamps are deleted WHOLE, so
 // no bundle is ever partly reaped and the floor holds whatever order the window
 // arrives in; Draining a FULL store therefore takes at most 168 ticks (seven days),

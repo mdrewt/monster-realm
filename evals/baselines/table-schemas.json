@@ -1,5 +1,5 @@
 {
-  "consolidation": "lpw-33",
+  "consolidation": "lpw-51",
   "guest_claim_reaper_schedule": {
     "pk": "scheduled_id",
     "visibility": "private",
@@ -829,47 +829,6 @@
     "indexes": [],
     "scheduled": null
   },
-  "trade_offer": {
-    "pk": "trade_id",
-    "visibility": "public",
-    "columns": {
-      "trade_id": "u64",
-      "initiator": "Identity",
-      "counterparty": "Identity",
-      "initiator_monster_ids": "Vec<u64>",
-      "initiator_items": "Vec<game_core::TradeItem>",
-      "initiator_currency": "u64",
-      "counterparty_monster_ids": "Vec<u64>",
-      "counterparty_items": "Vec<game_core::TradeItem>",
-      "counterparty_currency": "u64",
-      "initiator_cards": "Vec<game_core::MonsterCard>",
-      "counterparty_cards": "Vec<game_core::MonsterCard>",
-      "status": "game_core::TradeStatus",
-      "created_at_ms": "i64"
-    },
-    "order": [
-      "trade_id",
-      "initiator",
-      "counterparty",
-      "initiator_monster_ids",
-      "initiator_items",
-      "initiator_currency",
-      "counterparty_monster_ids",
-      "counterparty_items",
-      "counterparty_currency",
-      "initiator_cards",
-      "counterparty_cards",
-      "status",
-      "created_at_ms"
-    ],
-    "defaults": [],
-    "unique": [],
-    "indexes": [
-      "initiator",
-      "counterparty"
-    ],
-    "scheduled": null
-  },
   "player_wallet": {
     "pk": "owner_identity",
     "visibility": "private",
@@ -994,26 +953,6 @@
       "target"
     ],
     "scheduled": null
-  },
-  "trade_offer_reaper_schedule": {
-    "pk": "scheduled_id",
-    "visibility": "private",
-    "columns": {
-      "scheduled_id": "u64",
-      "scheduled_at": "ScheduleAt",
-      "trade_id": "u64"
-    },
-    "order": [
-      "scheduled_id",
-      "scheduled_at",
-      "trade_id"
-    ],
-    "defaults": [],
-    "unique": [],
-    "indexes": [
-      "trade_id"
-    ],
-    "scheduled": "trade_offer_reaper"
   },
   "export_bundle": {
     "pk": "chunk_id",

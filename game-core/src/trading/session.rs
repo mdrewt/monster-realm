@@ -79,8 +79,8 @@ pub struct OwnedMonster {
     pub monster_id: u64,
     pub party_slot: u8,
     pub current_hp: u16,
-    /// Listed in ANOTHER active session (confirmed or not) or in an active legacy
-    /// trade offer. The session being checked never counts.
+    /// Listed in ANOTHER active session (confirmed or not). The session being
+    /// checked never counts.
     pub in_other_trade: bool,
     /// In an ongoing battle.
     pub in_battle: bool,
@@ -107,13 +107,13 @@ pub struct SideFacts<'a> {
     /// checked. Never a post-debit count: the receipt rule subtracts the side's
     /// own outgoing quantity itself.
     pub stacks: &'a [ItemStack],
-    /// Item quantities the side's OTHER confirmed sessions and active legacy
-    /// offers lock; an absent id counts 0. The session being checked never counts.
+    /// Item quantities the side's OTHER confirmed sessions lock; an absent id
+    /// counts 0. The session being checked never counts.
     pub locked_stacks: &'a [ItemStack],
     /// The side's RAW live wallet.
     pub balance: u64,
-    /// Currency the side's OTHER confirmed sessions and active legacy offers
-    /// lock. The session being checked never counts.
+    /// Currency the side's OTHER confirmed sessions lock. The session being
+    /// checked never counts.
     pub locked_currency: u64,
 }
 

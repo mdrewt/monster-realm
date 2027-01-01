@@ -1,14 +1,15 @@
 //! Trade types shared between game-core (pure rules) and server-module (persistence).
 //!
-//! `MonsterCard` is the display-only snapshot stored in `trade_offer`: it mirrors
+//! `MonsterCard` is the display-only snapshot stored in a trade session's offer: it mirrors
 //! the public-projection field set of `MonsterPub` (no IVs/EVs/nature — hidden stats never leak).
-//! `TradeStatus`, `TradeItem`, and `TradeError` drive the offer state machine.
+//! `TradeItem` is one item line of an offer; `TradeError` is what the proposal, swap-plan and
+//! headroom rules refuse with.
 //!
 //! `SpacetimeType` derives are cfg-gated: only `server-module` (which enables the
 //! `spacetimedb` feature) serializes these for BSATN storage (same pattern as
 //! `BattleState` in `combat/types.rs`).
 
-/// Display-only monster snapshot stored inside `trade_offer`.
+/// Display-only monster snapshot stored inside a trade session's offer.
 ///
 /// MUST NOT contain `iv_*`, `ev_*`, or `nature_kind` fields (the stakes:
 /// opponent must be able to see the offered monster without receiving its hidden
@@ -24,7 +25,7 @@ pub struct MonsterCard {
     pub stat_hp: u16,
 }
 
-/// One (item_id, qty) pair escrowed in a trade offer.
+/// One (item_id, qty) line of a trade session's offer.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "spacetimedb", derive(spacetimedb::SpacetimeType))]
 pub struct TradeItem {
@@ -32,34 +33,7 @@ pub struct TradeItem {
     pub qty: u32,
 }
 
-/// Lifecycle state of a `trade_offer` row.
-///
-/// Terminal states are `Cancelled` — the row is DELETED on entry rather than
-/// retained for history (mirrors battle terminal GC in M12.5e). `Confirmed` is
-/// NOT a state: a confirmed swap immediately deletes the row.
-///
-/// State machine:
-///   Pending → ConfirmedByCounterparty  (via respond_trade accept)
-///   Pending → (row deleted)            (via respond_trade reject | cancel_trade | disconnect)
-///   ConfirmedByCounterparty → (row deleted + swap executes)  (via confirm_trade by initiator)
-///   ConfirmedByCounterparty → (row deleted)                  (via cancel_trade | disconnect)
-#[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "spacetimedb", derive(spacetimedb::SpacetimeType))]
-pub enum TradeStatus {
-    Pending,
-    ConfirmedByCounterparty,
-}
-
-impl TradeStatus {
-    /// True for any non-terminal status (offer is active and assets are escrowed).
-    pub fn is_active(&self) -> bool {
-        match self {
-            TradeStatus::Pending | TradeStatus::ConfirmedByCounterparty => true,
-        }
-    }
-}
-
-/// Reason a trade rule rejected a proposal or transition.
+/// Reason a trade rule rejected a proposal, a swap plan or a credit.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TradeError {
     SelfTrade,
@@ -71,20 +45,16 @@ pub enum TradeError {
         item_id: u32,
     },
     OwnershipChanged,
-    NotInitiator,
-    NotCounterparty,
-    NotPending,
-    NotConfirmedByCounterparty,
     InsufficientInventory {
         item_id: u32,
     },
     /// Crediting items to the receiver would push their stack above MAX_ITEM_STACK.
-    /// confirm_trade returns Err and rolls back — reject-not-clamp.
+    /// The calling reducer returns Err and rolls back — reject-not-clamp.
     ItemStackCapExceeded {
         item_id: u32,
     },
     /// Crediting currency to the receiver would push their balance above MAX_BALANCE.
-    /// confirm_trade returns Err and rolls back — reject-not-clamp.
+    /// The calling reducer returns Err and rolls back — reject-not-clamp.
     CurrencyCapExceeded,
 }
 
@@ -100,16 +70,6 @@ impl std::fmt::Display for TradeError {
             }
             TradeError::OwnershipChanged => {
                 write!(f, "asset ownership changed since offer was created")
-            }
-            TradeError::NotInitiator => {
-                write!(f, "only the trade initiator can perform this action")
-            }
-            TradeError::NotCounterparty => {
-                write!(f, "only the trade counterparty can perform this action")
-            }
-            TradeError::NotPending => write!(f, "trade offer is not in Pending state"),
-            TradeError::NotConfirmedByCounterparty => {
-                write!(f, "trade offer is not in ConfirmedByCounterparty state")
             }
             TradeError::InsufficientInventory { item_id } => {
                 write!(f, "insufficient inventory for item {item_id}")
@@ -148,13 +108,6 @@ mod tests {
             (TradeError::DuplicateMonster, "duplicate"),
             (TradeError::DuplicateItem { item_id: 7 }, "duplicate"),
             (TradeError::OwnershipChanged, "ownership"),
-            (TradeError::NotInitiator, "initiator"),
-            (TradeError::NotCounterparty, "counterparty"),
-            (TradeError::NotPending, "Pending"),
-            (
-                TradeError::NotConfirmedByCounterparty,
-                "ConfirmedByCounterparty",
-            ),
             (
                 TradeError::InsufficientInventory { item_id: 3 },
                 "inventory",

@@ -388,7 +388,7 @@ mod join_fixture {
     use crate::native_host_tests::{Fixture, Handle};
     use crate::schema::{
         Battle, Character, Inventory, LastPosition, Monster, MonsterPub, MoveIntent, Player,
-        PlayerDialogueStateRow, PlayerHandle, PlayerWallet, SpeciesRow, TradeOffer,
+        PlayerDialogueStateRow, PlayerHandle, PlayerWallet, SpeciesRow,
     };
     use game_core::Affinity;
     use spacetimedb::Identity;
@@ -426,8 +426,8 @@ mod join_fixture {
     }
 
     /// Every table a first join reads or writes: the caller's presence (`player`,
-    /// `character`, `move_intent`), the zone tick, both battle-role indexes, the trade
-    /// indexes, the starter monster (`monster`, `monster_pub`, auto-inc keys), the saved
+    /// `character`, `move_intent`), the zone tick, both battle-role indexes, the starter
+    /// monster (`monster`, `monster_pub`, auto-inc keys), the saved
     /// position, the starter kit (`inventory`, `player_wallet`, `player_dialogue_state`) and
     /// the handle the join mints.
     pub(super) fn join_world(fx: &Fixture) -> JoinWorld<'_> {
@@ -435,8 +435,6 @@ mod join_fixture {
         let _ = fx.table_keyed::<Character, u32>("character", "zone_id", |r| r.zone_id);
         let _ = fx.table::<Battle>("battle", "opponent_identity", |r| r.opponent_identity);
         let _ = fx.table::<Battle>("battle", "player_identity", |r| r.player_identity);
-        let _ = fx.table::<TradeOffer>("trade_offer", "counterparty", |r| r.counterparty);
-        let _ = fx.table::<TradeOffer>("trade_offer", "initiator", |r| r.initiator);
         let _ = fx.table::<Monster>("monster", "owner_identity", |r| r.owner_identity);
         let _ = fx.table_composite::<Monster, Identity, u8>(
             "monster",
@@ -5243,11 +5241,10 @@ mod character_owner {
             Battle, BattleChallenge, BattleClock, BattleDeploy, BattleEvent, BattleSecret,
             BattleSummary, BattleTactical, BattleUnit, BattleWildUnit, ChallengeStatus, Character,
             DeployPick, ExportBundle, LeaderboardTop, MonsterPub, MoveClassRow, MoveIntent,
-            PlayerConversation, SideRow, SpeciesRow, StanceRow, TradeOffer, TradeSession,
-            TradeSessionSnapshot, WorldAdmissionAttempt,
+            PlayerConversation, SideRow, SpeciesRow, StanceRow, TradeSession, TradeSessionSnapshot,
+            WorldAdmissionAttempt,
         };
         use crate::tactics::{BattleGcSched, TacticalAdvanceSched, TacticalDeadlineSched};
-        use crate::trading::TradeOfferReaperSchedule;
         use crate::trading_session::TradeSessionReaperSchedule;
         use crate::world_binding::REJECT_UNBIND_NOT_NOW;
         use game_core::tactics::tuning::BattleKind;
@@ -5258,7 +5255,7 @@ mod character_owner {
             id(0x33)
         }
 
-        /// The identity [`bob`] meets in his challenges, his battle, his offer and his session.
+        /// The identity [`bob`] meets in his challenges and his battle.
         fn peer() -> Identity {
             id(0x44)
         }
@@ -5362,8 +5359,6 @@ mod character_owner {
             wallet: Handle<'a, PlayerWallet>,
             profile: Handle<'a, Profile>,
             ladder: Handle<'a, LeaderboardTop>,
-            trade: Handle<'a, TradeOffer>,
-            trade_reaper: Handle<'a, TradeOfferReaperSchedule, u64>,
             challenge: Handle<'a, BattleChallenge>,
             challenge_reaper: Handle<'a, BattleChallengeReaperSchedule, u64>,
             playtest: Handle<'a, PlaytestEvent, u64>,
@@ -5405,13 +5400,6 @@ mod character_owner {
                 let _ =
                     fx.table::<MonsterPub>("monster_pub", "owner_identity", |r| r.owner_identity);
                 let _ = fx.table_keyed::<PlayerQuestRow, u64>("player_quest", "pq_id", |r| r.pq_id);
-                let _ =
-                    fx.table_keyed::<TradeOffer, u64>("trade_offer", "trade_id", |r| r.trade_id);
-                let _ = fx.table_keyed::<TradeOfferReaperSchedule, u64>(
-                    "trade_offer_reaper_schedule",
-                    "scheduled_id",
-                    |r| r.scheduled_id,
-                );
                 let _ = fx.table::<BattleChallenge>("battle_challenge", "target", |r| r.target);
                 let _ = fx.table_keyed::<BattleChallenge, u64>(
                     "battle_challenge",
@@ -5545,16 +5533,6 @@ mod character_owner {
                         .table::<Profile>("profile", "identity", |r| r.identity)
                         .writable(),
                     ladder: fx.ladder(),
-                    trade: fx
-                        .table::<TradeOffer>("trade_offer", "initiator", |r| r.initiator)
-                        .writable(),
-                    trade_reaper: fx
-                        .table_keyed::<TradeOfferReaperSchedule, u64>(
-                            "trade_offer_reaper_schedule",
-                            "trade_id",
-                            |r| r.trade_id,
-                        )
-                        .writable(),
                     challenge: fx
                         .table::<BattleChallenge>("battle_challenge", "challenger", |r| {
                             r.challenger
@@ -5746,11 +5724,6 @@ mod character_owner {
                     ("player_wallet", encs(&self.wallet.rows())),
                     ("profile", encs(&self.profile.rows())),
                     ("leaderboard_top", encs(&self.ladder.rows())),
-                    ("trade_offer", encs(&self.trade.rows())),
-                    (
-                        "trade_offer_reaper_schedule",
-                        encs(&self.trade_reaper.rows()),
-                    ),
                     ("battle_challenge", encs(&self.challenge.rows())),
                     (
                         "battle_challenge_reaper_schedule",
@@ -5970,24 +5943,6 @@ mod character_owner {
                 status,
                 created_at_ms: 1,
                 format: 0,
-            }
-        }
-
-        fn trade_row(trade_id: u64, initiator: Identity, counterparty: Identity) -> TradeOffer {
-            TradeOffer {
-                trade_id,
-                initiator,
-                counterparty,
-                initiator_monster_ids: vec![],
-                initiator_items: vec![],
-                initiator_currency: 5,
-                counterparty_monster_ids: vec![],
-                counterparty_items: vec![],
-                counterparty_currency: 0,
-                initiator_cards: vec![],
-                counterparty_cards: vec![],
-                status: game_core::TradeStatus::Pending,
-                created_at_ms: 1,
             }
         }
 
@@ -7302,56 +7257,6 @@ mod character_owner {
             );
         }
 
-        /// The same with a trade offer alice sent.
-        ///
-        /// kills: the initiator arm of the offer check dropped.
-        #[test]
-        fn a_trade_offer_the_caller_sent_refuses_the_unbind_with_no_write_wr261211d_3() {
-            let fx = fixture();
-            let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
-            let _ = populate(&w, &s, alice(), 1, carol());
-            s.trade.seed(&trade_row(4_001, alice(), bob()));
-            assert_untouched(
-                &fx,
-                &w,
-                &s,
-                Err(REJECT_UNBIND_NOT_NOW.to_string()),
-                "a trade offer alice sent",
-                || unbind(&fx, alice(), BIND_AT),
-            );
-            assert_eq!(s.trade.remove(alice()), 1, "the offer goes");
-            assert_eq!(
-                unbind(&fx, alice(), BIND_AT + 1),
-                Ok(()),
-                "then the unbind runs"
-            );
-        }
-
-        /// The same with a trade offer addressed to alice.
-        ///
-        /// kills: the counterparty arm of the offer check dropped.
-        #[test]
-        fn a_trade_offer_to_the_caller_refuses_the_unbind_with_no_write_wr261211d_3() {
-            let fx = fixture();
-            let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
-            let _ = populate(&w, &s, alice(), 1, carol());
-            s.trade.seed(&trade_row(4_002, bob(), alice()));
-            assert_untouched(
-                &fx,
-                &w,
-                &s,
-                Err(REJECT_UNBIND_NOT_NOW.to_string()),
-                "a trade offer to alice",
-                || unbind(&fx, alice(), BIND_AT),
-            );
-            assert_eq!(s.trade.remove(bob()), 1, "the offer goes");
-            assert_eq!(
-                unbind(&fx, alice(), BIND_AT + 1),
-                Ok(()),
-                "then the unbind runs"
-            );
-        }
-
         /// The same with a trade session naming alice, as opener and as partner.
         ///
         /// kills: either arm of the session check dropped.
@@ -7443,7 +7348,7 @@ mod character_owner {
         }
 
         /// A caller holding its links and no character, in a trade, is refused the same way;
-        /// once the offer goes its unbind answers `Ok`.
+        /// once the session goes its unbind answers `Ok`.
         ///
         /// kills: the busy check placed after the ownership test (only a character owner
         /// refused).
@@ -7451,7 +7356,7 @@ mod character_owner {
         fn a_linked_caller_with_no_character_in_a_trade_is_refused_wr261211d_3() {
             let fx = fixture();
             let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
-            s.trade.seed(&trade_row(4_003, alice(), bob()));
+            s.trade_session.seed(&session_row(4_003, alice(), bob()));
             assert!(!owns(&fx, alice()), "fixture: alice owns no character");
             assert_untouched(
                 &fx,
@@ -7461,7 +7366,7 @@ mod character_owner {
                 "a linked caller with no character, in a trade",
                 || unbind(&fx, alice(), BIND_AT),
             );
-            assert_eq!(s.trade.remove(alice()), 1, "the offer goes");
+            assert_eq!(s.trade_session.remove(4_003), 1, "the session goes");
             assert_eq!(
                 unbind(&fx, alice(), BIND_AT + 1),
                 Ok(()),
@@ -8194,7 +8099,7 @@ mod character_owner {
 
         /// Alice, holding a row in every table the sweep deletes from, a profile row with a
         /// standing and a seat, beside bob's profile row and seat, is the player of an ongoing
-        /// battle, then (in a fresh world) the sender of a trade offer: each unbind is refused
+        /// battle, then (in a fresh world) the opener of a trade session: each unbind is refused
         /// with no write, no write call on `profile` or `leaderboard_top`, and alice's profile
         /// row and seat stay byte for byte.
         ///
@@ -8205,7 +8110,7 @@ mod character_owner {
                 let label = if in_battle {
                     "an ongoing battle as player"
                 } else {
-                    "a trade offer alice sent"
+                    "a trade session alice opened"
                 };
                 let fx = fixture();
                 let (w, _chars, s) = sweep_world(&fx, WorldAccessRule::Open);
@@ -8220,7 +8125,7 @@ mod character_owner {
                         game_core::BattleOutcome::Ongoing,
                     ));
                 } else {
-                    s.trade.seed(&trade_row(4_001, alice(), bob()));
+                    s.trade_session.seed(&session_row(4_001, alice(), bob()));
                 }
                 let seat = enc(&LeaderboardTop { identity: alice() });
                 assert_eq!(

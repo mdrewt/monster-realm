@@ -15,7 +15,7 @@
 use crate::native_host_tests::{fixture, Fixture, Handle};
 use crate::schema::{
     Account, Battle, Character, Inventory, ItemRow, Monster, MonsterPub, Player, PlayerWallet,
-    TradeOffer, TradeSession, TradeSessionSnapshot,
+    TradeSession, TradeSessionSnapshot,
 };
 use game_core::currency::MAX_BALANCE;
 use game_core::raising::rules::{reset_bond_on_trade, TrainerBond};
@@ -25,8 +25,7 @@ use game_core::trading::{
 };
 use game_core::{
     build_swap_plan, make_monster_card, ActionState, Direction, ItemStack, LiveMonsterOwner,
-    MonsterCard, TradeError, TradeItem, TradeStatus, MAX_ITEM_STACK, MAX_TRADE_MONSTERS_PER_SIDE,
-    PARTY_SIZE,
+    MonsterCard, TradeError, TradeItem, MAX_ITEM_STACK, MAX_TRADE_MONSTERS_PER_SIDE, PARTY_SIZE,
 };
 use spacetimedb::{Identity, ScheduleAt, Timestamp};
 
@@ -729,24 +728,6 @@ fn s2_deleting(who: Identity, requested_at_ms: i64) -> Account {
         requested_at_ms,
     )
 }
-/// An empty Pending legacy offer; fill the asset columns with struct update.
-fn s2_legacy(trade_id: u64, initiator: Identity, counterparty: Identity) -> TradeOffer {
-    TradeOffer {
-        trade_id,
-        initiator,
-        counterparty,
-        initiator_monster_ids: vec![],
-        initiator_items: vec![],
-        initiator_currency: 0,
-        counterparty_monster_ids: vec![],
-        counterparty_items: vec![],
-        counterparty_currency: 0,
-        initiator_cards: vec![],
-        counterparty_cards: vec![],
-        status: TradeStatus::Pending,
-        created_at_ms: T0,
-    }
-}
 /// A battle row with no listed monsters; fill the id lists with struct update.
 fn s2_battle(player: Identity, opponent: Identity, outcome: game_core::BattleOutcome) -> Battle {
     let lead = game_core::BattleMonster {
@@ -932,7 +913,6 @@ struct S2World<'a> {
     chars: Handle<'a, Character, u64>,
     accounts: Handle<'a, Account>,
     items: Handle<'a, ItemRow, u32>,
-    offers: Handle<'a, TradeOffer>,
     battles: Handle<'a, Battle>,
     sessions: Handle<'a, TradeSession, u64>,
     snaps: Handle<'a, TradeSessionSnapshot, u64>,
@@ -1010,8 +990,6 @@ fn s2_base(fx: &Fixture) -> S2World<'_> {
         .unique();
     let battles = fx.table::<Battle>("battle", "player_identity", |r| r.player_identity);
     let _ = fx.table::<Battle>("battle", "opponent_identity", |r| r.opponent_identity);
-    let offers = fx.table::<TradeOffer>("trade_offer", "initiator", |r| r.initiator);
-    let _ = fx.table::<TradeOffer>("trade_offer", "counterparty", |r| r.counterparty);
     let w = S2World {
         // Writable: an executed swap refreshes both sides' `player.lead_level`.
         players: fx
@@ -1020,7 +998,6 @@ fn s2_base(fx: &Fixture) -> S2World<'_> {
         chars: fx.table_keyed::<Character, u64>("character", "entity_id", |r| r.entity_id),
         accounts: fx.table::<Account>("account", "identity", |r| r.identity),
         items: fx.table_keyed::<ItemRow, u32>("item_row", "id", |r| r.id),
-        offers,
         battles,
         sessions,
         snaps,
@@ -1839,8 +1816,9 @@ fn s2_apply_private(w: &S2World<'_>, p: PartnerPrivate) {
         PartnerPrivate::DeletionRequested => w.accounts.seed(&s2_deleting(b, T0 - 1)),
         PartnerPrivate::OtherCommitments => {
             // bob opened four sessions, is the partner of a fifth whose bob side
-            // is confirmed and locks all his coins and item 6, holds a legacy
-            // offer, and fights an ongoing battle with his un-offered monster.
+            // is confirmed and locks all his coins and item 6 and of a sixth whose
+            // bob side is confirmed and lists his un-offered monster and 5 coins,
+            // and fights an ongoing battle with that monster.
             let empty = TradeSessionOffer::default;
             for (session_id, n) in [(701, 1), (702, 2), (703, 3), (704, 4)] {
                 w.seed_session(session_id, b, pn(n), empty(), empty(), (false, false));
@@ -1853,11 +1831,14 @@ fn s2_apply_private(w: &S2World<'_>, p: PartnerPrivate) {
                 s2_offer(&[], &[item(6, 10)], 300),
                 (false, true),
             );
-            w.offers.seed(&TradeOffer {
-                initiator_monster_ids: vec![22],
-                initiator_currency: 5,
-                ..s2_legacy(801, b, dave())
-            });
+            w.seed_session(
+                706,
+                dave(),
+                b,
+                empty(),
+                s2_offer(&[22], &[], 5),
+                (false, true),
+            );
             w.battles.seed(&Battle {
                 party_monster_ids: vec![22],
                 ..ongoing(b, crate::WILD_IDENTITY)
@@ -1939,9 +1920,9 @@ fn s2_probe(probe: Probe, p: PartnerPrivate) -> Outcome {
 /// cancel, alice's results and every session row she can read are identical
 /// across bob's wallet (zero, at the cap, no row), inventory (at the cap, none),
 /// un-offered monsters (healthy, fainted, boxed), deletion request and other
-/// commitments (four opened sessions, a confirmed side elsewhere, a legacy
-/// offer, an ongoing battle). The baseline itself is the expected content, so
-/// equality cannot hold vacuously.
+/// commitments (four opened sessions, two confirmed sides elsewhere, an ongoing
+/// battle). The baseline itself is the expected content, so equality cannot hold
+/// vacuously.
 #[test]
 fn ts2_no_oracle_outcome_independent_of_partner_private_state() {
     for probe in [Probe::Open, Probe::Set, Probe::Confirm, Probe::Cancel] {
@@ -2348,10 +2329,10 @@ fn s2_edit_case(
 
 /// One refused edit per eligibility reason reachable from rows, each with its
 /// own exact reason and no write: ownership (partner's, missing), party, HP,
-/// exclusivity (another session in either role, a legacy offer in either role),
+/// exclusivity (another session in either role, its side confirmed or not),
 /// battle (player and opponent index), duplicates, zero quantity, unknown item,
 /// both size caps (and their inclusive bound), holdings, and holdings net of
-/// another CONFIRMED session or a legacy offer.
+/// another CONFIRMED session in either role.
 #[test]
 fn ts2_edit_refuses_each_ineligible_offer() {
     use TradeSessionError as E;
@@ -2429,12 +2410,16 @@ fn ts2_edit_refuses_each_ineligible_offer() {
         &E::MonsterInAnotherTrade { monster_id: 11 },
     );
     s2_edit_case(
-        "listed in a legacy offer as initiator",
+        "listed on a confirmed side of another session as opener",
         |w| {
-            w.offers.seed(&TradeOffer {
-                initiator_monster_ids: vec![11],
-                ..s2_legacy(800, alice(), dave())
-            })
+            w.seed_session(
+                700,
+                alice(),
+                dave(),
+                s2_offer(&[11], &[], 0),
+                empty(),
+                (true, false),
+            )
         },
         &[11],
         &[],
@@ -2442,12 +2427,16 @@ fn ts2_edit_refuses_each_ineligible_offer() {
         &E::MonsterInAnotherTrade { monster_id: 11 },
     );
     s2_edit_case(
-        "listed in a legacy offer as counterparty",
+        "listed on a confirmed side of another session as partner",
         |w| {
-            w.offers.seed(&TradeOffer {
-                counterparty_monster_ids: vec![11],
-                ..s2_legacy(800, dave(), alice())
-            })
+            w.seed_session(
+                700,
+                dave(),
+                alice(),
+                empty(),
+                s2_offer(&[11], &[], 0),
+                (false, true),
+            )
         },
         &[11],
         &[],
@@ -2615,7 +2604,7 @@ fn ts2_edit_refuses_each_ineligible_offer() {
         &E::InsufficientItems { item_id: 5 },
     );
     s2_edit_case(
-        "coins locked by another confirmed session",
+        "coins locked by another confirmed session (opener side)",
         |w| {
             w.seed_session(
                 700,
@@ -2632,25 +2621,16 @@ fn ts2_edit_refuses_each_ineligible_offer() {
         &E::InsufficientCurrency,
     );
     s2_edit_case(
-        "items locked by a legacy offer",
+        "coins locked by another confirmed session (partner side)",
         |w| {
-            w.offers.seed(&TradeOffer {
-                initiator_items: vec![item(5, 4)],
-                ..s2_legacy(800, alice(), dave())
-            })
-        },
-        &[],
-        &[item(5, 7)],
-        0,
-        &E::InsufficientItems { item_id: 5 },
-    );
-    s2_edit_case(
-        "coins locked by a legacy offer",
-        |w| {
-            w.offers.seed(&TradeOffer {
-                initiator_currency: 200,
-                ..s2_legacy(800, alice(), dave())
-            })
+            w.seed_session(
+                700,
+                dave(),
+                alice(),
+                empty(),
+                s2_offer(&[], &[], 200),
+                (false, true),
+            )
         },
         &[],
         &[],
@@ -2784,10 +2764,10 @@ fn s2_edit_accepted(
 }
 
 /// Holdings are netted only against the caller's OWN side of OTHER confirmed
-/// sessions and legacy offers, exactly: an unconfirmed side locks nothing, the
-/// other participant's confirmed side locks nothing of the caller's, a
-/// confirmed side locks exactly its amounts (offering the rest is accepted),
-/// and this session's own previous offer never counts against itself.
+/// sessions, exactly: an unconfirmed side locks nothing, the other
+/// participant's confirmed side locks nothing of the caller's, a confirmed
+/// side locks exactly its amounts (offering the rest is accepted), and this
+/// session's own previous offer never counts against itself.
 #[test]
 fn ts2_edit_holdings_net_only_other_confirmed_commitments() {
     let empty = TradeSessionOffer::default;
@@ -2851,18 +2831,6 @@ fn ts2_edit_holdings_net_only_other_confirmed_commitments() {
         &[item(5, 6)],
         300,
     );
-    s2_edit_accepted(
-        "a legacy offer as counterparty locks exactly its amounts",
-        |w| {
-            w.offers.seed(&TradeOffer {
-                counterparty_items: vec![item(5, 4)],
-                counterparty_currency: 200,
-                ..s2_legacy(800, dave(), alice())
-            })
-        },
-        &[item(5, 6)],
-        300,
-    );
 
     let fx = fixture();
     let w = s2_std(&fx);
@@ -2910,21 +2878,13 @@ fn assert_edit_against_locks(
     let before = (
         w.session(sid),
         other_sessions(&w),
-        sorted_bytes(&w.offers.rows()),
         sorted_bytes(&w.snaps.rows()),
         sorted_bytes(&w.scheds.rows()),
         w.assets(),
     );
     let call = || s2_set(&fx, alice(), sid, &[], items, currency);
     match want {
-        Some(e) => {
-            s2_refused(&fx, &w, label, &e.to_string(), call);
-            assert_eq!(
-                sorted_bytes(&w.offers.rows()),
-                before.2,
-                "{label}: the legacy offers are unchanged"
-            );
-        }
+        Some(e) => s2_refused(&fx, &w, label, &e.to_string(), call),
         None => {
             assert_eq!(call(), Ok(()), "{label}: accepted");
             let want_row = TradeSession {
@@ -2941,65 +2901,16 @@ fn assert_edit_against_locks(
             );
             let after = (
                 other_sessions(&w),
-                sorted_bytes(&w.offers.rows()),
                 sorted_bytes(&w.snaps.rows()),
                 sorted_bytes(&w.scheds.rows()),
                 w.assets(),
             );
             assert_eq!(
                 after,
-                (before.1, before.2, before.3, before.4, before.5),
-                "{label}: no other session, offer, snapshot, schedule or asset row moves"
+                (before.1, before.2, before.3, before.4),
+                "{label}: no other session, snapshot, schedule or asset row moves"
             );
         }
-    }
-}
-
-/// A legacy offer locking 3 of item 5 and 120 coins leaves 7 and 380 free, with alice as its
-/// initiator or its counterparty (dave's side lists 3 of item 5 and 100 coins, never alice's
-/// lock): offering exactly 7 items or exactly 380 coins is accepted, 8 or 381 is refused.
-/// kills: `>=` for `>` at the free comparison; the raw holding judged; one role's chain left out;
-/// dave's side counted against alice.
-#[test]
-fn an_offer_of_the_free_amount_beside_a_legacy_offer_is_accepted_and_one_more_refused_rb155_1() {
-    use TradeSessionError as E;
-    for (role, alice_initiates) in [("initiator", true), ("counterparty", false)] {
-        let seed = |w: &S2World<'_>| {
-            let (mine, dave_items) = (vec![item(5, 3)], vec![item(5, 3)]);
-            w.offers.seed(&if alice_initiates {
-                TradeOffer {
-                    initiator_items: mine,
-                    initiator_currency: 120,
-                    counterparty_items: dave_items,
-                    counterparty_currency: 100,
-                    ..s2_legacy(800, alice(), dave())
-                }
-            } else {
-                TradeOffer {
-                    initiator_items: dave_items,
-                    initiator_currency: 100,
-                    counterparty_items: mine,
-                    counterparty_currency: 120,
-                    ..s2_legacy(800, dave(), alice())
-                }
-            });
-        };
-        assert_edit_against_locks(&format!("{role}: 7 items"), seed, &[item(5, 7)], 0, None);
-        assert_edit_against_locks(&format!("{role}: 380 coins"), seed, &[], 380, None);
-        assert_edit_against_locks(
-            &format!("{role}: 8 items"),
-            seed,
-            &[item(5, 8)],
-            0,
-            Some(E::InsufficientItems { item_id: 5 }),
-        );
-        assert_edit_against_locks(
-            &format!("{role}: 381 coins"),
-            seed,
-            &[],
-            381,
-            Some(E::InsufficientCurrency),
-        );
     }
 }
 
@@ -3040,11 +2951,13 @@ fn an_offer_of_the_free_amount_beside_a_confirmed_session_is_accepted_and_one_mo
     }
 }
 
-/// A confirmed session side (2 of item 5, 70 coins) and a legacy offer (1 of item 5, 50 coins)
-/// together lock 3 and 120: exactly 7 items or 380 coins is accepted, 8 or 381 is refused.
-/// kills: netting only the sessions (8 items, 430 coins free) or only the offers (9, 450).
+/// Two confirmed sides of alice's, one as opener (2 of item 5, 70 coins) and one as partner (1 of
+/// item 5, 50 coins), together lock 3 and 120: exactly 7 items or 380 coins is accepted, 8 or 381
+/// is refused.
+/// kills: netting only the sessions she opened (8 items, 430 coins free) or only the ones she
+/// joined (9, 450); the largest lock taken instead of the sum.
 #[test]
-fn an_offer_of_the_free_amount_beside_a_session_and_an_offer_together_rb155_1() {
+fn an_offer_of_the_free_amount_beside_an_opened_and_a_joined_session_together_rb155_1() {
     use TradeSessionError as E;
     let seed = |w: &S2World<'_>| {
         w.seed_session(
@@ -3055,11 +2968,14 @@ fn an_offer_of_the_free_amount_beside_a_session_and_an_offer_together_rb155_1() 
             TradeSessionOffer::default(),
             (true, false),
         );
-        w.offers.seed(&TradeOffer {
-            initiator_items: vec![item(5, 1)],
-            initiator_currency: 50,
-            ..s2_legacy(800, alice(), dave())
-        });
+        w.seed_session(
+            701,
+            carol(),
+            alice(),
+            TradeSessionOffer::default(),
+            s2_offer(&[], &[item(5, 1)], 50),
+            (false, true),
+        );
     };
     assert_edit_against_locks("7 items", seed, &[item(5, 7)], 0, None);
     assert_edit_against_locks("380 coins", seed, &[], 380, None);
@@ -3794,11 +3710,10 @@ fn s2_other_side_fails(label: &str, break_it: impl FnOnce(&S2World<'_>)) -> Vec<
 
 /// Whichever way the other participant's confirmed side (alice) has become
 /// invalid — stack drained, coins spent, monster re-owned, in battle, fainted,
-/// boxed, a receipt that would overflow her own stack, holdings locked by
-/// another confirmed session or by a legacy offer — the caller's (bob's)
-/// completing confirm returns the SAME `Ok(())`, clears her flag, sets his,
-/// keeps the revision, moves nothing, and leaves his view byte-identical across
-/// every cause.
+/// boxed, a receipt that would overflow her own stack, items or coins locked by
+/// another confirmed session — the caller's (bob's) completing confirm returns
+/// the SAME `Ok(())`, clears her flag, sets his, keeps the revision, moves
+/// nothing, and leaves his view byte-identical across every cause.
 #[test]
 fn ts2_execute_other_side_failure_resets_not_errors() {
     let empty = TradeSessionOffer::default;
@@ -3832,7 +3747,7 @@ fn ts2_execute_other_side_failure_resets_not_errors() {
         s2_other_side_fails("receipt overflows the other side's stack", |w| {
             w.set_stack(alice(), 6, MAX_ITEM_STACK)
         }),
-        s2_other_side_fails("holdings locked by another confirmed session", |w| {
+        s2_other_side_fails("items locked by another confirmed session", |w| {
             w.seed_session(
                 700,
                 alice(),
@@ -3842,11 +3757,15 @@ fn ts2_execute_other_side_failure_resets_not_errors() {
                 (true, false),
             )
         }),
-        s2_other_side_fails("holdings locked by a legacy offer", |w| {
-            w.offers.seed(&TradeOffer {
-                initiator_currency: 450,
-                ..s2_legacy(800, alice(), dave())
-            })
+        s2_other_side_fails("coins locked by another confirmed session", |w| {
+            w.seed_session(
+                700,
+                dave(),
+                alice(),
+                empty(),
+                s2_offer(&[], &[], 450),
+                (false, true),
+            )
         }),
     ];
     let first = outcomes.remove(0);
@@ -4698,11 +4617,11 @@ fn ts2_cancel_refuses_a_stranger_and_a_missing_id() {
 // The write-seam hook through apply_swap
 // ---------------------------------------------------------------------------
 
-/// A legacy `apply_swap` that moves a session-listed monster to a new owner
-/// deletes that session with its snapshot and schedule rows; a session listing
-/// another of the same owner's monsters survives. A session execute's own apply
-/// deletes no OTHER session (one listing the giver's other monster, one listing
-/// the receiver's other monster).
+/// An `apply_swap` outside any session that moves a session-listed monster to a
+/// new owner deletes that session with its snapshot and schedule rows; a
+/// session listing another of the same owner's monsters survives. A session
+/// execute's own apply deletes no OTHER session (one listing the giver's other
+/// monster, one listing the receiver's other monster).
 #[test]
 fn ts2_auto_cancel_on_legacy_swap() {
     {

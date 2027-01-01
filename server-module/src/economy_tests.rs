@@ -496,8 +496,8 @@ fn rb46_sell_is_refused_only_while_the_caller_is_deletion_gated() {
     );
 }
 
-// `economy.rs`'s REDUCER ROSTER IS CLOSED. WHEN a reducer file other than
-// trading.rs gains a new bare reducer attribute THE SYSTEM SHALL fail a
+// `economy.rs`'s REDUCER ROSTER IS CLOSED. WHEN a reducer file
+// gains a new bare reducer attribute THE SYSTEM SHALL fail a
 // closed-roster test NAMING THE FILE.
 // ==========================================================================
 
@@ -617,7 +617,7 @@ fn nh_buy_success_spends_wallet_and_grants_one_stack() {
 
 use crate::native_host_tests::{fixture as ec_fixture, Fixture as EcFixture, Handle as EcHandle};
 use crate::schema::{
-    Character, Inventory, ItemRow, Npc, Player, PlayerWallet, ShopItemRow, TradeOffer,
+    Character, Inventory, ItemRow, Npc, Player, PlayerWallet, ShopItemRow, TradeSession,
 };
 use game_core::NpcInteraction;
 
@@ -715,7 +715,7 @@ struct EcWorld<'a> {
     stacks: EcHandle<'a, Inventory>,
     stock: EcHandle<'a, ShopItemRow, u32>,
     items: EcHandle<'a, ItemRow, u32>,
-    offers: EcHandle<'a, TradeOffer, u64>,
+    sessions: EcHandle<'a, TradeSession, u64>,
     chars: EcHandle<'a, Character, u64>,
     npcs: EcHandle<'a, Npc, u32>,
 }
@@ -728,7 +728,7 @@ fn ec_world(fx: &EcFixture) -> EcWorld<'_> {
     w
 }
 
-/// Players, wallets, stacks, stock, items and offers, with the `character` and `npc` tables
+/// Players, wallets, stacks, stock, items and trade sessions, with the `character` and `npc` tables
 /// registered but empty: nobody stands anywhere and no NPC offers anything.
 fn ec_bare_world(fx: &EcFixture) -> EcWorld<'_> {
     let players = fx.table::<Player>("player", "identity", |r| r.identity);
@@ -756,9 +756,9 @@ fn ec_bare_world(fx: &EcFixture) -> EcWorld<'_> {
         .unique();
     let stock = fx.table_keyed::<ShopItemRow, u32>("shop_item_row", "shop_id", |r| r.shop_id);
     let items = fx.table_keyed::<ItemRow, u32>("item_row", "id", |r| r.id);
-    let offers = fx.table_keyed::<TradeOffer, u64>("trade_offer", "trade_id", |r| r.trade_id);
-    let _ = fx.table::<TradeOffer>("trade_offer", "initiator", |r| r.initiator);
-    let _ = fx.table::<TradeOffer>("trade_offer", "counterparty", |r| r.counterparty);
+    let sessions =
+        fx.table_keyed::<TradeSession, u64>("trade_session", "session_id", |r| r.session_id);
+    let _ = ec_sessions(fx);
     // Shop 3 stocks item 5 at 10 and item 6 at 7; shop 4 stocks item 5 at 99 (a
     // wrong-shop price lookup is visible). Item 5 sells for 4, item 8 is unsellable.
     for (shop_item_id, shop_id, item_id, buy_price) in [(1, 3, 5, 10), (2, 3, 6, 7), (3, 4, 5, 99)]
@@ -787,7 +787,7 @@ fn ec_bare_world(fx: &EcFixture) -> EcWorld<'_> {
         stacks,
         stock,
         items,
-        offers,
+        sessions,
         chars,
         npcs,
     }
@@ -840,26 +840,14 @@ impl EcWorld<'_> {
         self.chars.remove(entity_id);
         self.chars.seed(&ec_character(entity_id, zone_id, x, y));
     }
-    /// A Pending offer from `ec_me()` listing `currency` and item 5 x `qty`.
+    /// Session 77: `ec_me()`'s side, confirmed, lists `currency` and item 5 x `qty`; the
+    /// partner's side is empty and unconfirmed.
     fn escrow(&self, currency: u64, qty: u32) {
-        self.offers.seed(&TradeOffer {
-            trade_id: 77,
-            initiator: ec_me(),
-            counterparty: ec_other(),
-            initiator_monster_ids: vec![],
-            initiator_items: if qty > 0 {
-                vec![game_core::TradeItem { item_id: 5, qty }]
-            } else {
-                vec![]
-            },
-            initiator_currency: currency,
-            counterparty_monster_ids: vec![],
-            counterparty_items: vec![],
-            counterparty_currency: 0,
-            initiator_cards: vec![],
-            counterparty_cards: vec![],
-            status: game_core::TradeStatus::Pending,
-            created_at_ms: 0,
+        let items: Vec<(u32, u32)> = if qty > 0 { vec![(5, qty)] } else { vec![] };
+        self.sessions.seed(&TradeSession {
+            session_id: 77,
+            partner_confirmed: false,
+            ..ec_session(currency, &items, true)
         });
     }
 }
@@ -991,7 +979,7 @@ fn nh_spend_currency_debits_exactly_and_refuses_overdraft() {
 
 /// EV-shop-reducer-security: `buy` charges exactly the SERVER price of the (shop, item)
 /// row times qty and refuses — before any write — an unjoined caller, qty 0, an item this
-/// shop does not stock, funds one short, currency escrowed in a live offer, and a buy that
+/// shop does not stock, funds one short, currency on a confirmed session side, and a buy that
 /// would overflow the item stack cap (boundary: cap-qty is admitted).
 /// kills: price lookup ignoring shop_id, `total > available` -> `>=`, headroom skipped,
 /// spend_currency before the guards, grant_item skipped.
@@ -1036,7 +1024,7 @@ fn nh_buy_refuses_before_writing_and_charges_the_server_price() {
         "a stranger is never debited"
     );
 
-    // Escrow: 25 of a 30 balance is listed in a live offer, so 1 x 7 > 5 is refused.
+    // Escrow: 25 of a 30 balance is on a confirmed session side, so 1 x 7 > 5 is refused.
     drop(fx);
     let fx = ec_fixture();
     let w = ec_world(&fx);
@@ -1078,7 +1066,7 @@ fn nh_buy_refuses_before_writing_and_charges_the_server_price() {
 
 /// EV-shop-reducer-security: `sell` credits exactly item_row.sell_price x qty and
 /// consumes exactly qty (deleting an emptied stack); it refuses — before any write — qty
-/// 0, an unknown or unsellable item, more than held, items escrowed in a live offer, and
+/// 0, an unknown or unsellable item, more than held, items on a confirmed session side, and
 /// proceeds that would overflow MAX_BALANCE (boundary: landing on the cap is admitted).
 /// kills: sell -> Ok(()), sell_price from the wrong row, headroom skipped, consume loop
 /// off-by-one, grant_currency skipped.
@@ -1114,7 +1102,7 @@ fn nh_sell_refuses_before_writing_and_credits_the_server_price() {
     assert_eq!(w.count(ec_me(), 5), None, "an emptied stack is deleted");
     assert_eq!(w.balance(ec_me()), Some(22));
 
-    // Escrow: 2 of 3 listed in a live offer, so selling 2 is refused; 1 is admitted.
+    // Escrow: 2 of 3 on a confirmed session side, so selling 2 is refused; 1 is admitted.
     drop(fx);
     let fx = ec_fixture();
     let w = ec_world(&fx);
@@ -1227,7 +1215,7 @@ fn nh_rekey_wallet_credits_forward_and_erase_wallet_deletes_only_the_owner() {
 // ctl-16 (CTL16.3): no buying or selling during an Ongoing battle. The SHIPPED `buy`
 // and `sell` run as a caller in an Ongoing battle in either role (wild and PvP side
 // A, PvP side B, practice) and must refuse before the quantity check, with wallets,
-// stacks and trade offers byte-identical; the controls (no battle row, the caller's
+// stacks and trade sessions byte-identical; the controls (no battle row, the caller's
 // finished battles, a stranger's Ongoing battle) still trade at the server price.
 // Every case gets a fresh fixture, because the host has no rollback.
 // ===========================================================================
@@ -1329,8 +1317,8 @@ mod ctl16_shop_battle_guard {
     }
 
     /// `ec_world` where buying 2 x item 5 at shop 3 (20) and selling 2 x item 5 (8)
-    /// would both succeed: 1000 in the wallet, 3 of item 5, and a live offer that
-    /// escrows 25 currency and 1 x item 5. Plus the battle table under BOTH participant
+    /// would both succeed: 1000 in the wallet, 3 of item 5, and a confirmed session side
+    /// that locks 25 currency and 1 x item 5. Plus the battle table under BOTH participant
     /// indexes (one row store), with `battles` seeded in order through one handle.
     fn shop_world<'a>(fx: &'a EcFixture, battles: &[Battle]) -> EcWorld<'a> {
         let w = ec_world(fx);
@@ -1346,16 +1334,16 @@ mod ctl16_shop_battle_guard {
     }
 
     /// Wallets, stacks, stock, items, characters and NPCs (`EcWorld::snapshot`) plus the
-    /// trade offers.
+    /// trade sessions.
     fn snapshot(w: &EcWorld<'_>) -> Vec<Vec<u8>> {
         let mut all = w.snapshot();
-        all.push(to_vec(&w.offers.rows()).unwrap());
+        all.push(to_vec(&w.sessions.rows()).unwrap());
         all
     }
 
     /// CTL16.3 (buy): a buy that would succeed is refused for a caller in an Ongoing
-    /// battle, in any role, with the exact message, and wallets, stacks and the escrow
-    /// offer stay byte-identical. Also at qty 0: the guard precedes the quantity check.
+    /// battle, in any role, with the exact message, and wallets, stacks and the trade
+    /// session stay byte-identical. Also at qty 0: the guard precedes the quantity check.
     /// kills: no guard in buy; a check of one role, or of one row per role, only; the
     /// guard placed after the qty check or after the spend.
     #[test]
@@ -1377,7 +1365,7 @@ mod ctl16_shop_battle_guard {
 
     /// CTL16.3 (sell): a sale that would succeed (2 of 3 held, 1 escrowed) is refused
     /// for a caller in an Ongoing battle, in any role, with the exact message, and
-    /// wallets, stacks and the escrow offer stay byte-identical. Also at qty 0: the
+    /// wallets, stacks and the trade session stay byte-identical. Also at qty 0: the
     /// guard precedes the quantity check.
     /// kills: no guard in sell; a check of one role, or of one row per role, only; the
     /// guard placed after the qty check or after the consume.
@@ -1519,8 +1507,8 @@ fn rc_world(fx: &EcFixture) -> EcWorld<'_> {
 ///     little or escrowed currency, a full stack, or too few or escrowed items gets the
 ///     reach text; one tile back in reach the same call gets that later guard's own text
 ///     (the control that proves the later guard was armed).
-///   - a refusal that writes: wallets, stacks, stock, items, characters, NPCs, offers and
-///     battles are byte-identical across every refusal.
+///   - a refusal that writes: wallets, stacks, stock, items, characters, NPCs, trade sessions
+///     and battles are byte-identical across every refusal.
 #[test]
 fn buy_and_sell_are_refused_away_from_a_shop_npc_and_accepted_beside_it() {
     use crate::schema::Battle;
@@ -1538,7 +1526,7 @@ fn buy_and_sell_are_refused_away_from_a_shop_npc_and_accepted_beside_it() {
 
     let all = || {
         let mut rows = w.snapshot();
-        rows.push(to_vec(&w.offers.rows()).unwrap());
+        rows.push(to_vec(&w.sessions.rows()).unwrap());
         rows.push(to_vec(&battles.rows()).unwrap());
         rows
     };
@@ -1721,7 +1709,7 @@ fn buy_and_sell_are_refused_away_from_a_shop_npc_and_accepted_beside_it() {
         &|| buy_as(3, 5, 1),
         "currency is in an active trade",
     );
-    assert_eq!(w.offers.remove(77), 1, "fixture: the currency escrow");
+    assert_eq!(w.sessions.remove(77), 1, "fixture: the currency escrow");
 
     w.stack(me, 6, CAP);
     let full = game_core::check_item_headroom(CAP, 1, 6)
@@ -1741,7 +1729,7 @@ fn buy_and_sell_are_refused_away_from_a_shop_npc_and_accepted_beside_it() {
         &|| sell_as(5, 1),
         "item is in an active trade",
     );
-    assert_eq!(w.offers.remove(77), 1, "fixture: the item escrow");
+    assert_eq!(w.sessions.remove(77), 1, "fixture: the item escrow");
 
     assert_eq!(
         w.balance(ec_other()),
@@ -1753,9 +1741,9 @@ fn buy_and_sell_are_refused_away_from_a_shop_npc_and_accepted_beside_it() {
 // ===========================================================================
 // Spend refusals: a shortfall against the RAW holding says so; the active-trade text
 // is given only when the raw holding covers the request and the part not locked in
-// trades does not. Locks are real `trade_offer` / `trade_session` rows read through
-// the indexes the lock readers use (`trade_session` by `opener` and `partner`), so a
-// "nothing in trade" world is one where those reads really return nothing.
+// trades does not. Locks are real `trade_session` rows read through the indexes the
+// lock readers use (`opener` and `partner`), so a "nothing in trade" world is one
+// where those reads really return nothing.
 // ===========================================================================
 
 const EC_NOT_ENOUGH_CURRENCY: &str = "not enough currency";
@@ -1796,11 +1784,10 @@ fn ec_session(currency: u64, items: &[(u32, u32)], confirmed: bool) -> crate::sc
     }
 }
 
-/// Every row a buy or sell could write, plus the offers and sessions that lock.
+/// Every row a buy or sell could write, plus the sessions that lock.
 fn ec_all(w: &EcWorld<'_>, sessions: &EcHandle<'_, crate::schema::TradeSession>) -> Vec<Vec<u8>> {
     use spacetimedb::sats::bsatn::to_vec;
     let mut all = w.snapshot();
-    all.push(to_vec(&w.offers.rows()).expect("offers encode"));
     all.push(to_vec(&sessions.rows()).expect("sessions encode"));
     all
 }
@@ -1881,7 +1868,7 @@ fn sell_debits_a_multi_unit_stack_in_one_inventory_write() {
     assert_eq!(w.count(ec_me(), 5), Some(3), "the stack is untouched");
 }
 
-/// With nothing in any trade (offers and sessions registered and empty), a purchase
+/// With nothing in any trade (sessions registered and empty), a purchase
 /// the wallet cannot pay is refused with `"not enough currency"` — no wallet at all,
 /// one short, and well short — before any write. Exactly the balance is the control:
 /// admitted, charged, credited.
@@ -2008,9 +1995,9 @@ fn sell_beyond_the_stack_with_nothing_in_trade_says_not_enough_of_that_item() {
 /// admitted. Held 9 / locked 5: 10 is the shortfall, 5 the trade text, 4 admitted.
 /// Locked above held: anything up to held names the trade, anything above is the
 /// shortfall. 0 is always admitted. Through `buy` the lock is a confirmed session side
-/// (scaled x10: 90 held, 50 locked), then also a legacy offer on top; an unconfirmed
-/// side locks nothing. Through `sell` the lock is a legacy offer, then also a confirmed
-/// session side on top.
+/// (scaled x10: 90 held, 50 locked), then also a second confirmed side on top; an
+/// unconfirmed side locks nothing. Through `sell` the lock is a confirmed session side,
+/// then also a second one on top.
 ///
 /// kills:
 ///   - the netted holding compared first: every shortfall row gets
@@ -2135,7 +2122,7 @@ fn a_spend_names_a_trade_only_when_the_raw_holding_covers_it() {
         assert_eq!(w.balance(ec_me()), Some(0));
     }
 
-    // sell: 9 of item 5 held, 5 locked by a legacy offer.
+    // sell: 9 of item 5 held, 5 locked by the caller's confirmed session side.
     {
         let fx = ec_fixture();
         let w = ec_world(&fx);

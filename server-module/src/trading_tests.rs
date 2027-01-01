@@ -1,31 +1,19 @@
 // Trading spine tests.
 //
-// Two layers: the pure game-core rules and guard functions (validate_proposal,
-// build_swap_plan, the escrow guards, the deletion-gate predicates), and — at the
-// end of the file — the native-host suite that executes against real rows the
-// drain path that empties `trade_offer`, the escrow guards inside their reducers,
-// the three retired legacy offer reducers, and the trade-time bond reset of the
-// shared swap.
+// Two layers: the pure rules (game-core's validate_proposal and build_swap_plan,
+// the deletion-gate predicates a commitment is judged by), and — at the end of
+// the file — the native-host suite that executes against real rows the trade
+// lock inside the reducers that spend, train, rename or field an asset on a
+// confirmed session side, and the trade-time bond reset of the shared swap.
+//
+// Every path is written from `crate::`, so the file does not depend on which
+// module declares it.
 
 #[cfg(test)]
 use game_core::{
     build_swap_plan, make_monster_card, validate_proposal, LiveMonsterOwner, ProposalSide,
-    TradeError, TradeItem, TradeStatus,
+    TradeError, TradeItem,
 };
-
-// ---------------------------------------------------------------------------
-// TradeStatus
-// ---------------------------------------------------------------------------
-
-/// Because BOTH variants are active, the `is_active()` filter in
-/// `open_offers_addressed_to` is forward-defensive against a future terminal variant, not live
-/// protection — the day a third variant lands, this assertion is where that claim is re-examined.
-#[test]
-// TEETH(TradeStatus::is_active): kills:TR-active-covers-both-variants
-fn trade_status_is_active_covers_both_variants() {
-    assert!(TradeStatus::Pending.is_active());
-    assert!(TradeStatus::ConfirmedByCounterparty.is_active());
-}
 
 // ---------------------------------------------------------------------------
 // MonsterCard — ADR-0015 / TR-19
@@ -241,198 +229,8 @@ fn build_swap_plan_empty_when_no_assets() {
 }
 
 // ---------------------------------------------------------------------------
-// reject_if_monster_in_trade — proof-of-teeth for the guard itself
+// The deletion gate on an open commitment
 // ---------------------------------------------------------------------------
-
-#[test]
-// TEETH(reject_if_monster_in_trade): kills:TR-2-guard-rejects-monster-in-active-offer
-fn reject_if_monster_in_trade_rejects_active_offer() {
-    use crate::guards::reject_if_monster_in_trade;
-    use crate::schema::TradeOffer;
-    use spacetimedb::Identity;
-
-    let id_bytes = [1u8; 32];
-    let identity = Identity::from_byte_array(id_bytes);
-    let offer = TradeOffer {
-        trade_id: 1,
-        initiator: identity,
-        counterparty: Identity::from_byte_array([2u8; 32]),
-        initiator_monster_ids: vec![42],
-        initiator_items: vec![],
-        initiator_currency: 0,
-        counterparty_monster_ids: vec![],
-        counterparty_items: vec![],
-        counterparty_currency: 0,
-        initiator_cards: vec![],
-        counterparty_cards: vec![],
-        status: TradeStatus::Pending,
-        created_at_ms: 0,
-    };
-
-    // Monster 42 is in the offer → guard must reject.
-    let result = reject_if_monster_in_trade(std::iter::once(&offer), 42);
-    assert!(
-        result.is_err(),
-        "guard must reject monster 42 in active trade"
-    );
-
-    // Monster 99 is NOT in the offer → guard must pass.
-    let result = reject_if_monster_in_trade(std::iter::once(&offer), 99);
-    assert!(
-        result.is_ok(),
-        "guard must pass monster 99 not in any offer"
-    );
-}
-
-#[test]
-// TEETH(reject_if_monster_in_trade): kills:TR-2-guard-passes-empty-offers
-fn reject_if_monster_in_trade_passes_with_no_offers() {
-    use crate::guards::reject_if_monster_in_trade;
-    use crate::schema::TradeOffer;
-
-    let result = reject_if_monster_in_trade(std::iter::empty::<&TradeOffer>(), 1);
-    assert!(result.is_ok());
-}
-
-// ---------------------------------------------------------------------------
-// escrowed_item_qty — proof-of-teeth
-// ---------------------------------------------------------------------------
-
-#[test]
-// TEETH(escrowed_item_qty): kills:TR-7-TR-8-item-escrow-accumulates-across-offers
-fn escrowed_item_qty_sums_across_active_offers() {
-    use crate::guards::escrowed_item_qty;
-    use crate::schema::TradeOffer;
-    use spacetimedb::Identity;
-
-    let owner = Identity::from_byte_array([1u8; 32]);
-    let other = Identity::from_byte_array([2u8; 32]);
-
-    let offer1 = TradeOffer {
-        trade_id: 1,
-        initiator: owner,
-        counterparty: other,
-        initiator_monster_ids: vec![],
-        initiator_items: vec![TradeItem { item_id: 5, qty: 3 }],
-        initiator_currency: 0,
-        counterparty_monster_ids: vec![],
-        counterparty_items: vec![],
-        counterparty_currency: 0,
-        initiator_cards: vec![],
-        counterparty_cards: vec![],
-        status: TradeStatus::Pending,
-        created_at_ms: 0,
-    };
-    let offer2 = TradeOffer {
-        trade_id: 2,
-        initiator: owner,
-        counterparty: other,
-        initiator_monster_ids: vec![],
-        initiator_items: vec![TradeItem { item_id: 5, qty: 2 }],
-        initiator_currency: 0,
-        counterparty_monster_ids: vec![],
-        counterparty_items: vec![],
-        counterparty_currency: 0,
-        initiator_cards: vec![],
-        counterparty_cards: vec![],
-        status: TradeStatus::ConfirmedByCounterparty,
-        created_at_ms: 0,
-    };
-
-    let escrowed = escrowed_item_qty([&offer1, &offer2].into_iter(), owner, 5);
-    assert_eq!(escrowed, 5, "should sum 3+2 across both active offers");
-
-    // Item 7 is not escrowed in either offer.
-    let escrowed_other = escrowed_item_qty([&offer1, &offer2].into_iter(), owner, 7);
-    assert_eq!(escrowed_other, 0);
-}
-
-// ---------------------------------------------------------------------------
-// escrowed_currency_amount — proof-of-teeth
-// ---------------------------------------------------------------------------
-
-#[test]
-// TEETH(escrowed_currency_amount): kills:TR-9-TR-10-currency-escrow-accumulates
-fn escrowed_currency_amount_sums_active_offers() {
-    use crate::guards::escrowed_currency_amount;
-    use crate::schema::TradeOffer;
-    use spacetimedb::Identity;
-
-    let owner = Identity::from_byte_array([1u8; 32]);
-    let other = Identity::from_byte_array([2u8; 32]);
-
-    let offer = TradeOffer {
-        trade_id: 1,
-        initiator: owner,
-        counterparty: other,
-        initiator_monster_ids: vec![],
-        initiator_items: vec![],
-        initiator_currency: 400,
-        counterparty_monster_ids: vec![],
-        counterparty_items: vec![],
-        counterparty_currency: 100,
-        initiator_cards: vec![],
-        counterparty_cards: vec![],
-        status: TradeStatus::Pending,
-        created_at_ms: 0,
-    };
-
-    // As initiator: escrowed = 400.
-    let escrowed = escrowed_currency_amount(std::iter::once(&offer), owner);
-    assert_eq!(escrowed, 400);
-
-    // As counterparty: escrowed = 100.
-    let escrowed_cp = escrowed_currency_amount(std::iter::once(&offer), other);
-    assert_eq!(escrowed_cp, 100);
-}
-
-// ---------------------------------------------------------------------------
-// escrowed_item_qty counterparty branch — proof-of-teeth
-// ---------------------------------------------------------------------------
-
-#[test]
-// TEETH(escrowed_item_qty): kills:TR-8-counterparty-item-escrow-uses-wrong-side
-fn escrowed_item_qty_uses_counterparty_items_when_owner_is_counterparty() {
-    use crate::guards::escrowed_item_qty;
-    use crate::schema::TradeOffer;
-    use spacetimedb::Identity;
-
-    let initiator = Identity::from_byte_array([1u8; 32]);
-    let counterparty = Identity::from_byte_array([2u8; 32]);
-
-    // initiator offers item 3 (qty 7), counterparty offers item 3 (qty 4).
-    let offer = TradeOffer {
-        trade_id: 1,
-        initiator,
-        counterparty,
-        initiator_monster_ids: vec![],
-        initiator_items: vec![TradeItem { item_id: 3, qty: 7 }],
-        initiator_currency: 0,
-        counterparty_monster_ids: vec![],
-        counterparty_items: vec![TradeItem { item_id: 3, qty: 4 }],
-        counterparty_currency: 0,
-        initiator_cards: vec![],
-        counterparty_cards: vec![],
-        status: TradeStatus::Pending,
-        created_at_ms: 0,
-    };
-
-    // When called as INITIATOR: should return 7 (from initiator_items), NOT 4.
-    let escrowed_as_initiator = escrowed_item_qty(std::iter::once(&offer), initiator, 3);
-    assert_eq!(
-        escrowed_as_initiator, 7,
-        "initiator escrow for item 3 must be 7, not counterparty's 4"
-    );
-
-    // When called as COUNTERPARTY: should return 4 (from counterparty_items), NOT 7.
-    // A mutation that always uses initiator_items would return 7 here instead of 4,
-    // causing the counterparty's sell/train guard to over-restrict or under-restrict.
-    let escrowed_as_counterparty = escrowed_item_qty(std::iter::once(&offer), counterparty, 3);
-    assert_eq!(
-        escrowed_as_counterparty, 4,
-        "counterparty escrow for item 3 must be 4, not initiator's 7"
-    );
-}
 
 /// A deliberately NON-ZERO request stamp for every rb-47 fixture.
 ///
@@ -469,35 +267,8 @@ fn rb47_seed_deleting_stranger(
     stranger
 }
 
-/// One `trade_offer` row whose initiator is a third party. The struct literal is
-/// unavoidable (unlike `Account`, `TradeOffer` has no pure constructor and
-/// carries no legal-state invariant), and it is the same house pattern
-/// `economy_tests.rs` uses for `Player`.
-fn rb47_offer(
-    trade_id: u64,
-    counterparty: spacetimedb::Identity,
-    status: TradeStatus,
-    created_at_ms: i64,
-) -> crate::schema::TradeOffer {
-    crate::schema::TradeOffer {
-        trade_id,
-        initiator: spacetimedb::Identity::from_byte_array([3u8; 32]),
-        counterparty,
-        initiator_monster_ids: vec![],
-        initiator_items: vec![],
-        initiator_currency: 0,
-        counterparty_monster_ids: vec![],
-        counterparty_items: vec![],
-        counterparty_currency: 0,
-        initiator_cards: vec![],
-        counterparty_cards: vec![],
-        status,
-        created_at_ms,
-    }
-}
-
 /// the stamp-aware refusal is the terminal marker OR
-/// (the para-4.7 gate AND an offer that does not predate the request).
+/// (the para-4.7 gate AND a commitment that does not predate the request).
 ///
 /// Five account shapes crossed with six stamps, including two NEGATIVE ones and
 /// both `i64` extremes. The request stamp is deliberately non-zero (see
@@ -514,12 +285,12 @@ fn rb47_offer(
 ///     separates this slice from the blanket gate the brief forbids.
 ///   * PendingDeletion at exactly the request stamp: true. The boundary is
 ///     INCLUSIVE: both stamps come from the same ms-floored
-///     transaction clock, so `propose immediately after requesting` is
-///     reachable, and an equal stamp does not predate. This row alone kills the
+///     transaction clock, so a session opened with the player right after the
+///     request is reachable, and an equal stamp does not predate. This row alone kills the
 ///     strict-greater-than flip.
 ///   * The legal terminal row at EVERY stamp, including stamps older than its
 ///     own request: true. That is D1's LEADING clause, and dropping it leaves an
-///     already-erased account able to accept old offers.
+///     already-erased account able to confirm old sessions.
 ///   * Both ILLEGAL shapes (Active plus marker, PendingDeletion with no stamp)
 ///     at every stamp: true. `account_state_is_legal` is only debug_asserted, so
 ///     the shipped wasm can hold them, and every marker call site in
@@ -777,7 +548,7 @@ fn rb47_ctx_predicate_answers_from_the_callers_row() {
     );
 }
 
-/// the wrapper refuses ONLY offers created at or
+/// the wrapper refuses ONLY commitments opened at or
 /// after the caller's own deletion request.
 ///
 /// The behavioural centrepiece. Five caller states crossed with three offsets
@@ -802,7 +573,7 @@ fn rb47_guards_wrapper_refuses_only_offers_created_after_the_request() {
     let req = RB47_REQUESTED_AT_MS;
     rb47_seed_deleting_stranger(&acct, req + 7_000);
 
-    let reducer = ["respond_", "trade"].concat();
+    let reducer = ["confirm_trade_", "session"].concat();
     let gated: Result<(), String> = Err(crate::guards::REJECT_DELETION_GATED.to_string());
     let admitted: Result<(), String> = Ok(());
 
@@ -912,138 +683,8 @@ fn rb47_guards_wrapper_refuses_only_offers_created_after_the_request() {
     }
 }
 
-/// `open_offers_addressed_to` reads the COUNTERPARTY column of `trade_offer` and
-/// nothing else, and projects exactly `(trade_id, created_at_ms)`.
-///
-/// THE FIXTURE IS THE ARGUMENT. Four rows are seeded and only two may come back:
-///
-///   * id 21 names a STRANGER as counterparty. It is what makes the answer
-///     row-keyed rather than table-keyed: a helper that returns every active
-///     offer in the table (or that filters on the wrong value) returns it too.
-///   * id 5 names the CALLER as INITIATOR and the stranger as counterparty. This
-///     is the whole of ADR-0252 D4 executed: no reducer opens an offer for a
-///     deletion-gated caller, so every initiator-side offer of theirs PREDATES
-///     the request and is exactly the in-flight commitment PRV1-10 protects.
-///     Sweeping that column would be a real spec break, and a
-///     `.initiator()`-keyed or both-column helper (M7) returns this row.
-///   * ids 3 and 7 name the CALLER as counterparty, with DIFFERENT ids, DIFFERENT
-///     stamps and DIFFERENT statuses (one `ConfirmedByCounterparty`, one
-///     `Pending`). Two rows, not one, is what kills a `.find(..)`-shaped helper
-///     that returns the first match; the differing stamps are what prove the
-///     projection carries the OFFER's own `created_at_ms` rather than a constant,
-///     a clock read or the id again.
-///
-/// THE COMPARISON IS AS A SET, deliberately. The order this host returns matching
-/// rows in is its own seeding order, which is a property of the in-memory shim
-/// and not of the shipped btree index, so pinning it would pin the fixture rather
-/// than the criterion. Order where it IS behaviour — the order the planner hands
-/// ids to `decline_offers` — is owned by `[rb83/table-order]` in
-/// `accounts_tests.rs` and by the frozen bodies in the test below.
-///
-/// THE INDEX NAME IS ASSERTED because a mis-spelled column in the helper resolves
-/// to an index this host has no rows behind, which yields an EMPTY result that
-/// reads exactly like `no offers addressed to this caller`. The failure message
-/// prints every index name the generated code actually asked for, so a wrong
-/// column is diagnosed rather than guessed at.
-///
-/// `[rb83/decline-empty]` then runs the writer with an EMPTY slice. Every write
-/// syscall in this host aborts the PROCESS uncatchably, so this is the one
-/// direction of `decline_offers` that can be executed at all — and it is not a
-/// smoke test: a writer that ignores its argument and sweeps the caller's column
-/// itself (M14) takes the process down here, and the re-read afterwards proves
-/// execution continued AND that nothing was deleted.
-#[test]
-fn rb83_open_offers_addressed_to_reads_only_the_counterparty_column() {
-    let fx = crate::native_host_tests::fixture();
-    let offers = fx.table_keyed::<crate::schema::TradeOffer, spacetimedb::Identity>(
-        "trade_offer",
-        "counterparty",
-        |r| r.counterparty,
-    );
-    let ctx = fx.ctx();
-    let me = ctx.sender();
-    let stranger = spacetimedb::Identity::from_byte_array([9u8; 32]);
-    let req = RB47_REQUESTED_AT_MS;
-
-    // Addressed to somebody else entirely.
-    offers.seed(&rb47_offer(21, stranger, TradeStatus::Pending, req));
-    // The caller is the INITIATOR here, never the counterparty.
-    offers.seed(&crate::schema::TradeOffer {
-        initiator: me,
-        ..rb47_offer(5, stranger, TradeStatus::Pending, req + 2)
-    });
-    // The two rows that must come back: different ids, stamps and statuses.
-    offers.seed(&rb47_offer(
-        3,
-        me,
-        TradeStatus::ConfirmedByCounterparty,
-        req - 1,
-    ));
-    offers.seed(&rb47_offer(7, me, TradeStatus::Pending, req + 1));
-
-    let mut got = crate::trading::open_offers_addressed_to(&ctx, me);
-    got.sort();
-    let mut want: Vec<(u64, i64)> = vec![(3, req - 1), (7, req + 1)];
-    want.sort();
-    assert_eq!(
-        got,
-        want,
-        "[rb83/read-counterparty-only] `open_offers_addressed_to` returned {got:?}; it must \
-         return exactly {want:?} (compared as a SET — the order this in-memory host hands back \
-         matching rows is its own seeding order, not a property of the shipped btree index, so \
-         pinning it would pin the fixture). \
-         Offer 21 is addressed to a STRANGER: returning it means the answer comes from the \
-         TABLE rather than from the named identity's own column, and the cancel sweep would \
-         then delete offers belonging to players who never cancelled anything. \
-         Offer 5 names the caller as INITIATOR: returning it is the PRV1-10 break ADR-0252 D4 \
-         argues through in full — `propose_trade` is blanket-gated for a deletion-gated \
-         caller, so every initiator-side offer of theirs PREDATES the request and is precisely \
-         the in-flight commitment the spec protects. A `.initiator()`-keyed helper, or one \
-         that chains BOTH columns the way `erase_trade_offers` correctly does, returns it. \
-         A single pair means the helper stops at the first match; a pair whose second element \
-         is not the offer's own `created_at_ms` means the projection reads a constant, a clock \
-         or the id again — and the planner would then judge every offer against the same \
-         stamp. Indexes the generated code asked this host about: {:?}",
-        fx.requested_indexes()
-    );
-
-    let index = "trade_offer_counterparty_idx_btree";
-    let asked = fx.requested_indexes();
-    assert!(
-        asked.iter().any(|name| name.as_str() == index),
-        "[rb83/read-counterparty-index] the generated code never asked this host for the \
-         `{index}` index; it asked for {asked:?}. The helper must read through the \
-         COUNTERPARTY btree index (schema.rs declares one on that column and \
-         `erase_trade_offers` already uses it), which is an O(offers-for-this-player) point \
-         scan. A different index name means a different column — and a column this fixture \
-         registered no rows behind yields an EMPTY result that reads exactly like `no offers \
-         are addressed to this caller`, which is the quietest possible way for the whole sweep \
-         to become a no-op. A full-table scan would not appear here at all: it is unmodelled \
-         and would have aborted the process."
-    );
-
-    // --- [rb83/decline-empty]: the one executable direction of the writer ----
-    crate::trading::decline_offers(&ctx, &[]);
-    let after = crate::trading::open_offers_addressed_to(&ctx, me);
-    assert_eq!(
-        after.len(),
-        2,
-        "[rb83/decline-empty] after `decline_offers(&ctx, &[])` the caller still has \
-         {after:?}; both counterparty-side offers must survive an EMPTY id list. Every write \
-         syscall in the rb-41 native host aborts the PROCESS uncatchably (nextest reports a \
-         signal, not a failed assertion), so this is the only direction of the writer that can \
-         be executed here — and it is not decoration: a writer that IGNORES its `trade_ids` \
-         argument and sweeps the caller's column itself, or one that deletes unconditionally \
-         before consulting the list, takes the process down on this line. Reaching the re-read \
-         at all proves execution continued past the call; the count proves nothing was \
-         deleted. The populated direction is executed by \
-         `nh_trade_every_offer_deletion_site_disarms_its_reaper`."
-    );
-}
-
 // ===========================================================================
-// Native-host behavioural suite (debloat Phase 2: EV-trade-conservation,
-// EV-trade-escrow-guards, EV-trade-reducer-security, ST-trading_tests#conservation).
+// Native-host behavioural suite (EV-trade-escrow-guards, EV-trade-conservation).
 //
 // Every reducer here runs through `Fixture::run_as(_at)` with a real sender,
 // against the tables it reads through their real indexes. HOST LIMIT: there is
@@ -1053,9 +694,10 @@ fn rb83_open_offers_addressed_to_reads_only_the_counterparty_column() {
 
 use crate::native_host_tests::{fixture, Fixture, Handle};
 use crate::schema::{
-    Account, Battle, Inventory, ItemRow, Monster, MonsterPub, Player, PlayerWallet, TradeOffer,
+    Account, Battle, Inventory, ItemRow, Monster, MonsterPub, Player, PlayerWallet, TradeSession,
 };
-use spacetimedb::{Identity, ReducerContext, ScheduleAt, Timestamp};
+use game_core::trading::TradeSessionOffer;
+use spacetimedb::{Identity, ReducerContext, Timestamp};
 
 const NH_T0: i64 = 1_750_000_000_000;
 const NH_ESCROW_MONSTER: &str = "monster is in an active trade";
@@ -1129,106 +771,54 @@ fn nh_monster(monster_id: u64, owner: Identity, party_slot: u8) -> Monster {
     }
 }
 
-fn nh_offer(
-    trade_id: u64,
-    initiator: Identity,
-    counterparty: Identity,
-    status: TradeStatus,
-) -> TradeOffer {
-    TradeOffer {
-        trade_id,
-        initiator,
-        counterparty,
-        initiator_monster_ids: vec![],
-        initiator_items: vec![],
-        initiator_currency: 0,
-        counterparty_monster_ids: vec![],
-        counterparty_items: vec![],
-        counterparty_currency: 0,
-        initiator_cards: vec![],
-        counterparty_cards: vec![],
-        status,
+/// Session 100 between A and the bystander C, holding `offer` on A's side, which A has
+/// confirmed; C's side is empty and unconfirmed. A is the partner when `as_partner`, else the
+/// opener.
+fn nh_a_confirmed(offer: TradeSessionOffer, as_partner: bool) -> TradeSession {
+    let (opener, partner, opener_offer, partner_offer) = if as_partner {
+        (nh_c(), nh_a(), TradeSessionOffer::default(), offer)
+    } else {
+        (nh_a(), nh_c(), offer, TradeSessionOffer::default())
+    };
+    TradeSession {
+        session_id: 100,
+        opener,
+        partner,
+        opener_offer,
+        partner_offer,
+        opener_confirmed: !as_partner,
+        partner_confirmed: as_partner,
+        revision: 1,
         created_at_ms: NH_T0,
     }
 }
 
-fn nh_battle(player: Identity, opponent: Identity, outcome: game_core::BattleOutcome) -> Battle {
-    let lead = game_core::BattleMonster {
-        species_id: 1,
-        affinity: game_core::Affinity::Fire,
-        level: 7,
-        current_hp: 30,
-        max_hp: 30,
-        stats: game_core::StatBlock {
-            hp: 30,
-            attack: 20,
-            defense: 20,
-            speed: 20,
-            sp_attack: 20,
-            sp_defense: 20,
-        },
-        known_skill_ids: vec![1],
-        status: None,
-    };
-    Battle {
-        battle_id: 900,
-        player_identity: player,
-        opponent_identity: opponent,
-        state: game_core::BattleState {
-            side_a: game_core::BattleSide {
-                active: 0,
-                team: vec![lead.clone()],
-            },
-            side_b: game_core::BattleSide {
-                active: 0,
-                team: vec![lead],
-            },
-            outcome,
-            turn_number: 1,
-            weather: None,
-        },
-        party_monster_ids: vec![],
-        opponent_monster_ids: vec![],
-        created_at_ms: 0,
-    }
-}
-
-/// Every table the trade reducers touch, registered under each index they read.
+/// Every table the guarded reducers and the swap touch, registered under each index they read.
 struct NhWorld<'a> {
     players: Handle<'a, Player>,
     accounts: Handle<'a, Account>,
-    offers: Handle<'a, TradeOffer, u64>,
-    reapers: Handle<'a, super::TradeOfferReaperSchedule, u64>,
+    sessions: Handle<'a, TradeSession, u64>,
     monsters: Handle<'a, Monster, u64>,
     pubs: Handle<'a, MonsterPub, u64>,
     stacks: Handle<'a, Inventory>,
     wallets: Handle<'a, PlayerWallet>,
-    battles: Handle<'a, Battle>,
 }
 
 /// `writable = false` leaves every table write-walled: a write reached before a
 /// guard then PANICS the reducer instead of passing silently.
 fn nh_world(fx: &Fixture, writable: bool) -> NhWorld<'_> {
-    let offers = fx.table_keyed::<TradeOffer, u64>("trade_offer", "trade_id", |r| r.trade_id);
-    let reapers = fx.table_keyed::<super::TradeOfferReaperSchedule, u64>(
-        "trade_offer_reaper_schedule",
-        "scheduled_id",
-        |r| r.scheduled_id,
-    );
+    let sessions =
+        fx.table_keyed::<TradeSession, u64>("trade_session", "session_id", |r| r.session_id);
     let monsters = fx.table_keyed::<Monster, u64>("monster", "monster_id", |r| r.monster_id);
     let pubs = fx.table_keyed::<MonsterPub, u64>("monster_pub", "monster_id", |r| r.monster_id);
     let stacks = fx.table::<Inventory>("inventory", "owner_identity", |r| r.owner_identity);
     let wallets = fx.table::<PlayerWallet>("player_wallet", "owner_identity", |r| r.owner_identity);
-    let (offers, reapers, monsters, pubs, stacks, wallets) = if writable {
+    let (sessions, monsters, pubs, stacks, wallets) = if writable {
         (
-            offers
+            sessions
                 .writable()
                 .unique()
-                .auto_inc(|r| r.trade_id, |r, id| r.trade_id = id),
-            reapers
-                .writable()
-                .unique()
-                .auto_inc(|r| r.scheduled_id, |r, id| r.scheduled_id = id),
+                .auto_inc(|r| r.session_id, |r, id| r.session_id = id),
             monsters.writable().unique(),
             pubs.writable().unique(),
             stacks
@@ -1237,30 +827,23 @@ fn nh_world(fx: &Fixture, writable: bool) -> NhWorld<'_> {
             wallets.writable().unique(),
         )
     } else {
-        (offers, reapers, monsters, pubs, stacks, wallets)
+        (sessions, monsters, pubs, stacks, wallets)
     };
-    let _ = fx.table::<TradeOffer>("trade_offer", "initiator", |r| r.initiator);
-    let _ = fx.table::<TradeOffer>("trade_offer", "counterparty", |r| r.counterparty);
-    let _ = fx.table_keyed::<super::TradeOfferReaperSchedule, u64>(
-        "trade_offer_reaper_schedule",
-        "trade_id",
-        |r| r.trade_id,
-    );
+    let _ = fx.table::<TradeSession>("trade_session", "opener", |r| r.opener);
+    let _ = fx.table::<TradeSession>("trade_session", "partner", |r| r.partner);
     let _ = fx
         .table_keyed::<Inventory, u64>("inventory", "inv_id", |r| r.inv_id)
         .unique();
-    let battles = fx.table::<Battle>("battle", "player_identity", |r| r.player_identity);
+    let _ = fx.table::<Battle>("battle", "player_identity", |r| r.player_identity);
     let _ = fx.table::<Battle>("battle", "opponent_identity", |r| r.opponent_identity);
     NhWorld {
         players: fx.table::<Player>("player", "identity", |r| r.identity),
         accounts: fx.table::<Account>("account", "identity", |r| r.identity),
-        offers,
-        reapers,
+        sessions,
         monsters,
         pubs,
         stacks,
         wallets,
-        battles,
     }
 }
 
@@ -1297,34 +880,16 @@ impl NhWorld<'_> {
             balance,
         });
     }
-    fn reaper(&self, scheduled_id: u64, trade_id: u64) {
-        self.reapers.seed(&super::TradeOfferReaperSchedule {
-            scheduled_id,
-            scheduled_at: ScheduleAt::Time(nh_at(NH_T0 + TRADE_OFFER_TTL)),
-            trade_id,
-        });
-    }
     /// The whole trade-relevant store as bytes: a rejection must leave it identical.
     fn snapshot(&self) -> Vec<Vec<u8>> {
         use spacetimedb::sats::bsatn::to_vec;
         vec![
-            to_vec(&self.offers.rows()).unwrap(),
-            to_vec(&self.reapers.rows()).unwrap(),
+            to_vec(&self.sessions.rows()).unwrap(),
             to_vec(&self.monsters.rows()).unwrap(),
             to_vec(&self.pubs.rows()).unwrap(),
             to_vec(&self.stacks.rows()).unwrap(),
             to_vec(&self.wallets.rows()).unwrap(),
         ]
-    }
-    fn offer_ids(&self) -> Vec<u64> {
-        let mut ids: Vec<u64> = self.offers.rows().iter().map(|o| o.trade_id).collect();
-        ids.sort_unstable();
-        ids
-    }
-    fn reaper_trade_ids(&self) -> Vec<u64> {
-        let mut ids: Vec<u64> = self.reapers.rows().iter().map(|r| r.trade_id).collect();
-        ids.sort_unstable();
-        ids
     }
     fn count(&self, owner: Identity, item_id: u32) -> u32 {
         self.stacks
@@ -1343,8 +908,6 @@ impl NhWorld<'_> {
             .sum()
     }
 }
-
-const TRADE_OFFER_TTL: i64 = game_core::TRADE_OFFER_TTL_MS;
 
 /// Opens every table a guarded reducer WRITES (or scans) just past its escrow guard, so a
 /// control call (asset not escrowed) can run to completion instead of hitting the
@@ -1393,167 +956,6 @@ fn nh_past_guard(label: &str, refusal: &str, got: Result<(), String>) -> Result<
          not keyed on the escrowed asset"
     );
     got
-}
-
-/// cancel_trade: either party may cancel an active offer (deleting it and disarming
-/// its reaper); a stranger may not. kills: cancel_trade -> Ok(()), && -> || and both
-/// != -> == in the party check, delete ! on the liveness check.
-#[test]
-fn nh_trade_cancel_is_either_party_only_and_disarms() {
-    let fx = fixture();
-    let w = nh_world(&fx, true);
-    w.offers
-        .seed(&nh_offer(100, nh_a(), nh_b(), TradeStatus::Pending));
-    w.offers.seed(&nh_offer(
-        101,
-        nh_a(),
-        nh_b(),
-        TradeStatus::ConfirmedByCounterparty,
-    ));
-    w.reaper(500, 100);
-    w.reaper(501, 101);
-    let before = w.snapshot();
-    for id in [100, 101] {
-        let got = fx.run_as(nh_c(), |ctx| super::cancel_trade(ctx, id));
-        assert_eq!(got, Err("not a party to this trade".to_string()));
-        assert_eq!(w.snapshot(), before, "a stranger cancels nothing");
-    }
-    assert_eq!(
-        fx.run_as(nh_a(), |ctx| super::cancel_trade(ctx, 100)),
-        Ok(()),
-        "the initiator cancels"
-    );
-    assert_eq!(
-        (w.offer_ids(), w.reaper_trade_ids()),
-        (vec![101], vec![101])
-    );
-    assert_eq!(
-        fx.run_as(nh_b(), |ctx| super::cancel_trade(ctx, 101)),
-        Ok(()),
-        "the counterparty cancels"
-    );
-    assert_eq!((w.offer_ids(), w.reaper_trade_ids()), (vec![], vec![]));
-    assert_eq!(
-        fx.run_as(nh_a(), |ctx| super::cancel_trade(ctx, 100)),
-        Err("trade offer not found".to_string())
-    );
-}
-
-/// The TTL reaper is scheduler-only (sender must be the module identity) and reaps an
-/// offer only once it is stale (created + TTL, inclusive); a missing offer is a no-op.
-/// kills: trade_offer_reaper -> Ok(()), != -> == on the scheduler guard, delete ! on
-/// the staleness check.
-#[test]
-fn nh_trade_offer_reaper_is_scheduler_only_and_reaps_only_stale_offers() {
-    let fx = fixture();
-    let w = nh_world(&fx, true);
-    let module = Identity::from_byte_array([0xDD; 32]);
-    fx.set_database_identity(module);
-    w.offers
-        .seed(&nh_offer(100, nh_a(), nh_b(), TradeStatus::Pending));
-    let args = |trade_id: u64| super::TradeOfferReaperSchedule {
-        scheduled_id: 1,
-        scheduled_at: ScheduleAt::Time(nh_at(NH_T0 + TRADE_OFFER_TTL)),
-        trade_id,
-    };
-    let stale = nh_at(NH_T0 + TRADE_OFFER_TTL);
-    for player in [nh_a(), nh_b(), nh_c()] {
-        let got = fx.run_as_at(player, stale, |ctx| {
-            super::trade_offer_reaper(ctx, args(100))
-        });
-        assert_eq!(got, Err("trade_offer_reaper is scheduler-only".to_string()));
-        assert_eq!(
-            w.offer_ids(),
-            vec![100],
-            "a client-sent reaper call deletes nothing"
-        );
-    }
-    let fresh = nh_at(NH_T0 + TRADE_OFFER_TTL - 1);
-    assert_eq!(
-        fx.run_as_at(module, fresh, |ctx| super::trade_offer_reaper(
-            ctx,
-            args(100)
-        )),
-        Ok(())
-    );
-    assert_eq!(
-        w.offer_ids(),
-        vec![100],
-        "an early fire never reaps a fresh offer"
-    );
-    assert_eq!(
-        fx.run_as_at(module, stale, |ctx| super::trade_offer_reaper(
-            ctx,
-            args(100)
-        )),
-        Ok(())
-    );
-    assert_eq!(
-        w.offer_ids(),
-        Vec::<u64>::new(),
-        "a stale offer is reaped at exactly created + TTL"
-    );
-    assert_eq!(
-        fx.run_as_at(module, stale, |ctx| super::trade_offer_reaper(
-            ctx,
-            args(100)
-        )),
-        Ok(()),
-        "already gone: no-op"
-    );
-}
-
-/// EA-REAPER-02 as behaviour: every non-reducer offer-deletion site deletes exactly its
-/// offers AND their reaper rows, leaving everyone else's. `erase_trade_offers` sweeps
-/// BOTH columns with no liveness filter; `cancel_trades_on_disconnect` sweeps both
-/// columns of active offers; `decline_offers` removes exactly the ids named.
-/// kills: decline_offers -> (), erase_trade_offers -> (), cancel_trades_on_disconnect -> ().
-#[test]
-fn nh_trade_every_offer_deletion_site_disarms_its_reaper() {
-    type Site = fn(&ReducerContext);
-    let sites: Vec<(&str, Site, Vec<u64>)> = vec![
-        (
-            "decline_offers",
-            |ctx| super::decline_offers(ctx, &[100, 102]),
-            vec![101, 103],
-        ),
-        (
-            "erase_trade_offers",
-            |ctx| super::erase_trade_offers(ctx, nh_a()),
-            vec![103],
-        ),
-        (
-            "cancel_trades_on_disconnect",
-            |ctx| super::cancel_trades_on_disconnect(ctx, nh_a()),
-            vec![103],
-        ),
-    ];
-    for (label, site, survivors) in sites {
-        let fx = fixture();
-        let w = nh_world(&fx, true);
-        w.offers
-            .seed(&nh_offer(100, nh_a(), nh_b(), TradeStatus::Pending));
-        w.offers.seed(&nh_offer(
-            101,
-            nh_c(),
-            nh_a(),
-            TradeStatus::ConfirmedByCounterparty,
-        ));
-        w.offers
-            .seed(&nh_offer(102, nh_b(), nh_a(), TradeStatus::Pending));
-        w.offers
-            .seed(&nh_offer(103, nh_b(), nh_c(), TradeStatus::Pending));
-        for (sid, tid) in [(500, 100), (501, 101), (502, 102), (503, 103)] {
-            w.reaper(sid, tid);
-        }
-        site(&fx.ctx());
-        assert_eq!(w.offer_ids(), survivors, "{label}: offers left");
-        assert_eq!(
-            w.reaper_trade_ids(),
-            survivors,
-            "{label}: every deleted offer's reaper is disarmed, no other"
-        );
-    }
 }
 
 /// Content rows the guarded reducers read on their way to (and just past) the escrow
@@ -1663,20 +1065,20 @@ fn nh_shopfront(fx: &Fixture, w: &NhWorld<'_>) {
     });
 }
 
-/// hand-enumerated: the call sites of `reject_if_monster_in_trade` outside the tactical
-/// shell — 8 functions, 8 sites (the 1v1 `start_battle` x2, `start_pvp_battle` and
-/// `begin_encounter` rows left with their bodies in bt-17). The tactical sites are driven in
-/// their own suite: `start_wild_tactical` by
+/// hand-enumerated: the call sites of `reject_if_monster_locked` outside the tactical
+/// shell — 7 functions, 7 sites. (`set_party_slot` is not one of them: a session never refuses
+/// a party move, which `monster_mgmt_tests::ts2_lock_at_confirm_set_party_slot_never_rejects_for_a_session`
+/// holds.) The tactical sites are driven in their own suite: `start_wild_tactical` by
 /// `tactics_tests::start_refuses_bad_packs_busy_or_unfit_parties_and_writes_nothing_bt8_2`
 /// ("party monster in a trade"), `start_pvp_tactical` (both sides, both index chains) by
 /// `tactics_tests::pvp_start_refuses_either_sides_party_monster_in_an_active_trade_escrow_bt17_2`,
 /// and the deploy staging by
 /// `tactics_tests::deploy_units_refuses_every_illegal_pick_set_before_any_write_bt8_1`
-/// ("pick in an active trade"). For each site here, the subject monster escrowed in an
-/// active offer (on the initiator
-/// side, then on the counterparty side, exercising both index chains) is refused with
+/// ("pick in an active trade"). For each site here, the subject monster on its owner's
+/// confirmed session side (as the opener, then as the partner, exercising both index
+/// chains; the other side is unconfirmed) is refused with
 /// the exact escrow error on a WRITE-WALLED store (a write before the guard would panic,
-/// so this is refusal-before-write). Control: the same offer escrowing a DIFFERENT
+/// so this is refusal-before-write). Control: the same confirmed side listing a DIFFERENT
 /// monster lets the call run to completion (Ok) on a writable store — `evolve` alone
 /// stops at the evolution-edge lookup just past its guard (no graph seeded).
 /// Completeness against FUTURE reducers is the syn census in privacy_enforcement_tests,
@@ -1687,9 +1089,6 @@ fn nh_escrowed_monster_is_refused_by_every_guarded_reducer() {
     let sites: Vec<(&str, Call)> = vec![
         ("set_nickname", |ctx| {
             crate::monster_mgmt::set_nickname(ctx, 11, "Nick".to_string())
-        }),
-        ("set_party_slot", |ctx| {
-            crate::monster_mgmt::set_party_slot(ctx, 11, 3)
         }),
         ("care", |ctx| crate::raising::care(ctx, 11)),
         ("train", |ctx| crate::raising::train(ctx, 11, 2)),
@@ -1704,23 +1103,14 @@ fn nh_escrowed_monster_is_refused_by_every_guarded_reducer() {
             crate::pvp::challenge_pvp(ctx, nh_b(), vec![11])
         }),
     ];
-    type Shape = (&'static str, fn(u64) -> TradeOffer);
-    let shapes: [Shape; 3] = [
-        ("initiator side", |m| TradeOffer {
-            initiator_monster_ids: vec![m],
-            ..nh_offer(100, nh_a(), nh_c(), TradeStatus::Pending)
-        }),
-        ("counterparty side", |m| TradeOffer {
-            counterparty_monster_ids: vec![m],
-            ..nh_offer(100, nh_c(), nh_a(), TradeStatus::ConfirmedByCounterparty)
-        }),
-        ("control", |_| TradeOffer {
-            initiator_monster_ids: vec![99],
-            ..nh_offer(100, nh_a(), nh_c(), TradeStatus::Pending)
-        }),
+    // (label, the one monster on A's confirmed side, A is the partner)
+    let shapes: [(&str, u64, bool); 3] = [
+        ("opener side", 11, false),
+        ("partner side", 11, true),
+        ("control", 99, false),
     ];
     for (label, call) in &sites {
-        for (shape, offer) in &shapes {
+        for (shape, listed, as_partner) in &shapes {
             let control = *shape == "control";
             let fx = fixture();
             let w = nh_world(&fx, control);
@@ -1733,7 +1123,13 @@ fn nh_escrowed_monster_is_refused_by_every_guarded_reducer() {
             }
             w.stack(nh_a(), 2, 3);
             w.stack(nh_a(), 5, 3);
-            w.offers.seed(&offer(11));
+            w.sessions.seed(&nh_a_confirmed(
+                TradeSessionOffer {
+                    monster_ids: vec![*listed],
+                    ..TradeSessionOffer::default()
+                },
+                *as_partner,
+            ));
             let before = w.snapshot();
             let tag = format!("{label} / {shape}");
             if control {
@@ -1767,30 +1163,26 @@ fn nh_escrowed_monster_is_refused_by_every_guarded_reducer() {
     }
 }
 
-/// EV-trade-escrow-guards (item/currency half): escrowed quantities shrink what the
-/// owner may spend. Each row escrows exactly the holding (refused, store untouched) and
-/// then one less, which runs to Ok on a writable store. For `sell` and `buy`, A stands
-/// beside a keeper of shop 3 (`nh_shopfront`). `heal_party`'s currency-escrow branch is
-/// unreachable with shipped content (no heal location charges currency), so its guard
-/// rides on the `escrowed_currency_amount_*` unit tests above.
+/// EV-trade-escrow-guards (item/currency half): quantities on the owner's confirmed session
+/// side shrink what the owner may spend. Each row escrows exactly the holding (refused, store
+/// untouched) and then one less, which runs to Ok on a writable store. For `sell` and `buy`, A
+/// stands beside a keeper of shop 3 (`nh_shopfront`). `heal_party`'s currency-escrow branch is
+/// unreachable with shipped content (no heal location charges currency), so its guard rides on
+/// `guards_tests::ts2_lock_at_confirm_session_locked_currency_counts_only_the_owners_confirmed_side`.
 #[test]
 fn nh_escrowed_items_and_currency_shrink_the_spendable_headroom() {
     const ITEM_REFUSAL: &str = "item is in an active trade";
     const CURRENCY_REFUSAL: &str = "currency is in an active trade";
-    let item_offer = |item: u32, qty: u32, as_counterparty: bool| {
-        if as_counterparty {
-            TradeOffer {
-                counterparty_items: vec![nh_item(item, qty)],
-                ..nh_offer(100, nh_c(), nh_a(), TradeStatus::Pending)
-            }
-        } else {
-            TradeOffer {
-                initiator_items: vec![nh_item(item, qty)],
-                ..nh_offer(100, nh_a(), nh_c(), TradeStatus::Pending)
-            }
-        }
+    let item_lock = |item: u32, qty: u32, as_partner: bool| {
+        nh_a_confirmed(
+            TradeSessionOffer {
+                items: vec![nh_item(item, qty)],
+                ..TradeSessionOffer::default()
+            },
+            as_partner,
+        )
     };
-    // sell: 5 held, 3 escrowed (A as counterparty) -> selling 3 refused, 2 sold.
+    // sell: 5 held, 3 escrowed (A as partner) -> selling 3 refused, 2 sold.
     {
         let fx = fixture();
         let w = nh_world(&fx, true);
@@ -1798,7 +1190,7 @@ fn nh_escrowed_items_and_currency_shrink_the_spendable_headroom() {
         nh_shopfront(&fx, &w);
         w.stack(nh_a(), 5, 5);
         w.wallet(nh_a(), 0);
-        w.offers.seed(&item_offer(5, 3, true));
+        w.sessions.seed(&item_lock(5, 3, true));
         let before = w.snapshot();
         assert_eq!(
             fx.run_as(nh_a(), |ctx| crate::economy::sell(ctx, 5, 3)),
@@ -1831,10 +1223,13 @@ fn nh_escrowed_items_and_currency_shrink_the_spendable_headroom() {
             item_id: 5,
             buy_price: 10,
         });
-        w.offers.seed(&TradeOffer {
-            initiator_currency: 80,
-            ..nh_offer(100, nh_a(), nh_c(), TradeStatus::Pending)
-        });
+        w.sessions.seed(&nh_a_confirmed(
+            TradeSessionOffer {
+                currency: 80,
+                ..TradeSessionOffer::default()
+            },
+            false,
+        ));
         let before = w.snapshot();
         assert_eq!(
             fx.run_as(nh_a(), |ctx| crate::economy::buy(ctx, 3, 5, 3)),
@@ -1864,7 +1259,7 @@ fn nh_escrowed_items_and_currency_shrink_the_spendable_headroom() {
             crate::raising::consume_crystalized_essence(ctx, 11, 5)
         }),
     ];
-    for (label, item, held, as_cp, call) in rows {
+    for (label, item, held, as_partner, call) in rows {
         for escrowed in [held, held - 1] {
             let control = escrowed != held;
             let fx = fixture();
@@ -1874,7 +1269,7 @@ fn nh_escrowed_items_and_currency_shrink_the_spendable_headroom() {
                 nh_open_writes(&fx);
             }
             w.stack(nh_a(), item, held);
-            w.offers.seed(&item_offer(item, escrowed, as_cp));
+            w.sessions.seed(&item_lock(item, escrowed, as_partner));
             let tag = format!("{label} / {escrowed} of {held} escrowed");
             if !control {
                 let before = w.snapshot();
@@ -2559,546 +1954,3 @@ fn nh_21re_apply_swap_property_only_owner_slot_and_bond_change() {
         }
     });
 }
-
-// ===========================================================================
-// ts-4 — the retired legacy offer reducers (ts-4.1).
-//
-// `propose_trade`, `respond_trade` and `confirm_trade` keep their signatures and
-// answer every call with one fixed error before reading or writing anything: no
-// offer naming another player's assets can be created, and no caller learns
-// anything about another player's wallet, inventory or monsters from the answer.
-// ===========================================================================
-
-/// The one answer of every retired legacy offer reducer.
-const TS4_RETIRED: &str = "this trade flow is retired; trade face to face instead";
-
-/// Every table a trade reducer reads or writes, by accessor name. A same-row
-/// `update` reaches subscribers but leaves the bytes identical, so each table's
-/// write-syscall counter must stay at zero as well as its rows.
-const TS4_TABLES: [&str; 13] = [
-    "account",
-    "battle",
-    "inventory",
-    "monster",
-    "monster_pub",
-    "player",
-    "player_wallet",
-    "playtest_event",
-    "trade_offer",
-    "trade_offer_reaper_schedule",
-    "trade_session",
-    "trade_session_snapshot",
-    "trade_session_reaper_schedule",
-];
-
-/// An identity with no `player` row.
-fn ts4_unjoined() -> Identity {
-    Identity::from_byte_array([0xE4; 32])
-}
-
-/// A joined player whose account is mid-grace (deletion requested).
-fn ts4_gated() -> Identity {
-    Identity::from_byte_array([0xD5; 32])
-}
-
-/// One side of a `propose_trade` call: (monster ids, items, currency).
-type Ts4Side = (Vec<u64>, Vec<TradeItem>, u64);
-
-/// No monsters, no items, no currency.
-fn ts4_nothing() -> Ts4Side {
-    (Vec::new(), Vec::new(), 0)
-}
-
-/// One `propose_trade` argument shape: `to` maps the caller to the counterparty
-/// argument (so "oneself" is a shape), `give` and `take` are the initiator's and
-/// the counterparty's side.
-struct Ts4Propose {
-    label: &'static str,
-    to: fn(Identity) -> Identity,
-    give: Ts4Side,
-    take: Ts4Side,
-}
-
-/// The argument shapes, against the world of
-/// `ts4_legacy_reducers_reject_before_any_read`: B (the usual counterparty)
-/// holds 300 coins and 4 of item 6, so the F1 shapes straddle B's real holdings
-/// and the F5 shapes name B's assets that B never offered.
-fn ts4_propose_shapes() -> Vec<Ts4Propose> {
-    fn shape(
-        label: &'static str,
-        to: fn(Identity) -> Identity,
-        give: Ts4Side,
-        take: Ts4Side,
-    ) -> Ts4Propose {
-        Ts4Propose {
-            label,
-            to,
-            give,
-            take,
-        }
-    }
-    let to_b: fn(Identity) -> Identity = |_| nh_b();
-    let items = |first: u32, n: u32| -> Vec<TradeItem> {
-        (first..first + n).map(|id| nh_item(id, 1)).collect()
-    };
-    let mons = |first: u64, n: u64| -> Vec<u64> { (first..first + n).collect() };
-    vec![
-        shape("empty", to_b, ts4_nothing(), ts4_nothing()),
-        shape(
-            "the caller's own assets",
-            to_b,
-            (vec![11, 12], vec![nh_item(5, 3)], 100),
-            ts4_nothing(),
-        ),
-        shape(
-            "F5: the counterparty's monsters and items, never offered by it",
-            to_b,
-            ts4_nothing(),
-            (vec![21, 22], vec![nh_item(6, 2)], 0),
-        ),
-        shape(
-            "F1: counterparty currency one below its balance",
-            to_b,
-            ts4_nothing(),
-            (vec![], vec![], 299),
-        ),
-        shape(
-            "F1: counterparty currency exactly its balance",
-            to_b,
-            ts4_nothing(),
-            (vec![], vec![], 300),
-        ),
-        shape(
-            "F1: counterparty currency one above its balance",
-            to_b,
-            ts4_nothing(),
-            (vec![], vec![], 301),
-        ),
-        shape(
-            "F1: counterparty item one below its stack",
-            to_b,
-            ts4_nothing(),
-            (vec![], vec![nh_item(6, 3)], 0),
-        ),
-        shape(
-            "F1: counterparty item one above its stack",
-            to_b,
-            ts4_nothing(),
-            (vec![], vec![nh_item(6, 5)], 0),
-        ),
-        shape(
-            "F1: an item the counterparty never held",
-            to_b,
-            ts4_nothing(),
-            (vec![], vec![nh_item(8, 1)], 0),
-        ),
-        shape(
-            "a two-sided swap of real holdings",
-            to_b,
-            (vec![11], vec![nh_item(5, 3)], 100),
-            (vec![21], vec![nh_item(6, 2)], 50),
-        ),
-        shape(
-            "a stranger's monster",
-            to_b,
-            ts4_nothing(),
-            (vec![31], vec![], 0),
-        ),
-        shape(
-            "a monster in an ongoing battle",
-            to_b,
-            (vec![13], vec![], 0),
-            ts4_nothing(),
-        ),
-        shape(
-            "a missing monster",
-            to_b,
-            (vec![77], vec![], 0),
-            ts4_nothing(),
-        ),
-        shape(
-            "65 items on the giving side",
-            to_b,
-            (vec![], items(100, 65), 0),
-            ts4_nothing(),
-        ),
-        shape(
-            "65 items on the asking side",
-            to_b,
-            ts4_nothing(),
-            (vec![], items(100, 65), 0),
-        ),
-        shape(
-            "9 monsters on the giving side",
-            to_b,
-            (mons(1000, 9), vec![], 0),
-            ts4_nothing(),
-        ),
-        shape(
-            "9 monsters on the asking side",
-            to_b,
-            ts4_nothing(),
-            (mons(2000, 9), vec![], 0),
-        ),
-        shape(
-            "65 monsters, 65 items and u64::MAX currency on both sides",
-            to_b,
-            (mons(1000, 65), items(100, 65), u64::MAX),
-            (mons(2000, 65), items(300, 65), u64::MAX),
-        ),
-        shape("oneself", |me| me, (vec![11], vec![], 0), ts4_nothing()),
-        shape(
-            "an unjoined identity",
-            |_| ts4_unjoined(),
-            (vec![11], vec![], 0),
-            ts4_nothing(),
-        ),
-        shape(
-            "the deletion-gated player",
-            |_| ts4_gated(),
-            ts4_nothing(),
-            (vec![41], vec![nh_item(6, 2)], 50),
-        ),
-        shape(
-            "the initiator, asking for its assets",
-            |_| nh_a(),
-            ts4_nothing(),
-            (vec![11], vec![nh_item(5, 3)], 100),
-        ),
-    ]
-}
-
-/// The callers of the ts-4.1 matrix, against the world of
-/// `ts4_legacy_reducers_reject_before_any_read`: the initiator and the
-/// counterparty of live offers, a stranger, an identity with no `player` row and
-/// a deletion-gated player.
-fn ts4_callers() -> [(&'static str, Identity); 5] {
-    [
-        ("initiator", nh_a()),
-        ("counterparty", nh_b()),
-        ("stranger", nh_c()),
-        ("unjoined identity", ts4_unjoined()),
-        ("deletion-gated player", ts4_gated()),
-    ]
-}
-
-/// The trade ids of the ts-4.1 matrix: the four live offers of the populated
-/// world, a missing id and both extremes.
-const TS4_TRADE_IDS: [u64; 7] = [100, 101, 102, 103, 999, 0, u64::MAX];
-
-/// The size of the ts-4.1 matrix: 5 callers x (22 `propose_trade` shapes + 7
-/// trade ids x (accept, decline, confirm)).
-const TS4_MATRIX_CALLS: usize = 215;
-
-/// One call of a retired legacy reducer, with its arguments.
-enum Ts4Call {
-    Propose {
-        to: Identity,
-        give: Ts4Side,
-        take: Ts4Side,
-    },
-    Respond {
-        trade_id: u64,
-        accept: bool,
-    },
-    Confirm {
-        trade_id: u64,
-    },
-}
-
-/// One row of the ts-4.1 matrix.
-struct Ts4Case {
-    label: String,
-    caller: Identity,
-    call: Ts4Call,
-}
-
-/// The ts-4.1 matrix both ts-4.1 tests run: for every caller of
-/// [`ts4_callers`], every `propose_trade` shape of [`ts4_propose_shapes`], then
-/// for every id of [`TS4_TRADE_IDS`] `respond_trade` accepting, `respond_trade`
-/// declining and `confirm_trade`. Its length is pinned to [`TS4_MATRIX_CALLS`],
-/// so a matrix that lost a caller, a shape or an id fails both tests.
-fn ts4_matrix() -> Vec<Ts4Case> {
-    let mut cases = Vec::new();
-    for (who_label, who) in ts4_callers() {
-        for Ts4Propose {
-            label,
-            to,
-            give,
-            take,
-        } in ts4_propose_shapes()
-        {
-            cases.push(Ts4Case {
-                label: format!("propose_trade by the {who_label}: {label}"),
-                caller: who,
-                call: Ts4Call::Propose {
-                    to: to(who),
-                    give,
-                    take,
-                },
-            });
-        }
-        for trade_id in TS4_TRADE_IDS {
-            for accept in [true, false] {
-                cases.push(Ts4Case {
-                    label: format!(
-                        "respond_trade({trade_id}, accepted = {accept}) by the {who_label}"
-                    ),
-                    caller: who,
-                    call: Ts4Call::Respond { trade_id, accept },
-                });
-            }
-            cases.push(Ts4Case {
-                label: format!("confirm_trade({trade_id}) by the {who_label}"),
-                caller: who,
-                call: Ts4Call::Confirm { trade_id },
-            });
-        }
-    }
-    assert_eq!(
-        cases.len(),
-        TS4_MATRIX_CALLS,
-        "the ts-4.1 matrix is every caller x every shape and every trade id"
-    );
-    cases
-}
-
-/// Make `call` on `ctx` and return the reducer's answer.
-fn ts4_call(ctx: &spacetimedb::ReducerContext, call: Ts4Call) -> Result<(), String> {
-    match call {
-        Ts4Call::Propose { to, give, take } => {
-            super::propose_trade(ctx, to, give.0, give.1, give.2, take.0, take.1, take.2)
-        }
-        Ts4Call::Respond { trade_id, accept } => super::respond_trade(ctx, trade_id, accept),
-        Ts4Call::Confirm { trade_id } => super::confirm_trade(ctx, trade_id),
-    }
-}
-
-/// ts-4.1 on a populated, WRITABLE store: whatever offers, wallets, stacks,
-/// monsters, battles and account states exist, every call of the three legacy
-/// reducers — by the initiator and the counterparty of live offers (Pending and
-/// ConfirmedByCounterparty, in both roles), a stranger, an unjoined identity and
-/// a deletion-gated player; with every `propose_trade` shape of
-/// [`ts4_propose_shapes`]; with live, missing and extreme trade ids, accepting
-/// and declining (the [`ts4_matrix`]) — returns EXACTLY the retired-path error,
-/// leaves every row of every trade table byte-identical, and makes no write
-/// syscall on any of them. Every answer is that one string, so no answer varies
-/// with the counterparty's holdings (F1) and no offer naming the counterparty's
-/// assets exists (F5).
-///
-/// The store is writable on purpose: a reducer that still inserts, updates or
-/// deletes an offer, reaper, monster, stack or wallet row does so and is caught
-/// by the row and counter oracles, instead of aborting the process.
-///
-/// kills: any surviving legacy body or a branch of one (a validation, an
-/// authorization, a balance or stack check that answers differently: the exact
-/// string differs); a stub that still writes (an insert, a status update, a
-/// same-row update, a delete or a reaper arm: the counters or the rows move); a
-/// stub whose answer depends on the caller, the counterparty or the arguments
-/// (one outcome across 5 callers x every shape).
-#[test]
-fn ts4_legacy_reducers_reject_before_any_read() {
-    use game_core::BattleOutcome::Ongoing;
-    let fx = fixture();
-    let w = nh_world(&fx, true);
-    for who in [nh_a(), nh_b(), nh_c(), ts4_gated()] {
-        w.join(who, true);
-    }
-    for who in [nh_a(), nh_b(), nh_c()] {
-        w.accounts.seed(&crate::accounts::new_account_row(
-            who,
-            "ts4-issuer".to_string(),
-            1,
-        ));
-    }
-    w.accounts.seed(&crate::accounts::requested_deletion(
-        crate::accounts::new_account_row(ts4_gated(), "ts4-issuer".to_string(), 1),
-        NH_T0 - 1,
-    ));
-    for (id, owner, slot) in [
-        (11, nh_a(), 0),
-        (12, nh_a(), 1),
-        (13, nh_a(), 2),
-        (21, nh_b(), 0),
-        (22, nh_b(), 1),
-        (31, nh_c(), 0),
-        (41, ts4_gated(), 0),
-    ] {
-        w.monster(id, owner, slot);
-    }
-    w.stack(nh_a(), 5, 10);
-    w.stack(nh_b(), 6, 4);
-    w.stack(nh_c(), 5, 1);
-    w.stack(ts4_gated(), 6, 2);
-    w.wallet(nh_a(), 500);
-    w.wallet(nh_b(), 300);
-    w.wallet(nh_c(), 1_000);
-    w.wallet(ts4_gated(), 50);
-    w.battles.seed(&Battle {
-        party_monster_ids: vec![13],
-        ..nh_battle(nh_a(), crate::WILD_IDENTITY, Ongoing)
-    });
-    w.offers.seed(&TradeOffer {
-        initiator_monster_ids: vec![11],
-        initiator_items: vec![nh_item(5, 3)],
-        initiator_currency: 100,
-        counterparty_monster_ids: vec![21],
-        counterparty_items: vec![nh_item(6, 2)],
-        counterparty_currency: 50,
-        ..nh_offer(100, nh_a(), nh_b(), TradeStatus::Pending)
-    });
-    w.offers.seed(&TradeOffer {
-        initiator_monster_ids: vec![22],
-        counterparty_monster_ids: vec![12],
-        ..nh_offer(101, nh_b(), nh_a(), TradeStatus::ConfirmedByCounterparty)
-    });
-    w.offers.seed(&TradeOffer {
-        initiator_monster_ids: vec![31],
-        ..nh_offer(102, nh_c(), ts4_gated(), TradeStatus::Pending)
-    });
-    w.offers.seed(&TradeOffer {
-        initiator_monster_ids: vec![41],
-        ..nh_offer(
-            103,
-            ts4_gated(),
-            nh_c(),
-            TradeStatus::ConfirmedByCounterparty,
-        )
-    });
-    for (scheduled_id, trade_id) in [(500, 100), (501, 101), (502, 102), (503, 103)] {
-        w.reaper(scheduled_id, trade_id);
-    }
-    assert_eq!(
-        (w.balance(nh_b()), w.count(nh_b(), 6)),
-        (300, 4),
-        "precondition: the F1 shapes straddle exactly these holdings of B"
-    );
-
-    let store = || {
-        let mut rows = w.snapshot();
-        rows.push(nh_21re_bytes(&w.players.rows()));
-        rows.push(nh_21re_bytes(&w.accounts.rows()));
-        rows.push(nh_21re_bytes(&w.battles.rows()));
-        rows
-    };
-    let before = store();
-    let want: Result<(), String> = Err(TS4_RETIRED.to_string());
-    let check = |label: String, got: Result<(), String>| {
-        assert_eq!(
-            got,
-            want,
-            "{label}: a retired legacy reducer must answer exactly the retired-path error; \
-             indexes asked: {:?}",
-            fx.requested_indexes()
-        );
-        assert!(store() == before, "{label}: the call changed a row");
-        let wrote: Vec<(&str, u32)> = TS4_TABLES
-            .iter()
-            .map(|t| (*t, fx.writes_to(t)))
-            .filter(|(_, n)| *n > 0)
-            .collect();
-        assert!(
-            wrote.is_empty(),
-            "{label}: the call made write syscalls {wrote:?} (a same-row update is a write a \
-             subscriber is told about, even though the bytes do not change)"
-        );
-    };
-
-    let at = nh_at(NH_T0 + 5);
-    for Ts4Case {
-        label,
-        caller,
-        call,
-    } in ts4_matrix()
-    {
-        let got = fx.run_as_at(caller, at, move |ctx| ts4_call(ctx, call));
-        check(label, got);
-    }
-}
-
-/// ts-4.1's "before any read", on a BARE host with no table registered.
-///
-/// On this host an index read of an unregistered table yields NO rows rather
-/// than aborting, so a stub that reads first and then errors would pass every
-/// row oracle. What does see the read is the index-request log: the generated
-/// accessor asks the host for an index id by name (`index_id_from_name`) the
-/// first time it touches an index in the process, and the host records every
-/// such name. Each `#[test]` runs in its own nextest process, so the log starts
-/// empty and every index the stub touches lands in it. A table scan aborts the
-/// process (unmodelled), which fails the test as loudly.
-///
-/// Under the world access rule (`docs/local-play.md` §3), every client-callable
-/// reducer, the retired ones included, makes the world admission check as its
-/// first statement. On
-/// this bare host there is no `world_access` row, so that check asks for exactly
-/// one index, [`TS4_ADMISSION_INDEX`], reads the world as `Open` and goes on to
-/// the retired error. That one name is the only index a retired reducer may ask
-/// for; any other is a read before the error. (The host asks for a name once per
-/// process, so after the first call it is already in the log.)
-///
-/// The whole [`ts4_matrix`] runs twice: on the dummy context first (no runtime
-/// entry point at all, so after every call the log may hold nothing but the
-/// admission index), then with each case's own caller as the sender through
-/// `run_as_at` (warmed up once at the same clock, so after every call the log
-/// may hold nothing but what the entry point itself asks for and the admission
-/// index). The log is checked after EACH call, so a read that only one caller,
-/// one argument shape, one trade id or one of accept / decline triggers fails
-/// at that call.
-///
-/// kills: a stub that looks up the caller's `player` row
-/// (`player_identity_idx_btree`), reads a wallet (`player_wallet_owner_identity_idx_btree`)
-/// or a stack (`inventory_owner_identity_idx_btree`), calls
-/// `guards::require_not_deleting` (`account_identity_idx_btree`), or finds the
-/// offer (`trade_offer_trade_id_idx_btree`) before returning the error — for
-/// every call, or only for the stranger caller, only for an over-cap vector,
-/// only for trade id 102, or only for a decline of id 999.
-#[test]
-fn ts4_legacy_reducers_request_no_index_on_a_bare_host() {
-    let fx = fixture();
-    let want: Result<(), String> = Err(TS4_RETIRED.to_string());
-    let ctx = fx.ctx();
-    for Ts4Case { label, call, .. } in ts4_matrix() {
-        let got = ts4_call(&ctx, call);
-        let other: Vec<String> = fx
-            .requested_indexes()
-            .into_iter()
-            .filter(|name| name != TS4_ADMISSION_INDEX)
-            .collect();
-        assert!(
-            other.is_empty(),
-            "dummy context, {label}: the call asked this host for the indexes {other:?} \
-             (result {got:?}); a retired reducer returns its error before any read but the \
-             admission check's ({TS4_ADMISSION_INDEX})"
-        );
-        assert_eq!(got, want, "dummy context, {label}");
-    }
-
-    let at = nh_at(NH_T0 + 5);
-    let warm_up: Result<(), String> = fx.run_as_at(nh_c(), at, |_| Ok(()));
-    assert_eq!(warm_up, Ok(()), "the run_as_at entry point runs");
-    let baseline = fx.requested_indexes();
-    for Ts4Case {
-        label,
-        caller,
-        call,
-    } in ts4_matrix()
-    {
-        let got = fx.run_as_at(caller, at, move |ctx| ts4_call(ctx, call));
-        let other: Vec<String> = fx
-            .requested_indexes()
-            .into_iter()
-            .filter(|name| name != TS4_ADMISSION_INDEX && !baseline.contains(name))
-            .collect();
-        assert!(
-            other.is_empty(),
-            "{label}: the call asked this host for the indexes {other:?} (result {got:?}); \
-             only the entry point's own and the admission check's ({TS4_ADMISSION_INDEX}) \
-             are allowed"
-        );
-        assert_eq!(got, want, "{label}");
-    }
-}
-
-/// The one index the admission check (`access::require_admitted`) asks for on a
-/// host with no `world_access` row: the rule row's primary key.
-const TS4_ADMISSION_INDEX: &str = "world_access_id_idx_btree";

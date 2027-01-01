@@ -24,9 +24,6 @@
       "battle_id: u64()",
       "unit_id: u32()"
     ],
-    "cancel_trade": [
-      "trade_id: u64()"
-    ],
     "cancel_trade_session": [
       "session_id: u64()"
     ],
@@ -39,9 +36,6 @@
     ],
     "complete_guest_claim": [
       "code: string()"
-    ],
-    "confirm_trade": [
-      "trade_id: u64()"
     ],
     "confirm_trade_session": [
       "session_id: u64()",
@@ -87,21 +81,8 @@
     "open_trade_session": [
       "partner: identity()"
     ],
-    "propose_trade": [
-      "counterparty: identity()",
-      "initiator_monster_ids: array(u64())",
-      "initiator_items: array(TradeItem)",
-      "initiator_currency: u64()",
-      "counterparty_monster_ids: array(u64())",
-      "counterparty_items: array(TradeItem)",
-      "counterparty_currency: u64()"
-    ],
     "release_move": [],
     "request_data_export": [],
-    "respond_trade": [
-      "trade_id: u64()",
-      "accepted: bool()"
-    ],
     "sell": [
       "item_id: u32()",
       "qty: u32()"

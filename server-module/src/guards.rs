@@ -6,8 +6,8 @@
 
 use crate::marshal::char_state;
 use crate::schema::{
-    battle, character, move_intent, player, trade_offer, trade_session, Battle, Character,
-    MoveIntent, TradeOffer, TradeSession,
+    battle, character, move_intent, player, trade_session, Battle, Character, MoveIntent,
+    TradeSession,
 };
 use crate::{MAX_NAME_LEN, MAX_PARTY_SIZE, PARTY_SLOT_NONE};
 use game_core::interact::within_interact_range;
@@ -417,43 +417,27 @@ pub(crate) fn check_team_coupling(team_len: usize, ids_len: usize) -> Result<(),
 
 // --- Trade escrow guards ------------------------------------
 //
-// Two sources lock a player's assets: an active legacy `trade_offer` (both of
-// its sides, for as long as it exists) and a `trade_session` side its owner
-// has CONFIRMED. An unconfirmed session side locks nothing.
+// One source locks a player's assets: a `trade_session` side its owner has
+// CONFIRMED. An unconfirmed session side locks nothing.
 //
-// Two layers. The PURE predicates judge an iterator of rows, mirroring
-// `reject_if_in_battle`: `reject_if_monster_in_trade`, `escrowed_item_qty`,
-// `escrowed_currency_amount` and `escrowed_monster_ids` over `TradeOffer`
-// rows; `session_locked_item_qty`, `session_locked_currency`,
-// `session_locked_monster_ids` and `session_lists_monster` over `TradeSession`
-// rows. The CONTEXT WRAPPERS (`reject_if_monster_locked`,
+// Two layers. The PURE predicates judge an iterator of `TradeSession` rows,
+// mirroring `reject_if_in_battle`: `session_locked_item_qty`,
+// `session_locked_currency`, `session_locked_monster_ids` and
+// `session_lists_monster`. The CONTEXT WRAPPERS (`reject_if_monster_locked`,
 // `escrowed_item_qty_of`, `escrowed_currency_of`, `escrowed_monster_ids_of`)
-// read one owner's offers and sessions in BOTH roles through `offers_of` and
-// `sessions_of` and combine the two sources. A reducer calls a wrapper, so
-// what counts as locked is decided in this file — unless it must judge one
-// source alone or leave one trade out, in which case it reads the rows itself
-// and calls the pure predicates. `monster_mgmt::set_party_slot` judges offers
-// alone (a session never refuses a party move: boxing an offered monster ends
-// the session), and `trading_session::read_side` leaves out the session it is
-// judging, whose own confirmed side must not count against itself. An active
-// offer is Pending OR ConfirmedByCounterparty.
+// read one owner's sessions in BOTH roles through `sessions_of`. A reducer
+// calls a wrapper, so what counts as locked is decided in this file — unless
+// it must leave one session out, in which case it reads the rows itself and
+// calls the pure predicates: `trading_session::read_side` leaves out the
+// session it is judging, whose own confirmed side must not count against
+// itself. `monster_mgmt::set_party_slot` calls none of them: a session never
+// refuses a party move (boxing an offered monster ends the session).
 //
 // SpacetimeDB reducers are single-threaded WASM: read-check-write within one
 // reducer is atomic w.r.t. all other reducers — no TOCTOU possible.
 
-/// The one refusal for a monster a trade holds, whichever source holds it.
+/// The refusal for a monster a trade holds.
 const REJECT_MONSTER_IN_TRADE: &str = "monster is in an active trade";
-
-/// Every trade offer `owner` is party to: the rows of the `initiator` index,
-/// then the rows of the `counterparty` index. Both index scans open when the
-/// chain is built.
-pub(crate) fn offers_of(ctx: &ReducerContext, owner: Identity) -> impl Iterator<Item = TradeOffer> {
-    ctx.db
-        .trade_offer()
-        .initiator()
-        .filter(owner)
-        .chain(ctx.db.trade_offer().counterparty().filter(owner))
-}
 
 /// Every trade session `owner` is party to, each once: the rows of the
 /// `opener` index, then the rows of the `partner` index that `owner` did not
@@ -471,48 +455,38 @@ pub(crate) fn sessions_of(
     )
 }
 
-/// Reject if `monster_id` is locked by one of `owner`'s trades: an active
-/// offer in either role, or a session side `owner` has confirmed. Does not
-/// log: a caller that logs its rejects keeps doing so.
+/// Reject if `monster_id` is on a session side `owner` has confirmed. Does
+/// not log: a caller that logs its rejects keeps doing so.
 pub(crate) fn reject_if_monster_locked(
     ctx: &ReducerContext,
     owner: Identity,
     monster_id: u64,
 ) -> Result<(), String> {
-    reject_if_monster_in_trade(offers_of(ctx, owner), monster_id)?;
     if session_locked_monster_ids(sessions_of(ctx, owner), owner).contains(&monster_id) {
         return Err(REJECT_MONSTER_IN_TRADE.to_string());
     }
     Ok(())
 }
 
-/// The quantity of `item_id` that `owner`'s trades lock: their active offers
-/// in either role plus their confirmed session sides.
+/// The quantity of `item_id` on `owner`'s confirmed session sides.
 ///
 /// A caller hands this to the spend rule (`economy::check_item_spend`) or to game-core's
 /// `free_amount`, with the raw stack count; the caller never subtracts the lock itself.
 pub(crate) fn escrowed_item_qty_of(ctx: &ReducerContext, owner: Identity, item_id: u32) -> u32 {
-    escrowed_item_qty(offers_of(ctx, owner), owner, item_id).saturating_add(
-        session_locked_item_qty(sessions_of(ctx, owner), owner, item_id),
-    )
+    session_locked_item_qty(sessions_of(ctx, owner), owner, item_id)
 }
 
-/// The currency `owner`'s trades lock: their active offers in either role
-/// plus their confirmed session sides.
+/// The currency on `owner`'s confirmed session sides.
 ///
 /// A caller hands this to the spend rule (`economy::check_currency_spend`), with the raw
 /// balance; the caller never subtracts the lock itself.
 pub(crate) fn escrowed_currency_of(ctx: &ReducerContext, owner: Identity) -> u64 {
-    escrowed_currency_amount(offers_of(ctx, owner), owner)
-        .saturating_add(session_locked_currency(sessions_of(ctx, owner), owner))
+    session_locked_currency(sessions_of(ctx, owner), owner)
 }
 
-/// Every monster id `owner`'s trades hold: both sides of each active offer,
-/// in either role, then the ids of `owner`'s confirmed session sides.
+/// Every monster id on `owner`'s confirmed session sides.
 pub(crate) fn escrowed_monster_ids_of(ctx: &ReducerContext, owner: Identity) -> Vec<u64> {
-    let mut ids = escrowed_monster_ids(offers_of(ctx, owner));
-    ids.extend(session_locked_monster_ids(sessions_of(ctx, owner), owner));
-    ids
+    session_locked_monster_ids(sessions_of(ctx, owner), owner)
 }
 
 /// The offer `owner` has locked in `session`: their own side, once they have
@@ -527,8 +501,8 @@ fn locked_offer(session: &TradeSession, owner: Identity) -> Option<&TradeSession
     }
 }
 
-/// The quantity of `item_id` on `owner`'s confirmed sides of `sessions`.
-/// Saturating, like the offer predicate.
+/// The quantity of `item_id` on `owner`'s confirmed sides of `sessions`. The
+/// sum saturates.
 pub(crate) fn session_locked_item_qty(
     sessions: impl Iterator<Item = impl std::borrow::Borrow<TradeSession>>,
     owner: Identity,
@@ -583,86 +557,6 @@ pub(crate) fn session_lists_monster(
         s.opener_offer.monster_ids.contains(&monster_id)
             || s.partner_offer.monster_ids.contains(&monster_id)
     })
-}
-
-/// Reject if the monster is in any active trade offer.
-/// Pure predicate; mirrors `reject_if_in_battle`.
-pub(crate) fn reject_if_monster_in_trade(
-    mut trades: impl Iterator<Item = impl std::borrow::Borrow<crate::schema::TradeOffer>>,
-    monster_id: u64,
-) -> Result<(), String> {
-    let in_trade = trades.any(|t| {
-        let t = t.borrow();
-        t.status.is_active()
-            && (t.initiator_monster_ids.contains(&monster_id)
-                || t.counterparty_monster_ids.contains(&monster_id))
-    });
-    if in_trade {
-        return Err(REJECT_MONSTER_IN_TRADE.to_string());
-    }
-    Ok(())
-}
-
-/// Returns the total quantity of `item_id` escrowed in active trade offers for this
-/// player (either as initiator or counterparty — the caller passes an already-filtered
-/// iterator covering both roles). Saturating add prevents overflow on pathological inputs
-/// (MI-2).
-pub(crate) fn escrowed_item_qty(
-    trades: impl Iterator<Item = impl std::borrow::Borrow<crate::schema::TradeOffer>>,
-    owner: spacetimedb::Identity,
-    item_id: u32,
-) -> u32 {
-    trades
-        .filter(|t| t.borrow().status.is_active())
-        .map(|t| {
-            let t = t.borrow();
-            let items = if t.initiator == owner {
-                &t.initiator_items
-            } else {
-                &t.counterparty_items
-            };
-            items
-                .iter()
-                .filter(|i| i.item_id == item_id)
-                .map(|i| i.qty)
-                .fold(0u32, |acc, q| acc.saturating_add(q))
-        })
-        .fold(0u32, |acc, q| acc.saturating_add(q))
-}
-
-/// Returns the total currency escrowed by `owner` in active trade offers.
-pub(crate) fn escrowed_currency_amount(
-    trades: impl Iterator<Item = impl std::borrow::Borrow<crate::schema::TradeOffer>>,
-    owner: spacetimedb::Identity,
-) -> u64 {
-    trades
-        .filter(|t| t.borrow().status.is_active())
-        .map(|t| {
-            let t = t.borrow();
-            if t.initiator == owner {
-                t.initiator_currency
-            } else {
-                t.counterparty_currency
-            }
-        })
-        .fold(0u64, |acc, c| acc.saturating_add(c))
-}
-
-/// Returns every monster id in the active trade offers: for each offer in
-/// iteration order, the initiator's ids, then the counterparty's. Both sides
-/// are listed and an id present in two offers is listed twice.
-pub(crate) fn escrowed_monster_ids(
-    trades: impl Iterator<Item = impl std::borrow::Borrow<crate::schema::TradeOffer>>,
-) -> Vec<u64> {
-    let mut ids = Vec::new();
-    for t in trades {
-        let t = t.borrow();
-        if t.status.is_active() {
-            ids.extend_from_slice(&t.initiator_monster_ids);
-            ids.extend_from_slice(&t.counterparty_monster_ids);
-        }
-    }
-    ids
 }
 
 /// Reject if the monster is in an ongoing battle (escrowed).

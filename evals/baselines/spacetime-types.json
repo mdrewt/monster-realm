@@ -1,5 +1,5 @@
 {
-  "consolidation": "lpw-33",
+  "consolidation": "lpw-51",
   "EncounterEntryRow": {
     "kind": "struct",
     "fields": [
@@ -317,13 +317,6 @@
         "qty",
         "u32"
       ]
-    ]
-  },
-  "TradeStatus": {
-    "kind": "enum",
-    "variants": [
-      "Pending",
-      "ConfirmedByCounterparty"
     ]
   },
   "Direction": {

@@ -41,12 +41,10 @@ import BuyReducer from "./buy_reducer";
 import CancelAccountDeletionReducer from "./cancel_account_deletion_reducer";
 import CancelChallengeReducer from "./cancel_challenge_reducer";
 import CancelQueueReducer from "./cancel_queue_reducer";
-import CancelTradeReducer from "./cancel_trade_reducer";
 import CancelTradeSessionReducer from "./cancel_trade_session_reducer";
 import CareReducer from "./care_reducer";
 import ChallengePvpReducer from "./challenge_pvp_reducer";
 import CompleteGuestClaimReducer from "./complete_guest_claim_reducer";
-import ConfirmTradeReducer from "./confirm_trade_reducer";
 import ConfirmTradeSessionReducer from "./confirm_trade_session_reducer";
 import ConsumeCrystalizedEssenceReducer from "./consume_crystalized_essence_reducer";
 import DeclineChallengeReducer from "./decline_challenge_reducer";
@@ -61,10 +59,8 @@ import ForfeitReducer from "./forfeit_reducer";
 import HealPartyReducer from "./heal_party_reducer";
 import JoinGameReducer from "./join_game_reducer";
 import OpenTradeSessionReducer from "./open_trade_session_reducer";
-import ProposeTradeReducer from "./propose_trade_reducer";
 import ReleaseMoveReducer from "./release_move_reducer";
 import RequestDataExportReducer from "./request_data_export_reducer";
-import RespondTradeReducer from "./respond_trade_reducer";
 import SellReducer from "./sell_reducer";
 import SetHostIdentityReducer from "./set_host_identity_reducer";
 import SetNicknameReducer from "./set_nickname_reducer";
@@ -121,7 +117,6 @@ import ShopItemRowRow from "./shop_item_row_table";
 import ShopRowRow from "./shop_row_table";
 import SkillRowRow from "./skill_row_table";
 import SpeciesRowRow from "./species_row_table";
-import TradeOfferRow from "./trade_offer_table";
 import TypeRelationRowRow from "./type_relation_row_table";
 import ZoneDefRow from "./zone_def_table";
 
@@ -333,23 +328,6 @@ const tablesSchema = __schema({
       { name: 'species_row_id_key', constraint: 'unique', columns: ['id'] },
     ],
   }, SpeciesRowRow),
-  tradeOffer: __table({
-    name: 'trade_offer',
-    indexes: [
-      { accessor: 'counterparty', name: 'trade_offer_counterparty_idx_btree', algorithm: 'btree', columns: [
-        'counterparty',
-      ] },
-      { accessor: 'initiator', name: 'trade_offer_initiator_idx_btree', algorithm: 'btree', columns: [
-        'initiator',
-      ] },
-      { accessor: 'trade_id', name: 'trade_offer_trade_id_idx_btree', algorithm: 'btree', columns: [
-        'tradeId',
-      ] },
-    ],
-    constraints: [
-      { name: 'trade_offer_trade_id_key', constraint: 'unique', columns: ['tradeId'] },
-    ],
-  }, TradeOfferRow),
   typeRelationRow: __table({
     name: 'type_relation_row',
     indexes: [
@@ -516,12 +494,10 @@ const reducersSchema = __reducers(
   __reducerSchema("cancel_account_deletion", CancelAccountDeletionReducer),
   __reducerSchema("cancel_challenge", CancelChallengeReducer),
   __reducerSchema("cancel_queue", CancelQueueReducer),
-  __reducerSchema("cancel_trade", CancelTradeReducer),
   __reducerSchema("cancel_trade_session", CancelTradeSessionReducer),
   __reducerSchema("care", CareReducer),
   __reducerSchema("challenge_pvp", ChallengePvpReducer),
   __reducerSchema("complete_guest_claim", CompleteGuestClaimReducer),
-  __reducerSchema("confirm_trade", ConfirmTradeReducer),
   __reducerSchema("confirm_trade_session", ConfirmTradeSessionReducer),
   __reducerSchema("consume_crystalized_essence", ConsumeCrystalizedEssenceReducer),
   __reducerSchema("decline_challenge", DeclineChallengeReducer),
@@ -536,10 +512,8 @@ const reducersSchema = __reducers(
   __reducerSchema("heal_party", HealPartyReducer),
   __reducerSchema("join_game", JoinGameReducer),
   __reducerSchema("open_trade_session", OpenTradeSessionReducer),
-  __reducerSchema("propose_trade", ProposeTradeReducer),
   __reducerSchema("release_move", ReleaseMoveReducer),
   __reducerSchema("request_data_export", RequestDataExportReducer),
-  __reducerSchema("respond_trade", RespondTradeReducer),
   __reducerSchema("sell", SellReducer),
   __reducerSchema("set_host_identity", SetHostIdentityReducer),
   __reducerSchema("set_nickname", SetNicknameReducer),
@@ -587,8 +561,6 @@ type __SchemaWithTableAccessorAliases = Omit<typeof tablesSchema.schemaType, "ta
     readonly "skill_row": Omit<typeof tablesSchema.schemaType.tables["skillRow"], "accessorName"> & { readonly accessorName: "skill_row" };
     /** @deprecated Use `speciesRow` instead. This alias will be removed in the next major version. */
     readonly "species_row": Omit<typeof tablesSchema.schemaType.tables["speciesRow"], "accessorName"> & { readonly accessorName: "species_row" };
-    /** @deprecated Use `tradeOffer` instead. This alias will be removed in the next major version. */
-    readonly "trade_offer": Omit<typeof tablesSchema.schemaType.tables["tradeOffer"], "accessorName"> & { readonly accessorName: "trade_offer" };
     /** @deprecated Use `typeRelationRow` instead. This alias will be removed in the next major version. */
     readonly "type_relation_row": Omit<typeof tablesSchema.schemaType.tables["typeRelationRow"], "accessorName"> & { readonly accessorName: "type_relation_row" };
     /** @deprecated Use `zoneDef` instead. This alias will be removed in the next major version. */
@@ -660,7 +632,6 @@ const tableAccessorAliases = {
   "shop_row": "shopRow",
   "skill_row": "skillRow",
   "species_row": "speciesRow",
-  "trade_offer": "tradeOffer",
   "type_relation_row": "typeRelationRow",
   "zone_def": "zoneDef",
   "my_account": "myAccount",
@@ -726,8 +697,6 @@ export type Tables = __TablesBase & {
   readonly "skill_row": __TablesBase["skillRow"];
   /** @deprecated Use `speciesRow` instead. This alias will be removed in the next major version. */
   readonly "species_row": __TablesBase["speciesRow"];
-  /** @deprecated Use `tradeOffer` instead. This alias will be removed in the next major version. */
-  readonly "trade_offer": __TablesBase["tradeOffer"];
   /** @deprecated Use `typeRelationRow` instead. This alias will be removed in the next major version. */
   readonly "type_relation_row": __TablesBase["typeRelationRow"];
   /** @deprecated Use `zoneDef` instead. This alias will be removed in the next major version. */

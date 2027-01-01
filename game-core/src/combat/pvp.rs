@@ -33,8 +33,7 @@ pub fn pvp_forfeit_outcome(forfeited_side: SideId) -> BattleOutcome {
 // 2 min — a challenge is an interactive prompt to a player who was online at
 // send time, and a Pending row locks BOTH parties out of new challenges
 // (challenge_pvp guards 5b/6): the TTL directly bounds that lockout window
-// for AFK/disconnected challengers. Trade's 1 h TTL is for offers that
-// survive sessions; challenges must not. Tunable liveness constant, `>=` boundary.
+// for AFK/disconnected challengers. Tunable liveness constant, `>=` boundary.
 pub const CHALLENGE_TTL_MS: i64 = 120_000;
 
 /// True if the challenge has outlived `CHALLENGE_TTL_MS`.
@@ -85,7 +84,7 @@ mod pvp_tests {
 //
 // a Pending battle_challenge whose age reaches
 // CHALLENGE_TTL_MS SHALL be considered stale (>= boundary, saturating
-// arithmetic — mirrors the is_offer_stale suite in trading/rules.rs).
+// arithmetic).
 //
 // these tests are VALUE-INVARIANT — they reference
 // CHALLENGE_TTL_MS by name and never assert its numeric value.  Retuning the

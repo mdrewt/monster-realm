@@ -3366,9 +3366,6 @@ fn a_reward_is_checked_against_the_caps_as_a_whole() {
         let sessions =
             fx.table::<crate::schema::TradeSession>("trade_session", "opener", |r| r.opener);
         let _ = fx.table::<crate::schema::TradeSession>("trade_session", "partner", |r| r.partner);
-        let _ = fx.table::<crate::schema::TradeOffer>("trade_offer", "initiator", |r| r.initiator);
-        let _ = fx
-            .table::<crate::schema::TradeOffer>("trade_offer", "counterparty", |r| r.counterparty);
         let locked_side = game_core::trading::TradeSessionOffer {
             monster_ids: vec![],
             items: vec![game_core::TradeItem {

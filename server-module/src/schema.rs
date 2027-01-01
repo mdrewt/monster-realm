@@ -1083,61 +1083,6 @@ pub struct HealCooldown {
     pub last_heal_at_ms: i64,
 }
 
-// --- M15a trade tables --------------------------------------------
-
-/// A legacy trade offer between two players. DRAIN-ONLY: no reducer inserts a
-/// row (trades run through `trade_session` below). A row still in the table
-/// keeps its assets guarded until `cancel_trade`, the TTL reaper, a disconnect,
-/// account deletion or a cancelled deletion request deletes it.
-///
-/// PUBLIC; the client does not subscribe to it. The display data
-/// (`initiator_cards` / `counterparty_cards`) contains only the public-projection
-/// field set of the offered monsters — no IVs/EVs/nature.
-/// The public `initiator_currency` / `counterparty_currency` fields expose a LOWER
-/// BOUND on the offering party's private balance to any subscriber — an accepted
-/// bounded exposure (offered amounts only, never the full balance).
-///
-/// SpacetimeDB reducers execute serially (single-threaded WASM): a `cancel_trade`
-/// read-check-delete is atomic w.r.t. all other reducers — no TOCTOU possible.
-/// Do NOT add physical escrow rows; the guard-in-place pattern is
-/// the SSOT invariant.
-///
-/// Terminal state: the row is DELETED (not updated to Cancelled), so no trade
-/// history is kept.
-#[spacetimedb::table(accessor = trade_offer, public)]
-pub struct TradeOffer {
-    #[primary_key]
-    #[auto_inc]
-    pub trade_id: u64,
-    /// The player who proposed the offer.
-    #[index(btree)]
-    pub initiator: Identity,
-    /// Designated counterparty.
-    #[index(btree)]
-    pub counterparty: Identity,
-    /// Monster IDs offered by the initiator (escrowed; may be empty).
-    pub initiator_monster_ids: Vec<u64>,
-    /// Items offered by the initiator (escrowed; may be empty).
-    pub initiator_items: Vec<game_core::TradeItem>,
-    /// Currency offered by the initiator (0 = none).
-    pub initiator_currency: u64,
-    /// Monster IDs offered by the counterparty (escrowed; may be empty).
-    pub counterparty_monster_ids: Vec<u64>,
-    /// Items offered by the counterparty (escrowed; may be empty).
-    pub counterparty_items: Vec<game_core::TradeItem>,
-    /// Currency offered by the counterparty (0 = none).
-    pub counterparty_currency: u64,
-    /// Display-only snapshots of the initiator's offered monsters (no hidden genes).
-    pub initiator_cards: Vec<game_core::MonsterCard>,
-    /// Display-only snapshots of the counterparty's offered monsters (no hidden genes).
-    pub counterparty_cards: Vec<game_core::MonsterCard>,
-    /// Lifecycle state: Pending or ConfirmedByCounterparty. No reducer advances it;
-    /// the row is deleted when the offer ends.
-    pub status: game_core::TradeStatus,
-    /// Timestamp (server clock ms) when the offer was created.
-    pub created_at_ms: i64,
-}
-
 // --- Trade sessions -------------------------------------------------
 
 /// A live trade session between two players: each side edits its own offer,
@@ -2360,13 +2305,6 @@ pub const DATA_LIFECYCLE_MANIFEST: &[DataLifecycleEntry] = &[
         exportable: true,
     },
     DataLifecycleEntry {
-        table: "trade_offer",
-        policy: DeletionPolicy::Erase,
-        basis: "only pending offers exist (terminal rows are deleted immediately, per the \
-                table doc); both identity columns are swept",
-        exportable: true,
-    },
-    DataLifecycleEntry {
         table: "trade_session",
         policy: DeletionPolicy::Erase,
         basis: "only open sessions exist (a cancelled, executed or expired session is deleted), each at most an hour old and only while both participants are connected; both participant columns are swept; not exported",
@@ -2538,13 +2476,6 @@ pub const DATA_LIFECYCLE_MANIFEST: &[DataLifecycleEntry] = &[
         policy: DeletionPolicy::ViaJoin("battle_challenge"),
         basis: "no Identity column; per-challenge TTL schedule swept via its owning \
                 challenge row",
-        exportable: false,
-    },
-    DataLifecycleEntry {
-        table: "trade_offer_reaper_schedule",
-        policy: DeletionPolicy::ViaJoin("trade_offer"),
-        basis: "no Identity column; per-offer TTL schedule swept via its owning trade \
-                offer row",
         exportable: false,
     },
     DataLifecycleEntry {

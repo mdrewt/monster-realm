@@ -57,8 +57,8 @@ description: Writing or modifying SpacetimeDB reducers, table definitions, schem
 3. Input is in range; **reject with `Err`, never clamp.**
 4. Floods are bounded (cooldowns, size limits before any O(N) work).
 5. A monster cannot be in two stakes at once: monster-mutating reducers call
-   `reject_if_in_battle` / `reject_if_monster_in_trade`, and currency or item spends
-   subtract `escrowed_currency_amount` / `escrowed_item_qty`.
+   `reject_if_in_battle` / `reject_if_monster_locked`, and currency or item spends
+   subtract `escrowed_currency_of` / `escrowed_item_qty_of`.
 6. A caller whose account is pending deletion cannot open new commitments: call
    `guards::require_not_deleting` before any write, as the existing reducers do.
 7. A scheduled reducer's first statement is

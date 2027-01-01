@@ -239,7 +239,7 @@ mod nh {
     use crate::marshal::pub_from_monster;
     use crate::native_host_tests::{fixture, Fixture, Handle};
     use crate::playtest::PlaytestEvent;
-    use crate::schema::{Battle, Inventory, ItemRow, Monster, MonsterPub, SpeciesRow, TradeOffer};
+    use crate::schema::{Battle, Inventory, ItemRow, Monster, MonsterPub, SpeciesRow};
     use game_core::{Affinity, BattleOutcome};
     use spacetimedb::sats::bsatn::to_vec;
     use spacetimedb::Identity;
@@ -396,8 +396,6 @@ mod nh {
             .writable()
             .unique()
             .auto_inc(|r| r.inv_id, |r, id| r.inv_id = id);
-        let _ = fx.table::<TradeOffer>("trade_offer", "counterparty", |r| r.counterparty);
-        let _ = fx.table::<TradeOffer>("trade_offer", "initiator", |r| r.initiator);
         let w = World {
             battles: fx
                 .table_keyed::<Battle, u64>("battle", "battle_id", |r| r.battle_id)

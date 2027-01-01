@@ -257,11 +257,8 @@ context: an extra "owner" parameter would let a caller choose whose rows to read
 **Rules out.** Marking a per-player table `public`; a view that takes an identity
 argument. Tables that are public on purpose: content, `character`, `player`,
 `profile` (the leaderboard; clients read only the members' rows and their own),
-`leaderboard_top` (the top 100's identities, which their profile rows already show),
-`battle_challenge` (both parties need it), and
-`trade_offer`, which is drain-only: no reducer inserts a row, and
-a row still in it leaves by `cancel_trade`, a disconnect, account deletion or its TTL
-reaper.
+`leaderboard_top` (the top 100's identities, which their profile rows already show), and
+`battle_challenge` (both parties need it).
 
 ## The leaderboard is a membership table that the client joins
 
@@ -407,13 +404,15 @@ beside its rows and keeps the newest eight a character; the watcher draws from t
 watcher: remotes drawn from dated moves"). The table also carries a `Leave` row
 for a character that leaves its zone other than by a door (the same "The watcher" entry). The
 table is in the wire contract from protocol 13 and `Leave` from protocol 15; the protocol and the
-oldest protocol served are 18 (`game_core::PROTOCOL_VERSION`, `MIN_CLIENT_PROTOCOL`): a client
+oldest protocol served are 19 (`game_core::PROTOCOL_VERSION`, `MIN_CLIENT_PROTOCOL`): a client
 built before 15 cannot decode the variant; one built before 16 reads a `character` row by a
 column order the module does not write (it expects `move_queue`) and may call `set_move` or
 `clear_queue`, which the module does not have; one built before 17 reads `my_tactical_battle`
-without its two whiteout columns; and one built before 18 is generated with the views
-`my_world_binding` and `my_bind_nonce` and the bind reducers, which the module does not declare.
-The wire contract counts each as a break.
+without its two whiteout columns; one built before 18 is generated with the views
+`my_world_binding` and `my_bind_nonce` and the bind reducers, which the module does not declare;
+and one built before 19 is generated with the table `trade_offer` and the reducers
+`propose_trade`, `respond_trade`, `confirm_trade` and `cancel_trade`, which the module does not
+declare. The wire contract counts each as a break.
 
 **Why.** A public row written per input is delivered to every subscriber of the table, so the
 deliveries grow with the square of the players walking. With the input private, a walking character
@@ -1297,9 +1296,7 @@ that executes a trade session checks receiver headroom first, and the swap appli
 credits, so a trade either happens completely or not at all. Escrow is a guard, not a hold:
 a guarded asset cannot be spent, sold or evolved. A trade session locks at confirm: a side's
 monsters, items and currency are guarded only while that side is confirmed. The shared guards count
-a confirmed session side and any legacy offer row still in its table; that table is drain-only, and
-its propose, respond and confirm reducers refuse every call without reading a trade or asset row,
-so no reducer names another player's assets. An unconfirmed side locks nothing beyond exclusivity
+confirmed session sides alone. An unconfirmed side locks nothing beyond exclusivity
 (a monster sits in one trade at a time), so each confirm first compares every offered monster with
 its private review snapshot and, on a difference, refreshes it and clears both confirms instead of
 confirming; the confirm that completes the pair re-runs the full side check for BOTH sides on live
@@ -3909,9 +3906,9 @@ export show it); the unbind of an identity that holds no link writes nothing, so
 that identity later links again and unlinks as a character owner; the tactical rows of the caller's
 finished battles go, the other side's record of those battles with them, as at a deletion and a
 guest claim; a host-marked owner that owns a character loses the mark with its row, as one that owns
-none does; and an offer or a trade session another player opened refuses the unbind until it ends.
-An admitted caller declines the offer or cancels the session. A caller the access rule refuses can
-do neither, since both reducers make the admission check, and a session needs no consent from its
+none does; and a trade session another player opened refuses the unbind until it ends.
+An admitted caller cancels the session. A caller the access rule refuses cannot, since
+`cancel_trade_session` makes the admission check, and a session needs no consent from its
 partner, so a player in range can hold such a caller's unbind off for the session's hour and open
 another when it ends.
 

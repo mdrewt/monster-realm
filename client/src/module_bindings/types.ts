@@ -1410,40 +1410,6 @@ export const TradeItem = __t.object("TradeItem", {
 });
 export type TradeItem = __Infer<typeof TradeItem>;
 
-export const TradeOffer = __t.object("TradeOffer", {
-  tradeId: __t.u64(),
-  initiator: __t.identity(),
-  counterparty: __t.identity(),
-  initiatorMonsterIds: __t.array(__t.u64()),
-  get initiatorItems() {
-    return __t.array(TradeItem);
-  },
-  initiatorCurrency: __t.u64(),
-  counterpartyMonsterIds: __t.array(__t.u64()),
-  get counterpartyItems() {
-    return __t.array(TradeItem);
-  },
-  counterpartyCurrency: __t.u64(),
-  get initiatorCards() {
-    return __t.array(MonsterCard);
-  },
-  get counterpartyCards() {
-    return __t.array(MonsterCard);
-  },
-  get status() {
-    return TradeStatus;
-  },
-  createdAtMs: __t.i64(),
-});
-export type TradeOffer = __Infer<typeof TradeOffer>;
-
-export const TradeOfferReaperSchedule = __t.object("TradeOfferReaperSchedule", {
-  scheduledId: __t.u64(),
-  scheduledAt: __t.scheduleAt(),
-  tradeId: __t.u64(),
-});
-export type TradeOfferReaperSchedule = __Infer<typeof TradeOfferReaperSchedule>;
-
 export const TradeSession = __t.object("TradeSession", {
   sessionId: __t.u64(),
   opener: __t.identity(),
@@ -1530,13 +1496,6 @@ export const TradeSessionSnapshot = __t.object("TradeSessionSnapshot", {
   lastEssenceTrainAtMs: __t.i64(),
 });
 export type TradeSessionSnapshot = __Infer<typeof TradeSessionSnapshot>;
-
-// The tagged union or sum type for the algebraic type `TradeStatus`.
-export const TradeStatus = __t.enum("TradeStatus", {
-  Pending: __t.unit(),
-  ConfirmedByCounterparty: __t.unit(),
-});
-export type TradeStatus = __Infer<typeof TradeStatus>;
 
 // The tagged union or sum type for the algebraic type `TrustTier`.
 export const TrustTier = __t.enum("TrustTier", {

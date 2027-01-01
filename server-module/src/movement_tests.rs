@@ -384,11 +384,12 @@ mod nh {
     use crate::raising::QT_TICK_MS;
     use crate::schema::{
         Battle, Character, Monster, MonsterPub, MoveIntent, Player, PlayerHandle, SpeciesRow,
-        TradeOffer,
+        TradeSession,
     };
     // bt-16: the grass-path tests run over the tactical world (its tables, content and helpers).
     use crate::tactics::tactics_tests as tt;
-    use game_core::{ActionState, Affinity, BattleOutcome, Direction, MoveInput, TradeStatus};
+    use game_core::trading::TradeSessionOffer;
+    use game_core::{ActionState, Affinity, BattleOutcome, Direction, MoveInput};
     use spacetimedb::sats::bsatn::to_vec;
     use spacetimedb::{Identity, ScheduleAt, Timestamp};
 
@@ -517,20 +518,37 @@ mod nh {
         }
     }
 
-    fn offer(trade_id: u64, initiator: Identity, counterparty: Identity) -> TradeOffer {
-        TradeOffer {
-            trade_id,
-            initiator,
-            counterparty,
-            initiator_monster_ids: vec![],
-            initiator_items: vec![],
-            initiator_currency: 0,
-            counterparty_monster_ids: vec![],
-            counterparty_items: vec![],
-            counterparty_currency: 0,
-            initiator_cards: vec![],
-            counterparty_cards: vec![],
-            status: TradeStatus::Pending,
+    /// The id of a [`locking_session`].
+    const LOCKING_SESSION: u64 = 700;
+
+    /// Session [`LOCKING_SESSION`] between `owner` and `other`. `owner` opened it
+    /// (`owner_opens`) or is its partner; `owner`'s side lists `monster_ids` and is
+    /// confirmed, the other side is empty and unconfirmed.
+    fn locking_session(
+        owner: Identity,
+        other: Identity,
+        owner_opens: bool,
+        monster_ids: Vec<u64>,
+    ) -> TradeSession {
+        let listed = TradeSessionOffer {
+            monster_ids,
+            ..Default::default()
+        };
+        let empty = TradeSessionOffer::default();
+        let (opener, partner, opener_offer, partner_offer) = if owner_opens {
+            (owner, other, listed, empty)
+        } else {
+            (other, owner, empty, listed)
+        };
+        TradeSession {
+            session_id: LOCKING_SESSION,
+            opener,
+            partner,
+            opener_offer,
+            partner_offer,
+            opener_confirmed: owner_opens,
+            partner_confirmed: !owner_opens,
+            revision: 0,
             created_at_ms: T0,
         }
     }
@@ -643,14 +661,14 @@ mod nh {
         battles: Handle<'a, Battle>,
         monsters: Handle<'a, Monster, u64>,
         pubs: Handle<'a, MonsterPub, u64>,
-        offers: Handle<'a, TradeOffer>,
+        sessions: Handle<'a, TradeSession>,
         ticks: Handle<'a, MovementTickSchedule, u64>,
     }
 
     /// Every table the movement reducers read or write: `player` (the caller's
     /// entity), `move_intent` (seq guard and private walk state), `character` (the published
     /// position and ack), both battle-role indexes (the ADR-0122 SSOT), and
-    /// the growth tail's monster / monster_pub / trade_offer / species rows.
+    /// the growth tail's monster / monster_pub / trade_session / species rows.
     fn world(fx: &Fixture) -> World<'_> {
         // An input applied at accept may publish a `move_event`.
         let _ = fx
@@ -659,7 +677,7 @@ mod nh {
         let _ = fx.table_keyed::<Player, u64>("player", "entity_id", |r| r.entity_id);
         let _ = fx.table_keyed::<Character, u32>("character", "zone_id", |r| r.zone_id);
         let _ = fx.table::<Battle>("battle", "opponent_identity", |r| r.opponent_identity);
-        let _ = fx.table::<TradeOffer>("trade_offer", "counterparty", |r| r.counterparty);
+        let _ = fx.table::<TradeSession>("trade_session", "partner", |r| r.partner);
         let _ = fx.table::<Monster>("monster", "owner_identity", |r| r.owner_identity);
         let _ = fx.table_composite::<Monster, Identity, u8>(
             "monster",
@@ -690,7 +708,7 @@ mod nh {
                 .table_keyed::<MonsterPub, u64>("monster_pub", "monster_id", |r| r.monster_id)
                 .writable()
                 .unique(),
-            offers: fx.table::<TradeOffer>("trade_offer", "initiator", |r| r.initiator),
+            sessions: fx.table::<TradeSession>("trade_session", "opener", |r| r.opener),
             ticks: fx
                 .table_keyed::<MovementTickSchedule, u64>("movement_tick_schedule", "id", |r| r.id)
                 .writable()
@@ -813,7 +831,7 @@ mod nh {
                 to_vec(&self.battles.rows()).unwrap(),
                 to_vec(&self.monsters.rows()).unwrap(),
                 to_vec(&self.pubs.rows()).unwrap(),
-                to_vec(&self.offers.rows()).unwrap(),
+                to_vec(&self.sessions.rows()).unwrap(),
                 to_vec(&self.ticks.rows()).unwrap(),
             ]
         }
@@ -1343,31 +1361,22 @@ mod nh {
     }
 
     /// The `enqueue_move` growth tail credits Quality Time to
-    /// every party monster EXCEPT one escrowed in an active trade offer, in
-    /// either trade role, and never rejects the move. Positive control: the
+    /// every party monster EXCEPT one on its owner's confirmed trade session
+    /// side, in either role, and never rejects the move. Positive control: the
     /// identical non-escrowed party member ticks in the same call.
     ///
-    /// kills: the escrow skip deleted / initiator-role-only / counterparty-
-    /// role-only / the move rejected instead of the monster skipped.
+    /// kills: the escrow skip deleted / opener-role-only / partner-role-only /
+    /// the move rejected instead of the monster skipped.
     #[test]
     fn nh_enqueue_move_growth_tail_skips_trade_escrowed_party_monsters() {
-        for (label, as_initiator) in [("initiator", true), ("counterparty", false)] {
+        for (label, as_opener) in [("opener", true), ("partner", false)] {
             let fx = fixture();
             let w = world(&fx);
             w.join(a(), 1, character(1, ActionState::Idle));
             w.seed_monster(&monster(11, a(), 0));
             w.seed_monster(&monster(12, a(), 1));
-            let mut t = if as_initiator {
-                offer(1, a(), b())
-            } else {
-                offer(1, b(), a())
-            };
-            if as_initiator {
-                t.initiator_monster_ids = vec![12];
-            } else {
-                t.counterparty_monster_ids = vec![12];
-            }
-            w.offers.seed(&t);
+            w.sessions
+                .seed(&locking_session(a(), b(), as_opener, vec![12]));
             assert_eq!(
                 fx.run_as_at(a(), at(T0 + QT_TICK_MS), |ctx| enqueue_move(
                     ctx,
@@ -1375,7 +1384,7 @@ mod nh {
                     1
                 )),
                 Ok(()),
-                "{label}: a pending offer never freezes the player"
+                "{label}: a confirmed side never freezes the player"
             );
             assert_eq!(w.ticks(11), 11, "{label}: the free party member ticks");
             assert_eq!(w.ticks(12), 10, "{label}: the escrowed monster does not");
@@ -1513,8 +1522,8 @@ mod nh {
     /// intent row created, and no `player` lookup. One whose action is not Idle
     /// is normalised with a single character write.
     ///
-    /// The index-name half relies on one process per test (nextest), as
-    /// `enqueue_move_without_a_party_reads_no_trade_offer_index_ts0b` does.
+    /// The index-name half relies on one process per test (nextest): the bindings ask
+    /// for an index name once per process.
     ///
     /// kills: an intent row seeded for every character with none / an
     /// unconditional write in the no-intent arm / the player lookup hoisted
@@ -2727,8 +2736,8 @@ mod nh {
     /// A grass step whose ready budget row is refused at the preflight because a party monster is
     /// held by a trade is ordinary play on the live path: no `wild_start_error` line and no charge
     /// to `WILD_START_ERR_LIMITER`, whether the limiter was never asked in this process (a charge
-    /// would log) or primed (a charge shows as a suppressed count an hour later); for the walker's
-    /// own offer and for its confirmed session side. Each arm's control removes the trade row,
+    /// would log) or primed (a charge shows as a suppressed count an hour later). The trade is the
+    /// walker's confirmed session side. Each arm's control removes the trade row,
     /// makes the row ready again, and the same step opens one battle. A writer fault (a lead of a
     /// species the content lacks) still logs one structured line and charges the limiter.
     ///
@@ -2746,13 +2755,14 @@ mod nh {
 
         // Unprimed: the limiter has never been asked in this process, so a charge would log.
         {
-            let label = "an active offer, limiter unprimed";
+            let label = "a confirmed session side, limiter unprimed";
             let t = T0 + 100_000_000;
             let fx = fixture();
             let w = bt16_world(&fx, bt16_always());
+            let sessions = tt::trade_session_table(&fx);
             bt16_walker(&w, start, dir, vec![bt16_lead()]);
             bt16_arm(&fx, &w, a(), 0);
-            w.offers.seed(&tt::offer(1, a(), b(), vec![11]));
+            sessions.seed(&locking_session(a(), b(), true, vec![11]));
             bt16_tick(&fx, t);
             assert_eq!(
                 bt16_walker_at(&w),
@@ -2765,25 +2775,15 @@ mod nh {
                 Vec::<(String, String)>::new(),
                 "{label}: a trade-held party is never logged as an error"
             );
-            assert_eq!(w.offers.remove(1), 1, "{label}: the offer is withdrawn");
+            assert_eq!(
+                sessions.remove(LOCKING_SESSION),
+                1,
+                "{label}: the session is closed"
+            );
             assert_control_starts(label, &fx, &w, t + 4_000_000, start, dir);
         }
 
-        // Primed, the walker's own active offer.
-        {
-            let label = "an active offer, limiter primed";
-            let t = T0 + 200_000_000;
-            let fx = fixture();
-            let w = bt16_world(&fx, bt16_always());
-            bt16_walker(&w, start, dir, vec![bt16_lead()]);
-            bt16_arm(&fx, &w, a(), 0);
-            w.offers.seed(&tt::offer(1, a(), b(), vec![11]));
-            assert_primed_trade_refusal_is_uncharged(label, &fx, &w, t, to);
-            assert_eq!(w.offers.remove(1), 1, "{label}: the offer is withdrawn");
-            assert_control_starts(label, &fx, &w, t + 4_000_000, start, dir);
-        }
-
-        // Primed, the walker's confirmed side of a trade session.
+        // Primed.
         {
             let label = "a confirmed session side, limiter primed";
             let t = T0 + 300_000_000;
@@ -2792,22 +2792,13 @@ mod nh {
             let sessions = tt::trade_session_table(&fx);
             bt16_walker(&w, start, dir, vec![bt16_lead()]);
             bt16_arm(&fx, &w, a(), 0);
-            sessions.seed(&crate::schema::TradeSession {
-                session_id: 700,
-                opener: a(),
-                partner: b(),
-                opener_offer: game_core::trading::TradeSessionOffer {
-                    monster_ids: vec![11],
-                    ..Default::default()
-                },
-                partner_offer: game_core::trading::TradeSessionOffer::default(),
-                opener_confirmed: true,
-                partner_confirmed: false,
-                revision: 0,
-                created_at_ms: T0,
-            });
+            sessions.seed(&locking_session(a(), b(), true, vec![11]));
             assert_primed_trade_refusal_is_uncharged(label, &fx, &w, t, to);
-            assert_eq!(sessions.remove(700), 1, "{label}: the session is closed");
+            assert_eq!(
+                sessions.remove(LOCKING_SESSION),
+                1,
+                "{label}: the session is closed"
+            );
             assert_control_starts(label, &fx, &w, t + 4_000_000, start, dir);
         }
 
@@ -2864,7 +2855,7 @@ mod nh {
     /// refused, routine (at the preflight) or fault, publishes the step with seq 9 in its one
     /// character write, and leaves the private row's seq and its leftover allowance (2) as they
     /// are, the effect taken. Routine: the lead
-    /// in an active offer, a fainted lead, a deletion-gated walker. Fault: a zero-defense lead
+    /// on a confirmed session side, a fainted lead, a deletion-gated walker. Fault: a zero-defense lead
     /// (refused after the battle rows were inserted and undone) and a lead of a species the
     /// content lacks (refused before any insert).
     ///
@@ -2874,25 +2865,28 @@ mod nh {
     fn nh_a_tick_whose_wild_start_is_refused_publishes_the_step_and_leaves_the_allowance() {
         type Refusal = (
             &'static str,
-            for<'a, 'b, 'c> fn(&'a tt::World<'b>, &'c mut Monster),
+            for<'a, 'b, 'c, 'd> fn(&'a Fixture, &'b tt::World<'c>, &'d mut Monster),
         );
         let arms: [Refusal; 5] = [
-            ("routine: the lead in an active offer", |w, _| {
-                w.offers.seed(&tt::offer(1, a(), b(), vec![11]));
-            }),
-            ("routine: a fainted lead", |_, m| {
+            (
+                "routine: the lead on a confirmed session side",
+                |fx, _, _| {
+                    tt::trade_session_table(fx).seed(&locking_session(a(), b(), true, vec![11]));
+                },
+            ),
+            ("routine: a fainted lead", |_, _, m| {
                 m.current_hp = 0;
             }),
-            ("routine: a deletion-gated walker", |w, _| {
+            ("routine: a deletion-gated walker", |_, w, _| {
                 w.accounts.seed(&crate::accounts::requested_deletion(
                     crate::accounts::new_account_row(a(), String::new(), 0),
                     1,
                 ));
             }),
-            ("fault: a zero-defense lead", |_, m| {
+            ("fault: a zero-defense lead", |_, _, m| {
                 m.stat_defense = 0;
             }),
-            ("fault: a lead of a species the content lacks", |_, m| {
+            ("fault: a lead of a species the content lacks", |_, _, m| {
                 m.species_id = 9_999;
             }),
         ];
@@ -2902,7 +2896,7 @@ mod nh {
             let fx = fixture();
             let w = bt16_world(&fx, bt16_always());
             let mut lead = bt16_lead();
-            refuse(&w, &mut lead);
+            refuse(&fx, &w, &mut lead);
             walker_owing(&w, a(), 1, start, Some(dir), 9);
             seed_allowance(&w, 1, 2);
             w.seed_monster(&lead);
@@ -3117,7 +3111,7 @@ mod nh {
     /// its budget row draws that row's `u32` and fires nothing; a character whose countdown is
     /// refused at the preflight, or that fails a guard (a step onto a plain tile, no `player`
     /// row), draws nothing. Over a crowd (a player-less plain walker, a player-less grass walker,
-    /// then `a()`, `b()` whose lead its own offer holds, `d` with no budget row, `tt::c()`, all
+    /// then `a()`, `b()` whose lead its own confirmed session side holds, `d` with no budget row, `tt::c()`, all
     /// stepping onto grass, every other player's row ready to fire) one tick leaves the six battle
     /// tables exactly as direct starts leave them fed from the same stream in that order: two
     /// battles, for `a()` and `tt::c()`, with `b()` refused as routine. A lone walker's tick
@@ -3140,7 +3134,7 @@ mod nh {
         }
 
         /// Entity 51 (no player row) stepping onto a plain tile, entity 52 (no player row)
-        /// stepping onto grass, then `a()`, `b()` (its lead in its own active offer), `d()`
+        /// stepping onto grass, then `a()`, `b()` (its lead on its own confirmed session side), `d()`
         /// (entity 4, no budget row) and `tt::c()` stepping onto grass with a one-monster party
         /// each and the lead's level on their player rows — seeded in that order. `a()`, `b()`
         /// and `tt::c()` hold a budget row ready to fire.
@@ -3165,7 +3159,7 @@ mod nh {
             bt16_arm(fx, w, a(), 0);
             walker_owing(w, b(), 2, grass.0, step(), 9);
             w.seed_monster(&tt::party_monster(b(), (21, 1, 0, 200)));
-            w.offers.seed(&tt::offer(1, b(), tt::c(), vec![21]));
+            tt::trade_session_table(fx).seed(&locking_session(b(), tt::c(), true, vec![21]));
             bt16_arm(fx, w, b(), 0);
             walker_owing(w, d(), 4, grass.0, step(), 9);
             w.seed_monster(&tt::party_monster(d(), (41, 1, 0, 200)));
@@ -6457,7 +6451,7 @@ mod nh {
             "battle",
             "monster",
             "monster_pub",
-            "trade_offer",
+            "trade_session",
             "movement_tick_schedule",
             "last_position",
             "inventory",
@@ -6539,7 +6533,7 @@ mod nh {
                 ("battle", enc(w.battles.rows())),
                 ("monster", enc(w.monsters.rows())),
                 ("monster_pub", enc(w.pubs.rows())),
-                ("trade_offer", enc(w.offers.rows())),
+                ("trade_session", enc(w.sessions.rows())),
                 ("movement_tick_schedule", enc(w.ticks.rows())),
                 ("last_position", enc(saved.rows())),
                 ("inventory", enc(r.inventory.rows())),
@@ -6875,7 +6869,7 @@ mod nh {
             "battle",
             "monster",
             "monster_pub",
-            "trade_offer",
+            "trade_session",
             "movement_tick_schedule",
             "species_row",
             "world_account",
@@ -6935,7 +6929,7 @@ mod nh {
             let mut all = j.w.snapshot();
             all.push(to_vec(&j.w.battles.rows()).expect("rows encode"));
             all.push(to_vec(&j.w.pubs.rows()).expect("rows encode"));
-            all.push(to_vec(&j.w.offers.rows()).expect("rows encode"));
+            all.push(to_vec(&j.w.sessions.rows()).expect("rows encode"));
             all.push(to_vec(&j.w.ticks.rows()).expect("rows encode"));
             all.push(to_vec(&j.accounts.rows()).expect("rows encode"));
             all
@@ -7535,7 +7529,7 @@ mod nh {
             to_vec(&w.battles.rows()).unwrap(),
             to_vec(&w.monsters.rows()).unwrap(),
             to_vec(&w.pubs.rows()).unwrap(),
-            to_vec(&w.offers.rows()).unwrap(),
+            to_vec(&w.sessions.rows()).unwrap(),
             to_vec(&w.ticks.rows()).unwrap(),
         ]
     }
@@ -13661,10 +13655,11 @@ mod nh {
             w: tt::World<'a>,
             budgets: Handle<'a, EncounterBudget>,
             events: Handle<'a, MoveEvent, u32>,
+            sessions: Handle<'a, TradeSession, u64>,
         }
 
         /// The tactical world with zone 0's Grass at `RATE`, the budget table, the published
-        /// move events, and the tick schedule an arrival arms.
+        /// move events, the trade sessions, and the tick schedule an arrival arms.
         fn cd_world(fx: &Fixture) -> Cd<'_> {
             let w = bt16_world(fx, grass_rate(RATE));
             let _ = fx
@@ -13678,7 +13673,13 @@ mod nh {
             let events = fx
                 .table_keyed::<MoveEvent, u32>("move_event", "zone_id", |r| r.zone_id)
                 .writable();
-            Cd { w, budgets, events }
+            let sessions = tt::trade_session_table(fx);
+            Cd {
+                w,
+                budgets,
+                events,
+                sessions,
+            }
         }
 
         /// The lead's level.
@@ -13922,7 +13923,7 @@ mod nh {
                 tt::row_set(&w.gcs.rows()),
                 tt::row_set(&w.monsters.rows()),
                 tt::row_set(&w.pubs.rows()),
-                tt::row_set(&w.offers.rows()),
+                tt::row_set(&cd.sessions.rows()),
                 tt::row_set(&w.accounts.rows()),
                 tt::row_set(&w.players.rows()),
                 tt::row_set(&w.characters.rows()),
@@ -14190,7 +14191,7 @@ mod nh {
         enum Blocker {
             /// The only party monster has fainted.
             Fainted,
-            /// The only party monster is held by the walker's open offer.
+            /// The only party monster is held by the walker's confirmed session side.
             Trade,
             /// The walker's account has a deletion request.
             Gated,
@@ -14205,7 +14206,9 @@ mod nh {
                     assert_eq!(cd.w.pubs.remove(LEAD), 1, "with its public row");
                 }
                 Blocker::Fainted => change_lead(cd, |m| m.current_hp = 0),
-                Blocker::Trade => cd.w.offers.seed(&tt::offer(1, a(), b(), vec![LEAD])),
+                Blocker::Trade => cd
+                    .sessions
+                    .seed(&locking_session(a(), b(), true, vec![LEAD])),
                 Blocker::Gated => cd.w.accounts.seed(&crate::accounts::requested_deletion(
                     crate::accounts::new_account_row(a(), String::new(), 0),
                     1,
@@ -14217,7 +14220,11 @@ mod nh {
             match blocker {
                 Blocker::NoParty => cd.w.seed_monster(&bt16_lead()),
                 Blocker::Fainted => change_lead(cd, |m| m.current_hp = m.stat_hp),
-                Blocker::Trade => assert_eq!(cd.w.offers.remove(1), 1, "the offer is withdrawn"),
+                Blocker::Trade => assert_eq!(
+                    cd.sessions.remove(LOCKING_SESSION),
+                    1,
+                    "the session is closed"
+                ),
                 Blocker::Gated => assert_eq!(
                     cd.w.accounts.remove(a()),
                     1,
@@ -14333,8 +14340,8 @@ mod nh {
             );
         }
 
-        /// A party monster held by an open offer: each grass step is paid down to 0 and the walker
-        /// is disarmed, with no battle, no log line and no other row changed.
+        /// A party monster held by a confirmed session side: each grass step is paid down to 0 and the
+        /// walker is disarmed, with no battle, no log line and no other row changed.
         #[test]
         fn a_trade_held_party_pays_its_grass_steps_and_starts_and_logs_nothing_wr261204_l2() {
             log::set_logger(&MV_LOGS).expect("no logger installed in this test process (nextest)");

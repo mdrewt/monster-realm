@@ -2444,9 +2444,8 @@ describe('rowConvert m17.5f: narrowTag — never throws for any input (T4-3)', (
 // ---------------------------------------------------------------------------
 describe('rowConvert ts-4.4: no trade_offer converter and no TradeStatus boundary read (T4-5)', () => {
   it('ts-4.4 rowConvert exports no tradeOfferRowToStore, HANDLED_ENUM_VARIANTS has no TradeStatus key, and the session converter is exported', () => {
-    // `TradeStatus` is still generated in module_bindings/types.ts (the drained `trade_offer`
-    // table keeps its column), but no converter reads a `trade_offer` row, so it is not a
-    // row-read boundary enum and the registry must not list it.
+    // The module declares no `trade_offer` table, so the bindings generate no `TradeStatus` and
+    // no converter reads one: the registry must not list it.
     // WRONG IMPL KILLED: the converter left exported "because nothing calls it" (a dead path
     // that still ships and still compiles a trade_offer row into store shape); the TradeStatus
     // registry entry kept (the eval keeps checking an enum no boundary reads); the session
@@ -2491,8 +2490,6 @@ describe('rowConvert ts-4.4: no trade_offer converter and no TradeStatus boundar
 //     EventPayload   — battleEventRowToStore: row.payload.tag (the 17 event kinds)
 //
 //   Excluded (write-direction or non-.tag reads):
-//     TradeStatus    — generated for the drained `trade_offer` table; no converter reads a
-//                      trade_offer row, so no boundary reads its tag (ts-4.4)
 //     StatKind       — itemRowToStore reads row.trainStat?.tag (a write-direction
 //                      enum; the store field trainStat is string|null, not StatKind)
 //                      INCLUDED only as a boundary read — verify actual read sites
@@ -4127,11 +4124,17 @@ describe('rowConvert: HANDLED_ENUM_VARIANTS mirrors the generated binding enums'
     expect(generatedVariants('NoSuchEnum')).toBeUndefined();
   });
 
-  it('ts-4.4 TradeStatus is a generated binding enum with no registry entry: no row converter reads a trade_offer row', () => {
-    // WRONG IMPL KILLED: a TradeStatus registry entry kept in step with the binding (the
-    // per-key mirror above would pass it, so only this leg catches it). The generated-side
-    // leg keeps the case non-vacuous: the enum is still declared in module_bindings/types.ts.
-    expect(generatedVariants('TradeStatus')).toEqual(['Pending', 'ConfirmedByCounterparty']);
+  it('ts-4.4 the bindings generate no TradeStatus enum and no TradeOffer row type, and the registry has no TradeStatus entry', () => {
+    // WRONG IMPL KILLED: bindings generated from a module that still declares `trade_offer`; a
+    // TradeStatus registry entry. The challenge enum and the session row are the controls: the
+    // same two reads find a type the bindings do generate.
+    expect(generatedVariants('ChallengeStatus')).toEqual([
+      ...HANDLED_ENUM_VARIANTS.ChallengeStatus,
+    ]);
+    expect(generatedVariants('TradeStatus')).toBeUndefined();
+    expect(Object.keys(GeneratedTypes)).toContain('TradeSession');
+    expect(Object.keys(GeneratedTypes)).not.toContain('TradeStatus');
+    expect(Object.keys(GeneratedTypes)).not.toContain('TradeOffer');
     expect(Object.hasOwn(HANDLED_ENUM_VARIANTS, 'TradeStatus')).toBe(false);
     expect(Object.keys(HANDLED_ENUM_VARIANTS)).not.toContain('TradeStatus');
   });

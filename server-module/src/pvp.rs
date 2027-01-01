@@ -106,7 +106,7 @@ fn ranked_account_gate(
 // ===========================================================================
 
 // ===========================================================================
-// Challenge TTL reaper — clone of the trade_offer_reaper
+// Challenge TTL reaper
 // ===========================================================================
 
 // Scheduled table colocated with its reducer.
@@ -126,8 +126,7 @@ pub struct BattleChallengeReaperSchedule {
 ///
 /// The deadline is computed FROM THE MS-FLOORED `created_at_ms` (not raw micros) —
 /// kills the ms-truncation edge where the schedule could fire fractionally before
-/// `is_challenge_stale`'s ms clock reaches the TTL boundary. This is a clone of
-/// trading.rs `schedule_trade_reaper`.
+/// `is_challenge_stale`'s ms clock reaches the TTL boundary.
 fn schedule_challenge_reaper(ctx: &ReducerContext, challenge_id: u64, created_at_ms: i64) {
     let deadline_micros = created_at_ms
         .saturating_mul(1_000)
@@ -145,7 +144,7 @@ fn schedule_challenge_reaper(ctx: &ReducerContext, challenge_id: u64, created_at
 
 /// Disarm the reaper schedule(s) for `challenge_id`. Called at every
 /// challenge-deletion site so no orphaned schedule row survives its challenge.
-/// Collect-before-delete (mirrors `disarm_trade_reaper`): gather
+/// Collect-before-delete: gather
 /// the scheduled_ids via the challenge_id btree filter first, then delete each
 /// via the primary key.
 fn disarm_challenge_reaper(ctx: &ReducerContext, challenge_id: u64) {
@@ -777,8 +776,7 @@ pub fn accept_challenge(
         e
     })?;
 
-    // Guard 7: consume the challenge row (Accepted challenges are GC'd immediately —
-    // mirrors terminal trade_offer deletion in trading.rs).
+    // Guard 7: consume the challenge row (Accepted challenges are GC'd immediately).
     ctx.db
         .battle_challenge()
         .challenge_id()

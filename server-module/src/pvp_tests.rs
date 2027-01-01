@@ -480,9 +480,6 @@ fn pv_world(fx: &PvFixture, content: bool) -> PvWorld<'_> {
     let _ = fx
         .table_keyed::<crate::schema::TypeRelationRow, u64>("type_relation_row", "id", |r| r.id)
         .scannable();
-    let _ = fx.table::<crate::schema::TradeOffer>("trade_offer", "initiator", |r| r.initiator);
-    let _ =
-        fx.table::<crate::schema::TradeOffer>("trade_offer", "counterparty", |r| r.counterparty);
     let species = fx.table_keyed::<SpeciesRow, u32>("species_row", "id", |r| r.id);
     let skills = fx
         .table_keyed::<SkillRow, u32>("skill_row", "id", |r| r.id)

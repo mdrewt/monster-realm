@@ -1377,8 +1377,6 @@ unsafe extern "C" {
     fn register_table_heal_location_row();
     #[link_name = "__preinit__20_register_describer_heal_cooldown"]
     fn register_table_heal_cooldown();
-    #[link_name = "__preinit__20_register_describer_trade_offer"]
-    fn register_table_trade_offer();
     #[link_name = "__preinit__20_register_describer_player_wallet"]
     fn register_table_player_wallet();
     #[link_name = "__preinit__20_register_describer_account"]
@@ -1391,8 +1389,6 @@ unsafe extern "C" {
     fn register_table_leaderboard_top();
     #[link_name = "__preinit__20_register_describer_battle_challenge"]
     fn register_table_battle_challenge();
-    #[link_name = "__preinit__20_register_describer_trade_offer_reaper_schedule"]
-    fn register_table_trade_offer_reaper_schedule();
     #[link_name = "__preinit__20_register_describer_export_bundle"]
     fn register_table_export_bundle();
     #[link_name = "__preinit__20_register_describer_account_deletion_reaper_schedule"]
@@ -1475,7 +1471,7 @@ unsafe extern "C" {
 
 /// Every table describer, in `evals/baselines/table-schemas.json` order (the
 /// order is immaterial to the module def; it is a set).
-const TABLE_DESCRIBERS: [unsafe extern "C" fn(); 75] = [
+const TABLE_DESCRIBERS: [unsafe extern "C" fn(); 73] = [
     register_table_guest_claim_reaper_schedule,
     register_table_movement_tick_schedule,
     register_table_mr_heartbeat_schedule,
@@ -1509,14 +1505,12 @@ const TABLE_DESCRIBERS: [unsafe extern "C" fn(); 75] = [
     register_table_player_conversation,
     register_table_heal_location_row,
     register_table_heal_cooldown,
-    register_table_trade_offer,
     register_table_player_wallet,
     register_table_account,
     register_table_guest_claim,
     register_table_profile,
     register_table_leaderboard_top,
     register_table_battle_challenge,
-    register_table_trade_offer_reaper_schedule,
     register_table_export_bundle,
     register_table_account_deletion_reaper_schedule,
     register_table_export_bundle_reaper_schedule,
