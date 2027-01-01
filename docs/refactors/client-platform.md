@@ -75,7 +75,7 @@ owns it.
 | `client/src/main.ts` | `main` | `requestAnimationFrame` | frame clock |
 | `client/src/main.ts` | module scope | `window.` (`__game`, `__mrTrade`, `__mrPvp`, `__mrTactics` under `import.meta.env` `DEV`; `__mrBuild`) | debug hooks |
 | `client/src/net/connection.ts` | `connect` (`build`) | the SDK's WebSocket, opened by `DbConnection.builder().withUri(…)` to the target's address | network and page policy |
-| `client/src/observability/telemetry.ts` | `loadOtelSdk` | the metrics exporter's HTTP request to the build's endpoint, made only toward an `official` or `test` target | network and page policy |
+| `client/src/observability/telemetry.ts` | `loadOtelSdk` | the metrics exporter's HTTP request to the build's endpoint, made toward an `official` or `test` target, and toward a `local` world whose player turned telemetry on | network and page policy |
 | `client/src/render/world.ts` | `WorldRenderer` | Pixi's `Assets.load` of the art atlases, from the page's own origin | network and page policy |
 | `client/src/shell/config.ts` | module scope (`STEP_MS`, `PROTOCOL_VERSION`) | the wasm package, compiled when the module is imported | network and page policy |
 | `client/src/render/world.ts` | `WorldRenderer` (`init`) | the GPU context Pixi's `Application.init` creates on its canvas, and its `webglcontextrestored` event | rendering |
@@ -140,7 +140,7 @@ client code reaches the others.
 - **This plan adds one port: `platform/handoff.ts`**, for what the client hands to the
   host's operating system. `openExternal(url)` opens an address outside the game; `saveFile`
   writes a file the client generated. A second host needs both: the desktop shell as specified
-  refuses `window.open` (the Electron shell slice of M-local-play), and a blob download is not
+  refuses `window.open` (the Electron shell, `desktop/electron`), and a blob download is not
   known to work in every webview.
 - **Every other concern keeps its owner.** Ten structural types exist and each is satisfied by
   the real global and by a small fake: `TokenStorageHost`, `ClaimCodeHost`, `OidcHost`,

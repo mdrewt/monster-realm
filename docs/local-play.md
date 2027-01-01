@@ -3174,9 +3174,9 @@ bind flow, the rest of the shell and gate halves and the run over two real hosts
 built: its features, constants, check, artefact
 section and recipe (`server-module/Cargo.toml`, `server-module/src/accounts.rs`, `justfile`), and
 a default feature list that holds nothing. Work is named by its id in the
-harness specs `M-local-play.spec.md` (lpw-9: the open or password rule; lpw-11 to lpw-14: the
+harness's milestones: M-local-play, closed (lpw-9: the open or password rule; lpw-11 to lpw-14: the
 desktop shell, its host gate and opening a world to friends; lpw-15: binding, ownership and the
-allowlist; lpw-18: the certificate and the pin) and `M-account-service.spec.md` (acs-3: the
+allowlist; lpw-18: the certificate and the pin), and `M-account-service.spec.md` (acs-3: the
 attestation route; acs-6: trusted issuers by build, and entitlement), and a test by the criterion
 it proves.
 
@@ -4419,7 +4419,9 @@ about 4 packets a second).
   worlds no account token, so a client built to that plan does not cause it; anyone who can reach
   a friends server's port can.
 - _A module that asks._ Procedures may make outbound HTTP requests unless the host's `config.toml`
-  sets `[module-http] enabled = false`. This module defines no procedure.
+  sets `[module-http] enabled = false`. This module defines four, the account checks
+  (`server-module/src/account_checks.rs`), and on a build that names no account service each answers
+  before it asks anything.
 - _The command-line tool_, which is a different program from the host and was kept out of the
   namespace. It was not observed.
 
@@ -4460,7 +4462,8 @@ The app's session checks in none (`setSpellCheckerLanguages([])` in `desktop/ele
 as in the run above; `--disable-component-update`, `--disable-background-networking` and switching
 the spell checker off without clearing its languages each left the lookups in place.
 
-Not covered: the app on Windows and macOS, where Chromium's start differs (macOS spell-checks
+Not covered: the standalone server command's own outbound traffic (its gate, its certificate orders and
+its account checks); the app on Windows and macOS, where Chromium's start differs (macOS spell-checks
 through the system); the app with Chromium's sandbox on, as it runs in play; a packaged app and one
 started from Steam; the Steam binding; a network that answers, where a lookup that succeeds can lead
 to requests this one could not show; a window longer than 65 minutes; a link the player opens in
