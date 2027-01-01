@@ -1320,7 +1320,7 @@ fn ts2_shared_world<'a>(fx: &'a Fixture) -> (DwWorld<'a>, Ts2Sessions<'a>) {
     (w, s)
 }
 
-/// `set_nickname` refuses, with the legacy message, a monster on its owner's CONFIRMED
+/// `set_nickname` refuses, with the trade-lock message, a monster on its owner's CONFIRMED
 /// session side (as opener and as partner) and writes nothing; it renames a monster on an
 /// UNCONFIRMED side (as opener and as partner, each beside a confirmed other side), and
 /// the rename deletes no session.
@@ -1351,7 +1351,7 @@ fn ts2_lock_at_confirm_set_nickname_refuses_a_confirmed_side_and_admits_an_uncon
             got,
             Err(TS2_LOCKED.to_string()),
             "monster {id} is on its owner's CONFIRMED {role} side, so a rename must be refused \
-             with exactly the legacy trade-lock message; it returned {got:?}."
+             with exactly the trade-lock message; it returned {got:?}."
         );
         assert_eq!(
             w.row(id).map(|m| m.nickname),

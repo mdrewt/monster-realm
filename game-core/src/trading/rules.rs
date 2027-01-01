@@ -791,7 +791,7 @@ mod tests {
         assert!(
             result.is_err(),
             "duplicate item_id within one offer side must be rejected — \
-             current code accepts it, allowing escrow-qty bypass at confirm time"
+             accepting it would let the side consume more of the item than one line holds"
         );
     }
 

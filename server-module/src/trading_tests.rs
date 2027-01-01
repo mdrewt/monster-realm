@@ -268,7 +268,7 @@ fn rb47_seed_deleting_stranger(
 }
 
 /// the stamp-aware refusal is the terminal marker OR
-/// (the para-4.7 gate AND an offer that does not predate the request).
+/// (the para-4.7 gate AND a commitment that does not predate the request).
 ///
 /// Five account shapes crossed with six stamps, including two NEGATIVE ones and
 /// both `i64` extremes. The request stamp is deliberately non-zero (see
@@ -290,7 +290,7 @@ fn rb47_seed_deleting_stranger(
 ///     strict-greater-than flip.
 ///   * The legal terminal row at EVERY stamp, including stamps older than its
 ///     own request: true. That is D1's LEADING clause, and dropping it leaves an
-///     already-erased account able to accept old offers.
+///     already-erased account able to confirm old sessions.
 ///   * Both ILLEGAL shapes (Active plus marker, PendingDeletion with no stamp)
 ///     at every stamp: true. `account_state_is_legal` is only debug_asserted, so
 ///     the shipped wasm can hold them, and every marker call site in
@@ -548,7 +548,7 @@ fn rb47_ctx_predicate_answers_from_the_callers_row() {
     );
 }
 
-/// the wrapper refuses ONLY offers created at or
+/// the wrapper refuses ONLY commitments opened at or
 /// after the caller's own deletion request.
 ///
 /// The behavioural centrepiece. Five caller states crossed with three offsets

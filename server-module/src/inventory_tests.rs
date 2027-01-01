@@ -124,8 +124,8 @@ fn rb41_has_items_tracks_real_inventory_rows() {
 /// first grant, merge, zero-qty, a second item, a second owner. The buy path is
 /// `economy_tests`
 /// `nh_buy_success_spends_wallet_and_grants_one_stack`; the trade path is the
-/// one-row-per-pair assertion in `trading_tests`
-/// `nh_trade_confirm_swaps_every_asset_and_conserves_every_total`. The dialogue
+/// one-row-per-pair assertion in `trading_session_tests`
+/// `ts0a_apply_swap_item_debits_land_before_credits`. The dialogue
 /// GrantItem and quest reward-item paths carry no shipped content (no GrantItem
 /// effect, `reward.items` empty), so they are covered only through `grant_item`.
 ///

@@ -2228,7 +2228,7 @@ fn ts0b_boxed_monster(monster_id: u64, owner: spacetimedb::Identity) -> crate::s
 /// index and no `character` row. Positive control after the move: a direct
 /// `escrowed_monster_ids_of` call makes both role-index names appear in the recorder.
 #[test]
-fn enqueue_move_without_a_party_reads_no_trade_offer_index_wr261204_x3() {
+fn enqueue_move_without_a_party_reads_no_trade_session_index_wr261204_x3() {
     use crate::movement::enqueue_move;
     use game_core::{Direction, MoveInput, TilePos};
 

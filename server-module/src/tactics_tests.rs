@@ -2425,8 +2425,8 @@ fn start_refuses_bad_packs_busy_or_unfit_parties_and_writes_nothing_bt8_2() {
 /// refuses first on a pack of one) can mask the START-time escrow guard of `start_wild_tactical`:
 /// each of the trio's monsters (first, middle, last) on the walker's confirmed side of a session
 /// the walker opened — and the middle one on the walker's confirmed side as the PARTNER of a third
-/// player's session — is refused "monster is in an active trade" with nothing written. (The pack-1
-/// "party monster in a trade" arm of
+/// player's session — is refused "monster is in an active trade" with nothing written. (The
+/// pack-of-one "party monster in a trade" arm of
 /// `start_refuses_bad_packs_busy_or_unfit_parties_and_writes_nothing_bt8_2` is shadowed by the
 /// auto-deploy guard.)
 ///

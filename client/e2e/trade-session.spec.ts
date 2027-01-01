@@ -51,7 +51,7 @@ import {
 //   - set_party_slot(id, 255) (to Storage) is legal, outside an ongoing battle, for any owned
 //     monster (check_party_slot: the box is always legal; no trade guard), and its write seam
 //     (`update_monster_synced` → `cancel_sessions_listing`) deletes every session listing the
-//     monster once it is no longer in the party (the auto-cancel, ts-3.6).
+//     monster as soon as it leaves the party (the auto-cancel).
 //
 // A FRESH IDENTITY HOLDS THE STARTER KIT (the first join_game grants a starter monster, a wallet
 // of 200, Lure Berry x2 and Antidote x1). So each editor's own coins row reads a balance of 200, A

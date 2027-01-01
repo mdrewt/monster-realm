@@ -4584,7 +4584,9 @@ fn rb72_resolve_all_live_interactions_leaves_presence_rows() {
 ///     one millisecond earlier must NOT be (that is PRV1-10, and a blanket sweep
 ///     that ignores the stamp is the break this slice exists to avoid).
 ///   * `[rb83/table-order]` — the full vector, in input order.
-///   * `[rb83/table-empty]` — a planner handed no sessions must return no ids.
+///   * `[rb83/table-empty]` — a planner handed no sessions must return no ids. That
+///     an empty id list then deletes nothing is held by
+///     `declining_no_session_deletes_no_session_snapshot_or_schedule_row_lpw51_3`.
 ///   * `[rb83/table-fail-closed]` — the illegal stamp-less `PendingDeletion`
 ///     shape and the terminal shape refuse at EVERY stamp, `i64::MIN` included,
 ///     so every incoming session is swept. `None => false` admits everything for
@@ -4678,7 +4680,9 @@ fn rb83_plan_declines_at_cancel_truth_table() {
         "[rb83/table-empty] the planner must return NO ids when handed no sessions, whatever the \
          row's state. A planner that fabricates an id from the row (its own identity read as a \
          number, a sentinel, a default) hands `decline_sessions` a session_id nobody opened, and \
-         the delete that follows could end a stranger's session."
+         the delete that follows could end a stranger's session. That an empty id list deletes \
+         nothing is held by \
+         `declining_no_session_deletes_no_session_snapshot_or_schedule_row_lpw51_3`."
     );
 
     // --- the fail-closed shapes ----------------------------------------------
@@ -10755,7 +10759,7 @@ mod acct_nh {
             bait_item_id: 0,
             success: true,
         });
-        // A challenge in each role, one of them no longer pending.
+        // A challenge in each role, only one of them pending.
         w.challenge.seed(&challenge_row(
             1000 + k,
             who,
@@ -14291,6 +14295,31 @@ mod acct_nh {
             encs(&[active]),
             "the cancel restores Active"
         );
+    }
+
+    /// `decline_sessions` deletes exactly the sessions it is handed: an empty id list leaves
+    /// every session, snapshot and schedule row byte-identical, and one id takes that
+    /// session's three rows and no others.
+    ///
+    /// kills: an empty list read as "every session"; a decline that ignores its ids.
+    #[test]
+    fn declining_no_session_deletes_no_session_snapshot_or_schedule_row_lpw51_3() {
+        let fx = fixture();
+        let w = world(&fx);
+        let (a, b, c) = (id(0xA6), id(0xA7), id(0xA8));
+        let first = session_row(7111, b, a, T0);
+        let second = session_row(7112, c, a, T0 + 1);
+        for s in [&first, &second] {
+            seed_session(&w, s);
+        }
+
+        fx.run_as(a, |ctx| crate::trading_session::decline_sessions(ctx, &[]));
+        assert_sessions_exactly(&w, &[&first, &second], "decline-none");
+
+        fx.run_as(a, |ctx| {
+            crate::trading_session::decline_sessions(ctx, &[first.session_id]);
+        });
+        assert_sessions_exactly(&w, &[&second], "decline-one");
     }
 
     /// The deletion reaper's cascade erases every session naming the
