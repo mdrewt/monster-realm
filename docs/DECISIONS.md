@@ -172,9 +172,10 @@ wild encounters is a field of that row, and RON must spell it for every skill, s
 table. Battle maps and the tactical tuning stay registries of their own. No content table has a
 column for a tactical field. One `game-core` gate checks tactical content: CI runs it as ordinary
 tests and the content sync runs it before any write. This is the target. A skill's tier and geometry
-are part of its row; the code still holds three registries of tactical fields keyed by another row's
-id (species, items and zones), and `docs/refactors/tactics-content.md` gives each field's home and
-lists the slices that move each registry, in order.
+and a species' battler levers and kit are part of their rows; the code still holds two registries of
+tactical fields keyed by another row's id (items and zones), and
+`docs/refactors/tactics-content.md` gives each field's home and lists the slices that move each
+registry, in order.
 
 **Why.** A skill's power and its reach are one balance decision, and the engine reads them together.
 Kept as two entries that must agree by id, they let an author change one and forget the other, and

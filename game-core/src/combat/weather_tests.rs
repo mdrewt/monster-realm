@@ -381,7 +381,8 @@ pub mod recruit_and_ordering {
         // cannot be confused with the weather guard.
         let species_ron = r#"[
         (id: 1, name: "A", base_stats: (hp:45,attack:49,defense:49,speed:65,sp_attack:65,sp_defense:45),
-         affinity: Fire, learnable_skill_ids: [1])
+         affinity: Fire, learnable_skill_ids: [1],
+         tactics: (movement: Walk, role: Striker, stance: Aggressive, kit: (1, 2), signature: None, footprint: 1))
     ]"#;
         let species = parse_species_parts(&[("inline", species_ron)]).expect("species parse");
         let type_chart = parse_type_chart("[]").expect("type chart parse");

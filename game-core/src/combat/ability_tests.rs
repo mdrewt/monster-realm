@@ -297,8 +297,8 @@ pub mod passive_system {
 
     #[test]
     fn ears_19_species_ability_field_defaults_to_none() {
-        // This mirrors what the existing species RON files look like — they do NOT
-        // have an `ability` field. The #[serde(default)] attr must make this parse.
+        // The row has every required field, `tactics` included, and NO `ability` field.
+        // The #[serde(default)] attr on `ability` must make this parse.
         let ron_str = r#"[
     (
         id: 1,
@@ -306,6 +306,7 @@ pub mod passive_system {
         base_stats: (hp: 45, attack: 49, defense: 49, speed: 65, sp_attack: 65, sp_defense: 45),
         affinity: Fire,
         learnable_skill_ids: [1, 2],
+        tactics: (movement: Walk, role: Striker, stance: Aggressive, kit: (1, 2), signature: None, footprint: 1),
     ),
 ]"#;
 

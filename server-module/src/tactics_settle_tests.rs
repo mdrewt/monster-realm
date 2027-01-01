@@ -39,14 +39,14 @@ use crate::tactics::tactics_tests::{
 use crate::tactics::{BattleGcSched, TacticalAdvanceSched, TacticalDeadlineSched};
 use game_core::currency::essence_battle_reward;
 use game_core::tactics::{
-    build_kits, deploy_unit, load_tactics_species, load_tactics_tuning, on_unit_defeated, pay,
-    payload_of, recruit_odds, resolve_attack, run_upkeep, splitmix64, turn_start, AutoPassEvent,
-    Award, AwardsEvent, BattleEndEvent, BattleKind, BattleStartedEvent, Cell, Credit, EndHow,
-    EventPayload, ExecutedEvent, HaltKind, HitEffectiveness, ItemUsedEvent, KoEvent, Ledger,
-    MissedEvent, MoveClass, Payout, Phase, PlanHaltedEvent, QueuedAction, RecruitAction,
-    RecruitResultEvent, Side, SkillTactics, SpeciesTactics, StatusChange, StatusEvent, StepResult,
-    SurgeEvent, TacticalEvent, TacticalState, TacticalUnit, TargetHit, TurnEndedEvent, TurnState,
-    UnitKit, UnitState,
+    build_kits, deploy_unit, load_tactics_tuning, on_unit_defeated, pay, payload_of, recruit_odds,
+    resolve_attack, run_upkeep, splitmix64, turn_start, AutoPassEvent, Award, AwardsEvent,
+    BattleEndEvent, BattleKind, BattleStartedEvent, Cell, Credit, EndHow, EventPayload,
+    ExecutedEvent, HaltKind, HitEffectiveness, ItemUsedEvent, KoEvent, Ledger, MissedEvent,
+    MoveClass, Payout, Phase, PlanHaltedEvent, QueuedAction, RecruitAction, RecruitResultEvent,
+    Side, SkillTactics, SpeciesTactics, StatusChange, StatusEvent, StepResult, SurgeEvent,
+    TacticalEvent, TacticalState, TacticalUnit, TargetHit, TurnEndedEvent, TurnState, UnitKit,
+    UnitState,
 };
 use game_core::{
     apply_xp_gain, base_stat_total, battle_currency_reward, battle_xp_reward, Affinity,
@@ -187,7 +187,6 @@ fn content_kits() -> Vec<SpeciesTactics> {
     build_kits(
         &game_core::load_species().expect("species content loads"),
         &game_core::load_skills().expect("skill content loads"),
-        &load_tactics_species().expect("tactics species content loads"),
     )
     .expect("the shipped kits join")
 }

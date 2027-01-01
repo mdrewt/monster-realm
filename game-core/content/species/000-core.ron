@@ -1,4 +1,13 @@
 // Species registry — DATA, not code. Stable `id`s are APPEND-ONLY.
+// `tactics` is a species' battler levers and two-skill kit (design 4.1), and every row spells
+// it: the movement class, the role, the stance and the kit, a fixed-size pair (Light, Heavy)
+// that RON writes as a tuple. signature and footprint are dormant in P1 (None / 1).
+//
+// PROVISIONAL KITS: species id=2, id=6, id=7, id=8, id=9, id=20, id=21, id=22,
+// id=23 and id=30 cannot form a Light + Heavy kit from their learnable skills
+// yet (only Lights and weather setters are learnable, and no Water, Dark,
+// Earth or Wind Heavy exists). Their kits borrow an existing Heavy until the
+// skill registry gains one they can learn; a test pins this exact set.
 [
     (
         id: 1,
@@ -7,6 +16,7 @@
         affinity: Fire,
         learnable_skill_ids: [1, 2],
         ability: Some(1), // Flame Body (id=1): immune to Burn
+        tactics: (movement: Walk, role: Striker, stance: Aggressive, kit: (1, 2), signature: None, footprint: 1),
     ),
     (
         id: 2,
@@ -14,6 +24,7 @@
         base_stats: (hp: 44, attack: 48, defense: 65, speed: 43, sp_attack: 64, sp_defense: 64),
         affinity: Water,
         learnable_skill_ids: [3, 4],
+        tactics: (movement: Swim, role: Guardian, stance: Territorial, kit: (3, 6), signature: None, footprint: 1),
     ),
     (
         id: 3,
@@ -22,5 +33,6 @@
         affinity: Plant,
         learnable_skill_ids: [5, 6],
         ability: Some(3), // Regeneration (id=3): heals 1/4 max HP on entry
+        tactics: (movement: Walk, role: Artillery, stance: Skittish, kit: (5, 6), signature: None, footprint: 1),
     ),
 ]

@@ -12,6 +12,8 @@
 // Every id here must be some evolution's `to_species` exactly once — nothing in
 // the Rust validators catches an ORPHAN derived form (they walk *from*
 // evolutions, never *to* this file), so keep it true by hand.
+// PROVISIONAL KITS: id=22 and id=23 borrow a Heavy that is not among their learnable skills (the
+// note in 000-core.ron).
 [
     // Venumbra (Dark, status) — the fastest form in the roster at speed 100
     // (Pyroleo 90), which is the whole point of the line: it applies status
@@ -23,6 +25,7 @@
         affinity: Dark,
         learnable_skill_ids: [11, 9],
         tier: 1,
+        tactics: (movement: Nimble, role: Striker, stance: Aggressive, kit: (11, 2), signature: None, footprint: 1),
     ),
     // Tempestrix (Wind, support) — the roster's first true wall: hp 92 exceeds
     // Embersworn's 80 and sp_defense 96 exceeds Steamveil's 80. Ability 3
@@ -38,5 +41,6 @@
         learnable_skill_ids: [10, 7, 3],
         ability: Some(3), // Regeneration (id=3): heals 1/4 max HP on entry
         tier: 1,
+        tactics: (movement: Fly, role: Artillery, stance: Skittish, kit: (3, 6), signature: None, footprint: 1),
     ),
 ]

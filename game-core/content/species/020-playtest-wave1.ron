@@ -29,6 +29,8 @@
 //
 // Species 9 and 10 are evolution-only DERIVED forms and MUST NEVER appear in an
 // encounter table (validate_evolution_fusion step 6 enforces it).
+// PROVISIONAL KITS: id=7, id=8 and id=9 borrow a Heavy that is not among their learnable skills
+// (the note in 000-core.ron).
 [
     (
         id: 7,
@@ -38,6 +40,7 @@
         // Sandblast first: the AI scores power x effectiveness x stab, so 35x10x3
         // beats Ember's 40x10x2 on a neutral matchup while Ember covers Plant.
         learnable_skill_ids: [9, 1],
+        tactics: (movement: Walk, role: Guardian, stance: Territorial, kit: (1, 2), signature: None, footprint: 1),
     ),
     (
         id: 8,
@@ -51,6 +54,7 @@
         // Sting and the poison lands. Both halves matter.
         learnable_skill_ids: [11, 4],
         ability: Some(2), // Vital Spirit (id=2): immune to Sleep
+        tactics: (movement: Nimble, role: Skirmisher, stance: Skittish, kit: (11, 2), signature: None, footprint: 1),
     ),
     (
         id: 9,
@@ -62,6 +66,7 @@
         learnable_skill_ids: [9, 5],
         ability: Some(3), // Regeneration (id=3): heals 1/4 max HP on entry
         tier: 1,
+        tactics: (movement: Walk, role: Guardian, stance: Territorial, kit: (5, 6), signature: None, footprint: 1),
     ),
     (
         id: 10,
@@ -72,5 +77,6 @@
         learnable_skill_ids: [11, 2],
         ability: Some(2), // Vital Spirit (id=2): immune to Sleep
         tier: 1,
+        tactics: (movement: Nimble, role: Skirmisher, stance: Aggressive, kit: (11, 2), signature: None, footprint: 1),
     ),
 ]

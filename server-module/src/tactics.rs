@@ -31,9 +31,7 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use crate::battle::{lead_party, write_back_party_hp, NO_CONSCIOUS_MONSTER_REASON};
-use crate::content_cache::{
-    cached_battle_maps, cached_tactics_items, cached_tactics_species, cached_tactics_zones,
-};
+use crate::content_cache::{cached_battle_maps, cached_tactics_items, cached_tactics_zones};
 use crate::guards::{
     check_monster_in_party, check_party_size, escrowed_item_qty_of, is_in_ongoing_battle,
     json_escape, log_reject, reject_if_monster_locked, require_subject_not_deleting,
@@ -251,7 +249,6 @@ fn load_content() -> Result<TacticsContent, String> {
         skills: &skills,
         items: &items,
         zones: &zones,
-        tactics_species: cached_tactics_species()?,
         tactics_items: cached_tactics_items()?,
         tactics_zones,
         battle_maps: maps,

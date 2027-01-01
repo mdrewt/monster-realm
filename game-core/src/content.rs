@@ -8,7 +8,7 @@ use serde::Deserialize;
 use crate::combat::ability::{AbilityEffect, StatusKind};
 use crate::combat::weather::WeatherKind;
 use crate::monster::types::{Affinity, Level, StatBlock, StatKind, EV_PER_STAT_CAP};
-use crate::tactics::TacticsSkillDef;
+use crate::tactics::{TacticsSkillDef, TacticsSpeciesDef};
 use crate::taming::types::EncounterTable;
 use crate::types::EncounterKind;
 use crate::types::TilePos;
@@ -83,7 +83,8 @@ pub fn load_zone_maps() -> Result<Vec<ZoneMapDef>, String> {
 // M6a content types — species, skills, type chart, items
 // ===========================================================================
 
-/// A monster species definition — base stats, affinity, learnable skills.
+/// A monster species definition — base stats, affinity, learnable skills, and the tactical
+/// battler levers and kit.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Species {
     pub id: u32,
@@ -102,6 +103,8 @@ pub struct Species {
     /// can therefore ONLY come from explicit content authoring.
     #[serde(default)]
     pub tier: u8,
+    /// The battler levers and the two-skill kit. RON must spell it.
+    pub tactics: TacticsSpeciesDef,
 }
 
 // ===========================================================================
@@ -2110,6 +2113,18 @@ mod tests {
             validate_content(&species, &skills, &chart, &items).is_err(),
             "should reject duplicate species ids"
         );
+
+        // Rows that differ in their `tactics` block still share the id.
+        let mut second = fixture_species(1, vec![1]);
+        second.tactics.movement = crate::tactics::MoveClass::Fly;
+        second.tactics.kit = [3, 4];
+        let mut differing = [fixture_species(1, vec![1]), second];
+        let err = validate_content(&differing, &skills, &[], &[])
+            .expect_err("should reject one id with two tactics blocks");
+        assert!(err.contains("duplicate species id 1"), "got: {err}");
+
+        differing[1].id = 2;
+        assert_eq!(validate_content(&differing, &skills, &[], &[]), Ok(()));
     }
 
     /// Two skill rows with one id are refused, and the same rows with two ids are accepted.
@@ -2437,6 +2452,107 @@ mod tests {
         );
     }
 
+    /// The six keys of a species row's `tactics` block, each with a valid `key: value` text.
+    const SPECIES_TACTICS_KEYS: [(&str, &str); 6] = [
+        ("movement", "movement: Fly"),
+        ("role", "role: Support"),
+        ("stance", "stance: Skittish"),
+        ("kit", "kit: (40, 41)"),
+        ("signature", "signature: Some(9)"),
+        ("footprint", "footprint: 2"),
+    ];
+
+    /// A `tactics` block of every key in `SPECIES_TACTICS_KEYS` but `left_out`, then `extra`.
+    fn species_tactics_block(left_out: Option<&str>, extra: Option<&str>) -> String {
+        let fields: Vec<&str> = SPECIES_TACTICS_KEYS
+            .iter()
+            .filter(|(key, _)| Some(*key) != left_out)
+            .map(|(_, text)| *text)
+            .chain(extra)
+            .collect();
+        format!("tactics: ({})", fields.join(", "))
+    }
+
+    /// A one-row species registry: every required field but `tactics`, then `last_field`.
+    fn one_species_ron(last_field: &str) -> String {
+        format!(
+            r#"[(id: 1, name: "Probe", base_stats: (hp: 45, attack: 49, defense: 49, speed: 65, sp_attack: 65, sp_defense: 45), affinity: Fire, learnable_skill_ids: [1], {last_field})]"#
+        )
+    }
+
+    /// A species row without a `tactics` block is refused; the same row with one parses to it.
+    #[test]
+    fn a_species_row_without_tactics_is_refused_st77_2() {
+        use crate::tactics::{MoveClass, Role, Stance, TacticsSpeciesDef};
+
+        let without = one_species_ron("");
+        let message = parse_species_parts(&[("inline", &without)])
+            .expect_err("a row without tactics must be refused");
+        assert!(message.contains("tactics"), "names the field: {message}");
+
+        let full = one_species_ron(&species_tactics_block(None, None));
+        let with_block = parse_species_parts(&[("inline", &full)])
+            .expect("the same row with a full block parses");
+        let blocks: Vec<TacticsSpeciesDef> = with_block.iter().map(|s| s.tactics).collect();
+        assert_eq!(
+            blocks,
+            vec![TacticsSpeciesDef {
+                movement: MoveClass::Fly,
+                role: Role::Support,
+                stance: Stance::Skittish,
+                kit: [40, 41],
+                signature: Some(9),
+                footprint: 2,
+            }]
+        );
+
+        let unsigned = one_species_ron(&species_tactics_block(
+            Some("signature"),
+            Some("signature: None"),
+        ));
+        let signatures: Vec<Option<u32>> = parse_species_parts(&[("inline", &unsigned)])
+            .expect("a block that spells signature: None parses")
+            .iter()
+            .map(|s| s.tactics.signature)
+            .collect();
+        assert_eq!(signatures, vec![None]);
+    }
+
+    /// Every key of a species' `tactics` block is required, the optional `signature` included.
+    #[test]
+    fn a_species_row_with_a_missing_tactics_key_is_refused_st77_2() {
+        let mut refused = 0;
+        for (key, _) in SPECIES_TACTICS_KEYS {
+            let ron = one_species_ron(&species_tactics_block(Some(key), None));
+            let message = match parse_species_parts(&[("inline", &ron)]) {
+                Err(message) => message,
+                Ok(rows) => panic!("a block without {key} must be refused, parsed: {rows:?}"),
+            };
+            assert!(message.contains(key), "names {key}: {message}");
+            refused += 1;
+        }
+        assert_eq!(refused, 6, "every key of the block is tried");
+    }
+
+    /// An unknown key in a species' `tactics` block is refused, beside a full block or in a
+    /// key's place.
+    #[test]
+    fn a_species_row_with_a_misspelt_tactics_key_is_refused_st77_2() {
+        let extra = one_species_ron(&species_tactics_block(None, Some("footprnt: 1")));
+        let message = parse_species_parts(&[("inline", &extra)])
+            .expect_err("an unknown extra key must be refused");
+        assert!(message.contains("footprnt"), "names the key: {message}");
+
+        let in_place = one_species_ron(&species_tactics_block(
+            Some("movement"),
+            Some("movment: Fly"),
+        ));
+        assert!(
+            parse_species_parts(&[("inline", &in_place)]).is_err(),
+            "a misspelt key in place of movement must be refused"
+        );
+    }
+
     // =======================================================================
     //
     // =======================================================================
@@ -2456,6 +2572,7 @@ mod tests {
     // -----------------------------------------------------------------------
 
     /// Pre-migration species.ron — frozen inline snapshot (3 species, ids 1–3).
+    /// Each row's `tactics` block holds the levers and kit the shipped row of that id carries.
     /// Kills: a migration that drops, reorders, or alters any of the 3 rows.
     const SPECIES_GOLDEN: &str = r#"// Species registry — DATA, not code. Stable `id`s are APPEND-ONLY.
 [
@@ -2466,6 +2583,7 @@ mod tests {
         affinity: Fire,
         learnable_skill_ids: [1, 2],
         ability: Some(1),
+        tactics: (movement: Walk, role: Striker, stance: Aggressive, kit: (1, 2), signature: None, footprint: 1),
     ),
     (
         id: 2,
@@ -2473,6 +2591,7 @@ mod tests {
         base_stats: (hp: 44, attack: 48, defense: 65, speed: 43, sp_attack: 64, sp_defense: 64),
         affinity: Water,
         learnable_skill_ids: [3, 4],
+        tactics: (movement: Swim, role: Guardian, stance: Territorial, kit: (3, 6), signature: None, footprint: 1),
     ),
     (
         id: 3,
@@ -2481,6 +2600,7 @@ mod tests {
         affinity: Plant,
         learnable_skill_ids: [5, 6],
         ability: Some(3),
+        tactics: (movement: Walk, role: Artillery, stance: Skittish, kit: (5, 6), signature: None, footprint: 1),
     ),
 ]
 "#;
@@ -2567,6 +2687,7 @@ mod tests {
         base_stats: (hp: 45, attack: 49, defense: 49, speed: 65, sp_attack: 65, sp_defense: 45),
         affinity: Fire,
         learnable_skill_ids: [],
+        tactics: (movement: Walk, role: Striker, stance: Aggressive, kit: (1, 2), signature: None, footprint: 1),
     ),
 ]"#;
         let part_b = r#"[
@@ -2576,6 +2697,7 @@ mod tests {
         base_stats: (hp: 44, attack: 48, defense: 65, speed: 43, sp_attack: 64, sp_defense: 64),
         affinity: Water,
         learnable_skill_ids: [],
+        tactics: (movement: Walk, role: Striker, stance: Aggressive, kit: (1, 2), signature: None, footprint: 1),
     ),
 ]"#;
 
@@ -2788,6 +2910,7 @@ mod tests {
         base_stats: (hp: 45, attack: 49, defense: 49, speed: 65, sp_attack: 65, sp_defense: 45),
         affinity: Fire,
         learnable_skill_ids: [1, 2],
+        tactics: (movement: Walk, role: Striker, stance: Aggressive, kit: (1, 2), signature: None, footprint: 1),
     ),
 ]"#;
         let bad_part = "this is not ( valid ron {{{";
@@ -2821,6 +2944,7 @@ mod tests {
         base_stats: (hp: 45, attack: 49, defense: 49, speed: 65, sp_attack: 65, sp_defense: 45),
         affinity: Fire,
         learnable_skill_ids: [],
+        tactics: (movement: Walk, role: Striker, stance: Aggressive, kit: (1, 2), signature: None, footprint: 1),
     ),
 ]"#;
         let part_b = r#"[
@@ -2830,6 +2954,7 @@ mod tests {
         base_stats: (hp: 44, attack: 48, defense: 65, speed: 43, sp_attack: 64, sp_defense: 64),
         affinity: Water,
         learnable_skill_ids: [],
+        tactics: (movement: Walk, role: Striker, stance: Aggressive, kit: (1, 2), signature: None, footprint: 1),
     ),
 ]"#;
         let result = parse_species_parts(&[("000-a.ron", part_a), ("001-b.ron", part_b)]);
@@ -2855,6 +2980,7 @@ mod tests {
         base_stats: (hp: 50, attack: 50, defense: 50, speed: 50, sp_attack: 50, sp_defense: 50),
         affinity: Plant,
         learnable_skill_ids: [],
+        tactics: (movement: Walk, role: Striker, stance: Aggressive, kit: (1, 2), signature: None, footprint: 1),
     ),
 ]"#;
         let result = parse_species_parts(&[
@@ -3156,10 +3282,12 @@ mod tests {
     fn m8_9e_cross_file_duplicate_species_id_rejected_by_validate() {
         let part_a = r#"[(id: 42, name: "A",
         base_stats: (hp:45,attack:49,defense:49,speed:65,sp_attack:65,sp_defense:45),
-        affinity: Fire, learnable_skill_ids: [])]"#;
+        affinity: Fire, learnable_skill_ids: [],
+        tactics: (movement: Walk, role: Striker, stance: Aggressive, kit: (1, 2), signature: None, footprint: 1))]"#;
         let part_b = r#"[(id: 42, name: "AClone",
         base_stats: (hp:45,attack:49,defense:49,speed:65,sp_attack:65,sp_defense:45),
-        affinity: Water, learnable_skill_ids: [])]"#;
+        affinity: Water, learnable_skill_ids: [],
+        tactics: (movement: Walk, role: Striker, stance: Aggressive, kit: (1, 2), signature: None, footprint: 1))]"#;
         // Each part is individually valid RON → the concatenating loader returns Ok.
         let merged = parse_species_parts(&[("000-a.ron", part_a), ("001-b.ron", part_b)])
             .expect("each part is valid RON, so parse_species_parts must succeed");
