@@ -1024,6 +1024,12 @@ and no physical pad:
 - The Electron journey `desktop/e2e/pad.spec.ts`: with two worlds listed and no key or mouse press,
   Down moves the focus to the second world; nothing opens while A is down; on its release that
   world's game window opens, with no menu or screen over the world; Start opens the main menu.
+- The frames of the launcher's page, on 2027-01-02, on the same kind of host and with the same mocked
+  pad: two journeys of `desktop/e2e/pad.spec.ts` delete one of two worlds after an A on Cancel and a
+  B, and read and close why a world named at the start did not open. `desktop/e2e/worlds.spec.ts`
+  clicks, scrolls and presses Tab behind the question with Playwright's mouse and keyboard, and ends
+  the host of a world that is open to friends. Big Picture mode itself, a Steam Deck, Windows and
+  macOS were not run.
 - A probe of the built Electron app under Playwright: `document.hasFocus()` answers `true` in the
   game's page while the main process reports another window of the app focused
   (`BrowserWindow.isFocused()` false for the game). Playwright emulates the focus in every page. No

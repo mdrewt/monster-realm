@@ -70,7 +70,8 @@ textarea {
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
-button:focus-visible {
+button:focus-visible,
+[data-frame] button:focus {
   outline: 2px solid #8fb4ff;
   outline-offset: 2px;
 }
