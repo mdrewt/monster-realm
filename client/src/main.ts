@@ -28,7 +28,7 @@ import { BUILD_INFO, formatBuildStamp } from './net/buildInfo';
 import { connect } from './net/connection';
 import { createOidcClient } from './net/oidc';
 import type { ProtocolMismatch } from './net/protocolCheck';
-import { knockAt, pageDoorPost } from './net/worldDoor';
+import { type DoorGiven, knockAt, pageDoorPost } from './net/worldDoor';
 import {
   createIdTokenTicketSource,
   createShellTicketSource,
@@ -96,6 +96,7 @@ import {
   pumpAnnouncements,
   pushError,
   reportError,
+  reportPaintError,
   resetFeedbackSinks,
   resetStatusNotice,
   route,
@@ -338,8 +339,7 @@ let returnAnswersGate = BIND_TICKETS !== undefined;
 // other target has a door this page may knock at.
 const WORLD_DOOR =
   OWN_WORLD_PAGE && !DESKTOP_SHELL
-    ? (given: { readonly token?: string; readonly password?: string }) =>
-        knockAt(pageDoorPost(globalThis), given)
+    ? (given: DoorGiven) => knockAt(pageDoorPost(globalThis), given)
     : undefined;
 const WORLD_ACCESS = (() => {
   if (SHELL_WORLD_TICKET !== undefined) {
@@ -915,21 +915,27 @@ async function main(): Promise<void> {
     world: WORLD_ACCESS,
     door: WORLD_DOOR,
     onWorldGate: (event) => {
-      // A first visit that stops at the door has joined nothing: the host notice stands beside
-      // the door's own sentence and stays due, and the first join marks it seen.
-      if (event.kind === 'door' && hostNoticeDue(TARGET_KIND, browserStorage(), URI, DB)) {
-        standHostNotice(i18nT('chrome.status.privateHostNotice'));
-      }
-      applyWorldGate(event);
-      // A world that knows this identity answers with its gate and asks for no ticket. A page
-      // that came back from a sign-in holds a code for exactly that check, so it is made here and
-      // not left to a second press.
-      if (
-        returnAnswersGate &&
-        (event.kind === 'not-entitled' || event.kind === 'moved') &&
-        BIND_TICKETS?.holdsCode() === true
-      ) {
-        link.checkIn();
+      // The gate is this page's own paint: a failure in it is recorded here and never thrown at
+      // the caller, which is a connection's check or the door's pass and carries no error of it.
+      try {
+        // A first visit that stops at the door has joined nothing: the host notice stands beside
+        // the door's own sentence and stays due, and the first join marks it seen.
+        if (event.kind === 'door' && hostNoticeDue(TARGET_KIND, browserStorage(), URI, DB)) {
+          standHostNotice(i18nT('chrome.status.privateHostNotice'));
+        }
+        applyWorldGate(event);
+        // A world that knows this identity answers with its gate and asks for no ticket. A page
+        // that came back from a sign-in holds a code for exactly that check, so it is made here
+        // and not left to a second press.
+        if (
+          returnAnswersGate &&
+          (event.kind === 'not-entitled' || event.kind === 'moved') &&
+          BIND_TICKETS?.holdsCode() === true
+        ) {
+          link.checkIn();
+        }
+      } catch (err) {
+        reportPaintError(err);
       }
     },
     clientProtocol: PROTOCOL_VERSION,

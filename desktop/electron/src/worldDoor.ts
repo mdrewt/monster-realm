@@ -12,7 +12,7 @@
 //
 // docs/DECISIONS.md "A world opened to friends has a door the gate keeps".
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { type DoorPost, knockAt } from '../../../client/src/net/worldDoor';
+import { type DoorGiven, type DoorPost, knockAt } from '../../../client/src/net/worldDoor';
 import type { AccessRule } from '../../launcher/src/bridge';
 import { WorldRefusal } from './host';
 import { sourceOf } from './hostGate';
@@ -466,10 +466,7 @@ export type Knock =
  *  the server does not know (`401 bad-token`) is left out of one more request, and `token` in an
  *  `enter` is set only when the request carried none and the answer's `token` is shaped like one.
  *  This shell adds what only it can meet: a request the pinned certificate refused. */
-export async function knock(
-  post: DoorPost,
-  given: { readonly token?: string; readonly password?: string },
-): Promise<Knock> {
+export async function knock(post: DoorPost, given: DoorGiven): Promise<Knock> {
   // Noted for this knock alone: the reader calls every failed request `away`.
   let pinRefused = false;
   const outcome = await knockAt(async (body, token) => {

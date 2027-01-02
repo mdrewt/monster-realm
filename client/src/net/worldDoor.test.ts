@@ -3,6 +3,7 @@
 // Every dependency (fetch, the address bar, the timer, the gate's report) is an injected fake, so the
 // suite runs in node with no network, no DOM and no real wait.
 
+import { inspect } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createDoorPass,
@@ -550,6 +551,38 @@ describe('pageDoorPost', () => {
   ])('rejects when $label acs-18.2', async ({ fetch }) => {
     const { host } = pageOf();
     expect(await fate(pageDoorPost({ ...host, fetch })(BODY, undefined))).toBe('rejected');
+  });
+
+  it('gives one fixed reason for every failure of fetch, with nothing of fetch`s own error in it acs-18.3', async () => {
+    const leak = `failed: ${RIGHT} ${HELD}`;
+    const fetches: unknown[] = [
+      undefined,
+      () => Promise.reject(new TypeError(leak)),
+      () => Promise.reject(leak),
+      () => {
+        throw new TypeError(leak);
+      },
+      async () => ({ status: 200, text: () => Promise.reject(new Error(leak)) }),
+    ];
+    const reasons: unknown[] = [];
+    for (const fetch of fetches) {
+      const { host } = pageOf();
+      await pageDoorPost({ ...host, fetch })(BODY, HELD).catch((reason: unknown) => {
+        reasons.push(reason);
+      });
+    }
+    expect(reasons, 'precondition: every post rejected').toHaveLength(fetches.length);
+    expect(
+      reasons.every((reason) => reason instanceof Error),
+      'control: each reason is an Error',
+    ).toBe(true);
+    const texts = new Set(reasons.map((reason) => (reason as Error).message));
+    expect(texts.size, 'control: one text, whatever fetch failed with').toBe(1);
+    const told = inspect(reasons, { depth: 8 });
+    expect(
+      [RIGHT, HELD, leak].some((text) => told.includes(text)),
+      'control: no reason holds the password or the token',
+    ).toBe(false);
   });
 
   it.each<{ label: string; fetch: FetchFn }>([

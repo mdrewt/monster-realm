@@ -1344,6 +1344,25 @@ describe('a browser at the door of a friends server', () => {
     expect(byId('menu-entry').hidden).toBe(true);
   });
 
+  // --- a gate that fails to paint
+
+  // A time that is not a number makes the moved gate's own view throw.
+  it('a gate event that fails to show does not throw at the connection and is reported once as a paint error acs-18.2', async () => {
+    const opts = await bootAtDoor();
+    const { errorRing } = await import('./shell/feedback');
+    opts.onReady(H.identity);
+    const before = errorRing.snapshot().length;
+    expect(() => worldGate(opts, { kind: 'moved', movedAtMs: Number.NaN })).not.toThrow();
+    const logged = vi
+      .mocked(console.error)
+      .mock.calls.filter(([first]) => first === '[screen] paint error');
+    expect(logged).toHaveLength(1);
+    expect((logged[0]?.[1] as Error | undefined)?.name).toBe('RangeError');
+    const added = errorRing.snapshot().slice(before);
+    expect(added).toHaveLength(1);
+    expect(added[0]?.message.startsWith('screen paint: ')).toBe(true);
+  });
+
   // --- the first knock
 
   it('a connection that reports its first knock before connect() returns leaves a page whose prompt works acs-18.1', async () => {

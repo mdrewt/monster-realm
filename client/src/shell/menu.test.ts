@@ -27,9 +27,12 @@ import type { AccelPath } from '../input/router';
 import { SHELL_CONFIG_GLOBAL, type ShellDocument } from '../net/shellDocument';
 import type { StoreBattle, StoreBattleMonster, StorePlayer, StoreTradeSession } from '../net/store';
 import type { DoorWhy, WorldGateEvent } from '../net/worldTicket';
+import { t as a11yText } from '../ui/a11yCopy';
 import type { SignInGateEvent, SignInGateView } from '../ui/claimModel';
 import { popToBase, type Stack, stackDiff } from '../ui/contextStack';
+import { LIVE_REGION_ID } from '../ui/liveRegion';
 import type { MenuPointerInput } from '../ui/menuView';
+import { OVERLAY_A11Y } from '../ui/overlayRegistry';
 import type { MainMenuState, MainMenuStep, MenuViewModel } from '../ui/screens/mainMenuScreen';
 import type { ProfileSection } from '../ui/screens/profileScreen';
 import type { SocialTab } from '../ui/screens/types';
@@ -1209,6 +1212,14 @@ describe('shell/menu: the door of a server that has a password', () => {
     expect(m.knock.mock.calls).toEqual([[TYPED]]);
   });
 
+  it('a password of spaces alone is sent exactly as typed acs-18.1', async () => {
+    const blank = ' '.repeat(8);
+    const m = await atDoor('required', blank);
+    press(m, 'A');
+    expect(m.knock.mock.calls, 'control: spaces are a password').toEqual([[blank]]);
+    expect(m.fakes.menu.focusEntry, 'control: the field is not empty').not.toHaveBeenCalled();
+  });
+
   it('a press on the door row runs no account check and starts no sign-in acs-18.3', async () => {
     const m = await atDoor('required', TYPED, { host: EN_WORLD, offer: true });
     press(m, 'A');
@@ -1373,74 +1384,134 @@ describe('shell/menu: the host notice beside the gate', () => {
     expect(lastVm(m)?.feedback).toEqual({ kind: 'error', text: NOTICE });
   });
 
-  /** Everything handed to the live region, oldest first. */
-  const spoken = (m: Loaded): string[] => m.announce.mock.calls.map((c) => c[0]);
+  describe('as a listener hears it', () => {
+    /** What the frame pump says as the menu frame comes to the top. */
+    const LABEL = a11yText(OVERLAY_A11Y.menuView.labelKey);
+    const NBSP = String.fromCharCode(0xa0);
 
-  it('the door`s first line is said in one message with the notice acs-18.5', async () => {
-    const m = await fresh({ identity: '' });
-    m.menu.standHostNotice(NOTICE);
-    m.menu.applyWorldGate({ kind: 'door', why: 'required' });
-    expect(spoken(m)).toEqual([`${m.i18n.t('world.gate.door.required.body')} ${NOTICE}`]);
-  });
+    /** Everything handed to the live region, oldest first. */
+    const spoken = (m: Loaded): string[] => m.announce.mock.calls.map((c) => c[0]);
 
-  it('the sign-in gate`s first line is said in one message with the notice acs-18.5', async () => {
-    const m = await fresh({ host: EN_WORLD });
-    m.menu.standHostNotice(NOTICE);
-    m.menu.applyWorldGate({ kind: 'sign-in-needed' });
-    expect(spoken(m)).toEqual([`${m.i18n.t('world.gate.signIn.body')} ${NOTICE}`]);
-  });
+    beforeEach(() => {
+      const live = document.createElement('div');
+      live.id = LIVE_REGION_ID;
+      document.body.appendChild(live);
+    });
 
-  // The live region keeps only the last message of a window, so the hint's own is not enough.
-  it('the first line carries the notice also when the notice was just said as a hint acs-18.5', async () => {
-    const m = await fresh({ host: EN_WORLD });
-    m.feedback.setWorldHint('privacy-notice', NOTICE);
-    m.menu.standHostNotice(NOTICE);
-    m.menu.applyWorldGate({ kind: 'sign-in-needed' });
-    expect(spoken(m).at(-1)).toBe(`${m.i18n.t('world.gate.signIn.body')} ${NOTICE}`);
-  });
+    /** Run two seconds of frames and return each text the live region's node took, oldest first
+     *  (the node marks a repeat with a trailing no-break space, which is not spoken). */
+    function hear(m: Loaded): string[] {
+      const read = (): string => document.getElementById(LIVE_REGION_ID)?.textContent ?? '';
+      const heard: string[] = [];
+      let shown = read();
+      for (let i = 0; i < 20; i += 1) {
+        clock.now += 100;
+        m.feedback.pumpAnnouncements({
+          now: clock.now,
+          topOverlay: m.frames.topOverlay,
+          countdownSaid: null,
+          returnFocus: () => undefined,
+        });
+        if (read() === shown) continue;
+        shown = read();
+        heard.push(shown.endsWith(NBSP) ? shown.slice(0, -1) : shown);
+      }
+      return heard;
+    }
 
-  it('the second line of a page is said without the notice acs-18.5', async () => {
-    const m = await fresh({ identity: '' });
-    m.menu.standHostNotice(NOTICE);
-    m.menu.applyWorldGate({ kind: 'door', why: 'required' });
-    m.menu.applyWorldGate({ kind: 'door', why: 'wrong' });
-    expect(spoken(m)).toEqual([
-      `${m.i18n.t('world.gate.door.required.body')} ${NOTICE}`,
-      m.i18n.t('world.gate.door.wrong.body'),
-    ]);
-  });
+    it.each<
+      readonly [string, WorldGateEvent, 'world.gate.door.required.body' | 'world.gate.signIn.body']
+    >([
+      ['door', { kind: 'door', why: 'required' }, 'world.gate.door.required.body'],
+      ['sign-in gate', { kind: 'sign-in-needed' }, 'world.gate.signIn.body'],
+    ])('the %s`s line is heard with the notice after the frame`s own label acs-18.5', async (_name, event, body) => {
+      const m = await fresh({ host: EN_WORLD });
+      const line = m.i18n.t(body);
+      m.menu.standHostNotice(NOTICE);
+      m.menu.applyWorldGate(event);
+      expect(spoken(m), 'the line alone as the gate opens').toEqual([line]);
+      expect(hear(m)).toEqual([LABEL, `${line} ${NOTICE}`]);
+      expect(spoken(m)).toEqual([line, LABEL, `${line} ${NOTICE}`]);
+    });
 
-  it('a notice said at the door is not said again at the sign-in gate after it acs-18.5', async () => {
-    const m = await fresh({ host: EN_WORLD });
-    m.menu.standHostNotice(NOTICE);
-    m.menu.applyWorldGate({ kind: 'door', why: 'required' });
-    m.menu.applyWorldGate({ kind: 'door-passed' });
-    m.menu.standHostNotice(NOTICE);
-    m.menu.applyWorldGate({ kind: 'sign-in-needed' });
-    expect(spoken(m)).toEqual([
-      `${m.i18n.t('world.gate.door.required.body')} ${NOTICE}`,
-      m.i18n.t('world.gate.signIn.body'),
-    ]);
-  });
+    it('the line is heard with the notice also when the notice was just said as a hint acs-18.5', async () => {
+      const m = await fresh({ host: EN_WORLD });
+      m.feedback.setWorldHint('privacy-notice', NOTICE);
+      m.menu.standHostNotice(NOTICE);
+      m.menu.applyWorldGate({ kind: 'sign-in-needed' });
+      expect(hear(m)).toEqual([LABEL, `${m.i18n.t('world.gate.signIn.body')} ${NOTICE}`]);
+    });
 
-  it('a repaint of a line said with the notice says nothing acs-18.5', async () => {
-    const m = await fresh({ identity: '' });
-    m.menu.standHostNotice(NOTICE);
-    m.menu.applyWorldGate({ kind: 'door', why: 'required' });
-    m.menu.showSignInGate();
-    m.menu.showSignInGate();
-    expect(spoken(m)).toEqual([`${m.i18n.t('world.gate.door.required.body')} ${NOTICE}`]);
-  });
+    it('the second line of a page is heard without the notice acs-18.5', async () => {
+      const m = await fresh({ identity: '' });
+      const first = m.i18n.t('world.gate.door.required.body');
+      const wrong = m.i18n.t('world.gate.door.wrong.body');
+      m.menu.standHostNotice(NOTICE);
+      m.menu.applyWorldGate({ kind: 'door', why: 'required' });
+      expect(hear(m), 'precondition: the first line carried it').toEqual([
+        LABEL,
+        `${first} ${NOTICE}`,
+      ]);
+      m.menu.applyWorldGate({ kind: 'door', why: 'wrong' });
+      expect(hear(m)).toEqual([wrong]);
+      expect(spoken(m)).toEqual([first, LABEL, `${first} ${NOTICE}`, wrong]);
+    });
 
-  it('a notice that comes after the line was said says nothing by itself and is said with the next line acs-18.5', async () => {
-    const m = await fresh({ host: EN_WORLD });
-    const first = m.i18n.t('world.gate.signIn.body');
-    m.menu.applyWorldGate({ kind: 'sign-in-needed' });
-    m.menu.standHostNotice(NOTICE);
-    m.menu.showSignInGate();
-    expect(spoken(m), 'control: the notice and a repaint say nothing').toEqual([first]);
-    m.menu.applyWorldGate({ kind: 'unreachable' });
-    expect(spoken(m)).toEqual([first, `${m.i18n.t('world.gate.unreachable.body')} ${NOTICE}`]);
+    it('a notice heard at the door is not heard again at the sign-in gate after it acs-18.5', async () => {
+      const m = await fresh({ host: EN_WORLD });
+      m.menu.standHostNotice(NOTICE);
+      m.menu.applyWorldGate({ kind: 'door', why: 'required' });
+      expect(hear(m), 'precondition: heard at the door').toEqual([
+        LABEL,
+        `${m.i18n.t('world.gate.door.required.body')} ${NOTICE}`,
+      ]);
+      m.menu.applyWorldGate({ kind: 'door-passed' });
+      hear(m);
+      m.announce.mockClear();
+      m.menu.standHostNotice(NOTICE);
+      m.menu.applyWorldGate({ kind: 'sign-in-needed' });
+      expect(hear(m)).toEqual([LABEL]);
+      expect(spoken(m)).toEqual([m.i18n.t('world.gate.signIn.body'), LABEL]);
+    });
+
+    it('a repaint of a line heard with the notice says nothing acs-18.5', async () => {
+      const m = await fresh({ identity: '' });
+      m.menu.standHostNotice(NOTICE);
+      m.menu.applyWorldGate({ kind: 'door', why: 'required' });
+      expect(hear(m), 'precondition: heard once').toEqual([
+        LABEL,
+        `${m.i18n.t('world.gate.door.required.body')} ${NOTICE}`,
+      ]);
+      m.announce.mockClear();
+      m.menu.showSignInGate();
+      m.menu.showSignInGate();
+      expect(hear(m)).toEqual([]);
+      expect(spoken(m)).toEqual([]);
+    });
+
+    it('a notice that comes after the line was said says nothing by itself and is heard with the next line acs-18.5', async () => {
+      const m = await fresh({ host: EN_WORLD });
+      const next = m.i18n.t('world.gate.unreachable.body');
+      m.menu.applyWorldGate({ kind: 'sign-in-needed' });
+      expect(hear(m), 'precondition: the gate is open').toEqual([LABEL]);
+      m.announce.mockClear();
+      m.menu.standHostNotice(NOTICE);
+      m.menu.showSignInGate();
+      expect(hear(m), 'control: the notice and a repaint say nothing').toEqual([]);
+      expect(spoken(m), 'control: nor hand anything over').toEqual([]);
+      m.menu.applyWorldGate({ kind: 'unreachable' });
+      expect(hear(m)).toEqual([next, `${next} ${NOTICE}`]);
+    });
+
+    it('with no notice only the line and the frame`s label are said acs-18.5', async () => {
+      const m = await fresh({ identity: '' });
+      m.menu.applyWorldGate({ kind: 'door', why: 'required' });
+      hear(m);
+      expect(spoken(m), 'control: holds with and without the queued notice').toEqual([
+        m.i18n.t('world.gate.door.required.body'),
+        LABEL,
+      ]);
+    });
   });
 
   it('a gate with no view reports its line and the notice together acs-18.5', async () => {

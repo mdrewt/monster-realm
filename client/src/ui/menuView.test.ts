@@ -1333,6 +1333,103 @@ describe('MenuView — the gate`s text field', () => {
     expect(document.activeElement).toBe(rowsEl());
   });
 
+  /** A control inside the menu or beside it that holds focus. */
+  function focusedButton(parent: HTMLElement): HTMLButtonElement {
+    const button = document.createElement('button');
+    button.id = OUTSIDE_SENTINEL_ID;
+    parent.appendChild(button);
+    button.focus();
+    expect(document.activeElement, 'precondition: the button holds focus').toBe(button);
+    return button;
+  }
+
+  it('a field that hides while it holds focus hands focus to the rows acs-18.2', () => {
+    const { view } = openWithField();
+    expect(document.activeElement, 'precondition: focus is in the field').toBe(entryField());
+    view.render(gateVm());
+    expect(document.activeElement).toBe(rowsEl());
+  });
+
+  it('a field that hides while focus is elsewhere moves no focus acs-18.2', () => {
+    const { view } = openWithField();
+    const button = focusedButton(document.getElementById(OVERLAY_ID) as HTMLElement);
+    view.render(gateVm());
+    expect(document.activeElement, 'control: holds with and without the move').toBe(button);
+  });
+
+  it('uncovering a gate that shows its field returns focus to the field acs-18.2', () => {
+    const { view } = openWithField();
+    focusedButton(document.body);
+    view.setCovered(true);
+    view.setCovered(false);
+    expect(document.activeElement).toBe(entryField());
+  });
+
+  it.each<readonly [string, () => () => void]>([
+    [
+      'show()',
+      () => {
+        const { view } = newView();
+        view.render(entryVm());
+        return () => view.show();
+      },
+    ],
+    [
+      'the render that shows the field',
+      () => {
+        const { view } = newView();
+        view.render(gateVm());
+        view.show();
+        vi.runAllTimers();
+        return () => view.render(entryVm());
+      },
+    ],
+    [
+      'focusEntry()',
+      () => {
+        const { view } = openWithField();
+        rowsEl().focus();
+        return () => view.focusEntry();
+      },
+    ],
+    [
+      'uncovering',
+      () => {
+        const { view } = openWithField();
+        focusedButton(document.body);
+        view.setCovered(true);
+        return () => view.setCovered(false);
+      },
+    ],
+  ])('%s focuses the field without scrolling to it acs-18.2', (_name, arrange) => {
+    const act = arrange();
+    const focus = vi.spyOn(entryField(), 'focus');
+    act();
+    expect(focus).toHaveBeenCalled();
+    for (const args of focus.mock.calls) expect(args).toEqual([{ preventScroll: true }]);
+  });
+
+  it('after Enter, a take and a hide the typed text is nowhere in the document acs-18.3', () => {
+    const { view } = openWithField();
+    const word = TYPED.trim();
+    entryField().value = TYPED;
+    keydown(entryField(), { code: 'Enter', key: 'Enter' });
+    expect(view.takeEntry(), 'precondition: the text was taken').toBe(TYPED);
+    view.hide();
+    expect(
+      document.documentElement.outerHTML.includes(word),
+      'control: holds unless the view copies the text',
+    ).toBe(false);
+    const attributes = [entryBox(), ...Array.from(entryBox().querySelectorAll('*'))].flatMap((el) =>
+      el.getAttributeNames().map((name) => el.getAttribute(name) ?? ''),
+    );
+    expect(attributes.length, 'precondition: attributes were read').toBeGreaterThan(0);
+    expect(
+      attributes.some((value) => value.includes(word)),
+      'control: nor in an attribute',
+    ).toBe(false);
+  });
+
   it('no keydown on the field reaches a window listener acs-18.1', () => {
     openWithField();
     const heard = vi.fn();

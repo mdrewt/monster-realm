@@ -33,6 +33,13 @@ export type DoorPost = (
   token: string | undefined,
 ) => Promise<{ readonly status: number; readonly body: string }>;
 
+/** What a knock brings to the door: the tab's token and the password typed, each if there is
+ *  one. */
+export interface DoorGiven {
+  readonly token?: string;
+  readonly password?: string;
+}
+
 /** What a knock at a server's door came to. */
 export type DoorOutcome =
   /** Admitted, or a server with no door. `token`: the credential of the identity the door made. */
@@ -64,12 +71,9 @@ function objectOf(text: unknown): Record<string, unknown> | undefined {
  * an `enter` is set only when the request carried none and the answer's `token` is shaped like one.
  * Total: a post that rejects, throws or answers nothing readable is `away`.
  */
-export function knockAt(
-  post: DoorPost,
-  given: { readonly token?: string; readonly password?: string },
-): Promise<DoorOutcome> {
+export function knockAt(post: DoorPost, given: DoorGiven): Promise<DoorOutcome> {
   const body = JSON.stringify(given.password === undefined ? {} : { password: given.password });
-  const ask = async (token: string | undefined, again: boolean): Promise<DoorOutcome> => {
+  const ask = async (token: string | undefined): Promise<DoorOutcome> => {
     let status: unknown;
     let text: unknown;
     try {
@@ -94,12 +98,11 @@ export function knockAt(
       return { kind: 'password', why: 'required' };
     }
     if (status === 403 && error === 'wrong-password') return { kind: 'password', why: 'wrong' };
-    if (status === 401 && error === 'bad-token' && token !== undefined && again) {
-      return ask(undefined, false);
-    }
+    // The one more request carries no token, so it cannot come here again.
+    if (status === 401 && error === 'bad-token' && token !== undefined) return ask(undefined);
     return AWAY;
   };
-  return ask(given.token, true);
+  return ask(given.token);
 }
 
 /** What the page's post reaches. Each member is read defensively. */
@@ -168,10 +171,7 @@ export function pageDoorPost(host: DoorHost | undefined): DoorPost {
 
 export interface DoorPassDeps {
   /** One knock at the page's own door. */
-  readonly knock: (given: {
-    readonly token?: string;
-    readonly password?: string;
-  }) => Promise<DoorOutcome>;
+  readonly knock: (given: DoorGiven) => Promise<DoorOutcome>;
   /** The tab's token for this world, if it holds one. Read at each knock. */
   readonly token: () => string | undefined;
   /** Keep the token of the identity the door made as this tab's token for this world. */
@@ -223,12 +223,13 @@ export function createDoorPass(deps: DoorPassDeps): DoorPass {
   };
 
   // The gate or the connection failed in its own code: the pass stands as the door left it, and
-  // what comes after the failed call still runs.
+  // what comes after the failed call still runs. The page's gate handler records its own
+  // failures (main.ts `onWorldGate`), so nothing is lost here.
   const quietly = (call: () => void): void => {
     try {
       call();
     } catch {
-      // Nothing to add: the failure is the callee's.
+      // Recorded by the callee.
     }
   };
 

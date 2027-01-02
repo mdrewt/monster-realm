@@ -174,14 +174,16 @@ export class MenuView {
 
   /** A child screen sits above the menu: stop painting the menu (its shell is the top layer,
    *  above every child shell, so a painted menu would cover them) while it stays open beneath.
-   *  On uncover, focus returns to the list: the pop's own focus move ran while the menu was still
-   *  `visibility: hidden`, which a browser refuses, so focus would otherwise sit on `<body>` or in
-   *  the closed child. A menu closed while covered takes no focus: its list is not on screen. */
+   *  On uncover, focus returns to the gate's field when one is shown, else to the list: the pop's
+   *  own focus move ran while the menu was still `visibility: hidden`, which a browser refuses,
+   *  so focus would otherwise sit on `<body>` or in the closed child. A menu closed while covered
+   *  takes no focus: its list is not on screen. */
   setCovered(covered: boolean): void {
     const wasCovered = this.#overlay.style.visibility === 'hidden';
     this.#overlay.style.visibility = covered ? 'hidden' : '';
     if (wasCovered && !covered && this.visible && !this.#overlay.contains(document.activeElement)) {
-      this.#rows.focus();
+      if (this.#entry.box.hidden) this.#rows.focus();
+      else this.focusEntry();
     }
   }
 
@@ -205,13 +207,18 @@ export class MenuView {
     const { box, label, field } = this.#entry;
     const wasShown = !box.hidden;
     this.#entryRow = entry?.row;
-    box.hidden = entry === undefined;
     if (entry === undefined) {
+      // A field that goes away with the focus in it hands the focus to the rows: a hidden
+      // control cannot keep it, and the frame's Tab trap starts from inside the frame.
+      const heldFocus = document.activeElement === field;
+      box.hidden = true;
       if (wasShown) field.value = '';
+      if (heldFocus) this.#rows.focus();
       return;
     }
+    box.hidden = false;
     label.textContent = entry.label;
-    if (!wasShown && this.visible) field.focus();
+    if (!wasShown && this.visible) this.focusEntry();
   }
 
   /** The text in the gate's field exactly as typed, and the field is emptied. `''` while the
@@ -223,8 +230,8 @@ export class MenuView {
     return typed;
   }
 
-  /** Put focus in the gate's field when it is shown. */
+  /** Put focus in the gate's field when it is shown, without scrolling the frame to it. */
   focusEntry(): void {
-    if (!this.#entry.box.hidden) this.#entry.field.focus();
+    if (!this.#entry.box.hidden) this.#entry.field.focus({ preventScroll: true });
   }
 }

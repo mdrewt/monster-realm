@@ -97,7 +97,7 @@ import type { TargetKind } from './shellDocument';
 import type { AuthoritativeStore, StoreCharacter } from './store';
 import { createOwnerViewReconciler, OWNER_VIEWS } from './viewReconcile';
 import { isOwnZoneChange } from './warpDetect';
-import { createDoorPass, type DoorOutcome, isTokenShaped } from './worldDoor';
+import { createDoorPass, type DoorGiven, type DoorOutcome, isTokenShaped } from './worldDoor';
 import {
   describeScope,
   INITIAL_SCOPE,
@@ -216,10 +216,7 @@ export interface ConnectionOptions {
    *  friends server's own page in a browser. With it the connection knocks once in place of its
    *  cold start and builds nothing until the door lets the tab in; what the door says on the way
    *  is reported through `onWorldGate` (`door`, `door-asked`, `door-passed`). */
-  readonly door?: (given: {
-    readonly token?: string;
-    readonly password?: string;
-  }) => Promise<DoorOutcome>;
+  readonly door?: (given: DoorGiven) => Promise<DoorOutcome>;
   /** The protocol this client speaks (client-wasm's `protocol_version()`). Each connection checks
    *  it against the server's `module_info` row before it subscribes anything else. */
   readonly clientProtocol: number;
@@ -1660,7 +1657,9 @@ export function connect(opts: ConnectionOptions): Connection {
 
   /**
    * The ONE caller of build(), and so the entry of every build path: the rebuild timer, the cold
-   * start, reconnectNow, continueAnonymously and, where the desktop shell signs in, startSignIn. It replaces whatever came before it: a pending
+   * start (on a page at its world's door, the door's pass in its place), reconnectNow,
+   * continueAnonymously and, where the desktop shell signs in, startSignIn. It replaces whatever
+   * came before it: a pending
    * rebuild is cancelled, and the previous build is superseded, its socket closed and its rows
    * wiped, the connected link included. It starts the reconnect attempt and its watchdog
    * before the async gap, resolves the credential inside an exception boundary (C1: an ordinary

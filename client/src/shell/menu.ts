@@ -46,7 +46,7 @@ import type { ProfileSection } from '../ui/screens/profileScreen';
 import type { SocialTab } from '../ui/screens/types';
 import { openProfile, SIGN_IN_OFFER } from './account';
 import { commandPort } from './commandPort';
-import { announceNow, hintOnMenu, reportError } from './feedback';
+import { announceNow, hintOnMenu, queueNotice, reportError } from './feedback';
 import { contextStack, frameOpenOf, menuPlace, openFrame, openSeated, syncStack } from './frames';
 import { livePending } from './notices';
 import { bindMonstersTab } from './screenContext';
@@ -89,14 +89,16 @@ export let menuState = openMainMenu(EMPTY_NAV_MEMORY);
 
 // The host notice of this visit (`standHostNotice`), kept for the life of the page.
 let hostNotice: string | undefined;
-// Whether a gate line has been announced with the notice. The notice and a gate's line come in
-// the same tick on a first visit, and the live region says only the last message of a short
-// window (ui/liveRegion.ts): so the first gate line of the page is said with the notice, once.
-let hostNoticeSaid = false;
+// Whether the notice has been queued for the live region with a gate line. A gate that opens is
+// followed by its frame's own label, and the live region says only the last message of a short
+// window (ui/liveRegion.ts), so the notice and the line that opened the gate would both be lost.
+// The first gate line of the page is therefore also queued together with the notice, once: the
+// frame pump speaks a queued notice clear of those labels (`queueNotice`).
+let hostNoticeQueued = false;
 
 /** The notice that this server is run by its host, on a visit that is due one. A gate shows it in
  *  a line of its own, beside the gate's own sentence; an open menu is repainted. It announces
- *  nothing: the next gate line that is said carries it (`showSignInGate`). */
+ *  nothing: the next gate line that is said queues it (`showSignInGate`). */
 export function standHostNotice(text: string): void {
   hostNotice = text;
   if (menuView?.visible) renderMenu();
@@ -317,11 +319,10 @@ export function showSignInGate(): void {
   openMenu();
   if (view.line.text !== saidGateLine) {
     saidGateLine = view.line.text;
-    if (hostNotice === undefined || hostNoticeSaid) {
-      announceNow(view.line.text);
-    } else {
-      hostNoticeSaid = true;
-      announceNow(`${view.line.text} ${hostNotice}`);
+    announceNow(view.line.text);
+    if (hostNotice !== undefined && !hostNoticeQueued) {
+      hostNoticeQueued = true;
+      queueNotice(`${view.line.text} ${hostNotice}`, performance.now());
     }
   }
 }
