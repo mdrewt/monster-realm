@@ -230,13 +230,17 @@ export interface ServerView {
   readonly outcomeShown: boolean;
   /** The player has a server conversation row. */
   readonly conversation: boolean;
+  /** The menu frame is a gate that is up: the server has not let the player on, whatever else
+   *  happens there. */
+  readonly gate?: boolean;
 }
 
 /** Server truth into the stack (CTL3.1): the base follows the battle; a battle (or its terminal
  *  outcome over the world) pops every `drop` frame but a battleSafe one the player opened over that
  *  very battle (CTL6C.1); a frame opened over a battle that is no longer the base pops even with no
  *  outcome shown; a conversation pops every player frame; a
- *  conversation that ends pops its frame silently, even suspended under a battle. It only pops:
+ *  conversation that ends pops its frame silently, even suspended under a battle. A menu frame that is
+ *  a gate (`view.gate`) is never popped. It only pops:
  *  frames are pushed by the paths that show them (a player open, `mirrorServerEdges`), so it never
  *  strands a frame whose view is not shown. Each popped frame but dialogue gets a `close`, which runs that
  *  overlay's own hide path (CTL3.3); the client never closes a dialogue. Idempotent. */
@@ -258,6 +262,7 @@ export function reconcile(
   const kept = upper.filter((f) => {
     const id = idOf(f);
     if (id === 'dialogueView') return view.conversation;
+    if (id === 'menuView' && view.gate === true) return true;
     const policy = SCREEN_POLICY[id];
     const overBattle = f.kind === 'screen' ? f.overBattle : undefined;
     const overThisBattle = base.kind === 'battle' && overBattle === base.battleId;
@@ -357,6 +362,22 @@ export function popTop(stack: Stack): Stack {
 /** The base alone (Start above a base). A bare base is returned as is. */
 export function popToBase(stack: Stack): Stack {
   return stack.length === 1 ? stack : [stack[0]];
+}
+
+/** The stack without its player frames: the server's own (a conversation, a terminal outcome) stay,
+ *  in order. */
+export function popPlayerFrames(stack: Stack): Stack {
+  const [base, ...upper] = stack;
+  return [base, ...upper.filter((f) => f.kind !== 'textEntry' && isMirrored(f.id))];
+}
+
+/** The stack with frame `id` moved to the top, the rest in order; `stack` itself when that frame is
+ *  on top or absent. */
+export function raiseFrame(stack: Stack, id: FrameId): Stack {
+  const [base, ...upper] = stack;
+  const frame = upper.find((f) => idOf(f) === id);
+  if (frame === undefined || frame === upper.at(-1)) return stack;
+  return [base, ...upper.filter((f) => f !== frame), frame];
 }
 
 const frameKey = (f: UpperFrame): string => `${f.kind}:${idOf(f)}`;

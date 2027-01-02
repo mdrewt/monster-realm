@@ -28,6 +28,7 @@ import {
   mirrorServerEdges,
   movementEnabled,
   openEdge,
+  raiseFrame,
   reconcile,
   reconnectSweep,
   SOCIAL_FRAME,
@@ -96,10 +97,22 @@ export interface FrameOpen {
   readonly probe: () => boolean;
   readonly hide: () => void;
   readonly view: () => unknown;
+  /** Present when the frame can be a gate (the main menu). While it is one that is up, no battle,
+   *  outcome or conversation closes or covers it (`reconcileStack`, `hideFrame`, `keepGateOnTop`). */
+  readonly gate?: {
+    readonly up: () => boolean;
+    /** Whether an overlay that opened after the view has made it inert. */
+    readonly suspended: () => boolean;
+    /** Open the view again, over whatever opened after it. */
+    readonly raise: () => void;
+  };
 }
 
 /** The registration of every player frame opened this session, by frame id (`openFrame`). */
 const frameOpens = new Map<FrameId, FrameOpen>();
+
+/** Whether frame `id` is a gate that is up. */
+const gateUp = (id: FrameId): boolean => frameOpens.get(id)?.gate?.up() === true;
 
 /** A view's registration: its own `visible` and `hide()`, read through the ONE binding `view`, so a
  *  call site names its view once. */
@@ -164,7 +177,7 @@ function runStackCommands(commands: readonly StackCommand[]): void {
         inputRouter.resetRepeat();
         break;
       case 'close':
-        hideFrame(command.id);
+        hideShown(command.id);
         break;
       default:
         command satisfies never;
@@ -177,6 +190,23 @@ export let outcomeShownAtMs: number | null = null;
 /** The shown edge (`outcomeShownAtMs`) the results auto-advance already popped for, so the pop runs
  *  once per edge (bt-12, BT12.4); null whenever the outcome is not on top, with the edge. */
 let autoContinuedAtMs: number | null = null;
+
+/** A gate that is up stays the top frame and the live overlay: one that a conversation, an outcome or
+ *  a battle view came over is moved above it and its view opened again. A player frame over the gate
+ *  (Help) stays there. Two signs, because either can come alone: a mirrored frame above the gate's
+ *  (a battle view that stays shown as its battle ends), and a suspended view under no frame (a battle
+ *  view at a battle base, which is no frame). */
+function keepGateOnTop(): void {
+  const ids = upperIds();
+  const id = ids.find(gateUp);
+  if (id === undefined) return;
+  const above = ids.slice(ids.indexOf(id) + 1);
+  const gate = frameOpens.get(id)?.gate;
+  if (!above.some(isMirrored) && (above.length > 0 || gate?.suspended() !== true)) return;
+  contextStack = raiseFrame(contextStack, id);
+  gate?.raise();
+}
+
 export function syncStack(): void {
   const prevBase = contextStack[0];
   const ongoing = store.ongoingBattle(identity);
@@ -204,6 +234,7 @@ export function syncStack(): void {
     apply(edge);
     inputRouter.resetRepeat();
   }
+  keepGateOnTop();
   const outcomeUp = outcomeOnTop(contextStack);
   // ts-6b-7.3: while the results wait for the shell's playback the outcome is not yet shown — A's
   // grace and the auto-advance start when the results panel does (the frame pump).
@@ -233,10 +264,17 @@ export function panelShown(panel: SocialPanelId): boolean {
   return socialPanelView(panel)?.visible ?? false;
 }
 
+/** Hide what a frame shows (`hideShown`), for a caller that closes frames to clear the screen: a gate
+ *  that is up stays. */
+export function hideFrame(id: FrameId): void {
+  if (!gateUp(id)) hideShown(id);
+}
+
 /** Hide what a frame shows through the view's own hide path, so its close callbacks run (CTL3.3);
  *  never a hidden one. A mirrored frame's handle is its table row; a player frame's is the one its
- *  open registered (the Social frame's hides whichever of its panels shows). */
-export function hideFrame(id: FrameId): void {
+ *  open registered (the Social frame's hides whichever of its panels shows). The stack's own `close`
+ *  commands come here, the reconnect sweep's included, which closes a gate too. */
+function hideShown(id: FrameId): void {
   if (isMirrored(id)) {
     if (overlayProbes[id]()) overlayHandles[id]?.();
     return;
@@ -281,6 +319,7 @@ export function reconcileStack(): void {
     ongoingBattleId: store.ongoingBattle(identity)?.battleId.toString(),
     outcomeShown: outcome === 'show',
     conversation: store.ownConversation(identity) !== undefined,
+    gate: gateUp('menuView'),
   });
   // A drop here raises no mirror edge: a held key must not repeat into the frame it uncovers.
   if (next.stack.length !== contextStack.length) inputRouter.resetRepeat();

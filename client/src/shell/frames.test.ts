@@ -356,6 +356,11 @@ describe('shell/frames', () => {
       readonly probe: () => boolean;
       readonly hide: () => void;
       readonly view: () => unknown;
+      readonly gate?: {
+        readonly up: () => boolean;
+        readonly suspended: () => boolean;
+        readonly raise: () => void;
+      };
     }>();
     expectTypeOf<FramesModule['clearOutcomeEdge']>().toEqualTypeOf<() => void>();
     expectTypeOf<FramesModule['takeResultsAutoContinue']>().toEqualTypeOf<

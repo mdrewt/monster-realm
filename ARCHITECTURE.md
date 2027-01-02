@@ -896,7 +896,12 @@ same at every check, and not a credential.
   if the world answered that the account owns the game; with no source, or a build that checks no account,
   it joins as before. Only the page's first such snapshot runs first contact by itself; a later one
   waits for the player (`Connection.checkIn()`), because an account gets ten tickets a minute across
-  every world and a host that drops the link could otherwise draw one per reconnect. A ticket source
+  every world and a host that drops the link could otherwise draw one per reconnect. A client with a
+  ticket source also follows its own account row while it is connected (`followAccountRow`,
+  `connection.ts`), because the world can stop letting a player on whose account it asked about
+  again. A row that says not owned raises the gate a refused join raises, before any reducer is
+  refused; one that says owned again lowers the gate last raised and joins an identity with no
+  `player` row. A move row beside it wins, and a row that leaves alone raises nothing. A ticket source
   is one interface, `TicketSource { ticket(world), signIn() }`, with three builds.
   `createIdTokenTicketSource` is a page that signs in to the account service itself and holds the
   ID token in memory; `main.ts` builds it only for a `local` target outside the desktop shell when
@@ -2003,8 +2008,9 @@ to the sign-in gate (`applySignInGate`, `shell/menu.ts`; the rules are `signInGa
 `buildSignInGateView` in `ui/claimModel.ts`),
 which the main menu frame shows in place of its entries (`openSignInGate`,
 `ui/screens/mainMenuScreen.ts`): a sign-in row, and after a refusal the not-owned title
-with a row that opens the store. Nothing closes it, Escape included; it goes down when
-the own `player` row arrives. A target with no sign-in to offer (`local`, `private`, a
+with a row that opens the store. Nothing closes it, Escape included, nor a battle or a
+conversation ("Opening a frame"); it goes down when the own `player` row arrives. Its line is
+queued for the live region (`queueNotice`), which says it after the frame's own label. A target with no sign-in to offer (`local`, `private`, a
 browser build with no issuer) gets one status line instead of the screen, unless it is a `local` or
 `private` world's account check or a friends server's door (below). `shell/menu.ts` answers
 Start's "close every frame" as B on the gate (`holdSignInGate`).
@@ -2025,11 +2031,12 @@ The third source is `net/bindTicket.ts`'s, for a `private` world's own page in a
 "The client's half"); `main.ts` imports that module first, so a return's fragment is off the
 address before the client connects. A connection
 to a `local` or `private` target subscribes `my_world_account` and `my_world_move`, reads its own rows at each
-applied snapshot and, as `decideJoin` rules, with neither row and a ticket source runs first contact
+applied snapshot and at each later batch ("The client's half") and, at a snapshot, as `decideJoin` rules, with neither row and a ticket source runs first contact
 (a ticket, then `check_account(ticket)`) before `join_game`; only the page's first snapshot does so
 by itself, a later one waits for `Connection.checkIn()`. `buildWorldGateView` (`shell/session.ts`)
 drives the same menu frame's gate mode; with no ticket source the account check's facts are one
-status line, while the door's phase has a view with or without one.
+status line, while the door's phase has a view with or without one. While the world says that the
+account does not own the game, the own `player` row does not lower its gate (`lowerGateOnJoin`).
 
 `net/worldDoor.ts` is the page's half of a friends server's door: `knockAt` reads the door's answers
 (the desktop shell's `knock` in `desktop/electron/src/worldDoor.ts` imports it), `pageDoorPost`
@@ -2412,6 +2419,9 @@ only `MIRRORED_IDS` (`ui/contextStack.ts`): `battleView`, which presents the bat
 terminal outcome, and `dialogueView`. A player view that closes itself has its frame popped at the
 next sync (`hiddenPops`). The three tables in `shell/frames.ts` (probes, hide handles, lent
 views: `overlayProbes`, `overlayHandles`, `screenViews`) keep rows only for the mirrored ids.
+The menu frame's open also says whether the menu is a gate that is up (`FrameOpen.gate`). Such a
+frame is exempt from `reconcile`, and `syncStack` puts it back above a conversation, an outcome or
+a battle view that came over it (`keepGateOnTop`), so no move is sent while it is up.
 
 **Hold edge.** A frame's `RouteContext.hold` (`input/router.ts`) lists its hold-capable buttons,
 and `HOLD_MS` is 500. A hold reaches the adapter as `NavInput.hold` (`ui/nav.ts`); `resetRepeat` and

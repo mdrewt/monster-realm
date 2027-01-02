@@ -29,8 +29,9 @@ import {
   type SignInGateState,
   signInGateStep,
 } from '../ui/claimModel';
-import { popToBase } from '../ui/contextStack';
+import { popPlayerFrames } from '../ui/contextStack';
 import { feedbackAnnouncement } from '../ui/frame';
+import { COALESCE_WINDOW_MS } from '../ui/liveRegion';
 import { type MenuTarget, withRequestBadge } from '../ui/menuModel';
 import type { MenuPointerInput } from '../ui/menuView';
 import { EMPTY_NAV_MEMORY } from '../ui/nav';
@@ -46,8 +47,23 @@ import type { ProfileSection } from '../ui/screens/profileScreen';
 import type { SocialTab } from '../ui/screens/types';
 import { openProfile, SIGN_IN_OFFER } from './account';
 import { commandPort } from './commandPort';
-import { announceNow, hintOnMenu, queueNotice, reportError } from './feedback';
-import { contextStack, frameOpenOf, menuPlace, openFrame, openSeated, syncStack } from './frames';
+import {
+  announceNow,
+  hintOnMenu,
+  queueNotice,
+  reportError,
+  resetStatusNotice,
+  statusNotice,
+} from './feedback';
+import {
+  contextStack,
+  type FrameOpen,
+  frameOpenOf,
+  menuPlace,
+  openFrame,
+  openSeated,
+  syncStack,
+} from './frames';
 import { livePending } from './notices';
 import { bindMonstersTab } from './screenContext';
 import {
@@ -89,16 +105,13 @@ export let menuState = openMainMenu(EMPTY_NAV_MEMORY);
 
 // The host notice of this visit (`standHostNotice`), kept for the life of the page.
 let hostNotice: string | undefined;
-// Whether the notice has been queued for the live region with a gate line. A gate that opens is
-// followed by its frame's own label, and the live region says only the last message of a short
-// window (ui/liveRegion.ts), so the notice and the line that opened the gate would both be lost.
-// The first gate line of the page is therefore also queued together with the notice, once: the
-// frame pump speaks a queued notice clear of those labels (`queueNotice`).
+// Whether the notice has been queued for the live region with a gate line: the first gate line the
+// page says carries it, in the same message, because the queue holds one.
 let hostNoticeQueued = false;
 
 /** The notice that this server is run by its host, on a visit that is due one. A gate shows it in
  *  a line of its own, beside the gate's own sentence; an open menu is repainted. It announces
- *  nothing: the next gate line that is said queues it (`showSignInGate`). */
+ *  nothing: the next gate line that is said carries it (`sayGateLine`). */
 export function standHostNotice(text: string): void {
   hostNotice = text;
   if (menuView?.visible) renderMenu();
@@ -123,6 +136,16 @@ export function renderMenu(): void {
 /** Whether a request waited at the last batch: a batch that flips it repaints an open menu. */
 let menuBadged = false;
 
+/** What keeps the menu frame on top while it is a gate (`FrameOpen.gate`). */
+const GATE_HOLD: FrameOpen['gate'] = {
+  up: () => menuState.gate !== undefined,
+  suspended: () => document.getElementById('menu-overlay')?.hasAttribute('inert') === true,
+  raise: () => {
+    menuView?.hide();
+    menuView?.show();
+  },
+};
+
 /** The SINGLE entry point: the root list, on the last entry used; while the sign-in gate is up,
  *  the gate instead. */
 export function openMenu(): void {
@@ -132,14 +155,10 @@ export function openMenu(): void {
     gate === undefined
       ? openMainMenu(menuState.memory, contextStack[0].kind === 'battle')
       : openSignInGate(menuState.memory, gate);
-  openFrame(
-    'menuView',
-    frameOpenOf(() => menuView),
-    () => {
-      renderMenu();
-      menuView?.show();
-    },
-  );
+  openFrame('menuView', { ...frameOpenOf(() => menuView), gate: GATE_HOLD }, () => {
+    renderMenu();
+    menuView?.show();
+  });
 }
 
 /** The Profile section a path's tab names, if it names one. */
@@ -274,8 +293,14 @@ let signInGate: SignInGateState = SIGN_IN_GATE_INITIAL;
 // server's door raises it too, ahead of any connection (phase `door`): that gate needs no ticket
 // source and no identity, and its one action is the connection's knock.
 let worldGate: WorldGateState = WORLD_GATE_INITIAL;
-/** The standing line last announced, so a repaint that changes nothing says nothing. */
-let saidGateLine: string | null = null;
+// Whether the world last said that the player's account does not own the game. The gate then outlasts
+// the own player row, in every phase: the player's own re-check can fail and change the phase while
+// the world still refuses them.
+let worldNotOwned = false;
+/** The gate's line last queued for the live region, the message that carried it and when, so a
+ *  repaint that changes nothing says nothing; null while the gate is down. */
+let gateLine: { readonly line: string; readonly message: string; readonly atMs: number } | null =
+  null;
 
 /** When a character moved to another client, written for the page's locale. */
 const formatGateTime = (ms: number): string =>
@@ -294,8 +319,44 @@ export const signInGateView = () =>
     ? buildWorldGateView(worldGate, formatGateTime)
     : undefined) ?? buildSignInGateView(signInGate, SIGN_IN_OFFER);
 
+/** Whether the gate's line has not been spoken: it waits in the queue, or a reconnect emptied the
+ *  queue sooner than the frame pump speaks a message. */
+function gateLineUnsaid(now: number): 'waits' | 'dropped' | undefined {
+  if (gateLine === null) return undefined;
+  const { queued } = statusNotice;
+  if (queued?.text === gateLine.message) return 'waits';
+  return queued === null && now - gateLine.atMs < COALESCE_WINDOW_MS ? 'dropped' : undefined;
+}
+
+/** Queue the gate's line for the live region, once. A gate that opens is followed by its frame's own
+ *  label, and the live region says only the last message of a short window (ui/liveRegion.ts), so a
+ *  line said at once would be lost: the frame pump speaks a queued one clear of the label. */
+function sayGateLine(line: string): void {
+  const now = performance.now();
+  const unsaid = gateLineUnsaid(now);
+  if (gateLine?.line === line && unsaid !== 'dropped') return;
+  // The host notice goes with the first line that is spoken, not with one this line replaces.
+  if (unsaid !== undefined && gateLine?.message !== gateLine?.line) hostNoticeQueued = false;
+  const withNotice = hostNotice !== undefined && !hostNoticeQueued;
+  if (withNotice) hostNoticeQueued = true;
+  gateLine = { line, message: withNotice ? `${line} ${hostNotice}` : line, atMs: now };
+  queueNotice(gateLine.message, now);
+}
+
+/** The gate is down: its line is not said any more. The queue speaks a message a second time when an
+ *  announcement follows it closely, so one just spoken goes too. */
+function dropGateLine(): void {
+  if (gateLine === null) return;
+  const waits = gateLineUnsaid(performance.now()) === 'waits';
+  if (waits && gateLine.message !== gateLine.line) hostNoticeQueued = false;
+  const { queued, spoken } = statusNotice;
+  if (waits || (queued === null && spoken?.text === gateLine.message)) resetStatusNotice();
+  gateLine = null;
+}
+
 /** Show the gate, or repaint it with its current view. It is the only screen a player the server
- *  has not admitted has, so every other player frame closes first. Nothing shows before the first
+ *  has not admitted has, so every other player frame closes first; a conversation or a battle's
+ *  outcome is the server's and stays beneath it. Nothing shows before the first
  *  applied snapshot: `onReady` shows a gate raised ahead of it. A door's gate is the exception: it
  *  is up before there is a connection to take a snapshot from. `onReconnect` shows the gate again
  *  at its tail, after the sweep closed the frame and the feedback reset cleared the status line.
@@ -315,16 +376,9 @@ export function showSignInGate(): void {
     if (line !== undefined) reportError('connect-failure', line);
     return;
   }
-  if (menuPlace() !== 'top') commandPort.applyStack(contextStack, popToBase(contextStack));
+  if (menuPlace() !== 'top') commandPort.applyStack(contextStack, popPlayerFrames(contextStack));
   openMenu();
-  if (view.line.text !== saidGateLine) {
-    saidGateLine = view.line.text;
-    announceNow(view.line.text);
-    if (hostNotice !== undefined && !hostNoticeQueued) {
-      hostNoticeQueued = true;
-      queueNotice(`${view.line.text} ${hostNotice}`, performance.now());
-    }
-  }
+  sayGateLine(view.line.text);
 }
 
 /** Take the gate down: a menu frame open as the gate closes, and the menu is the ordinary one. */
@@ -332,7 +386,7 @@ function lowerSignInGate(): void {
   if (menuState.gate === undefined) return;
   menuView?.hide();
   menuState = openMainMenu(menuState.memory);
-  saidGateLine = null;
+  dropGateLine();
   syncStack();
 }
 
@@ -351,6 +405,8 @@ export function applySignInGate(event: SignInGateEvent): void {
 /** One event of a world's gate. A step that changes nothing (the own player row while the
  *  character plays elsewhere) repaints nothing. */
 export function applyWorldGate(event: WorldGateEvent): void {
+  if (event.kind === 'not-entitled') worldNotOwned = true;
+  else if (event.kind === 'entitled' || event.kind === 'moved') worldNotOwned = false;
   const next = worldGateStep(worldGate, event);
   if (next === worldGate) return;
   worldGate = next;
@@ -364,12 +420,13 @@ export function holdSignInGate(): void {
   else showSignInGate();
 }
 
-/** Both gates go down once the player has joined: the own player row is in the store. `main.ts`
+/** Both gates go down once the player has joined: the own player row is in the store. A world that
+ *  says the account does not own the game refuses a player who is in it, so its gate stays. `main.ts`
  *  registers this as a batch listener. */
 export function lowerGateOnJoin(): void {
   if (identity === '' || store.player(identity) === undefined) return;
   if (signInGate.phase !== 'hidden') applySignInGate({ kind: 'joined' });
-  if (worldGate.phase !== 'hidden') applyWorldGate({ kind: 'joined' });
+  if (worldGate.phase !== 'hidden' && !worldNotOwned) applyWorldGate({ kind: 'joined' });
 }
 
 /** A click on an entry; ignored while a child covers the menu. */
