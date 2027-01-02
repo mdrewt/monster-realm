@@ -751,6 +751,22 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'world.gate.again.desc': 'Checks your account again so you can play on this client.',
   'world.gate.moved.title': 'Playing on another client',
   'world.gate.failed.body': 'The account check failed.',
+  // The fourteen `world.gate.door.*` lines, all plain: the gate a friends server shows when its door
+  // keeps a browser out (the title, one line per answer, the field and the two rows' texts).
+  'world.gate.door.title': 'Server password',
+  'world.gate.door.required.body': 'This server has a password. Type it to come in.',
+  'world.gate.door.wrong.body': 'That password is not right. Try again.',
+  'world.gate.door.locked.body': 'Too many tries. Wait a few minutes, then try again.',
+  'world.gate.door.busy.body': 'The server is busy. Try again in a moment.',
+  'world.gate.door.closed.body': 'This server is closed to friends right now.',
+  'world.gate.door.refused.body': 'The server could not let you in. Try again.',
+  'world.gate.door.away.body': 'The server did not answer. Try again.',
+  'world.gate.door.asking': `Asking the server${ELLIPSIS}`,
+  'world.gate.door.field': 'Password',
+  'world.gate.door.enter.row': 'Enter',
+  'world.gate.door.enter.desc': 'Sends the password to this server.',
+  'world.gate.door.retry.desc': 'Asks the server again.',
+  'world.gate.door.stays': 'You can play once this server lets you in.',
   'privacy.countdown.dark': 'Account deletion pending — time remaining unavailable', // privacyBanner.ts:31
   'privacy.countdown.due': 'Account deletion is due now', // privacyBanner.ts:32
   'privacy.notice.terminal':
@@ -4911,6 +4927,45 @@ describe('the world gate lines in the French catalog', () => {
         [`${head}${NO_BREAK_SPACE}: ${reason}`, `${head} : ${reason}`],
         `fr: ${JSON.stringify(out)}`,
       ).toContain(out);
+    }
+  });
+});
+
+// =============================================================================
+// The door lines of the world gate in the French catalog. The English bytes are pinned in
+// EXPECTED_PLAIN; the French accents, apostrophe and ellipsis are built by code point.
+// =============================================================================
+
+describe('the world gate door lines in the French catalog', () => {
+  const en = CATALOG_EN as unknown as Record<string, unknown>;
+  const fr = CATALOG_FR as unknown as Record<string, unknown>;
+  const plain = (catalog: Record<string, unknown>, key: string): unknown =>
+    Object.hasOwn(catalog, key) ? catalog[key] : undefined;
+  const WORLD_GATE_DOOR_FR: Readonly<Record<string, string>> = {
+    'world.gate.door.title': 'Mot de passe du serveur',
+    'world.gate.door.required.body': 'Ce serveur a un mot de passe. Saisissez-le pour entrer.',
+    'world.gate.door.wrong.body': `Ce mot de passe n${RIGHT_QUOTE}est pas le bon. R${E_ACUTE}essayez.`,
+    'world.gate.door.locked.body': `Trop d${RIGHT_QUOTE}essais. Attendez quelques minutes, puis r${E_ACUTE}essayez.`,
+    'world.gate.door.busy.body': `Le serveur est occup${E_ACUTE}. R${E_ACUTE}essayez dans un instant.`,
+    'world.gate.door.closed.body': `Ce serveur est ferm${E_ACUTE} aux amis pour le moment.`,
+    'world.gate.door.refused.body': `Le serveur n${RIGHT_QUOTE}a pas pu vous laisser entrer. R${E_ACUTE}essayez.`,
+    'world.gate.door.away.body': `Le serveur n${RIGHT_QUOTE}a pas r${E_ACUTE}pondu. R${E_ACUTE}essayez.`,
+    'world.gate.door.asking': `Interrogation du serveur${ELLIPSIS}`,
+    'world.gate.door.field': 'Mot de passe',
+    'world.gate.door.enter.row': 'Entrer',
+    'world.gate.door.enter.desc': `Envoie le mot de passe ${A_GRAVE} ce serveur.`,
+    'world.gate.door.retry.desc': `Interroge ${A_GRAVE} nouveau le serveur.`,
+    'world.gate.door.stays': 'Vous pourrez jouer quand ce serveur vous laissera entrer.',
+  };
+
+  it('reads each of the fourteen world.gate.door lines from the French catalog as its exact French text, a translation of its English line acs-18.2', () => {
+    // A key added to en only (t() throws in a French boot), a dropped accent, two lines swapped and
+    // a French entry left as the English copy all fail here.
+    expect(Object.keys(WORLD_GATE_DOOR_FR), 'ANTI-VACUITY: fourteen keys').toHaveLength(14);
+    for (const [key, text] of Object.entries(WORLD_GATE_DOOR_FR)) {
+      expect(typeof EXPECTED_PLAIN[key], `fixture: ${key} has an English pin`).toBe('string');
+      expect(plain(fr, key), `fr ${key}`).toBe(text);
+      expect(plain(fr, key), `${key}: a translation`).not.toBe(plain(en, key));
     }
   });
 });

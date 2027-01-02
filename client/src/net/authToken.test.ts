@@ -17,7 +17,7 @@
 // prefix check is asserted here via literal string construction only.
 
 import * as fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AUTH_REJECT_SUPPRESS_THRESHOLD,
   createAuthTokenGate,
@@ -2286,5 +2286,152 @@ describe('reconnectKey', () => {
         expect(reconnectKey(uri, db, undefined)).not.toBe(reconnectKey(pinnedUri, pinnedDb, pin));
       }),
     );
+  });
+});
+
+// ===========================================================================
+// The token a friends server's door gave this tab: written like a connection's own, and held by
+// the gate so that a tab whose storage takes no write still presents it.
+// ===========================================================================
+
+describe('keepFromDoor: the token a server`s door gave the tab', () => {
+  const DOOR_URI = 'wss://friends.example:8443';
+  const DOOR_DB = 'realm_door';
+  /** The key of (DOOR_URI, DOOR_DB), written out by hand. */
+  const DOOR_KEY = 'mr.authToken.v1|wss%3A%2F%2Ffriends.example%3A8443|realm_door';
+
+  const gateOver = (host: TokenStorageHost | undefined) =>
+    createAuthTokenGate(DOOR_URI, DOOR_DB, host, 'tab');
+
+  /** A tab area holding a stale token that takes no write. */
+  const stuckArea = () => ({
+    getItem: (key: string): string | null => (key === DOOR_KEY ? 'tok-STALE' : null),
+    setItem: (_key: string, value: string): void => {
+      throw new Error(`QuotaExceededError: ${value}`);
+    },
+  });
+
+  it('a browser keeps a friends server`s token per tab acs-18.3', () => {
+    expect(tokenPersistenceFor('private', false)).toBe('tab');
+  });
+
+  it('is written to sessionStorage under the target`s reconnect key acs-18.1', () => {
+    const session = new FakeSessionStorage();
+    gateOver(hostWithStorage(session)).keepFromDoor('tok-DOOR');
+    expect(session.calls.filter((c) => c.op === 'setItem')).toEqual([
+      { op: 'setItem', key: DOOR_KEY, value: 'tok-DOOR' },
+    ]);
+    expect(DOOR_KEY).toBe(reconnectKey(DOOR_URI, DOOR_DB, undefined));
+  });
+
+  it('is the token of the next attempt acs-18.1', () => {
+    const gate = gateOver(hostWithStorage(seeded(DOOR_KEY, 'tok-STALE')));
+    expect(gate.tokenForNextAttempt(), 'control: the stored token').toBe('tok-STALE');
+    gate.keepFromDoor('tok-DOOR');
+    expect(gate.tokenForNextAttempt()).toBe('tok-DOOR');
+  });
+
+  it('is found by the next page load of the same tab acs-18.4', () => {
+    const host = hostWithStorage(new FakeSessionStorage());
+    gateOver(host).keepFromDoor('tok-DOOR');
+    expect(gateOver(host).tokenForNextAttempt()).toBe('tok-DOOR');
+  });
+
+  it.each<{ label: string; session: () => unknown }>([
+    { label: 'works', session: () => new FakeSessionStorage() },
+    { label: 'takes no write', session: stuckArea },
+    { label: 'is absent', session: () => undefined },
+  ])('never touches localStorage when sessionStorage $label acs-18.3', ({ session }) => {
+    const local = seeded(DOOR_KEY, 'tok-LOCAL');
+    const { host, reads } = hostWithAreas(session(), local);
+    const gate = gateOver(host);
+    gate.keepFromDoor('tok-DOOR');
+    expect(gate.tokenForNextAttempt()).toBe('tok-DOOR');
+    expect(reads.session, 'liveness: the gate reached sessionStorage').toBeGreaterThan(0);
+    expect(reads.local, 'zero reads of the localStorage property').toBe(0);
+    expect(local.calls).toEqual([]);
+  });
+
+  it.each<{ label: string; host: () => TokenStorageHost | undefined }>([
+    {
+      label: 'a write throws while a stale token is stored',
+      host: () => hostWithStorage(stuckArea()),
+    },
+    { label: 'a read throws', host: () => hostWithStorage(new ThrowingGetStorage()) },
+    {
+      label: 'the sessionStorage property throws',
+      host: () => hostThrowingOn('sessionStorage', undefined).host,
+    },
+    { label: 'there is no host', host: () => undefined },
+  ])('is supplied from memory, also after one rejection, when $label acs-18.1', ({ host }) => {
+    const gate = gateOver(host());
+    gate.keepFromDoor('tok-DOOR');
+    expect(gate.tokenForNextAttempt()).toBe('tok-DOOR');
+    gate.onConnectFailed(AUTH_ERR);
+    expect(gate.tokenForNextAttempt()).toBe('tok-DOOR');
+  });
+
+  it('is withheld after two credential rejections acs-18.1', () => {
+    const gate = gateOver(hostWithStorage(stuckArea()));
+    gate.keepFromDoor('tok-DOOR');
+    gate.onConnectFailed(AUTH_ERR);
+    gate.onConnectFailed(AUTH_ERR);
+    expect(gate.tokenForNextAttempt()).toBeUndefined();
+  });
+
+  it('starts the count of rejections again acs-18.1', () => {
+    const gate = gateOver(hostWithStorage(new FakeSessionStorage()));
+    gate.onConnectFailed(AUTH_ERR);
+    gate.keepFromDoor('tok-DOOR');
+    gate.onConnectFailed(AUTH_ERR);
+    expect(gate.tokenForNextAttempt(), 'one rejection since the door').toBe('tok-DOOR');
+  });
+
+  it('is supplied when an earlier token is already withheld acs-18.1', () => {
+    const gate = gateOver(hostWithStorage(seeded(DOOR_KEY, 'tok-STALE')));
+    gate.onConnectFailed(AUTH_ERR);
+    gate.onConnectFailed(AUTH_ERR);
+    expect(gate.tokenForNextAttempt(), 'control: the stale token is withheld').toBeUndefined();
+    gate.keepFromDoor('tok-DOOR');
+    expect(gate.tokenForNextAttempt()).toBe('tok-DOOR');
+  });
+
+  it('is still held after a connection with the same token acs-18.1', () => {
+    const gate = gateOver(hostWithStorage(stuckArea()));
+    gate.keepFromDoor('tok-DOOR');
+    gate.onConnected('tok-DOOR');
+    expect(gate.tokenForNextAttempt()).toBe('tok-DOOR');
+  });
+
+  it('is forgotten after a connection with another token, and the area answers acs-18.1', () => {
+    const gate = gateOver(hostWithStorage(stuckArea()));
+    gate.keepFromDoor('tok-DOOR');
+    gate.onConnected('tok-OTHER');
+    expect(gate.tokenForNextAttempt()).toBe('tok-STALE');
+  });
+
+  describe('reaches no log', () => {
+    let logged = 0;
+    beforeEach(() => {
+      logged = 0;
+      for (const method of ['log', 'info', 'warn', 'error', 'debug'] as const) {
+        vi.spyOn(console, method).mockImplementation(() => {
+          logged += 1;
+        });
+      }
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it.each<{ label: string; session: () => unknown }>([
+      { label: 'the area takes the write', session: () => new FakeSessionStorage() },
+      { label: 'the write fails with the token in its message', session: stuckArea },
+    ])('when $label acs-18.3', ({ session }) => {
+      const gate = gateOver(hostWithStorage(session()));
+      gate.keepFromDoor('tok-DOOR');
+      expect(gate.tokenForNextAttempt()).toBe('tok-DOOR');
+      expect(logged).toBe(0);
+    });
   });
 });

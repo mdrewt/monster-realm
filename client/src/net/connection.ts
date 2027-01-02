@@ -97,6 +97,7 @@ import type { TargetKind } from './shellDocument';
 import type { AuthoritativeStore, StoreCharacter } from './store';
 import { createOwnerViewReconciler, OWNER_VIEWS } from './viewReconcile';
 import { isOwnZoneChange } from './warpDetect';
+import { createDoorPass, type DoorGiven, type DoorOutcome, isTokenShaped } from './worldDoor';
 import {
   describeScope,
   INITIAL_SCOPE,
@@ -211,6 +212,11 @@ export interface ConnectionOptions {
    *  no check could be made, what the check answered, or that the world accepted the account.
    *  Never `joined`: the caller sees the own player row itself. */
   readonly onWorldGate?: (event: WorldGateEvent) => void;
+  /** One knock at the door of the page's own origin (net/worldDoor.ts). Present only for a
+   *  friends server's own page in a browser. With it the connection knocks once in place of its
+   *  cold start and builds nothing until the door lets the tab in; what the door says on the way
+   *  is reported through `onWorldGate` (`door`, `door-asked`, `door-passed`). */
+  readonly door?: (given: DoorGiven) => Promise<DoorOutcome>;
   /** The protocol this client speaks (client-wasm's `protocol_version()`). Each connection checks
    *  it against the server's `module_info` row before it subscribes anything else. */
   readonly clientProtocol: number;
@@ -273,6 +279,9 @@ export interface Connection {
    *  player's sign-in. A no-op while frozen or unbuilt, with no `world`, toward a target that is
    *  not `local` or `private`, and while a check is in flight on this connection. */
   checkIn(): void;
+  /** The player's knock at the world's door, with the password typed if the door asked for one.
+   *  A no-op without a `door`, while a knock is in flight, and once the door let the tab in. */
+  knock(password?: string): void;
 }
 
 /** The one error `join_game` answers a caller the server does not admit as an owner of the game
@@ -338,6 +347,23 @@ export function connect(opts: ConnectionOptions): Connection {
   if (isWorld && tokenPersistence === 'tab') forgetDeviceTokens(globalThis);
   const auth = createAuthTokenGate(opts.uri, opts.db, globalThis, tokenPersistence);
   const world = isWorld ? opts.world : undefined;
+  // The pass of a page that stands at its world's door. It knocks with the tab's token when that
+  // is shaped like one, keeps the token of an identity the door made, and lets the first build go
+  // once the door lets the tab in. Only the cold start and the player knock: a reconnect after
+  // the pass builds as every connection does.
+  const doorPass =
+    opts.door === undefined
+      ? undefined
+      : createDoorPass({
+          knock: opts.door,
+          token: () => {
+            const held = auth.tokenForNextAttempt();
+            return isTokenShaped(held) ? held : undefined;
+          },
+          keep: (token) => auth.keepFromDoor(token),
+          report: (event) => opts.onWorldGate?.(event),
+          enter: () => void attemptBuild(),
+        });
   // Whether this page has already run a first contact nobody asked for. One can cost the
   // account a ticket, and a host that drops the link would otherwise draw one per reconnect.
   let firstContactSpent = false;
@@ -1631,16 +1657,19 @@ export function connect(opts: ConnectionOptions): Connection {
 
   /**
    * The ONE caller of build(), and so the entry of every build path: the rebuild timer, the cold
-   * start, reconnectNow, continueAnonymously and, where the desktop shell signs in, startSignIn. It replaces whatever came before it: a pending
+   * start (on a page at its world's door, the door's pass in its place), reconnectNow,
+   * continueAnonymously and, where the desktop shell signs in, startSignIn. It replaces whatever
+   * came before it: a pending
    * rebuild is cancelled, and the previous build is superseded, its socket closed and its rows
    * wiped, the connected link included. It starts the reconnect attempt and its watchdog
    * before the async gap, resolves the credential inside an exception boundary (C1: an ordinary
    * Better Auth hiccup must never stop the ladder), re-checks staleness after the await, and
-   * routes each terminal kind. On a page a server check refused, or one that is going away, it
-   * does nothing.
+   * routes each terminal kind. On a page a server check refused, one that is going away, or one
+   * its world's door has not let in, it does nothing.
    */
   async function attemptBuild(): Promise<void> {
     if (refused || teardown) return;
+    if (doorPass !== undefined && !doorPass.passed()) return;
     cancelRebuild();
     disarmWatchdog();
     // Opens the generation BEFORE the async gap, and before the previous build's socket closes,
@@ -1801,7 +1830,9 @@ export function connect(opts: ConnectionOptions): Connection {
 
   // Cold start: resolve → build through the same total entry point every reconnect
   // uses. Even the zero-I/O anon fast path defers `current` by one microtask (accepted residual).
-  void attemptBuild();
+  // A page at its world's door knocks instead, and the pass starts the build.
+  if (doorPass === undefined) void attemptBuild();
+  else doorPass.knock();
 
   return {
     // Getter: returns the CURRENT live connection across rebuilds — callers must not cache
@@ -1827,5 +1858,6 @@ export function connect(opts: ConnectionOptions): Connection {
       const raw = rawConnectionOf.get(current);
       if (raw !== undefined) runFirstContact(raw, true);
     },
+    knock: (password) => doorPass?.knock(password),
   };
 }

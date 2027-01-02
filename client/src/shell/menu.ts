@@ -1,8 +1,8 @@
 // shell/menu — the main menu and the sign-in gate: the menu's state, its paint, the frame each
 // entry opens, and the two gates that hold the menu frame while the server has not admitted the
 // player (the sign-in gate and a world's own gate). Only this module assigns the bindings it
-// declares: `main.ts` calls its paint, its pointer pick, the gates' functions and
-// `installMenuHost`, and registers two batch listeners that call into it (`lowerGateOnJoin`, and
+// declares: `main.ts` calls its paint, its pointer pick, the gates' functions, `standHostNotice`
+// and `installMenuHost`, and registers two batch listeners that call into it (`lowerGateOnJoin`, and
 // the notices listener's `followRequestBadge`); `shell/input.ts` reads `menuState` and calls
 // `openMenu`, `applyMenuStep`, `profileSectionOf` and `signInGateView` from the router and the
 // accelerators; `shell/commands.ts` calls `openMenu`, `signInGateView` and `holdSignInGate` from
@@ -13,6 +13,7 @@
 
 import type { AccelPath } from '../input/router';
 import {
+  doorAsksPassword,
   WORLD_GATE_INITIAL,
   type WorldGateEvent,
   type WorldGateState,
@@ -45,7 +46,7 @@ import type { ProfileSection } from '../ui/screens/profileScreen';
 import type { SocialTab } from '../ui/screens/types';
 import { openProfile, SIGN_IN_OFFER } from './account';
 import { commandPort } from './commandPort';
-import { announceNow, hintOnMenu, reportError } from './feedback';
+import { announceNow, hintOnMenu, queueNotice, reportError } from './feedback';
 import { contextStack, frameOpenOf, menuPlace, openFrame, openSeated, syncStack } from './frames';
 import { livePending } from './notices';
 import { bindMonstersTab } from './screenContext';
@@ -86,16 +87,36 @@ function host(): MenuHost {
  *  on the last entry used this session (CTL5.3). */
 export let menuState = openMainMenu(EMPTY_NAV_MEMORY);
 
+// The host notice of this visit (`standHostNotice`), kept for the life of the page.
+let hostNotice: string | undefined;
+// Whether the notice has been queued for the live region with a gate line. A gate that opens is
+// followed by its frame's own label, and the live region says only the last message of a short
+// window (ui/liveRegion.ts), so the notice and the line that opened the gate would both be lost.
+// The first gate line of the page is therefore also queued together with the notice, once: the
+// frame pump speaks a queued notice clear of those labels (`queueNotice`).
+let hostNoticeQueued = false;
+
+/** The notice that this server is run by its host, on a visit that is due one. A gate shows it in
+ *  a line of its own, beside the gate's own sentence; an open menu is repainted. It announces
+ *  nothing: the next gate line that is said queues it (`showSignInGate`). */
+export function standHostNotice(text: string): void {
+  hostNotice = text;
+  if (menuView?.visible) renderMenu();
+}
+
 export function renderMenu(): void {
   const vm = menuViewModel(menuState);
   // A standing world hint outranks the menu's own line (a persistent state over a disabled reason
   // or a Y-description, WF1-A9). Painted here only, never into `menuState`, so applyMenuStep's
-  // once-per-change announcement never says it again (setWorldHint already did).
+  // once-per-change announcement never says it again (setWorldHint already did). A gate paints the
+  // host notice in its notice line, so that hint does not take the gate's sentence.
   const hint = hintOnMenu();
+  const notice = menuState.gate === undefined ? undefined : hostNotice;
   menuView?.render({
     ...vm,
-    feedback: hint === null ? vm.feedback : { kind: 'error', text: hint },
+    feedback: hint === null || hint === notice ? vm.feedback : { kind: 'error', text: hint },
     labels: withRequestBadge(vm.labels, livePending().length > 0),
+    ...(notice === undefined ? {} : { notice }),
   });
 }
 
@@ -217,8 +238,26 @@ export function applyMenuStep(step: MainMenuStep, tab?: AccelPath['tab']): void 
     case 'store':
       openExternal(OWNERSHIP_STORE_URL);
       break;
+    case 'door':
+      knockAtDoor();
+      break;
   }
   renderMenu();
+}
+
+/** The press on the door's row. While a knock is in flight it changes nothing and the field keeps
+ *  its text. A door that waits for a password gets what the field holds, taken out of the field
+ *  into this one local; an empty field sends nothing and takes focus. Any other door is asked
+ *  again with no password. */
+function knockAtDoor(): void {
+  if (worldGate.phase !== 'door' || worldGate.knocking) return;
+  if (!doorAsksPassword(worldGate.why)) {
+    conn?.knock();
+    return;
+  }
+  const typed = menuView?.takeEntry() ?? '';
+  if (typed === '') menuView?.focusEntry();
+  else conn?.knock(typed);
 }
 
 // --- the sign-in gate ---------------------------------------------
@@ -231,7 +270,9 @@ export function applyMenuStep(step: MainMenuStep, tab?: AccelPath['tab']): void 
 let signInGate: SignInGateState = SIGN_IN_GATE_INITIAL;
 // A single-player world's or a friends server's own gate (net/worldTicket.ts `worldGateStep`,
 // shell/session.ts `buildWorldGateView`): up until that world has accepted the player's account.
-// It shows in the same frame, and its one action is the connection's account check.
+// It shows in the same frame, and its one action is the connection's account check. A friends
+// server's door raises it too, ahead of any connection (phase `door`): that gate needs no ticket
+// source and no identity, and its one action is the connection's knock.
 let worldGate: WorldGateState = WORLD_GATE_INITIAL;
 /** The standing line last announced, so a repaint that changes nothing says nothing. */
 let saidGateLine: string | null = null;
@@ -245,23 +286,32 @@ const formatGateTime = (ms: number): string =>
 /** Whether neither gate is up. */
 const gatesDown = (): boolean => signInGate.phase === 'hidden' && worldGate.phase === 'hidden';
 
-/** The gate's view: a world's gate when this client can ask for its account check, else the
- *  sign-in gate's. Undefined while both are down, and for a build that has nothing to offer. */
+/** The gate's view: a world's gate when this client can ask for its account check or the world's
+ *  door keeps the page out, else the sign-in gate's. Undefined while both are down, and for a
+ *  build that has nothing to offer. */
 export const signInGateView = () =>
-  (host().worldAccess ? buildWorldGateView(worldGate, formatGateTime) : undefined) ??
-  buildSignInGateView(signInGate, SIGN_IN_OFFER);
+  (host().worldAccess || worldGate.phase === 'door'
+    ? buildWorldGateView(worldGate, formatGateTime)
+    : undefined) ?? buildSignInGateView(signInGate, SIGN_IN_OFFER);
 
 /** Show the gate, or repaint it with its current view. It is the only screen a player the server
  *  has not admitted has, so every other player frame closes first. Nothing shows before the first
- *  applied snapshot: `onReady` shows a gate raised ahead of it. `onReconnect` shows it again at
- *  its tail, after the sweep closed the frame and the feedback reset cleared the status line. */
+ *  applied snapshot: `onReady` shows a gate raised ahead of it. A door's gate is the exception: it
+ *  is up before there is a connection to take a snapshot from. `onReconnect` shows the gate again
+ *  at its tail, after the sweep closed the frame and the feedback reset cleared the status line.
+ *  A gate with no view is one status line; a world's own line there is followed by a standing
+ *  host notice, so a first visit reads both. */
 export function showSignInGate(): void {
-  if (gatesDown() || identity === '') return;
+  if (gatesDown() || (identity === '' && worldGate.phase !== 'door')) return;
   const view = signInGateView();
   if (view === undefined) {
-    const line =
-      worldStatusLine(worldGate, formatGateTime) ??
-      (signInGate.phase === 'hidden' ? undefined : notOwnedLine());
+    const worldLine = worldStatusLine(worldGate, formatGateTime);
+    let line: string | undefined;
+    if (worldLine !== undefined) {
+      line = hostNotice === undefined ? worldLine : `${worldLine} ${hostNotice}`;
+    } else if (signInGate.phase !== 'hidden') {
+      line = notOwnedLine();
+    }
     if (line !== undefined) reportError('connect-failure', line);
     return;
   }
@@ -270,6 +320,10 @@ export function showSignInGate(): void {
   if (view.line.text !== saidGateLine) {
     saidGateLine = view.line.text;
     announceNow(view.line.text);
+    if (hostNotice !== undefined && !hostNoticeQueued) {
+      hostNoticeQueued = true;
+      queueNotice(`${view.line.text} ${hostNotice}`, performance.now());
+    }
   }
 }
 

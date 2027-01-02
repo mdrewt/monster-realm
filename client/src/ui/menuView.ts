@@ -12,6 +12,13 @@
 // The only inline style writes are `display` (show/hide), `visibility` (covered by a child) and
 // the frame's `margin-left` (the right-hand panel); every ARIA, initial-focus and trap write on
 // the open/close edge belongs to `overlayA11y`. Text reaches the DOM through `textContent` only.
+//
+// A gate can ask for a text (`vm.entry`: a server's password). The view owns that one field,
+// `#menu-entry-input`, above the rows, under the name field's rules (ui/renameView.ts): its own
+// keydown stops every key before the window's bubble listener, Enter presses the row the gate
+// names for it, and the field is emptied when it is taken, hidden or the menu closes. What is
+// typed leaves the view only through `takeEntry()`. `#menu-notice` is a standing line under the
+// rows, beside the frame's feedback line.
 import { createFrame, type FrameChrome, renderFeedback, setFrameTitle } from './frame';
 import { renderNav } from './navRender';
 import { closeOverlayA11y, openOverlayA11y } from './overlayA11y';
@@ -54,10 +61,59 @@ function menuFrame(overlay: HTMLElement, rows: HTMLElement): FrameChrome {
   return frame;
 }
 
+/** The longest text the gate's field takes, in UTF-16 units. */
+const ENTRY_MAX_LENGTH = 256;
+
+interface EntryParts {
+  readonly box: HTMLElement;
+  readonly label: HTMLElement;
+  readonly field: HTMLInputElement;
+  readonly notice: HTMLElement;
+}
+
+/** The gate's field ahead of `rows` and the notice line after them, built once per document: a
+ *  second view over the same markup re-finds them. */
+function entryParts(rows: HTMLElement): EntryParts {
+  const found = document.getElementById('menu-entry');
+  if (found !== null) {
+    return {
+      box: found,
+      label: required('menu-entry-label'),
+      field: required('menu-entry-input') as HTMLInputElement,
+      notice: required('menu-notice'),
+    };
+  }
+  const box = document.createElement('div');
+  box.id = 'menu-entry';
+  box.className = 'mr-gate-entry';
+  box.hidden = true;
+  const label = document.createElement('label');
+  label.id = 'menu-entry-label';
+  label.htmlFor = 'menu-entry-input';
+  const field = document.createElement('input');
+  field.id = 'menu-entry-input';
+  field.type = 'password';
+  field.autocomplete = 'off';
+  field.setAttribute('autocapitalize', 'off');
+  field.setAttribute('spellcheck', 'false');
+  field.maxLength = ENTRY_MAX_LENGTH;
+  box.append(label, field);
+  rows.before(box);
+  const notice = document.createElement('p');
+  notice.id = 'menu-notice';
+  notice.className = 'mr-gate-notice';
+  notice.hidden = true;
+  rows.after(notice);
+  return { box, label, field, notice };
+}
+
 export class MenuView {
   readonly #overlay: HTMLElement;
   readonly #rows: HTMLElement;
   readonly #frame: FrameChrome;
+  readonly #entry: EntryParts;
+  /** The row Enter in the field presses; `undefined` while the field is hidden. */
+  #entryRow: string | undefined;
 
   constructor(callbacks: MenuViewCallbacks) {
     this.#overlay = required('menu-overlay');
@@ -79,6 +135,17 @@ export class MenuView {
       const key = item?.dataset.navKey;
       if (key !== undefined && this.#rows.contains(item)) callbacks.onInput({ kind: 'pick', key });
     });
+
+    this.#entry = entryParts(this.#rows);
+    // No key typed in the field reaches the window's bubble listener (movement, letter hotkeys).
+    // Enter presses the gate's row; a held Enter and one that ends an IME composition do not.
+    this.#entry.field.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.code !== 'Enter' && e.code !== 'NumpadEnter') return;
+      if (e.isComposing || e.repeat || this.#entryRow === undefined) return;
+      e.preventDefault();
+      callbacks.onInput({ kind: 'pick', key: this.#entryRow });
+    });
   }
 
   get visible(): boolean {
@@ -89,11 +156,17 @@ export class MenuView {
     // Only the hidden->visible EDGE opens: a repeat open would re-schedule the deferred focus.
     const wasVisible = this.visible;
     this.#overlay.style.display = '';
-    if (!wasVisible) openOverlayA11y('menuView', this.#overlay);
+    if (!wasVisible) {
+      openOverlayA11y('menuView', this.#overlay);
+      // A gate that asks for a text opens with the caret in its field: the overlay's deferred
+      // focus leaves a focus that is already inside the frame where it is.
+      this.focusEntry();
+    }
   }
 
   hide(): void {
     this.#overlay.style.display = 'none';
+    this.#entry.field.value = '';
     // Unguarded: a close with no open record is a no-op, and closing on every hide heals a record
     // that ever drifted from the DOM.
     closeOverlayA11y('menuView', null);
@@ -101,14 +174,16 @@ export class MenuView {
 
   /** A child screen sits above the menu: stop painting the menu (its shell is the top layer,
    *  above every child shell, so a painted menu would cover them) while it stays open beneath.
-   *  On uncover, focus returns to the list: the pop's own focus move ran while the menu was still
-   *  `visibility: hidden`, which a browser refuses, so focus would otherwise sit on `<body>` or in
-   *  the closed child. A menu closed while covered takes no focus: its list is not on screen. */
+   *  On uncover, focus returns to the gate's field when one is shown, else to the list: the pop's
+   *  own focus move ran while the menu was still `visibility: hidden`, which a browser refuses,
+   *  so focus would otherwise sit on `<body>` or in the closed child. A menu closed while covered
+   *  takes no focus: its list is not on screen. */
   setCovered(covered: boolean): void {
     const wasCovered = this.#overlay.style.visibility === 'hidden';
     this.#overlay.style.visibility = covered ? 'hidden' : '';
     if (wasCovered && !covered && this.visible && !this.#overlay.contains(document.activeElement)) {
-      this.#rows.focus();
+      if (this.#entry.box.hidden) this.#rows.focus();
+      else this.focusEntry();
     }
   }
 
@@ -122,5 +197,41 @@ export class MenuView {
       labelledBy: this.#frame.titleEl.id,
     });
     renderFeedback(this.#frame, vm.feedback);
+    this.#renderEntry(vm.entry);
+    const notice = vm.notice ?? '';
+    this.#entry.notice.textContent = notice;
+    this.#entry.notice.hidden = notice === '';
+  }
+
+  #renderEntry(entry: MenuViewModel['entry']): void {
+    const { box, label, field } = this.#entry;
+    const wasShown = !box.hidden;
+    this.#entryRow = entry?.row;
+    if (entry === undefined) {
+      // A field that goes away with the focus in it hands the focus to the rows: a hidden
+      // control cannot keep it, and the frame's Tab trap starts from inside the frame.
+      const heldFocus = document.activeElement === field;
+      box.hidden = true;
+      if (wasShown) field.value = '';
+      if (heldFocus) this.#rows.focus();
+      return;
+    }
+    box.hidden = false;
+    label.textContent = entry.label;
+    if (!wasShown && this.visible) this.focusEntry();
+  }
+
+  /** The text in the gate's field exactly as typed, and the field is emptied. `''` while the
+   *  field is hidden. */
+  takeEntry(): string {
+    if (this.#entry.box.hidden) return '';
+    const typed = this.#entry.field.value;
+    this.#entry.field.value = '';
+    return typed;
+  }
+
+  /** Put focus in the gate's field when it is shown, without scrolling the frame to it. */
+  focusEntry(): void {
+    if (!this.#entry.box.hidden) this.#entry.field.focus({ preventScroll: true });
   }
 }

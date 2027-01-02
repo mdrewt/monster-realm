@@ -22,6 +22,7 @@ import {
 } from '../../test-util/mainBootHarness';
 import type { Connection, ConnectionOptions } from '../net/connection';
 import type { StoreBattle, StoreBattleMonster, StoreProfile } from '../net/store';
+import type { DoorWhy } from '../net/worldTicket';
 import type { OutcomeLine } from '../ui/boxView';
 import type { PlaytestEvent } from '../ui/eventRing';
 import type { SessionState } from '../ui/sessionModel';
@@ -1279,5 +1280,140 @@ describe('shell/session world gate projections', { sequential: true }, () => {
     );
     expect(formatTime).toHaveBeenCalled();
     expect(formatTime.mock.calls.every((c) => c[0] === MOVED_AT_MS)).toBe(true);
+  });
+
+  // --- the door phase: a friends server that has a password ------------------------------------
+  describe('the door phase', () => {
+    const ELLIPSIS = String.fromCharCode(0x2026);
+    const ASKING = `Asking the server${ELLIPSIS}`;
+    const STAYS = 'You can play once this server lets you in.';
+    const ENTER_ROW = {
+      key: 'door',
+      label: 'Enter',
+      description: 'Sends the password to this server.',
+    };
+    const RETRY_ROW = { key: 'door', label: 'Try again', description: 'Asks the server again.' };
+    const ENTRY = { label: 'Password', row: 'door' };
+
+    const ASKS: readonly DoorWhy[] = ['required', 'wrong', 'locked'];
+    const RETRIES: readonly DoorWhy[] = ['busy', 'closed', 'refused', 'away'];
+    const EVERY_WHY: readonly DoorWhy[] = [...ASKS, ...RETRIES];
+
+    it('a server that asks for its password shows the prompt: title, line, the password field and the Enter row acs-18.1', async () => {
+      const { s } = await gateModules();
+      expect(
+        s.buildWorldGateView({ phase: 'door', why: 'required', knocking: false }, stamp()),
+      ).toEqual({
+        title: 'Server password',
+        line: { kind: 'info', text: 'This server has a password. Type it to come in.' },
+        rows: [ENTER_ROW],
+        entry: ENTRY,
+        stays: STAYS,
+      });
+    });
+
+    it.each<readonly [DoorWhy, string]>([
+      ['wrong', 'That password is not right. Try again.'],
+      ['locked', 'Too many tries. Wait a few minutes, then try again.'],
+    ])('the %s refusal says so as an error and keeps the field and the Enter row acs-18.2', async (why, text) => {
+      const { s } = await gateModules();
+      expect(s.buildWorldGateView({ phase: 'door', why, knocking: false }, stamp())).toEqual({
+        title: 'Server password',
+        line: { kind: 'error', text },
+        rows: [ENTER_ROW],
+        entry: ENTRY,
+        stays: STAYS,
+      });
+    });
+
+    it.each<readonly [DoorWhy, string]>([
+      ['busy', 'The server is busy. Try again in a moment.'],
+      ['closed', 'This server is closed to friends right now.'],
+      ['refused', 'The server could not let you in. Try again.'],
+      ['away', 'The server did not answer. Try again.'],
+    ])('the %s refusal says so as an error and offers Try again with no field acs-18.2', async (why, text) => {
+      const { s } = await gateModules();
+      const view = s.buildWorldGateView({ phase: 'door', why, knocking: false }, stamp());
+      expect(view).toEqual({
+        title: 'Server password',
+        line: { kind: 'error', text },
+        rows: [RETRY_ROW],
+        stays: STAYS,
+      });
+      expect(view?.entry, 'no field').toBeUndefined();
+    });
+
+    it.each(
+      ASKS,
+    )('while a knock is in flight after %s the line is the asking one and the field stays acs-18.1', async (why) => {
+      const { s } = await gateModules();
+      expect(s.buildWorldGateView({ phase: 'door', why, knocking: true }, stamp())).toEqual({
+        title: 'Server password',
+        line: { kind: 'info', text: ASKING },
+        rows: [ENTER_ROW],
+        entry: ENTRY,
+        stays: STAYS,
+      });
+    });
+
+    it.each(
+      RETRIES,
+    )('while a knock is in flight after %s the line is the asking one and there is no field acs-18.2', async (why) => {
+      const { s } = await gateModules();
+      const view = s.buildWorldGateView({ phase: 'door', why, knocking: true }, stamp());
+      expect(view).toEqual({
+        title: 'Server password',
+        line: { kind: 'info', text: ASKING },
+        rows: [RETRY_ROW],
+        stays: STAYS,
+      });
+      expect(view?.entry, 'no field').toBeUndefined();
+    });
+
+    it('worldStatusLine has no line for a door phase, whose gate always has a view acs-18.2', async () => {
+      const { s } = await gateModules();
+      for (const why of EVERY_WHY) {
+        for (const knocking of [false, true]) {
+          const state = { phase: 'door', why, knocking } as const;
+          expect(s.buildWorldGateView(state, stamp()), `${why}: a view`).toBeDefined();
+          expect(s.worldStatusLine(state, stamp()), `${why}: no status line`).toBeUndefined();
+        }
+      }
+    });
+
+    it('under fr every text of the door gate is its French catalog entry acs-18.2', async () => {
+      const { s, setLocale } = await gateModules();
+      const { CATALOG_FR } = await import('../ui/i18n/catalog.fr');
+      const catalog = CATALOG_FR as unknown as Record<string, unknown>;
+      const fr = (id: string): string => {
+        const text = catalog[id];
+        if (typeof text !== 'string') throw new Error(`no French text for ${id}`);
+        expect(text.trim(), id).not.toBe('');
+        expect(text, id).not.toBe(id);
+        return text;
+      };
+      setLocale('fr');
+      try {
+        for (const why of EVERY_WHY) {
+          const asks = ASKS.includes(why);
+          const view = s.buildWorldGateView({ phase: 'door', why, knocking: false }, stamp());
+          expect(view?.title, why).toBe(fr('world.gate.door.title'));
+          expect(view?.line.text, why).toBe(fr(`world.gate.door.${why}.body`));
+          expect(view?.stays, why).toBe(fr('world.gate.door.stays'));
+          expect(view?.rows, why).toEqual([
+            {
+              key: 'door',
+              label: fr(asks ? 'world.gate.door.enter.row' : 'world.gate.retry.row'),
+              description: fr(asks ? 'world.gate.door.enter.desc' : 'world.gate.door.retry.desc'),
+            },
+          ]);
+          expect(view?.entry?.label, why).toBe(asks ? fr('world.gate.door.field') : undefined);
+          const asking = s.buildWorldGateView({ phase: 'door', why, knocking: true }, stamp());
+          expect(asking?.line.text, `${why}, knocking`).toBe(fr('world.gate.door.asking'));
+        }
+      } finally {
+        setLocale('en');
+      }
+    });
   });
 });

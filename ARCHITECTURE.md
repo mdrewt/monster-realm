@@ -1074,7 +1074,8 @@ module's half (`server-module/src/access.rs`, and the list in `server-module/src
 `mod admission_roster` in `server-module/src/privacy_enforcement_tests.rs` takes the reducer roster
 from the generated bindings' file names and executes every shipped reducer as an unadmitted caller
 on a `Password` world. The gate's door and its password check are built
-(`desktop/electron/src/worldDoor.ts`, `hostGate.ts`); closing a removed identity's sockets is
+(`desktop/electron/src/worldDoor.ts`, `hostGate.ts`), and a browser's page knocks at it
+(`client/src/net/worldDoor.ts`; "Client", Connection and store); closing a removed identity's sockets is
 designed, not built. See `docs/local-play.md` §3, fork (a), and `docs/DECISIONS.md`, "The gate
 checks a world's password; the module never receives one". Where the build names an account
 service, the listener beyond loopback also serves the client page at `/bind-return`. Its pages and
@@ -2005,8 +2006,8 @@ which the main menu frame shows in place of its entries (`openSignInGate`,
 with a row that opens the store. Nothing closes it, Escape included; it goes down when
 the own `player` row arrives. A target with no sign-in to offer (`local`, `private`, a
 browser build with no issuer) gets one status line instead of the screen, unless it is a `local` or
-`private` world's account check. `shell/menu.ts` answers Start's "close every frame" as B on the
-gate (`holdSignInGate`).
+`private` world's account check or a friends server's door (below). `shell/menu.ts` answers
+Start's "close every frame" as B on the gate (`holdSignInGate`).
 `client/src/main.signInGate.test.ts` boots `main.ts` under each kind;
 `client/e2e/signin-gate.spec.ts` runs the flow against the `local-dev` account service and a
 dev-enforcing module, and `client/e2e/local-identity.spec.ts` holds the `official` pages it opens at
@@ -2027,7 +2028,18 @@ to a `local` or `private` target subscribes `my_world_account` and `my_world_mov
 applied snapshot and, as `decideJoin` rules, with neither row and a ticket source runs first contact
 (a ticket, then `check_account(ticket)`) before `join_game`; only the page's first snapshot does so
 by itself, a later one waits for `Connection.checkIn()`. `buildWorldGateView` (`shell/session.ts`)
-drives the same menu frame's gate mode; with no ticket source the facts are one status line.
+drives the same menu frame's gate mode; with no ticket source the account check's facts are one
+status line, while the door's phase has a view with or without one.
+
+`net/worldDoor.ts` is the page's half of a friends server's door: `knockAt` reads the door's answers
+(the desktop shell's `knock` in `desktop/electron/src/worldDoor.ts` imports it), `pageDoorPost`
+makes the one request to the page's own origin, and `createDoorPass` holds the connection's first
+build until the door lets the tab in. `main.ts` passes `connect` a `door` (`WORLD_DOOR`) only for a
+`private` target on the world's own page (`pageIsWorld`) outside the desktop shell; the player's
+press calls `Connection.knock()`. A token the door makes goes to the tab's reconnect token slot
+(`keepFromDoor`, `net/authToken.ts`). The door's gate stands before any connection, with a password
+field when the door asks for one (`ui/menuView.ts`). That frame also shows a first visit's host
+notice in its own line (`#menu-notice`) under the rows, as the sign-in gate does.
 
 ### Prediction and reconciliation
 

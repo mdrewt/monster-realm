@@ -12,7 +12,7 @@
 
 import type { connect } from '../net/connection';
 import { AuthoritativeStore } from '../net/store';
-import type { WorldGateState } from '../net/worldTicket';
+import { type DoorWhy, doorAsksPassword, type WorldGateState } from '../net/worldTicket';
 import {
   armReseed,
   BATTLE_EMIT_INITIAL,
@@ -211,7 +211,9 @@ export function stepRankedEmit(): void {
 // A single-player world or a friends server checks a player's account itself
 // (net/worldTicket.ts). Until it has accepted the account the menu frame shows this gate, in the
 // gate mode it shows a server's sign-in gate in (ui/claimModel.ts): one row runs the check again,
-// and the Store row is added once the world has said the account does not own the game.
+// and the Store row is added once the world has said the account does not own the game. A friends
+// server whose door keeps the page out shows the same gate ahead of any connection: a password
+// field and the row that sends it, or one row that asks the door again.
 
 type WorldGateRow = SignInGateView['rows'][number];
 
@@ -223,6 +225,26 @@ const worldGateAction = (label: string, description: string): WorldGateRow => ({
 
 const worldMovedBody = (movedAtMs: number, formatTime: (ms: number) => string): string =>
   tf('world.gate.moved.body', { time: formatTime(movedAtMs) });
+
+/** The door's sentence for each reason it let nobody in. */
+function doorBody(why: DoorWhy): string {
+  switch (why) {
+    case 'required':
+      return t('world.gate.door.required.body');
+    case 'wrong':
+      return t('world.gate.door.wrong.body');
+    case 'locked':
+      return t('world.gate.door.locked.body');
+    case 'busy':
+      return t('world.gate.door.busy.body');
+    case 'closed':
+      return t('world.gate.door.closed.body');
+    case 'refused':
+      return t('world.gate.door.refused.body');
+    case 'away':
+      return t('world.gate.door.away.body');
+  }
+}
 
 /** Pure projection of the world's gate, every string resolved here; `undefined` while it is
  *  down. `formatTime` writes the time a character moved away for the player's locale. */
@@ -285,6 +307,24 @@ export function buildWorldGateView(
         rows: [again()],
         stays,
       };
+    case 'door': {
+      const asks = doorAsksPassword(state.why);
+      return {
+        title: t('world.gate.door.title'),
+        line: state.knocking
+          ? { kind: 'info', text: t('world.gate.door.asking') }
+          : { kind: state.why === 'required' ? 'info' : 'error', text: doorBody(state.why) },
+        rows: [
+          {
+            key: 'door',
+            label: asks ? t('world.gate.door.enter.row') : t('world.gate.retry.row'),
+            description: asks ? t('world.gate.door.enter.desc') : t('world.gate.door.retry.desc'),
+          },
+        ],
+        ...(asks ? { entry: { label: t('world.gate.door.field'), row: 'door' } } : {}),
+        stays: t('world.gate.door.stays'),
+      };
+    }
   }
 }
 

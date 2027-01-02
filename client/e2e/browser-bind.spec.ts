@@ -15,12 +15,14 @@ import {
   test,
 } from '@playwright/test';
 import type { BeyondListener, HostGate } from '../../desktop/electron/src/hostGate';
+import type { Door } from '../../desktop/electron/src/worldDoor';
 import { t, tf } from '../src/ui/i18n/resolver';
 import { assertDevPublishTarget } from './global-setup';
 
 // browser-bind.spec.ts: a browser that opened a friends server's page by its address signs in at
 // the account service, comes back to that page with a ticket for that address, and hands the
-// ticket to the world.
+// ticket to the world. One flow runs in a world open to everyone; in the other the world has a
+// password, which the page asks for before it connects and does not ask for after the sign-in.
 //
 // THE RIG lives in this file and starts everything in `beforeAll`:
 //   1. the suite's module, published with its data deleted to a database of the rig's own,
@@ -33,18 +35,22 @@ import { assertDevPublishTarget } from './global-setup';
 //      imported: they are imported after the recipe, inside `beforeAll`;
 //   4. a production build of the client that names the account service and the rig's database, in
 //      a directory of this run;
-//   5. the gate, in this process, in front of the rig's database, listening with TLS under a
-//      public-looking name;
-//   6. a Chromium that maps that name to loopback and trusts the one key the gate serves.
-// Nothing runs at import.
+//   5. the door of the world: the desktop shell's own, with a password made for this run. Its
+//      owner is the `spacetime` CLI, which published the database and so owns the world. A test
+//      sets the rule, `open` or `password`, in the world and at the door together, and puts
+//      `open` back;
+//   6. the gate, in this process, in front of the rig's database, listening with TLS under a
+//      public-looking name and asking that door;
+//   7. a Chromium that maps that name to loopback and trusts the one key the gate serves.
+// Nothing starts at import.
 //
 // The database has its own name because the page is a production build, which refuses the
 // development database's name `monster-realm`: the name of the suite's database in CI.
 //
 // The suite's module names an account service on the internet, and the rig's world has no name:
 // `check_account` refuses before it sends anything, so the page does not join and the ticket is
-// not spent. The test shows the world's refusal on the page and asks the local service about the
-// ticket itself. The rig gives the world no name: with one, the module would call the internet.
+// not spent. Both tests show the world's refusal on the page, and the one in the open world asks
+// the local service about the ticket itself. The rig gives the world no name: with one, the module would call the internet.
 //
 // No failure message holds a password, a token, a code, a verifier or a ticket.
 
@@ -61,9 +67,30 @@ interface DevAccount {
   readonly sub: string;
 }
 
+type RigRule = 'open' | 'password';
+
+interface RigDoor {
+  readonly door: Door;
+  /** Put the world and its door under `rule`. */
+  setRule(rule: RigRule): Promise<void>;
+  /** Move the door's clock one attempts window ahead, so one visit's tries never count against
+   *  the next. */
+  newVisit(): void;
+  close(): Promise<void>;
+}
+
+/** One request of a page, as the password flow keeps it. Never put in a failure message whole. */
+interface SeenRequest {
+  readonly method: string;
+  readonly url: string;
+  readonly body: string;
+  readonly authorized: boolean;
+}
+
 interface Rig {
   readonly browser: Browser;
   readonly service: RigChild;
+  readonly door: RigDoor;
   readonly account: DevAccount;
   /** The page's `host:port`. */
   readonly authority: string;
@@ -84,6 +111,8 @@ const BIND_URL = `${SERVICE_ORIGIN}/bind`;
 const REDEEM_URL = `${SERVICE_ORIGIN}/bind/redeem`;
 const PAGE_HOST = 'bind-e2e.example.com';
 const VERIFIER_KEY = 'mr.bindVerifier.v1';
+/** The word the rig's world asks for, made for this run. */
+const DOOR_WORD = randomBytes(9).toString('base64url');
 /** The refusal of `check_account` in a world without a name (server-module account_checks.rs). */
 const WORLD_UNNAMED = 'this world has no name to check an account under';
 /** 32 bytes as unpadded base64url: a challenge, and a ticket. */
@@ -426,6 +455,124 @@ function bareHex(identity: string): string {
   return lower.startsWith('0x') ? lower.slice(2) : lower;
 }
 
+/** The shell's door of the world `db`, whose owner acts through the `spacetime` CLI. Every call is
+ *  asynchronous: the gate runs in this process. */
+async function rigDoor(
+  server: string,
+  db: string,
+  host: { readonly address: string; readonly port: number },
+): Promise<RigDoor> {
+  const { createDoor, ATTEMPTS_WINDOW_MS } = await import('../../desktop/electron/src/worldDoor');
+  const { passwordHasher } = await import('../../desktop/electron/src/core');
+  const hostUrl = `http://${host.address}:${host.port}`;
+  const publicKeyPem = await (
+    await fetch(`${hostUrl}/v1/identity/public-key`, { signal: AbortSignal.timeout(10_000) })
+  ).text();
+  const hasher = passwordHasher();
+  const salt = randomBytes(16);
+  const record = { salt, hash: await hasher.hash(DOOR_WORD, salt) };
+  let rule: RigRule = 'open';
+  let ahead = 0;
+  const cli = (...args: string[]) =>
+    promisify(execFile)('spacetime', [...args], {
+      cwd: CLIENT_DIR,
+      timeout: 15_000,
+      encoding: 'utf8',
+    });
+  const setAccess = (next: RigRule, admit: readonly string[]) =>
+    cli(
+      'call',
+      '-s',
+      server,
+      db,
+      'set_world_access',
+      JSON.stringify({ [next]: [] }),
+      JSON.stringify(admit.map((identity) => [`0x${identity}`])),
+    );
+  const door = createDoor({
+    rule: () => rule,
+    open: () => true,
+    publicKeyPem,
+    password: () => record,
+    hash: (word, withSalt) => hasher.hash(word, withSalt),
+    nowMs: () => performance.now() + ahead,
+    owner: {
+      admitted: async (identity) => {
+        const { stdout } = await cli('sql', '-s', server, db, 'SELECT * FROM world_admission');
+        return tableRows(stdout, 'the door: admissions').some(
+          (row) => bareHex(row.identity ?? '') === identity,
+        );
+      },
+      admit: async (identity) => {
+        if (identity !== undefined) {
+          await setAccess(rule, [identity]);
+          return { identity };
+        }
+        const made = (await (
+          await fetch(`${hostUrl}/v1/identity`, {
+            method: 'POST',
+            signal: AbortSignal.timeout(10_000),
+          })
+        ).json()) as { identity?: unknown; token?: unknown };
+        const who = bareHex(String(made.identity ?? ''));
+        const token = String(made.token ?? '');
+        if (token !== '') hidden.add(token);
+        await setAccess(rule, [who]);
+        return { identity: who, token };
+      },
+      checkAccount: () => Promise.reject(new Error('the rig relays no ticket')),
+    },
+  });
+  return {
+    door,
+    setRule: async (next) => {
+      await setAccess(next, []);
+      rule = next;
+    },
+    newVisit: () => {
+      ahead += ATTEMPTS_WINDOW_MS;
+    },
+    close: () => hasher.close(),
+  };
+}
+
+/** Where the page's storage holds one of `words` or `token`; the answer quotes none of them. */
+function storedSecrets(
+  page: Page,
+  words: readonly string[],
+  token: string,
+  tokenKey: string,
+): Promise<{
+  readonly device: boolean;
+  readonly deviceCredentialKeys: number;
+  readonly tabWords: boolean;
+  readonly tabTokenAtItsKey: boolean;
+  readonly tabTokenElsewhere: boolean;
+}> {
+  return page.evaluate(
+    (given) => {
+      const entries = (area: Storage): string[][] =>
+        Object.keys(area).map((key) => [key, area.getItem(key) ?? '']);
+      const holds = (entry: string[], values: readonly string[]): boolean =>
+        entry.some((text) => values.some((value) => text.includes(value)));
+      const device = entries(window.localStorage);
+      const tab = entries(window.sessionStorage);
+      return {
+        device: device.some((entry) => holds(entry, [...given.words, given.token])),
+        deviceCredentialKeys: device.filter(([key]) =>
+          given.prefixes.some((prefix) => (key ?? '').startsWith(prefix)),
+        ).length,
+        tabWords: tab.some((entry) => holds(entry, given.words)),
+        tabTokenAtItsKey: window.sessionStorage.getItem(given.tokenKey) === given.token,
+        tabTokenElsewhere: tab.some(
+          (entry) => entry[0] !== given.tokenKey && holds(entry, [given.token]),
+        ),
+      };
+    },
+    { words, token, tokenKey, prefixes: CREDENTIAL_KEY_PREFIXES },
+  );
+}
+
 /** Whether `identity` has a `player` row. Asynchronous: the gate runs in this process. */
 async function hasPlayer(rig: Rig, identity: string, label: string): Promise<boolean> {
   const { stdout } = await promisify(execFile)(
@@ -484,6 +631,7 @@ test.describe('a browser on a page that a friends server serves', () => {
   let service: RigChild | undefined;
   let gate: HostGate | undefined;
   let listener: BeyondListener | undefined;
+  let door: RigDoor | undefined;
   const directories: string[] = [];
 
   const freshDirectory = (name: string): string => {
@@ -496,6 +644,7 @@ test.describe('a browser on a page that a friends server serves', () => {
     // Covers the sum of the bounds below, with the publish that builds the module.
     test.setTimeout(2_200_000);
     installExitHandler();
+    hidden.add(DOOR_WORD);
     const { server, db, host } = rigTarget();
     await refuseTakenPort(SERVICE_PORT, 'its own account service');
     publishModule(server, db);
@@ -548,6 +697,7 @@ test.describe('a browser on a page that a friends server serves', () => {
     const certPem = selfSignedCertificate(keyPem);
     const [loopbackPort, pagePort] = await twoFreePorts();
     const authority = `${PAGE_HOST}:${pagePort}`;
+    door = await rigDoor(server, db, host);
     gate = await startGate({ port: loopbackPort, origin: gameOrigin(), db, host });
     listener = await gate.listenBeyond({
       address: '127.0.0.1',
@@ -557,6 +707,7 @@ test.describe('a browser on a page that a friends server serves', () => {
       keyPem,
       page: { dir, files: listBundleFiles(dir) },
       accountService: SERVICE_ORIGIN,
+      door: door.door,
     });
 
     const spki = createHash('sha256')
@@ -568,7 +719,16 @@ test.describe('a browser on a page that a friends server serves', () => {
         `--ignore-certificate-errors-spki-list=${spki}`,
       ],
     });
-    rig = { browser, service, account, authority, origin: `https://${authority}`, server, db };
+    rig = {
+      browser,
+      service,
+      door,
+      account,
+      authority,
+      origin: `https://${authority}`,
+      server,
+      db,
+    };
   });
 
   test.afterAll(async () => {
@@ -576,6 +736,7 @@ test.describe('a browser on a page that a friends server serves', () => {
     await browser?.close();
     await listener?.close();
     await gate?.close();
+    await door?.close();
     if (service !== undefined) await stopChild(service);
     for (const dir of directories) rmSync(dir, { recursive: true, force: true });
   });
@@ -608,11 +769,15 @@ test.describe('a browser on a page that a friends server serves', () => {
       await expect(signInTitle, 'step 1: the gate asks for a sign-in').toBeVisible({
         timeout: 30_000,
       });
-      // The first join of a server on a device shows the host notice on the gate's line.
+      // The first join of a server on a device shows the host notice beside the gate's own line.
       const line = page.locator('#menu-overlay .mr-frame-feedback');
-      await expect(line, 'step 1: the line says what the host can read').toHaveText(
-        t('chrome.status.privateHostNotice'),
+      await expect(line, 'step 1: the line is the sentence of the gate').toHaveText(
+        t('world.gate.signIn.body'),
       );
+      await expect(
+        page.locator('#menu-overlay #menu-notice'),
+        'step 1: the notice says what the host can read',
+      ).toHaveText(t('chrome.status.privateHostNotice'));
       const rows = page.locator('#menu-overlay #menu-rows [data-nav-key]');
       await expect(rows, 'step 1: the gate has one row').toHaveCount(1);
       await expect(rows, 'step 1: the row signs in').toContainText(t('world.gate.signIn.row'));
@@ -767,6 +932,249 @@ test.describe('a browser on a page that a friends server serves', () => {
         .toBe(true);
     } finally {
       await context.close();
+      if (identity !== undefined) {
+        const gone = identity;
+        await expect
+          .poll(() => hasPlayer(r, gone, 'after the test: players'), {
+            message: 'after the test: the closed browser leaves no player behind',
+            timeout: 15_000,
+          })
+          .toBe(false);
+      }
+    }
+  });
+
+  test('asks for the password of the world, lets the identity the door admitted reach the sign-in, and comes back from it with no password asked acs-18.1', async () => {
+    test.setTimeout(240_000);
+    if (rig === undefined) throw new Error('the rig did not start (see beforeAll)');
+    const r = rig;
+    const { service: child } = r;
+    const wrongWord = randomBytes(9).toString('base64url');
+    hidden.add(wrongWord);
+    const words = [DOOR_WORD, wrongWord];
+    const holdsWord = (text: string): boolean => words.some((word) => text.includes(word));
+    let identity: string | undefined;
+    const context = await r.browser.newContext({ locale: 'en-US' });
+    try {
+      r.door.newVisit();
+      await atStep('before the test, the rule password', child, () => r.door.setRule('password'));
+      const seen: SeenRequest[] = [];
+      context.on('request', (request) => {
+        seen.push({
+          method: request.method(),
+          url: request.url(),
+          body: request.postData() ?? '',
+          authorized: request.headers().authorization !== undefined,
+        });
+      });
+      const page = await context.newPage();
+      const sockets: string[] = [];
+      page.on('websocket', (socket) => {
+        sockets.push(socket.url());
+      });
+      const messages: string[] = [];
+      page.on('console', (message) => {
+        messages.push(message.text());
+      });
+      const doorUrl = `${r.origin}/v1/door`;
+      /** The door's requests among `requests`, without their bodies. */
+      const knocks = (requests: readonly SeenRequest[]) =>
+        requests
+          .filter((request) => request.url === doorUrl)
+          .map(({ method, body, authorized }) => ({ method, bare: body === '{}', authorized }));
+
+      // Step 1: the page asks for the password before it opens a connection.
+      await atStep('step 1, opening the page', child, () =>
+        page.goto(`${r.origin}/`, { timeout: 30_000 }),
+      );
+      const title = page.locator('#menu-overlay .mr-frame-title');
+      const line = page.locator('#menu-overlay .mr-frame-feedback');
+      const rows = page.locator('#menu-overlay #menu-rows [data-nav-key]');
+      const notice = page.locator('#menu-overlay #menu-notice');
+      const entry = page.locator('#menu-overlay #menu-entry');
+      const field = page.locator('#menu-overlay #menu-entry-input');
+      await expect(title, 'step 1: the gate asks for the password').toHaveText(
+        t('world.gate.door.title'),
+        { timeout: 30_000 },
+      );
+      await expect(line, 'step 1: the line says the server has a password').toHaveText(
+        t('world.gate.door.required.body'),
+      );
+      await expect(field, 'step 1: the field is shown').toBeVisible();
+      await expect(field, 'step 1: the field has the focus').toBeFocused();
+      await expect(rows, 'step 1: the gate has one row').toHaveCount(1);
+      await expect(rows, 'step 1: the row sends the password').toContainText(
+        t('world.gate.door.enter.row'),
+      );
+      await expect(notice, 'step 1: the notice says what the host can read').toBeVisible();
+      await expect(notice, 'step 1: the notice says what the host can read').toHaveText(
+        t('chrome.status.privateHostNotice'),
+      );
+      const tokenKey = `mr.authToken.v1|${encodeURIComponent(`wss://${r.authority}`)}|${r.db}`;
+      expect(
+        (await sessionValue(page, tokenKey)) === null,
+        'step 1: the tab holds no token before the password',
+      ).toBe(true);
+      expect(sockets.length, 'step 1: no socket is opened before the password').toBe(0);
+      expect(knocks(seen), 'step 1: one knock, with no password and no token').toEqual([
+        { method: 'POST', bare: true, authorized: false },
+      ]);
+
+      // Step 2: a wrong word is refused, and the field is empty for the next one.
+      await atStep('step 2, typing a wrong word', child, async () => {
+        await page.keyboard.type(wrongWord);
+        await page.keyboard.press('Enter');
+      });
+      await expect(line, 'step 2: the line says the password is wrong').toHaveText(
+        t('world.gate.door.wrong.body'),
+        { timeout: 20_000 },
+      );
+      // Compared as a boolean: a matcher on the value would print what the field holds.
+      await expect
+        .poll(async () => (await field.inputValue()) === '', {
+          message: 'step 2: the field is empty',
+          timeout: 5_000,
+        })
+        .toBe(true);
+      await expect(field, 'step 2: the field has the focus').toBeFocused();
+      expect(
+        (await sessionValue(page, tokenKey)) === null,
+        'step 2: the tab holds no token after a wrong password',
+      ).toBe(true);
+      expect(sockets.length, 'step 2: no socket is opened after a wrong password').toBe(0);
+
+      // Step 3: the right word lets the tab in, as far as the sign-in of the world.
+      await atStep('step 3, typing the right word', child, async () => {
+        await page.keyboard.type(DOOR_WORD);
+        await page.keyboard.press('Enter');
+      });
+      await expect(title, 'step 3: the gate asks for a sign-in').toHaveText(
+        t('claim.gate.signIn.title'),
+        { timeout: 45_000 },
+      );
+      await expect(line, 'step 3: the line is the sentence of the gate').toHaveText(
+        t('world.gate.signIn.body'),
+      );
+      await expect(notice, 'step 3: the notice is still shown').toBeVisible();
+      await expect(notice, 'step 3: the notice still says what the host can read').toHaveText(
+        t('chrome.status.privateHostNotice'),
+      );
+      await expect(entry, 'step 3: the field is gone').toBeHidden();
+      await expect(rows, 'step 3: the gate has one row').toHaveCount(1);
+      await expect(rows, 'step 3: the row signs in').toContainText(t('world.gate.signIn.row'));
+      const token = (await sessionValue(page, tokenKey)) ?? '';
+      expect(token !== '', 'step 3: the tab holds a token').toBe(true);
+      hidden.add(token);
+      identity = identityOf(token);
+      const own = identity;
+      expect(own, 'step 3: the token names an identity').toMatch(/^[0-9a-f]{64}$/);
+      expect(
+        await hasPlayer(r, own, 'step 3: players'),
+        'step 3: no player before the sign-in',
+      ).toBe(false);
+
+      const expectSecretsKept = async (step: string): Promise<void> => {
+        const carried = seen.filter((request) => holdsWord(request.body));
+        expect(
+          words.map((word) => carried.some((request) => request.body.includes(word))),
+          `${step}: both words are among the recorded requests`,
+        ).toEqual([true, true]);
+        expect(
+          carried.every((request) => request.url === doorUrl),
+          `${step}: a password went to the door of the page's origin alone`,
+        ).toBe(true);
+        expect(
+          [...seen.map((request) => request.url), ...sockets].some(holdsWord),
+          `${step}: no address holds a password`,
+        ).toBe(false);
+        expect(
+          messages.some((text) => holdsWord(text) || text.includes(token)),
+          `${step}: no console message holds a password or the token`,
+        ).toBe(false);
+        expect(
+          await storedSecrets(page, words, token, tokenKey),
+          `${step}: the token is under its key in the tab, and nothing else is kept`,
+        ).toEqual({
+          device: false,
+          deviceCredentialKeys: 0,
+          tabWords: false,
+          tabTokenAtItsKey: true,
+          tabTokenElsewhere: false,
+        });
+      };
+      await expectSecretsKept('step 3');
+      const admittedAt = seen.length;
+
+      // Step 4: the player signs in and consents at the service.
+      const [start] = await atStep('step 4, the press leaves for the account service', child, () =>
+        Promise.all([
+          page.waitForRequest((request) => request.isNavigationRequest(), { timeout: 15_000 }),
+          page.keyboard.press('Enter'),
+        ]),
+      );
+      expect(
+        `${start.method()} ${start.url()}`,
+        'step 4: the next navigation posts to the bind',
+      ).toBe(`POST ${BIND_URL}`);
+      await atStep('step 4, signing in at the account service', child, async () => {
+        await page.waitForURL((url) => url.origin === SERVICE_ORIGIN, { timeout: 15_000 });
+        await page.locator('#email').fill(r.account.email, { timeout: 15_000 });
+        await page.locator('#password').fill(r.account.password, { timeout: 15_000 });
+        await page.getByRole('button', { name: 'Sign in', exact: true }).click({ timeout: 15_000 });
+      });
+      await expect(
+        page.locator('strong'),
+        'step 4: the consent names the address of the page and the database',
+      ).toHaveText([r.authority, r.db], { timeout: 15_000 });
+      const [redeemed] = await atStep('step 4, Continue and the redemption', child, () =>
+        Promise.all([
+          page.waitForResponse(
+            (res) => res.url() === REDEEM_URL && res.request().method() === 'POST',
+            { timeout: 30_000 },
+          ),
+          page.getByRole('button', { name: 'Continue', exact: true }).click({ timeout: 15_000 }),
+        ]),
+      );
+      expect(redeemed.status(), 'step 4: the code is redeemed').toBe(200);
+      const answer = await atStep(
+        'step 4, the body of the redemption',
+        child,
+        async () => (await redeemed.json()) as { ticket?: unknown },
+      );
+      if (typeof answer.ticket === 'string' && answer.ticket !== '') hidden.add(answer.ticket);
+
+      // Step 5: the page is back, the door knew the tab's token, and the world answered the ticket.
+      await expect(line, 'step 5: the line is the answer of the world').toHaveText(
+        tf('world.gate.refused.body', { reason: WORLD_UNNAMED }),
+        { timeout: 20_000 },
+      );
+      await expect(title, 'step 5: the gate is at the account check').toHaveText(
+        t('world.gate.check.title'),
+      );
+      await expect(entry, 'step 5: no password is asked').toBeHidden();
+      const at = await page.evaluate(() => ({
+        origin: window.location.origin,
+        path: window.location.pathname,
+        bare: !/[?#]/.test(window.location.href),
+      }));
+      expect(at, 'step 5: the page is at its root with no query and no fragment').toEqual({
+        origin: r.origin,
+        path: '/',
+        bare: true,
+      });
+      // The press of step 4 left the page, so a knock after it is one of the page that came back.
+      expect(
+        knocks(seen.slice(admittedAt)),
+        'step 5: the page that came back knocked once, with the token and no password',
+      ).toEqual([{ method: 'POST', bare: true, authorized: true }]);
+      expect(
+        seen.slice(admittedAt).some((request) => holdsWord(request.body)),
+        'step 5: no password is sent after the door let the tab in',
+      ).toBe(false);
+      await expectSecretsKept('step 5');
+    } finally {
+      await context.close();
+      await r.door.setRule('open');
       if (identity !== undefined) {
         const gone = identity;
         await expect

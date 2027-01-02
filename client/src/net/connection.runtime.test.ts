@@ -25,6 +25,7 @@ import {
 import {
   authKindStorageKey,
   createAuthTokenGate,
+  reconnectKey,
   wasEverAuthenticated,
   writeAuthKind,
 } from './authToken';
@@ -34,6 +35,7 @@ import type { RenewalOutcome, SignInMode } from './credentialDecision';
 import { oidcFlowStorageKey } from './oidc';
 import { AuthoritativeStore } from './store';
 import { OWNER_VIEWS, type OwnerView } from './viewReconcile';
+import type { DoorOutcome } from './worldDoor';
 import {
   APPLY_TIMEOUT_MS,
   INITIAL_SCOPE,
@@ -8497,5 +8499,454 @@ describe('connect(): the character row hook', { sequential: true }, () => {
       wsFire('character', 'update', [crChar(2, 1_700_000_000_000n), crChar(3, 1_700_000_000_200n)]);
     }).not.toThrow();
     expect(store.character(501n)?.row.tileX).toBe(3);
+  });
+});
+
+// =============================================================================================
+// The door of a friends server. With a `door` option, connect() knocks once and holds its first
+// build until the door lets the tab in; the door is a fake whose every answer the test settles.
+// =============================================================================================
+
+interface DpGiven {
+  readonly token?: string;
+  readonly password?: string;
+}
+
+/** The token the door answers, and the one the tab may hold already: three segments each. */
+const DP_MINTED = ['aaa', 'bbb', 'ccc'].join('.');
+const DP_HELD = ['ddd', 'eee', 'fff'].join('.');
+/** What the player types. */
+const DP_TYPED = ['open', 'sesame'].join(' ');
+const DP_KEY = reconnectKey(URI, DB, undefined);
+const DP_HOUR_MS = 3_600_000;
+
+/** Every answer that lets nobody in, and the reason the world's gate is told. */
+const DP_TURNED_AWAY = [
+  ['password required', { kind: 'password', why: 'required' }, 'required'],
+  ['password wrong', { kind: 'password', why: 'wrong' }, 'wrong'],
+  ['password locked', { kind: 'password', why: 'locked' }, 'locked'],
+  ['refused busy', { kind: 'refused', why: 'busy' }, 'busy'],
+  ['refused closed', { kind: 'refused', why: 'closed' }, 'closed'],
+  ['refused other', { kind: 'refused', why: 'other' }, 'refused'],
+  ['away', { kind: 'away' }, 'away'],
+] as const satisfies ReadonlyArray<readonly [string, DoorOutcome, string]>;
+
+/** connect() options of the world's own page in a browser. `order` lists the knocks (`door`) and
+ *  the gate's events as they happen, each with the number of builds made by then. */
+function dpOpts(overrides: Record<string, unknown> = {}) {
+  const order: string[] = [];
+  const events: WorldGateEvent[] = [];
+  const pending: Array<{ resolve(outcome: DoorOutcome): void; reject(err: Error): void }> = [];
+  const door = vi.fn((_given: DpGiven): Promise<DoorOutcome> => {
+    order.push(`door, builds ${H.builds.length}`);
+    return new Promise<DoorOutcome>((resolve, reject) => {
+      pending.push({ resolve, reject });
+    });
+  });
+  const opts = kindOpts('private', {
+    signIn: 'off',
+    door,
+    onWorldGate: vi.fn((event: WorldGateEvent) => {
+      order.push(`${event.kind}, builds ${H.builds.length}`);
+      events.push(event);
+    }),
+    ...overrides,
+  });
+  /** Settle the knock at `index` (default: the newest) and let what follows run. */
+  const knockAtIndex = (index: number) => {
+    const knock = pending[index];
+    if (knock === undefined) throw new Error(`no knock #${index} is waiting`);
+    return knock;
+  };
+  const answer = async (outcome: DoorOutcome, index = pending.length - 1): Promise<void> => {
+    knockAtIndex(index).resolve(outcome);
+    await wgFlush();
+  };
+  const fail = async (message: string): Promise<void> => {
+    knockAtIndex(pending.length - 1).reject(new Error(message));
+    await wgFlush();
+  };
+  return { opts, door, order, events, answer, fail };
+}
+
+describe('connect(): the door of a friends server', { sequential: true }, () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    H.builds = [];
+    H.renew = null;
+    H.renewCalls = 0;
+    H.startGuestClaimImpl = null;
+    H.viewRows = {};
+    H.rowCbs = {};
+    H.rowEvents = {};
+    H.builderThrows = false;
+    H.beginSignIn = vi.fn(() => Promise.resolve({ kind: 'transient-error' }));
+    H.oidcClients = 0;
+    H.realOidc = false;
+    sessionStorage.clear();
+    localStorage.clear();
+    lpw4WindowListeners = vi.spyOn(window, 'addEventListener') as unknown as MockInstance;
+  });
+  afterEach(() => {
+    window.dispatchEvent(new Event('pagehide')); // tear the connection down: no stray rebuilds
+    lpw4WindowListeners?.mockRestore();
+    lpw4WindowListeners = undefined;
+    vi.useRealTimers();
+    sessionStorage.clear();
+    localStorage.clear();
+  });
+
+  // --- no door ----------------------------------------------------------------------------------
+
+  it('without a door the cold start builds at once and tells the gate nothing acs-18.4', async () => {
+    const { opts, events } = dpOpts({ door: undefined });
+    connect(opts);
+    await settle();
+    expect(H.builds).toHaveLength(1);
+    expect(npBuild(0).token).toBeUndefined();
+    expect(events).toEqual([]);
+  });
+
+  it('without a door a knock does nothing: no throw and no second build acs-18.4', async () => {
+    const { opts, events } = dpOpts({ door: undefined });
+    const handle = connect(opts);
+    await settle();
+    expect(() => {
+      handle.knock();
+      handle.knock(DP_TYPED);
+    }).not.toThrow();
+    await wgFlush();
+    expect(H.builds).toHaveLength(1);
+    expect(events).toEqual([]);
+  });
+
+  // --- the first knock --------------------------------------------------------------------------
+
+  it('with a door nothing is built while the knock is in flight, however long it takes acs-18.1', async () => {
+    const { opts, door } = dpOpts();
+    const handle = connect(opts);
+    await settle();
+    expect(door).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(DP_HOUR_MS);
+    expect(H.builds).toHaveLength(0);
+    expect(handle.live()).toBeUndefined();
+    expect(door).toHaveBeenCalledTimes(1);
+  });
+
+  it('the first knock of a tab that holds no token gives neither a token nor a password acs-18.1', async () => {
+    const { opts, door } = dpOpts();
+    connect(opts);
+    await settle();
+    expect(door.mock.calls).toStrictEqual([[{}]]);
+  });
+
+  it('the first knock of a tab that holds a token gives that token alone acs-18.4', async () => {
+    sessionStorage.setItem(DP_KEY, DP_HELD);
+    const { opts, door } = dpOpts();
+    connect(opts);
+    await settle();
+    expect(door.mock.calls).toStrictEqual([[{ token: DP_HELD }]]);
+  });
+
+  it('a stored value that is not shaped like a token is not sent to the door acs-18.4', async () => {
+    sessionStorage.setItem(DP_KEY, 'not a token');
+    const { opts, door } = dpOpts();
+    connect(opts);
+    await settle();
+    expect(door.mock.calls).toStrictEqual([[{}]]);
+  });
+
+  // --- let in -----------------------------------------------------------------------------------
+
+  it('a pass with a token builds once with that token acs-18.1', async () => {
+    const { opts, answer } = dpOpts();
+    connect(opts);
+    await settle();
+    await answer({ kind: 'enter', token: DP_MINTED });
+    expect(H.builds).toHaveLength(1);
+    expect(callsOf(npBuild(0), 'withToken').map((call) => call.args)).toEqual([[DP_MINTED]]);
+  });
+
+  it('a pass with a token keeps it in the tab and writes nothing to the device acs-18.3', async () => {
+    const deviceWrites = vi.spyOn(localStorage, 'setItem');
+    try {
+      const { opts, answer } = dpOpts();
+      connect(opts);
+      await settle();
+      await answer({ kind: 'enter', token: DP_MINTED });
+      expect(sessionStorage.getItem(DP_KEY)).toBe(DP_MINTED);
+      expect(deviceWrites).not.toHaveBeenCalled();
+      expect(entriesOf(localStorage)).toEqual({});
+    } finally {
+      deviceWrites.mockRestore();
+    }
+  });
+
+  it('a pass with no token builds once with no token in a tab that holds none acs-18.4', async () => {
+    const { opts, answer } = dpOpts();
+    connect(opts);
+    await settle();
+    await answer({ kind: 'enter' });
+    expect(H.builds).toHaveLength(1);
+    expect(npBuild(0).token).toBeUndefined();
+  });
+
+  it('a pass with no token builds once with the token the tab held acs-18.4', async () => {
+    sessionStorage.setItem(DP_KEY, DP_HELD);
+    const { opts, answer } = dpOpts();
+    connect(opts);
+    await settle();
+    await answer({ kind: 'enter' });
+    expect(H.builds).toHaveLength(1);
+    expect(npBuild(0).token).toBe(DP_HELD);
+  });
+
+  it('the gate hears door-asked before the knock and door-passed before the build acs-18.1', async () => {
+    const { opts, order, answer } = dpOpts();
+    connect(opts);
+    await settle();
+    await answer({ kind: 'enter', token: DP_MINTED });
+    expect(order).toEqual(['door-asked, builds 0', 'door, builds 0', 'door-passed, builds 0']);
+    expect(H.builds).toHaveLength(1);
+  });
+
+  it('a link that drops after the pass is rebuilt by the ladder with no second knock acs-18.4', async () => {
+    const { opts, door, answer } = dpOpts();
+    connect(opts);
+    await settle();
+    await answer({ kind: 'enter', token: DP_MINTED });
+    wgOpen(npBuild(0), { account: [wgAccount()] }, DP_MINTED);
+    await wgFlush();
+    expect(opts.onReady, 'precondition: the link was live').toHaveBeenCalledTimes(1);
+    npBuild(0).onDisconnect?.();
+    await nextAttempt();
+    expect(handedTokens()).toEqual([DP_MINTED, DP_MINTED]);
+    expect(door).toHaveBeenCalledTimes(1);
+  });
+
+  // --- turned away ------------------------------------------------------------------------------
+
+  it.each(
+    DP_TURNED_AWAY,
+  )('a door that answers %s is reported once, with no build and no second knock in an hour acs-18.2', async (_label, outcome, why) => {
+    const { opts, door, events, answer } = dpOpts();
+    connect(opts);
+    await settle();
+    await answer(outcome);
+    await vi.advanceTimersByTimeAsync(DP_HOUR_MS);
+    expect(events).toEqual([{ kind: 'door-asked' }, { kind: 'door', why }]);
+    expect(H.builds).toHaveLength(0);
+    expect(door).toHaveBeenCalledTimes(1);
+  });
+
+  it('a door that rejects is reported as away, with no build and no second knock in an hour acs-18.2', async () => {
+    const { opts, door, events, fail } = dpOpts();
+    connect(opts);
+    await settle();
+    await fail('no answer');
+    await vi.advanceTimersByTimeAsync(DP_HOUR_MS);
+    expect(events).toEqual([{ kind: 'door-asked' }, { kind: 'door', why: 'away' }]);
+    expect(H.builds).toHaveLength(0);
+    expect(door).toHaveBeenCalledTimes(1);
+  });
+
+  // --- the player's knock -----------------------------------------------------------------------
+
+  it('the player`s knock gives the door the password typed, and a right one builds with the door`s token acs-18.1', async () => {
+    const { opts, door, answer } = dpOpts();
+    const handle = connect(opts);
+    await settle();
+    await answer({ kind: 'password', why: 'required' });
+    handle.knock(DP_TYPED);
+    await settle();
+    expect(door.mock.calls).toStrictEqual([[{}], [{ password: DP_TYPED }]]);
+    expect(H.builds, 'nothing before the answer').toHaveLength(0);
+    await answer({ kind: 'enter', token: DP_MINTED });
+    expect(handedTokens()).toEqual([DP_MINTED]);
+  });
+
+  it('the player`s knock carries the tab`s token beside the password acs-18.1', async () => {
+    sessionStorage.setItem(DP_KEY, DP_HELD);
+    const { opts, door, answer } = dpOpts();
+    const handle = connect(opts);
+    await settle();
+    await answer({ kind: 'password', why: 'required' });
+    handle.knock(DP_TYPED);
+    await settle();
+    expect(door.mock.calls[1]).toStrictEqual([{ token: DP_HELD, password: DP_TYPED }]);
+  });
+
+  it('a knock with no password asks an unanswered door once more acs-18.2', async () => {
+    const { opts, door, events, answer } = dpOpts();
+    const handle = connect(opts);
+    await settle();
+    await answer({ kind: 'away' });
+    handle.knock();
+    await settle();
+    expect(door.mock.calls).toStrictEqual([[{}], [{}]]);
+    await answer({ kind: 'refused', why: 'busy' });
+    expect(events).toEqual([
+      { kind: 'door-asked' },
+      { kind: 'door', why: 'away' },
+      { kind: 'door-asked' },
+      { kind: 'door', why: 'busy' },
+    ]);
+  });
+
+  it('a knock while another is in flight is ignored, and one after its answer is not acs-18.2', async () => {
+    const { opts, door, answer } = dpOpts();
+    const handle = connect(opts);
+    await settle();
+    await answer({ kind: 'password', why: 'required' });
+    handle.knock(DP_TYPED);
+    handle.knock(DP_TYPED);
+    await settle();
+    expect(door, 'the first knock and one of the two').toHaveBeenCalledTimes(2);
+    await answer({ kind: 'password', why: 'wrong' });
+    expect(door, 'the ignored knock is not kept for later').toHaveBeenCalledTimes(2);
+    handle.knock(DP_TYPED);
+    await settle();
+    expect(door).toHaveBeenCalledTimes(3);
+  });
+
+  it('a knock after the pass asks nothing and builds nothing acs-18.1', async () => {
+    const { opts, door, events, answer } = dpOpts();
+    const handle = connect(opts);
+    await settle();
+    await answer({ kind: 'enter', token: DP_MINTED });
+    handle.knock(DP_TYPED);
+    await wgFlush();
+    expect(door).toHaveBeenCalledTimes(1);
+    expect(H.builds).toHaveLength(1);
+    expect(events).toEqual([{ kind: 'door-asked' }, { kind: 'door-passed' }]);
+  });
+
+  // --- nothing goes round the door --------------------------------------------------------------
+
+  const DP_ROUND = [
+    ['reconnectNow', (handle: ReturnType<typeof connect>) => handle.reconnectNow()],
+    ['continueAnonymously', (handle: ReturnType<typeof connect>) => handle.continueAnonymously()],
+    [
+      'a page restored from the back-forward cache',
+      () => lpw4OwnPageShow()(Object.assign(new Event('pageshow'), { persisted: true })),
+    ],
+  ] as const;
+
+  it.each(
+    DP_ROUND,
+  )('%s builds nothing while the first knock is in flight, and the pass then builds once acs-18.1', async (_label, press) => {
+    const { opts, door, answer } = dpOpts();
+    const handle = connect(opts);
+    await settle();
+    press(handle);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(H.builds).toHaveLength(0);
+    expect(door).toHaveBeenCalledTimes(1);
+    await answer({ kind: 'enter', token: DP_MINTED });
+    expect(handedTokens()).toEqual([DP_MINTED]);
+  });
+
+  it.each(
+    DP_ROUND,
+  )('%s builds nothing and knocks no more once the door asked for a password acs-18.2', async (_label, press) => {
+    const { opts, door, answer } = dpOpts();
+    const handle = connect(opts);
+    await settle();
+    await answer({ kind: 'password', why: 'required' });
+    press(handle);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(H.builds).toHaveLength(0);
+    expect(door).toHaveBeenCalledTimes(1);
+  });
+
+  // The same in a tab that holds a token: having one is not a pass.
+  it.each(
+    DP_ROUND,
+  )('%s in a tab that holds a token builds nothing while the first knock is in flight, and the pass then builds once acs-18.4', async (_label, press) => {
+    sessionStorage.setItem(DP_KEY, DP_HELD);
+    const { opts, door, answer } = dpOpts();
+    const handle = connect(opts);
+    await settle();
+    press(handle);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(H.builds).toHaveLength(0);
+    expect(door.mock.calls).toStrictEqual([[{ token: DP_HELD }]]);
+    await answer({ kind: 'enter' });
+    expect(handedTokens()).toEqual([DP_HELD]);
+  });
+
+  it.each(
+    DP_ROUND,
+  )('%s in a tab that holds a token builds nothing and knocks no more once the door asked for a password acs-18.4', async (_label, press) => {
+    sessionStorage.setItem(DP_KEY, DP_HELD);
+    const { opts, door, answer } = dpOpts();
+    const handle = connect(opts);
+    await settle();
+    await answer({ kind: 'password', why: 'required' });
+    press(handle);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(H.builds).toHaveLength(0);
+    expect(door.mock.calls).toStrictEqual([[{ token: DP_HELD }]]);
+  });
+
+  // --- what is kept and said--------------------------------------------------------------------
+
+  describe('keeps the password and the token to itself', () => {
+    let consoleSpies: MockInstance[] = [];
+    let writeSpies: MockInstance[] = [];
+    beforeEach(() => {
+      consoleSpies = (['log', 'info', 'warn', 'error', 'debug'] as const).map(
+        (level) =>
+          vi.spyOn(console, level).mockImplementation(() => undefined) as unknown as MockInstance,
+      );
+      writeSpies = [sessionStorage, localStorage].map(
+        (area) => vi.spyOn(area, 'setItem') as unknown as MockInstance,
+      );
+    });
+    afterEach(() => {
+      for (const spy of [...consoleSpies, ...writeSpies]) spy.mockRestore();
+    });
+
+    /** No console call, no storage write, no gate event and no error report holds the password. */
+    function expectPasswordKept(d: ReturnType<typeof dpOpts>): void {
+      for (const spy of consoleSpies) expect(spy).not.toHaveBeenCalled();
+      const written = JSON.stringify(writeSpies.map((spy) => spy.mock.calls));
+      expect(written).not.toContain(DP_TYPED);
+      expect(JSON.stringify(d.events)).not.toContain(DP_TYPED);
+      expect(JSON.stringify((d.opts.onError as unknown as Mock).mock.calls)).not.toContain(
+        DP_TYPED,
+      );
+    }
+
+    it.each([
+      ...DP_TURNED_AWAY,
+      ['enter', { kind: 'enter', token: DP_MINTED }, undefined],
+    ] as const)('a typed password the door answers with %s is logged, stored and reported nowhere acs-18.3', async (_label, outcome, why) => {
+      const d = dpOpts();
+      const handle = connect(d.opts);
+      await settle();
+      await d.answer({ kind: 'password', why: 'required' });
+      handle.knock(DP_TYPED);
+      await settle();
+      expect(d.door.mock.calls[1]?.[0].password, 'the door got it').toBe(DP_TYPED);
+      await d.answer(outcome);
+      expect(d.events.at(-1)).toEqual(
+        why === undefined ? { kind: 'door-passed' } : { kind: 'door', why },
+      );
+      expectPasswordKept(d);
+      expect(JSON.stringify(d.events), 'nor does the gate hear the token').not.toContain(DP_MINTED);
+    });
+
+    it('a door that rejects with the password in its message leaves it in no log, store or report acs-18.3', async () => {
+      const d = dpOpts();
+      const handle = connect(d.opts);
+      await settle();
+      await d.answer({ kind: 'password', why: 'required' });
+      handle.knock(DP_TYPED);
+      await settle();
+      await d.fail(`could not send ${DP_TYPED}`);
+      expect(d.events.at(-1)).toEqual({ kind: 'door', why: 'away' });
+      expectPasswordKept(d);
+    });
   });
 });

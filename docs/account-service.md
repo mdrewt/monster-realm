@@ -341,7 +341,7 @@ friends server's own gate serves to a browser starts one (`client/src/net/bindTi
     the code (`client/src/net/bindTicket.ts`). The gate serves `/bind-return` and sets the content
     security and referrer policies under which both requests work
     (`desktop/electron/src/hostGate.ts`; `docs/local-play.md` §3).
-  - *Not built.* The gate's door relays nothing of a bind, and the page asks for no world password.
+  - *Not built.* The gate's door relays nothing of a bind.
   - *The snapshots.* The name rule reads two, refreshed with a release. A suffix the first lacks
     is refused; a block the second lacks is signed until the refresh.
     - `src/publicSuffixes.ts` holds the ICANN section of

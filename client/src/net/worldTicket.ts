@@ -333,7 +333,23 @@ export type WorldGateEvent =
   | { readonly kind: 'refused'; readonly reason: string }
   | { readonly kind: 'moved'; readonly movedAtMs: number }
   /** The own player row arrived. */
-  | { readonly kind: 'joined' };
+  | { readonly kind: 'joined' }
+  /** The world's door let nobody in. */
+  | { readonly kind: 'door'; readonly why: DoorWhy }
+  /** A knock at the world's door is in flight. */
+  | { readonly kind: 'door-asked' }
+  /** The world's door let this tab in. */
+  | { readonly kind: 'door-passed' };
+
+/** Why a world's door let nobody in: it wants a password (`required`), the one given is `wrong`,
+ *  there were too many tries (`locked`), it is `busy`, the world is `closed`, the door `refused`
+ *  for another reason, or it gave no answer that can be read (`away`). */
+export type DoorWhy = 'required' | 'wrong' | 'locked' | 'busy' | 'closed' | 'refused' | 'away';
+
+/** Whether a door that answered `why` is waiting for a password. */
+export function doorAsksPassword(why: DoorWhy): boolean {
+  return why === 'required' || why === 'wrong' || why === 'locked';
+}
 
 export type WorldGateState =
   | { readonly phase: 'hidden' }
@@ -341,14 +357,17 @@ export type WorldGateState =
   | { readonly phase: 'unreachable' }
   | { readonly phase: 'not-owned' }
   | { readonly phase: 'refused'; readonly reason: string }
-  | { readonly phase: 'moved'; readonly movedAtMs: number };
+  | { readonly phase: 'moved'; readonly movedAtMs: number }
+  /** The world's door keeps the page out; `knocking` while a knock is in flight. */
+  | { readonly phase: 'door'; readonly why: DoorWhy; readonly knocking: boolean };
 
 export const WORLD_GATE_INITIAL: WorldGateState = { phase: 'hidden' };
 
 /**
  * Pure reducer of the gate. The last report wins. An account the world accepted lowers the gate
  * from every phase. The own player row lowers it too, except while the character plays on
- * another client: that row can still be in the store when the move is reported.
+ * another client: that row can still be in the store when the move is reported. A door's report
+ * raises the door's phase from every phase; a knock in flight and a pass change that phase alone.
  */
 export function worldGateStep(state: WorldGateState, event: WorldGateEvent): WorldGateState {
   switch (event.kind) {
@@ -366,5 +385,11 @@ export function worldGateStep(state: WorldGateState, event: WorldGateEvent): Wor
       return { phase: 'refused', reason: event.reason };
     case 'moved':
       return { phase: 'moved', movedAtMs: event.movedAtMs };
+    case 'door':
+      return { phase: 'door', why: event.why, knocking: false };
+    case 'door-asked':
+      return state.phase === 'door' && !state.knocking ? { ...state, knocking: true } : state;
+    case 'door-passed':
+      return state.phase === 'door' ? WORLD_GATE_INITIAL : state;
   }
 }

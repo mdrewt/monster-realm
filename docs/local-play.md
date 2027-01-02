@@ -1576,8 +1576,30 @@ HTTP byte is sent (`tlsPin.ts` `pinnedPost`). The address form asks for the worl
 the door requires one, and says when it is wrong, when attempts are refused, and when the door let
 nobody in for another reason. A server with no door (404), or one that does not answer, is left to
 the game page to open or report. The reconnect token is read from the pinned partition's storage, and
-a token the door gives is put there, through a window nobody sees. A browser is served the client
-page from the open address and plays a world whose rule is `Open`; it has no password prompt.
+a token the door gives is put there, through a window nobody sees.
+
+**A browser joiner** is served the client page from the open address. The world's own page (an
+`https:` page and a `wss:` world on one host and port, outside a desktop shell) knocks at
+`POST <origin>/v1/door` before it connects, whether or not its build names an account service
+(`WORLD_DOOR` in `client/src/main.ts`; `client/src/net/worldDoor.ts`). The page and the shell read
+the door's answers with the same function, `knockAt`.
+
+- Under `Open`, and against a server with no door (404), the page connects with no prompt.
+- Under `Password`, the menu frame is the door's gate before any connection: "Server password", a
+  password field (emptied when sent, hidden or closed) and one row. A right password admits the
+  tab; the token the door makes for a tab with none is kept in the tab's `sessionStorage`, never
+  `localStorage`, and the page connects with it. A wrong password, too many tries, busy, closed,
+  refused and no answer each have their own line, and only the player's press knocks again.
+- The password goes only to the page's own origin, in that request's body, and is kept nowhere.
+  A reload, and the return from a sign-in, knock with the tab's token and are not asked again.
+- A first visit shows the host notice in its own line beside the gate's sentence, here and at the
+  sign-in gate; the first join marks it seen.
+
+Limits: a browser trusts the server's certificate by its own check, not a pin, so a friend who
+clicks through a certificate warning sends the password to whoever answers. After the door let a
+tab in, that page load does not knock again: if the world then stops admitting the identity (a
+password is set while the tab plays), the page retries its connection and shows no prompt until a
+reload.
 
 **The Tauri app** enforces no pin, because the system webview gives it no say over which certificate
 a connection takes. It refuses an address that has a `fingerprint` member, whatever it holds: `this
@@ -1590,8 +1612,8 @@ a desktop shell, a `wss:` target with a fingerprint keeps its reconnect token un
 db)`, so a server that moves address with the same certificate resumes the same player. Every other
 target keeps its `(uri, db)` key.
 
-**Not built:** a browser joiner's password prompt; `Allowlist` in the app and a ticket sent to the
-door by the shell; a public name or address for a host behind a router; closing an admitted
+**Not built:** `Allowlist`, in the app and for a browser (no host can open a world under it), and a
+ticket sent to the door by the shell; a public name or address for a host behind a router; closing an admitted
 identity's connections when its admission is withdrawn (changing the password removes nobody); in
 the app, a certificate from a certificate authority (the standalone server serves one its host gives
 it as files, or obtains one over ACME for a domain or a public IPv4 address: `docs/hosting.md`).
@@ -3141,12 +3163,12 @@ is not in the repository.
 
 ### What identifies a player between launches
 
-The world's own anonymous token, kept on the device. Toward a `local` or `private` target the
-client keeps the reconnect token in the origin's `localStorage`, keyed on the target's `uri` and
-`db`, so a new page in the same browser profile resumes the player; toward an `official` or `test`
-target it keeps the token per tab (`tokenPersistenceFor` in `client/src/net/authToken.ts`;
-DECISIONS.md, "A single-player or friends world keeps its anonymous reconnect token on the device;
-a server we operate keeps it per tab"). Measured on 2026-11-14, with the token then kept per tab for
+The world's own anonymous token. Toward a `local` or `private` target the desktop app keeps it on
+the device, in the origin's `localStorage`, so a relaunch resumes the player; a page in a browser
+keeps it per tab, in `sessionStorage`, as every target's is there and an `official` or `test`
+target's is in the app too (`tokenPersistenceFor` in `client/src/net/authToken.ts`; DECISIONS.md,
+"The desktop shell keeps a single-player or friends world's reconnect token on the device; a browser
+keeps every target's per tab"). Measured on 2026-11-14, with the token then kept per tab for
 every target: three launches against one world, each with a fresh browser context, made three
 players; with the first launch's stored entry written back before the page's scripts ran, three
 more launches each resumed the first identity. Two things a desktop launch still rests on are not
@@ -3723,7 +3745,9 @@ ticket, made at the redemption, not an attestation; an account that does not own
 not-owned page instead of the consent; and the account is not read again after the sign-in. The
 passages below record the design with the attestation.
 
-The page's half and the gate's half are built for a world under the rule `Open`. The client build
+The page's half and the gate's half are built for a world under the rule `Open` or `Password`.
+Under `Password` the page passes the gate's door before it connects (§2, "A browser joiner"), and
+the tab's token takes it through the door again at `/bind-return`. The client build
 names the account service (`VITE_MR_WORLD_TICKET_ISSUER`), and the desktop build reads the same
 value for the gate (`desktop/electron/build.mjs`).
 
@@ -3751,6 +3775,7 @@ value for the gate (`desktop/electron/build.mjs`).
   asks for no ticket by itself, so a page that came back with a code runs the account check once
   without a second press: only while the code is under 60 s old by the page's clock, and only until
   the identity has joined on that page load.
+- _A return that finds the door busy or closed_ waits for the player's press. The code lives 60 s.
 - Nothing is logged, no cookie or `localStorage` holds any of it, and `?locale=` is not kept across
   the round trip.
 - _The gate_ (`desktop/electron/src/hostGate.ts`). A listener beyond loopback whose build names an
@@ -3764,7 +3789,7 @@ value for the gate (`desktop/electron/build.mjs`).
   `http://` on `localhost` or `127.0.0.1`. The loopback listener and the Tauri shell send no such
   policy.
 
-Not built: the gate's door relays no bind, and the page asks for no world password. The module
+Not built: the gate's door relays no bind. The module
 takes no bind either:
 it holds the world's names (`server-module/src/world_binding.rs`) and no reducer that takes an
 attestation, so where the passages below speak of the module's bind they record the design. The one
@@ -3959,9 +3984,10 @@ be reached. The ruling leaves the workflow of each kind of world to judgement; t
 for a browser joiner, a default the operator may overrule.
 
 _What stays on a shared computer._ The history keeps the address of the return, which holds a
-spent code. The world's token stays in the origin's `localStorage`, as it does for every `private`
-target, so the next person at that browser resumes the player until the site's data is cleared;
-and a player who joins from another browser is a new identity there, with a new character.
+spent code. A browser keeps a world's token per tab, in `sessionStorage`, so the next person at
+that still-open tab (or a restored session) resumes the player, and closing the tab drops the token.
+Another tab or browser is a new identity there, asked for the password again under `Password`. The
+desktop app keeps the token on the device.
 
 _What a hostile page can still do._ Choose when to send a player to a sign-in, and send them to a
 look-alike of it on another origin instead. Every web sign-in has that exposure, the official

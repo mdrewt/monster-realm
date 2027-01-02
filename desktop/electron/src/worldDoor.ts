@@ -7,10 +7,12 @@
 // them cannot fill memory with hashes.
 //
 // The joiner's half is `knock`: what this shell makes of a door's answers before it opens a
-// friend's world.
+// friend's world. The answers are read in client/src/net/worldDoor.ts, by the one reader this
+// shell and a browser's page share.
 //
 // docs/DECISIONS.md "A world opened to friends has a door the gate keeps".
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { type DoorGiven, type DoorPost, knockAt } from '../../../client/src/net/worldDoor';
 import type { AccessRule } from '../../launcher/src/bridge';
 import { WorldRefusal } from './host';
 import { sourceOf } from './hostGate';
@@ -444,11 +446,7 @@ export function createDoor(deps: DoorDeps): Door {
   };
 }
 
-/** Send one door request: the JSON `body`, and `token` as a Bearer credential when given. */
-export type DoorPost = (
-  body: string,
-  token: string | undefined,
-) => Promise<{ readonly status: number; readonly body: string }>;
+export type { DoorPost };
 
 /** What a knock at a server's door came to. */
 export type Knock =
@@ -463,43 +461,22 @@ export type Knock =
   /** No answer, or one that cannot be read. */
   | { readonly kind: 'away' };
 
-/** Knock at a door with the reconnect token and the password this shell has. A token the server
- *  does not know (`401 bad-token`) is left out of one more request. `token` in an `enter` is set
- *  only when the request carried none and the answer's `token` is shaped like one. */
-export async function knock(
-  post: DoorPost,
-  given: { readonly token?: string; readonly password?: string },
-): Promise<Knock> {
-  const body = JSON.stringify(given.password === undefined ? {} : { password: given.password });
-  const ask = async (token: string | undefined, again: boolean): Promise<Knock> => {
-    let status: number;
-    let text: string;
+/** Knock at a door with the reconnect token and the password this shell has. The door's answers
+ *  are read by the reader a browser's page uses (`knockAt`, client/src/net/worldDoor.ts): a token
+ *  the server does not know (`401 bad-token`) is left out of one more request, and `token` in an
+ *  `enter` is set only when the request carried none and the answer's `token` is shaped like one.
+ *  This shell adds what only it can meet: a request the pinned certificate refused. */
+export async function knock(post: DoorPost, given: DoorGiven): Promise<Knock> {
+  // Noted for this knock alone: the reader calls every failed request `away`.
+  let pinRefused = false;
+  const outcome = await knockAt(async (body, token) => {
     try {
-      ({ status, body: text } = await post(body, token));
+      return await post(body, token);
     } catch (error) {
-      return error instanceof Error && error.message === PIN_REFUSED
-        ? { kind: 'certificate' }
-        : { kind: 'away' };
+      if (error instanceof Error && error.message === PIN_REFUSED) pinRefused = true;
+      throw error;
     }
-    if (status === 404) return { kind: 'enter' };
-    if (status === 429) return { kind: 'password', why: 'locked' };
-    if (status === 503 || status === 400) return { kind: 'refused' };
-    const answer = objectOf(text);
-    if (status === 200 && answer?.admitted === true) {
-      return token === undefined && isTokenShaped(answer.token)
-        ? { kind: 'enter', token: answer.token }
-        : { kind: 'enter' };
-    }
-    if (status === 401 && answer?.error === 'password-required') {
-      return { kind: 'password', why: 'required' };
-    }
-    if (status === 403 && answer?.error === 'wrong-password') {
-      return { kind: 'password', why: 'wrong' };
-    }
-    if (status === 401 && answer?.error === 'bad-token' && token !== undefined && again) {
-      return ask(undefined, false);
-    }
-    return { kind: 'away' };
-  };
-  return ask(given.token, true);
+  }, given);
+  if (outcome.kind === 'away') return pinRefused ? { kind: 'certificate' } : outcome;
+  return outcome.kind === 'refused' ? { kind: 'refused' } : outcome;
 }
