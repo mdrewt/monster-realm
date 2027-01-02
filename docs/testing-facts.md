@@ -33,4 +33,5 @@ test fails for a reason this file would have prevented.
   counted. Call `reset_writes()` before the code under test.
 - **No rollback:** a reducer that returns `Err` aborts its transaction in production, but the
   native host keeps the writes made before the `Err`. Assert a refusal leaves rows unchanged only
-  when the refusal comes before the first write.
+  when the refusal comes before the first write. This holds for reducers only: a procedure's
+  transaction that returns `Err` puts the rows and the write counts back as they were before it.

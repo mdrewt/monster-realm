@@ -3088,14 +3088,14 @@ token whose audience list holds no official audience. The private host holds a t
 account issuer whose audience names the private server. The official host accepts it (it does not
 check `aud`), and the official module disconnects it at connect because the issuer is listed and
 the audience is not (`provision_or_touch_account`; the wrong-audience control in
-`evals/account-e2e.eval.mjs` runs this live over a WebSocket). Three weaknesses:
+`evals/account-e2e.eval.mjs` runs this live, over a WebSocket and over HTTP). Three weaknesses:
 
 - `audience_allowed` passes a token if any entry of its audience list is listed, so the issuer must
   never mint one token for both a private server and the official audience.
 - The check runs in the connect reducer, and it is the only check: the host does not read `aud`.
   It does hold on the host's HTTP routes (`/v1/database/<db>/call/<reducer>`,
-  `/v1/database/<db>/sql`): both answered a wrong-audience token with 403 (measured, next
-  subsection).
+  `/v1/database/<db>/sql`): both answer a wrong-audience token with 403 (next subsection), which
+  `evals/account-e2e.eval.mjs` checks on every `just ci`.
 - The token carries the account's official identity, so the host learns which official player
   joined.
 
@@ -3156,10 +3156,15 @@ identity from `POST /v1/identity` that was never admitted):
 | `GET …/route/anything`                                 | 404 `Database has not registered a handler for this route`         | 404                | 404                                     |
 
 So at 2.16.1 every route that reads a row or calls a reducer still runs the connect reducer first,
-and its refusal still ends the request. The token rows of the table above were not repeated: the
-refusal they exercise is the same connect reducer, and `evals/account-e2e.eval.mjs` sends the
-wrong-audience token over a WebSocket on every `just ci`, which passed on 2.16.1. The probe script
-is not in the repository.
+and its refusal still ends the request. The probe script is not in the repository.
+
+**Checked on every `just ci`** by `evals/account-e2e.eval.mjs`, on the pinned host. An entitled token
+of the listed issuer, minted for another audience, is answered 403 `unrecognized audience` by
+`POST …/call/join_game` and by `POST …/sql` with a query on a public table, and the database holds
+no more `account` or `player` rows afterwards. The entitled token with the listed audience is
+answered 200, with rows, to the same query. A wrong-audience token's WebSocket is refused too. The
+other cells of the first table stand as measured on 2.11.0: the MCP tools and `GET …/schema` with
+these tokens, and the two rows for a token that names no account.
 
 ### What identifies a player between launches
 
@@ -3364,9 +3369,9 @@ carry text are a reviewed roster. It is a tripwire, not a proof: a value derived
 could ride in an argument of another type, and review is the defence there. The tests do not assert that an open connection
 stops reading: it does not. No in-repo test shows an unadmitted connection receiving no row: that
 rests on the host running the connect reducer before every route, which is the measurement above,
-on a live host, repeated at every host upgrade. The wrong-audience control of
-`evals/account-e2e.eval.mjs` exercises the same refusal over a WebSocket on every run, for the
-audience check and not for admission.
+on a live host, repeated at every host upgrade. The wrong-audience tokens of
+`evals/account-e2e.eval.mjs` exercise the same connect reducer over a WebSocket and on the `call` and
+`sql` routes on every run, for the audience check and not for admission.
 
 Measured on 2026-11-21 on a 2.11.0 standalone host (a scratch data directory) with the module of
 commit `d6d80547` published, which had a door reducer, `admit(who, password)`, and took a password

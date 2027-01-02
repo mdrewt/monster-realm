@@ -1,7 +1,8 @@
 # Client shell: module map and state ownership
 
-`client/src/main.ts` is the client shell: the entry module, with no exports, that wires the
-store, prediction, input, the context stack and every view. This file is the plan its
+`client/src/main.ts` is the client shell: the module, with no exports, that wires the store,
+prediction, input, the context stack and every view. `client/src/entry.ts`, the page's entry
+module, loads it. This file is the plan its
 extractions follow. It names the modules the shell splits into, the owner of every
 module-level `let` that `main.ts` declares and how a non-owner reaches that state. The
 extractions still to make, with the symbols each takes, are section 4 of
