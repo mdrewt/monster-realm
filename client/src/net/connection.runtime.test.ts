@@ -86,6 +86,12 @@ interface BuildRec {
   /** Every `onInsert` handler registered on this build's `my_world_move` view, from either
    *  connection object and under either accessor spelling. */
   readonly moveInserts: Cb[];
+  /** The insert and delete handlers registered on this build's two world views, from either
+   *  connection object and under either accessor spelling. */
+  readonly worldRows: Record<
+    'myWorldAccount' | 'myWorldMove',
+    { readonly insert: Cb[]; readonly delete: Cb[] }
+  >;
   /** Every subscribe call, in order: the base set first. The protocol gate and the content check
    *  are not among them. */
   readonly subs: SubRec[];
@@ -250,6 +256,9 @@ vi.mock('../module_bindings', () => {
                 H.rowEvents[name] = events;
               }
               events[event].push(cb);
+              if ((name === 'myWorldAccount' || name === 'myWorldMove') && event !== 'update') {
+                rec.worldRows[name][event].push(cb);
+              }
             }
           };
         },
@@ -333,6 +342,10 @@ vi.mock('../module_bindings', () => {
           startGuestClaim: vi.fn(() => (H.startGuestClaimImpl ?? (() => Promise.resolve()))()),
           checkAccount: vi.fn(() => Promise.resolve({ ok: true })),
           moveInserts: [],
+          worldRows: {
+            myWorldAccount: { insert: [], delete: [] },
+            myWorldMove: { insert: [], delete: [] },
+          },
           subs: [],
           disconnect: vi.fn(),
           gate: [],
@@ -4723,14 +4736,17 @@ function conn0(rec: BuildRec) {
     };
     return builder;
   };
-  // A world view of the build's own cache: its rows, and its insert handlers for `my_world_move`.
+  // A world view of the build's own cache: its rows, and its insert and delete handlers.
   const worldView = (name: 'myWorldAccount' | 'myWorldMove') => ({
     iter: () => (rec.viewRows?.[name] ?? H.viewRows[name] ?? [])[Symbol.iterator](),
     onInsert: (cb: Cb) => {
       if (name === 'myWorldMove') rec.moveInserts.push(cb);
+      rec.worldRows[name].insert.push(cb);
     },
     onUpdate: () => undefined,
-    onDelete: () => undefined,
+    onDelete: (cb: Cb) => {
+      rec.worldRows[name].delete.push(cb);
+    },
     removeOnInsert: () => undefined,
     removeOnUpdate: () => undefined,
     removeOnDelete: () => undefined,
@@ -7397,6 +7413,97 @@ const wgRejectOwnership = (b: BuildRec): void => {
   b.joinGame.mockImplementation(() => Promise.reject(new Error('ownership required')));
 };
 
+/** An own `my_world_account` row that says whether the identity owns the game. */
+const wgOwns = (entitled: boolean, checkedAtMs = 0n) => ({
+  ...wgAccount(),
+  entitled,
+  checkedAtMs,
+});
+const NOT_ENTITLED: WorldGateEvent = { kind: 'not-entitled' };
+const ENTITLED: WorldGateEvent = { kind: 'entitled' };
+
+/** One row callback of a transaction: the view, the event and the row. */
+type WgCall = readonly ['myWorldAccount' | 'myWorldMove', 'insert' | 'delete', unknown];
+
+/** Fire build `b`'s handlers for `calls`, in that order. */
+function wgFire(b: BuildRec, calls: readonly WgCall[]): void {
+  for (const [view, event, row] of calls) {
+    for (const cb of [...b.worldRows[view][event]]) cb({}, row);
+  }
+}
+
+/** One transaction on build `b`: the cache holds `rows`, then `calls` fire, then the flush. */
+async function wgBatch(b: BuildRec, rows: WgRows, calls: readonly WgCall[]): Promise<void> {
+  b.viewRows = { ...b.viewRows, myWorldAccount: rows.account ?? [], myWorldMove: rows.move ?? [] };
+  wgFire(b, calls);
+  await wgFlush();
+}
+
+/** One transaction that replaces the own account row `from` with `to`. */
+const wgTurn = (b: BuildRec, from: unknown, to: unknown): Promise<void> =>
+  wgBatch(b, { account: [to] }, [
+    ['myWorldAccount', 'delete', from],
+    ['myWorldAccount', 'insert', to],
+  ]);
+
+/** A batch that touches neither world view. */
+async function wgOtherBatch(): Promise<void> {
+  for (const cb of H.rowEvents[OWNER_VIEWS[0]].insert) cb({}, {});
+  await wgFlush();
+}
+
+const wgPutOwnPlayer = (opts: ConnectionOptions): void =>
+  opts.store.upsertPlayer({
+    identity: ID.toHexString(),
+    entityId: 1n,
+    name: 'tester',
+    online: true,
+    discriminator: 0,
+    leadLevel: 0,
+  });
+
+/** Open `b` over `rows` as the SDK does: applied first, then the snapshot's row callbacks (the own
+ *  player row among them with `ownPlayer`), all before the flush. */
+async function wgSnapshot(
+  opts: ConnectionOptions,
+  b: BuildRec,
+  rows: WgRows,
+  ownPlayer: boolean,
+): Promise<void> {
+  wgOpen(b, rows);
+  if (ownPlayer) wgPutOwnPlayer(opts);
+  wgFire(b, [
+    ...(rows.account ?? []).map((row): WgCall => ['myWorldAccount', 'insert', row]),
+    ...(rows.move ?? []).map((row): WgCall => ['myWorldMove', 'insert', row]),
+  ]);
+  await wgFlush();
+}
+
+/** connect(), then build 0 opened by `wgSnapshot` (`prime` scripts it first). */
+async function wgPlay(
+  opts: ConnectionOptions,
+  rows: WgRows,
+  { ownPlayer = false, prime }: { ownPlayer?: boolean; prime?: (b: BuildRec) => void } = {},
+): Promise<{ handle: ReturnType<typeof connect>; b: BuildRec }> {
+  const handle = connect(opts);
+  await settle();
+  const b = H.builds[0];
+  if (b === undefined) throw new Error('connect() built nothing');
+  prime?.(b);
+  await wgSnapshot(opts, b, rows, ownPlayer);
+  return { handle, b };
+}
+
+/** Drop build `from`, let the rebuild fire and open it by `wgSnapshot`, with no own player row. */
+async function wgReplay(opts: ConnectionOptions, from: number, rows: WgRows): Promise<BuildRec> {
+  H.builds[from]?.onDisconnect?.();
+  await nextAttempt();
+  const b = H.builds[from + 1];
+  if (b === undefined) throw new Error(`build ${from} was not rebuilt`);
+  await wgSnapshot(opts, b, rows, false);
+  return b;
+}
+
 describe('connect(): the world account gate', { sequential: true }, () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -8242,6 +8349,379 @@ describe('connect(): the world account gate', { sequential: true }, () => {
       expect(b.joinGame.mock.calls).toEqual([[{ name: '' }]]);
     });
   }
+
+  // --- the own account row followed while connected --------------------------------------------
+
+  const MOVED_AT = 1_700_000_300_000n;
+  const MOVED: WorldGateEvent = { kind: 'moved', movedAtMs: Number(MOVED_AT) };
+
+  it.each([
+    ['local', 'delete'],
+    ['private', 'insert'],
+  ] as const)('toward a %s target, the own account row turning to not owned while connected reports not-entitled once, the %s callback first rb-190.1', async (kind, first) => {
+    const { opts, events } = wgOpts(kind);
+    const { b } = await wgPlay(opts, { account: [wgOwns(true)] }, { ownPlayer: true });
+    expect(events, 'precondition: an owned row raises nothing').toEqual([]);
+    const gone: WgCall = ['myWorldAccount', 'delete', wgOwns(true)];
+    const come: WgCall = ['myWorldAccount', 'insert', wgOwns(false, 1n)];
+    await wgBatch(
+      b,
+      { account: [wgOwns(false, 1n)] },
+      first === 'delete' ? [gone, come] : [come, gone],
+    );
+    expect(events).toEqual([NOT_ENTITLED]);
+    expect(b.joinGame, 'no join beside the snapshot`s').toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['the own player row in the store and the join answered', true, undefined],
+    ['the own player row in the store and the join refused', true, 'ownership required'],
+    ['no own player row and the join refused', false, 'ownership required'],
+  ] as const)('a snapshot whose own account row says not owned, with %s, reports not-entitled once rb-190.1', async (_name, ownPlayer, refusal) => {
+    const { opts, events } = wgOpts('local');
+    const { b } = await wgPlay(
+      opts,
+      { account: [wgOwns(false)] },
+      {
+        ownPlayer,
+        prime: (b0) => {
+          if (refusal !== undefined) wgRejectOwnership(b0);
+        },
+      },
+    );
+    await wgOtherBatch();
+    expect(events).toEqual([NOT_ENTITLED]);
+    expect(b.joinGame).toHaveBeenCalledTimes(1);
+    expect(opts.onOwnershipRefused).not.toHaveBeenCalled();
+    expect(wgJoinErrors(opts)).toEqual([]);
+  });
+
+  it('a join refused after a snapshot whose own account row says owned reports not-entitled once rb-190.1', async () => {
+    const { opts, events } = wgOpts('local');
+    await wgPlay(opts, { account: [wgOwns(true)] }, { prime: wgRejectOwnership });
+    expect(events).toEqual([NOT_ENTITLED]);
+  });
+
+  it('later batches, and the row written again still not owned, report nothing more rb-190.1', async () => {
+    const { opts, events } = wgOpts('local');
+    const { b } = await wgPlay(opts, { account: [wgOwns(true)] }, { ownPlayer: true });
+    await wgTurn(b, wgOwns(true), wgOwns(false, 1n));
+    await wgOtherBatch();
+    await wgTurn(b, wgOwns(false, 1n), wgOwns(false, 2n));
+    await wgOtherBatch();
+    expect(events).toEqual([NOT_ENTITLED]);
+  });
+
+  it('the own account row written again still owned reports nothing and sends no join rb-190.2', async () => {
+    const { opts, events } = wgOpts('local');
+    const { b } = await wgPlay(opts, { account: [wgOwns(true)] });
+    await wgTurn(b, wgOwns(true), wgOwns(true, 1n));
+    await wgOtherBatch();
+    expect(events).toEqual([]);
+    expect(b.joinGame, 'the snapshot`s join').toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['no own player row joins', false, ['gate:entitled', 'join']],
+    ['the own player row sends no join', true, ['gate:entitled']],
+  ] as const)('the own account row turning back to owned reports entitled, and with %s rb-190.2', async (_name, ownPlayer, want) => {
+    const { opts, events, order } = wgOpts('local');
+    const { b } = await wgPlay(
+      opts,
+      { account: [wgOwns(false)] },
+      {
+        ownPlayer,
+        prime: (b0) => {
+          b0.joinGame.mockImplementation(() => {
+            order.push('join');
+            return Promise.resolve();
+          });
+        },
+      },
+    );
+    order.length = 0;
+    await wgTurn(b, wgOwns(false), wgOwns(true, 1n));
+    await wgOtherBatch();
+    expect(events).toEqual([NOT_ENTITLED, ENTITLED]);
+    expect(order).toEqual(want);
+  });
+
+  it('the own account row turning twice round reports each turn once rb-190.2', async () => {
+    const { opts, events } = wgOpts('local');
+    const { b } = await wgPlay(opts, { account: [wgOwns(true)] }, { ownPlayer: true });
+    await wgTurn(b, wgOwns(true), wgOwns(false, 1n));
+    await wgTurn(b, wgOwns(false, 1n), wgOwns(true, 2n));
+    await wgTurn(b, wgOwns(true, 2n), wgOwns(false, 3n));
+    await wgTurn(b, wgOwns(false, 3n), wgOwns(true, 4n));
+    expect(events).toEqual([NOT_ENTITLED, ENTITLED, NOT_ENTITLED, ENTITLED]);
+    expect(b.joinGame, 'the player is in the world throughout').toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['the account row`s delete first', false],
+    ['the move row`s insert first', true],
+  ] as const)('the own account row leaving as the move row arrives reports moved and no other gate, %s rb-190.3', async (_name, moveFirst) => {
+    const { opts, events } = wgOpts('local');
+    const { b } = await wgPlay(opts, { account: [wgOwns(true)] }, { ownPlayer: true });
+    const gone: WgCall = ['myWorldAccount', 'delete', wgOwns(true)];
+    const come: WgCall = ['myWorldMove', 'insert', wgMove(MOVED_AT)];
+    await wgBatch(b, { move: [wgMove(MOVED_AT)] }, moveFirst ? [come, gone] : [gone, come]);
+    await wgOtherBatch();
+    expect(events).toEqual([MOVED]);
+    expect(b.joinGame, 'the snapshot`s join').toHaveBeenCalledTimes(1);
+  });
+
+  it('a move row wins over an own account row that turns to not owned in the same batch rb-190.3', async () => {
+    const { opts, events } = wgOpts('local');
+    const { b } = await wgPlay(opts, { account: [wgOwns(true)] }, { ownPlayer: true });
+    await wgBatch(b, { account: [wgOwns(false, 1n)], move: [wgMove(MOVED_AT)] }, [
+      ['myWorldAccount', 'delete', wgOwns(true)],
+      ['myWorldAccount', 'insert', wgOwns(false, 1n)],
+      ['myWorldMove', 'insert', wgMove(MOVED_AT)],
+    ]);
+    await wgOtherBatch();
+    expect(events).toEqual([MOVED]);
+  });
+
+  it.each([
+    ['the move row`s delete first', false, false, 1],
+    ['the account row`s insert first', true, false, 1],
+    ['the own player row in the store', false, true, 0],
+  ] as const)('the move row leaving as the account row comes back owned reports entitled and joins only a missing player, %s rb-190.3', async (_name, accountFirst, ownPlayer, joins) => {
+    const { opts, events } = wgOpts('local');
+    const { b } = await wgPlay(opts, { move: [wgMove(MOVED_AT)] }, { ownPlayer });
+    expect(events, 'precondition: moved').toEqual([MOVED]);
+    const gone: WgCall = ['myWorldMove', 'delete', wgMove(MOVED_AT)];
+    const come: WgCall = ['myWorldAccount', 'insert', wgOwns(true, 1n)];
+    await wgBatch(b, { account: [wgOwns(true, 1n)] }, accountFirst ? [come, gone] : [gone, come]);
+    await wgOtherBatch();
+    expect(events).toEqual([MOVED, ENTITLED]);
+    expect(b.joinGame).toHaveBeenCalledTimes(joins);
+  });
+
+  it('a move row leaving with no account row back reports nothing rb-190.3', async () => {
+    const { opts, events } = wgOpts('local');
+    const { b } = await wgPlay(opts, { move: [wgMove(MOVED_AT)] });
+    await wgBatch(b, {}, [['myWorldMove', 'delete', wgMove(MOVED_AT)]]);
+    expect(events).toEqual([MOVED]);
+    expect(b.joinGame).not.toHaveBeenCalled();
+  });
+
+  it('an owned account row leaving with no move row reports nothing rb-190.1', async () => {
+    const { opts, events } = wgOpts('local');
+    const { b } = await wgPlay(opts, { account: [wgOwns(true)] }, { ownPlayer: true });
+    await wgBatch(b, {}, [['myWorldAccount', 'delete', wgOwns(true)]]);
+    await wgOtherBatch();
+    expect(events).toEqual([]);
+  });
+
+  it('a not-owned account row leaving with no move row reports nothing; the row coming back owned reports entitled rb-190.2', async () => {
+    const { opts, events } = wgOpts('local');
+    const { b } = await wgPlay(opts, { account: [wgOwns(false)] }, { ownPlayer: true });
+    await wgBatch(b, {}, [['myWorldAccount', 'delete', wgOwns(false)]]);
+    await wgOtherBatch();
+    expect(events).toEqual([NOT_ENTITLED]);
+    await wgBatch(b, { account: [wgOwns(true, 1n)] }, [
+      ['myWorldAccount', 'insert', wgOwns(true, 1n)],
+    ]);
+    expect(events).toEqual([NOT_ENTITLED, ENTITLED]);
+  });
+
+  // --- the row beside an account check ----------------------------------------------------------
+
+  it('a check answered owned before the row`s own update lowers the gate once and joins once rb-190.2', async () => {
+    const { opts, events } = wgOpts('local');
+    const { handle, b } = await wgPlay(opts, { account: [wgOwns(false)] });
+    handle.checkIn();
+    await wgFlush();
+    await wgOtherBatch();
+    expect(events, 'the cached row is stale').toEqual([NOT_ENTITLED, ENTITLED]);
+    await wgTurn(b, wgOwns(false), wgOwns(true, 1n));
+    expect(events).toEqual([NOT_ENTITLED, ENTITLED]);
+    expect(b.joinGame, 'the snapshot`s join and the check`s').toHaveBeenCalledTimes(2);
+  });
+
+  it('a check answered not owned before the row`s own update raises the gate once rb-190.1', async () => {
+    const { opts, events } = wgOpts('local');
+    const { handle, b } = await wgPlay(opts, { account: [wgOwns(true)] }, { ownPlayer: true });
+    b.checkAccount.mockResolvedValue({ ok: false });
+    handle.checkIn();
+    await wgFlush();
+    await wgOtherBatch();
+    expect(events, 'the cached row is stale').toEqual([NOT_ENTITLED]);
+    await wgTurn(b, wgOwns(true), wgOwns(false, 1n));
+    expect(events).toEqual([NOT_ENTITLED]);
+  });
+
+  it('a check answered owned before the move row leaves lowers the moved gate once and joins once rb-190.3', async () => {
+    const { opts, events } = wgOpts('local');
+    const { handle, b } = await wgPlay(opts, { move: [wgMove(MOVED_AT)] });
+    handle.checkIn();
+    await wgFlush();
+    await wgOtherBatch();
+    expect(events, 'the cached move row is stale').toEqual([MOVED, ENTITLED]);
+    await wgBatch(b, { account: [wgOwns(true, 1n)] }, [
+      ['myWorldMove', 'delete', wgMove(MOVED_AT)],
+      ['myWorldAccount', 'insert', wgOwns(true, 1n)],
+    ]);
+    expect(events).toEqual([MOVED, ENTITLED]);
+    expect(b.joinGame).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['owned', { ok: true }],
+    ['with no answer from the account service', { err: 'the account service gave no answer' }],
+  ] as const)('the row turning to owned while a check is in flight reports nothing until the check settles %s, then entitled and one join rb-190.2', async (_name, answered) => {
+    const { opts, events } = wgOpts('local');
+    const { handle, b } = await wgPlay(opts, { account: [wgOwns(false)] });
+    const answer = wgDeferred<unknown>();
+    b.checkAccount.mockImplementation(() => answer.promise);
+    handle.checkIn();
+    await wgFlush();
+    await wgTurn(b, wgOwns(false), wgOwns(true, 1n));
+    expect(events, 'nothing while the check is in flight').toEqual([NOT_ENTITLED]);
+    expect(b.joinGame).toHaveBeenCalledTimes(1);
+    answer.resolve(answered);
+    await wgFlush();
+    await wgOtherBatch();
+    expect(events.at(-1)).toEqual(ENTITLED);
+    expect(events.filter((e) => e.kind === 'entitled')).toHaveLength(1);
+    expect(b.joinGame, 'one join more').toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['owned', true, [ENTITLED], 1],
+    ['not owned', false, [NOT_ENTITLED], 0],
+  ] as const)('the row of a first visit landing %s before the check`s own answer is said once, with the answer rb-190.1', async (_name, ok, want, joins) => {
+    const { opts, events } = wgOpts('local');
+    const answer = wgDeferred<unknown>();
+    const { b } = await wgPlay(
+      opts,
+      {},
+      {
+        prime: (b0) => {
+          b0.checkAccount.mockImplementation(() => answer.promise);
+        },
+      },
+    );
+    await wgBatch(b, { account: [wgOwns(ok)] }, [['myWorldAccount', 'insert', wgOwns(ok)]]);
+    expect(events, 'nothing while the check is in flight').toEqual([]);
+    answer.resolve({ ok });
+    await wgFlush();
+    await wgOtherBatch();
+    expect(events).toEqual(want);
+    expect(b.joinGame).toHaveBeenCalledTimes(joins);
+  });
+
+  const FAILED_CHECKS: ReadonlyArray<readonly [TicketOutcome, WorldGateEvent]> = [
+    [{ kind: 'unreachable' }, { kind: 'unreachable' }],
+    [{ kind: 'failed' }, { kind: 'refused', reason: '' }],
+    [{ kind: 'sign-in-needed' }, { kind: 'sign-in-needed' }],
+  ];
+  for (const [ticket, gate] of FAILED_CHECKS) {
+    it(`after a player's own check ended ${gate.kind}, the unchanged row reports nothing and the row turning to owned reports entitled and joins rb-190.2`, async () => {
+      const { opts, tickets, events } = wgOpts('local');
+      tickets.ticket.mockResolvedValue(ticket);
+      const { handle, b } = await wgPlay(opts, { account: [wgOwns(false)] });
+      handle.checkIn();
+      await wgFlush();
+      await wgOtherBatch();
+      expect(events, 'the failed check is the last word').toEqual([NOT_ENTITLED, gate]);
+      await wgTurn(b, wgOwns(false), wgOwns(true, 1n));
+      expect(events).toEqual([NOT_ENTITLED, gate, ENTITLED]);
+      expect(b.joinGame).toHaveBeenCalledTimes(2);
+    });
+  }
+
+  it('a join refused for ownership after the row turned back to owned reports nothing rb-190.2', async () => {
+    const { opts, events } = wgOpts('local');
+    let refuse: (err: Error) => void = () => undefined;
+    const { b } = await wgPlay(
+      opts,
+      { account: [wgOwns(false)] },
+      {
+        prime: (b0) => {
+          b0.joinGame.mockImplementationOnce(
+            () =>
+              new Promise((_resolve, reject) => {
+                refuse = reject;
+              }),
+          );
+        },
+      },
+    );
+    await wgTurn(b, wgOwns(false), wgOwns(true, 1n));
+    expect(events, 'precondition: let in').toEqual([NOT_ENTITLED, ENTITLED]);
+    refuse(new Error('ownership required'));
+    await wgFlush();
+    expect(events).toEqual([NOT_ENTITLED, ENTITLED]);
+    expect(opts.onOwnershipRefused).not.toHaveBeenCalled();
+  });
+
+  // --- the row across a reconnect ----------------------------------------------------------------
+
+  const RAISED: ReadonlyArray<readonly [string, WgRows, WorldGateEvent]> = [
+    ['not-entitled', { account: [wgOwns(false)] }, NOT_ENTITLED],
+    ['moved', { move: [wgMove(MOVED_AT)] }, MOVED],
+  ];
+  it.each(
+    RAISED,
+  )('after %s was reported, a rebuilt snapshot whose own row says owned reports entitled and sends the snapshot`s join alone rb-190.2', async (_name, rows, raised) => {
+    const { opts, events } = wgOpts('local');
+    await wgPlay(opts, rows);
+    expect(events, 'precondition: the gate').toEqual([raised]);
+    const b1 = await wgReplay(opts, 0, { account: [wgOwns(true, 1n)] });
+    await wgOtherBatch();
+    expect(events).toEqual([raised, ENTITLED]);
+    expect(b1.joinGame).toHaveBeenCalledTimes(1);
+  });
+
+  it('after a failed check, a rebuilt snapshot whose own row still says not owned reports not-entitled again rb-190.1', async () => {
+    const { opts, tickets, events } = wgOpts('local');
+    tickets.ticket.mockResolvedValue({ kind: 'unreachable' });
+    const { handle } = await wgPlay(opts, { account: [wgOwns(false)] });
+    handle.checkIn();
+    await wgFlush();
+    await wgReplay(opts, 0, { account: [wgOwns(false)] });
+    await wgOtherBatch();
+    expect(events).toEqual([NOT_ENTITLED, { kind: 'unreachable' }, NOT_ENTITLED]);
+  });
+
+  // --- what counts for nothing -------------------------------------------------------------------
+
+  it.each([
+    ['a local target with no ticket source', 'local', { world: undefined }],
+    ['an official target with a ticket source', 'official', {}],
+  ] as const)('%s reports nothing and adds no join as the own account row turns rb-190.1', async (_name, kind, overrides) => {
+    const { opts } = wgOpts(kind, overrides);
+    const { b } = await wgPlay(opts, { account: [wgOwns(true)] });
+    await wgTurn(b, wgOwns(true), wgOwns(false, 1n));
+    await wgTurn(b, wgOwns(false, 1n), wgOwns(true, 2n));
+    await wgOtherBatch();
+    expect(opts.onWorldGate).not.toHaveBeenCalled();
+    expect(b.joinGame, 'the snapshot`s join').toHaveBeenCalledTimes(1);
+  });
+
+  it('another identity`s rows neither raise nor lower the gate rb-190.1', async () => {
+    const { opts, events } = wgOpts('local');
+    const { b } = await wgPlay(opts, { account: [wgOwns(true)] }, { ownPlayer: true });
+    const other = wgAccount(WG_OTHER_ID);
+    const otherRefused = { ...other, entitled: false };
+    await wgBatch(b, { account: [otherRefused, wgOwns(true)] }, [
+      ['myWorldAccount', 'insert', otherRefused],
+    ]);
+    expect(events, 'another`s not-owned row').toEqual([]);
+    await wgTurn(b, wgOwns(true), wgOwns(false, 1n));
+    await wgBatch(
+      b,
+      { account: [other, wgOwns(false, 1n)], move: [wgMove(MOVED_AT, WG_OTHER_ID)] },
+      [
+        ['myWorldAccount', 'insert', other],
+        ['myWorldMove', 'insert', wgMove(MOVED_AT, WG_OTHER_ID)],
+      ],
+    );
+    expect(events, 'the own row alone').toEqual([NOT_ENTITLED]);
+  });
 });
 
 // =============================================================================================

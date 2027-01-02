@@ -276,6 +276,41 @@ function openPlayer(m: Loaded, id: FrameId): ReturnType<typeof playerFrame> {
   return f;
 }
 
+/** A player frame opened as the menu frame holding a gate: `gate` scripts what the open's gate
+ *  answers and counts its raises. A raise ends the suspension, as showing the view again does. */
+function openGate(m: Loaded) {
+  const f = playerFrame(m);
+  const gate = { up: true, suspended: false, raises: 0 };
+  m.frames.openFrame(
+    'menuView',
+    {
+      ...f.open,
+      gate: {
+        up: () => gate.up,
+        suspended: () => gate.suspended,
+        raise: () => {
+          gate.raises += 1;
+          gate.suspended = false;
+        },
+      },
+    },
+    f.show,
+  );
+  expect(m.frames.upperIds().at(-1), 'fixture: the gate opens on top').toBe('menuView');
+  expect(gate.raises, 'fixture: an open is no raise').toBe(0);
+  return { state: f.state, gate };
+}
+
+/** A mounted dialogue view that shows, as a server conversation shows it. */
+function showDialogue(m: Loaded): void {
+  m.views.mountViews({
+    dialogueView: {
+      visible: true,
+      hide: () => undefined,
+    } as unknown as ViewHandles['dialogueView'],
+  });
+}
+
 const WORLD: Stack = [{ kind: 'world' }];
 
 describe('shell/frames', () => {
@@ -563,6 +598,126 @@ describe('shell/frames', () => {
       m.frames.sweepForReconnect();
       expect(m.frames.upperIds(), 'fixture: nothing is swept').toEqual(['helpView']);
       expect(resetRepeat).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('a frame that is a gate', () => {
+    it('stays through a battle that starts and ends, and movement stays shut; once down it closes as any menu rb-190.4', async () => {
+      const m = await fresh();
+      m.session.adoptIdentity(ME);
+      const { state, gate } = openGate(m);
+      m.session.store.upsertBattle(anchor(91n, 'Ongoing'));
+      m.frames.reconcileStack();
+      expect(m.frames.contextStack[0]).toEqual({ kind: 'battle', battleId: '91' });
+      expect(m.frames.upperIds()).toEqual(['menuView']);
+      m.session.store.upsertBattle(anchor(91n, 'SideAWins'));
+      m.frames.reconcileStack();
+      expect(m.frames.contextStack[0]).toEqual({ kind: 'world' });
+      expect(m.frames.upperIds()).toEqual(['menuView']);
+      expect(m.frames.movementGate()).toBe(false);
+      expect(state.hides).toBe(0);
+
+      gate.up = false;
+      m.session.store.upsertBattle(anchor(92n, 'Ongoing'));
+      m.frames.reconcileStack();
+      expect(m.frames.upperIds(), 'control: an ordinary menu').toEqual([]);
+      expect(state.hides).toBe(1);
+    });
+
+    it('stays through a conversation rb-190.1', async () => {
+      const m = await fresh();
+      m.session.adoptIdentity(ME);
+      const { state } = openGate(m);
+      m.session.store.upsertConversation({
+        ownerIdentity: ME,
+        npcEntityId: 5n,
+        currentNodeId: 'n',
+      });
+      showDialogue(m);
+      m.frames.reconcileStack();
+      expect(m.frames.upperIds()).toEqual(['dialogueView', 'menuView']);
+      expect(state.hides).toBe(0);
+    });
+
+    it('hideFrame does nothing while the gate is up and hides the frame once it is down rb-190.1', async () => {
+      const m = await fresh();
+      const { state, gate } = openGate(m);
+      m.frames.hideFrame('menuView');
+      expect(state.hides).toBe(0);
+      gate.up = false;
+      m.frames.hideFrame('menuView');
+      expect(state.hides).toBe(1);
+    });
+
+    it('the reconnect sweep still closes a gate that is up rb-190.1', async () => {
+      const m = await fresh();
+      const { state } = openGate(m);
+      m.frames.sweepForReconnect();
+      expect(m.frames.contextStack).toEqual(WORLD);
+      expect(state.hides).toBe(1);
+      expect(state.shown).toBe(false);
+    });
+
+    it('a dialogue that shows over the gate goes beneath it in one sync, the gate raised once and never covered rb-190.1', async () => {
+      const m = await fresh();
+      const setCovered = vi.fn();
+      m.views.mountViews({ menuView: { setCovered } as unknown as ViewHandles['menuView'] });
+      const { gate } = openGate(m);
+      showDialogue(m);
+      m.frames.syncStack();
+      expect(m.frames.upperIds()).toEqual(['dialogueView', 'menuView']);
+      expect(gate.raises).toBe(1);
+      m.frames.syncStack();
+      expect(gate.raises, 'once').toBe(1);
+      expect(setCovered).toHaveBeenLastCalledWith(false);
+      expect(setCovered).not.toHaveBeenCalledWith(true);
+    });
+
+    it('battle results that show over the gate go beneath it and stamp no outcome edge rb-190.1', async () => {
+      const m = await fresh();
+      boot(m);
+      const { gate } = openGate(m);
+      showResults(m, 31n);
+      expect(m.bf.resultsPanel?.visible, 'fixture: the results panel shows').toBe(true);
+      m.frames.syncStack();
+      expect(m.frames.upperIds()).toEqual(['battleView', 'menuView']);
+      expect(gate.raises).toBe(1);
+      expect(m.frames.outcomeShownAtMs).toBeNull();
+    });
+
+    it('a gate on top is raised when its view was suspended, and not otherwise rb-190.1', async () => {
+      const m = await fresh();
+      const { gate } = openGate(m);
+      m.frames.syncStack();
+      expect(gate.raises, 'on top and not suspended').toBe(0);
+      gate.suspended = true;
+      m.frames.syncStack();
+      expect(gate.raises).toBe(1);
+      m.frames.syncStack();
+      expect(gate.raises).toBe(1);
+      expect(m.frames.upperIds()).toEqual(['menuView']);
+    });
+
+    it('Help over the gate keeps its place and the gate is not raised, suspended or not rb-190.1', async () => {
+      const m = await fresh();
+      const { gate } = openGate(m);
+      openPlayer(m, 'helpView');
+      m.frames.syncStack();
+      gate.suspended = true;
+      m.frames.syncStack();
+      expect(m.frames.upperIds()).toEqual(['menuView', 'helpView']);
+      expect(gate.raises).toBe(0);
+    });
+
+    it('a menu whose gate is down stays beneath a dialogue that shows over it rb-190.1', async () => {
+      const m = await fresh();
+      const { gate } = openGate(m);
+      gate.up = false;
+      gate.suspended = true;
+      showDialogue(m);
+      m.frames.syncStack();
+      expect(m.frames.upperIds()).toEqual(['menuView', 'dialogueView']);
+      expect(gate.raises).toBe(0);
     });
   });
 
