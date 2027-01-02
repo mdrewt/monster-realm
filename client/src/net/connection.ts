@@ -387,7 +387,8 @@ export function connect(opts: ConnectionOptions): Connection {
   let lastRaised: WorldGateEvent = { kind: world === undefined ? 'unreachable' : 'sign-in-needed' };
   // Whether this page asked the world to erase the player, and the world has neither refused nor
   // accepted the account since. An identity the world does not know is then neither joined nor
-  // checked by a snapshot: a link that dropped before the answer must not start the player anew.
+  // checked by a snapshot: a link that dropped before the answer must not start the player anew. It
+  // stays on over a snapshot that still knows the player, since the call may run after it.
   let unbound = false;
   // Whether the last first contact to settle found no account check to pass (the world checks
   // none, or the source gets no ticket for it). Every later snapshot then joins as one with no

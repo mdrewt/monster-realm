@@ -39,7 +39,8 @@ export function needsAccount(facts: Pick<JoinFacts, 'accountRequired' | 'isAccou
 }
 
 /**
- * The first clause that holds decides. A world's own gate comes first. While no ticket can be had,
+ * The first clause that holds decides. A player who asked the world to erase them never gets here
+ * while the world does not know them: connection.ts repeats the gate and sends nothing. A world's own gate comes first. While no ticket can be had,
  * or the last first contact found no check to pass, an unknown identity goes on to the clauses
  * below and the world answers the join. An account connection has one veto on its join, the claim
  * code; whether its own account row is there is no fact here (AUTH-52).

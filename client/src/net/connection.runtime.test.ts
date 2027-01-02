@@ -9101,6 +9101,44 @@ describe('connect(): the world account gate', { sequential: true }, () => {
     expect(events).not.toContainEqual(REMOVED);
   });
 
+  it('a call rejected after the link dropped and before the rebuild counts as a lost answer: a snapshot with neither row joins and checks nothing rb-195.3', async () => {
+    const { opts, tickets, events } = wgOpts('local');
+    const { b, answer, sent } = await wgLeaving(opts);
+    const caught = vi.fn();
+    void sent?.catch(caught);
+    b.onDisconnect?.();
+    answer.reject(new Error('the connection closed (test)'));
+    await wgFlush();
+    expect(caught, 'precondition: rejected').toHaveBeenCalledTimes(1);
+    expect(H.builds, 'precondition: not rebuilt yet').toHaveLength(1);
+    await nextAttempt();
+    const b1 = H.builds[1];
+    await wgSnapshot(opts, b1, {}, false);
+    await wgOtherBatch();
+    expect(b1.joinGame).not.toHaveBeenCalled();
+    expect(b1.checkAccount).not.toHaveBeenCalled();
+    expect(tickets.ticket).not.toHaveBeenCalled();
+    expect(events).toEqual([{ kind: 'sign-in-needed' }]);
+  });
+
+  it('a call rejected once a newer build is live still counts as a lost answer: the snapshot after it with neither row joins and checks nothing rb-195.3', async () => {
+    const { opts, tickets, events } = wgOpts('local');
+    const { answer, sent } = await wgLeaving(opts);
+    const caught = vi.fn();
+    void sent?.catch(caught);
+    const b1 = await wgReplay(opts, 0, { account: [wgOwns(true)] });
+    expect(b1.joinGame, 'the own row still joins').toHaveBeenCalledTimes(1);
+    answer.reject(new Error('the connection closed (test)'));
+    await wgFlush();
+    expect(caught, 'precondition: rejected').toHaveBeenCalledTimes(1);
+    const b2 = await wgReplay(opts, 1, {});
+    await wgOtherBatch();
+    expect(b2.joinGame).not.toHaveBeenCalled();
+    expect(b2.checkAccount).not.toHaveBeenCalled();
+    expect(tickets.ticket).not.toHaveBeenCalled();
+    expect(events).toEqual([{ kind: 'sign-in-needed' }]);
+  });
+
   // --- a call the world refuses -----------------------------------------------------------------
 
   it('a refused call rejects with the world`s own error, tells the gate nothing, and the next snapshot joins rb-195.4', async () => {
@@ -9206,6 +9244,32 @@ describe('connect(): the world account gate', { sequential: true }, () => {
       expect(wgJoinErrors(opts)).toEqual([]);
     });
   }
+
+  it('a gate handler that throws on the removal costs the call nothing: it resolves, and a later snapshot joins nothing rb-195.5', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const onWorldGate = vi.fn((_event: WorldGateEvent): void => undefined);
+      onWorldGate.mockImplementationOnce(() => {
+        throw new Error('gate handler failed (test)');
+      });
+      const { opts } = wgOpts('local', { onWorldGate });
+      const { answer, sent } = await wgLeaving(opts);
+      const resolved = vi.fn();
+      const rejected = vi.fn();
+      void sent?.then(resolved, rejected);
+      answer.resolve();
+      await wgFlush();
+      expect(onWorldGate.mock.calls, 'precondition: told, and it threw').toEqual([[REMOVED]]);
+      expect(rejected).not.toHaveBeenCalled();
+      expect(resolved).toHaveBeenCalledTimes(1);
+      const b1 = await wgReplay(opts, 0, {});
+      await wgOtherBatch();
+      expect(b1.joinGame).not.toHaveBeenCalled();
+      expect(onWorldGate.mock.calls).toEqual([[REMOVED], [REMOVED]]);
+    } finally {
+      logged.mockRestore();
+    }
+  });
 
   it('join() sends a join before the removal and none after it rb-195.5', async () => {
     const { opts } = wgOpts('local');

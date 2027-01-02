@@ -1308,13 +1308,13 @@ export const CATALOG_FR: Catalog = Object.freeze({
   'world.gate.moved.body': (p) => `Ce personnage joue sur un autre client depuis ${p.time}.`,
   // @desc: Title of that screen once the world has removed the player at their own request. Short
   // heading.
-  'world.gate.removed.title': 'Vous avez quitté ce monde',
+  'world.gate.removed.title': 'Retrait de ce monde confirmé',
   // @desc: Line under the rows of that screen after such a removal, and the status line of a client
   // that has no such screen: the character in this world is deleted, and nothing else is touched.
   // Two sentences.
   'world.gate.removed.body':
-    'Vous ne faites plus partie de ce monde, et votre personnage ici est supprimé. Votre compte ' +
-    'et vos autres mondes ne sont pas concernés.',
+    'Ce monde n’a plus de lien avec votre compte, et votre personnage y a été supprimé. Votre ' +
+    'compte et vos autres mondes ne sont pas concernés.',
   // @desc: Row on that screen after such a removal: joins this world again, from nothing. Short
   // phrase.
   'world.gate.removed.row': 'Recommencer ici',
@@ -1537,7 +1537,7 @@ export const CATALOG_FR: Catalog = Object.freeze({
   // @desc: Second-step button that confirms the removal from this world. Short phrase, fits a
   // narrow button.
   // privacyView.ts (resolved in render())
-  'privacy.unbind.confirm': 'Supprimer mon personnage ici',
+  'privacy.unbind.confirm': 'Supprimer ce personnage',
   // @desc: Second-step button that backs out of the removal from this world. Short phrase, fits a
   // narrow button.
   // privacyView.ts (resolved in render())

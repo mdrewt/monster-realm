@@ -268,8 +268,9 @@ function begin(
  * Pure reducer. Total (never throws), never mutates its input, and takes exactly
  * `(state, event)` — no clock. It does NOT promise a fresh object on every step: the paths
  * that exist to say "nothing happened" — a dark control (`'delete-requested'` while the delete is
- * not permitted, `'unbind-requested'` with no link) and a refused emitter (`begin`'s guard) — return the input state itself. So
- * `next === state` is a SUFFICIENT signal that nothing happened, never a necessary one.
+ * not permitted, `'unbind-requested'` with no link) and a refused emitter (`begin`'s guard) —
+ * return the input state itself. So `next === state` is a SUFFICIENT signal that nothing happened,
+ * never a necessary one.
  */
 export function privacyStep(state: PrivacyModelState, event: PrivacyEvent): PrivacyStep {
   switch (event.kind) {

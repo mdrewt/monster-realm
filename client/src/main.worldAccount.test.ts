@@ -2225,6 +2225,7 @@ describe('a player who asks the world to remove them', () => {
 
   it('a refusal shows in the section and leaves the player in the world with no gate rb-195.4', async () => {
     const b = await enter(SHELL_DOC);
+    const { t } = await resolver();
     arm();
     press('privacy-unbind-confirm-btn');
     b.unbinds[0]?.reject(senderError('refused-sentinel'));
@@ -2233,7 +2234,9 @@ describe('a player who asks the world to remove them', () => {
     expect(byId('privacy-notice').textContent).toBe('unbind-world-account: refused-sentinel');
     expect(profileShown(), 'Profile stays open').toBe(true);
     await transact(b, { player: [OWN_PLAYER, playerRow(OTHER, 8n)] });
-    expect(menuShown(), 'no gate').toBe(false);
+    // The menu Profile opened from stays beneath it; a gate would close Profile and take that frame.
+    expect(profileShown(), 'Profile is still open after a batch').toBe(true);
+    expect(frameTitle(), 'the ordinary menu, no gate').toBe(t('menu.title'));
   });
 
   // --- after the answer

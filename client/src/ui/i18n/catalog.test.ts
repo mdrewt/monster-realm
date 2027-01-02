@@ -4963,17 +4963,17 @@ describe('the lines for leaving a world in the French catalog', () => {
         `Votre compte et vos autres mondes ne sont pas concern${E_ACUTE}s. ` +
         `Si vous revenez, ou si vous rechargez cette page, vous recommencerez avec un nouveau personnage, et l${RIGHT_QUOTE}h${O_CIRCUMFLEX}te de ce monde devra peut-${E_CIRCUMFLEX}tre vous laisser entrer ${A_GRAVE} nouveau.`,
     ],
-    ['privacy.unbind.confirm', 'Supprimer mon personnage ici'],
+    ['privacy.unbind.confirm', 'Supprimer ce personnage'],
     ['privacy.unbind.keep', 'Garder mon personnage'],
   ])('%s is its exact French text rb-195.2', (key, text) => {
     expect((CATALOG_FR as Record<string, unknown>)[key]).toBe(text);
   });
 
   it.each([
-    ['world.gate.removed.title', `Vous avez quitt${E_ACUTE} ce monde`],
+    ['world.gate.removed.title', `Retrait de ce monde confirm${E_ACUTE}`],
     [
       'world.gate.removed.body',
-      `Vous ne faites plus partie de ce monde, et votre personnage ici est supprim${E_ACUTE}. ` +
+      `Ce monde n${RIGHT_QUOTE}a plus de lien avec votre compte, et votre personnage y a ${E_ACUTE}t${E_ACUTE} supprim${E_ACUTE}. ` +
         `Votre compte et vos autres mondes ne sont pas concern${E_ACUTE}s.`,
     ],
     ['world.gate.removed.row', 'Recommencer ici'],

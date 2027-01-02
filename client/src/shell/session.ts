@@ -337,8 +337,7 @@ export function buildWorldGateView(
 
 /** The gate as one status line, for a client that has no ticket source and so nothing to offer:
  *  where the character plays, that the world erased it at the player's request, or that a first
- *  visit needs the account service. `undefined` in
- *  every other phase. */
+ *  visit needs the account service. `undefined` in every other phase. */
 export function worldStatusLine(
   state: WorldGateState,
   formatTime: (ms: number) => string,

@@ -34,8 +34,8 @@
 // view is constructed): the section header (`privacy.title`) and the pseudonymization disclosure
 // (`privacy.disclosure`, whose English is `privacyBanner.ts`'s pinned
 // `PRIVACY_PSEUDONYMIZATION_DISCLOSURE`) in show(), and each confirm's two second-step labels
-// (`privacy.confirm.delete` / `.keep`, `privacy.unbind.confirm` / `.keep`) in render(). Every vm label is
-// `privacyBanner.ts` copy, rendered raw.
+// (`privacy.confirm.delete` / `.keep`, `privacy.unbind.confirm` / `.keep`) in render(). Every vm
+// label is `privacyBanner.ts` copy, rendered raw.
 
 import { ensureElement, frameAnchor } from './domParts';
 import { t } from './i18n/resolver';
@@ -93,6 +93,8 @@ export class PrivacyView implements RowSection {
   readonly #unbindPrompt: HTMLElement;
   readonly #unbindConfirmBtn: HTMLButtonElement;
   readonly #unbindKeepBtn: HTMLButtonElement;
+  readonly #deletion: Confirm;
+  readonly #removal: Confirm;
   /** The confirm the last render armed. */
   #armed: Confirm | undefined;
   readonly #onDismissed: () => void;
@@ -128,6 +130,8 @@ export class PrivacyView implements RowSection {
       'privacy-unbind-keep-btn',
       handlers.onConfirmCancelled,
     );
+    this.#deletion = { armer: this.#deleteBtn, keep: this.#confirmCancelBtn };
+    this.#removal = { armer: this.#unbindBtn, keep: this.#unbindKeepBtn };
     this.#onDismissed = handlers.onDismissed;
     this.#fallbackRow = handlers.fallbackRow;
 
@@ -202,11 +206,8 @@ export class PrivacyView implements RowSection {
       [this.#unbindKeepBtn, t('privacy.unbind.keep')],
     ]);
     this.#armed = undefined;
-    if (vm.confirmPrompt !== undefined) {
-      this.#armed = { armer: this.#deleteBtn, keep: this.#confirmCancelBtn };
-    } else if (vm.unbindPrompt !== undefined) {
-      this.#armed = { armer: this.#unbindBtn, keep: this.#unbindKeepBtn };
-    }
+    if (vm.confirmPrompt !== undefined) this.#armed = this.#deletion;
+    else if (vm.unbindPrompt !== undefined) this.#armed = this.#removal;
 
     this.#notice.textContent = vm.noticeLabel ?? '';
     this.#notice.style.display = vm.noticeLabel === undefined ? 'none' : '';
@@ -265,16 +266,15 @@ export class PrivacyView implements RowSection {
     const focused = onPage ? null : active;
     const rows = this.sectionRows();
     const now = this.#armed;
-    const same = now === undefined || now.keep === was?.keep;
-    const armed = { was: was !== undefined && same, now: now !== undefined };
-    const shown = now ?? was ?? { armer: this.#deleteBtn, keep: this.#confirmCancelBtn };
-    // Unarmed on both sides and the focused control is no longer a row: `reseatRow` would answer
-    // the section's first row, an action here. The fallback row instead, or nothing.
-    const refused = !armed.was && !armed.now && focused !== null && !rows.includes(focused);
-    const target = refused
-      ? this.#fallbackRow?.()
-      : reseatRow(rows, focused, armed, shown.keep, shown.armer);
-    target?.focus();
+    const confirm = now ?? was;
+    if (confirm === undefined) {
+      // The focused control is no longer a row: `reseatRow` would answer the section's first row,
+      // an action here. The fallback row instead, or nothing.
+      if (focused !== null && !rows.includes(focused)) this.#fallbackRow?.()?.focus();
+      return;
+    }
+    const armed = { was: was === confirm, now: now !== undefined };
+    reseatRow(rows, focused, armed, confirm.keep, confirm.armer)?.focus();
   }
 
   get visible(): boolean {

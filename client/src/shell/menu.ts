@@ -415,7 +415,7 @@ export function applySignInGate(event: SignInGateEvent): void {
 }
 
 /** One event of a world's gate. A step that changes nothing (the own player row while the
- *  character plays elsewhere) repaints nothing. A removal closes the player's frames as it is first
+ *  character plays elsewhere or is erased) repaints nothing. A removal closes the player's frames as it is first
  *  reported, also on a client whose gate is one status line. */
 export function applyWorldGate(event: WorldGateEvent): void {
   if (event.kind === 'not-entitled') worldNotOwned = true;
