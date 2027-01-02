@@ -157,7 +157,10 @@ Content is data, not code. Each registry is a directory under `game-core/content
    lands in new files.
 2. **Parse and validate.** `load_*` parses the parts and concatenates them;
    `validate_content` and the per-registry validators check cross-references and
-   ranges. Ids are stable and append-only; the `append-only-ids` eval keeps a
+   ranges, and `validate_placements` refuses an NPC or a heal location a player cannot use:
+   off the map or on a blocked tile, out of reach from the spawn by steps and warps, an NPC on
+   shallow water or outside its wander disc, or a healer that can stand too far from its heal
+   tile. Ids are stable and append-only; the `append-only-ids` eval keeps a
    baseline per registry in `evals/baselines/*-ids.json`.
 3. **Seed.** On the server, `sync_content` (owner-only) and `init` call
    `content::sync_content_inner`, which reseeds the public content tables
