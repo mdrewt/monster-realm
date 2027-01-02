@@ -351,8 +351,8 @@ function sayGateLine(line: string): void {
 }
 
 /** The gate is down: its line is not said any more, and what was joined onto it still is, if the
- *  line had not been spoken. The queue speaks a message a second time when an announcement follows it closely, so
- *  one just spoken goes too. */
+ *  line had not been spoken. The queue speaks a message a second time when an announcement follows
+ *  it closely, so one just spoken goes too. */
 function dropGateLine(): void {
   if (gateLine === null) return;
   const { queued, spoken } = statusNotice;

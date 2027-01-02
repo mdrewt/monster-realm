@@ -1161,6 +1161,25 @@ describe('shell/menu: the menu and the account gates, reached through the module
     expect(m.fakes.menu.visible, 'control: a join lowers that one').toBe(false);
   });
 
+  // KILLS: a not-owned hold that outlives the moved report
+  it.each<readonly [string, readonly WorldGateEvent[]]>([
+    ['on its own', []],
+    ['after a not-owned report', [{ kind: 'not-entitled' }]],
+  ])('a moved report %s stays through a join, and a join lowers the unreachable gate that follows it rb-190.3', async (_name, earlier) => {
+    const m = await fresh({ host: EN_WORLD });
+    m.session.store.upsertPlayer(player(ME, 7n));
+    for (const event of earlier) m.menu.applyWorldGate(event);
+    m.menu.applyWorldGate({ kind: 'moved', movedAtMs: MOVED_AT });
+    m.menu.lowerGateOnJoin();
+    expect(m.fakes.menu.visible).toBe(true);
+    expect(m.menu.menuState.gate?.title).toBe(m.i18n.t('world.gate.moved.title'));
+    m.menu.applyWorldGate({ kind: 'unreachable' });
+    expect(m.fakes.menu.visible, 'precondition: the unreachable gate is up').toBe(true);
+    m.menu.lowerGateOnJoin();
+    expect(m.fakes.menu.visible).toBe(false);
+    expect(m.menu.menuState.gate).toBeUndefined();
+  });
+
   // KILLS: an early return that holds the sign-in gate up with the world's
   it('lowerGateOnJoin lowers the sign-in gate beneath a not-owned world gate rb-190.1', async () => {
     const m = await fresh({ offer: true, host: EN_WORLD });

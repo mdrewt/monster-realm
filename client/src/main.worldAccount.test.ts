@@ -728,11 +728,16 @@ describe('the world account gate raised on a player who is in the world', () => 
       overlay.style.visibility !== 'hidden'
     );
   };
-  /** The not-owned gate is what the player sees, and Enter on its first row checks the account in. */
-  async function expectGateTakesPresses(step: string): Promise<void> {
+  type TextKey = Parameters<Awaited<ReturnType<typeof resolver>>['t']>[0];
+  /** The gate (the not-owned one unless `title` names another) is what the player sees, and Enter on
+   *  its first row checks the account in. */
+  async function expectGateTakesPresses(
+    step: string,
+    title: TextKey = 'claim.gate.notOwned.title',
+  ): Promise<void> {
     const { t } = await resolver();
     expect(menuShown(), `${step}: the gate is shown`).toBe(true);
-    expect(frameTitle(), `${step}: its title`).toBe(t('claim.gate.notOwned.title'));
+    expect(frameTitle(), `${step}: its title`).toBe(t(title));
     expect(notOwnedUp(), `${step}: neither inert nor hidden`).toBe(true);
     const before = H.checkIns;
     tap('Enter');
@@ -780,6 +785,26 @@ describe('the world account gate raised on a player who is in the world', () => 
     putBattle(opts, 'won');
     frames(4);
     await expectGateTakesPresses('after the battle');
+  });
+
+  // WRONG IMPL KILLED: a frame held for the not-owned phase alone.
+  it.each<readonly [string, string, readonly WorldGateEvent[], TextKey]>([
+    ['moved', 'rb-190.3', [{ kind: 'moved', movedAtMs: MOVED_AT_MS }], 'world.gate.moved.title'],
+    [
+      'not-owned then unreachable',
+      'rb-190.1',
+      [{ kind: 'not-entitled' }, { kind: 'unreachable' }],
+      'world.gate.check.title',
+    ],
+  ])('a battle that starts and ends under a %s gate leaves it on top %s', async (_name, _criterion, events, title) => {
+    const opts = await bootInWorld();
+    for (const event of events) worldGate(opts, event);
+    putBattle(opts, 'deploying');
+    frames(4);
+    await expectGateTakesPresses('in the battle', title);
+    putBattle(opts, 'won');
+    frames(4);
+    await expectGateTakesPresses('after the battle', title);
   });
 
   // WRONG IMPL KILLED: the gate opening by continuing past the results the player has not read.
@@ -883,6 +908,54 @@ describe('the world account gate raised on a player who is in the world', () => 
       frames(4);
     }
     expect(H.sends.length).toBe(before);
+  });
+
+  // WRONG IMPL KILLED: a walk that goes on beneath the gate, or that the scene's end starts again.
+  it.each<
+    readonly [
+      string,
+      (opts: ConnectionOptions) => void,
+      () => boolean,
+      (opts: ConnectionOptions) => void,
+    ]
+  >([
+    [
+      'over a battle',
+      (opts) => putBattle(opts, 'deploying'),
+      battleShown,
+      (opts) => putBattle(opts, 'won'),
+    ],
+    ['in a conversation', startConversation, dialogueShown, endConversation],
+  ])('with the gate raised %s a held direction and a new press send no move, to its end and after rb-190.4', async (_name, start, shown, end) => {
+    const opts = await bootInWorld();
+    const key = (type: 'keydown' | 'keyup'): void => {
+      const init = { code: 'KeyS', bubbles: true, cancelable: true };
+      window.dispatchEvent(new KeyboardEvent(type, init));
+    };
+    key('keydown');
+    for (let i = 0; i < 20 && H.sends.length === 0; i += 1) frames(1);
+    expect(H.sends.length, 'control: the held key walks').toBeGreaterThan(0);
+    start(opts);
+    frames(4);
+    expect(shown(), 'precondition: the scene is on screen').toBe(true);
+    worldGate(opts, { kind: 'not-entitled' });
+    const before = H.sends.length;
+    for (let i = 0; i < 3; i += 1) {
+      joinWorld(opts);
+      frames(10);
+    }
+    expect(H.sends.length, 'the held key').toBe(before);
+    key('keyup');
+    frames(2);
+    key('keydown');
+    joinWorld(opts);
+    frames(10);
+    expect(H.sends.length, 'a new press').toBe(before);
+    end(opts);
+    frames(FOUR_SECONDS);
+    key('keyup');
+    expect(H.sends.length, 'the key still held as the scene ends').toBe(before);
+    expect(notOwnedUp(), 'the gate is still up').toBe(true);
   });
 
   // WRONG IMPL KILLED: a gate held for good, and one that goes down on a batch instead.
