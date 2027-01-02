@@ -331,11 +331,13 @@ function behindGateLine(text: string | null | undefined): string | undefined {
 /** Queue the gate's line for the live region, once, and again when a reconnect emptied the queue
  *  before the line was spoken. A gate that opens is followed by its frame's own label, and the live
  *  region says only the last message of a short window (ui/liveRegion.ts), so a line said at once
- *  would be lost: the frame pump speaks a queued one clear of the label. */
+ *  would be lost: the frame pump speaks a queued one clear of the label. The queue holds one text, so
+ *  another that waits there is joined behind the line. */
 function sayGateLine(line: string): void {
   const dropped = behindGateLine(droppedNotice);
   if (gateLine?.line === line && dropped === undefined) return;
-  const waiting = behindGateLine(statusNotice.queued?.text);
+  const queued = statusNotice.queued?.text;
+  const waiting = behindGateLine(queued);
   // The host notice goes with the first line that is spoken, not with one this line replaces.
   if ((waiting ?? dropped) !== undefined && gateLine?.message !== gateLine?.line) {
     hostNoticeQueued = false;
@@ -344,11 +346,12 @@ function sayGateLine(line: string): void {
   if (withNotice) hostNoticeQueued = true;
   const message = withNotice ? `${line} ${hostNotice}` : line;
   gateLine = { line, message };
-  queueNotice(waiting ? `${message} ${waiting}` : message, performance.now());
+  const more = waiting ?? queued;
+  queueNotice(more ? `${message} ${more}` : message, performance.now());
 }
 
-/** The gate is down: its line is not said any more, and what another announcement joined onto it
- *  still is. The queue speaks a message a second time when an announcement follows it closely, so
+/** The gate is down: its line is not said any more, and what was joined onto it still is, if the
+ *  line had not been spoken. The queue speaks a message a second time when an announcement follows it closely, so
  *  one just spoken goes too. */
 function dropGateLine(): void {
   if (gateLine === null) return;
@@ -356,7 +359,7 @@ function dropGateLine(): void {
   const waiting = behindGateLine(queued?.text);
   const unsaid = waiting ?? behindGateLine(droppedNotice);
   if (unsaid !== undefined && gateLine.message !== gateLine.line) hostNoticeQueued = false;
-  if (waiting !== undefined || (queued === null && spoken?.text === gateLine.message)) {
+  if (waiting !== undefined || (queued === null && behindGateLine(spoken?.text) !== undefined)) {
     resetStatusNotice();
   }
   if (waiting) queueNotice(waiting, performance.now());

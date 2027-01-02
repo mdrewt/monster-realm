@@ -1701,6 +1701,29 @@ describe('shell/menu: the host notice beside the gate', () => {
       expect(hear(m), 'shown again with no further reset').toEqual([]);
     });
 
+    // KILLS: a gate's line that overwrites a notice of someone else's in the queue
+    it('a notice that waits unsaid as a gate opens is heard once with the gate`s line rb-190.5', async () => {
+      const m = await fresh({ host: EN_WORLD });
+      m.feedback.queueNotice('toast-sentinel', clock.now);
+      m.menu.applyWorldGate({ kind: 'not-entitled' });
+      expect(hear(m)).toEqual([LABEL, `${m.i18n.t('claim.gate.notOwned.body')} toast-sentinel`]);
+      expect(hear(m), 'and nothing more').toEqual([]);
+    });
+
+    // KILLS: a changed line that overwrites a notice queued since the line before it was heard
+    it('a notice that waits unsaid as the gate`s line changes is heard once with the new line rb-190.5', async () => {
+      const m = await fresh({ host: EN_WORLD });
+      m.menu.applyWorldGate({ kind: 'sign-in-needed' });
+      expect(hear(m), 'precondition: the first line was heard').toEqual([
+        LABEL,
+        m.i18n.t('world.gate.signIn.body'),
+      ]);
+      m.feedback.queueNotice('toast-sentinel', clock.now);
+      m.menu.applyWorldGate({ kind: 'unreachable' });
+      expect(hear(m)).toEqual([`${m.i18n.t('world.gate.unreachable.body')} toast-sentinel`]);
+      expect(hear(m), 'and nothing more').toEqual([]);
+    });
+
     describe('with another announcement joined onto the waiting line', () => {
       const JOINED = 'joined-sentinel';
 
@@ -1722,8 +1745,8 @@ describe('shell/menu: the host notice beside the gate', () => {
         expect(hear(m)).toEqual([JOINED]);
       });
 
-      // KILLS: a new line that overwrites the joined text, or that is joined onto the old line
-      it('a changed line is heard with the joined text and without the old line rb-190.5', async () => {
+      // KILLS: a new line that overwrites the joined text, or that is joined onto the line before it
+      it('a changed line is heard with the joined text and without the line before it rb-190.5', async () => {
         const { m } = await joined();
         m.menu.applyWorldGate({ kind: 'unreachable' });
         const next = m.i18n.t('world.gate.unreachable.body');
@@ -1764,6 +1787,20 @@ describe('shell/menu: the host notice beside the gate', () => {
         m.feedback.announceNow(OTHER);
         expect(hear(m)).not.toContain(line);
         expect(saidCount(m, line)).toBe(1);
+      });
+
+      // KILLS: a lowering that knows its spoken line only when nothing was joined onto it
+      it('a lowered gate`s line that was spoken with joined text is not said again when something else is announced at once rb-190.5', async () => {
+        const m = await fresh({ host: EN_WORLD });
+        const line = m.i18n.t('claim.gate.notOwned.body');
+        const message = `${line} joined-sentinel`;
+        m.menu.applyWorldGate({ kind: 'not-entitled' });
+        m.feedback.queueNotice(message, clock.now);
+        pumpUntilSaid(m, message);
+        m.menu.applyWorldGate({ kind: 'entitled' });
+        m.feedback.announceNow(OTHER);
+        hear(m);
+        expect(spoken(m).filter((s) => s.includes(line))).toEqual([message]);
       });
 
       // KILLS: a lowering that empties the queue whenever the gate's line was ever spoken
