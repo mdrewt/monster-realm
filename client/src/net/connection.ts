@@ -1011,7 +1011,7 @@ export function connect(opts: ConnectionOptions): Connection {
    * and, when `joins`, joins an identity with no player row. Read from the cache once a batch is
    * in, because the view delivers a change as a delete and an insert in either order. Only a
    * changed value acts, so a check's answer that came ahead of the row it wrote is not undone by
-   * the old row. Nothing acts beside a move row, whose own report has the gate, nor while a first
+   * the stale one. Nothing acts beside a move row, whose own report has the gate, nor while a first
    * contact is in flight, whose answer comes first. Only for a client that can ask for a ticket.
    * TOTAL: a failure in the caller's gate costs the batch nothing.
    */
