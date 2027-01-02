@@ -423,11 +423,11 @@ let claimRaised = false;
 store.onBatchApplied(recomputeExportAssembly);
 store.onBatchApplied(repaintOwnName);
 
-// Both gates go down once the player has joined: the own player row is in the store
-// (shell/menu.ts). The same listener ends a returned code's answer to a gate: the code answers
-// the gate the player left to sign in at, and once this identity has played on this page load a
-// gate is a later event, which the player's press answers (`returnAnswersGate`, read where
-// `connect` is handed its world gate).
+// Both gates go down once the player has joined: the own player row is in the store, unless the
+// world has since said that the account does not own the game (shell/menu.ts). The same listener
+// ends a returned code's answer to a gate: the code answers the gate the player left to sign in
+// at, and once this identity has played on this page load a gate is a later event, which the
+// player's press answers (`returnAnswersGate`, read where `connect` is handed its world gate).
 store.onBatchApplied(() => {
   lowerGateOnJoin();
   if (returnAnswersGate && identity !== '' && store.player(identity) !== undefined) {
@@ -1015,7 +1015,7 @@ async function main(): Promise<void> {
       resetSenderForReconnect(sameIdentity);
       // The stack closes what the reset drops (so-1): synced first, so an overlay shown since the
       // last sync is a frame too, then every frame `reconnectSweep` names is popped and closed
-      // through its view's own hide path (`hideFrame`) — the menu and what it opened (a child may
+      // through its view's own hide path — the menu and what it opened (a child may
       // read store state the reset invalidated), and a frame opened over a battle, which a
       // re-delivered row of that battle would find still stamped, keep, and show the battle above.
       // Never the dialogue: a conversation is the server's to end.

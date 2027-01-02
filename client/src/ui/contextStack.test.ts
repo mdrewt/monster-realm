@@ -54,9 +54,11 @@ import {
   mirrorServerEdges,
   movementEnabled,
   openEdge,
+  popPlayerFrames,
   popToBase,
   popTop,
   RECONNECT_CLOSES,
+  raiseFrame,
   reconcile,
   reconnectSweep,
   SCREEN_POLICY,
@@ -4374,6 +4376,127 @@ describe('context stack: the Social frame and the deferred open', () => {
     ];
     for (const [name, stack, blocks] of rows) {
       expect(blocksPlayerOpen(deepFrozen(stack)), name).toBe(blocks);
+    }
+  });
+});
+
+describe('context stack: a menu frame that is a gate', () => {
+  const MENU = screen('menuView');
+  const DIALOGUE = screen('dialogueView');
+  const OUTCOME = screen('battleView');
+  const CLOSE_MENU: Command = { kind: 'close', id: 'menuView' };
+  const QUIET: ServerView = {
+    ongoingBattleId: undefined,
+    outcomeShown: false,
+    conversation: false,
+  };
+  const ROWS: ReadonlyArray<
+    readonly [name: string, stack: Stack, view: ServerView, base: BaseFrame]
+  > = [
+    ['a battle starts', stackOf(WORLD, MENU), { ...QUIET, ongoingBattleId: '7' }, battle('7')],
+    [
+      'another battle than the one it opened over is up',
+      stackOf(battle('7'), stamped('menuView', '3')),
+      { ...QUIET, ongoingBattleId: '7' },
+      battle('7'),
+    ],
+    ['its battle is over', stackOf(battle('7'), stamped('menuView', '7')), QUIET, WORLD],
+    ['an outcome shows', stackOf(WORLD, OUTCOME, MENU), { ...QUIET, outcomeShown: true }, WORLD],
+    [
+      'a conversation is on',
+      stackOf(WORLD, DIALOGUE, MENU),
+      { ...QUIET, conversation: true },
+      WORLD,
+    ],
+  ];
+
+  it.each(
+    ROWS,
+  )('reconcile keeps and never closes a gate when %s rb-190.1', (_name, stack, view, base) => {
+    const next = reconcile(deepFrozen(stack), { ...view, gate: true });
+    const [, ...upper] = stack;
+    const [nextBase, ...nextUpper] = next.stack;
+    expect(nextBase).toEqual(base);
+    expect(nextUpper.map(frameId)).toEqual(upper.map(frameId));
+    expect(next.commands).not.toContainEqual(CLOSE_MENU);
+  });
+
+  it.each(
+    ROWS,
+  )('reconcile closes a menu that is no gate when %s rb-190.1', (_name, stack, view) => {
+    for (const server of [view, { ...view, gate: false }]) {
+      const next = reconcile(deepFrozen(stack), server);
+      const [, ...nextUpper] = next.stack;
+      expect(nextUpper.map(frameId)).not.toContain('menuView');
+      expect(next.commands).toContainEqual(CLOSE_MENU);
+    }
+  });
+
+  it('a gate saves no other player frame from a battle rb-190.1', () => {
+    const next = reconcile(deepFrozen(stackOf(WORLD, screen(BOX), MENU, screen('helpView'))), {
+      ...QUIET,
+      ongoingBattleId: '7',
+      gate: true,
+    });
+    expect(next.stack).toEqual(stackOf(battle('7'), MENU));
+    expect(next.commands).toEqual([
+      { kind: 'clearHeld' },
+      { kind: 'close', id: BOX },
+      { kind: 'close', id: 'helpView' },
+    ]);
+  });
+
+  it('a conversation that ends beneath a gate takes its own frame alone rb-190.1', () => {
+    const next = reconcile(deepFrozen(stackOf(WORLD, DIALOGUE, MENU)), { ...QUIET, gate: true });
+    expect(next.stack).toEqual(stackOf(WORLD, MENU));
+    expect(next.commands).toEqual([]);
+  });
+
+  const POPS: ReadonlyArray<readonly [name: string, stack: Stack, want: Stack]> = [
+    ['a bare world', stackOf(WORLD), stackOf(WORLD)],
+    [
+      'player frames of every kind',
+      stackOf(WORLD, MENU, prompt('healView'), textEntry(PROFILE), screen(SOCIAL_FRAME)),
+      stackOf(WORLD),
+    ],
+    [
+      'a conversation between player frames',
+      stackOf(WORLD, screen(BOX), DIALOGUE, MENU),
+      stackOf(WORLD, DIALOGUE),
+    ],
+    ['an outcome under Help', stackOf(WORLD, OUTCOME, screen('helpView')), stackOf(WORLD, OUTCOME)],
+    [
+      'both server frames, in their order',
+      stackOf(WORLD, DIALOGUE, MENU, OUTCOME),
+      stackOf(WORLD, DIALOGUE, OUTCOME),
+    ],
+    [
+      'a battle base with a stamped frame over a suspended conversation',
+      stackOf(battle('7'), DIALOGUE, stamped('helpView', '7')),
+      stackOf(battle('7'), DIALOGUE),
+    ],
+  ];
+  it.each(
+    POPS,
+  )('popPlayerFrames keeps the base and the server frames: %s rb-190.1', (_name, stack, want) => {
+    expect(popPlayerFrames(deepFrozen(stack))).toEqual(want);
+  });
+
+  it('raiseFrame moves the frame to the top as it is, the rest in order rb-190.1', () => {
+    const gate = stamped('menuView', '7');
+    const help = screen('helpView');
+    expect(raiseFrame(deepFrozen(stackOf(battle('7'), gate, DIALOGUE, help)), 'menuView')).toEqual(
+      stackOf(battle('7'), DIALOGUE, help, gate),
+    );
+  });
+
+  it('raiseFrame returns the same stack for a frame on top or absent rb-190.1', () => {
+    for (const stack of [
+      stackOf(WORLD, DIALOGUE, MENU),
+      stackOf(WORLD, DIALOGUE),
+      stackOf(WORLD),
+    ]) {
+      expect(raiseFrame(stack, 'menuView')).toBe(stack);
     }
   });
 });

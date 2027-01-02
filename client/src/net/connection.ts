@@ -209,7 +209,8 @@ export interface ConnectionOptions {
    *  world itself, and its page gives the empty name. */
   readonly world?: { readonly name: string; readonly tickets: TicketSource };
   /** What a `local` or `private` world's account gate shows next: where the character plays, why
-   *  no check could be made, what the check answered, or that the world accepted the account.
+   *  no check could be made, what the check answered, that the world accepted the account, or that
+   *  it stopped accepting it while the player is connected.
    *  Never `joined`: the caller sees the own player row itself. */
   readonly onWorldGate?: (event: WorldGateEvent) => void;
   /** One knock at the door of the page's own origin (net/worldDoor.ts). Present only for a
@@ -333,6 +334,7 @@ export function connect(opts: ConnectionOptions): Connection {
       opts.onHydrated();
     }
     store.flushBatch();
+    followAccountRow(true);
   });
   // Reconnect-credential gate. Built ONCE per connect() — NEVER inside
   // build(): its consecutive-rejection counter lives in this closure and is not persisted,
@@ -377,6 +379,15 @@ export function connect(opts: ConnectionOptions): Connection {
   let joinsUnchecked = false;
   // The build generation a first contact is in flight on, 0 for none: a rebuild frees it.
   let contactGen = 0;
+  // The last thing said about the account to the world's gate, from whichever source: a first
+  // contact, a refused join, a move, or the account row itself (`followAccountRow`).
+  let gateTold: WorldGateEvent['kind'] | undefined;
+  // What the own `my_world_account` row said when `followAccountRow` last looked; `undefined` with no
+  // such row, and on a connection that has not looked yet.
+  let seenEntitled: boolean | undefined;
+  // How often the account row has turned to owned under a raised gate: the refusal of a join sent
+  // before such a turn reports nothing.
+  let ownedTurns = 0;
   let identity = '';
   let hadSession = false; // distinguishes the first connect from a reconnect (survives rebuilds)
   // App-level reconnect policy: pure transitions live in
@@ -963,8 +974,15 @@ export function connect(opts: ConnectionOptions): Connection {
     // my_world_move is the owner-scoped VIEW over the PRIVATE world_move table: the caller's own
     // row says its character plays under another identity since that time. Nothing draws it, so
     // it goes to no store collection: an insert is reported to the world's gate, and the join
-    // gate reads the cache. Its delete (the next accepted check) needs no handler.
+    // gate reads the cache. my_world_account is the same kind of view over world_account: what the
+    // world holds of the caller's account. A change of either schedules the flush that judges the
+    // account row (`followAccountRow`).
     if (isWorld) {
+      const rowsChanged = (): void => batcher.schedule();
+      conn.db.myWorldAccount.onInsert(rowsChanged);
+      conn.db.myWorldAccount.onDelete(rowsChanged);
+      conn.db.myWorldMove.onInsert(rowsChanged);
+      conn.db.myWorldMove.onDelete(rowsChanged);
       conn.db.myWorldMove.onInsert(
         recoverViewsOnThrow((_ctx, row) => {
           if (row.identity.toHexString() === identity) onOwnMove(Number(row.movedAtMs));
@@ -973,13 +991,53 @@ export function connect(opts: ConnectionOptions): Connection {
     }
   }
 
-  /** Whether `c`'s cache holds this connection's own `my_world_account` row: the world knows
-   *  the identity, whatever the row says about owning the game. */
-  function worldKnowsIdentity(c: DbConnection): boolean {
+  /** What this connection's own `my_world_account` row says about owning the game, by `c`'s cache;
+   *  `undefined` when the world does not know the identity. */
+  function ownEntitlement(c: DbConnection): boolean | undefined {
     for (const row of c.db.myWorldAccount.iter()) {
-      if (row.identity.toHexString() === identity) return true;
+      if (row.identity.toHexString() === identity) return row.entitled;
     }
-    return false;
+    return undefined;
+  }
+
+  /** One report about the account to the world's gate. */
+  function tellGate(event: WorldGateEvent): void {
+    gateTold = event.kind;
+    opts.onWorldGate?.(event);
+  }
+
+  /**
+   * The world decides by the own account row who may play, and can change it at any time. A row
+   * that turned to not owned raises the gate; one that turned to owned lowers the gate last raised
+   * and, when `joins`, joins an identity with no player row. Read from the cache once a batch is
+   * in, because the view delivers a change as a delete and an insert in either order. Only a
+   * changed value acts, so a check's answer that came ahead of the row it wrote is not undone by
+   * the stale one. Nothing acts beside a move row, whose own report has the gate, nor while a first
+   * contact is in flight, whose answer comes first. Only for a client that can ask for a ticket.
+   * TOTAL: a failure in the caller's gate costs the batch nothing.
+   */
+  function followAccountRow(joins: boolean): void {
+    const raw = current === undefined ? undefined : rawConnectionOf.get(current);
+    if (world === undefined || current === undefined || raw === undefined) return;
+    if (linkFrozen(state) || contactGen === buildGen) return;
+    const entitled = ownMoveTime(raw) === undefined ? ownEntitlement(raw) : undefined;
+    if (entitled === seenEntitled) return;
+    seenEntitled = entitled;
+    if (entitled === undefined) return;
+    try {
+      if (!entitled) {
+        if (gateTold !== 'not-entitled') tellGate({ kind: 'not-entitled' });
+        return;
+      }
+      if (gateTold === undefined || gateTold === 'entitled') return;
+      lastRaised = { kind: 'sign-in-needed' };
+      tellGate({ kind: 'entitled' });
+      if (!joins) return;
+      ownedTurns += 1;
+      if (store.player(identity) === undefined) attemptJoin(current, opts.onError);
+    } catch (err) {
+      console.error('[net] world gate handler threw', err);
+    }
   }
 
   /** When this connection's character moved to another identity, by `c`'s cache; `undefined`
@@ -1018,14 +1076,14 @@ export function connect(opts: ConnectionOptions): Connection {
           // A build that checks no account answers the join itself.
           if (outcome.kind === 'entitled') {
             lastRaised = { kind: 'sign-in-needed' };
-            opts.onWorldGate?.(outcome);
+            tellGate(outcome);
           }
           if (current !== undefined) attemptJoin(current, opts.onError);
           return;
         }
         const raise = (event: WorldGateEvent): void => {
           lastRaised = event;
-          opts.onWorldGate?.(event);
+          tellGate(event);
         };
         raise(outcome);
         if (asked && outcome.kind === 'sign-in-needed' && !(await tickets.signIn()) && live()) {
@@ -1034,7 +1092,9 @@ export function connect(opts: ConnectionOptions): Connection {
       })
       .catch((err) => console.error('[net] world gate handler threw', err))
       .finally(() => {
-        if (contactGen === gen) contactGen = 0;
+        if (contactGen !== gen) return;
+        contactGen = 0;
+        followAccountRow(true);
       });
   }
 
@@ -1049,24 +1109,27 @@ export function connect(opts: ConnectionOptions): Connection {
    *  name the identity set, or with its own default. */
   function attemptJoin(conn: DbConnection, onError: ConnectionOptions['onError']): void {
     const gen = buildGen;
+    const turns = ownedTurns;
     conn.reducers.joinGame({ name: '' }).catch((err) => {
       const msg = (err as Error)?.message ?? '';
       if (msg === ERR_OWNERSHIP_REQUIRED) {
         // The server admits only a player who owns the game. A refusal that settles after a newer
-        // build was started reports nothing: that build's own join decides.
-        if (gen !== buildGen) return;
+        // build was started reports nothing: that build's own join decides. Nor does one that
+        // settles after the account row turned to owned.
+        if (gen !== buildGen || turns !== ownedTurns) return;
         if (isWorld) {
           // A world entitles an identity by its account row alone. With no row the account was
           // never checked, which is not the same as not owning the game: the first visit needs
           // the account service. A world's refusal never turns `accountRequired` on: the world
-          // asks about a known account again by itself, so the next snapshot's join finds out.
+          // asks about a known account again by itself, so a later join or the account row's own
+          // change (`followAccountRow`) finds out.
           const raw = current === undefined ? undefined : rawConnectionOf.get(current);
-          if (raw === undefined || !worldKnowsIdentity(raw)) {
-            opts.onWorldGate?.({ kind: 'unreachable' });
+          if (raw === undefined || ownEntitlement(raw) === undefined) {
+            tellGate({ kind: 'unreachable' });
             return;
           }
           if (world !== undefined) {
-            opts.onWorldGate?.({ kind: 'not-entitled' });
+            if (gateTold !== 'not-entitled') tellGate({ kind: 'not-entitled' });
             return;
           }
         } else {
@@ -1164,7 +1227,7 @@ export function connect(opts: ConnectionOptions): Connection {
     const reportMove = (movedAtMs: number): void => {
       if (stale() || reportedMoveAt === movedAtMs) return;
       reportedMoveAt = movedAtMs;
-      opts.onWorldGate?.({ kind: 'moved', movedAtMs });
+      tellGate({ kind: 'moved', movedAtMs });
     };
 
     // The world scope of THIS build: which `character` and `move_event` query sets it holds beyond
@@ -1243,7 +1306,7 @@ export function connect(opts: ConnectionOptions): Connection {
           runFirstContact(c, false);
           return;
         case 'repeat-gate':
-          opts.onWorldGate?.(lastRaised);
+          tellGate(lastRaised);
           return;
         case 'account-required':
           opts.onAccountRequired?.();
@@ -1338,7 +1401,7 @@ export function connect(opts: ConnectionOptions): Connection {
                 decideJoin({
                   entry: isWorld
                     ? worldEntryFor({
-                        known: worldKnowsIdentity(conn),
+                        known: ownEntitlement(conn) !== undefined,
                         movedAtMs: ownMoveTime(conn),
                       })
                     : undefined,
@@ -1350,6 +1413,10 @@ export function connect(opts: ConnectionOptions): Connection {
                   codeUnconsumed,
                 }),
               );
+              // What the snapshot says of the account, judged as a row not seen before. An identity
+              // the world lets on has had its join just above.
+              seenEntitled = undefined;
+              followAccountRow(false);
               // The link is live: open the world scope. The first run usually finds no own rows
               // yet (they arrive as row callbacks after this one); each own-row callback runs it
               // again, and the timer runs it while nothing else does.

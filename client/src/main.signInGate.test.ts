@@ -22,6 +22,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clock,
   connectionRecordingMock,
+  frame,
   mountIndexHtmlShell,
   raf,
   stubRaf,
@@ -680,20 +681,29 @@ describe('the sign-in gate beside the other frames, the status line and the live
     const body = str(EN, 'claim.gate.signIn.body');
     const notOwned = str(EN, 'claim.gate.notOwned.body');
     const rejected = str(EN, 'claim.signInFailed.rejected');
+    /** 1.2 s of frames: the frame loop says what is due. */
+    const pump = (): void => {
+      for (let i = 0; i < 12; i += 1) frame(clock.t + 100);
+    };
     raiseGate(opts);
     expectSignInScreen(EN, 'up');
-    expect(saidCount(body), 'said once as the screen comes up').toBe(1);
+    pump();
+    expect(saidCount(body), 'said once the screen is up').toBe(1);
     opts.onAccountRequired?.();
     opts.onReconnect(H.identity);
     expectSignInScreen(EN, 'after the reconnect');
+    pump();
     expect(saidCount(body), 'the repaint says nothing').toBe(1);
     opts.onOwnershipRefused?.();
     expectNotOwnedScreen(EN, 'refused');
+    pump();
     expect(saidCount(notOwned), 'the refusal line, once').toBe(1);
     opts.onOwnershipRefused?.();
+    pump();
     expect(saidCount(notOwned), 'a second refusal changes nothing').toBe(1);
     opts.onSignInFailed?.('sign-in-rejected');
     expect(frameLine()).toBe(rejected);
+    pump();
     expect(saidCount(rejected), 'the failure line, once').toBe(1);
     expect(saidCount(body), 'the first line is not said again').toBe(1);
   });

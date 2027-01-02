@@ -32,6 +32,7 @@ import { BIND_RETURN_PATH, BIND_VERIFIER_KEY, type BindTicketSource } from './ne
 import type { Connection, ConnectionOptions } from './net/connection';
 import { oidcFlowStorageKey } from './net/oidc';
 import { SHELL_CONFIG_GLOBAL, type ShellDocument } from './net/shellDocument';
+import type { StoreBattleMonster, StoreMonsterPub } from './net/store';
 import type { WorldGateEvent } from './net/worldTicket';
 import { SHELL_HOST_GLOBAL } from './platform/shellHost';
 
@@ -55,7 +56,50 @@ const H = vi.hoisted(() => ({
   asksInConnect: false,
 }));
 
-vi.mock('../../client-wasm/pkg/client_wasm.js', () => wasmPkgWalkingMock({ interact: () => [] }));
+// The tactics exports let a battle show its deploy and results panels (the rules port refuses a pkg
+// that misses any of them): a small map, three deploy slots, no options.
+vi.mock('../../client-wasm/pkg/client_wasm.js', () => ({
+  ...wasmPkgWalkingMock({ interact: () => [] }),
+  allow_ms: () => 50,
+  held_ttl_ms: () => 1_000,
+  tactics_map: () => ({
+    width: 7,
+    height: 5,
+    tiles: [],
+    spawn_a: [
+      { x: 0, y: 0 },
+      { x: 1, y: 0 },
+      { x: 2, y: 0 },
+    ],
+    spawn_b: [],
+  }),
+  tactics_fresh_budget: () => ({ ap: 6, strides_used: 0, attacks: 0, last: null }),
+  tactics_unit: (row: unknown) => row,
+  tactics_targets: () => ({ Ok: [] }),
+  tactics_path: () => ({ Err: 'Unreachable' }),
+  tactics_disengage: () => ({ Ok: false }),
+  tactics_flank: () => false,
+  tactics_forecast: () => ({}),
+  tactics_recruit_odds: () => ({ Err: { UnknownUnit: { id: 0 } } }),
+  tactics_ai_plan: () => [],
+  tactics_recruit_targets: () => [],
+  tactics_is_exhausted: () => false,
+  tactics_plan: (start: unknown, entries: readonly unknown[]) => ({
+    Ok: { costs: entries.map(() => 0), total: 0, remaining: start, guard_on_end: false },
+  }),
+  tactics_overlays: () => ({
+    reach1: [],
+    reach2: [],
+    range: [],
+    aoe: [],
+    danger: [],
+    shield: [],
+    intents: [],
+  }),
+  tactics_tuning: () => ({ surge_start_round: 11, wild_round_cap: 37, autopass_forfeit: 4 }),
+  tactics_next_initiative: () => [],
+  tactics_deploy_slots: () => 3,
+}));
 
 // The connection: capture the options; every reducer records its call and resolves at once;
 // startSignIn and checkIn are counted on H.
@@ -286,7 +330,7 @@ function worldGate(opts: ConnectionOptions, event: WorldGateEvent): void {
   report(event);
 }
 
-/** One authoritative batch holding the own player and character. */
+/** One authoritative batch holding the own player and character, every move sent so far answered. */
 function joinWorld(opts: ConnectionOptions): void {
   clock.t += 100;
   opts.store.upsertPlayer({
@@ -306,7 +350,7 @@ function joinWorld(opts: ConnectionOptions): void {
       facing: 'East',
       action: 'Idle',
       moveStartedAtMs: 0n,
-      ackedSeq: 0n,
+      ackedSeq: BigInt(H.sends.length),
       writtenAtMs: 0n,
       held: false,
     },
@@ -525,6 +569,422 @@ describe('the world account gate in the menu frame, with a ticket source', () =>
     tap('Backspace');
     expect(frameLine(), 'precondition: B shows the stays line').toBe(t('claim.gate.stays'));
     joinWorld(opts);
+    expect(menuShown()).toBe(false);
+  });
+});
+
+// --- the gate raised on a player who is in the world ----------------------------------------------
+
+describe('the world account gate raised on a player who is in the world', () => {
+  const BATTLE_ID = 101n;
+  const NPC_ENTITY = 11n;
+  const BATTLE_MONSTER: StoreBattleMonster = {
+    speciesId: 1,
+    affinity: 'Neutral',
+    level: 5,
+    currentHp: 20,
+    maxHp: 20,
+    statHp: 20,
+    statAttack: 5,
+    statDefense: 5,
+    statSpeed: 5,
+    statSpAttack: 5,
+    statSpDefense: 5,
+    knownSkillIds: [1],
+    status: null,
+  };
+
+  /** Run `count` frames of 50 ms. */
+  function frames(count: number): void {
+    for (let i = 0; i < count; i += 1) frame(clock.t + 50);
+  }
+  /** Longer than the results stay up on their own. */
+  const FOUR_SECONDS = 80;
+
+  /** Boot with a ticket source and the own player in the world. */
+  async function bootInWorld(): Promise<ConnectionOptions> {
+    const opts = await boot(LOCAL_DOC, WITH_ISSUER);
+    opts.onReady(H.identity);
+    joinWorld(opts);
+    frames(4);
+    expect(menuShown(), 'precondition: the player is in the world').toBe(false);
+    return opts;
+  }
+
+  /** One batch: the player's wild battle, being deployed or won. */
+  function putBattle(opts: ConnectionOptions, state: 'deploying' | 'won'): void {
+    const won = state === 'won';
+    opts.store.upsertMonster({
+      monsterId: 1n,
+      ownerIdentity: H.identity,
+      speciesId: 1,
+      nickname: 'm1',
+      level: 5,
+      xp: 0,
+      currentHp: 20,
+      statHp: 20,
+      statAttack: 5,
+      statDefense: 5,
+      statSpeed: 5,
+      statSpAttack: 5,
+      statSpDefense: 5,
+      partySlot: 0,
+      tier: 0,
+      essence: {} as StoreMonsterPub['essence'],
+      trustTier: 'Unknown' as StoreMonsterPub['trustTier'],
+      qualityTimeTier: 0,
+      nutritionPct: 0,
+      lastCareAtMs: 0n,
+    });
+    opts.store.upsertBattle({
+      battleId: BATTLE_ID,
+      playerIdentity: H.identity,
+      opponentIdentity: '0'.repeat(64),
+      outcome: won ? 'SideAWins' : 'Ongoing',
+      turnNumber: 1,
+      sideA: { active: 0, team: [BATTLE_MONSTER] },
+      sideB: { active: 0, team: [BATTLE_MONSTER] },
+      partyMonsterIds: [1n],
+      opponentMonsterIds: [],
+      createdAtMs: 0n,
+      weather: null,
+    });
+    opts.store.reconcileTacticalBattlesFromView([
+      {
+        battleId: BATTLE_ID,
+        kind: 'Wild',
+        format: 1,
+        mapId: 13,
+        contentVersion: 1,
+        phase: won ? 'Finished' : 'Deploying',
+        round: won ? 1 : 0,
+        initiative: [],
+        turnIdx: 0,
+        turnState: { kind: 'NotActive' },
+        tiePrioritySide: 'A',
+        pendingPadMs: 0,
+        attackDamageDealtA: 0,
+        attackDamageDealtB: 0,
+      },
+    ]);
+    joinWorld(opts);
+  }
+  const battleShown = (): boolean =>
+    Array.from(document.querySelectorAll('[data-testid="battle-title"]')).some(isShown);
+  const resultsShown = (): boolean =>
+    Array.from(document.querySelectorAll('#app .tactics-results')).some(isShown);
+
+  /** One batch: a conversation with an NPC one tile east of the player. */
+  function startConversation(opts: ConnectionOptions): void {
+    opts.store.upsertNpc({
+      entityId: NPC_ENTITY,
+      npcId: 'guide',
+      zoneId: 0,
+      homeX: 3,
+      homeY: 2,
+      wanderRadius: 0,
+      dialogueTreeId: 'no-such-tree',
+      interaction: { kind: 'dialogue' },
+    });
+    opts.store.upsertCharacter(
+      {
+        entityId: NPC_ENTITY,
+        zoneId: 0,
+        tileX: 3,
+        tileY: 2,
+        facing: 'South',
+        action: 'Idle',
+        moveStartedAtMs: 0n,
+        ackedSeq: 0n,
+        writtenAtMs: 0n,
+        held: false,
+      },
+      clock.t,
+    );
+    opts.store.upsertConversation({
+      ownerIdentity: H.identity,
+      npcEntityId: NPC_ENTITY,
+      currentNodeId: 'start',
+    });
+    joinWorld(opts);
+  }
+  /** One batch in which the server has ended the conversation. */
+  function endConversation(opts: ConnectionOptions): void {
+    opts.store.removeConversation(H.identity);
+    joinWorld(opts);
+  }
+  const dialogueShown = (): boolean => {
+    const found = document.getElementById('dialogue-overlay');
+    return found !== null && isShown(found);
+  };
+  const dismissals = (): unknown[] => H.calls.filter((c) => c.name === 'dismissDialogue');
+
+  const notOwnedUp = (): boolean => {
+    const overlay = document.getElementById('menu-overlay');
+    return (
+      menuShown() &&
+      overlay !== null &&
+      !overlay.hasAttribute('inert') &&
+      overlay.style.visibility !== 'hidden'
+    );
+  };
+  type TextKey = Parameters<Awaited<ReturnType<typeof resolver>>['t']>[0];
+  /** The gate (the not-owned one unless `title` names another) is what the player sees, and Enter on
+   *  its first row checks the account in. */
+  async function expectGateTakesPresses(
+    step: string,
+    title: TextKey = 'claim.gate.notOwned.title',
+  ): Promise<void> {
+    const { t } = await resolver();
+    expect(menuShown(), `${step}: the gate is shown`).toBe(true);
+    expect(frameTitle(), `${step}: its title`).toBe(t(title));
+    expect(notOwnedUp(), `${step}: neither inert nor hidden`).toBe(true);
+    const before = H.checkIns;
+    tap('Enter');
+    expect(H.checkIns - before, `${step}: Enter checks the account in`).toBe(1);
+  }
+
+  // WRONG IMPL KILLED: the first batch that holds the own player row lowering the gate.
+  it('a not-entitled report stays up over the batches that hold the own player, with its title and line rb-190.1', async () => {
+    const opts = await bootInWorld();
+    const { t } = await resolver();
+    worldGate(opts, { kind: 'not-entitled' });
+    for (let i = 0; i < 2; i += 1) {
+      joinWorld(opts);
+      frames(4);
+    }
+    expect(menuShown()).toBe(true);
+    expect(frameTitle()).toBe(t('claim.gate.notOwned.title'));
+    expect(frameLine()).toBe(t('claim.gate.notOwned.body'));
+    await expectGateTakesPresses('after two batches');
+  });
+
+  // WRONG IMPL KILLED: the battle's end closing the menu frame, or its results covering the gate.
+  it('a gate raised over a battle stays on top as the battle ends, its results beneath rb-190.1', async () => {
+    const opts = await bootInWorld();
+    putBattle(opts, 'deploying');
+    frames(4);
+    expect(battleShown(), 'precondition: the battle is on screen').toBe(true);
+    worldGate(opts, { kind: 'not-entitled' });
+    joinWorld(opts);
+    frames(4);
+    expect(notOwnedUp(), 'over the battle').toBe(true);
+    putBattle(opts, 'won');
+    frames(FOUR_SECONDS);
+    expect(resultsShown(), 'the results wait beneath').toBe(true);
+    await expectGateTakesPresses('after the battle');
+  });
+
+  // WRONG IMPL KILLED: a battle that starts closing the gate or making it inert.
+  it('a battle that starts and ends under the gate leaves it on top rb-190.1', async () => {
+    const opts = await bootInWorld();
+    worldGate(opts, { kind: 'not-entitled' });
+    putBattle(opts, 'deploying');
+    frames(4);
+    await expectGateTakesPresses('in the battle');
+    putBattle(opts, 'won');
+    frames(4);
+    await expectGateTakesPresses('after the battle');
+  });
+
+  // WRONG IMPL KILLED: a frame held for the not-owned phase alone.
+  it.each<readonly [string, string, readonly WorldGateEvent[], TextKey]>([
+    ['moved', 'rb-190.3', [{ kind: 'moved', movedAtMs: MOVED_AT_MS }], 'world.gate.moved.title'],
+    [
+      'not-owned then unreachable',
+      'rb-190.1',
+      [{ kind: 'not-entitled' }, { kind: 'unreachable' }],
+      'world.gate.check.title',
+    ],
+  ])('a battle that starts and ends under a %s gate leaves it on top %s', async (_name, _criterion, events, title) => {
+    const opts = await bootInWorld();
+    for (const event of events) worldGate(opts, event);
+    putBattle(opts, 'deploying');
+    frames(4);
+    await expectGateTakesPresses('in the battle', title);
+    putBattle(opts, 'won');
+    frames(4);
+    await expectGateTakesPresses('after the battle', title);
+  });
+
+  // WRONG IMPL KILLED: the gate opening by continuing past the results the player has not read.
+  it('a gate raised over shown results leaves them for after it rb-190.1', async () => {
+    const opts = await bootInWorld();
+    putBattle(opts, 'deploying');
+    frames(4);
+    putBattle(opts, 'won');
+    frames(4);
+    expect(resultsShown(), 'precondition: the results are on screen').toBe(true);
+    worldGate(opts, { kind: 'not-entitled' });
+    joinWorld(opts);
+    frames(FOUR_SECONDS);
+    await expectGateTakesPresses('over the results');
+    worldGate(opts, { kind: 'entitled' });
+    expect(menuShown(), 'the gate is down').toBe(false);
+    expect(resultsShown(), 'the results are still there').toBe(true);
+  });
+
+  // WRONG IMPL KILLED: the gate ending the conversation at the server, or going with it.
+  it('a gate raised in a conversation sends no dismissal and outlasts it rb-190.1', async () => {
+    const opts = await bootInWorld();
+    startConversation(opts);
+    frames(4);
+    expect(dialogueShown(), 'precondition: the conversation is on screen').toBe(true);
+    worldGate(opts, { kind: 'not-entitled' });
+    joinWorld(opts);
+    frames(4);
+    expect(dismissals()).toEqual([]);
+    expect(dialogueShown(), 'the conversation is still there').toBe(true);
+    await expectGateTakesPresses('in the conversation');
+    endConversation(opts);
+    frames(4);
+    await expectGateTakesPresses('after the conversation');
+  });
+
+  // WRONG IMPL KILLED: a dialogue that opens over the gate and takes its presses.
+  it('a conversation that starts under the gate leaves it on top and is not dismissed rb-190.1', async () => {
+    const opts = await bootInWorld();
+    worldGate(opts, { kind: 'not-entitled' });
+    startConversation(opts);
+    frames(4);
+    await expectGateTakesPresses('in the conversation');
+    expect(dismissals()).toEqual([]);
+  });
+
+  // WRONG IMPL KILLED: a hold forgotten with the connection that reported it.
+  it('a gate that is up stays up through a reconnect and the batch that brings the player back rb-190.1', async () => {
+    const opts = await bootInWorld();
+    worldGate(opts, { kind: 'not-entitled' });
+    opts.store.reset();
+    opts.onReconnect(H.identity);
+    joinWorld(opts);
+    frames(4);
+    await expectGateTakesPresses('after the reconnect');
+  });
+
+  // WRONG IMPL KILLED: a gate that leaves the walk running, or a batch that lets it run on.
+  it('a direction held as the gate comes up sends no further move, and neither does a new press rb-190.4', async () => {
+    const opts = await bootInWorld();
+    const key = (type: 'keydown' | 'keyup'): void => {
+      const init = { code: 'KeyD', bubbles: true, cancelable: true };
+      window.dispatchEvent(new KeyboardEvent(type, init));
+    };
+    key('keydown');
+    for (let i = 0; i < 20 && H.sends.length === 0; i += 1) frames(1);
+    expect(H.sends.length, 'control: the held key walks').toBeGreaterThan(0);
+    worldGate(opts, { kind: 'not-entitled' });
+    const before = H.sends.length;
+    for (let i = 0; i < 6; i += 1) {
+      joinWorld(opts);
+      frames(10);
+    }
+    expect(H.sends.length, 'the held key').toBe(before);
+    key('keyup');
+    frames(2);
+    key('keydown');
+    joinWorld(opts);
+    frames(10);
+    key('keyup');
+    expect(H.sends.length, 'a new press').toBe(before);
+  });
+
+  // WRONG IMPL KILLED: the gate lost with the battle, the world taking presses again.
+  it('a press after a battle under the gate has ended sends no move rb-190.4', async () => {
+    const opts = await bootInWorld();
+    tap('KeyD');
+    frames(4);
+    expect(H.sends.length, 'control: a press walks before the gate').toBeGreaterThan(0);
+    joinWorld(opts);
+    frames(20);
+    worldGate(opts, { kind: 'not-entitled' });
+    const before = H.sends.length;
+    putBattle(opts, 'deploying');
+    frames(4);
+    putBattle(opts, 'won');
+    frames(FOUR_SECONDS);
+    for (const code of ['KeyD', 'KeyS', 'KeyA', 'KeyW']) {
+      tap(code);
+      joinWorld(opts);
+      frames(4);
+    }
+    expect(H.sends.length).toBe(before);
+  });
+
+  // WRONG IMPL KILLED: a walk that goes on beneath the gate, or that the scene's end starts again.
+  it.each<
+    readonly [
+      string,
+      (opts: ConnectionOptions) => void,
+      () => boolean,
+      (opts: ConnectionOptions) => void,
+    ]
+  >([
+    [
+      'over a battle',
+      (opts) => putBattle(opts, 'deploying'),
+      battleShown,
+      (opts) => putBattle(opts, 'won'),
+    ],
+    ['in a conversation', startConversation, dialogueShown, endConversation],
+  ])('with the gate raised %s a held direction and a new press send no move, to its end and after rb-190.4', async (_name, start, shown, end) => {
+    const opts = await bootInWorld();
+    const key = (type: 'keydown' | 'keyup'): void => {
+      const init = { code: 'KeyS', bubbles: true, cancelable: true };
+      window.dispatchEvent(new KeyboardEvent(type, init));
+    };
+    key('keydown');
+    for (let i = 0; i < 20 && H.sends.length === 0; i += 1) frames(1);
+    expect(H.sends.length, 'control: the held key walks').toBeGreaterThan(0);
+    start(opts);
+    frames(4);
+    expect(shown(), 'precondition: the scene is on screen').toBe(true);
+    worldGate(opts, { kind: 'not-entitled' });
+    const before = H.sends.length;
+    for (let i = 0; i < 3; i += 1) {
+      joinWorld(opts);
+      frames(10);
+    }
+    expect(H.sends.length, 'the held key').toBe(before);
+    key('keyup');
+    frames(2);
+    key('keydown');
+    joinWorld(opts);
+    frames(10);
+    expect(H.sends.length, 'a new press').toBe(before);
+    end(opts);
+    frames(FOUR_SECONDS);
+    key('keyup');
+    expect(H.sends.length, 'the key still held as the scene ends').toBe(before);
+    expect(notOwnedUp(), 'the gate is still up').toBe(true);
+  });
+
+  // WRONG IMPL KILLED: a gate held for good, and one that goes down on a batch instead.
+  it('an entitled report lowers the gate and the player walks again rb-190.2', async () => {
+    const opts = await bootInWorld();
+    worldGate(opts, { kind: 'not-entitled' });
+    joinWorld(opts);
+    tap('KeyD');
+    frames(4);
+    expect(menuShown(), 'up until the report').toBe(true);
+    expect(H.sends, 'no move behind the gate').toEqual([]);
+    worldGate(opts, { kind: 'entitled' });
+    expect(menuShown()).toBe(false);
+    frames(4);
+    tap('KeyD');
+    frames(4);
+    expect(H.sends.length).toBeGreaterThan(0);
+  });
+
+  // WRONG IMPL KILLED: a moved gate that a batch lowers, or that an entitled report leaves up.
+  it('a moved report shows the moved title and stays through a batch, and an entitled report lowers it rb-190.3', async () => {
+    const opts = await bootInWorld();
+    const { t } = await resolver();
+    worldGate(opts, { kind: 'moved', movedAtMs: MOVED_AT_MS });
+    joinWorld(opts);
+    frames(4);
+    expect(menuShown()).toBe(true);
+    expect(frameTitle()).toBe(t('world.gate.moved.title'));
+    worldGate(opts, { kind: 'entitled' });
     expect(menuShown()).toBe(false);
   });
 });

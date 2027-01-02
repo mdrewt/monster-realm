@@ -332,7 +332,8 @@ export type WorldGateEvent =
   | { readonly kind: 'unreachable' }
   | { readonly kind: 'refused'; readonly reason: string }
   | { readonly kind: 'moved'; readonly movedAtMs: number }
-  /** The own player row arrived. */
+  /** The own player row arrived. The shell does not report it while the world says that the account
+   *  does not own the game (`lowerGateOnJoin`, shell/menu.ts). */
   | { readonly kind: 'joined' }
   /** The world's door let nobody in. */
   | { readonly kind: 'door'; readonly why: DoorWhy }
