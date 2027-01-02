@@ -169,6 +169,30 @@
   font-weight: var(--mr-font-header-weight);
   line-height: var(--mr-font-header-line);
 }
+/* The text field a gate asks for above the menu's rows, and the standing notice under them
+ * (ui/menuView.ts). Named outside the `mr-frame`/`mr-shell` family on purpose (styles.test.ts
+ * CTL7B-1-FRAME-CSS-ROSTER). */
+.mr-gate-entry {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mr-space-1);
+  padding: 0.5rem;
+}
+.mr-gate-entry[hidden] {
+  display: none;
+}
+.mr-gate-entry > input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0 0.5rem;
+  font: inherit;
+}
+.mr-gate-notice {
+  margin: 0;
+  padding: 0.5rem;
+  font-size: var(--mr-font-small);
+}
 /* A frame whose native buttons are its D-pad rows (qf-13, QF13.2: Profile › Account): they stack
  * as a column, the axis the Up/Down rows walk (ui/screens/profileScreen.ts). The view's inline
  * `display: none` still hides a button. Named outside the `mr-frame`/`mr-shell` family on purpose:

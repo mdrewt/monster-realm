@@ -1313,6 +1313,44 @@ export const CATALOG_FR: Catalog = Object.freeze({
   // the world's own short English text, shown as it came. Two sentences.
   'world.gate.refused.body': (p) =>
     `La vérification du compte a échoué. Le monde a répondu : ${p.reason}`,
+  // @desc: Title of the screen a friends server that has a password shows before play. Short
+  // heading.
+  'world.gate.door.title': 'Mot de passe du serveur',
+  // @desc: Line under the rows of that screen when the server asks for its password: why the screen
+  // is up. Two short sentences.
+  'world.gate.door.required.body': 'Ce serveur a un mot de passe. Saisissez-le pour entrer.',
+  // @desc: Line under the rows of that screen when the server said the password typed is wrong. Two
+  // short sentences.
+  'world.gate.door.wrong.body': 'Ce mot de passe n’est pas le bon. Réessayez.',
+  // @desc: Line under the rows of that screen when the server counted too many wrong passwords and
+  // takes no more for a few minutes. Two short sentences.
+  'world.gate.door.locked.body': 'Trop d’essais. Attendez quelques minutes, puis réessayez.',
+  // @desc: Line under the rows of that screen when the server is too busy to answer now. Two short
+  // sentences.
+  'world.gate.door.busy.body': 'Le serveur est occupé. Réessayez dans un instant.',
+  // @desc: Line under the rows of that screen when the host has closed the server to friends. One
+  // sentence.
+  'world.gate.door.closed.body': 'Ce serveur est fermé aux amis pour le moment.',
+  // @desc: Line under the rows of that screen when the server answered and kept the player out for
+  // a reason the game cannot name. Two short sentences.
+  'world.gate.door.refused.body': 'Le serveur n’a pas pu vous laisser entrer. Réessayez.',
+  // @desc: Line under the rows of that screen when the server gave no answer. Two short sentences.
+  'world.gate.door.away.body': 'Le serveur n’a pas répondu. Réessayez.',
+  // @desc: Line under the rows of that screen while the server is being asked. Short phrase ending
+  // in an ellipsis.
+  'world.gate.door.asking': 'Interrogation du serveur…',
+  // @desc: Label of the text field of that screen, where the player types the server's password.
+  // One word or short phrase.
+  'world.gate.door.field': 'Mot de passe',
+  // @desc: Row on that screen that sends the typed password to the server. One word.
+  'world.gate.door.enter.row': 'Entrer',
+  // @desc: Description of that row, shown when the player asks what the row does. One sentence.
+  'world.gate.door.enter.desc': 'Envoie le mot de passe à ce serveur.',
+  // @desc: Description of the try-again row of that screen, shown when the player asks what the row
+  // does. One sentence.
+  'world.gate.door.retry.desc': 'Interroge à nouveau le serveur.',
+  // @desc: What that screen answers when the player tries to close it. One sentence.
+  'world.gate.door.stays': 'Vous pourrez jouer quand ce serveur vous laissera entrer.',
   // @desc: Only row of the ranked leaderboard when no player has a rating yet (ratings exist
   // only after a decisive ranked battle). One short line.
   // leaderboardView.ts:60

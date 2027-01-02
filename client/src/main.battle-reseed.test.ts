@@ -150,6 +150,7 @@ vi.mock('./net/connection', () => {
     startSignIn: () => undefined,
     reconnectNow: () => undefined,
     checkIn: () => undefined,
+    knock: () => undefined,
     join: () => undefined,
     worldScope: () => ({
       own: null,

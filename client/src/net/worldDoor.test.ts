@@ -921,6 +921,69 @@ describe('createDoorPass', () => {
     expect(steps).toEqual([ASKED, PASSED, ['enter']]);
   });
 
+  it('enters once and stays passed when the report of the pass threw acs-18.1', async () => {
+    const { pass, knock, steps } = passOf(async () => ({ kind: 'enter', token: MINTED }), {
+      onStep: (step) => {
+        if (step[0] === 'report' && step[1].kind === 'door-passed') {
+          throw new Error('broken (test)');
+        }
+      },
+    });
+    pass.knock(RIGHT);
+    await settle();
+    expect(steps).toEqual([ASKED, ['keep', MINTED], PASSED, ['enter']]);
+    expect(pass.passed()).toBe(true);
+    pass.knock(RIGHT);
+    await settle();
+    expect(knock, 'a press after the pass knocks at nothing').toHaveBeenCalledTimes(1);
+    expect(steps.filter((step) => step[0] === 'enter')).toHaveLength(1);
+  });
+
+  it.each<{ label: string; outcome: DoorOutcome | 'throws'; breaks: readonly string[] }>([
+    { label: 'the report that it asks', outcome: { kind: 'away' }, breaks: ['door-asked'] },
+    { label: 'reading the token', outcome: { kind: 'away' }, breaks: ['token'] },
+    { label: 'the knock itself', outcome: 'throws', breaks: [] },
+    { label: 'keeping the token', outcome: { kind: 'enter', token: MINTED }, breaks: ['keep'] },
+    { label: 'the report of the answer', outcome: { kind: 'away' }, breaks: ['door'] },
+    { label: 'the report of the pass', outcome: { kind: 'enter' }, breaks: ['door-passed'] },
+    { label: 'entering', outcome: { kind: 'enter' }, breaks: ['enter'] },
+    {
+      label: 'the report of the pass, and entering,',
+      outcome: { kind: 'enter' },
+      breaks: ['door-passed', 'enter'],
+    },
+  ])('a knock neither throws nor leaves a rejected promise when $label threw acs-18.1', async ({
+    outcome,
+    breaks,
+  }) => {
+    let broke = 0;
+    const fail = (): never => {
+      broke += 1;
+      throw new Error('broken (test)');
+    };
+    const { pass } = passOf(() => (outcome === 'throws' ? fail() : Promise.resolve(outcome)), {
+      token: () => (breaks.includes('token') ? fail() : undefined),
+      onStep: (step) => {
+        if (breaks.includes(step[0] === 'report' ? step[1].kind : step[0])) fail();
+      },
+    });
+    const unhandled: unknown[] = [];
+    const listener = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', listener);
+    try {
+      expect(() => pass.knock(RIGHT), 'control: holds with and without the entry').not.toThrow();
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+    } finally {
+      process.off('unhandledRejection', listener);
+    }
+    expect(broke, 'precondition: each dependency named threw').toBe(Math.max(1, breaks.length));
+    expect(unhandled, 'control: holds with and without the entry').toEqual([]);
+  });
+
   describe('logs and stores nothing, and tells the gate no password or token', () => {
     const leaks = watchLeaks();
 

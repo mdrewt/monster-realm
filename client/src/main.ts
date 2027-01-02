@@ -28,6 +28,7 @@ import { BUILD_INFO, formatBuildStamp } from './net/buildInfo';
 import { connect } from './net/connection';
 import { createOidcClient } from './net/oidc';
 import type { ProtocolMismatch } from './net/protocolCheck';
+import { knockAt, pageDoorPost } from './net/worldDoor';
 import {
   createIdTokenTicketSource,
   createShellTicketSource,
@@ -164,6 +165,7 @@ import {
   renderMenu,
   showSignInGate,
   signInGateView,
+  standHostNotice,
 } from './shell/menu';
 import {
   adoptRenderer,
@@ -318,10 +320,10 @@ const WORLD_NAME = worldNameFor({
   db: DB,
   fingerprint: WORLD_FINGERPRINT,
 });
+// Whether this is the page a friends server's own gate served.
+const OWN_WORLD_PAGE = TARGET_KIND === 'private' && pageIsWorld(window.location.origin, URI);
 const BIND_TICKETS =
-  TARGET_KIND === 'private' &&
-  WORLD_TICKET_ISSUER !== '' &&
-  pageIsWorld(window.location.origin, URI)
+  OWN_WORLD_PAGE && WORLD_TICKET_ISSUER !== ''
     ? createBindTicketSource(globalThis, {
         issuer: WORLD_TICKET_ISSUER,
         db: DB,
@@ -329,6 +331,16 @@ const BIND_TICKETS =
       })
     : undefined;
 let returnAnswersGate = BIND_TICKETS !== undefined;
+// A friends server keeps a door on its own address (net/worldDoor.ts), and a world that has a
+// password refuses the connection of an identity the door has not admitted. So that page, in a
+// browser, knocks at the door of its own origin before it connects, whether or not the build
+// names an account service. The desktop shell knocks itself before it opens the page, and no
+// other target has a door this page may knock at.
+const WORLD_DOOR =
+  OWN_WORLD_PAGE && !DESKTOP_SHELL
+    ? (given: { readonly token?: string; readonly password?: string }) =>
+        knockAt(pageDoorPost(globalThis), given)
+    : undefined;
 const WORLD_ACCESS = (() => {
   if (SHELL_WORLD_TICKET !== undefined) {
     return { name: '', tickets: createShellTicketSource(SHELL_WORLD_TICKET) };
@@ -901,7 +913,13 @@ async function main(): Promise<void> {
     targetKind: TARGET_KIND,
     desktop: DESKTOP_SHELL,
     world: WORLD_ACCESS,
+    door: WORLD_DOOR,
     onWorldGate: (event) => {
+      // A first visit that stops at the door has joined nothing: the host notice stands beside
+      // the door's own sentence and stays due, and the first join marks it seen.
+      if (event.kind === 'door' && hostNoticeDue(TARGET_KIND, browserStorage(), URI, DB)) {
+        standHostNotice(i18nT('chrome.status.privateHostNotice'));
+      }
       applyWorldGate(event);
       // A world that knows this identity answers with its gate and asks for no ticket. A page
       // that came back from a sign-in holds a code for exactly that check, so it is made here and
@@ -944,7 +962,10 @@ async function main(): Promise<void> {
       // A private server's host owns the database: the first join says so, once per server.
       const deviceStorage = browserStorage();
       if (hostNoticeDue(TARGET_KIND, deviceStorage, URI, DB)) {
-        route('privacy-notice', i18nT('chrome.status.privateHostNotice'));
+        const notice = i18nT('chrome.status.privateHostNotice');
+        route('privacy-notice', notice);
+        // A gate shows it in a line of its own, beside the gate's sentence.
+        standHostNotice(notice);
         markHostNoticeSeen(deviceStorage, URI, DB);
       }
       // A gate raised ahead of this snapshot shows now that the identity is known.

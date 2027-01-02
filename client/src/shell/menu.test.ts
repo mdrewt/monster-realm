@@ -1373,6 +1373,76 @@ describe('shell/menu: the host notice beside the gate', () => {
     expect(lastVm(m)?.feedback).toEqual({ kind: 'error', text: NOTICE });
   });
 
+  /** Everything handed to the live region, oldest first. */
+  const spoken = (m: Loaded): string[] => m.announce.mock.calls.map((c) => c[0]);
+
+  it('the door`s first line is said in one message with the notice acs-18.5', async () => {
+    const m = await fresh({ identity: '' });
+    m.menu.standHostNotice(NOTICE);
+    m.menu.applyWorldGate({ kind: 'door', why: 'required' });
+    expect(spoken(m)).toEqual([`${m.i18n.t('world.gate.door.required.body')} ${NOTICE}`]);
+  });
+
+  it('the sign-in gate`s first line is said in one message with the notice acs-18.5', async () => {
+    const m = await fresh({ host: EN_WORLD });
+    m.menu.standHostNotice(NOTICE);
+    m.menu.applyWorldGate({ kind: 'sign-in-needed' });
+    expect(spoken(m)).toEqual([`${m.i18n.t('world.gate.signIn.body')} ${NOTICE}`]);
+  });
+
+  // The live region keeps only the last message of a window, so the hint's own is not enough.
+  it('the first line carries the notice also when the notice was just said as a hint acs-18.5', async () => {
+    const m = await fresh({ host: EN_WORLD });
+    m.feedback.setWorldHint('privacy-notice', NOTICE);
+    m.menu.standHostNotice(NOTICE);
+    m.menu.applyWorldGate({ kind: 'sign-in-needed' });
+    expect(spoken(m).at(-1)).toBe(`${m.i18n.t('world.gate.signIn.body')} ${NOTICE}`);
+  });
+
+  it('the second line of a page is said without the notice acs-18.5', async () => {
+    const m = await fresh({ identity: '' });
+    m.menu.standHostNotice(NOTICE);
+    m.menu.applyWorldGate({ kind: 'door', why: 'required' });
+    m.menu.applyWorldGate({ kind: 'door', why: 'wrong' });
+    expect(spoken(m)).toEqual([
+      `${m.i18n.t('world.gate.door.required.body')} ${NOTICE}`,
+      m.i18n.t('world.gate.door.wrong.body'),
+    ]);
+  });
+
+  it('a notice said at the door is not said again at the sign-in gate after it acs-18.5', async () => {
+    const m = await fresh({ host: EN_WORLD });
+    m.menu.standHostNotice(NOTICE);
+    m.menu.applyWorldGate({ kind: 'door', why: 'required' });
+    m.menu.applyWorldGate({ kind: 'door-passed' });
+    m.menu.standHostNotice(NOTICE);
+    m.menu.applyWorldGate({ kind: 'sign-in-needed' });
+    expect(spoken(m)).toEqual([
+      `${m.i18n.t('world.gate.door.required.body')} ${NOTICE}`,
+      m.i18n.t('world.gate.signIn.body'),
+    ]);
+  });
+
+  it('a repaint of a line said with the notice says nothing acs-18.5', async () => {
+    const m = await fresh({ identity: '' });
+    m.menu.standHostNotice(NOTICE);
+    m.menu.applyWorldGate({ kind: 'door', why: 'required' });
+    m.menu.showSignInGate();
+    m.menu.showSignInGate();
+    expect(spoken(m)).toEqual([`${m.i18n.t('world.gate.door.required.body')} ${NOTICE}`]);
+  });
+
+  it('a notice that comes after the line was said says nothing by itself and is said with the next line acs-18.5', async () => {
+    const m = await fresh({ host: EN_WORLD });
+    const first = m.i18n.t('world.gate.signIn.body');
+    m.menu.applyWorldGate({ kind: 'sign-in-needed' });
+    m.menu.standHostNotice(NOTICE);
+    m.menu.showSignInGate();
+    expect(spoken(m), 'control: the notice and a repaint say nothing').toEqual([first]);
+    m.menu.applyWorldGate({ kind: 'unreachable' });
+    expect(spoken(m)).toEqual([first, `${m.i18n.t('world.gate.unreachable.body')} ${NOTICE}`]);
+  });
+
   it('a gate with no view reports its line and the notice together acs-18.5', async () => {
     consoleErrorExpected = true;
     const m = await fresh({ host: EN_HOST });

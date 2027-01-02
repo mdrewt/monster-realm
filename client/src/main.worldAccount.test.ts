@@ -1336,8 +1336,10 @@ describe('a browser at the door of a friends server', () => {
     worldGate(opts, { kind: 'door-passed' });
     worldGate(opts, { kind: 'sign-in-needed' });
     opts.onReady(H.identity);
+    const { t } = await resolver();
     expect(menuShown(), 'the gate is shown').toBe(true);
-    expect(frameTitle()).toBe('Account check');
+    expect(frameTitle()).toBe(t('claim.gate.signIn.title'));
+    expect(frameLine()).toBe(t('world.gate.signIn.body'));
     expect(rowKeys()).toEqual(['signIn']);
     expect(byId('menu-entry').hidden).toBe(true);
   });

@@ -80,6 +80,12 @@ export interface AuthTokenGate {
   /** A build failed: a credential rejection advances the suppression counter; any other
    *  failure is ignored (only a successful connect resets it). */
   onConnectFailed(err: unknown): void;
+  /** A friends server's door made this tab an identity: persist its token like a connection's
+   *  own, reset the rejection state, and hold the token in memory, where it answers
+   *  `tokenForNextAttempt` ahead of the storage area until a build connects with another token
+   *  or the page ends. An area that takes no write, or still holds a token the server no longer
+   *  knows, then cannot keep an admitted tab out. */
+  keepFromDoor(token: string): void;
 }
 
 /**
@@ -228,10 +234,25 @@ export function createAuthTokenGate(
   // `=== 'device'` is the fail-closed side: any other value keeps the token per tab.
   const area = persistence === 'device' ? 'localStorage' : 'sessionStorage';
   let rejectionsSinceSuccess = 0;
+  let fromDoor: string | undefined;
+
+  /** A credential that is live: the rejection state starts again and the area is written. */
+  const persist = (token: string): void => {
+    rejectionsSinceSuccess = 0;
+    const setItem = storageMethod(host, area, 'setItem');
+    if (setItem === undefined) return;
+    try {
+      setItem(key, token);
+    } catch {
+      // Quota/private-mode failures degrade silently — the live connection is unaffected,
+      // only the resume (on reload, or on the next launch for a device-kept token) is lost.
+    }
+  };
 
   return {
     tokenForNextAttempt(): string | undefined {
       if (rejectionsSinceSuccess >= AUTH_REJECT_SUPPRESS_THRESHOLD) return undefined;
+      if (fromDoor !== undefined) return fromDoor;
       const getItem = storageMethod(host, area, 'getItem');
       if (getItem === undefined) return undefined;
       try {
@@ -250,15 +271,13 @@ export function createAuthTokenGate(
       // Unconditional write: the connection that just succeeded is authoritative about which
       // credential is live. A "write only if empty" variant would strand a dead token forever
       // after the suppressed anonymous reconnect mints a new identity.
-      rejectionsSinceSuccess = 0;
-      const setItem = storageMethod(host, area, 'setItem');
-      if (setItem === undefined) return;
-      try {
-        setItem(key, token);
-      } catch {
-        // Quota/private-mode failures degrade silently — the live connection is unaffected,
-        // only the resume (on reload, or on the next launch for a device-kept token) is lost.
-      }
+      if (token !== fromDoor) fromDoor = undefined;
+      persist(token);
+    },
+
+    keepFromDoor(token: string): void {
+      fromDoor = token;
+      persist(token);
     },
 
     onConnectFailed(err: unknown): void {

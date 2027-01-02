@@ -16,8 +16,8 @@
 //
 // The same frame is the sign-in gate (`openSignInGate`): on a server that admits only players who
 // own the game it offers the gate's rows (`SignInGateView`, ui/claimModel.ts) instead of the
-// entries. A on a row answers `signIn` or `store`; B answers the gate's stays line and nothing
-// closes it; the gate's cursor is never written to the nav memory.
+// entries. A on a row answers the row's own key (`signIn`, `store`, `door`); B answers the gate's
+// stays line and nothing closes it; the gate's cursor is never written to the nav memory.
 import type { SignInGateRow, SignInGateView } from '../claimModel';
 import { SCREEN_POLICY } from '../contextStack';
 import type { FeedbackState } from '../frame';
@@ -57,7 +57,9 @@ export type MenuEffect =
   /** The gate's sign-in row: start the sign-in. */
   | { readonly kind: 'signIn' }
   /** The gate's store row: open the store. */
-  | { readonly kind: 'store' };
+  | { readonly kind: 'store' }
+  /** The gate's door row: knock at the server's door. */
+  | { readonly kind: 'door' };
 
 export type MainMenuStep = ScreenStep<MainMenuState, MenuEffect>;
 
@@ -242,6 +244,10 @@ export interface MenuViewModel {
   /** Each entry's title by key, resolved in the current locale. */
   readonly labels: Readonly<Record<string, string>>;
   readonly feedback: FeedbackState;
+  /** The text field the gate asks for above its rows, and the row Enter in it presses. */
+  readonly entry?: { readonly label: string; readonly row: string };
+  /** A standing line under the rows, beside the feedback line. Set by the shell, never here. */
+  readonly notice?: string;
 }
 
 const NO_CRUMBS: readonly string[] = [];
@@ -258,6 +264,7 @@ export function menuViewModel(state: MainMenuState): MenuViewModel {
       labels: Object.fromEntries(gate.rows.map((row) => [row.key, row.label])),
       // The gate's standing line shows whenever no transient line (B's, a Y description) does.
       feedback: state.feedback.kind === 'none' ? gate.line : state.feedback,
+      ...(gate.entry === undefined ? {} : { entry: gate.entry }),
     };
   }
   return {

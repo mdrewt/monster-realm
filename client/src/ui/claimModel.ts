@@ -501,7 +501,7 @@ export function signInGateStep(state: SignInGateState, event: SignInGateEvent): 
 export const notOwnedLine = (): string => t('claim.gate.notOwned.title');
 
 export interface SignInGateRow {
-  readonly key: 'signIn' | 'store';
+  readonly key: 'signIn' | 'store' | 'door';
   readonly label: string;
   readonly description: string;
 }
@@ -512,6 +512,9 @@ export interface SignInGateView {
   readonly line: { readonly kind: 'info' | 'error'; readonly text: string };
   /** `signIn` first; `store` only in the not-owned phase. */
   readonly rows: readonly SignInGateRow[];
+  /** A text field the gate asks for above its rows, and the row that Enter in it presses. What
+   *  the player types there is in no view and no state. */
+  readonly entry?: { readonly label: string; readonly row: SignInGateRow['key'] };
   /** What B answers: the screen stays until the player signs in. */
   readonly stays: string;
 }
