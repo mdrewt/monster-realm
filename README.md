@@ -245,4 +245,6 @@ rules are in [`CONTRIBUTING.md`](CONTRIBUTING.md); agents also read
 
 MIT — see [`LICENSE`](LICENSE). The two crates under `vendor/` are the SpacetimeDB vendor's,
 licensed under the Apache License 2.0 (each copy keeps its `LICENSE`); the lines this repository
-changes in them carry a change notice (`vendor/README.md`).
+changes in them carry a change notice (`vendor/README.md`). The packages `just server-package` and
+`just desktop-package` build contain the SpacetimeDB host, which is under the Business Source
+License 1.1; each carries its text, kept in `desktop/electron/licenses/`.

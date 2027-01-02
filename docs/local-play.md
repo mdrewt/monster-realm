@@ -2477,7 +2477,7 @@ and two counters).
 - _Size_ is the bytes of every plain file under each app's directory, and those files read in name
   order as one zstd level 19 stream (`scripts/shell-compare/sizes.mjs:14`, `:24`), the same for both
   apps (measured). The Electron tree is Electron's whole distribution with nothing trimmed
-  (`package-electron.mjs:52-54`), so its two figures are those of an app no one has slimmed; "What
+  (`packageElectron`, `desktop/electron/package.mjs`), so its two figures are those of an app no one has slimmed; "What
   an optimization pass could gain" sizes the trim. Neither figure is what Steam delivers (above).
 
 The figures are sound for what they are: one machine, both apps read by one kit. They support
@@ -2646,7 +2646,7 @@ So native Rust is not where either app's headroom is (inferred from the five poi
 - _In what runs_: Tauri. It has work of its own every frame that could stop, and a second window
   whose making is on the path to the first frame. Electron has neither.
 - _In what is downloaded and installed_: Electron, in bytes. Its tree is Electron's whole
-  distribution, copied (`scripts/shell-compare/package-electron.mjs:52`).
+  distribution, copied (`packageElectron`, `desktop/electron/package.mjs`).
 - _In memory_: little in either. Tauri cannot shed WebView2's processes, and Electron is already
   at three.
 
@@ -2668,8 +2668,8 @@ Every size below is an estimate with its ground stated; none is a measurement.
 
 | Change | Where | Direction | Rough size | Ground |
 | --- | --- | --- | --- | --- |
-| Trim the distribution: locale files for languages the game lacks, the software Vulkan files | `package-electron.mjs:52-54` copies all of `electron/dist` and removes the sample app alone | Installed size and download down | Tens of MiB of 362.5; unmeasured | One public report puts the locale files at 33 MB of a 241 MB build, about a seventh (read: source 25; a user's report, its Electron version not given). The licence file, 8.6 MB there, is left out: whether the components' licences let it go was not read. No published floor was found. Each removal has a behaviour to check |
-| Pack the app's files into an archive | `package-electron.mjs:13-14` | Start down a little | Small; start is 426 ms with no cap already. No saving in size is stated | Read: Electron says an archive improves the reading of files and eases long paths on Windows (source 17). The main process reads its wasm file and loads its native module from disk, which an archive must leave outside |
+| Trim the distribution: locale files for languages the game lacks, the software Vulkan files | `packageElectron` (`desktop/electron/package.mjs`) copies all of `electron/dist` and removes the sample app alone | Installed size and download down | Tens of MiB of 362.5; unmeasured | One public report puts the locale files at 33 MB of a 241 MB build, about a seventh (read: source 25; a user's report, its Electron version not given). The licence file, 8.6 MB there, is left out: whether the components' licences let it go was not read. No published floor was found. Each removal has a behaviour to check |
+| Pack the app's files into an archive | `desktop/electron/package.mjs` | Start down a little | Small; start is 426 ms with no cap already. No saving in size is stated | Read: Electron says an archive improves the reading of files and eases long paths on Windows (source 17). The main process reads its wasm file and loads its native module from disk, which an archive must leave outside |
 | Clear the application menu before the app is ready | `main.ts:541` clears it after | Start down | Small; Electron gives no figure | Read: Electron's performance guide (source 17) |
 | Pass `true` to the binding's overlay call | `steam.ts:39`, and the interface at `steam.ts:20` | CPU down while a page is not painting | Likely nothing during play | Measured in the probe (e03, e10: one start each); the gain unmeasured |
 | A separate GPU process | None | None | None | Measured: the overlay needs the GPU in the main process (e02, e09, e12; e16 to e18 in part) |

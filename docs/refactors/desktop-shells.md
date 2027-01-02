@@ -297,6 +297,44 @@ Steam counts as absent there. The Electron app tells its pages whether the overl
 bridge's `overlayOpen()`); the Tauri app's bridge has no such function. Steam Input and
 achievements belong to the Steamworks work that follows.
 
+### 4.1 The Electron app's package
+
+`just desktop-package` builds the app and lays it out as a player has it installed, in
+`desktop/dist/monster-realm-desktop/`, in place of an earlier package. It is a plain tree: no
+archive, no installer and no signature. Started as `monster-realm-desktop` there, it needs nothing
+from this repository.
+
+| Part | What it is |
+|---|---|
+| `monster-realm-desktop` and the files beside it | Electron's whole distribution, its program renamed and its sample app taken out |
+| `resources/app/desktop/electron/dist/` | the main process, the two preloads, and in `module/` the server module a world is created with and upgraded to, with its hash |
+| `resources/app/desktop/electron/dist/host/` | the SpacetimeDB host the app runs a world with, and `SpacetimeDB-LICENSE.txt`, its licence text |
+| `resources/app/client/dist/`, `resources/app/desktop/launcher/dist/` | the game's page and the launcher's |
+| `resources/app/desktop/shell-core-wasm/pkg/` | the shells' rules |
+| `resources/app/desktop/node_modules/steamworks.js/` | the Steam binding, with this system's library alone |
+| `resources/app/desktop/electron/steam_appid.txt` | the Steam app id, 480 |
+
+Each part sits where the built app has it, because the main process finds it by its place beside
+itself. `packageElectron` (`desktop/electron/package.mjs`) is the one layout, and the measuring kit
+(`scripts/shell-compare`) calls it with no host. A missing part is refused by name, and an earlier
+package stays until the new tree is whole. The host is the `spacetimedb-standalone` beside the
+`spacetime` on `PATH`. Its version is not checked: it must be the pinned 2.16.1, which the licence
+text is for. That text (`desktop/electron/licenses/`) is the vendor's file at the tag `v2.16.1`,
+unchanged, and a test fails when the pinned version is another.
+
+The module is the `world` build, which enforces game ownership. An app built with it and with no
+`MR_WORLD_ISSUER` creates and opens worlds its own player cannot enter play in; the build prints
+that no account service is named for worlds, and does not refuse. `just desktop-package open_join`
+embeds the module for anonymous play instead. The tests use that package; it checks no ownership
+and is not one to give out. `just desktop-e2e electron` leaves its own test build in the same
+directory.
+
+Run on Linux (x86-64): `desktop/e2e/package.spec.ts` copies the `open_join` package out of the
+repository, starts its program with Chromium's sandbox on, creates a world and reads which binary
+its host runs from. Not run: the recipe and its tree on Windows; a start from Steam; a player
+entering play in the `world` package. On macOS the recipe refuses, because Electron's distribution
+there is an application bundle this layout does not make.
+
 ## 5. The end-to-end driver per shell
 
 One spec, `desktop/e2e/shell.spec.ts`, run by the Playwright test runner once per shell. It is

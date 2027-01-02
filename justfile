@@ -361,7 +361,8 @@ world_tickets := "off"
 # ports 14319 and 4455 free, and is skipped under Tauri. The ACME spec (`e2e/acme.spec.ts`)
 # needs `docker`: it copies Pebble, a test certificate authority, out of an image pinned by digest
 # and runs it on loopback; it fails where that cannot be done, and is skipped under Tauri, off
-# Linux and with no address beyond loopback.
+# Linux and with no address beyond loopback. The package spec (`e2e/package.spec.ts`) starts a copy
+# of the app's package, which the recipe lays out from the same build, and is skipped under Tauri.
 #
 # That app names no account service for worlds, so its pages ask for no world ticket: a world of
 # the spec would raise its account gate otherwise, and its module would ask an account service
