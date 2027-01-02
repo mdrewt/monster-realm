@@ -135,9 +135,9 @@ reads").
 
 Not measured again, so each keeps the version it was measured on: the query sharing and pruning
 "World rows are subscribed by zone" rests on, the local-play budgets of `docs/local-play.md` §6,
-the host's key-set refresh interval (`docs/runbooks/account-service.md`), and, of the token rows of
-the route table, those `evals/account-e2e.eval.mjs` does not send on every `just ci`: the MCP tools
-and `/schema`, and the tokens that name no account.
+the host's key-set refresh interval (`docs/runbooks/account-service.md`), and, in the token rows of
+the route table, the MCP tools and `/schema` with an account token and every route but the WebSocket
+with a token from an unlisted issuer (`docs/local-play.md` §3).
 
 ## The vendor's unit-test harness
 

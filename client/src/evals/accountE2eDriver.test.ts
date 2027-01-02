@@ -658,6 +658,7 @@ describe('checkAudienceRefusals', () => {
 
   it.each<[string, { status: number; body: string } | undefined]>([
     ['status 403 with a row', { status: 403, body: sqlBody([[1]]) }],
+    ['status 201 with a row', { status: 201, body: sqlBody([[1]]) }],
     ['status 200 with no row', { status: 200, body: sqlBody([]) }],
     ['status 200 with a body that is not JSON', { status: 200, body: 'not json' }],
     ['status 200 with a null body', { status: 200, body: 'null' }],
@@ -697,6 +698,7 @@ describe('checkAudienceRefusals', () => {
       { account: 1, player: 1 },
       [ACCOUNT, PLAYER],
     ],
+    ['the same account count as text', COUNTS, { account: '2', player: 0 }, [ACCOUNT]],
     ['missing count records', undefined, undefined, [ACCOUNT, PLAYER]],
   ])('fails on %s rb-191.1', (_label, before, after, want) => {
     failedClauses({ ...GOOD, before, after }, want);

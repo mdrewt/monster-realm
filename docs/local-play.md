@@ -3162,9 +3162,9 @@ and its refusal still ends the request. The probe script is not in the repositor
 of the listed issuer, minted for another audience, is answered 403 `unrecognized audience` by
 `POST …/call/join_game` and by `POST …/sql` with a query on a public table, and the database holds
 no more `account` or `player` rows afterwards. The entitled token with the listed audience is
-answered 200, with rows, to the same query. A wrong-audience token's WebSocket is refused too. The
-other cells of the first table stand as measured on 2.11.0: the MCP tools and `GET …/schema` with
-these tokens, and the two rows for a token that names no account.
+answered 200, with rows, to the same query. A wrong-audience token's WebSocket is refused too. Of
+the first table, these cells stand as measured on 2.11.0: the MCP tools and `GET …/schema` with the
+two account tokens, and every route but the WebSocket with a token from an unlisted issuer.
 
 ### What identifies a player between launches
 

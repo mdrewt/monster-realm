@@ -2870,18 +2870,39 @@ function requireArtefactProfile(repoRoot, wasmPath, label, want) {
   return section;
 }
 
+// Sends the two tokens, alike but for subject and audience, to database `db`: the one of
+// another audience to the call and sql routes, with the row counts read around both, then the
+// listed one to the sql route with the same query. Throws the failed verdict. Returns the
+// audience token of the pass detail.
+async function requireAudienceRefusals({ cliConfig, dbUrl, db, wrongAudience, listedAudience }) {
+  const query = 'SELECT * FROM module_info';
+  const counts = async () => ({
+    account: await sqlCountIn(cliConfig, dbUrl, db, 'account'),
+    player: await sqlCountIn(cliConfig, dbUrl, db, 'player'),
+  });
+  const before = await counts();
+  const call = await callJoinGame(dbUrl, db, wrongAudience);
+  const sql = await querySql(dbUrl, db, wrongAudience, query);
+  const after = await counts();
+  const control = await querySql(dbUrl, db, listedAudience, query);
+  const expectedError = ERR_UNRECOGNIZED_AUDIENCE_E2E;
+  const verdict = checkAudienceRefusals({ expectedError, call, sql, control, before, after });
+  if (!verdict.ok) throw new Error(verdict.reason);
+  return 'HTTP-AUDIENCE-VERIFIED(' + verdict.detail + ')';
+}
+
 // The enforcing side, on the same host before the driver starts: a dev-enforcing
 // build of the patched copy refuses an anonymous caller, a stub token without the
 // claim and one naming another entitlement, and admits the entitled stub token,
 // while an entitled token minted for another audience is refused at connect on the
-// call and sql routes; then the official artefact `just release-module official` builds is read back,
-// hashed and published, and refuses the anonymous and the entitled stub token
-// alike; then a build of the patched copy that names no cargo feature carries
-// the `default` profile (enforcing, no dev reducers, no login issuer) and, on a
-// database of its own, refuses the anonymous and the entitled stub token at the
-// join and refuses the anonymous caller's unbind because it names no account
-// service. Returns the ownership tokens the pass detail begins with, then the
-// no-feature token, then the audience token.
+// call and sql routes; then the official artefact `just release-module official`
+// builds is read back, hashed and published, and refuses the anonymous and the
+// entitled stub token alike; then a build of the patched copy that names no cargo
+// feature carries the `default` profile (enforcing, no dev reducers, no login
+// issuer) and, on a database of its own, refuses the anonymous and the entitled
+// stub token at the join and refuses the anonymous caller's unbind because it names
+// no account service. Returns the ownership tokens the pass detail begins with, then
+// the no-feature token, then the audience token.
 async function runOwnershipPhase({ repoRoot, tmp, targetDir, wasm, dbUrl, stub, cliConfig }) {
   // a. The dev-enforcing build overwrites the wasm the first publish used.
   const enforcingBuild = run(
@@ -2956,18 +2977,15 @@ async function runOwnershipPhase({ repoRoot, tmp, targetDir, wasm, dbUrl, stub, 
   enforcing.anon = await callJoinGame(dbUrl, ENFORCING_DB_NAME, anon);
   enforcing.noClaim = await callJoinGame(dbUrl, ENFORCING_DB_NAME, noClaim);
   enforcing.otherClaim = await callJoinGame(dbUrl, ENFORCING_DB_NAME, otherClaim);
-  // The wrong-audience requests come before `countsBefore`, whose zero handles and
-  // monsters cover them too: a `player` row is deleted at disconnect, those two stay.
-  const publicQuery = 'SELECT * FROM module_info';
-  const accountAndPlayer = async () => ({
-    account: await sqlCountIn(cliConfig, dbUrl, ENFORCING_DB_NAME, 'account'),
-    player: await sqlCountIn(cliConfig, dbUrl, ENFORCING_DB_NAME, 'player'),
+  // Before `countsBefore`, whose zero handles and monsters cover these requests too:
+  // a `player` row is deleted at disconnect, those two stay.
+  const audienceToken = await requireAudienceRefusals({
+    cliConfig,
+    dbUrl,
+    db: ENFORCING_DB_NAME,
+    wrongAudience,
+    listedAudience: entitled,
   });
-  const audience = { expectedError: ERR_UNRECOGNIZED_AUDIENCE_E2E };
-  audience.before = await accountAndPlayer();
-  audience.call = await callJoinGame(dbUrl, ENFORCING_DB_NAME, wrongAudience);
-  audience.sql = await querySql(dbUrl, ENFORCING_DB_NAME, wrongAudience, publicQuery);
-  audience.after = await accountAndPlayer();
   enforcing.countsBefore = {
     monster: await sqlCountIn(cliConfig, dbUrl, ENFORCING_DB_NAME, 'monster'),
     player_handle: await sqlCountIn(cliConfig, dbUrl, ENFORCING_DB_NAME, 'player_handle'),
@@ -2977,10 +2995,6 @@ async function runOwnershipPhase({ repoRoot, tmp, targetDir, wasm, dbUrl, stub, 
     monster: await sqlCountIn(cliConfig, dbUrl, ENFORCING_DB_NAME, 'monster'),
     player_handle: await sqlCountIn(cliConfig, dbUrl, ENFORCING_DB_NAME, 'player_handle'),
   };
-  audience.control = await querySql(dbUrl, ENFORCING_DB_NAME, entitled, publicQuery);
-  const audienceVerdict = checkAudienceRefusals(audience);
-  if (!audienceVerdict.ok) throw new Error(audienceVerdict.reason);
-  const audienceToken = 'HTTP-AUDIENCE-VERIFIED(' + audienceVerdict.detail + ')';
 
   // e. The official artefact, through the recipe that ships modules.
   const justfile = path.join(repoRoot, 'justfile');
