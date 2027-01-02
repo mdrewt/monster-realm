@@ -2,12 +2,16 @@
 // are taken structurally, so these run against fakes.
 
 import { isOwnUrl } from './origin';
+import type { SettingsTexts } from './settings';
 
 /** The process argument that carries the shell document to the game window's preload. */
 export const SHELL_DOC_ARG = '--mr-shell-doc=';
 /** The process argument a window's preload finds when the window was created while Steam's
  *  overlay was open (./overlaySignal); a window created while it was closed has none. */
 export const OVERLAY_OPEN_ARG = '--mr-overlay-open';
+
+/** The process argument that carries the player's settings to the game window's preload. */
+export const SETTINGS_ARG = '--mr-settings=';
 
 type WindowOptions = { webPreferences: Record<string, unknown> } & Record<string, unknown>;
 
@@ -39,17 +43,22 @@ function windowOptions(
  *  (percent-encoded, so no character of an address is read as a switch or splits the argument).
  *  `partition` names the session the window's page runs in when it is not the default one: a
  *  pinned world's (./tlsPin). `overlayOpen` is Steam's overlay at this moment: its argument
- *  follows the document's when it is open. */
+ *  follows the document's when it is open. `settings` is what the shell keeps of the player's
+ *  (./settings), encoded as the document is; with none kept there is no argument for it. */
 export function gameWindowOptions(
   preload: string,
   documentJson: string,
   partition?: string,
   overlayOpen = false,
+  settings: SettingsTexts = {},
 ): WindowOptions {
   return windowOptions(preload, 'Monster Realm', {
     additionalArguments: [
       SHELL_DOC_ARG + encodeURIComponent(documentJson),
       ...(overlayOpen ? [OVERLAY_OPEN_ARG] : []),
+      ...(Object.keys(settings).length === 0
+        ? []
+        : [SETTINGS_ARG + encodeURIComponent(JSON.stringify(settings))]),
     ],
     ...(partition === undefined ? {} : { partition }),
   });

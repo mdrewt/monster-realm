@@ -13,7 +13,7 @@
 // by: the page is handed the ticket and never the token.
 
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import {
@@ -21,6 +21,7 @@ import {
   BrowserWindow,
   clipboard,
   dialog,
+  type IpcMainEvent,
   type IpcMainInvokeEvent,
   ipcMain,
   Menu,
@@ -60,6 +61,7 @@ import {
   OPEN_EXTERNAL_CHANNEL,
   OPEN_WORLD_CHANNEL,
   OVERLAY_CHANNEL,
+  PLAYER_SETTINGS_CHANNEL,
   SAVE_FILE_CHANNEL,
   SHOW_KEYBOARD_CHANNEL,
   WORLD_TICKET_CHANNEL,
@@ -87,6 +89,7 @@ import {
   parseWorld,
   takeWorld,
   textOf,
+  writeWholeSync,
 } from './host';
 import { type Endpoint, gameOrigin, type HostGate, startGate } from './hostGate';
 import {
@@ -99,6 +102,7 @@ import {
 import { APP_HOST } from './origin';
 import { createOverlaySignal } from './overlaySignal';
 import { isTokenShaped, nodeConnect, openOwnerSession } from './publish';
+import { createPlayerSettings } from './settings';
 import { initSteam, type SteamBinding, type SteamClient, steamTickets } from './steam';
 import { showKeyboardHandler } from './steamKeyboard';
 import {
@@ -205,6 +209,8 @@ const GAME_STORAGE_LIMIT_MS = 30_000;
 /** How long a quit waits for the hosted world's host to stop. A host that outlives it keeps its
  *  record, and the next start stops it. */
 const QUIT_STOP_MS = 12_000;
+/** How long that quit waits for the world's page to go by itself. */
+const QUIT_PAGE_MS = 1_000;
 /** How long a ticket for a world this shell hosts waits for that world to be told its name. */
 const NAMING_LIMIT_MS = 10_000;
 
@@ -255,6 +261,14 @@ let playing:
 const hasher = passwordHasher();
 /** Whether Steam's overlay is open, for every window: Steam's callback reports to it. */
 const overlay = createOverlaySignal();
+const settingsPath = (): string => join(app.getPath('userData'), 'player-settings.json');
+/** The player's settings every game page is given, whatever session it runs in. */
+const playerSettings = createPlayerSettings({
+  read: () => textOf(settingsPath()),
+  write: (text) => writeWholeSync(settingsPath(), text),
+  forget: () => rmSync(settingsPath(), { force: true }),
+  log: (line) => console.error(line),
+});
 let quitting = false;
 /** The scheme of the window being constructed, for the hardening its contents get at creation. */
 let creating: string | undefined;
@@ -415,6 +429,7 @@ function openGame(opened: OpenedAddress, keepLauncher = false): BrowserWindow {
         opened.documentJson,
         opened.pin === undefined ? undefined : pinPartition(opened.pin),
         overlay.open(),
+        playerSettings.kept(),
       ),
       process.env,
     ),
@@ -560,11 +575,12 @@ function openHosted(dir: string, options: HostedOptions): Promise<void> {
   }, options.limitMs);
   void opening.ended.then(() => {
     if (hosted === opening) hosted = undefined;
-    if (win === undefined || win.isDestroyed()) return;
+    // A quit closes the window itself, so that its page still hands over the player's settings.
+    if (quitting || win === undefined || win.isDestroyed()) return;
     // The host stopped under its open page, which now has nothing to reach. Destroyed, not
     // closed: a page still loading must not go on to close the launcher that says why.
     win.destroy();
-    if (!quitting) tellPlayer('this world has closed', 'its host stopped; open the world again');
+    tellPlayer('this world has closed', 'its host stopped; open the world again');
   });
   return opening.opened
     .then((opened) => {
@@ -985,7 +1001,8 @@ function gameBridge(
   account: AccountSession | undefined,
   showKeyboard: ReturnType<typeof showKeyboardHandler>,
 ): void {
-  const fromGame = (event: IpcMainInvokeEvent): boolean => senderIs(event, gameWindow, GAME);
+  const fromGame = (event: IpcMainEvent | IpcMainInvokeEvent): boolean =>
+    senderIs(event, gameWindow, GAME);
   const openExternal = openExternalHandler({
     open: (url) => {
       shell.openExternal(url).catch(() => undefined);
@@ -1040,6 +1057,9 @@ function gameBridge(
     SHOW_KEYBOARD_CHANNEL,
     (event, x: unknown, y: unknown, width: unknown, height: unknown) =>
       showKeyboard(fromGame(event), () => pageScale(gameWindow), x, y, width, height),
+  );
+  ipcMain.on(PLAYER_SETTINGS_CHANNEL, (event, controls: unknown, display: unknown) =>
+    playerSettings.take(fromGame(event), controls, display),
   );
 }
 
@@ -1168,9 +1188,19 @@ function main(): void {
     const limit = new Promise<void>((done) => {
       setTimeout(done, QUIT_STOP_MS);
     });
-    void Promise.race([Promise.all([hosted?.close(), worlds.idle()]), limit]).then(() => {
+    const page = gameWindow;
+    const pageGone = new Promise<void>((done) => {
+      if (page === undefined) return done();
+      page.once('closed', done);
+      // A page that hangs does not go by itself.
+      setTimeout(done, QUIT_PAGE_MS);
+      page.close();
+    });
+    const over = Promise.all([hosted?.close(), worlds.idle(), pageGone]);
+    void Promise.race([over, limit]).then(() => {
       stopped = true;
       hosted = undefined;
+      gameWindow?.destroy();
       app.quit();
     });
   });

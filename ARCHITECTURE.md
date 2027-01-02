@@ -2437,8 +2437,10 @@ server checks its own, wider range.
 
 Every input resolves through the binding table to the virtual buttons; the tables persist in
 `localStorage['mr.controls']` (versioned), and `PROTECTED_BUTTONS` (`input/bindings.ts`) always keep
-a key. `SCREEN_POLICY` is a total record per frame: its owner, battle behaviour and battle safety.
-The client closes a server-owned frame only by sending its reducer (`dismissDialogue` for the
+a key. The Electron app carries that record and the text size (`localStorage['mr.display']`) from one
+world's page to the next through its `player-settings.json` (`desktop/electron/src/settings.ts`), since
+a pinned world's page has a storage of its own. `SCREEN_POLICY` is a total record per frame: its
+owner, battle behaviour and battle safety. The client closes a server-owned frame only by sending its reducer (`dismissDialogue` for the
 dialogue). Every frame is a class-styled `.mr-frame` inside `#game-screen`, and menus are D-pad
 lists, grids and tabs (`ui/nav.ts`). `main.ts` routes Escape alone in the capture phase, so a view's
 `stopPropagation` cannot trap it; every other key keeps the bubble phase, where text-entry views

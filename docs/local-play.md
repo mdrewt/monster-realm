@@ -1566,8 +1566,8 @@ the same way, and a WebSocket that fails for another reason causes one such chec
 away is not a refusal. A world with no fingerprint runs in the default session, under Chromium's own
 certificate check.
 
-- A pinned partition has its own cache and `localStorage`, so settings kept in page storage do not
-  follow a player from an unpinned world into a pinned one.
+- A pinned partition has its own cache and `localStorage`. The shell carries the key and pad tables and
+  the text size between partitions (`settings.ts`); whatever else a page stores stays in its own.
 - A pinned partition refuses every TLS host that does not show the pinned key, so a page in it can
   reach no other `https:` origin.
 

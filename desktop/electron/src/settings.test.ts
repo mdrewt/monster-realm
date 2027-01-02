@@ -36,15 +36,23 @@ function saved(save: (storage: StorageLike) => boolean): string {
   return text;
 }
 
-/** The client's record with A on the key `code` and, on a pad, on the button `index`. */
+/** The text the client writes for the tables it reads in `record`. */
+const rewritten = (record: Record<string, unknown>): string =>
+  saved((storage) => saveBindings(storage, parseBindings(record), parsePadBindings(record.pad)));
+
+/** The client's record with A on the key `code` and, on a pad, on the button `index`. Only A is
+ *  stored, and the client puts stored rows before defaulted ones, so A is the first row. */
+const aFirstText = (code: string, index: number): string =>
+  rewritten({
+    v: 1,
+    buttons: { A: [code] },
+    accels: {},
+    pad: { buttons: { A: [index] }, accels: {} },
+  });
+
+/** The same tables with every row stored: a text the client reads and writes back unchanged. */
 const controlsText = (code: string, index: number): string =>
-  saved((storage) =>
-    saveBindings(
-      storage,
-      parseBindings({ v: 1, buttons: { A: [code] }, accels: {} }),
-      parsePadBindings({ buttons: { A: [index] }, accels: {} }),
-    ),
-  );
+  rewritten(JSON.parse(aFirstText(code, index)) as Record<string, unknown>);
 const displayText = (step: TextStep): string => saved((storage) => saveTextStep(storage, step));
 
 const CONTROLS = controlsText('KeyZ', 10);
@@ -122,6 +130,17 @@ describe('what the shell keeps', () => {
     settings.take(true, CONTROLS, null);
     start().take(true, CONTROLS, DISPLAY);
     expect(writes).toEqual([fileOf(CONTROLS, DISPLAY)]);
+  });
+
+  it('a record with its rows in another order is kept as the same tables, written once [rb-196.2]', () => {
+    const aFirst = aFirstText('KeyZ', 10);
+    expect(aFirst).not.toBe(CONTROLS);
+    const { writes, start } = shell();
+    const settings = start();
+    settings.take(true, aFirst, null);
+    settings.take(true, aFirst, null);
+    expect(JSON.parse(settings.kept().controls ?? '')).toEqual(JSON.parse(aFirst));
+    expect(writes).toEqual([`{"controls":${CONTROLS}}`]);
   });
 
   it('a controls record with no pad table is kept with the pad defaults [rb-196.2]', () => {

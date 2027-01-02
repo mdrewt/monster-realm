@@ -3,7 +3,8 @@
 // `ipcRenderer` and nothing of Node; neither object crosses to the page, only the document's
 // plain data and the bridge's functions. One function it answers itself: `overlayOpen`, from the
 // window's arguments and the main process's messages. Of what a page hands `showKeyboard`, four
-// finite numbers and nothing else go to the main process.
+// finite numbers and nothing else go to the main process. It also carries the player's settings
+// (./settings) into the page's storage before the client reads them, and hands the page's back.
 
 import { contextBridge, ipcRenderer } from 'electron';
 import { SHELL_CONFIG_GLOBAL } from '../../../client/src/net/shellDocument';
@@ -15,20 +16,30 @@ import {
   ACCOUNT_TOKEN_CHANNEL,
   OPEN_EXTERNAL_CHANNEL,
   OVERLAY_CHANNEL,
+  PLAYER_SETTINGS_CHANNEL,
   SAVE_FILE_CHANNEL,
   SHOW_KEYBOARD_CHANNEL,
   WORLD_TICKET_CHANNEL,
 } from './channels';
-import { OVERLAY_OPEN_ARG, SHELL_DOC_ARG } from './windows';
+import { carrySettings, type SettingsTexts } from './settings';
+import { OVERLAY_OPEN_ARG, SETTINGS_ARG, SHELL_DOC_ARG } from './windows';
 
 /** Whether this build names an account service for worlds (../build.mjs writes it in). */
 declare const __MR_WORLD_TICKETS__: boolean;
 
-const argument = process.argv.filter((arg) => arg.startsWith(SHELL_DOC_ARG)).at(-1);
-if (argument !== undefined) {
-  const document: unknown = JSON.parse(decodeURIComponent(argument.slice(SHELL_DOC_ARG.length)));
-  contextBridge.exposeInMainWorld(SHELL_CONFIG_GLOBAL, document);
+/** How often a page's settings are looked at for a change to hand over. */
+const SETTINGS_LOOK_MS = 1_000;
+
+/** The JSON value the main process passed under `name`, or `undefined`. */
+function passed(name: string): unknown {
+  const argument = process.argv.filter((arg) => arg.startsWith(name)).at(-1);
+  return argument === undefined
+    ? undefined
+    : JSON.parse(decodeURIComponent(argument.slice(name.length)));
 }
+
+const document = passed(SHELL_DOC_ARG);
+if (document !== undefined) contextBridge.exposeInMainWorld(SHELL_CONFIG_GLOBAL, document);
 
 const keyboard = keyboardRequests((x, y, width, height) =>
   ipcRenderer.invoke(SHOW_KEYBOARD_CHANNEL, x, y, width, height),
@@ -52,3 +63,18 @@ const bridge: ShellBridge = {
   showKeyboard: keyboard.show,
 };
 contextBridge.exposeInMainWorld(SHELL_HOST_GLOBAL, bridge);
+
+const handOver = carrySettings({
+  given: (passed(SETTINGS_ARG) ?? {}) as SettingsTexts,
+  local: () => window.localStorage,
+  session: () => window.sessionStorage,
+  hand: (controls, display) => ipcRenderer.send(PLAYER_SETTINGS_CHANNEL, controls, display),
+});
+// The one event a message still gets out of whether the window closes, the page closes it or the
+// page is loaded again: a page that calls `window.close()` may be gone before its `pagehide`. The
+// page's own scripts can dispatch the event too, and are not listened to.
+window.addEventListener('beforeunload', (event) => {
+  if (event.isTrusted) handOver();
+});
+// A window that is destroyed, or whose page crashes, sends nothing as it goes.
+setInterval(handOver, SETTINGS_LOOK_MS);

@@ -3205,17 +3205,36 @@ The default session, which every unpinned world uses, gets no check of the shell
 `node:crypto` (`worldCert.ts`), over an EC P-256 key that is never replaced, and both are kept in
 `<world>/tls/`, outside `data/`.
 
+Two records cross between the sessions and nothing else of a page's storage: the key and pad tables
+and the text size (`desktop/electron/src/settings.ts`). The game preload puts the shell's kept ones in
+the page's storage before the client runs, once for each window, and hands the page's back when they
+change; the main process takes them from the game window alone, keeps what the client's own parsers
+answer, written again, in `player-settings.json`, and a kept record wins over the page's own.
+
 **Why.** Chromium keeps a session's verdict on a certificate for the session's life, and setting
 another check does not clear it, so one session can hold one pin. Binding the key and nothing else
 is what lets the shell refuse a certificate an authority would accept. Node cannot issue a
 certificate by itself, and a dependency that does would be more code holding the world's private
-key, for about 50 lines of DER. A key outside `data/` keeps the upgrade copy free of it.
+key, for about 50 lines of DER. A key outside `data/` keeps the upgrade copy free of it. A player's
+hands and eyes are the same in every world, and the partition is there for the certificate's verdict,
+so the two records that describe them follow the player; a reconnect token, an address or a notice
+belongs to one world.
+
+**Accepted.** Where two sessions held different tables before the shell kept any, the first world
+opened decides. A change is looked for every second and when the page goes, so one made in the last
+second before a window is destroyed (its host died, its server showed another certificate) or its
+page crashes is lost to the kept record. A key's name is any short run of letters and digits, as the
+client's parser has it, so a script running in the game page could spell data into a table. What
+keeps one out is the shell's own bundle and the page's policy; a list of the keys that exist would
+still let their order spell it, and would drop the remap of a player whose key it missed.
 
 **Rules out.** One shared session whose check is swapped; a pin compared by prefix, in another
 encoding or as an empty value; reading the certificate's name or issuer; a new key when the
 certificate is damaged or missing (it is written again over the same key, with the same
 fingerprint) or when the key cannot be used; the key in the data directory or its copy; a pin in
 the Tauri app, whose webview cannot enforce one (it refuses the address instead).
+A storage port or a verb on the shell bridge for the settings (the page would be handed a write into
+the shell); carrying any other key of the page's storage, or the text a page sent as it was sent.
 
 ## The game page's policy allows `'unsafe-eval'`, and names the world's server over `ws` and `http`
 
