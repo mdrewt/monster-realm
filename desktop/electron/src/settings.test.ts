@@ -196,6 +196,7 @@ describe('what the shell refuses', () => {
     ['a text that is not JSON', 'xlarge'],
     ['an array', `[${OTHER_DISPLAY}]`],
     ['another version', '{"v":2,"textStep":"xlarge"}'],
+    ['another version of the default step', '{"v":2,"textStep":"normal"}'],
     ['an unknown step', '{"v":1,"textStep":"huge"}'],
     ['no step', '{"v":1}'],
     ['a record only in __proto__', `{"__proto__":${OTHER_DISPLAY}}`],
@@ -270,6 +271,74 @@ describe('the file of the shell', () => {
     settings.take(true, CONTROLS, DISPLAY);
     disk.full = false;
     settings.take(true, CONTROLS, DISPLAY);
+    expect(disk.text).toBe(fileOf(CONTROLS, DISPLAY));
+  });
+
+  it('records saved before a failed write are written when they are taken again [rb-196.6]', () => {
+    const { disk, start } = shell();
+    const settings = start();
+    settings.take(true, CONTROLS, DISPLAY);
+    disk.full = true;
+    settings.take(true, OTHER_CONTROLS, OTHER_DISPLAY);
+    disk.full = false;
+    settings.take(true, CONTROLS, DISPLAY);
+    expect(disk.text).toBe(fileOf(CONTROLS, DISPLAY));
+  });
+
+  it('a retry after a failed write saves the newest records for the next start [rb-196.6]', () => {
+    const { disk, start } = shell(fileOf(CONTROLS, DISPLAY));
+    const settings = start();
+    disk.full = true;
+    settings.take(true, OTHER_CONTROLS, null);
+    settings.take(true, null, OTHER_DISPLAY);
+    disk.full = false;
+    settings.retry();
+    expect(disk.text).toBe(fileOf(OTHER_CONTROLS, OTHER_DISPLAY));
+    expect(start().kept()).toEqual({ controls: OTHER_CONTROLS, display: OTHER_DISPLAY });
+  });
+
+  it.each<[string, string | undefined]>([
+    ['missing', undefined],
+    ['whole', fileOf(CONTROLS, DISPLAY)],
+    ['partly damaged', fileOf('{"v":2}', DISPLAY)],
+  ])('a retry with no failed write leaves a file that is %s alone [rb-196.6]', (_name, text) => {
+    const { disk, writes, forget, start } = shell(text);
+    start().retry();
+    expect(writes).toEqual([]);
+    expect(forget).not.toHaveBeenCalled();
+    expect(disk.text).toBe(text);
+  });
+
+  it('a retry after records were written writes nothing [rb-196.6]', () => {
+    const { writes, start } = shell();
+    const settings = start();
+    settings.take(true, CONTROLS, DISPLAY);
+    settings.retry();
+    expect(writes).toEqual([fileOf(CONTROLS, DISPLAY)]);
+  });
+
+  it('a retry after one that succeeded writes nothing [rb-196.6]', () => {
+    const { disk, writes, start } = shell();
+    const settings = start();
+    disk.full = true;
+    settings.take(true, CONTROLS, DISPLAY);
+    disk.full = false;
+    settings.retry();
+    expect(writes).toHaveLength(2);
+    settings.retry();
+    expect(writes).toHaveLength(2);
+  });
+
+  it('a retry that fails again does not throw and can be retried [rb-196.6]', () => {
+    const { disk, writes, start } = shell();
+    const settings = start();
+    disk.full = true;
+    settings.take(true, CONTROLS, DISPLAY);
+    expect(() => settings.retry()).not.toThrow();
+    expect(writes).toHaveLength(2);
+    expect(settings.kept()).toEqual(HELD);
+    disk.full = false;
+    settings.retry();
     expect(disk.text).toBe(fileOf(CONTROLS, DISPLAY));
   });
 

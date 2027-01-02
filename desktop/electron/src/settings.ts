@@ -98,6 +98,8 @@ export interface PlayerSettings {
   /** Keep the records a page handed over. One that is no record the client knows leaves the kept
    *  one of its kind, and a caller that is not `trusted` leaves both. */
   take(trusted: boolean, controls: unknown, display: unknown): void;
+  /** Write the kept records again when the last write of them failed. */
+  retry(): void;
 }
 
 /** The records the shell keeps, in one file, read here once. */
@@ -113,6 +115,25 @@ export function createPlayerSettings(deps: {
   let saved = deps.read();
   const file = parsed(saved);
   let kept = withKinds(controlsText(own(file, 'controls')), displayText(own(file, 'display')));
+  let failed = false;
+  const write = (text: string): void => {
+    try {
+      deps.write(text);
+      saved = text;
+      failed = false;
+    } catch (error) {
+      saved = undefined;
+      failed = true;
+      const why = error instanceof Error ? error.message : String(error);
+      deps.log(`the player's settings were not saved: ${why}`);
+      try {
+        // A record left in the file would win over a page's newer one at the next start.
+        deps.forget();
+      } catch {
+        // Whatever keeps the file from being written may keep it from being removed.
+      }
+    }
+  };
   return {
     kept: () => kept,
     take: (trusted, controls, display) => {
@@ -124,21 +145,10 @@ export function createPlayerSettings(deps: {
       if (newControls === undefined && newDisplay === undefined) return;
       kept = withKinds(newControls ?? kept.controls, newDisplay ?? kept.display);
       const text = fileText(kept);
-      if (text === saved) return;
-      try {
-        deps.write(text);
-        saved = text;
-      } catch (error) {
-        saved = undefined;
-        const why = error instanceof Error ? error.message : String(error);
-        deps.log(`the player's settings were not saved: ${why}`);
-        try {
-          // A record left in the file would win over a page's newer one at the next start.
-          deps.forget();
-        } catch {
-          // Whatever keeps the file from being written may keep it from being removed.
-        }
-      }
+      if (text !== saved) write(text);
+    },
+    retry: () => {
+      if (failed) write(fileText(kept));
     },
   };
 }

@@ -1168,8 +1168,16 @@ test.describe("the player's settings", () => {
         'the app hosts the open world',
       ).toMatch(/^world-[0-9a-f]{16}$/);
       await expectTextStep(game, 'normal', 'hosted');
-      // Nothing between the change and the quit: the page has no time to hand it over by itself.
-      await store(game, { [DISPLAY_STORAGE_KEY]: displayRecord('xlarge') });
+      // The page and its preload share one sequence of timer ids. With every timer cleared in the
+      // turn of the change, only the page's going can hand the change over.
+      await game.evaluate(
+        ({ key, value }) => {
+          const last = window.setTimeout(() => {}, 0);
+          for (let id = 1; id <= last; id += 1) window.clearInterval(id);
+          localStorage.setItem(key, value);
+        },
+        { key: DISPLAY_STORAGE_KEY, value: displayRecord('xlarge') },
+      );
       const { forced } = await quitApp(hosting);
       expect(forced, 'the app had to be ended by force').toBe(false);
     } finally {

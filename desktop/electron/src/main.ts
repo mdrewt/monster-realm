@@ -444,6 +444,7 @@ function openGame(opened: OpenedAddress, keepLauncher = false): BrowserWindow {
       world = undefined;
       naming = undefined;
     }
+    playerSettings.retry();
     if (!quitting) openLauncher();
   });
   // A page whose process died cannot be played or closed from inside: close its window.
