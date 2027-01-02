@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
 // The launcher's world list: every world the shell lists with its last-played time, keyboard
-// movement and activation, one request at a time, and removal of exactly the world asked for.
+// movement and activation, one request at a time, and removal of exactly the world asked for once
+// the player has confirmed it in the page.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { OpenWorldResult, WorldSummary, WorldsBridge } from './bridge';
+import { createFrames, topFrame } from './frames';
 import { mountWorldList } from './worldList';
 
 const DOT = String.fromCharCode(0x00b7);
@@ -30,6 +32,9 @@ const BROKEN: WorldSummary = {
 const NEW_ID = '00000000000000d4';
 
 const formatTime = (ms: number): string => `time(${ms})`;
+
+/** One for the file, as a page has one: its listeners stay on the window. */
+const frames = createFrames(document);
 
 interface Held<T> {
   readonly promise: Promise<T>;
@@ -95,6 +100,7 @@ function mount(options: MountOptions = {}) {
     worlds,
     close,
     formatTime,
+    frames,
     ...(options.friends === undefined ? {} : { friends: options.friends }),
   });
   return { root, mounted, listing, list, open, create, remove, close };
@@ -150,7 +156,12 @@ function expectNothingAsked(page: Page): void {
   expect(page.remove).not.toHaveBeenCalled();
 }
 
-/** Ask for one of the three actions the way a player does. */
+/** Choose `action` in the open question; nothing when none is open. */
+function answer(action: 'cancel-delete' | 'confirm-delete'): void {
+  topFrame(document)?.querySelector<HTMLButtonElement>(`button[data-action="${action}"]`)?.click();
+}
+
+/** Ask for one of the three actions the way a player does, confirming a removal. */
 function ask(page: Page, what: 'open' | 'create' | 'remove'): void {
   if (what === 'open') {
     worldButton(page.root, FERN.id).click();
@@ -159,6 +170,7 @@ function ask(page: Page, what: 'open' | 'create' | 'remove'): void {
     createButton(page.root).click();
   } else {
     deleteButton(page.root, FERN.id).click();
+    answer('confirm-delete');
   }
 }
 
@@ -174,7 +186,9 @@ function outside(tag: 'input' | 'button', value = ''): HTMLElement {
   return control;
 }
 
-afterEach(() => {
+afterEach(async () => {
+  answer('cancel-delete');
+  await settle();
   (document.activeElement as HTMLElement | null)?.blur();
   document.body.replaceChildren();
   vi.restoreAllMocks();
@@ -511,6 +525,7 @@ describe('world list: deleting', () => {
     const page = await shown();
     worldButton(page.root, MOSS.id).focus();
     press('Delete');
+    answer('confirm-delete');
     await settle();
     expect(page.remove.mock.calls).toEqual([[MOSS.id]]);
     expect(page.open).not.toHaveBeenCalled();
@@ -520,6 +535,7 @@ describe('world list: deleting', () => {
     const page = await shown();
     deleteButton(page.root, MOSS.id).focus();
     expect(press('Enter').defaultPrevented).toBe(true);
+    answer('confirm-delete');
     await settle();
     expect(page.remove.mock.calls).toEqual([[MOSS.id]]);
     expect(page.open).not.toHaveBeenCalled();
@@ -528,6 +544,7 @@ describe('world list: deleting', () => {
   it('[lpw-13.6] a click on a delete button asks for that removal once and opens nothing', async () => {
     const page = await shown();
     deleteButton(page.root, MOSS.id).click();
+    answer('confirm-delete');
     await settle();
     expect(page.remove.mock.calls).toEqual([[MOSS.id]]);
     expect(page.open).not.toHaveBeenCalled();
@@ -538,14 +555,14 @@ describe('world list: deleting', () => {
     nameField(page.root).focus();
     expect(press('Delete').defaultPrevented).toBe(false);
     await settle();
+    expect(topFrame(document)).toBeNull();
     expectNothingAsked(page);
   });
 
   it('[lpw-13.6] a cancelled removal keeps the row and shows the reason', async () => {
-    const page = await shown({
-      remove: () => Promise.resolve({ ok: false, reason: 'cancelled' }),
-    });
+    const page = await shown();
     deleteButton(page.root, MOSS.id).click();
+    answer('cancel-delete');
     await settle();
     expect(shownIds(page.root)).toEqual([FERN.id, MOSS.id]);
     expect(status(page.root).textContent).toBe('cancelled');
@@ -554,10 +571,134 @@ describe('world list: deleting', () => {
   it('[lpw-13.6] a removed world leaves the list and the other world stays', async () => {
     const page = await shown();
     deleteButton(page.root, FERN.id).click();
+    answer('confirm-delete');
     await settle();
     expect(shownIds(page.root)).toEqual([MOSS.id]);
     expect(deleteButton(page.root, FERN.id)).toBeNull();
     expect(status(page.root).textContent).toBe('');
+  });
+});
+
+describe('world list: the question before a removal', () => {
+  /** Each way to ask for a removal: the control it starts from, and the press. */
+  const WAYS = [
+    {
+      way: 'a click on Delete',
+      from: deleteButton,
+      go: () => (document.activeElement as HTMLElement).click(),
+    },
+    { way: 'Enter on Delete', from: deleteButton, go: () => press('Enter') },
+    { way: 'the Delete key on a world', from: worldButton, go: () => press('Delete') },
+  ] as const;
+
+  it.each(
+    WAYS,
+  )('$way asks about that world first, with the focus on Cancel [rb-198.1]', async (row) => {
+    const page = await shown();
+    row.from(page.root, MOSS.id).focus();
+    row.go();
+    await settle();
+    const question = topFrame(document)!;
+    expect(question.querySelector('h2')?.textContent).toContain(MOSS.name);
+    expect((document.activeElement as HTMLElement).dataset.action).toBe('cancel-delete');
+    expect(question.contains(document.activeElement)).toBe(true);
+    expectNothingAsked(page);
+  });
+
+  it.each([
+    { world: FERN, played: `It was last played ${formatTime(1_766_400_000_000)}.` },
+    { world: { ...FERN, lastPlayed: 0 }, played: `It was last played ${formatTime(0)}.` },
+    { world: MOSS, played: 'It has never been played.' },
+  ])('names the world, its id and what is lost: $played [rb-198.1]', async ({ world, played }) => {
+    const page = await shown({ worlds: [world] });
+    deleteButton(page.root, world.id).click();
+    const question = topFrame(document)!;
+    expect(question.querySelector('h2')?.textContent).toBe(`Delete the world "${world.name}"?`);
+    expect(question.querySelector('p')?.textContent).toBe(
+      `${played} Its saved game is removed from this computer and cannot be brought back. (World ${world.id})`,
+    );
+    expect(Array.from(question.querySelectorAll('button')).map((b) => b.textContent)).toEqual([
+      'Cancel',
+      'Delete',
+    ]);
+  });
+
+  it('confirming removes the world asked about after the list has changed [rb-198.2]', async () => {
+    const again = held<WorldSummary[]>();
+    const page = await shown({
+      worlds: [FERN, MOSS, BROKEN],
+      open: () => Promise.resolve({ ok: false, reason: 'not now (test)' }),
+    });
+    page.list.mockImplementationOnce(() => again.promise);
+    worldButton(page.root, FERN.id).click();
+    await settle();
+    deleteButton(page.root, MOSS.id).click();
+    again.resolve([MOSS, BROKEN, FERN]);
+    await settle();
+    expect(shownIds(page.root)).toEqual([MOSS.id, BROKEN.id, FERN.id]);
+    answer('confirm-delete');
+    await settle();
+    expect(page.remove.mock.calls).toEqual([[MOSS.id]]);
+  });
+
+  it.each(
+    WAYS.flatMap((row) => [
+      { ...row, end: 'Cancel', cancel: () => answer('cancel-delete') },
+      { ...row, end: 'Escape', cancel: () => press('Escape') },
+    ]),
+  )('$end after $way removes nothing and gives the focus back [rb-198.3]', async (row) => {
+    const page = await shown();
+    const origin = row.from(page.root, MOSS.id);
+    origin.focus();
+    row.go();
+    expect(topFrame(document)).not.toBeNull();
+    row.cancel();
+    await settle();
+    expect(topFrame(document)).toBeNull();
+    expectNothingAsked(page);
+    expect(page.close).not.toHaveBeenCalled();
+    expect(status(page.root).textContent).toBe('cancelled');
+    expect(document.activeElement).toBe(origin);
+  });
+
+  it.each(WAYS)('$way asks nothing while a call is pending [rb-198.4]', async (row) => {
+    const call = held<OpenWorldResult>();
+    const page = await shown({ open: () => call.promise });
+    ask(page, 'open');
+    await settle();
+    row.from(page.root, MOSS.id).focus();
+    row.go();
+    await settle();
+    expect(topFrame(document)).toBeNull();
+
+    call.resolve({ ok: true });
+    await settle();
+    expect(topFrame(document)).toBeNull();
+    row.from(page.root, MOSS.id).focus();
+    row.go();
+    expect(topFrame(document)).not.toBeNull();
+  });
+});
+
+describe('world list: when the first list is in', () => {
+  it('`listed` resolves once the worlds are shown and the first has the focus [rb-198.5]', async () => {
+    const first = held<WorldSummary[]>();
+    const { root, mounted } = mount({ list: () => first.promise });
+    let focusedThen: Element | null = null;
+    const listed = mounted.listed.then(() => {
+      focusedThen = document.activeElement;
+    });
+    await settle();
+    expect(focusedThen).toBeNull();
+    first.resolve([FERN, MOSS]);
+    await listed;
+    expect(focusedThen).toBe(worldButton(root, FERN.id));
+  });
+
+  it('`listed` resolves when the first list is refused [rb-198.5]', async () => {
+    const { root, mounted } = mount({ list: () => Promise.reject(new Error('ipc gone (test)')) });
+    await mounted.listed;
+    expect(status(root).textContent).toBe(SHELL_SILENT);
   });
 });
 
@@ -586,6 +727,7 @@ describe('world list: the focus after the list is read again', () => {
     deleteButton(page.root, MOSS.id).focus();
     page.listing.unshift(BROKEN);
     press('Enter');
+    answer('confirm-delete');
     await settle();
     expect(shownIds(page.root)).toEqual([BROKEN.id, FERN.id, MOSS.id]);
     expectFocusOn(deleteButton(page.root, MOSS.id));
@@ -598,6 +740,7 @@ describe('world list: the focus after the list is read again', () => {
     const page = await shown({ worlds: [FERN, MOSS, BROKEN] });
     target(page.root, MOSS.id).focus();
     press(key);
+    answer('confirm-delete');
     await settle();
     expect(shownIds(page.root)).toEqual([FERN.id, BROKEN.id]);
     expectFocusOn(worldButton(page.root, BROKEN.id));
@@ -607,6 +750,7 @@ describe('world list: the focus after the list is read again', () => {
     const page = await shown({ worlds: [FERN, MOSS, BROKEN] });
     worldButton(page.root, BROKEN.id).focus();
     press('Delete');
+    answer('confirm-delete');
     await settle();
     expect(shownIds(page.root)).toEqual([FERN.id, MOSS.id]);
     expectFocusOn(worldButton(page.root, MOSS.id));
@@ -616,6 +760,7 @@ describe('world list: the focus after the list is read again', () => {
     const page = await shown({ worlds: [FERN] });
     worldButton(page.root, FERN.id).focus();
     press('Delete');
+    answer('confirm-delete');
     await settle();
     expect(shownIds(page.root)).toEqual([]);
     expectFocusOn(nameField(page.root));
@@ -651,6 +796,8 @@ describe('world list: closing while a call is in progress', () => {
     const page = await shown(answering(what, () => gate.promise.then(answer)));
     expect(page.mounted.busy()).toBe(false);
     ask(page, what);
+    // A removal is called for once the question's answer has arrived.
+    if (what === 'remove') await settle();
     expect(page.mounted.busy()).toBe(true);
     await settle();
     expect(page.mounted.busy()).toBe(true);

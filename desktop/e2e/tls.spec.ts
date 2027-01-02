@@ -329,13 +329,6 @@ async function startApp(userDataDir: string): Promise<RunningApp> {
   main.stderr?.on('data', (chunk: unknown) => {
     text += String(chunk);
   });
-  // Answered at once: a box left open would keep the launcher under it from its keys.
-  await app.evaluate(({ dialog }) => {
-    dialog.showMessageBox = (async (..._args: unknown[]) => ({
-      response: 0,
-      checkboxChecked: false,
-    })) as typeof dialog.showMessageBox;
-  });
   return { app, main, stderr: () => text };
 }
 
@@ -442,7 +435,17 @@ async function expectPinRefused(running: RunningApp, times: number, label: strin
   await expectRefusalTold(running, times, label);
 }
 
-/** The app names the refusal for the `times`th time and the launcher is its one window. */
+/** The frames open in the launcher's page. */
+const messagesShown = (launcher: Page): Promise<{ title: string; text: string }[]> =>
+  launcher.evaluate(() =>
+    [...document.querySelectorAll('[data-frame]')].map((frame) => ({
+      title: frame.querySelector('h2')?.textContent ?? '',
+      text: frame.querySelector('p')?.textContent ?? '',
+    })),
+  );
+
+/** The app names the refusal for the `times`th time and the launcher is its one window. The
+ *  launcher shows that one refusal, which is closed here: nothing behind it takes a key. */
 async function expectRefusalTold(running: RunningApp, times: number, label: string): Promise<void> {
   await expect
     .poll(() => refusalsTold(running), {
@@ -450,7 +453,22 @@ async function expectRefusalTold(running: RunningApp, times: number, label: stri
       timeout: WINDOW_MS,
     })
     .toBe(times);
-  await launcherAlone(running, `${label}: refused`);
+  const launcher = await launcherAlone(running, `${label}: refused`);
+  await expect
+    .poll(() => messagesShown(launcher), {
+      message: `${label}: the launcher shows the refusal`,
+      timeout: WINDOW_MS,
+    })
+    .toEqual([{ title: 'This world could not be joined', text: rig().pinRefused }]);
+  await launcher
+    .locator('[data-frame] button[data-action="close-message"]')
+    .click({ timeout: REQUEST_MS });
+  await expect
+    .poll(() => messagesShown(launcher), {
+      message: `${label}: the refusal is closed`,
+      timeout: REQUEST_MS,
+    })
+    .toEqual([]);
 }
 
 interface FailedRequest {
@@ -654,7 +672,7 @@ test('[lpw-18.3] the same address with another fingerprint is refused by name an
   });
 });
 
-test('[lpw-18.3] the right fingerprint still joins after a refusal, and a second refusal is named too', async () => {
+test('[lpw-18.3] the right fingerprint still joins after a refusal, and a second refusal is named too [rb-198.5]', async () => {
   test.setTimeout(180_000);
   const label = 'after a refusal';
   const before = await players();

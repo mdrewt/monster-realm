@@ -27,7 +27,8 @@ import { writeSteamControl } from './steamRig';
 // menu. A gamepad and Steam's on-screen keyboard name a first world, the player and a monster; the
 // gamepad alone, with no Steam, opens a listed world, types in each text field of the launcher and
 // names the player, on each page's own keyboard. It names the player there too where Steam accepts
-// the call for its keyboard and draws none. The pad is a fake: an own `navigator.getGamepads` in
+// the call for its keyboard and draws none. It deletes a world in the launcher, and closes the
+// message that says why a world did not open. The pad is a fake: an own `navigator.getGamepads` in
 // every page of the app, whose one pad the test sets and clears. Steam is the stand-in of
 // ./steamFake.cjs; its keyboard types nothing, so Playwright's keyboard types what it would. What
 // the presses did is read from the pages, the files under the user-data directory, the world's own
@@ -196,8 +197,12 @@ async function ownerRows(world: CreatedWorld, sql: string): Promise<unknown[][]>
 // --- The app ----------------------------------------------------------------------------------
 
 /** `steam`: the control file of the stand-in Steam the app is started with; none when omitted. */
-async function startApp(userDataDir: string, steam?: string): Promise<RunningApp> {
-  const args = [MAIN, `--user-data-dir=${userDataDir}`];
+async function startApp(
+  userDataDir: string,
+  steam?: string,
+  extraArgs: readonly string[] = [],
+): Promise<RunningApp> {
+  const args = [MAIN, `--user-data-dir=${userDataDir}`, ...extraArgs];
   const app = await _electron.launch(
     steam === undefined
       ? { args }
@@ -703,6 +708,40 @@ const countTrustedKeys = (): void => {
   );
 };
 
+/** Count the page's trusted key presses from now on, first seeing that a real key is counted.
+ *  Returns how the count is read. */
+async function watchTrustedKeys(launcher: Page): Promise<() => Promise<number | undefined>> {
+  const trustedKeys = (): Promise<number | undefined> =>
+    launcher.evaluate(() => (window as unknown as KeyCountWindow).__mrTrustedKeys);
+  await launcher.evaluate(countTrustedKeys);
+  await launcher.keyboard.press('Shift');
+  expect(await trustedKeys(), 'a real key is counted').toBe(1);
+  await launcher.evaluate(() => {
+    (window as unknown as KeyCountWindow).__mrTrustedKeys = 0;
+  });
+  return trustedKeys;
+}
+
+// --- The launcher's frames ----------------------------------------------------------------------
+
+const CANCEL_DELETE = '[data-frame] button[data-action="cancel-delete"]';
+const CONFIRM_DELETE = '[data-frame] button[data-action="confirm-delete"]';
+const CLOSE_MESSAGE = '[data-frame] button[data-action="close-message"]';
+
+interface LauncherFrame {
+  readonly title: string;
+  readonly text: string;
+}
+
+/** The questions and messages open in the launcher's page, the top one last. */
+const launcherFrames = (launcher: Page): Promise<LauncherFrame[]> =>
+  launcher.evaluate(() =>
+    [...document.querySelectorAll('[data-frame]')].map((frame) => ({
+      title: frame.querySelector('h2')?.textContent ?? '',
+      text: frame.querySelector('p')?.textContent ?? '',
+    })),
+  );
+
 interface AskingDoor {
   readonly uri: string;
   /** The pin an invite to it carries. */
@@ -1089,15 +1128,7 @@ test("with no Steam and no key pressed, the pad types in each text field of the 
     await launcherReady(running);
     await expectFocusOn(launcher, first, 'the list appears');
 
-    // The count sees a real key, then starts again from 0.
-    const trustedKeys = (): Promise<number | undefined> =>
-      launcher.evaluate(() => (window as unknown as KeyCountWindow).__mrTrustedKeys);
-    await launcher.evaluate(countTrustedKeys);
-    await launcher.keyboard.press('Shift');
-    expect(await trustedKeys(), 'a real key is counted').toBe(1);
-    await launcher.evaluate(() => {
-      (window as unknown as KeyCountWindow).__mrTrustedKeys = 0;
-    });
+    const trustedKeys = await watchTrustedKeys(launcher);
 
     // From here on the fake pad is the only input.
     await padReady(launcher);
@@ -1181,4 +1212,130 @@ test("with no Steam and no key pressed, the pad types in each text field of the 
   } finally {
     await door.close();
   }
+});
+
+test("on the pad alone, A on a world's Delete asks first, A on Cancel and B delete nothing, and A on the question's Delete deletes that world and no other [rb-198.1] [rb-198.2] [rb-198.3]", async () => {
+  test.setTimeout(420_000);
+  const userDataDir = mkdtempSync(join(testRoot(), 'app-'));
+  const second = await createdEarlier(userDataDir, 'Fern Hollow');
+  const first = await createdEarlier(userDataDir, 'Tidewater');
+  const both = [first.id, second.id].sort();
+  const stateBefore = readState(first);
+
+  const running = await startApp(userDataDir);
+  await running.app.context().addInitScript(fakePadScript, FAKE_PAD);
+  const launcher = await launcherReady(running);
+  await expectFocusOn(launcher, first, 'the list appears');
+  const trustedKeys = await watchTrustedKeys(launcher);
+
+  // From here on the fake pad is the only input.
+  await padReady(launcher);
+  await frames(launcher, LAUNCHER_PAD_ACTS_FRAMES);
+  const deleteSecond = `button[data-delete="${second.id}"]`;
+  await padRightTo(launcher, deleteSecond);
+
+  const padAsks = async (): Promise<LauncherFrame> => {
+    await padPress(launcher, PAD_A);
+    await expectFieldFocused(
+      launcher,
+      CANCEL_DELETE,
+      'the question opens with the focus on Cancel',
+    );
+    const [question, ...others] = await launcherFrames(launcher);
+    if (question === undefined || others.length > 0) throw new Error('not one question is open');
+    return question;
+  };
+  const afterAnswer = async () => ({
+    frames: (await launcherFrames(launcher)).length,
+    focus: await focusOf(launcher, deleteSecond),
+    status: await worldStatus(launcher),
+    launchers: pagesAt(running, LAUNCHER_ORIGIN).length,
+    worlds: worldsOnDisk(userDataDir),
+  });
+  const cancelled = {
+    frames: 0,
+    focus: deleteSecond,
+    status: 'cancelled',
+    launchers: 1,
+    worlds: both,
+  };
+
+  const question = await padAsks();
+  expect(question.title, 'the question names the world').toContain(second.name);
+  expect(question.text, 'it says what is lost').toContain('saved game is removed');
+  expect(question.text, 'and for how long').toContain('cannot be brought back');
+  await padPress(launcher, PAD_A);
+  await expect
+    .poll(afterAnswer, { message: 'A on Cancel deletes nothing', timeout: PRESS_MS })
+    .toEqual(cancelled);
+
+  await padAsks();
+  await padPress(launcher, PAD_B);
+  await expect
+    .poll(afterAnswer, { message: 'B closes the question', timeout: PRESS_MS })
+    .toEqual(cancelled);
+  await expectHolds(afterAnswer, cancelled, 'B closes nothing else and deletes nothing');
+
+  await padAsks();
+  await padPress(launcher, PAD_RIGHT);
+  await expectFieldFocused(launcher, CONFIRM_DELETE, "Right reaches the question's Delete");
+  expect(worldsOnDisk(userDataDir), 'nothing is deleted before the answer').toEqual(both);
+  await padPress(launcher, PAD_A);
+  await expect
+    .poll(
+      async () => ({
+        listed: await listedWorlds(launcher),
+        onDisk: worldsOnDisk(userDataDir),
+        frames: (await launcherFrames(launcher)).length,
+      }),
+      { message: 'the one world is deleted, and the other stays', timeout: JOIN_MS },
+    )
+    .toEqual({ listed: [first.id], onDisk: [first.id], frames: 0 });
+  expect(readState(first), 'the other world is as it was').toEqual(stateBefore);
+  expect(await trustedKeys(), 'no key of a keyboard reached the launcher').toBe(0);
+});
+
+test('on the pad alone, a player reads why the world named at the start did not open, closes the message with A, and opens the world from the list [rb-198.5]', async () => {
+  test.setTimeout(420_000);
+  const userDataDir = mkdtempSync(join(testRoot(), 'app-'));
+  const world = await createdEarlier(userDataDir, 'Fern Hollow');
+
+  const running = await startApp(userDataDir, undefined, [`--mr-world=${world.dir}`]);
+  await running.app.context().addInitScript(fakePadScript, FAKE_PAD);
+  const launcher = await launcherReady(running);
+  // The app's words on stderr, which may be written before this process reads that stream.
+  await expect
+    .poll(() => launcherFrames(launcher), {
+      message: 'the launcher says why the world did not open',
+      timeout: WINDOW_MS,
+    })
+    .toEqual([
+      {
+        title: 'This world could not be opened',
+        text: "it is one of this app's own worlds; open it from the world list",
+      },
+    ]);
+  await expectFieldFocused(launcher, CLOSE_MESSAGE, 'the focus is on Close');
+
+  // The fake pad is the only input.
+  await padReady(launcher);
+  await frames(launcher, LAUNCHER_PAD_ACTS_FRAMES);
+  await padPress(launcher, PAD_A);
+  await expect
+    .poll(() => launcherFrames(launcher), { message: 'A closes the message', timeout: PRESS_MS })
+    .toEqual([]);
+  await expectFocusOn(launcher, world, 'the message is closed');
+
+  await launcher.reload();
+  await launcherReady(running);
+  await expectHolds(() => launcherFrames(launcher), [], 'the message does not come back');
+  await expectFocusOn(launcher, world, 'the launcher is loaded again');
+  await padReady(launcher);
+  await frames(launcher, LAUNCHER_PAD_ACTS_FRAMES);
+  await setButton(launcher, PAD_A, true);
+  await twoFrames(launcher);
+  // The release opens the world, which closes this window.
+  await setButton(launcher, PAD_A, false);
+  await gameOpens(running, launcher);
+  expect(processesHolding(world.data), "the world's host runs").toHaveLength(1);
 });
