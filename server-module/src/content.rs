@@ -20,7 +20,8 @@ use game_core::{
     load_heal_locations, load_items, load_npc_defs, load_quest_defs, load_shops, load_skills,
     load_species, load_type_chart, load_zone_maps, validate_abilities, validate_content,
     validate_encounters, validate_evolution_paths, validate_npc_content, validate_npc_interactions,
-    validate_shops, validate_zone_maps, ActionState, Direction, EVs, IVs, Level, Nature, StatBlock,
+    validate_placements, validate_shops, validate_zone_maps, ActionState, Direction, EVs, IVs,
+    Level, Nature, StatBlock,
 };
 use spacetimedb::{ReducerContext, Table};
 
@@ -88,6 +89,8 @@ pub(crate) fn sync_content_inner(ctx: &ReducerContext) -> Result<(), String> {
     // shop/heal registries — still in the VALIDATE phase (all-before-any-write).
     validate_npc_interactions(&npc_defs, &shops, &heal_defs)
         .map_err(|e| format!("npc_interactions invalid: {e}"))?;
+    validate_placements(&npc_defs, &heal_defs, &zone_maps)
+        .map_err(|e| format!("placements invalid: {e}"))?;
     validate_shops(&shops, &items).map_err(|e| format!("shops invalid: {e}"))?;
     game_core::validate_starter_kit(starter_kit, &items)
         .map_err(|e| format!("starter_kit invalid: {e}"))?;

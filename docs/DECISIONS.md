@@ -821,9 +821,9 @@ movement rule stays one class table for every mover.
 **Rules out.** A walkability rule outside the class table: a per-zone or per-mover override, or a
 water check of the client's own. Making `DeepWater` walkable without a swim rule. Drawing a wader
 by moving or scaling its sprite (the camera and the row z-order read its position). An NPC whose
-content puts its spawn or home on shallow water: a test holds the shipped rows to this, the content
-loader does not check it, and with a wander radius above 0 such an NPC would leave its home tile
-and never return. Choosing "any walkable tile" for a bot, a spawn or a load driver without a
+content puts its spawn or home on shallow water: with a wander radius above 0 such an NPC would
+leave its home tile and never return, so the content sync refuses it (`validate_placements`).
+Choosing "any walkable tile" for a bot, a spawn or a load driver without a
 reachability check: zone 0's north-east pond is walkable and sealed by trees and rock.
 
 The class table and the draw: `ARCHITECTURE.md` "Terrain grammar" and "Render layers".
@@ -2302,7 +2302,7 @@ starting a trade, a challenge, a purchase, a sale or a heal remotely from a menu
 when a challenge is accepted or a trade session is confirmed; measuring a shop from its keeper's
 current tile; content that leaves an NPC outside its wander disc, or lets a healer NPC stand or
 wander more than one tile from its location's tile (the reach rules assume neither, and that NPC's
-customers are refused).
+customers would be refused; `validate_placements` refuses such content).
 
 The candidate rule and each reducer's range check: `ARCHITECTURE.md` "server-module: the
 authority", Battles, trades and the rest (Reach).

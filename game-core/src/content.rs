@@ -8,10 +8,12 @@ use serde::Deserialize;
 use crate::combat::ability::{AbilityEffect, StatusKind};
 use crate::combat::weather::WeatherKind;
 use crate::monster::types::{Affinity, Level, StatBlock, StatKind, EV_PER_STAT_CAP};
+use crate::npc::rules::{is_shallow_water, manhattan_distance, DIRECTION_ORDER};
 use crate::tactics::{TacticsItemDef, TacticsSkillDef, TacticsSpeciesDef};
 use crate::taming::types::EncounterTable;
 use crate::types::EncounterKind;
 use crate::types::TilePos;
+use crate::world::{reachable_tiles, TileMap, ZoneTileMaps};
 
 /// A zone definition. Mirrors the server `zone_def` table (the server maps these
 /// fields onto a row).
@@ -84,8 +86,10 @@ pub fn load_zone_maps() -> Result<Vec<ZoneMapDef>, String> {
 // ===========================================================================
 
 /// A monster species definition — base stats, affinity, learnable skills, and the tactical
-/// battler levers and kit.
+/// battler levers and kit. A key the struct does not know is a load error, so a misspelt optional
+/// key never loads as an absent one.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Species {
     pub id: u32,
     pub name: String,
@@ -1314,9 +1318,16 @@ pub fn load_heal_locations() -> Result<Vec<HealLocationDef>, String> {
 ///    the same node's `auto_effects` (or choice's `effects`) — same flag name required.
 ///    This prevents unlimited item farming via `talk()` re-entry.
 ///
+/// 6d. Each effect list (a node's `auto_effects`, a choice's `effects`) grants at most
+///    `MAX_ITEM_STACK` of one item over all its GrantItem effects
+///
 /// 7. Each QuestDef has ≥1 step
 /// 8. Each quest Collect step's item_id references an existing item
 /// 9. Each quest reward item_id references an existing item
+///
+/// 9b. Each quest reward gives at most `MAX_ITEM_STACK` of one item over all its entries, and at
+///    most `MAX_BALANCE` currency
+///
 /// 10. Unique heal location ids
 /// 11. Each heal location's zone_id references an existing zone
 /// 12. Each heal location's cost_item_id (when Some) references an existing item
@@ -1505,6 +1516,32 @@ pub fn validate_npc_content(
         }
     }
 
+    // 6d. What one effect list grants fits an empty stack: the server checks a list as a whole
+    // and refuses the talk or the choice when it does not fit.
+    for tree in dialogue_trees {
+        for node in &tree.nodes {
+            for effects in std::iter::once(&node.auto_effects)
+                .chain(node.choices.iter().map(|choice| &choice.effects))
+            {
+                let grants = effects.iter().filter_map(|e| match e {
+                    crate::dialogue::DialogueEffect::GrantItem(item_id, qty) => {
+                        Some((*item_id, *qty))
+                    }
+                    _ => None,
+                });
+                if let Some(item_id) = item_over_stack(grants) {
+                    return Err(format!(
+                        "dialogue tree '{}' node '{}' grants more than {} of item id {item_id} \
+                         in one effect list",
+                        tree.id,
+                        node.id,
+                        crate::MAX_ITEM_STACK
+                    ));
+                }
+            }
+        }
+    }
+
     // 7. Each QuestDef has ≥1 step
     for quest in quests {
         if quest.steps.is_empty() {
@@ -1548,6 +1585,26 @@ pub fn validate_npc_content(
                     quest.id, reward_item.item_id
                 ));
             }
+        }
+    }
+
+    // 9b. A quest reward fits an empty stack and an empty wallet
+    for quest in quests {
+        let items = quest.reward.items.iter().map(|r| (r.item_id, r.qty));
+        if let Some(item_id) = item_over_stack(items) {
+            return Err(format!(
+                "quest '{}' reward gives more than {} of item id {item_id}",
+                quest.id,
+                crate::MAX_ITEM_STACK
+            ));
+        }
+        if crate::trading::check_currency_headroom(0, quest.reward.currency).is_err() {
+            return Err(format!(
+                "quest '{}' reward currency {} exceeds the maximum balance {}",
+                quest.id,
+                quest.reward.currency,
+                crate::currency::MAX_BALANCE
+            ));
         }
     }
 
@@ -1628,6 +1685,20 @@ pub fn validate_npc_content(
     Ok(())
 }
 
+/// The lowest item id whose quantities in `credits`, summed, do not fit an empty stack.
+fn item_over_stack(credits: impl Iterator<Item = (u32, u32)>) -> Option<u32> {
+    let mut totals: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
+    for (item_id, qty) in credits {
+        let total = totals.entry(item_id).or_default();
+        *total = total.saturating_add(qty);
+    }
+    totals.into_iter().find_map(|(item_id, total)| {
+        crate::trading::check_item_headroom(0, total, item_id)
+            .is_err()
+            .then_some(item_id)
+    })
+}
+
 /// The first flag in the reserved `sys:` namespace that `conditions` or `effects` name.
 fn reserved_flag<'a>(
     conditions: impl Iterator<Item = &'a crate::dialogue::Condition>,
@@ -1649,13 +1720,134 @@ fn reserved_flag<'a>(
         .find(|f| is_system_flag(f))
 }
 
-/// STUB
+/// Check that every NPC and every heal location is placed where a player can use it.
+///
+/// Checks (deterministic order: npcs in slice order, then heal locations in slice order):
+/// 1. An NPC's spawn and home tiles are walkable tiles of its zone's map, and not shallow water
+///    (`npc_decide` never steps onto it)
+/// 2. An NPC's spawn is at most `wander_radius` from its home (Manhattan)
+/// 3. A player can reach a walkable tile beside an NPC's home (`reachable_tiles`)
+/// 4. A player beside a `Heal(id)` NPC, wherever it wanders, is within `TALK_RANGE` of that heal
+///    location's tile: the same zone, and the distance from home plus `wander_radius` at most 1.
+///    `validate_npc_interactions` refuses an id that names no heal location; this check skips it
+/// 5. A heal location's tile is a walkable tile of its zone's map (shallow water included), and a
+///    player can reach a walkable tile beside it
+///
+/// A zone that holds no NPC and no heal location is not checked, whether a player can reach it or
+/// not. The zone maps themselves are `validate_zone_maps`' to check.
+///
+/// # Errors
+/// Returns the first violation found, naming the `npc_id` or the `location_id`, and the tile.
 pub fn validate_placements(
-    _npcs: &[NpcDef],
-    _heal_locations: &[HealLocationDef],
-    _zone_maps: &[ZoneMapDef],
+    npcs: &[NpcDef],
+    heal_locations: &[HealLocationDef],
+    zone_maps: &[ZoneMapDef],
 ) -> Result<(), String> {
+    let maps = ZoneTileMaps::build(zone_maps);
+    let reachable = reachable_tiles(&maps);
+
+    for npc in npcs {
+        let spawn = TilePos {
+            x: npc.spawn_x,
+            y: npc.spawn_y,
+        };
+        let home = TilePos {
+            x: npc.home_x,
+            y: npc.home_y,
+        };
+        let spawn_name = placement_name(&format!("NPC '{}' spawn", npc.npc_id), spawn);
+        let home_name = placement_name(&format!("NPC '{}' home", npc.npc_id), home);
+        for (name, tile) in [(&spawn_name, spawn), (&home_name, home)] {
+            if is_shallow_water(standable_map(&maps, name, npc.zone_id, tile)?, tile) {
+                return Err(format!("{name} is shallow water, which an NPC keeps off"));
+            }
+        }
+        let radius = i64::from(npc.wander_radius);
+        if manhattan_distance(spawn, home) > radius {
+            return Err(format!(
+                "{spawn_name} is further from its home than its wander_radius {radius}"
+            ));
+        }
+        check_beside_is_reachable(&maps, &reachable, &home_name, npc.zone_id, home)?;
+        let crate::types::NpcInteraction::Heal(location_id) = npc.interaction else {
+            continue;
+        };
+        for hl in heal_locations
+            .iter()
+            .filter(|hl| hl.location_id == location_id)
+        {
+            let tile = heal_tile(hl);
+            // The farthest tile beside the NPC is one step past the farthest tile it wanders to.
+            let farthest = manhattan_distance(home, tile) + radius + 1;
+            if hl.zone_id != npc.zone_id || farthest > crate::npc::TALK_RANGE {
+                return Err(format!(
+                    "{home_name} in zone {} with wander_radius {radius} is too far from its heal \
+                     location {location_id}, tile ({},{}) in zone {}",
+                    npc.zone_id, tile.x, tile.y, hl.zone_id
+                ));
+            }
+        }
+    }
+
+    for hl in heal_locations {
+        let tile = heal_tile(hl);
+        let name = placement_name(&format!("heal location {}", hl.location_id), tile);
+        standable_map(&maps, &name, hl.zone_id, tile)?;
+        check_beside_is_reachable(&maps, &reachable, &name, hl.zone_id, tile)?;
+    }
+
     Ok(())
+}
+
+fn heal_tile(hl: &HealLocationDef) -> TilePos {
+    TilePos {
+        x: hl.tile_x,
+        y: hl.tile_y,
+    }
+}
+
+/// How `validate_placements` names a placed thing in its errors.
+fn placement_name(what: &str, tile: TilePos) -> String {
+    format!("{what} tile ({},{})", tile.x, tile.y)
+}
+
+/// The map of `zone_id`, when `tile` is a walkable tile of it.
+fn standable_map<'a>(
+    maps: &'a ZoneTileMaps,
+    name: &str,
+    zone_id: u32,
+    tile: TilePos,
+) -> Result<&'a TileMap, String> {
+    let map = maps.get(zone_id).map_err(|e| format!("{name}: {e}"))?;
+    if map.is_walkable(tile) {
+        Ok(map)
+    } else {
+        Err(format!(
+            "{name} is outside the map of zone {zone_id} or not walkable"
+        ))
+    }
+}
+
+/// Refuse unless a walkable tile beside `tile` is one of the `reachable` ones.
+fn check_beside_is_reachable(
+    maps: &ZoneTileMaps,
+    reachable: &std::collections::HashSet<(u32, TilePos)>,
+    name: &str,
+    zone_id: u32,
+    tile: TilePos,
+) -> Result<(), String> {
+    let map = maps.get(zone_id)?;
+    let reached = DIRECTION_ORDER.iter().any(|&dir| {
+        let beside = tile.step(dir);
+        map.is_walkable(beside) && reachable.contains(&(zone_id, beside))
+    });
+    if reached {
+        Ok(())
+    } else {
+        Err(format!(
+            "{name} in zone {zone_id}: a player cannot reach any tile beside it"
+        ))
+    }
 }
 
 /// Cross-registry integrity check for `NpcDef.interaction` payloads.
@@ -5690,7 +5882,7 @@ mod tests {
     fn embedded_zone_maps_parse_and_validate() {
         let maps = load_zone_maps().expect("embedded zone_maps must parse");
         let zones = load_zones().expect("zones must parse");
-        // validate_zone_maps lives in world.rs (one-directional dependency).
+        // validate_zone_maps lives in world.rs.
         crate::world::validate_zone_maps(&maps, &zones).expect("embedded zone_maps must be valid");
     }
 
@@ -9622,6 +9814,9 @@ mod tests {
     /// One warp in a test map: source tile, target zone, target tile.
     type ArtWarp = ((i32, i32), u32, (i32, i32));
 
+    /// A case name, a list of `(item, qty)`, and the item that is over the cap, if any.
+    type GrantCase = (&'static str, Vec<(u32, u32)>, Option<u32>);
+
     fn art_zone(zone_id: u32, rows: &[&str], warps: &[ArtWarp]) -> ZoneMapDef {
         let tile = |(x, y): (i32, i32)| TilePos { x, y };
         ZoneMapDef {
@@ -10030,7 +10225,7 @@ mod tests {
     const ITEM_B: u32 = 8765;
 
     /// Lists of `(item, qty)`, each with the item that is over the cap, if any.
-    fn grant_cases() -> Vec<(&'static str, Vec<(u32, u32)>, Option<u32>)> {
+    fn grant_cases() -> Vec<GrantCase> {
         vec![
             ("the cap", vec![(ITEM_A, STACK)], None),
             ("past the cap", vec![(ITEM_A, STACK + 1)], Some(ITEM_A)),

@@ -159,7 +159,7 @@ pub fn npc_decide(
 }
 
 /// Whether `p` is shallow water: the one walkable class an NPC keeps off.
-fn is_shallow_water(map: &crate::world::TileMap, p: TilePos) -> bool {
+pub(crate) fn is_shallow_water(map: &crate::world::TileMap, p: TilePos) -> bool {
     map.terrain_at(p) == Some(TileKind::ShallowWater)
 }
 
@@ -169,7 +169,7 @@ fn is_shallow_water(map: &crate::world::TileMap, p: TilePos) -> bool {
 /// Declared strictly BELOW `npc_decide` on purpose: `.cargo/mutants.toml`
 /// line-pins `npc/rules.rs:61:15` (the `if dy > 0 {` inside `toward_home`), so
 /// nothing may be inserted above that line.
-const DIRECTION_ORDER: [Direction; 4] = [
+pub(crate) const DIRECTION_ORDER: [Direction; 4] = [
     Direction::North,
     Direction::South,
     Direction::East,

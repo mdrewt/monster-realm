@@ -3,6 +3,7 @@
 //! the client predictor both call THIS function, so prediction can never
 //! numerically diverge from authority.
 
+use crate::npc::rules::DIRECTION_ORDER;
 use crate::taming::{encounter_cost, EncounterHint, KindRate};
 use crate::types::{
     action_code, action_from_code, dir_code, dir_from_code, ActionState, CharacterState, Direction,
@@ -720,6 +721,32 @@ impl ZoneTileMaps {
             .as_ref()
             .map_err(Clone::clone)
     }
+}
+
+/// Every `(zone, tile)` a player who starts on `spawn()` in zone 0 can come to stand on, by steps
+/// onto walkable tiles and by warps (`warp_step`, the rule the server moves by). A step onto a
+/// warp's source ends on the warp's target, so a source is in the set only when it is the start
+/// or a warp lands on it. NPCs do not block the walk, and it ends at a zone that has no map.
+/// The start is in the set whatever its tile is.
+pub(crate) fn reachable_tiles(maps: &ZoneTileMaps) -> std::collections::HashSet<(u32, TilePos)> {
+    let start = (0, spawn());
+    let mut seen = std::collections::HashSet::from([start]);
+    let mut queue = std::collections::VecDeque::from([start]);
+    while let Some((zone, pos)) = queue.pop_front() {
+        let Ok(map) = maps.get(zone) else { continue };
+        for dir in DIRECTION_ORDER {
+            let next = pos.step(dir);
+            if !map.is_walkable(next) {
+                continue;
+            }
+            let arrival =
+                warp_step(pos, next, map).map_or((zone, next), |w| (w.to_zone, w.to_tile));
+            if seen.insert(arrival) {
+                queue.push_back(arrival);
+            }
+        }
+    }
+    seen
 }
 
 /// Validate a `zone_maps` slice against the `zones` registry.
