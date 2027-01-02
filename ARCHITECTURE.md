@@ -1384,7 +1384,8 @@ one that moved neither protocol number: it touches no wire-contract entry (`docs
 
 ## Client
 
-`client/src/main.ts` wires everything; the logic lives in small modules, mostly pure
+`client/src/entry.ts` is the page's module script and starts `client/src/main.ts`, which wires
+everything; the logic lives in small modules, mostly pure
 with thin shells. Code leaves it into owner modules under `client/src/shell/`: the module map and
 the owner of each binding are in `docs/refactors/client-shell.md`, and the ordered list of
 extractions in `docs/refactors/client-platform.md` has every one made. That plan also covers what the
@@ -2029,8 +2030,9 @@ to the account service itself and sends its in-memory ID token only to `<issuer>
 that offers the bridge's `worldTicket` verb, which `main.ts` builds for a `local` or `private`
 target; the page holds no token and gives no name), and `worldGateStep`, the pure gate reducer.
 The third source is `net/bindTicket.ts`'s, for a `private` world's own page in a browser (above,
-"The client's half"); `main.ts` imports that module first, so a return's fragment is off the
-address before the client connects. A connection
+"The client's half"). The page's one module script, `entry.ts`, evaluates that module and then
+imports `main.ts`, so a return's fragment is off the address before any other chunk or the wasm is
+asked for. A connection
 to a `local` or `private` target subscribes `my_world_account` and `my_world_move`, reads its own rows at each
 applied snapshot and at each later batch ("The client's half"). At a snapshot, as `decideJoin` rules, with neither row and a ticket source runs first contact
 (a ticket, then `check_account(ticket)`) before `join_game`; only the page's first snapshot does so

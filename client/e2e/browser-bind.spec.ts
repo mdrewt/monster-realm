@@ -23,6 +23,10 @@ import { assertDevPublishTarget } from './global-setup';
 // the account service, comes back to that page with a ticket for that address, and hands the
 // ticket to the world. One flow runs in a world open to everyone; in the other the world has a
 // password, which the page asks for before it connects and does not ask for after the sign-in.
+// The flow in the open world also holds back the client's chunks and its wasm at the return, and
+// shows that the page's entry script alone takes the code off the address; at its end it opens the
+// return twice more with a part of the client that cannot load, and the code leaves the address
+// there too.
 //
 // THE RIG lives in this file and starts everything in `beforeAll`:
 //   1. the suite's module, published with its data deleted to a database of the rig's own,
@@ -596,6 +600,67 @@ function sessionValue(page: Page, key: string): Promise<string | null> {
   return page.evaluate((k) => window.sessionStorage.getItem(k), key);
 }
 
+/** The page's scripts and wasm that `holdAssets` keeps waiting. */
+interface HeldAssets {
+  /** How many chunks, and how many wasm files, the page has asked for. */
+  chunks(): number;
+  wasm(): number;
+  /** Let the chunks, or the wasm, be answered from now on. */
+  releaseChunks(): void;
+  releaseWasm(): void;
+  /** Remove the route and let everything go. */
+  end(): Promise<void>;
+}
+
+/** Hold back every script of `origin`'s `/assets/` but the one at the path `entry`, and every
+ *  wasm. */
+async function holdAssets(page: Page, origin: string, entry: string): Promise<HeldAssets> {
+  const barrier = () => {
+    let open = (): void => undefined;
+    const opened = new Promise<void>((done) => {
+      open = () => done();
+    });
+    return { opened, open, asked: 0 };
+  };
+  const chunks = barrier();
+  const wasm = barrier();
+  await page.route(
+    (url) =>
+      url.origin === origin &&
+      url.pathname.startsWith('/assets/') &&
+      (url.pathname.endsWith('.wasm') || (url.pathname.endsWith('.js') && url.pathname !== entry)),
+    async (route, request) => {
+      const part = new URL(request.url()).pathname.endsWith('.wasm') ? wasm : chunks;
+      part.asked += 1;
+      await part.opened;
+      await route.continue();
+    },
+  );
+  return {
+    chunks: () => chunks.asked,
+    wasm: () => wasm.asked,
+    releaseChunks: () => chunks.open(),
+    releaseWasm: () => wasm.open(),
+    end: async () => {
+      // First the route: a handler whose request is gone by now then fails in silence.
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      chunks.open();
+      wasm.open();
+    },
+  };
+}
+
+/** Whether the page's address is the root of `origin`, with no query and no fragment. */
+function atBareRoot(page: Page, origin: string): Promise<boolean> {
+  return page.evaluate(
+    (o) =>
+      window.location.origin === o &&
+      window.location.pathname === '/' &&
+      !/[?#]/.test(window.location.href),
+    origin,
+  );
+}
+
 /** The origin of `url`, or '' when it has none to read. */
 function originOf(url: string): string {
   try {
@@ -741,12 +806,13 @@ test.describe('a browser on a page that a friends server serves', () => {
     for (const dir of directories) rmSync(dir, { recursive: true, force: true });
   });
 
-  test('signs in at the account service and comes back to the page with a ticket for that account under the address of the page acs-17.7', async () => {
-    test.setTimeout(180_000);
+  test('signs in at the account service and comes back to the page with a ticket for that account under the address of the page acs-17.7 acs-19.1 acs-19.2', async () => {
+    test.setTimeout(360_000);
     if (rig === undefined) throw new Error('the rig did not start (see beforeAll)');
     const r = rig;
     const { service: child } = r;
     let identity: string | undefined;
+    let holding: HeldAssets | undefined;
     const context = await r.browser.newContext({ locale: 'en-US' });
     try {
       // What documents of the page's origin sent to the service, as method and path. The hops of
@@ -759,6 +825,10 @@ test.describe('a browser on a page that a friends server serves', () => {
         sent.push(`${request.method()} ${pathname}${search === '' ? '' : '?(query)'}`);
       });
       const page = await context.newPage();
+      let knocks = 0;
+      page.on('request', (request) => {
+        if (request.url() === `${r.origin}/v1/door`) knocks += 1;
+      });
 
       // Step 1: the page is up at the world's gate, and nothing has started.
       await atStep('step 1, opening the page', child, () =>
@@ -801,6 +871,26 @@ test.describe('a browser on a page that a friends server serves', () => {
         'step 1: no verifier is kept before the press',
       ).toBe(true);
       expect(sent, 'step 1: nothing went to the account service before the press').toEqual([]);
+      // Read from the served text: the running client adds preload links to its own document.
+      const served = await atStep('step 1, the document as it is served', child, () =>
+        page.evaluate(async () => {
+          const html = await (await fetch('/')).text();
+          const doc = new DOMParser().parseFromString(html, 'text/html');
+          return {
+            modules: Array.from(
+              doc.querySelectorAll('script[type="module"]'),
+              (script) => script.getAttribute('src') ?? '',
+            ),
+            preloads: doc.querySelectorAll('link[rel="modulepreload"]').length,
+          };
+        }),
+      );
+      expect(served.modules, 'step 1: the document names one module script').toEqual([
+        expect.stringMatching(/^\/assets\/[^/]+\.js$/),
+      ]);
+      const [entryPath = ''] = served.modules;
+      // Soft, so that a document with preloads still goes on to show what the return does.
+      expect.soft(served.preloads, 'step 1: the document preloads no chunk').toBe(0);
 
       // Step 2: the press leaves by a form post of exactly three fields.
       const [start] = await atStep('step 2, the press leaves for the account service', child, () =>
@@ -837,18 +927,62 @@ test.describe('a browser on a page that a friends server serves', () => {
         page.locator('strong'),
         'step 3: the consent names the address of the page and the database',
       ).toHaveText([r.authority, r.db], { timeout: 15_000 });
-      const [redeemed] = await atStep('step 3, Continue and the redemption', child, () =>
+
+      // Still step 3: the page comes back while its chunks, and then its wasm, have no answer. The
+      // entry script alone takes the return, and the client has not started.
+      const held = await holdAssets(page, r.origin, entryPath);
+      holding = held;
+      const knocksBefore = knocks;
+      const expectReturnTaken = async (when: string): Promise<void> => {
+        await expect
+          .poll(() => atBareRoot(page, r.origin), {
+            message: `step 3: ${when}, the page is at its root with no query and no fragment`,
+            timeout: 10_000,
+          })
+          .toBe(true);
+        expect(
+          (await sessionValue(page, VERIFIER_KEY)) === null,
+          `step 3: ${when}, the verifier is gone from the tab`,
+        ).toBe(true);
+        expect(sent, `step 3: ${when}, only the start went to the account service`).toEqual([
+          'POST /bind',
+        ]);
+        expect(knocks - knocksBefore, `step 3: ${when}, the page has not asked the door`).toBe(0);
+      };
+      // The page's load waits for what is held, so the press does not wait for it.
+      await atStep('step 3, Continue', child, () =>
+        page
+          .getByRole('button', { name: 'Continue', exact: true })
+          .click({ timeout: 15_000, noWaitAfter: true }),
+      );
+      await expect
+        .poll(() => held.chunks() > 0, {
+          message: 'step 3: the page that came back asks for a chunk',
+          timeout: 20_000,
+        })
+        .toBe(true);
+      await expectReturnTaken('with no chunk answered');
+      held.releaseChunks();
+      await expect
+        .poll(() => held.wasm() > 0, {
+          message: 'step 3: the page that came back asks for the wasm',
+          timeout: 20_000,
+        })
+        .toBe(true);
+      await expectReturnTaken('with the wasm not answered');
+      const [redeemed] = await atStep('step 3, the wasm and the redemption', child, () =>
         Promise.all([
           page.waitForResponse(
             (res) => res.url() === REDEEM_URL && res.request().method() === 'POST',
             { timeout: 30_000 },
           ),
-          page.getByRole('button', { name: 'Continue', exact: true }).click({ timeout: 15_000 }),
+          held.releaseWasm(),
         ]),
       );
 
       // Step 4: the page is back with a ticket, and the return left nothing behind.
       expect(redeemed.status(), 'step 4: the code is redeemed').toBe(200);
+      expect(knocks > knocksBefore, 'step 4: the client that started asked the door').toBe(true);
       const answer = await atStep(
         'step 4, the body of the redemption',
         child,
@@ -930,7 +1064,93 @@ test.describe('a browser on a page that a friends server serves', () => {
           },
         )
         .toBe(true);
+
+      // Step 8: a return to a page whose client cannot start leaves no code in the address. Each
+      // page loads one document, so its init script stores the verifier once.
+      for (const { missing, lost } of [
+        { missing: 'the wasm', lost: (path: string) => path.endsWith('.wasm') },
+        {
+          missing: 'every chunk but the entry',
+          lost: (path: string) => path.endsWith('.js') && path !== entryPath,
+        },
+      ]) {
+        const at = `step 8, without ${missing}`;
+        const code = randomBytes(32).toString('base64url');
+        const verifier = randomBytes(32).toString('base64url');
+        hidden.add(code);
+        hidden.add(verifier);
+        const visit = await context.newPage();
+        const messages: string[] = [];
+        visit.on('console', (message) => {
+          messages.push(message.text());
+        });
+        let uncaught = 0;
+        visit.on('pageerror', (error) => {
+          uncaught += 1;
+          messages.push(`${error.message}\n${error.stack ?? ''}`);
+        });
+        let asked = 0;
+        visit.on('request', (request) => {
+          if (originOf(request.url()) === SERVICE_ORIGIN) asked += 1;
+        });
+        let aborted = 0;
+        await visit.route(
+          (url) =>
+            url.origin === r.origin && url.pathname.startsWith('/assets/') && lost(url.pathname),
+          async (route) => {
+            aborted += 1;
+            await route.abort();
+          },
+        );
+        await visit.addInitScript(
+          ([key, value]) => {
+            window.sessionStorage.setItem(key, value);
+          },
+          [VERIFIER_KEY, verifier] as const,
+        );
+        await atStep(`${at}, opening the return`, child, () =>
+          visit.goto(`${r.origin}/bind-return#code=${code}`, {
+            timeout: 30_000,
+            waitUntil: 'commit',
+          }),
+        );
+        await expect
+          .poll(() => aborted > 0, {
+            message: `${at}: the page asked for what cannot load`,
+            timeout: 20_000,
+          })
+          .toBe(true);
+        await expect
+          .poll(() => atBareRoot(visit, r.origin), {
+            message: `${at}: the page is at its root with no query and no fragment`,
+            timeout: 10_000,
+          })
+          .toBe(true);
+        expect(
+          (await sessionValue(visit, VERIFIER_KEY)) === null,
+          `${at}: the verifier is gone from the tab`,
+        ).toBe(true);
+        // The failed start is an uncaught error of the page, so the checks below follow the failure.
+        // The browser's own console line for a failed request can come earlier and does not count.
+        await expect
+          .poll(() => uncaught > 0, {
+            message: `${at}: the page reports the failed start`,
+            timeout: 10_000,
+          })
+          .toBe(true);
+        await expect(
+          visit.locator('#menu-overlay'),
+          `${at}: the client did not start`,
+        ).not.toBeVisible();
+        expect(
+          messages.some((text) => text.includes(code) || text.includes(verifier)),
+          `${at}: no message of the page holds the code or the verifier`,
+        ).toBe(false);
+        expect(asked, `${at}: nothing went to the account service`).toBe(0);
+        await visit.close();
+      }
     } finally {
+      await holding?.end();
       await context.close();
       if (identity !== undefined) {
         const gone = identity;

@@ -2178,7 +2178,7 @@ The router's hold edge and the battle base's list: `ARCHITECTURE.md` "Client", U
 state as module-level `export let` bindings. Another module reads a binding through its import,
 which is live, and changes it only by calling a function the owner exports; a `Set` or `Map` that
 several modules mutate is exported read-only with an owner function per mutation. `main.ts` remains
-the entry. Of `main.ts` and the shell modules, only `main.ts` registers a listener on the store, the
+the composition root. Of `main.ts` and the shell modules, only `main.ts` registers a listener on the store, the
 window or the document, installs the DEV hooks, writes the DOM at import or constructs a boot-built
 view; its registrations keep the order the plan lists, and the locale block stays in it. A shell
 module imports only the shell modules below it. A lower module reaches upward through a typed port
@@ -4876,7 +4876,9 @@ run time, in the policy; keeping the verifier on the device; redeeming a code wh
 did not start.
 
 **Accepted.** A duplicated or restored tab carries the token, and a token written earlier in the
-same tab by the same origin, valid at this world, would be bound. The code stays in the address bar
-until the client's first module runs. An `http://localhost` service serves one computer. No test
-runs a join after a bind, or the world's check against a real account service. Steam's sign-in
-origin is a second copy of the service's endpoint that nothing pins.
+same tab by the same origin, valid at this world, would be bound. The page's entry script
+(`client/src/entry.ts`) takes the code off the address before the page asks for the rest of the
+client, so a reload before the redemption, or after a failed start, loses that sign-in. An
+`http://localhost` service serves one computer. No test runs a join after a bind, or the world's
+check against a real account service. Steam's sign-in origin is a second copy of the service's
+endpoint that nothing pins.
