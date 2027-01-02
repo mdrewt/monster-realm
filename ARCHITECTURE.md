@@ -784,7 +784,7 @@ same at every check, and not a credential.
   (`adopt_other_handles`): the row keeps its identity, standing, check time and host mark, and the
   list never grows. So an account keeps its one row and one character when the service changes its
   handle key, whichever client checks in first. When the world holds more than one row under the
-  account's handles, the answered one among them, nothing is put under the answered handle and the
+  account's handles, the answered handle counted with the others, nothing is put under it and the
   redeem is stored as the answered handle alone calls for. A refused redeem leaves rows and list as
   they were. A `403` (`the account service refused the ticket`) and any other failure, a timeout
   included (`the account service gave no answer`), refuse the call and change no `world_account`

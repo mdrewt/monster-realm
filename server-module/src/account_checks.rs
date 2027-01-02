@@ -707,9 +707,9 @@ fn move_gates(tx: &ReducerContext, from: Identity, who: Identity) -> Result<(), 
 /// that key sealed. The row keeps its identity, standing, check time and host mark.
 ///
 /// Reads and writes nothing when the answer lists no handle but the answered one. Writes nothing
-/// when more than one row is held under the account's handles, the answered one among them: the
-/// world then holds the account as two, and the redeem is stored as the answered handle alone
-/// calls for.
+/// when more than one row is held under the account's handles, the answered handle counted with
+/// the others: the world then holds the account as two, and the redeem is stored as the answered
+/// handle alone calls for.
 fn adopt_other_handles(tx: &ReducerContext, answer: &TicketAnswer) {
     let mut others: Vec<&String> = answer
         .others
@@ -758,8 +758,9 @@ fn adopt_other_handles(tx: &ReducerContext, answer: &TicketAnswer) {
 /// ([`name_carries_move`]; an `ip:` name carries one while the stored address confirms it,
 /// [`ip_name_confirmed`]), by [`move_gates`], and when the move itself fails. The identity the
 /// character left gets a `world_move` row and loses its armed re-check, and its admission row too
-/// when the access rule was refusing it, so the move admits nobody. A holder that owns no
-/// character is re-pointed the same way.
+/// when the access rule refuses it as its row and the host's list stand once the handles above
+/// are replaced, so the move admits nobody the rule refuses then. A holder that owns no character
+/// is re-pointed the same way.
 ///
 /// Otherwise `who`'s row holds the answer. Either way the owner's handle is on the list under
 /// `Allowlist`, and `who`'s own `world_move` row is deleted: it has checked in.
@@ -801,8 +802,9 @@ fn store_redeem(
         (Some(row), _) => {
             let from = row.identity;
             crate::accounts::move_character(tx, from, who).map_err(|_| REJECT_MOVE_FAILED)?;
-            // Without an account row the rule reads `from`'s admission row. One the rule was
-            // not honouring goes, so the move admits nobody.
+            // Without an account row the rule reads `from`'s admission row. One the rule is
+            // not honouring, as the row and the host's list stand here, goes, so the move
+            // admits nobody the rule refuses.
             if !crate::access::is_admitted(tx, from) {
                 crate::access::withdraw_admission(tx, from);
             }

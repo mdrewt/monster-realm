@@ -189,10 +189,11 @@ step refuse; remove it with `docker compose --profile "$P" exec "account-$P" rm
 `handle-keys.json` rotates with the first two steps and no wait: `rotate handle-keys.json
 publish`, then `rotate handle-keys.json promote <new kid>`. Only the service reads a handle, so
 nothing has to learn the new key, and each world replaces a stored handle at the account's next
-ticket check or re-check, whichever comes first (`published=` lists the keys that open). A world
-whose module does not read the ticket answer's `others` replaces it at the re-check only: until
-then, a player who opens that world from a second client is taken for a new account and starts
-with no character. **Never take a handle key out of its file**; `rotate` refuses the `retire` step
+ticket check or re-check, whichever comes first (`published=` lists the keys that open); an account
+a world already holds as two rows keeps both. A world whose module does not read the ticket
+answer's `others` replaces it at the re-check only: until then, a player who opens that world from
+a second client is taken for a new account and starts with no character, and a ticket check from
+the first client itself is refused. **Never take a handle key out of its file**; `rotate` refuses the `retire` step
 there. A world that still holds a handle under a key taken out is told the handle is not ours, and
 that account cannot reach its character there until the key is back in the file. Back up the keys
 volume before and after.

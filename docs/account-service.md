@@ -965,10 +965,11 @@ The handle key file is an ordered list too: its first key seals and every key op
 key changes no account's standing in a world whose module reads `others`: the world replaces the
 stored handle at the account's next ticket check or at its re-check, whichever comes first, because
 a redeemed ticket's answer lists the account's handles under the other keys and a world that
-presents a handle under an older key is answered with the new one. A world whose module does not
-read `others` replaces handles at the re-check only: there, a player who opens the world from a
-second client after the key change and before the world has re-checked the first is taken for a
-new account and starts with no character. A key taken out of the file strands every
+presents a handle under an older key is answered with the new one. An account the world already
+holds as two rows keeps both. A world whose module does not read `others` replaces handles at the
+re-check only: there, after the key change and before the world has re-checked the first client, a
+player who opens the world from a second client is taken for a new account and starts with no
+character, and a ticket check from the first client itself is refused. A key taken out of the file strands every
 handle still under it: a world that presents one is told it is no handle of ours, and the account
 behind it reaches that world's character again only if the key is put back. Keep every key that has
 ever sealed.

@@ -349,7 +349,9 @@ pub fn unbind_world_account(ctx: &ReducerContext) -> Result<(), String> {
 /// So under `Password` an identity other than the owner is refused until it is admitted again,
 /// and under `Allowlist` whichever identity holds the account's row is refused until the owner
 /// lists the handle again, since an admission row does not let in an identity that holds a
-/// row. Under `Open` it plays on, and a change from `Open` to `Allowlist` lists its handle like
+/// row; a handle of the account under another of the service's keys that the list still holds
+/// is put in force by the account's next ticket check, which replaces it by the answered one.
+/// Under `Open` it plays on, and a change from `Open` to `Allowlist` lists its handle like
 /// any other row's. A second drop of it answers `Ok` and writes nothing.
 #[spacetimedb::reducer]
 pub fn drop_world_binding(ctx: &ReducerContext, identity: Identity) -> Result<(), String> {
