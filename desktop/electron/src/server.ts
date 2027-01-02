@@ -168,6 +168,9 @@ export class StopRefusal extends WorldRefusal {}
 
 const NO_WORLD = 'no such world';
 const STOPPED = 'the world was closed while it was opening';
+/** How long after a world could not be told its names it is told again, with no certifier to do
+ *  it: within a minute, with room for a timer that fires late. */
+const TELL_AGAIN_MS = 30_000;
 
 /** The directory of world `id`; throws a `WorldRefusal` for anything that is not a world's id,
  *  so no argument names a path outside the worlds. */
@@ -391,6 +394,33 @@ function renewalHooks(
   };
 }
 
+/** Call `name` every `TELL_AGAIN_MS` until a call resolves, which is said, or until the returned
+ *  function is called: nothing is called or said from then on. A call the host is slow to answer
+ *  holds up no later one. */
+function tellAgain(deps: Pick<ServerDeps, 'timer' | 'say'>, name: () => Promise<void>): () => void {
+  let ended = false;
+  let cancel: () => void = () => undefined;
+  const end = (): void => {
+    ended = true;
+    cancel();
+  };
+  const arm = (): void => {
+    cancel = deps.timer(TELL_AGAIN_MS, () => {
+      arm();
+      name().then(
+        () => {
+          if (ended) return;
+          end();
+          deps.say('this world was told its name');
+        },
+        () => undefined,
+      );
+    });
+  };
+  arm();
+  return end;
+}
+
 /** The certifier of what was asked for, for the world in `dir` served on `address`. An address
  *  is ordered under the authority's `shortlived` profile, the one Let's Encrypt certifies an
  *  address under; a domain names no profile. */
@@ -568,10 +598,11 @@ async function openedToFriends(
  *  Then the opening, bounded by `LISTED_OPEN_LIMIT_MS`: the shell's own steps under the world's
  *  port, the time it was served recorded, for a domain or a public address its certificate
  *  obtained or found kept (./acme; refused when there is none, and with a world that has no key
- *  of its own), the world told its names, and the world opened to friends. That is the first
- *  moment anything listens beyond loopback, but for what answers the authority's challenge while
- *  a certificate is ordered. That certificate is then kept current until the serving ends, which
- *  stops the certifier before the gate and the host close. */
+ *  of its own), the world told its names (a world that could not be, and has no certificate to
+ *  keep, is told again every `TELL_AGAIN_MS` while it runs), and the world opened to friends.
+ *  That is the first moment anything listens beyond loopback, but for what answers the
+ *  authority's challenge while a certificate is ordered. That certificate is then kept current
+ *  until the serving ends, which stops the certifier before the gate and the host close. */
 export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serving {
   const { paths, prepare } = deps;
   let stopAsked = false;
@@ -594,6 +625,8 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
    *  served by. */
   let certifier: Certifier | undefined;
   let beyond: BeyondListener | undefined;
+  /** Ends the tellings of a world that was not told its names at its start. */
+  let endTelling: () => void = () => undefined;
   let endCertifying: () => void = () => undefined;
   const certifyingEnded = new Promise<void>((done) => {
     endCertifying = done;
@@ -604,6 +637,7 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
   };
 
   const closeAll = async (): Promise<void> => {
+    endTelling();
     await stopCertifier();
     const door = friends?.close() ?? Promise.resolve();
     // An opening to friends in flight may be waiting for the host's answer: stopping the host
@@ -695,13 +729,22 @@ export function serve(deps: ServerDeps, id: string, options: ServeOptions): Serv
         prepare,
         listed && certify !== undefined ? [certify.listed] : [],
       );
+    let told = false;
     if (certified) {
-      // The refusals of ./worldCert, ./worlds and ./publish hold no key and no token. The next
-      // start tries again.
-      await named(issued?.named === true).catch((error: unknown) => {
-        deps.warn(`this world was not told its name: ${messageOf(error)}`);
-      });
+      // The refusals of ./worldCert, ./worlds and ./publish hold no key and no token.
+      await named(issued?.named === true).then(
+        () => {
+          told = true;
+        },
+        (error: unknown) => {
+          deps.warn(`this world was not told its name: ${messageOf(error)}`);
+        },
+      );
       goOn();
+    }
+    // A certifier has the world told again at each of its wakes.
+    if (!told && certifier === undefined) {
+      endTelling = tellAgain(deps, () => named(false));
     }
     const served =
       issued === undefined
