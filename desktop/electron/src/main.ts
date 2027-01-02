@@ -37,6 +37,7 @@ import { answerRequest, type SchemeSite } from './appProtocol';
 import {
   accountTokenHandler,
   type DoorOutcome,
+  launcherMessages,
   namingReady,
   type OpenedAddress,
   officialHandlers,
@@ -57,6 +58,8 @@ import {
   FRIENDS_SHOW_GAME_CHANNEL,
   FRIENDS_STATUS_CHANNEL,
   LAUNCHER_KEYBOARD_CHANNEL,
+  MESSAGE_HELD_CHANNEL,
+  MESSAGE_NEXT_CHANNEL,
   OFFICIAL_OFFERED_CHANNEL,
   OFFICIAL_OPEN_CHANNEL,
   OPEN_EXTERNAL_CHANNEL,
@@ -272,6 +275,8 @@ const playerSettings = createPlayerSettings({
   forget: () => rmSync(settingsPath(), { force: true }),
   log: (line) => console.error(line),
 });
+/** What the player has to be told, until they have closed it in the launcher's page. */
+const messages = launcherMessages();
 let quitting = false;
 /** The scheme of the window being constructed, for the hardening its contents get at creation. */
 let creating: string | undefined;
@@ -526,19 +531,14 @@ function accountSession(
   });
 }
 
-/** Tell the player `what` happened to a world and `why`, over the launcher. The line on stderr is
- *  the same words for whoever started the app from a terminal. */
+/** Tell the player `what` happened to a world and `why`, in the launcher's page. The line on stderr
+ *  is the same words for whoever started the app from a terminal. */
 function tellPlayer(what: string, why: string): void {
   console.error(`${what}: ${why}`);
+  messages.hold(what, why);
   openLauncher();
-  if (launcherWindow === undefined) return;
-  dialog
-    .showMessageBox(launcherWindow, {
-      type: 'error',
-      message: what.charAt(0).toUpperCase() + what.slice(1),
-      detail: why,
-    })
-    .catch(() => undefined);
+  // A page still loading misses this, and asks for what is held once it has loaded.
+  launcherWindow?.webContents.send(MESSAGE_HELD_CHANNEL);
 }
 
 interface HostedOptions {
@@ -847,7 +847,7 @@ async function knockAtDoor(
           password: outcome.why,
         };
       case 'certificate':
-        // Told as a pinned window's refusal is: by name, over the launcher.
+        // Told as a pinned window's refusal is: by name, in a frame of the launcher's page.
         tellPlayer('this world could not be joined', PIN_REFUSED);
         return { enter: false, reason: PIN_REFUSED };
       case 'refused':
@@ -979,23 +979,6 @@ function listedWorlds(): ListedWorlds {
       },
       showGame: () => bringForward(gameWindow),
     },
-    confirmRemove: async (summary) => {
-      if (launcherWindow === undefined) return false;
-      const played =
-        summary.lastPlayed === null
-          ? 'It has never been played.'
-          : `It was last played ${new Date(summary.lastPlayed).toLocaleString()}.`;
-      const { response } = await dialog.showMessageBox(launcherWindow, {
-        type: 'warning',
-        buttons: ['Cancel', 'Delete'],
-        defaultId: 0,
-        cancelId: 0,
-        noLink: true,
-        message: `Delete the world "${summary.name}"?`,
-        detail: `${played} Its saved game is removed from this computer and cannot be brought back. (World ${summary.id})`,
-      });
-      return response === 1;
-    },
     remove: async (id) => {
       const paths = worldPaths();
       const release = await takeWorld(join(paths.worlds, id), gameOrigin(), nodeHostDeps());
@@ -1077,8 +1060,9 @@ function gameBridge(
 }
 
 /** Register what the launcher page may call, each line behind `fromLauncher`. `worlds`, which the
- *  quit reads too, and `showKeyboard`, which both pages ask, are built in `main`; every other
- *  handler is built directly above its first line. */
+ *  quit reads too, and `showKeyboard`, which both pages ask, are built in `main`, and `messages`,
+ *  which `tellPlayer` fills, with this module's state; every other handler is built directly above
+ *  its first line. */
 function launcherBridge(
   account: AccountSession | undefined,
   worlds: ListedWorlds,
@@ -1142,6 +1126,9 @@ function launcherBridge(
   });
   ipcMain.handle(OFFICIAL_OFFERED_CHANNEL, (event) => officialServer.offered(fromLauncher(event)));
   ipcMain.handle(OFFICIAL_OPEN_CHANNEL, (event) => officialServer.open(fromLauncher(event)));
+  ipcMain.handle(MESSAGE_NEXT_CHANNEL, (event, closed: unknown) =>
+    messages.next(fromLauncher(event), closed),
+  );
 }
 
 /** Serve the two schemes, harden the default session and open the first window: the launcher, or

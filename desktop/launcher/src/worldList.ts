@@ -2,13 +2,15 @@
 // world, a button for its friends settings where the shell has them, a field and a button to
 // create one, and a line that says what the shell answered. It
 // runs under the launcher's content security policy, so it sets no `style` attribute and writes
-// every string as text. The shell checks every id and name again and asks the player itself
-// before it deletes anything.
+// every string as text. The shell checks every id and name again. Before it asks the shell to
+// delete a world it asks the player, in a frame of the page.
 
 import type { OpenWorldResult, WorldSummary, WorldsBridge } from './bridge';
+import type { Frames } from './frames';
 
 export interface WorldListDeps {
   readonly worlds: WorldsBridge;
+  readonly frames: Frames;
   readonly close: () => void;
   /** A time for the player's eyes. */
   readonly formatTime: (ms: number) => string;
@@ -18,6 +20,8 @@ export interface WorldListDeps {
 
 /** The longest name the field takes; the shell's own check is the rule. */
 const NAME_MAX_CHARS = 40;
+/** The choice that deletes, of the question's two. */
+const CONFIRM_DELETE = 'confirm-delete';
 
 /**
  * Build the list inside `root`.
@@ -30,10 +34,16 @@ const NAME_MAX_CHARS = 40;
  * the launcher ends the app, and would cut short what the shell is doing). The list is read again
  * after every call, and the focus stays on the world it was on, or on its neighbour.
  *
+ * A removal is sent once the player has chosen Delete in the question's frame, which names the
+ * world and what is lost; any other answer sends nothing.
+ *
  * `busy()` of what it returns says whether a call to the shell is pending, for whatever else on
- * the page can close the launcher.
+ * the page can close the launcher. `listed` resolves once the first list is shown or refused.
  */
-export function mountWorldList(root: HTMLElement, deps: WorldListDeps): { busy(): boolean } {
+export function mountWorldList(
+  root: HTMLElement,
+  deps: WorldListDeps,
+): { busy(): boolean; readonly listed: Promise<void> } {
   const doc = root.ownerDocument;
   const heading = doc.createElement('h2');
   heading.textContent = 'Your worlds';
@@ -88,8 +98,26 @@ export function mountWorldList(root: HTMLElement, deps: WorldListDeps): { busy()
 
   const open = (world: WorldSummary): void =>
     act(`Opening ${world.name}…`, () => deps.worlds.open(world.id));
-  const remove = (world: WorldSummary): void =>
-    act(`Deleting ${world.name}…`, () => deps.worlds.remove(world.id));
+  const remove = async (world: WorldSummary): Promise<void> => {
+    if (pending) return;
+    const played =
+      world.lastPlayed === null
+        ? 'It has never been played.'
+        : `It was last played ${deps.formatTime(world.lastPlayed)}.`;
+    const answer = await deps.frames.show({
+      title: `Delete the world "${world.name}"?`,
+      text: `${played} Its saved game is removed from this computer and cannot be brought back. (World ${world.id})`,
+      choices: [
+        { action: 'cancel-delete', label: 'Cancel' },
+        { action: CONFIRM_DELETE, label: 'Delete' },
+      ],
+    });
+    if (answer === CONFIRM_DELETE) {
+      act(`Deleting ${world.name}…`, () => deps.worlds.remove(world.id));
+    } else {
+      status.textContent = 'cancelled';
+    }
+  };
   const friends = (world: WorldSummary): void => {
     if (!pending) deps.friends?.(world);
   };
@@ -134,7 +162,7 @@ export function mountWorldList(root: HTMLElement, deps: WorldListDeps): { busy()
         deleter.dataset.delete = world.id;
         deleter.textContent = 'Delete';
         deleter.setAttribute('aria-label', `Delete ${world.name}`);
-        deleter.addEventListener('click', () => remove(world));
+        deleter.addEventListener('click', () => void remove(world));
         row.append(opener, deleter);
         if (deps.friends !== undefined && world.readable) {
           const settings = doc.createElement('button');
@@ -212,14 +240,14 @@ export function mountWorldList(root: HTMLElement, deps: WorldListDeps): { busy()
         // Prevented: a button would otherwise also take its own click from this key.
         event.preventDefault();
         if (onWorld !== undefined) open(onWorld);
-        else if (onDelete !== undefined) remove(onDelete);
+        else if (onDelete !== undefined) void remove(onDelete);
         else if (onFriends !== undefined) friends(onFriends);
         else createWorld();
         break;
       case 'Delete':
         if (onWorld === undefined) break;
         event.preventDefault();
-        remove(onWorld);
+        void remove(onWorld);
         break;
       case 'Escape':
         event.preventDefault();
@@ -229,6 +257,5 @@ export function mountWorldList(root: HTMLElement, deps: WorldListDeps): { busy()
   });
 
   root.replaceChildren(heading, list, nameField, create, status);
-  void refresh();
-  return { busy: () => pending };
+  return { busy: () => pending, listed: refresh() };
 }

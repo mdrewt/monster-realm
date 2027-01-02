@@ -15,6 +15,7 @@ import { createPadGate } from '../../../client/src/input/padGate';
 import { isEditableTextField } from '../../../client/src/input/router';
 import type { FieldRect, KeyboardAnswer } from '../../../client/src/platform/keyboard';
 import { createPadKeyboard, type PadKeyboardWords } from '../../../client/src/ui/padKeyboard';
+import { type Control, topFrame, usableControls } from './frames';
 
 export interface PadKeysDeps {
   readonly doc: Document;
@@ -34,14 +35,6 @@ export interface PadKeys {
   /** The window gained the focus: everything held is let go. */
   windowFocused(): void;
 }
-
-type Control = HTMLButtonElement | HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
-
-const CONTROLS = 'button, input, select, textarea';
-
-/** What the launcher says when A is let go on a world's Delete button. The shell asks before it
- *  deletes a world in a box of the operating system's, which a pad cannot answer. */
-const DELETE_NEEDS = 'Deleting a world needs a mouse or a keyboard.';
 
 /** How many reads act on nothing after the pad keys are made and after a keyboard of the shell's:
  *  about half a second of frames. A browser may list a pad to a new page only some reads after the
@@ -67,14 +60,13 @@ const KEYBOARD_WORDS: PadKeyboardWords = {
  * Up and Down, as they are pressed: a `keydown` of that arrow at the focused element, so the page
  * moves the focus as it does for the key; where no listener prevents it, the focus takes the
  * generic step. Left and Right, as they are pressed: the generic step, to the previous or the next
- * control of the page that is shown and enabled, wrapping at the ends. One press is one move.
+ * control of the page that is shown and enabled, wrapping at the ends. One press is one move. While
+ * a frame (`frames.ts`) is open its buttons are the page's only controls.
  *
  * A acts as it is let go, on the control it was pressed on, and only if that control still has the
  * focus and is still shown and enabled: a button, a checkbox or a radio is clicked once, a list
  * takes its next option (after the last, the first), and an editable text field gets a keyboard
- * (below). A world's Delete button is not clicked: a line beside its row says what deleting needs,
- * until the next press of a button the pad table binds. B, as it is let go, is a `keydown` of
- * Escape at the focused element.
+ * (below). B, as it is let go, is a `keydown` of Escape at the focused element.
  *
  * The keyboard is the shell's where `showKeyboard` answers for one: it is handed the field's
  * rectangle, and the request is pending until the answer, or until a read finds that the field has
@@ -88,10 +80,10 @@ const KEYBOARD_WORDS: PadKeyboardWords = {
  * press acts. After an answer of `'closed'` or `'busy'`, to a request given up too, neither does one
  * on the `SETTLE_READS` reads from the first at which none of the three holds. Everything held is let
  * go on each read where no press acts, on each of the first `SETTLE_READS` reads, as `'unavailable'`
- * arrives, and when the window gains the focus (`windowFocused`), so a button the pad source sees
- * down at any of those moments acts only once released and pressed again, and its release does
- * nothing. A pad that goes away with a button down has let go of it: its A presses and its B is
- * Escape.
+ * arrives, when a frame has opened or closed since the last press or read, and when the window gains
+ * the focus (`windowFocused`), so a button the pad source sees down at any of those moments acts
+ * only once released and pressed again, and its release does nothing. A pad that goes away with a
+ * button down has let go of it: its A presses and its B is Escape.
  */
 export function createPadKeys({
   doc,
@@ -117,33 +109,30 @@ export function createPadKeys({
   let settling = SETTLE_READS;
   /** A keyboard of the shell's may have taken the pad: it settles once it is this window's again. */
   let settleNext = false;
-  const line = doc.createElement('p');
-  line.dataset.padStatus = '';
-  line.setAttribute('role', 'alert');
-  line.textContent = DELETE_NEEDS;
+  let frame = topFrame(doc);
+  /** Whether a frame opened or closed since this was last asked. */
+  const frameChanged = (): boolean => {
+    const before = frame;
+    frame = topFrame(doc);
+    return frame !== before;
+  };
 
-  const shown = (el: Element): boolean => el.closest('[hidden]') === null;
-
-  /** The page's controls that are shown and enabled, in document order. */
-  const controls = (): Control[] =>
-    [...doc.querySelectorAll<Control>(CONTROLS)].filter((el) => !el.disabled && shown(el));
-
-  /** The one of `controls()` that has the focus. */
+  /** The one of the page's usable controls that has the focus. */
   const focusedControl = (): Control | null =>
-    controls().find((control) => control === doc.activeElement) ?? null;
+    usableControls(doc).find((control) => control === doc.activeElement) ?? null;
 
   /** Dispatch a `keydown` of `key` at the focused element, or at the body when that element is
    *  hidden or there is none; false when a listener prevented it. */
   const keydown = (key: 'ArrowUp' | 'ArrowDown' | 'Escape'): boolean => {
     const focused = doc.activeElement;
-    const target = focused !== null && shown(focused) ? focused : doc.body;
+    const target = focused !== null && focused.closest('[hidden]') === null ? focused : doc.body;
     return target.dispatchEvent(
       new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true }),
     );
   };
 
   const step = (by: 1 | -1): void => {
-    const order = controls();
+    const order = usableControls(doc);
     const at = order.indexOf(doc.activeElement as Control);
     const from = at === -1 ? (by === 1 ? -1 : 0) : at;
     order[(from + by + order.length) % order.length]?.focus();
@@ -191,8 +180,7 @@ export function createPadKeys({
     if (isEditableTextField(control)) {
       askForKeyboard(control);
     } else if (control instanceof HTMLButtonElement) {
-      if (control.dataset.delete === undefined) control.click();
-      else (control.closest('[data-world-row]') ?? control).after(line);
+      control.click();
     } else if (control instanceof HTMLInputElement) {
       if (control.type === 'checkbox' || control.type === 'radio') control.click();
     } else if (control instanceof HTMLSelectElement && control.options.length > 1) {
@@ -243,20 +231,19 @@ export function createPadKeys({
         settleNext = false;
         settling = SETTLE_READS;
       }
-      if (settling > 0 || elsewhere) {
+      if (settling > 0 || elsewhere || frameChanged()) {
         settling = Math.max(0, settling - 1);
         letGo();
         return;
       }
       const { edges } = source.poll();
-      if (edges.some((edge) => edge.down)) line.remove();
       if (keyboard.isOpen()) {
         keyboard.press(edges);
         return;
       }
       for (const edge of edges) {
         act(edge);
-        if (asked !== null || keyboard.isOpen()) {
+        if (asked !== null || keyboard.isOpen() || frameChanged()) {
           source.releaseAll();
           return;
         }

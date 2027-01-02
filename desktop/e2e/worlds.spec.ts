@@ -120,9 +120,13 @@ interface CreatedWorld {
   readonly admissions: unknown[][];
 }
 
-interface BoxShown {
+/** An open frame of the launcher's page. */
+interface FrameShown {
+  readonly title: string;
   readonly text: string;
   readonly buttons: readonly string[];
+  /** The `data-action` of its button that has the focus; null while the focus is elsewhere. */
+  readonly focus: string | null;
 }
 
 let root: string | undefined;
@@ -904,59 +908,65 @@ test('[lpw-13.5] an upgrade a dead shell left unfinished is undone at the next o
   expect(state, 'no upgrade is under way').not.toHaveProperty('upgrading');
 });
 
-/** Answer every message box of the app with the button `response`, and forget the earlier ones. */
-async function answerBoxes({ app }: RunningApp, response: number): Promise<void> {
-  await app.evaluate(({ dialog }, button) => {
-    const seen: unknown[] = [];
-    (globalThis as { __mrE2eBoxes?: unknown[] }).__mrE2eBoxes = seen;
-    dialog.showMessageBox = (async (...args: unknown[]) => {
-      seen.push(args.at(-1));
-      return { response: button, checkboxChecked: false };
-    }) as typeof dialog.showMessageBox;
-  }, response);
-}
-
-/** The message boxes the app has shown since `answerBoxes`. */
-function boxesShown({ app }: RunningApp): Promise<BoxShown[]> {
-  return app.evaluate(() => {
-    const seen = (globalThis as { __mrE2eBoxes?: unknown[] }).__mrE2eBoxes ?? [];
-    return seen.map((options) => {
-      const { message, detail, buttons } = options as {
-        message?: string;
-        detail?: string;
-        buttons?: string[];
+/** The frames open in the launcher's page, the top one last. */
+const framesShown = (launcher: Page): Promise<FrameShown[]> =>
+  launcher.evaluate(() =>
+    [...document.querySelectorAll('[data-frame]')].map((frame) => {
+      const focused = document.activeElement;
+      return {
+        title: frame.querySelector('h2')?.textContent ?? '',
+        text: frame.querySelector('p')?.textContent ?? '',
+        buttons: [...frame.querySelectorAll('button')].map((button) => button.textContent ?? ''),
+        focus:
+          focused instanceof HTMLElement && frame.contains(focused)
+            ? (focused.dataset.action ?? focused.tagName)
+            : null,
       };
-      return { text: `${message ?? ''}\n${detail ?? ''}`, buttons: buttons ?? [] };
-    });
-  });
-}
+    }),
+  );
 
-/** Press Delete on the world's focused button, answering the box with `response`. The list may be
- *  drawn again under the focus, so the key is pressed until the box was shown. */
+/** Press Delete on the world's focused button and give `answer` in the question, with a click or
+ *  with Tab and Enter. The list may be drawn again under the focus, so Delete is pressed until the
+ *  question is shown. Returns the question. */
 async function askRemoval(
-  running: RunningApp,
   launcher: Page,
   world: CreatedWorld,
-  response: number,
-): Promise<BoxShown> {
-  await answerBoxes(running, response);
+  answer: 'cancel-delete' | 'confirm-delete',
+  by: 'pointer' | 'keys' = 'pointer',
+): Promise<FrameShown> {
   const button = worldButton(launcher, world);
   const shown = async (): Promise<number> => {
-    const { length } = await boxesShown(running);
+    const { length } = await framesShown(launcher);
     if (length > 0) return length;
     await button.focus({ timeout: KEY_MS });
     await press(launcher, 'Delete');
     return 0;
   };
   await expect
-    .poll(shown, { message: 'the shell asks before it deletes', timeout: GONE_MS })
-    .toBeGreaterThan(0);
-  const [box] = await boxesShown(running);
-  if (box === undefined) throw new Error('the box is gone');
-  return box;
+    .poll(shown, { message: 'the page asks before the world is deleted', timeout: GONE_MS })
+    .toBe(1);
+  const [question] = await framesShown(launcher);
+  if (question === undefined) throw new Error('the question is gone');
+  if (by === 'pointer') {
+    const choice = launcher.locator(`[data-frame] button[data-action="${answer}"]`);
+    await choice.click({ timeout: KEY_MS });
+    return question;
+  }
+  const focus = async () => (await framesShown(launcher)).map((frame) => frame.focus);
+  await expect
+    .poll(focus, { message: 'the question opens on Cancel', timeout: KEY_MS })
+    .toEqual(['cancel-delete']);
+  if (answer === 'confirm-delete') {
+    await press(launcher, 'Tab');
+    await expect
+      .poll(focus, { message: 'Tab brings the focus to Delete', timeout: KEY_MS })
+      .toEqual(['confirm-delete']);
+  }
+  await press(launcher, 'Enter');
+  return question;
 }
 
-test('[lpw-13.6] a confirmed removal ends the host and takes the world and its copy, nothing else', async () => {
+test('[lpw-13.6] a confirmed removal ends the host and takes the world and its copy, nothing else [rb-198.2]', async () => {
   test.setTimeout(420_000);
   const userDataDir = freshUserDataDir();
   const bystander = await createdEarlier(userDataDir, 'Tidewater');
@@ -987,7 +997,7 @@ test('[lpw-13.6] a confirmed removal ends the host and takes the world and its c
 
   const running = await startApp(userDataDir);
   const launcher = await launcherReady(running);
-  await askRemoval(running, launcher, doomed, 0);
+  await askRemoval(launcher, doomed, 'cancel-delete');
   await expect
     .poll(() => worldStatus(launcher), { message: 'the removal is off', timeout: KEY_MS })
     .toBe('cancelled');
@@ -998,9 +1008,9 @@ test('[lpw-13.6] a confirmed removal ends the host and takes the world and its c
   expect(snapshot(doomed.backup), 'the copy stays').toEqual(doomedBackup);
   expect((await listedWorlds(launcher)).sort()).toEqual([bystander.id, doomed.id].sort());
 
-  const box = await askRemoval(running, launcher, doomed, 1);
-  expect(box.text, 'the box names the world').toContain(doomed.name);
-  expect(box.buttons, 'the button pressed was Delete').toEqual(['Cancel', 'Delete']);
+  const question = await askRemoval(launcher, doomed, 'confirm-delete', 'keys');
+  expect(question.title, 'the question names the world').toContain(doomed.name);
+  expect(question.buttons, 'its buttons').toEqual(['Cancel', 'Delete']);
   await expect
     .poll(() => listedWorlds(launcher), {
       message: 'the list shows the other world alone',
@@ -1013,6 +1023,219 @@ test('[lpw-13.6] a confirmed removal ends the host and takes the world and its c
   expect(namesIn(backupsRoot(userDataDir)), 'the copies left').toEqual([bystander.id]);
   expect(snapshot(bystander.dir), 'the other world is unchanged').toEqual(bystanderDir);
   expect(snapshot(bystander.backup), 'its copy is unchanged').toEqual(bystanderBackup);
+});
+
+/** What stands behind a question asked in the launcher: a world's button, Join and Close. */
+const BEHIND = ['button[data-world]', 'button[data-action="join"]', 'button[data-action="close"]'];
+
+interface Spot {
+  readonly selector: string;
+  readonly x: number;
+  readonly y: number;
+}
+
+/** The middle of each of `BEHIND` that is in view, without those under a button of the frame. */
+const spotsBehind = (launcher: Page): Promise<Spot[]> =>
+  launcher.evaluate(
+    (selectors) =>
+      selectors.flatMap((selector) => {
+        const control = document.querySelector(selector);
+        if (control === null) throw new Error(`the launcher has no ${selector}`);
+        const { left, top, width, height } = control.getBoundingClientRect();
+        const spot = { selector, x: left + width / 2, y: top + height / 2 };
+        const hit = document.elementFromPoint(spot.x, spot.y);
+        return hit === null || hit.closest('[data-frame] button') !== null ? [] : [spot];
+      }),
+    BEHIND,
+  );
+
+/** Give the app's one window a content size, wait until its page has it, and return the old one. */
+async function resizeLauncher(
+  { app }: RunningApp,
+  launcher: Page,
+  size: readonly [width: number, height: number],
+): Promise<[width: number, height: number]> {
+  const old = await app.evaluate(
+    ({ BrowserWindow }, { width, height }) => {
+      const [win] = BrowserWindow.getAllWindows();
+      if (win === undefined) throw new Error('the app has no window');
+      const [oldWidth = 0, oldHeight = 0] = win.getContentSize();
+      win.setContentSize(width, height);
+      return { width: oldWidth, height: oldHeight };
+    },
+    { width: size[0], height: size[1] },
+  );
+  await expect
+    .poll(() => launcher.evaluate(() => [window.innerWidth, window.innerHeight]), {
+      message: 'PRECONDITION: the launcher has its new size',
+      timeout: KEY_MS,
+    })
+    .toEqual([...size]);
+  return [old.width, old.height];
+}
+
+/** How far down the page is at each of the next 30 frames, enough for a smooth scroll to show. */
+const scrolledTo = (launcher: Page): Promise<number[]> =>
+  launcher.evaluate(async () => {
+    const seen: number[] = [];
+    while (seen.length < 30) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      seen.push(window.scrollY);
+    }
+    return seen;
+  });
+
+test('while the page asks whether to delete a world, clicks and Tab act on nothing behind the question, and a double click on Delete or a launcher closed then deletes nothing [rb-198.6] [rb-198.3]', async () => {
+  test.setTimeout(240_000);
+  const userDataDir = freshUserDataDir();
+  const world = await createdEarlier(userDataDir, 'Fern Hollow');
+  const before = snapshot(world.dir);
+
+  const running = await startApp(userDataDir);
+  const launcher = await launcherReady(running);
+  /** What both status lines say: a press that reached the page behind would change one. */
+  const lines = (): Promise<string[]> =>
+    launcher.evaluate(() =>
+      [...document.querySelectorAll('[data-status], [data-world-status]')].map(
+        (line) => line.textContent ?? '',
+      ),
+    );
+  const linesBefore = await lines();
+  const state = async () => ({
+    games: pagesAt(running, APP_ORIGIN).length,
+    launchers: pagesAt(running, LAUNCHER_ORIGIN).length,
+    lines: await lines(),
+    focus: (await framesShown(launcher)).map(({ focus }) => focus),
+  });
+  const untouched = { games: 0, launchers: 1, lines: linesBefore };
+
+  const deleter = await launcher.locator(`button[data-delete="${world.id}"]`).boundingBox();
+  if (deleter === null) throw new Error('the Delete button is not shown');
+  await launcher.mouse.dblclick(deleter.x + deleter.width / 2, deleter.y + deleter.height / 2);
+  await expect
+    .poll(state, { message: 'a double click on Delete asks, and no more', timeout: KEY_MS })
+    .toEqual({ ...untouched, focus: ['cancel-delete'] });
+
+  const spots = await spotsBehind(launcher);
+  expect(spots.length, 'places to click behind the question').toBeGreaterThan(0);
+  for (const { selector, x, y } of spots) {
+    await launcher.mouse.click(x, y);
+    await expect
+      .poll(state, { message: `a click where ${selector} is`, timeout: KEY_MS })
+      .toEqual({ ...untouched, focus: ['cancel-delete'] });
+  }
+  // Once past the last of the question's two buttons.
+  for (const presses of [1, 2, 3]) {
+    await press(launcher, 'Tab');
+    await expect
+      .poll(state, { message: `Tab, ${presses} times`, timeout: KEY_MS })
+      .toEqual({ ...untouched, focus: [expect.stringMatching(/^(?:cancel|confirm)-delete$/)] });
+  }
+  await holdFor(HOLD_MS, (read) => {
+    expect(processesHolding(world.data), `read ${read + 1}: no host`).toEqual([]);
+    expect(pagesAt(running, APP_ORIGIN), `read ${read + 1}: no game window`).toEqual([]);
+    expect(launcher.isClosed(), `read ${read + 1}: the launcher is closed`).toBe(false);
+    expect(existsSync(statePath(world.dir)), `read ${read + 1}: the world stays`).toBe(true);
+  });
+
+  // In a window too small for the page, no key or wheel scrolls it behind the question.
+  const oldSize = await resizeLauncher(running, launcher, [500, 300]);
+  const page = await launcher.evaluate(() => ({
+    hidden: document.documentElement.scrollHeight - window.innerHeight,
+    scrollY: window.scrollY,
+  }));
+  expect(page.hidden, 'PRECONDITION: the page is taller than its window').toBeGreaterThan(0);
+  expect(page.scrollY, 'PRECONDITION: the page can scroll down').toBeLessThan(page.hidden);
+  await press(launcher, 'PageDown');
+  expect(new Set(await scrolledTo(launcher)), 'PageDown').toEqual(new Set([page.scrollY]));
+  // The window's corner is the backdrop's.
+  await launcher.mouse.move(4, 4);
+  await launcher.mouse.wheel(0, 200);
+  expect(new Set(await scrolledTo(launcher)), 'the wheel').toEqual(new Set([page.scrollY]));
+  await resizeLauncher(running, launcher, oldSize);
+
+  expect(await framesShown(launcher), 'the question is still open').toHaveLength(1);
+  await launcher.evaluate('window.close()').catch(() => undefined);
+  await expect
+    .poll(() => hasExited(running.main), {
+      message: 'the app ends with its launcher',
+      timeout: GONE_MS,
+    })
+    .toBe(true);
+  expect(snapshot(world.dir), 'the world is unchanged').toEqual(before);
+});
+
+test('when the host of a world open to friends dies, its launcher loads again and says so once, and Enter closes the message [rb-198.5]', async () => {
+  test.setTimeout(300_000);
+  const userDataDir = freshUserDataDir();
+  const world = await createdEarlier(userDataDir, 'Fern Hollow');
+
+  const running = await startApp(userDataDir);
+  const launcher = await launcherReady(running);
+  await launcher.locator(`button[data-friends="${world.id}"]`).click();
+  const openToFriends = launcher.locator('button[data-action="open-friends"]');
+  await openToFriends.waitFor({ timeout: KEY_MS });
+  if ((await launcher.locator('select[data-address]').inputValue()) === '') {
+    throw new Error('PRECONDITION: this computer has no network address');
+  }
+  await launcher.locator('input[name="access"][value="open"]').check();
+  await openToFriends.click();
+  const friendsSay = async (): Promise<string> => {
+    if (await launcher.locator('button[data-action="close-friends"]').isVisible()) return 'open';
+    return (await launcher.locator('[data-friends-status]').textContent()) ?? '';
+  };
+  await expect
+    .poll(friendsSay, { message: 'the world opens to friends', timeout: PUBLISH_MS })
+    .toBe('open');
+  await gameOpens(running, launcher);
+
+  // Gone once the page is loaded again.
+  await launcher.evaluate('window.__mrE2eEarlierPage = true');
+  process.kill(soleHost(world.data), 'SIGKILL');
+  await expect
+    .poll(() => pagesAt(running, APP_ORIGIN).length, {
+      message: 'the game window goes',
+      timeout: GONE_MS,
+    })
+    .toBe(0);
+  const launcherNow = async () => ({
+    loadedAgain: await launcher.evaluate<boolean>('window.__mrE2eEarlierPage === undefined'),
+    frames: await framesShown(launcher),
+  });
+  await expect
+    .poll(() => launcherNow().catch(() => 'the page is loading'), {
+      message: 'the launcher loads again and shows the message',
+      timeout: WINDOW_MS,
+    })
+    .toMatchObject({
+      loadedAgain: true,
+      frames: [
+        {
+          title: 'This world has closed',
+          text: 'its host stopped; open the world again',
+          focus: 'close-message',
+        },
+      ],
+    });
+  expect(pagesAt(running, LAUNCHER_ORIGIN), 'one launcher').toHaveLength(1);
+
+  await press(launcher, 'Enter');
+  const afterClose = async () => ({
+    frames: (await framesShown(launcher)).length,
+    focusOnControl: await launcher.evaluate<boolean>(
+      `document.activeElement?.matches('button, input, select, textarea') === true &&
+        document.activeElement.closest('[data-frame], [hidden], [inert]') === null`,
+    ),
+    games: pagesAt(running, APP_ORIGIN).length,
+  });
+  const closed = { frames: 0, focusOnControl: true, games: 0 };
+  await expect
+    .poll(afterClose, { message: 'Enter closes the message', timeout: KEY_MS })
+    .toEqual(closed);
+  const until = Date.now() + HOLD_MS;
+  let seen = await afterClose();
+  while (seen.frames === 0 && Date.now() < until) seen = await afterClose();
+  expect(seen, 'no message comes back').toEqual(closed);
 });
 
 test('[lpw-13] --mr-world on a listed world is refused and changes nothing', async () => {
@@ -1287,7 +1510,7 @@ function besideData({ dir }: CreatedWorld): Record<string, unknown> {
   };
 }
 
-test("[wr261225-a.5] a newer world's leftover host keeps running, with its record, when the list refuses it", async () => {
+test("[wr261225-a.5] a newer world's leftover host keeps running, with its record, when the list refuses it [rb-198.2]", async () => {
   test.setTimeout(300_000);
   const userDataDir = freshUserDataDir();
   const killed = await startApp(userDataDir);
@@ -1322,7 +1545,7 @@ test("[wr261225-a.5] a newer world's leftover host keeps running, with its recor
   }
 
   // Delete still takes the world, its leftover host stopped first.
-  await askRemoval(running, launcher, world, 1);
+  await askRemoval(launcher, world, 'confirm-delete');
   await expect
     .poll(() => listedWorlds(launcher), {
       message: 'the list no longer shows the world',

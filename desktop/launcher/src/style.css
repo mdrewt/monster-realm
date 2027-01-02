@@ -70,7 +70,8 @@ textarea {
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
-button:focus-visible {
+button:focus-visible,
+[data-frame] button:focus {
   outline: 2px solid #8fb4ff;
   outline-offset: 2px;
 }
@@ -90,6 +91,35 @@ button:focus-visible {
   display: grid;
   grid-template-columns: 1fr auto auto;
   gap: 0.5rem;
+}
+/* A question or a message over the page (frames.ts), which does not scroll behind it. */
+:root:has([data-frame]) {
+  overflow: hidden;
+}
+[data-frame] {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: rgb(0 0 0 / 70%);
+}
+[data-frame] > div {
+  display: grid;
+  gap: 0.75rem;
+  box-sizing: border-box;
+  width: min(28rem, 100%);
+  max-height: 100%;
+  overflow: auto;
+  padding: 1.25rem;
+  border: 2px solid #4a4f63;
+  border-radius: 4px;
+  background: #14161c;
+  overflow-wrap: anywhere;
+}
+[data-frame] h2,
+[data-frame] p {
+  margin: 0;
 }
 /* The page's own keyboard for a pad (client/src/ui/padKeyboard.ts): a bar across the window, laid
    out in em. The font is capped by the window's height, and by its width in a narrow one where the

@@ -854,7 +854,33 @@ test('[lpw-12.6] a world whose port is taken is refused with the reason and star
   });
 });
 
-test("a host that dies under its page takes the page's window and the gate with it", async () => {
+interface MessageShown {
+  readonly title: string;
+  readonly text: string;
+}
+
+const HOST_STOPPED: MessageShown = {
+  title: 'This world has closed',
+  text: 'its host stopped; open the world again',
+};
+
+/** The frames open in the launcher's page. */
+const messagesShown = (launcher: Page): Promise<MessageShown[]> =>
+  launcher.evaluate(() =>
+    [...document.querySelectorAll('[data-frame]')].map((frame) => ({
+      title: frame.querySelector('h2')?.textContent ?? '',
+      text: frame.querySelector('p')?.textContent ?? '',
+    })),
+  );
+
+const expectMessages = (
+  launcher: Page,
+  wanted: readonly MessageShown[],
+  message: string,
+): Promise<void> =>
+  expect.poll(() => messagesShown(launcher), { message, timeout: GONE_MS }).toEqual(wanted);
+
+test("a host that dies under its page takes the page's window and the gate with it, and the launcher says so until the message is closed [rb-198.5]", async () => {
   test.setTimeout(150_000);
   await withWorldOpen(async (running) => {
     const page = await gameWindow(running);
@@ -884,6 +910,25 @@ test("a host that dies under its page takes the page's window and the gate with 
     await expect
       .poll(ping, { message: 'nothing listens at the gate', timeout: GONE_MS })
       .toBe('ECONNREFUSED');
+
+    const launcher = running.app
+      .windows()
+      .find((p) => !p.isClosed() && p.url().startsWith('mr-shell://app/'));
+    if (launcher === undefined) throw new Error('the launcher closed as soon as it opened');
+    await launcher.waitForLoadState('load');
+    await expectMessages(launcher, [HOST_STOPPED], 'the launcher says why the window went');
+    await launcher.reload();
+    await expectMessages(launcher, [HOST_STOPPED], 'loaded again before the message was closed');
+
+    await launcher
+      .locator('[data-frame] button[data-action="close-message"]')
+      .click({ timeout: GONE_MS });
+    await expectMessages(launcher, [], 'a click closes the message');
+    await launcher.reload();
+    const until = Date.now() + HOLD_MS;
+    let shown = await messagesShown(launcher);
+    while (shown.length === 0 && Date.now() < until) shown = await messagesShown(launcher);
+    expect(shown, 'loaded again after the message was closed').toEqual([]);
   });
 });
 

@@ -12,6 +12,7 @@ import { worldEntryFromValue } from '../../launcher/src/worldEntry';
 import {
   accountTokenHandler,
   type DoorOutcome,
+  launcherMessages,
   namingReady,
   type OpenedAddress,
   officialHandlers,
@@ -886,7 +887,6 @@ describe('worldsHandlers', () => {
     readonly busy?: boolean;
     readonly create?: (name: string) => Promise<string>;
     readonly open?: (id: string) => Promise<void>;
-    readonly confirm?: (world: WorldSummary) => Promise<boolean>;
     readonly remove?: (id: string) => Promise<void>;
   }
 
@@ -903,7 +903,6 @@ describe('worldsHandlers', () => {
           }),
       ),
       open: vi.fn(options.open ?? (async (_id: string): Promise<void> => undefined)),
-      confirmRemove: vi.fn(options.confirm ?? (async (_world: WorldSummary) => true)),
       remove: vi.fn(options.remove ?? (async (_id: string): Promise<void> => undefined)),
     };
     return { handlers: worldsHandlers(deps), deps, listed };
@@ -915,11 +914,9 @@ describe('worldsHandlers', () => {
     for (const dep of Object.values(deps)) expect(dep).not.toHaveBeenCalled();
   }
 
-  /** How often each dep that shows or changes something was called. */
+  /** How often `create`, `open` and `remove` were called. */
   function acted({ deps }: Rig): number[] {
-    return [deps.create, deps.open, deps.confirmRemove, deps.remove].map(
-      (dep) => dep.mock.calls.length,
-    );
+    return [deps.create, deps.open, deps.remove].map((dep) => dep.mock.calls.length);
   }
 
   // --- list ---
@@ -967,7 +964,7 @@ describe('worldsHandlers', () => {
       ok: false,
       reason: expect.stringMatching(/\S/),
     });
-    expect(acted(r)).toEqual([0, 0, 0, 0]);
+    expect(acted(r)).toEqual([0, 0, 0]);
   });
 
   it('[lpw-13.1] create passes the trimmed name on, then opens the id it was given', async () => {
@@ -1024,7 +1021,7 @@ describe('worldsHandlers', () => {
   it('[lpw-13.1] create is refused while a world is open', async () => {
     const r = rig({ busy: true });
     expect(await r.handlers.create(true, 'Dew Point')).toEqual(WORLD_OPEN);
-    expect(acted(r)).toEqual([0, 0, 0, 0]);
+    expect(acted(r)).toEqual([0, 0, 0]);
   });
 
   // --- open ---
@@ -1073,7 +1070,7 @@ describe('worldsHandlers', () => {
   it('[lpw-13.4] open is refused while a world is open', async () => {
     const r = rig({ busy: true });
     expect(await r.handlers.open(true, FERN.id)).toEqual(WORLD_OPEN);
-    expect(acted(r)).toEqual([0, 0, 0, 0]);
+    expect(acted(r)).toEqual([0, 0, 0]);
   });
 
   it('[lpw-13.4] open opens the world asked for and answers once it has opened', async () => {
@@ -1099,62 +1096,34 @@ describe('worldsHandlers', () => {
 
   // --- remove ---
 
-  it('[lpw-13.6] remove refuses an untrusted caller, asking and removing nothing', async () => {
+  it('[lpw-13.6] remove refuses an untrusted caller and removes nothing [rb-198.4]', async () => {
     const r = rig();
     expect(await r.handlers.remove(false, FERN.id)).toEqual(REFUSED);
     expectNoDepCalled(r);
   });
 
-  it.each(BAD_IDS)('[lpw-13.6] remove knows no world by $label and shows no dialog', async ({
-    id,
-  }) => {
+  it.each(
+    BAD_IDS,
+  )('[lpw-13.6] remove knows no world by $label and removes nothing [rb-198.4]', async ({ id }) => {
     const r = rig();
     if (typeof id === 'string') r.listed.push({ ...FERN, id });
     expect(await r.handlers.remove(true, id)).toEqual(NO_SUCH_WORLD);
-    expect(acted(r)).toEqual([0, 0, 0, 0]);
+    expect(acted(r)).toEqual([0, 0, 0]);
   });
 
-  it('[lpw-13.6] remove knows no world that is not listed and shows no dialog', async () => {
+  it('[lpw-13.6] remove knows no world that is not listed and removes nothing [rb-198.4]', async () => {
     const r = rig();
     expect(await r.handlers.remove(true, ABSENT_ID)).toEqual(NO_SUCH_WORLD);
-    expect(acted(r)).toEqual([0, 0, 0, 0]);
+    expect(acted(r)).toEqual([0, 0, 0]);
   });
 
   it.each([
     { label: 'a readable world', world: MOSS },
     { label: 'an unreadable world', world: BROKEN },
-  ])('[lpw-13.6] remove asks about $label and, confirmed, removes it once', async ({ world }) => {
+  ])('[lpw-13.6] remove removes $label once and no other [rb-198.2]', async ({ world }) => {
     const r = rig();
     expect(await r.handlers.remove(true, world.id)).toEqual({ ok: true });
-    expect(r.deps.confirmRemove.mock.calls).toEqual([[world]]);
     expect(r.deps.remove.mock.calls).toEqual([[world.id]]);
-  });
-
-  it('[lpw-13.6] remove removes nothing before the player has answered', async () => {
-    const answer = held<boolean>();
-    const r = rig({ confirm: () => answer.promise });
-    const call = r.handlers.remove(true, FERN.id);
-    await drain();
-    expect(r.deps.confirmRemove).toHaveBeenCalledTimes(1);
-    expect(r.deps.remove).not.toHaveBeenCalled();
-    answer.resolve(true);
-    expect(await call).toEqual({ ok: true });
-    expect(r.deps.remove.mock.calls).toEqual([[FERN.id]]);
-  });
-
-  it('[lpw-13.6] remove answers cancelled and removes nothing when the player declines', async () => {
-    const r = rig({ confirm: async () => false });
-    expect(await r.handlers.remove(true, FERN.id)).toEqual({ ok: false, reason: 'cancelled' });
-    expect(r.deps.remove).not.toHaveBeenCalled();
-  });
-
-  it('[lpw-13.6] remove removes nothing when the dialog fails, and says why', async () => {
-    const r = rig({ confirm: () => Promise.reject(new Error('no dialog (test)')) });
-    expect(await r.handlers.remove(true, FERN.id)).toEqual({
-      ok: false,
-      reason: 'no dialog (test)',
-    });
-    expect(r.deps.remove).not.toHaveBeenCalled();
   });
 
   it('[lpw-13.6] remove shows why the removal failed', async () => {
@@ -1165,10 +1134,10 @@ describe('worldsHandlers', () => {
     });
   });
 
-  it('[lpw-13.6] remove is refused while a world is open, before any dialog', async () => {
+  it('[lpw-13.6] remove is refused while a world is open and removes nothing [rb-198.4]', async () => {
     const r = rig({ busy: true });
     expect(await r.handlers.remove(true, FERN.id)).toEqual(WORLD_OPEN);
-    expect(acted(r)).toEqual([0, 0, 0, 0]);
+    expect(acted(r)).toEqual([0, 0, 0]);
   });
 
   // --- one at a time ---
@@ -1189,12 +1158,6 @@ describe('worldsHandlers', () => {
       const call = r.handlers.create(true, 'Dew Point');
       return { r, call, finish: () => step.resolve(NEW_ID), fail: step.reject };
     }
-    if (where === 'a dialog') {
-      const step = held<boolean>();
-      const r = rig({ confirm: () => step.promise });
-      const call = r.handlers.remove(true, FERN.id);
-      return { r, call, finish: () => step.resolve(true), fail: step.reject };
-    }
     const step = held<void>();
     const waits = (): Promise<void> => step.promise;
     const r = rig(where === 'a removal' ? { remove: waits } : { open: waits });
@@ -1207,17 +1170,11 @@ describe('worldsHandlers', () => {
     return { r, call, finish: () => step.resolve(undefined), fail: step.reject };
   }
 
-  const STEPS = [
-    'a creation',
-    'the opening of a created world',
-    'an opening',
-    'a dialog',
-    'a removal',
-  ];
+  const STEPS = ['a creation', 'the opening of a created world', 'an opening', 'a removal'];
 
   it.each(
     STEPS,
-  )('[lpw-13.6] refuses every action while %s is in flight, then accepts', async (where) => {
+  )('[lpw-13.6] refuses every action while %s is in flight, then accepts [rb-198.4]', async (where) => {
     const { r, call, finish } = start(where);
     await drain();
     const before = acted(r);
@@ -1231,7 +1188,7 @@ describe('worldsHandlers', () => {
     expect(await r.handlers.open(true, MOSS.id)).toEqual({ ok: true });
   });
 
-  it('[lpw-13.6] refuses a second action started in the same turn', async () => {
+  it('[lpw-13.6] refuses a second action started in the same turn [rb-198.4]', async () => {
     const r = rig();
     const first = r.handlers.remove(true, FERN.id);
     const second = r.handlers.remove(true, MOSS.id);
@@ -1478,11 +1435,6 @@ describe('worldsHandlers', () => {
         begin: (handlers) => handlers.open(true, MOSS.id),
       },
       {
-        label: 'a dialog',
-        waits: (step) => ({ confirm: () => step.then(() => true) }),
-        begin: (handlers) => handlers.remove(true, MOSS.id),
-      },
-      {
         label: 'a removal',
         waits: (step) => ({ remove: () => step }),
         begin: (handlers) => handlers.remove(true, MOSS.id),
@@ -1516,7 +1468,7 @@ describe('worldsHandlers', () => {
       await call;
     });
 
-    it('[lpw-16.3] a set is the one action in flight until it is recorded', async () => {
+    it('[lpw-16.3] a set is the one action in flight until it is recorded [rb-198.4]', async () => {
       const step = held<void>();
       const r = telemetryRig({ record: () => step.promise });
       const call = r.handlers.telemetry(true, FERN.id, true);
@@ -1525,7 +1477,7 @@ describe('worldsHandlers', () => {
       expect(await r.handlers.create(true, 'Second')).toEqual(SHELL_BUSY);
       expect(await r.handlers.open(true, FERN.id)).toEqual(SHELL_BUSY);
       expect(await r.handlers.remove(true, FERN.id)).toEqual(SHELL_BUSY);
-      expect([r.deps.create, r.deps.open, r.deps.confirmRemove].map((d) => d.mock.calls)).toEqual([
+      expect([r.deps.create, r.deps.open, r.deps.remove].map((d) => d.mock.calls)).toEqual([
         [],
         [],
         [],
@@ -1759,7 +1711,7 @@ describe('worldsHandlers', () => {
 
     // --- one at a time ---
 
-    it('[lpw-14.2] is the one action in flight, and idle waits for it', async () => {
+    it('[lpw-14.2] is the one action in flight, and idle waits for it [rb-198.4]', async () => {
       const step = held<void>();
       const r = friendsRig({ start: () => step.promise });
       const call = r.handlers.friends.open(true, FERN.id, REQUEST);
@@ -1780,6 +1732,7 @@ describe('worldsHandlers', () => {
       await waitingForIdle;
       expect(r.handlers.working()).toBe(false);
       expect(r.friends.start).toHaveBeenCalledTimes(1);
+      expect(r.base.remove).not.toHaveBeenCalled();
     });
 
     it('[lpw-14.2] is refused while a world is being removed', async () => {
@@ -1959,6 +1912,95 @@ describe('worldsHandlers', () => {
     ])('[lpw-14.5] hosted answers $label', ({ hosted, answer }) => {
       expect(friendsRig({ hosted }).handlers.friends.hosted(true)).toEqual(answer);
     });
+  });
+});
+
+// --- launcherMessages -------------------------------------------------------------------------
+
+describe('launcherMessages', () => {
+  /** Two messages held, the older one already given to the page. */
+  function twoHeld() {
+    const messages = launcherMessages();
+    messages.hold('the world closed', 'its process ended (test)');
+    messages.hold('the world did not open', 'no usable port (test)');
+    const first = messages.next(true);
+    if (first === null) throw new Error('expected a message');
+    expect(first.text).toBe('its process ended (test)');
+    return { messages, first };
+  }
+
+  it('gives the messages in the order they were held, and null once all are closed [rb-198.5]', () => {
+    const messages = launcherMessages();
+    expect(messages.next(true)).toBeNull();
+    const reasons = ['one (test)', 'two (test)', 'three (test)'];
+    for (const why of reasons) messages.hold('the world closed', why);
+    const given: string[] = [];
+    let message = messages.next(true);
+    while (message !== null && given.length < reasons.length) {
+      given.push(message.text);
+      message = messages.next(true, message.id);
+    }
+    expect(given).toEqual(reasons);
+    expect(message).toBeNull();
+  });
+
+  it('gives the same message again until it is closed by its id [rb-198.5]', () => {
+    const { messages, first } = twoHeld();
+    expect(messages.next(true)).toStrictEqual(first);
+    messages.hold('the world closed', 'a later one (test)');
+    expect(messages.next(true)).toStrictEqual(first);
+    expect(messages.next(true, first.id)?.text).toBe('no usable port (test)');
+  });
+
+  it('capitalises the first letter of the title and gives the reason as it was [rb-198.5]', () => {
+    const messages = launcherMessages();
+    const why = ` <b>the host</b> said: no${String.fromCharCode(10)}twice `;
+    messages.hold('the world "Fern hollow" closed', why);
+    expect(messages.next(true)).toStrictEqual({
+      id: expect.any(Number),
+      title: 'The world "Fern hollow" closed',
+      text: why,
+    });
+  });
+
+  it('answers an untrusted caller null and drops nothing for it [rb-198.5]', () => {
+    const { messages, first } = twoHeld();
+    expect(messages.next(false)).toBeNull();
+    expect(messages.next(false, first.id)).toBeNull();
+    expect(messages.next(true)).toStrictEqual(first);
+  });
+
+  it.each<{ label: string; closed: (id: number) => unknown }>([
+    { label: 'another number', closed: (id) => id + 1 },
+    { label: 'the id as text', closed: String },
+    { label: 'NaN', closed: () => Number.NaN },
+    { label: 'an object holding the id', closed: (id) => ({ id }) },
+    { label: 'an object that turns into the id', closed: (id) => ({ valueOf: () => id }) },
+    { label: 'a list of the id', closed: (id) => [id] },
+    { label: 'null', closed: () => null },
+    { label: 'undefined', closed: () => undefined },
+  ])('drops nothing when closed is $label [rb-198.5]', ({ closed }) => {
+    const { messages, first } = twoHeld();
+    expect(messages.next(true, closed(first.id))).toStrictEqual(first);
+    expect(messages.next(true)).toStrictEqual(first);
+    expect(messages.next(true, first.id)?.text, 'control: its id').toBe('no usable port (test)');
+  });
+
+  it('a close that is repeated does not drop the next message [rb-198.5]', () => {
+    const { messages, first } = twoHeld();
+    const second = messages.next(true, first.id);
+    expect(second?.text).toBe('no usable port (test)');
+    expect(messages.next(true, first.id)).toStrictEqual(second);
+    expect(messages.next(true)).toStrictEqual(second);
+  });
+
+  it('a close from before does not drop a message held once none was left [rb-198.5]', () => {
+    const messages = launcherMessages();
+    messages.hold('the world closed', 'one (test)');
+    const first = messages.next(true);
+    expect(messages.next(true, first?.id)).toBeNull();
+    messages.hold('the world closed', 'two (test)');
+    expect(messages.next(true, first?.id)?.text).toBe('two (test)');
   });
 });
 

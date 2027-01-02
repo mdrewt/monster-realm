@@ -954,10 +954,25 @@ table. The launcher is another origin and cannot read that table, so it uses the
 | Up, Down (the D-pad or the left stick), as pressed | The page gets that arrow key at the focused control, so the world list and the address form move the focus as they do for the key. Where no page handles the arrow (the friends panel, the official server's button), the focus takes the step of the next row |
 | Left, Right, as pressed | The focus goes to the previous or next control of the page that is shown and enabled, in document order, wrapping at the ends. This is how a world's Delete and Friends buttons are reached |
 | A, as it is let go | The control A was pressed on is pressed once, if it still has the focus: a button, a checkbox or a radio is clicked, a list takes its next option (after the last, the first), an editable text field gets a keyboard (below) |
-| A on a world's Delete button | No box opens. A line beside the world says `Deleting a world needs a mouse or a keyboard.` until the next press of a button the pad table binds. The shell asks before it deletes in a box of the operating system's, which a pad cannot answer |
+| A on a world's Delete button (the Electron app) | A frame of the page asks, with the focus on Cancel: it names the world and says when it was last played, that its saved game is removed from this computer and cannot be brought back, and its id. Right, then A on Delete, deletes that world; A on Cancel deletes nothing |
 | B, as it is let go | Escape at the focused control, with what Escape does there: from the world list or the address form the launcher closes (unless the world list is waiting for the shell), which ends the app when no world is open; the friends panel, the official server's button and a page with the focus on nothing handle no Escape |
+| B in a frame, as it is let go | The frame's first button: Cancel in the question, Close in a message. What is behind the frame stays as it was |
 
 One press is one move: a held direction does not repeat.
+
+The Electron app also tells the player in a frame of this page (`desktop/launcher/src/frames.ts`) that
+a world closed under them, that the world named at the start did not open, or that a world could not be
+joined because its certificate is not the pinned one. The main process holds a message until the
+player has closed it, so a launcher that opens in order to say it, or that is loaded again while it
+shows it, says it; two messages are shown one after the other. A world opened from the page that does
+not open is answered in the page's status line. While a frame is open, nothing behind it takes a key, a
+click or a pad press, and it does not scroll; closing the frame gives the focus back to the control it
+came from, or to the page's first where that one is gone. A key held down or a button held since before
+a frame opened or closed does nothing until it is pressed again. The Tauri app hosts no world and shows
+neither frame.
+
+Two boxes of the operating system's stay, and a pad answers neither: the one that says why the app
+could not start, when there is no page to say it in, and the save box of the game page.
 
 In the launcher and in the game a pad types in any text field, so a first world needs no keyboard. A
 on the field asks Steam for its keyboard, and where Steam declines or is absent the page opens its
@@ -1009,6 +1024,12 @@ and no physical pad:
 - The Electron journey `desktop/e2e/pad.spec.ts`: with two worlds listed and no key or mouse press,
   Down moves the focus to the second world; nothing opens while A is down; on its release that
   world's game window opens, with no menu or screen over the world; Start opens the main menu.
+- The frames of the launcher's page, on 2027-01-02, on the same kind of host and with the same mocked
+  pad: two journeys of `desktop/e2e/pad.spec.ts` delete one of two worlds after an A on Cancel and a
+  B, and read and close why a world named at the start did not open. `desktop/e2e/worlds.spec.ts`
+  clicks, scrolls and presses Tab behind the question with Playwright's mouse and keyboard, and ends
+  the host of a world that is open to friends. Big Picture mode itself, a Steam Deck, Windows and
+  macOS were not run.
 - A probe of the built Electron app under Playwright: `document.hasFocus()` answers `true` in the
   game's page while the main process reports another window of the app focused
   (`BrowserWindow.isFocused()` false for the game). Playwright emulates the focus in every page. No

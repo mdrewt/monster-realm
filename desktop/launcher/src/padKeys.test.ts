@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 // The launcher's pad keys over the real launcher pages: the arrows and Escape as the keyboard gives
-// them, A on the focused control, no world deleted from the pad, no press taken while the window
-// lacks the focus, and the keyboard A asks for on a text field: the shell's, else the page's own.
+// them, A on the focused control, the frames of the page (the delete question, a message), no press
+// taken while the window lacks the focus, and the keyboard A asks for on a text field: the shell's,
+// else the page's own.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VBUTTONS, type VButton } from '../../../client/src/input/buttons';
 import type { PadLike } from '../../../client/src/input/gamepadSource';
@@ -20,13 +21,12 @@ import type {
   WorldSummary,
   WorldsBridge,
 } from './bridge';
+import { createFrames, type FrameSpec, topFrame } from './frames';
 import { mountOfficialEntry } from './officialEntry';
 import { createPadKeys, mountPadKeys } from './padKeys';
 import type { WorldEntry } from './worldEntry';
 import { mountWorldList } from './worldList';
 import { mountWorldSettings } from './worldSettings';
-
-const DELETE_LINE = 'Deleting a world needs a mouse or a keyboard.';
 
 const FERN: WorldSummary = {
   id: '00000000000000a1',
@@ -125,9 +125,18 @@ function focused(): ControlName | 'none' | 'unknown' {
 }
 
 const startPage = (): HTMLElement => document.querySelector<HTMLElement>('#start')!;
-const padLines = (): HTMLElement[] => [
-  ...document.querySelectorAll<HTMLElement>('[data-pad-status]'),
-];
+
+/** The page's frames: one for the whole file, as the launcher has one for its page. */
+const frames = createFrames(document);
+
+/** Close every open frame by its first choice, so that none outlives its page. */
+function closeFrames(): void {
+  for (let i = 0; i < 5; i += 1) topFrame(document)?.querySelector('button')?.click();
+}
+
+/** The `data-action` of the focused button. */
+const focusedAction = (): string | undefined =>
+  (document.activeElement as HTMLElement | null)?.dataset.action;
 
 interface Held<T> {
   readonly promise: Promise<T>;
@@ -200,6 +209,7 @@ async function launcherPage(options: PageOptions = {}) {
   const openOfficial = vi.fn(options.openOfficial ?? accept);
   const close = vi.fn((): void => undefined);
 
+  closeFrames();
   document.body.innerHTML =
     '<h1>Monster Realm</h1><section id="friends"></section><div id="start">' +
     '<section id="worlds"></section><h2>Join a world</h2><main id="launcher"></main>' +
@@ -218,6 +228,7 @@ async function launcherPage(options: PageOptions = {}) {
   });
   mountWorldList(section('worlds'), {
     worlds,
+    frames,
     close,
     formatTime: String,
     friends: (world) => {
@@ -421,6 +432,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  closeFrames();
   (document.activeElement as HTMLElement | null)?.blur();
   document.body.replaceChildren();
   vi.restoreAllMocks();
@@ -900,37 +912,52 @@ describe('pad keys: B as Escape', () => {
 });
 
 describe('pad keys: Delete', () => {
-  it('asks for no removal and says what deleting needs, after that world [sws-5.3]', async () => {
-    const { remove } = await launcherPage();
-    const { press } = padRig();
-    at('fernDelete').focus();
+  /** The question about the second world, opened with A on its Delete button. */
+  async function askedAboutMoss() {
+    const page = await launcherPage();
+    const rig = padRig();
+    at('mossDelete').focus();
+    rig.press('A');
+    await settle();
+    expect(topFrame(document)).not.toBeNull();
+    return { ...page, ...rig };
+  }
+
+  it('A opens the question about that world, on Cancel, and asks the shell nothing [rb-198.1]', async () => {
+    const { remove } = await askedAboutMoss();
+    const title = topFrame(document)?.querySelector('h2')?.textContent;
+    expect(title).toContain(MOSS.name);
+    expect(title).not.toContain(FERN.name);
+    expect(focusedAction()).toBe('cancel-delete');
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('Right, then A, deletes that world once and no other [rb-198.2]', async () => {
+    const { remove, press } = await askedAboutMoss();
+    press('Right');
+    expect(focusedAction()).toBe('confirm-delete');
     press('A');
     await settle();
-    expect(remove).not.toHaveBeenCalled();
-    expect(padLines()).toHaveLength(1);
-    const line = padLines()[0];
-    expect(line.getAttribute('role')).toBe('alert');
-    expect(line.textContent).toBe(DELETE_LINE);
-    const row = at('fern').closest('[data-world-row]');
-    expect(line.previousElementSibling === row).toBe(true);
+    expect(remove.mock.calls).toEqual([[MOSS.id]]);
+    expect(topFrame(document)).toBeNull();
   });
 
   it.each([
-    'Down',
     'A',
     'B',
-    'X',
-  ] as const)('the next press, of %s, takes the line away [sws-5.3]', async (button) => {
-    await launcherPage();
-    const { press, hold } = padRig();
-    at('fernDelete').focus();
-    press('A');
-    expect(padLines()).toHaveLength(1);
-    hold(button);
-    expect(padLines()).toHaveLength(0);
+  ] as const)('%s on Cancel closes the question, deletes nothing and leaves the launcher open [rb-198.3]', async (button) => {
+    const { remove, close, press } = await askedAboutMoss();
+    press(button);
+    await settle();
+    expect(topFrame(document)).toBeNull();
+    expect(remove).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    expect(focused()).toBe('mossDelete');
+    press('B');
+    expect(close, 'control: B with no question').toHaveBeenCalledTimes(1);
   });
 
-  it('no button on any control asks for a removal or types Enter or Delete [sws-5.3]', async () => {
+  it('one press of any button on any control asks for no removal and types no Enter or Delete [sws-5.3] [rb-198.3]', async () => {
     const typed = new Set<string>();
     const listen = (event: KeyboardEvent): void => {
       typed.add(event.key);
@@ -965,6 +992,140 @@ const PRESSES: { button: VButton; acted: (page: Page) => number }[] = [
   { button: 'A', acted: (page: Page) => page.open.mock.calls.length },
   { button: 'B', acted: (page: Page) => page.close.mock.calls.length },
 ];
+
+describe('pad keys: while a frame is open', () => {
+  const MESSAGE: FrameSpec = {
+    title: 'The world closed (test)',
+    text: 'its process ended (test)',
+    choices: [{ action: 'close-message', label: 'Close' }],
+  };
+  const closeButton = (): HTMLButtonElement =>
+    document.querySelector<HTMLButtonElement>('button[data-action="close-message"]')!;
+
+  /** Show a message; what it returns counts how often it was closed. */
+  function showMessage() {
+    const closed = vi.fn();
+    void frames.show(MESSAGE).then(closed);
+    return closed;
+  }
+
+  /** The question about the first world, by a click on its Delete button. */
+  async function question() {
+    const page = await launcherPage();
+    const rig = padRig();
+    at('fernDelete').focus();
+    at('fernDelete').click();
+    rig.keys.poll();
+    return { ...page, ...rig };
+  }
+
+  it.each([
+    'Up',
+    'Down',
+    'Left',
+    'Right',
+  ] as const)('%s walks the buttons of the frame alone, wrapping [rb-198.6]', async (button) => {
+    const { press } = await question();
+    const walked = Array.from({ length: 3 }, () => {
+      press(button);
+      return focusedAction();
+    });
+    expect(walked).toEqual(['confirm-delete', 'cancel-delete', 'confirm-delete']);
+  });
+
+  it.each([
+    'Up',
+    'Down',
+    'Left',
+    'Right',
+  ] as const)('%s with the focus on the body goes to a button of the frame [rb-198.6]', async (button) => {
+    const { press } = await question();
+    (document.activeElement as HTMLElement).blur();
+    expect(focused()).toBe('none');
+    press(button);
+    expect(['cancel-delete', 'confirm-delete']).toContain(focusedAction());
+  });
+
+  it.each([
+    { button: 'A', seen: true },
+    { button: 'A', seen: false },
+    { button: 'B', seen: true },
+    { button: 'B', seen: false },
+  ] as const)('$button held since before a message opened closes nothing when it is let go, read before it: $seen [rb-198.5]', async ({
+    button,
+    seen,
+  }) => {
+    const { open, close } = await launcherPage();
+    const { pad, keys, letGo, press } = padRig();
+    setButton(pad, button, true);
+    if (seen) keys.poll();
+    const closed = showMessage();
+    keys.poll();
+    letGo(button);
+    await settle();
+    expect(closed).not.toHaveBeenCalled();
+    expect(topFrame(document)).not.toBeNull();
+    expect(open).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    press(button);
+    await settle();
+    expect(closed, 'control: pressed again').toHaveBeenCalledTimes(1);
+  });
+
+  it('A on the Close of a message closes it once and opens no world behind it [rb-198.5]', async () => {
+    const { open } = await launcherPage();
+    const { keys, press } = padRig();
+    const closed = showMessage();
+    keys.poll();
+    press('A');
+    keys.poll();
+    await settle();
+    expect(closed.mock.calls).toEqual([['close-message']]);
+    expect(topFrame(document)).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+    press('A');
+    expect(open.mock.calls, 'control: pressed again').toEqual([[FERN.id]]);
+  });
+
+  it.each(
+    PRESSES,
+  )('$button held as a message closes acts behind it only once pressed again [rb-198.6]', async ({
+    button,
+    acted,
+  }) => {
+    const page = await launcherPage();
+    const { pad, keys, letGo, press } = padRig();
+    showMessage();
+    keys.poll();
+    setButton(pad, button, true);
+    closeButton().click();
+    await settle();
+    expect(focused()).toBe('fern');
+    keys.poll();
+    expect(acted(page)).toBe(0);
+    letGo(button);
+    expect(acted(page), 'its release').toBe(0);
+    press(button);
+    expect(acted(page)).toBe(1);
+  });
+
+  it.each([
+    { where: 'in front', front: true },
+    { where: 'without the focus', front: false },
+  ])('a frame closes the page`s own keyboard and keeps the text, in a window $where [rb-198.6]', async ({
+    front,
+  }) => {
+    const { field, keys, press } = await typingOn('uri');
+    press('A');
+    expect(field.value).toBe('q');
+    inFront = front;
+    showMessage();
+    keys.poll();
+    expect(keyboardOpen()).toBe(false);
+    expect(field.value).toBe('q');
+    expect(topFrame(document)).not.toBeNull();
+  });
+});
 
 describe('pad keys: a window without the focus', () => {
   it.each(PRESSES)('$button does nothing there, and acts once the focus is back [sws-5.4]', async ({
