@@ -158,7 +158,8 @@ mod load_build {
     use crate::content::{
         load_dialogue_trees, load_encounters, load_heal_locations, load_items, load_npc_defs,
         load_quest_defs, load_skills, load_species, load_type_chart, load_zone_maps, load_zones,
-        validate_content, validate_encounters, validate_npc_content, validate_zones,
+        validate_content, validate_encounters, validate_npc_content, validate_placements,
+        validate_zones,
     };
     use crate::load_test_zones::{generated_zone_maps, generated_zones};
     use crate::tactics::{
@@ -333,6 +334,8 @@ mod load_build {
             &heal_defs,
         );
         assert_eq!(npc_ok, Ok(()), "validate_npc_content");
+        let placements_ok = validate_placements(&npc_defs, &heal_defs, &zone_maps);
+        assert_eq!(placements_ok, Ok(()), "validate_placements");
         let tactics = validate_tactics_content(&TacticsRegistries {
             species: &species,
             skills: &skills,

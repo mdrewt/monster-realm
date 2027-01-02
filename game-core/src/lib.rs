@@ -57,9 +57,9 @@ pub use content::{
     parse_items, parse_npc_defs_parts, parse_quest_defs_parts, parse_skills, parse_type_chart,
     parse_zone_maps, parse_zone_maps_parts, validate_abilities, validate_content,
     validate_encounters, validate_evolution_paths, validate_npc_content, validate_npc_interactions,
-    validate_shops, validate_starter_kit, validate_zones, AbilityDef, EssenceRequirement,
-    EvolutionPath, HealLocationDef, ItemDef, NpcDef, ShopDef, ShopStockEntry, SkillDef, Species,
-    StarterKit, TrustTier, TypeRelation, WarpDef, ZoneDef, ZoneMapDef,
+    validate_placements, validate_shops, validate_starter_kit, validate_zones, AbilityDef,
+    EssenceRequirement, EvolutionPath, HealLocationDef, ItemDef, NpcDef, ShopDef, ShopStockEntry,
+    SkillDef, Species, StarterKit, TrustTier, TypeRelation, WarpDef, ZoneDef, ZoneMapDef,
 };
 pub use currency::battle_currency_reward;
 pub use dialogue::{

@@ -3723,11 +3723,12 @@ fn dialogue_trees_contract_renderer_escapes_and_orders() {
 }
 
 // ===========================================================================
-// bt-6 (BT6.5): the tactical content gate runs in sync_content's VALIDATE phase.
+// The tactical content gate (BT6.5) and the placement gate run in sync_content's VALIDATE phase.
 //
-// Content is compiled-in RON with no injection seam, so no invalid tactical content can reach
-// `sync_content_inner`; the rejection predicate itself (`validate_tactics_content`) is exercised
-// with fixtures in game-core. What is left to pin HERE is the wiring: exactly one call site, in
+// Content is compiled-in RON with no injection seam, so no invalid content can reach
+// `sync_content_inner`; the rejection predicates themselves (`validate_tactics_content`,
+// `validate_placements`) are exercised with fixtures in game-core. What is left to pin HERE is
+// the wiring, the same for both: exactly one call site, in
 // the validate phase (after `VALIDATE PHASE`, before `WRITE PHASE`, so a bad registry rejects
 // before any write), its result propagated with `?` and never discarded. The scan reads the
 // comment-stripped body of the one function so a mention in a comment is not a call.
@@ -3754,16 +3755,16 @@ fn bt6_strip_comments(src: &str) -> String {
         .join("\n")
 }
 
-/// `sync_content_inner` calls `validate_tactics_content` exactly once, inside the validate phase,
-/// and propagates its result with `?`.
+/// Asserts that `sync_content_inner` calls `validator` exactly once, inside the validate phase,
+/// and propagates its result with `?`. Returns the comment-stripped validate phase.
 ///
 /// kills: no call at all (the gate is never run at publish), the call moved below the
 /// `WRITE PHASE` marker (a bad registry rejects AFTER rows were written), a second call site, a
 /// call above the `VALIDATE PHASE` marker, and a discarded result (`let _ = ...`, `.ok()`,
 /// `unwrap_or`).
-#[test]
-fn sync_content_validates_tactics_content_before_any_write_bt6_5() {
-    const CALL: &str = "validate_tactics_content(";
+fn assert_sync_content_validates_before_any_write(validator: &str) -> String {
+    let call = format!("{validator}(");
+    let call = call.as_str();
     let src = include_str!("content.rs");
     let start = src
         .find("pub(crate) fn sync_content_inner")
@@ -3787,44 +3788,44 @@ fn sync_content_validates_tactics_content_before_any_write_bt6_5() {
 
     let whole = bt6_strip_comments(body);
     assert_eq!(
-        whole.matches(CALL).count(),
+        whole.matches(call).count(),
         1,
-        "sync_content_inner must call validate_tactics_content exactly once (comments excluded)"
+        "sync_content_inner must call {validator} exactly once (comments excluded)"
     );
 
     let before = bt6_strip_comments(&body[..validate_marker]);
     let validate = bt6_strip_comments(&body[validate_marker..write_marker]);
     let after = bt6_strip_comments(&body[write_marker..]);
     assert_eq!(
-        before.matches(CALL).count(),
+        before.matches(call).count(),
         0,
-        "the call must not sit above the VALIDATE PHASE marker"
+        "the {validator} call must not sit above the VALIDATE PHASE marker"
     );
     assert_eq!(
-        after.matches(CALL).count(),
+        after.matches(call).count(),
         0,
-        "the call must not sit at or below the WRITE PHASE marker (a bad registry must reject before any write)"
+        "the {validator} call must not sit at or below the WRITE PHASE marker (a bad registry must reject before any write)"
     );
     assert_eq!(
-        validate.matches(CALL).count(),
+        validate.matches(call).count(),
         1,
-        "the call must sit between the VALIDATE PHASE and WRITE PHASE markers"
+        "the {validator} call must sit between the VALIDATE PHASE and WRITE PHASE markers"
     );
 
-    let at = validate.find(CALL).expect("call located above");
+    let at = validate.find(call).expect("call located above");
     let stmt_end = at
         + validate[at..]
             .find(';')
-            .expect("the validate_tactics_content statement must be terminated by `;`");
+            .unwrap_or_else(|| panic!("the {validator} statement must be terminated by `;`"));
     let stmt = validate[at..stmt_end].trim_end();
     assert!(
         stmt.ends_with('?'),
-        "the validate_tactics_content result must be propagated with `?`, statement was: {stmt:?}"
+        "the {validator} result must be propagated with `?`, statement was: {stmt:?}"
     );
     for discard in [".ok()", "unwrap_or", "is_ok", "is_err"] {
         assert!(
             !stmt.contains(discard),
-            "the result must not be discarded via `{discard}`: {stmt:?}"
+            "the {validator} result must not be discarded via `{discard}`: {stmt:?}"
         );
     }
 
@@ -3835,10 +3836,38 @@ fn sync_content_validates_tactics_content_before_any_write_bt6_5() {
     let prefix = prefix.strip_suffix("game_core::").unwrap_or(prefix).trim();
     assert!(
         prefix.is_empty() || (prefix.starts_with("let ") && prefix.ends_with('=')),
-        "the call must be a statement or a `let` binding, found prefix {prefix:?}"
+        "the {validator} call must be a statement or a `let` binding, found prefix {prefix:?}"
     );
     assert!(
         !prefix.starts_with("let _ ") && !prefix.starts_with("let _="),
-        "the result must not be bound to `_`: {prefix:?}"
+        "the {validator} result must not be bound to `_`: {prefix:?}"
     );
+    validate
+}
+
+#[test]
+fn sync_content_validates_tactics_content_before_any_write_bt6_5() {
+    assert_sync_content_validates_before_any_write("validate_tactics_content");
+}
+
+/// The placement gate runs before any write, and after the checks whose refusals it builds on:
+/// the zone maps, the NPC content and the NPC interactions.
+#[test]
+fn sync_content_validates_placements_before_any_write_rb192_7() {
+    let validate = assert_sync_content_validates_before_any_write("validate_placements");
+    let at = |name: &str| {
+        validate
+            .find(&format!("{name}("))
+            .unwrap_or_else(|| panic!("{name} must be called in the validate phase"))
+    };
+    for earlier in [
+        "validate_zone_maps",
+        "validate_npc_content",
+        "validate_npc_interactions",
+    ] {
+        assert!(
+            at(earlier) < at("validate_placements"),
+            "{earlier} must run before validate_placements"
+        );
+    }
 }
