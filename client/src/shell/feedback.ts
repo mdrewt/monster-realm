@@ -319,7 +319,7 @@ export function mountFeedback(mounts: Partial<FeedbackMounts>): void {
 }
 
 /** Drop what waits for the live region: on a reconnect, where a notice queued on the dropped link is
- *  stale, and as a gate goes down, whose line no longer holds. */
+ *  stale, and as a gate goes down, whose line is then false. */
 export function resetStatusNotice(): void {
   droppedNotice = statusNotice.queued?.text ?? null;
   statusNotice = STATUS_NOTICE_INITIAL;
