@@ -45,13 +45,13 @@ const TELEMETRY_NOTE =
  * chosen once), a password field (left empty it keeps the password the world has), this
  * computer's addresses, and "Play and open to friends". Open to friends, it shows the invite,
  * "Copy invite" and "Close to friends". A refusal is said in the status line and changes nothing
- * else. One call to the shell at a time: `busy()` of what it returns says whether one is pending,
- * and every press meanwhile is ignored.
+ * else. One opening, closing, copy or change of the setting at a time: `busy()` of what it returns
+ * says whether one is pending, and every press for another meanwhile is ignored.
  *
  * Below either stands "Back to the game" while the shell says this world is the one being played.
- * Its press is sent at once, whatever is pending, and changes nothing in the panel. Nothing tells
- * the page that play has begun, so the shell is asked when the panel is built, after each opening
- * and closing, and repeatedly while an opening is pending, because that may start the world.
+ * Its press is sent at once, whatever is pending. Nothing tells the page that play has begun, so
+ * the shell is asked when the panel is built, after each opening and closing, and repeatedly while
+ * an opening is pending, because that may start the world.
  *
  * With `deps.telemetry` a section below the friends settings holds one checkbox. It is disabled
  * until the shell has said what is stored and while any call of the panel is pending. A change is
@@ -117,21 +117,36 @@ export function mountWorldSettings(
       });
   };
 
-  const game = button('show-game', 'Back to the game', () => {
-    friends.showGame().catch(() => {
-      line.textContent = SHELL_SILENT;
+  /** The button back to the game, hidden until the shell says this world is being played. */
+  const gameButton = () => {
+    const control = button('show-game', 'Back to the game', () => {
+      friends.showGame().catch(() => {
+        line.textContent = SHELL_SILENT;
+      });
     });
-  });
-  game.hidden = true;
-  /** Show `game` while this world is the one being played; no answer leaves it as it is. */
-  const showPlayed = (): void => {
-    friends.hosted().then(
-      (played) => {
-        game.hidden = played?.id !== world.id;
-      },
-      () => undefined,
-    );
+    control.hidden = true;
+    /** Ask the shell; no answer leaves the button as it is. */
+    const refresh = (): void => {
+      friends.hosted().then(
+        (played) => {
+          control.hidden = played?.id !== world.id;
+        },
+        () => undefined,
+      );
+    };
+    /** Make `call`, asking all the while and once more when it has settled. */
+    const asking = async <T>(call: () => Promise<T>): Promise<T> => {
+      const timer = setInterval(refresh, PLAYED_POLL_MS);
+      try {
+        return await call();
+      } finally {
+        clearInterval(timer);
+        refresh();
+      }
+    };
+    return { control, refresh, asking };
   };
+  const game = gameButton();
 
   /** Show what the shell answered: the status it gave, or why it refused. */
   const show = (result: FriendsResult): void => {
@@ -161,7 +176,7 @@ export function mountWorldSettings(
       ),
     );
     const close = button('close-friends', 'Close to friends', () =>
-      ask('Closing to friends…', () => friends.close().finally(showPlayed), show),
+      ask('Closing to friends…', () => friends.close().finally(game.refresh), show),
     );
     body.replaceChildren(said, invite, copy, close);
   }
@@ -225,17 +240,7 @@ export function mountWorldSettings(
         address: address.value,
         ...(typed === '' ? {} : { password: typed }),
       };
-      ask(
-        'Opening to friends…',
-        () => {
-          const asking = setInterval(showPlayed, PLAYED_POLL_MS);
-          return friends.open(world.id, request).finally(() => {
-            clearInterval(asking);
-            showPlayed();
-          });
-        },
-        show,
-      );
+      ask('Opening to friends…', () => game.asking(() => friends.open(world.id, request)), show);
     });
     body.replaceChildren(anyone, withPassword, passwordLabel, addressLabel, open, ...backButton());
   }
@@ -297,11 +302,11 @@ export function mountWorldSettings(
   root.replaceChildren(
     heading,
     body,
-    game,
+    game.control,
     line,
     ...(deps.telemetry === undefined ? [] : [telemetrySection(deps.telemetry)]),
   );
-  showPlayed();
+  game.refresh();
   // The first status is not a press: the panel is not busy while it waits for it.
   friends.status(world.id).then(show, () => {
     line.textContent = SHELL_SILENT;

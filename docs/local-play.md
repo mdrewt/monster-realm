@@ -1479,8 +1479,8 @@ hint (one run without the header: none arrived) or for a download the page start
 
 ### The Electron app's encrypted transport
 
-This is what is built, not a measurement: nothing here was timed or sized. A world is played alone
-until its host opens it to friends.
+This is what is built: nothing here was timed or sized, and the one measurement, of which window
+is in front, carries its date. A world is played alone until its host opens it to friends.
 
 **The world's certificate.** Each listed world has an EC P-256 key and a self-signed certificate
 over it, in `<world>/tls/key.pem` and `cert.pem` (`desktop/electron/src/worldCert.ts`). Both are

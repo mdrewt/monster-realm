@@ -402,6 +402,19 @@ describe('world settings: back to the game', () => {
     expect(action(root, 'show-game')!.textContent).toBe('Back to the game');
   });
 
+  it('the button is hidden until the shell first answers that this world is played [rb-197.3]', async () => {
+    let answer: (played: Hosted) => void = () => undefined;
+    const firstAnswer = new Promise<Hosted>((resolve) => {
+      answer = resolve;
+    });
+    const { root, hosted } = await shown({ hosted: () => firstAnswer });
+    expect(hosted).toHaveBeenCalled();
+    expect(offered(root)).toBe(false);
+    answer(WORLD);
+    await settle();
+    expect(offered(root)).toBe(true);
+  });
+
   it.each([
     { label: 'settings', settings: UNCHOSEN },
     { label: 'invite', settings: OPENED },
