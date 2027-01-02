@@ -445,12 +445,13 @@ friends server's own gate serves to a browser starts one (`client/src/net/bindTi
   for and refused by any other profile. A generated `kid` is the key's RFC 7638 thumbprint.
 - **Handle keys.** A handle key is 64 random bytes with a `kid`, held in a handle key file of the
   login key file's form: `{ "profile": "<profile>", "keys": [ { "kty": "oct", "kid": …, "k": … },
-  … ] }`, marked with its profile, the first key sealing. A handle key is never replaced by a
-  new one: with the old key gone, every account has another handle in every world, and a world
-  takes an account it knows for one it has never seen, with the character it keeps out of reach. A
-  new first key added beside the old one is a rotation (Key rotation). So
-  only `local-dev` makes the file when it is absent; any other profile refuses to start without
-  it, and a key that has sealed handles stays in the file for as long as a world may hold one.
+  … ] }`, marked with its profile, the first key sealing. A handle key is never taken out for
+  another: without the key that sealed its handles, every account has another handle in every
+  world, and a world takes an account it knows for one it has never seen, with the character it
+  keeps out of reach. A first key put in front of the keys the file holds is a rotation (Key
+  rotation). So only `local-dev` makes the file when it is absent; any other profile refuses to
+  start without it, and a key that has sealed handles stays in the file for as long as a world
+  may hold one.
 - **Storage.** One SQLite file, opened with Node's built-in `node:sqlite`.
   `src/store/sqliteAdapter.ts` is the provider's storage adapter and the only module that touches
   the database. An expired record is not found. A consumed record is still found, carrying

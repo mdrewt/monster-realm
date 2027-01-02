@@ -4848,7 +4848,7 @@ mod character_move {
         /// refused before the move, and loses its admission row with it: it stays refused.
         ///
         /// kills: the stale admission row left, which admits the source once the account's row
-        /// is no longer its own; the answered handle listed by the move.
+        /// is the redeemer's; the answered handle listed by the move.
         #[test]
         fn a_source_the_list_refuses_loses_its_admission_rb189_1() {
             let fx = fixture();
