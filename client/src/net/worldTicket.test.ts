@@ -11,6 +11,8 @@ import type { TargetKind } from './shellDocument';
 import {
   createIdTokenTicketSource,
   createShellTicketSource,
+  type DoorWhy,
+  doorAsksPassword,
   type FirstContactOutcome,
   firstContact,
   TICKET_DEADLINE_MS,
@@ -910,6 +912,91 @@ describe('worldGateStep', () => {
         movedAtMs: 1_700_000_000_000,
       },
     );
+  });
+});
+
+describe('worldGateStep at a server`s door', () => {
+  const WHYS: readonly DoorWhy[] = [
+    'required',
+    'wrong',
+    'locked',
+    'busy',
+    'closed',
+    'refused',
+    'away',
+  ];
+  const doorAt = (why: DoorWhy, knocking: boolean): WorldGateState =>
+    Object.freeze({ phase: 'door', why, knocking });
+  const WAITING = WHYS.map((why) => doorAt(why, false));
+  const KNOCKING = WHYS.map((why) => doorAt(why, true));
+
+  it.each(
+    WHYS,
+  )('a door that answered %s raises the door phase from every phase acs-18.2', (why) => {
+    for (const state of [...ALL_STATES, ...WAITING, ...KNOCKING]) {
+      expect(worldGateStep(state, { kind: 'door', why }), JSON.stringify(state)).toStrictEqual({
+        phase: 'door',
+        why,
+        knocking: false,
+      });
+    }
+  });
+
+  it.each(WHYS)('a knock in flight keeps the %s the door gave acs-18.2', (why) => {
+    expect(worldGateStep(doorAt(why, false), { kind: 'door-asked' })).toStrictEqual({
+      phase: 'door',
+      why,
+      knocking: true,
+    });
+  });
+
+  it('a knock in flight leaves every other state as it is acs-18.4', () => {
+    for (const state of [...ALL_STATES, ...KNOCKING]) {
+      expect(worldGateStep(state, { kind: 'door-asked' }), JSON.stringify(state)).toBe(state);
+    }
+  });
+
+  it('a door that lets the tab in lowers the door phase acs-18.1', () => {
+    for (const state of [...WAITING, ...KNOCKING]) {
+      expect(worldGateStep(state, { kind: 'door-passed' }), JSON.stringify(state)).toStrictEqual({
+        phase: 'hidden',
+      });
+    }
+  });
+
+  it('a door that lets the tab in leaves every other phase as it is acs-18.4', () => {
+    for (const state of ALL_STATES) {
+      expect(worldGateStep(state, { kind: 'door-passed' }), state.phase).toBe(state);
+    }
+  });
+
+  it.each<{ event: WorldGateEvent; expected: WorldGateState }>([
+    { event: { kind: 'entitled' }, expected: { phase: 'hidden' } },
+    { event: { kind: 'joined' }, expected: { phase: 'hidden' } },
+    { event: { kind: 'sign-in-needed' }, expected: { phase: 'sign-in' } },
+    { event: { kind: 'unreachable' }, expected: { phase: 'unreachable' } },
+    { event: { kind: 'not-entitled' }, expected: { phase: 'not-owned' } },
+    {
+      event: { kind: 'refused', reason: 'ticket already used' },
+      expected: { phase: 'refused', reason: 'ticket already used' },
+    },
+    { event: { kind: 'moved', movedAtMs: 7 }, expected: { phase: 'moved', movedAtMs: 7 } },
+  ])('the world`s own $event.kind replaces the door phase acs-18.1', ({ event, expected }) => {
+    for (const state of [...WAITING, ...KNOCKING]) {
+      expect(worldGateStep(state, event), JSON.stringify(state)).toStrictEqual(expected);
+    }
+  });
+
+  it('only a required, a wrong and a locked password wait for one acs-18.1', () => {
+    expect(WHYS.map((why) => [why, doorAsksPassword(why)])).toEqual([
+      ['required', true],
+      ['wrong', true],
+      ['locked', true],
+      ['busy', false],
+      ['closed', false],
+      ['refused', false],
+      ['away', false],
+    ]);
   });
 });
 

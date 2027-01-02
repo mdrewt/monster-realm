@@ -13,10 +13,13 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
+import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isTokenShaped as isTokenShapedInPage } from '../../../client/src/net/worldDoor';
 import type { AccessRule } from '../../launcher/src/bridge';
 import { WorldRefusal } from './host';
 import { HOST_ISSUER, TOKEN_MAX_BYTES } from './hostGate';
+import { isTokenShaped } from './publish';
 import { PIN_REFUSED } from './tlsPin';
 import {
   ATTEMPTS_ALL_MAX,
@@ -1046,5 +1049,79 @@ describe('knock', () => {
     expect(await knock(post, { password: WRONG })).toEqual({ kind: 'password', why: 'wrong' });
     expect(await knock(post, { password: RIGHT })).toEqual({ kind: 'enter', token: MINTED_TOKEN });
     expect(await knock(post, { token: MINTED_TOKEN })).toEqual({ kind: 'enter' });
+  });
+});
+
+describe("the shell's knock beside the page's", () => {
+  it('says the certificate was refused when it is the second request that is acs-18.4', async () => {
+    const post = postOf(said(401, { error: 'bad-token' }), new Error(PIN_REFUSED));
+    expect(await knock(post, { token: JOINER_TOKEN })).toEqual({ kind: 'certificate' });
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps nothing of a refused certificate for the next knock acs-18.4', async () => {
+    const refusing = postOf(said(401, { error: 'bad-token' }), new Error(PIN_REFUSED));
+    expect(await knock(refusing, { token: JOINER_TOKEN })).toEqual({ kind: 'certificate' });
+    const silent = postOf(new Error('connect ECONNREFUSED (test)'));
+    expect(await knock(silent, {})).toEqual({ kind: 'away' });
+    const open = postOf(said(200, { rule: 'open', admitted: true }));
+    expect(await knock(open, {})).toEqual({ kind: 'enter' });
+  });
+
+  it.each([
+    { kind: 'certificate', message: PIN_REFUSED },
+    { kind: 'away', message: 'no agent (test)' },
+  ])('answers $kind for a post that throws before it answers acs-18.4', async ({
+    kind,
+    message,
+  }) => {
+    const post: DoorPost = () => {
+      throw new Error(message);
+    };
+    expect(await knock(post, { password: RIGHT })).toEqual({ kind });
+  });
+
+  it.each([
+    { label: 'busy', answer: said(BUSY.status, BUSY.body) },
+    { label: 'closed', answer: said(CLOSED.status, CLOSED.body) },
+    { label: 'unavailable', answer: said(503, { error: 'unavailable' }) },
+  ])('answers refused and nothing more for a door that is $label acs-18.4', async ({ answer }) => {
+    expect(await knock(postOf(answer), {})).toStrictEqual({ kind: 'refused' });
+  });
+
+  it.each<{ label: string; value: unknown; shaped: boolean }>([
+    { label: 'a signed token', value: JOINER_TOKEN, shaped: true },
+    { label: 'three short segments', value: ['a-a', 'b_b', 'c9C'].join('.'), shaped: true },
+    { label: '4096 bytes', value: `${'a'.repeat(4092)}.b.c`, shaped: true },
+    { label: '4097 bytes', value: `${'a'.repeat(4093)}.b.c`, shaped: false },
+    { label: 'two segments', value: 'aaa.bbb', shaped: false },
+    { label: 'four segments', value: 'aaa.bbb.ccc.ddd', shaped: false },
+    { label: 'an empty segment', value: 'aaa..ccc', shaped: false },
+    { label: 'padding', value: 'aaa.bbb.cc=', shaped: false },
+    { label: 'a trailing newline', value: 'aaa.bbb.ccc\n', shaped: false },
+    {
+      label: 'a letter outside ASCII',
+      value: `aa${String.fromCharCode(0xe9)}.bbb.ccc`,
+      shaped: false,
+    },
+    { label: 'the empty string', value: '', shaped: false },
+    { label: 'undefined', value: undefined, shaped: false },
+    { label: 'null', value: null, shaped: false },
+    { label: 'a number', value: 7, shaped: false },
+    { label: 'a list', value: [JOINER_TOKEN], shaped: false },
+  ])('reads the shape of $label as the page does acs-18.4', ({ value, shaped }) => {
+    expect(isTokenShaped(value)).toBe(shaped);
+    expect(isTokenShapedInPage(value)).toBe(shaped);
+  });
+
+  it('reads the shape of any text of base64url segments and dots as the page does acs-18.4', () => {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const segment = fc.string({ unit: fc.constantFrom(...alphabet), maxLength: 6 });
+    const text = fc.array(segment, { maxLength: 5 }).map((segments) => segments.join('.'));
+    fc.assert(
+      fc.property(text, (value) => {
+        expect(isTokenShapedInPage(value)).toBe(isTokenShaped(value));
+      }),
+    );
   });
 });

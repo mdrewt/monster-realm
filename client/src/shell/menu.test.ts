@@ -26,7 +26,7 @@ import type { VButton } from '../input/buttons';
 import type { AccelPath } from '../input/router';
 import { SHELL_CONFIG_GLOBAL, type ShellDocument } from '../net/shellDocument';
 import type { StoreBattle, StoreBattleMonster, StorePlayer, StoreTradeSession } from '../net/store';
-import type { WorldGateEvent } from '../net/worldTicket';
+import type { DoorWhy, WorldGateEvent } from '../net/worldTicket';
 import type { SignInGateEvent, SignInGateView } from '../ui/claimModel';
 import { popToBase, type Stack, stackDiff } from '../ui/contextStack';
 import type { MenuPointerInput } from '../ui/menuView';
@@ -55,6 +55,7 @@ const EXPORTS = [
   'renderMenu',
   'showSignInGate',
   'signInGateView',
+  'standHostNotice',
 ];
 
 const HOST_MISSING = 'shell/menu: the menu host is not installed';
@@ -93,6 +94,8 @@ interface FakeMenu {
   readonly show: Mock<() => void>;
   readonly hide: Mock<() => void>;
   readonly setCovered: Mock<(covered: boolean) => void>;
+  readonly takeEntry: Mock<() => string>;
+  readonly focusEntry: Mock<() => void>;
 }
 interface FakeHelp {
   visible: boolean;
@@ -126,6 +129,8 @@ function makeFakes(): Fakes {
       menu.visible = false;
     }),
     setCovered: vi.fn(),
+    takeEntry: vi.fn((): string => ''),
+    focusEntry: vi.fn(),
   };
   const help: FakeHelp = {
     visible: false,
@@ -172,6 +177,8 @@ interface Loaded {
   /** Every stack move the installed command port was asked to apply, oldest first. */
   readonly stacks: Array<readonly [Stack, Stack]>;
   readonly checkIn: Mock<() => void>;
+  /** The adopted link's knock at the door of the page's own origin. */
+  readonly knock: Mock<(password?: string) => void>;
   readonly announce: MockInstance<(message: string, nowMs: number) => void>;
 }
 
@@ -230,11 +237,13 @@ async function fresh(opts: FreshOptions = {}): Promise<Loaded> {
     profileView: fakes.profile as unknown as ViewHandles['profileView'],
   });
   const checkIn = vi.fn<() => void>();
+  const knock = vi.fn<(password?: string) => void>();
   session.adoptConnection({
     linkFrozen: () => false,
     live: () => ({ reducers: {} }),
     sessionState: () => 'hidden',
     checkIn,
+    knock,
   } as unknown as ConnLink);
   session.adoptIdentity(opts.identity ?? ME);
   if (opts.host !== null) menu.installMenuHost(opts.host ?? EN_HOST);
@@ -254,6 +263,7 @@ async function fresh(opts: FreshOptions = {}): Promise<Loaded> {
     dispatched,
     stacks,
     checkIn,
+    knock,
     announce,
   };
 }
@@ -366,7 +376,7 @@ afterEach(() => {
 describe('shell/menu: the menu and the account gates, reached through the module', () => {
   // --- 1. the roster and the types -------------------------------------------------------------
 
-  it('exports exactly the fourteen contracted names, with the contracted types', async () => {
+  it('exports exactly the fifteen contracted names, with the contracted types', async () => {
     expectTypeOf<MenuModule['menuState']>().toEqualTypeOf<MainMenuState>();
     expectTypeOf<MenuModule['renderMenu']>().toEqualTypeOf<() => void>();
     expectTypeOf<MenuModule['openMenu']>().toEqualTypeOf<() => void>();
@@ -386,6 +396,7 @@ describe('shell/menu: the menu and the account gates, reached through the module
     expectTypeOf<MenuModule['applyWorldGate']>().toEqualTypeOf<(event: WorldGateEvent) => void>();
     expectTypeOf<MenuModule['followRequestBadge']>().toEqualTypeOf<(badged: boolean) => void>();
     expectTypeOf<MenuModule['lowerGateOnJoin']>().toEqualTypeOf<() => void>();
+    expectTypeOf<MenuModule['standHostNotice']>().toEqualTypeOf<(text: string) => void>();
     expectTypeOf<MenuModule['installMenuHost']>().toEqualTypeOf<(host: MenuHost) => void>();
     expectTypeOf<MenuHost>().toEqualTypeOf<{
       readonly locale: string;
@@ -1152,5 +1163,233 @@ describe('shell/menu: the menu and the account gates, reached through the module
     expect(m.feedback.worldHints, 'control: an up sign-in gate reports its line').toEqual([
       { kind: 'connect-failure', text: m.i18n.t('claim.gate.notOwned.title') },
     ]);
+  });
+});
+
+describe('shell/menu: the door of a server that has a password', () => {
+  const TYPED = ` ${['open', 'sesame'].join(' ')} `;
+  const ASKS: readonly DoorWhy[] = ['required', 'wrong', 'locked'];
+  const RETRIES: readonly DoorWhy[] = ['busy', 'closed', 'refused', 'away'];
+
+  /** The door's gate up after the answer `why`, the field holding `typed`. */
+  async function atDoor(why: DoorWhy, typed: string, opts: FreshOptions = {}): Promise<Loaded> {
+    const m = await fresh({ identity: '', ...opts });
+    m.fakes.menu.takeEntry.mockReturnValue(typed);
+    m.menu.applyWorldGate({ kind: 'door', why });
+    expect(m.fakes.menu.visible, 'precondition: the door`s gate is up').toBe(true);
+    return m;
+  }
+
+  it.each<readonly [string, MenuHost]>([
+    ['no world access', EN_HOST],
+    ['world access', EN_WORLD],
+  ])('with %s the door`s gate shows before the identity is known acs-18.1', async (_name, host) => {
+    const m = await atDoor('required', '', { host });
+    expect(m.frames.menuPlace()).toBe('top');
+    expect(lastVm(m)?.title).toBe(m.i18n.t('world.gate.door.title'));
+    expect(lastVm(m)?.entry).toEqual({ label: m.i18n.t('world.gate.door.field'), row: 'door' });
+    expect(lastVm(m)?.feedback).toEqual({
+      kind: 'info',
+      text: m.i18n.t('world.gate.door.required.body'),
+    });
+  });
+
+  it.each(
+    ASKS,
+  )('A on the door row after %s knocks once with the text as typed acs-18.1', async (why) => {
+    const m = await atDoor(why, TYPED);
+    press(m, 'A');
+    expect(m.knock.mock.calls).toEqual([[TYPED]]);
+    expect(m.fakes.menu.takeEntry).toHaveBeenCalledTimes(1);
+  });
+
+  it('a pointer pick of the door row knocks once with the text as typed acs-18.1', async () => {
+    const m = await atDoor('required', TYPED);
+    m.menu.handleMenuPointer({ kind: 'pick', key: 'door' });
+    expect(m.knock.mock.calls).toEqual([[TYPED]]);
+  });
+
+  it('a press on the door row runs no account check and starts no sign-in acs-18.3', async () => {
+    const m = await atDoor('required', TYPED, { host: EN_WORLD, offer: true });
+    press(m, 'A');
+    expect(m.knock, 'control: the press knocks').toHaveBeenCalledTimes(1);
+    expect(m.checkIn).not.toHaveBeenCalled();
+    expect(m.dispatched).toEqual([]);
+  });
+
+  it.each(
+    ASKS,
+  )('a press with an empty field after %s knocks at nothing and focuses the field acs-18.2', async (why) => {
+    const m = await atDoor(why, '');
+    press(m, 'A');
+    expect(m.knock).not.toHaveBeenCalled();
+    expect(m.fakes.menu.focusEntry).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(
+    RETRIES,
+  )('a press after %s knocks once with no password and takes no text acs-18.2', async (why) => {
+    const m = await atDoor(why, TYPED);
+    press(m, 'A');
+    expect(m.knock).toHaveBeenCalledTimes(1);
+    expect(m.knock.mock.calls[0]?.[0]).toBeUndefined();
+    expect(m.fakes.menu.takeEntry).not.toHaveBeenCalled();
+  });
+
+  it.each<DoorWhy>([
+    'wrong',
+    'busy',
+  ])('a press while a knock is in flight after %s knocks no more and leaves the text acs-18.2', async (why) => {
+    const m = await atDoor(why, TYPED);
+    m.menu.applyWorldGate({ kind: 'door-asked' });
+    press(m, 'A');
+    m.menu.handleMenuPointer({ kind: 'pick', key: 'door' });
+    expect(m.knock).not.toHaveBeenCalled();
+    expect(m.fakes.menu.takeEntry).not.toHaveBeenCalled();
+    m.menu.applyWorldGate({ kind: 'door', why });
+    press(m, 'A');
+    expect(m.knock, 'control: once the door answered a press knocks').toHaveBeenCalledTimes(1);
+  });
+
+  it.each([...ASKS, ...RETRIES])('the %s answer alone never knocks acs-18.2', async (why) => {
+    const m = await atDoor(why, TYPED);
+    m.menu.renderMenu();
+    m.menu.showSignInGate();
+    expect(m.knock).not.toHaveBeenCalled();
+    press(m, 'A');
+    expect(m.knock, 'control: a press knocks').toHaveBeenCalledTimes(1);
+  });
+
+  it('a door that lets the tab in hides the gate and leaves the ordinary menu acs-18.1', async () => {
+    const m = await atDoor('required', TYPED);
+    expect(m.menu.menuState.gate, 'precondition: the gate holds the menu').toBeDefined();
+    m.menu.applyWorldGate({ kind: 'door-asked' });
+    m.menu.applyWorldGate({ kind: 'door-passed' });
+    expect(m.fakes.menu.visible).toBe(false);
+    expect(m.frames.menuPlace()).toBe('absent');
+    expect(m.menu.menuState.gate).toBeUndefined();
+  });
+
+  it.each([
+    ...ASKS,
+    ...RETRIES,
+  ])('the line of a %s answer is announced once acs-18.2', async (why) => {
+    const m = await atDoor(why, '');
+    const line = m.i18n.t(`world.gate.door.${why}.body`);
+    expect(saidCount(m, line)).toBe(1);
+    m.menu.showSignInGate();
+    expect(saidCount(m, line), 'a repaint says nothing').toBe(1);
+  });
+
+  it('a second wrong answer is announced again, after the asking line acs-18.2', async () => {
+    const m = await atDoor('wrong', TYPED);
+    m.menu.applyWorldGate({ kind: 'door-asked' });
+    m.menu.applyWorldGate({ kind: 'door', why: 'wrong' });
+    const wrong = m.i18n.t('world.gate.door.wrong.body');
+    const asking = m.i18n.t('world.gate.door.asking');
+    const said = m.announce.mock.calls.map((c) => c[0]).filter((s) => s === wrong || s === asking);
+    expect(said).toEqual([wrong, asking, wrong]);
+  });
+
+  describe('with the console watched', () => {
+    const METHODS = ['log', 'info', 'warn', 'error', 'debug'] as const;
+
+    beforeEach(() => {
+      for (const method of METHODS) vi.spyOn(console, method).mockImplementation(() => {});
+    });
+
+    it.each(
+      ASKS,
+    )('a knock from the %s prompt leaves the password in no console line, announcement, menu state, view model or storage acs-18.3', async (why) => {
+      const m = await atDoor(why, TYPED);
+      press(m, 'A');
+      m.menu.applyWorldGate({ kind: 'door-asked' });
+      m.menu.applyWorldGate({ kind: 'door', why: 'wrong' });
+      expect(m.knock.mock.calls, 'control: the knock carried it').toEqual([[TYPED]]);
+      for (const method of METHODS) expect(console[method], method).not.toHaveBeenCalled();
+      const word = TYPED.trim();
+      expect(JSON.stringify(m.announce.mock.calls)).not.toContain(word);
+      expect(JSON.stringify(m.menu.menuState)).not.toContain(word);
+      expect(JSON.stringify(m.menu.signInGateView())).not.toContain(word);
+      expect(JSON.stringify(m.fakes.menu.render.mock.calls)).not.toContain(word);
+      expect(JSON.stringify(m.feedback.errorRing.snapshot())).not.toContain(word);
+      const stored = [localStorage, sessionStorage].flatMap((area) =>
+        Array.from({ length: area.length }, (_, i) => {
+          const key = area.key(i) ?? '';
+          return `${key}=${area.getItem(key) ?? ''}`;
+        }),
+      );
+      expect(stored.join('\n')).not.toContain(word);
+    });
+  });
+});
+
+describe('shell/menu: the host notice beside the gate', () => {
+  const NOTICE = 'host-notice-sentinel';
+
+  it.each<
+    readonly [string, WorldGateEvent, 'world.gate.door.required.body' | 'world.gate.signIn.body']
+  >([
+    ['door', { kind: 'door', why: 'required' }, 'world.gate.door.required.body'],
+    ['sign-in gate', { kind: 'sign-in-needed' }, 'world.gate.signIn.body'],
+  ])('on the %s the notice shows in its own line and the gate keeps its sentence acs-18.5', async (_name, event, body) => {
+    const m = await fresh({ host: EN_WORLD });
+    m.feedback.setWorldHint('privacy-notice', NOTICE);
+    m.menu.standHostNotice(NOTICE);
+    m.menu.applyWorldGate(event);
+    expect(m.feedback.hintOnMenu(), 'fixture: the notice stands as the menu`s hint').toBe(NOTICE);
+    m.menu.renderMenu();
+    expect(lastVm(m)?.notice).toBe(NOTICE);
+    expect(lastVm(m)?.feedback).toEqual({ kind: 'info', text: m.i18n.t(body) });
+  });
+
+  it('a notice that comes while the gate is up repaints it acs-18.5', async () => {
+    const m = await fresh({ host: EN_WORLD });
+    m.menu.applyWorldGate({ kind: 'sign-in-needed' });
+    expect(lastVm(m)?.notice, 'no notice yet').toBeUndefined();
+    m.fakes.menu.render.mockClear();
+    m.menu.standHostNotice(NOTICE);
+    expect(m.fakes.menu.render).toHaveBeenCalled();
+    expect(lastVm(m)?.notice).toBe(NOTICE);
+  });
+
+  it('another standing hint replaces the gate`s sentence and leaves the notice acs-18.5', async () => {
+    const m = await fresh({ host: EN_WORLD });
+    m.menu.standHostNotice(NOTICE);
+    m.menu.applyWorldGate({ kind: 'sign-in-needed' });
+    m.feedback.setWorldHint('connect-failure', 'hint-sentinel');
+    m.menu.renderMenu();
+    expect(lastVm(m)?.feedback).toEqual({ kind: 'error', text: 'hint-sentinel' });
+    expect(lastVm(m)?.notice).toBe(NOTICE);
+  });
+
+  it('outside the gate there is no notice line and the notice, as a hint, replaces the menu`s own line acs-18.5', async () => {
+    const m = await fresh();
+    m.menu.standHostNotice(NOTICE);
+    m.feedback.setWorldHint('privacy-notice', NOTICE);
+    m.menu.openMenu();
+    m.menu.renderMenu();
+    expect(lastVm(m)?.notice).toBeUndefined();
+    expect(lastVm(m)?.feedback).toEqual({ kind: 'error', text: NOTICE });
+  });
+
+  it('a gate with no view reports its line and the notice together acs-18.5', async () => {
+    consoleErrorExpected = true;
+    const m = await fresh({ host: EN_HOST });
+    m.menu.standHostNotice(NOTICE);
+    m.menu.applyWorldGate({ kind: 'unreachable' });
+    const line = `${m.i18n.t('world.gate.unreachable.body')} ${NOTICE}`;
+    expect(m.menu.signInGateView(), 'fixture: the gate has no view').toBeUndefined();
+    expect(m.feedback.worldHints).toEqual([{ kind: 'connect-failure', text: line }]);
+    expect(console.error).toHaveBeenLastCalledWith('[status]', line);
+  });
+
+  it('a gate with no view and no notice reports its line alone acs-18.5', async () => {
+    consoleErrorExpected = true;
+    const m = await fresh({ host: EN_HOST });
+    m.menu.applyWorldGate({ kind: 'unreachable' });
+    const line = m.i18n.t('world.gate.unreachable.body');
+    expect(m.feedback.worldHints).toEqual([{ kind: 'connect-failure', text: line }]);
+    expect(console.error).toHaveBeenLastCalledWith('[status]', line);
   });
 });

@@ -15,10 +15,12 @@
  * shell document and stubbed env (vi.resetModules and a fresh import per boot, the recorded
  * window / document listeners detached in teardown).
  */
+import { inspect } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clock,
   connectionRecordingMock,
+  frame,
   mountIndexHtmlShell,
   raf,
   stubRaf,
@@ -47,6 +49,10 @@ const H = vi.hoisted(() => ({
   returnLegs: 0,
   /** The address bar's replacements and the `connect()` call, in order. */
   order: [] as string[],
+  /** What the page gave each knock it asked the connection for; `undefined`: no password. */
+  knocks: [] as Array<string | undefined>,
+  /** Whether `connect()` reports its first knock to the world's gate before it returns. */
+  asksInConnect: false,
 }));
 
 vi.mock('../../client-wasm/pkg/client_wasm.js', () => wasmPkgWalkingMock({ interact: () => [] }));
@@ -58,8 +64,13 @@ vi.mock('./net/connection', () => {
   return {
     connect: (opts: ConnectionOptions): Connection => {
       H.order.push('connect');
+      const stub = recording.connect(opts) as unknown as Record<string, unknown>;
+      if (H.asksInConnect) opts.onWorldGate?.({ kind: 'door-asked' });
       return {
-        ...(recording.connect(opts) as unknown as Record<string, unknown>),
+        ...stub,
+        knock: (password?: string) => {
+          H.knocks.push(password);
+        },
         startSignIn: () => {
           H.signIns += 1;
         },
@@ -219,6 +230,8 @@ beforeEach(() => {
   H.oidcClients = 0;
   H.returnLegs = 0;
   H.order = [];
+  H.knocks = [];
+  H.asksInConnect = false;
 });
 
 afterEach(() => {
@@ -976,7 +989,10 @@ describe('a browser on the page a friends server serves', () => {
       opts.onReady(H.identity);
       worldGate(opts, { kind: 'unreachable' });
       expect(menuShown(), 'no frame').toBe(false);
-      expect(statusText()).toBe(t('world.gate.unreachable.body'));
+      // A first visit to a friends server: the host notice stands beside the gate's line.
+      expect(statusText()).toBe(
+        `${t('world.gate.unreachable.body')} ${t('chrome.status.privateHostNotice')}`,
+      );
       expect(fetchSpy.mock.calls).toEqual([]);
     });
   }
@@ -1015,5 +1031,327 @@ describe('a browser on the page a friends server serves', () => {
     expect((await bindSource(opts).ticket('')).kind).toBe('ticket');
     expect(worldTicket).toHaveBeenCalledTimes(1);
     expect(H.oidcClients).toBe(0);
+  });
+});
+
+// --- the door of a friends server --------------------------------------------------------------------
+
+describe('a browser at the door of a friends server', () => {
+  const TYPED = ['open', 'sesame'].join(' ');
+  const ELLIPSIS = String.fromCharCode(0x2026);
+  const TITLE = 'Server password';
+  const ASKING = `Asking the server${ELLIPSIS}`;
+  const LINES = {
+    required: 'This server has a password. Type it to come in.',
+    wrong: 'That password is not right. Try again.',
+    locked: 'Too many tries. Wait a few minutes, then try again.',
+    busy: 'The server is busy. Try again in a moment.',
+    closed: 'This server is closed to friends right now.',
+    refused: 'The server could not let you in. Try again.',
+    away: 'The server did not answer. Try again.',
+  } as const;
+  const WITH_FIELD = ['required', 'wrong', 'locked'] as const;
+  const WITHOUT_FIELD = ['busy', 'closed', 'refused', 'away'] as const;
+
+  /** The page PRIVATE_WSS_DOC's own gate serves, booted in a browser. */
+  function bootAtDoor(env: BootEnv = WITH_ISSUER): Promise<ConnectionOptions> {
+    pageAt(WORLD_ORIGIN);
+    return boot(PRIVATE_WSS_DOC, env);
+  }
+
+  function byId(id: string): HTMLElement {
+    const node = document.getElementById(id);
+    if (node === null) throw new Error(`#${id} is not in the document`);
+    return node;
+  }
+  const field = (): HTMLInputElement => byId('menu-entry-input') as HTMLInputElement;
+
+  function typeIn(text: string): void {
+    field().value = text;
+    field().dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  function pressEnterInField(): void {
+    clock.t += 100;
+    field().dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        code: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  }
+
+  /** A fetch that answers every request as a door does for `status` and `body`. */
+  function stubDoor(status: number, body: Record<string, unknown>) {
+    const fetchSpy = vi.fn((_url: unknown, _init?: unknown) =>
+      Promise.resolve({
+        ok: status === 200,
+        status,
+        text: () => Promise.resolve(JSON.stringify(body)),
+        json: () => Promise.resolve(body),
+      }),
+    );
+    vi.stubGlobal('fetch', fetchSpy);
+    return fetchSpy;
+  }
+
+  function doorOf(opts: ConnectionOptions): NonNullable<ConnectionOptions['door']> {
+    if (opts.door === undefined) throw new Error('main() hands connect() no door');
+    return opts.door;
+  }
+
+  afterEach(() => {
+    delete (globalThis as Record<string, unknown>)[SHELL_HOST_GLOBAL];
+  });
+
+  // --- which page knocks
+
+  for (const [label, env] of [
+    ['names an account service', WITH_ISSUER],
+    ['names no account service', NO_ISSUER],
+  ] as const) {
+    it(`the world's own page hands connect() a door in a build that ${label} acs-18.1`, async () => {
+      const opts = await bootAtDoor(env);
+      expect(typeof opts.door).toBe('function');
+    });
+  }
+
+  it.each([
+    [
+      'the desktop shell on the same document',
+      { ...PRIVATE_WSS_DOC, host: 'desktop' } as ShellDocument,
+      WORLD_ORIGIN,
+    ],
+    [
+      'a local world on its own secure page',
+      {
+        connection: { uri: 'wss://127.0.0.1:4443/', db: DB, kind: 'local' },
+      } as ShellDocument,
+      'https://127.0.0.1:4443',
+    ],
+    ['an official server', operatedDoc('official'), 'https://gate.example:4443'],
+    ['a test server', operatedDoc('test'), 'https://gate.example:4443'],
+    ['a private world over ws', PRIVATE_LOOPBACK_DOC, 'http://127.0.0.1:3000'],
+    ['a private world on another host', PRIVATE_WSS_DOC, 'https://other.example.test'],
+    ['a private world on another port', PRIVATE_WSS_DOC, 'https://play.example.test:8443'],
+  ])('%s hands connect() no door acs-18.4', async (_label, doc, origin) => {
+    pageAt(origin);
+    const opts = await boot(doc, WITH_ISSUER);
+    expect(opts.door).toBeUndefined();
+  });
+
+  // --- what a knock sends
+
+  it('a knock sends the password once, to the door of the page`s own origin, and answers what the door said acs-18.3', async () => {
+    const fetchSpy = stubDoor(403, {
+      rule: 'password',
+      admitted: false,
+      error: 'wrong-password',
+    });
+    const opts = await bootAtDoor();
+    expect(fetchSpy, 'precondition: no request of the boot').not.toHaveBeenCalled();
+    expect(await doorOf(opts)({ password: TYPED })).toEqual({ kind: 'password', why: 'wrong' });
+    expect(fetchSpy.mock.calls.map(([url]) => url)).toEqual(['https://play.example.test/v1/door']);
+    expect(fetchSpy.mock.calls[0]?.[1]).toMatchObject({
+      method: 'POST',
+      body: JSON.stringify({ password: TYPED }),
+      redirect: 'error',
+      credentials: 'omit',
+    });
+  });
+
+  it('a page back from a sign-in knocks at its own door alone and keeps its code acs-18.4', async () => {
+    const fetchSpy = stubDoor(200, { rule: 'password', admitted: true });
+    pageAt(WORLD_ORIGIN);
+    sessionStorage.setItem(BIND_VERIFIER_KEY, `Vf.~_-${'v'.repeat(37)}`);
+    const opts = await boot(
+      PRIVATE_WSS_DOC,
+      WITH_ISSUER,
+      `${BIND_RETURN_PATH}#code=Cd_-${'c'.repeat(39)}`,
+    );
+    const source = opts.world?.tickets as BindTicketSource | undefined;
+    expect(source?.holdsCode(), 'the code waits after boot').toBe(true);
+    expect(await doorOf(opts)({})).toEqual({ kind: 'enter' });
+    expect(fetchSpy.mock.calls.map(([url]) => url)).toEqual(['https://play.example.test/v1/door']);
+    expect(source?.holdsCode(), 'and after the knock').toBe(true);
+  });
+
+  // --- the prompt, before any join
+
+  it('a door that wants a password raises the prompt before any join: the title, the line, the field and one Enter row acs-18.1', async () => {
+    const opts = await bootAtDoor();
+    worldGate(opts, { kind: 'door', why: 'required' });
+    expect(menuShown(), 'the menu frame is shown').toBe(true);
+    expect(frameTitle()).toBe(TITLE);
+    expect(frameLine()).toBe(LINES.required);
+    expect(byId('menu-entry').hidden).toBe(false);
+    expect(byId('menu-entry-label').textContent).toBe('Password');
+    expect(rowTexts()).toEqual(['Enter']);
+  });
+
+  for (const why of ['wrong', 'locked'] as const) {
+    it(`a door that answers ${why} says so and keeps the field for another try acs-18.2`, async () => {
+      const opts = await bootAtDoor();
+      worldGate(opts, { kind: 'door', why });
+      expect(menuShown(), 'the menu frame is shown').toBe(true);
+      expect(frameTitle()).toBe(TITLE);
+      expect(frameLine()).toBe(LINES[why]);
+      expect(byId('menu-entry').hidden).toBe(false);
+      expect(byId('menu-entry-label').textContent).toBe('Password');
+      expect(rowTexts()).toEqual(['Enter']);
+    });
+  }
+
+  for (const why of WITHOUT_FIELD) {
+    it(`a door that answers ${why} says so with no field and one Try again row acs-18.2`, async () => {
+      const opts = await bootAtDoor();
+      worldGate(opts, { kind: 'door', why });
+      expect(menuShown(), 'the menu frame is shown').toBe(true);
+      expect(frameTitle()).toBe(TITLE);
+      expect(frameLine()).toBe(LINES[why]);
+      expect(byId('menu-entry').hidden).toBe(true);
+      expect(rowTexts()).toEqual(['Try again']);
+    });
+  }
+
+  it('a build that names no account service shows the same prompt for every answer acs-18.2', async () => {
+    const opts = await bootAtDoor(NO_ISSUER);
+    for (const why of [...WITH_FIELD, ...WITHOUT_FIELD]) {
+      const asks = (WITH_FIELD as readonly string[]).includes(why);
+      worldGate(opts, { kind: 'door', why });
+      expect(menuShown(), `${why}: the menu frame is shown`).toBe(true);
+      expect(frameTitle(), why).toBe(TITLE);
+      expect(frameLine(), why).toBe(LINES[why]);
+      expect(byId('menu-entry').hidden, `${why}: the field`).toBe(!asks);
+      expect(rowTexts(), why).toEqual([asks ? 'Enter' : 'Try again']);
+    }
+  });
+
+  // --- the player's press
+
+  it('Enter in the field knocks once with the text typed and empties the field acs-18.1', async () => {
+    const opts = await bootAtDoor();
+    worldGate(opts, { kind: 'door', why: 'required' });
+    typeIn(TYPED);
+    pressEnterInField();
+    expect(H.knocks).toEqual([TYPED]);
+    expect(field().value).toBe('');
+  });
+
+  it('a click on the Enter row knocks once with the text typed and empties the field acs-18.1', async () => {
+    const opts = await bootAtDoor();
+    worldGate(opts, { kind: 'door', why: 'required' });
+    typeIn(TYPED);
+    rowEls()[0]?.click();
+    expect(H.knocks).toEqual([TYPED]);
+    expect(field().value).toBe('');
+  });
+
+  it('the typed password reaches no storage, no console and no text on the page acs-18.3', async () => {
+    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((level) =>
+      vi.spyOn(console, level).mockImplementation(() => {}),
+    );
+    const opts = await bootAtDoor();
+    worldGate(opts, { kind: 'door', why: 'required' });
+    typeIn(TYPED);
+    pressEnterInField();
+    expect(H.knocks, 'precondition: the password went to the connection').toEqual([TYPED]);
+    worldGate(opts, { kind: 'door-asked' });
+    worldGate(opts, { kind: 'door', why: 'wrong' });
+    for (let i = 0; i < 4; i += 1) frame(clock.t + 600);
+
+    for (const area of [localStorage, sessionStorage]) {
+      for (let i = 0; i < area.length; i += 1) {
+        const key = area.key(i) ?? '';
+        expect(`${key} ${area.getItem(key)}`).not.toContain(TYPED);
+      }
+    }
+    for (const spy of spies) {
+      expect(inspect(spy.mock.calls, { depth: 8, breakLength: Infinity })).not.toContain(TYPED);
+    }
+    const spoken = byId('a11y-live').textContent ?? '';
+    expect(spoken, 'precondition: the live region spoke').not.toBe('');
+    expect(spoken).not.toContain(TYPED);
+    expect(statusText()).not.toContain(TYPED);
+    expect(byId('menu-overlay').textContent).not.toContain(TYPED);
+  });
+
+  it('Enter in an empty field sends nothing and gives the field focus acs-18.2', async () => {
+    const opts = await bootAtDoor();
+    worldGate(opts, { kind: 'door', why: 'required' });
+    field().blur();
+    expect(document.activeElement, 'precondition: focus is elsewhere').not.toBe(field());
+    pressEnterInField();
+    expect(H.knocks).toEqual([]);
+    expect(document.activeElement).toBe(field());
+  });
+
+  it('Enter on the Try again row knocks once with no password acs-18.2', async () => {
+    const opts = await bootAtDoor();
+    worldGate(opts, { kind: 'door', why: 'away' });
+    expect(H.knocks, 'nothing before the press').toEqual([]);
+    tap('Enter');
+    expect(H.knocks).toEqual([undefined]);
+  });
+
+  // --- a knock in flight
+
+  it('a press while a knock is in flight sends nothing and the field keeps its text acs-18.2', async () => {
+    const opts = await bootAtDoor();
+    worldGate(opts, { kind: 'door', why: 'required' });
+    worldGate(opts, { kind: 'door-asked' });
+    expect(frameLine()).toBe(ASKING);
+    typeIn(TYPED);
+    pressEnterInField();
+    expect(H.knocks).toEqual([]);
+    expect(field().value).toBe(TYPED);
+  });
+
+  it('the answer to a knock in flight shows its own line with the field still there acs-18.2', async () => {
+    const opts = await bootAtDoor();
+    worldGate(opts, { kind: 'door', why: 'required' });
+    worldGate(opts, { kind: 'door-asked' });
+    expect(frameLine(), 'precondition: asking').toBe(ASKING);
+    worldGate(opts, { kind: 'door', why: 'wrong' });
+    expect(frameLine()).toBe(LINES.wrong);
+    expect(byId('menu-entry').hidden).toBe(false);
+  });
+
+  // --- after the pass
+
+  it('a pass takes the prompt down acs-18.1', async () => {
+    const opts = await bootAtDoor();
+    worldGate(opts, { kind: 'door', why: 'required' });
+    expect(menuShown(), 'precondition: the prompt is up').toBe(true);
+    worldGate(opts, { kind: 'door-asked' });
+    worldGate(opts, { kind: 'door-passed' });
+    expect(menuShown()).toBe(false);
+  });
+
+  it('after the pass, a world that needs a sign-in shows its account check with no password field acs-18.1', async () => {
+    const opts = await bootAtDoor();
+    worldGate(opts, { kind: 'door', why: 'required' });
+    worldGate(opts, { kind: 'door-asked' });
+    worldGate(opts, { kind: 'door-passed' });
+    worldGate(opts, { kind: 'sign-in-needed' });
+    opts.onReady(H.identity);
+    expect(menuShown(), 'the gate is shown').toBe(true);
+    expect(frameTitle()).toBe('Account check');
+    expect(rowKeys()).toEqual(['signIn']);
+    expect(byId('menu-entry').hidden).toBe(true);
+  });
+
+  // --- the first knock
+
+  it('a connection that reports its first knock before connect() returns leaves a page whose prompt works acs-18.1', async () => {
+    H.asksInConnect = true;
+    const opts = await bootAtDoor();
+    expect(raf.cb, 'the boot went on to arm the frame loop').not.toBeNull();
+    expect(menuShown(), 'a first knock shows nothing by itself').toBe(false);
+    worldGate(opts, { kind: 'door', why: 'required' });
+    typeIn(TYPED);
+    pressEnterInField();
+    expect(H.knocks).toEqual([TYPED]);
   });
 });

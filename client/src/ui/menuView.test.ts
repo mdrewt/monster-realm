@@ -1121,3 +1121,365 @@ describe('MenuView — overlay a11y wiring on the show/hide edge', () => {
     expect(document.activeElement).toBe(outside);
   });
 });
+
+// ===========================================================================
+// the gate's text field and the notice line
+// ===========================================================================
+
+const LABEL = 'Field label';
+/** What the player types: the spaces at its ends are part of it. */
+const TYPED = `  ${['open', 'sesame'].join(' ')} `;
+const MARKUP = '<img src=x onerror=1>';
+
+const entryBox = (): HTMLElement => document.getElementById('menu-entry') as HTMLElement;
+const entryLabel = (): HTMLElement => document.getElementById('menu-entry-label') as HTMLElement;
+const entryField = (): HTMLInputElement =>
+  document.getElementById('menu-entry-input') as HTMLInputElement;
+const noticeEl = (): HTMLElement => document.getElementById('menu-notice') as HTMLElement;
+
+/** A gate's view model with one row and no field. */
+const gateVm = (): Vm => {
+  const layout = list([{ key: 'door', enabled: true }]);
+  return {
+    frameId: 'menu',
+    title: 'Gate',
+    crumbs: [],
+    layout,
+    nav: navInit(layout, undefined),
+    labels: { door: 'Gate row' },
+    feedback: { kind: 'info', text: 'Gate line' },
+  };
+};
+/** The same view model asking for a text. */
+const entryVm = (label = LABEL): Vm => ({ ...gateVm(), entry: { label, row: 'door' } });
+
+describe('MenuView — the gate`s text field', () => {
+  beforeEach(() => {
+    mountMenuOverlay();
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    closeOverlayA11y(MENU_ID, null);
+    vi.useRealTimers();
+    teardown();
+  });
+
+  /** An open menu showing the field, its opening focus settled. */
+  function openWithField(): ReturnType<typeof newView> {
+    const made = newView();
+    made.view.render(entryVm());
+    made.view.show();
+    vi.runAllTimers();
+    return made;
+  }
+
+  /** Dispatch a real keydown on `target`. */
+  function keydown(target: HTMLElement, init: KeyboardEventInit): KeyboardEvent {
+    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+    target.dispatchEvent(event);
+    return event;
+  }
+
+  it('construction builds a hidden labelled password field in the frame body, ahead of the rows acs-18.1', () => {
+    newView();
+    const body = frameEl().querySelector('.mr-frame-body') as HTMLElement;
+    const ids = Array.from(body.children).map((el) => el.id);
+    expect(ids).toContain('menu-entry');
+    expect(ids.indexOf('menu-entry')).toBeLessThan(ids.indexOf('menu-rows'));
+    expect(entryBox().hasAttribute('hidden')).toBe(true);
+    expect(entryBox().contains(entryLabel())).toBe(true);
+    expect(entryBox().contains(entryField())).toBe(true);
+    expect(entryLabel().tagName).toBe('LABEL');
+    expect(entryLabel().getAttribute('for')).toBe('menu-entry-input');
+    expect(entryField().tagName).toBe('INPUT');
+    expect(
+      ['type', 'autocomplete', 'autocapitalize', 'spellcheck', 'maxlength'].map((name) =>
+        entryField().getAttribute(name),
+      ),
+    ).toEqual(['password', 'off', 'off', 'false', '256']);
+  });
+
+  it('a second view over the same document builds no second field and reads the one there is acs-18.1', () => {
+    newView();
+    const { view } = newView();
+    for (const id of ['menu-entry', 'menu-entry-label', 'menu-entry-input']) {
+      expect(document.querySelectorAll(`[id="${id}"]`).length, id).toBe(1);
+    }
+    view.render(entryVm());
+    expect(entryBox().hidden).toBe(false);
+    entryField().value = TYPED;
+    expect(view.takeEntry()).toBe(TYPED);
+  });
+
+  it('render shows the field under its label when the view model asks for one, and hides it when it does not acs-18.1', () => {
+    const { view } = newView();
+    view.render(entryVm());
+    expect(entryBox().hidden).toBe(false);
+    expect(entryLabel().textContent).toBe(LABEL);
+    view.render(gateVm());
+    expect(entryBox().hidden).toBe(true);
+  });
+
+  it('a label holding markup is painted as text acs-18.1', () => {
+    const { view } = newView();
+    view.render(entryVm(MARKUP));
+    expect(entryLabel().textContent).toBe(MARKUP);
+    expect(entryBox().querySelector('img')).toBeNull();
+  });
+
+  it('a field that goes from shown to hidden is emptied acs-18.3', () => {
+    const { view } = newView();
+    view.render(entryVm());
+    entryField().value = TYPED;
+    view.render(gateVm());
+    expect(entryField().value).toBe('');
+  });
+
+  it('a field that appears while the menu is visible takes focus acs-18.1', () => {
+    const { view } = newView();
+    view.render(gateVm());
+    view.show();
+    vi.runAllTimers();
+    expect(document.activeElement, 'precondition: focus is on the rows').toBe(rowsEl());
+    view.render(entryVm());
+    expect(document.activeElement).toBe(entryField());
+  });
+
+  it('a field that appears while the menu is hidden takes no focus acs-18.1', () => {
+    const { view } = newView();
+    view.render(entryVm());
+    vi.runAllTimers();
+    expect(entryBox().hidden, 'precondition: the field is shown').toBe(false);
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('a re-render with the field still shown keeps the typed text and leaves focus where it is acs-18.1', () => {
+    const { view } = openWithField();
+    entryField().value = TYPED;
+    view.render(entryVm());
+    expect(entryField().value).toBe(TYPED);
+    expect(document.activeElement, 'focus in the field stays there').toBe(entryField());
+    rowsEl().focus();
+    view.render(entryVm());
+    expect(entryField().value).toBe(TYPED);
+    expect(document.activeElement, 'focus on the rows stays there').toBe(rowsEl());
+  });
+
+  it('show() puts focus in a shown field and the overlay`s deferred focus leaves it there acs-18.1', () => {
+    const { view } = newView();
+    view.render(entryVm());
+    view.show();
+    expect(document.activeElement).toBe(entryField());
+    vi.runAllTimers();
+    expect(document.activeElement, 'after the deferred focus').toBe(entryField());
+  });
+
+  it('a repeat show() of a visible menu moves no focus acs-18.1', () => {
+    const { view } = openWithField();
+    expect(document.activeElement, 'precondition: the open focused the field').toBe(entryField());
+    rowsEl().focus();
+    view.show();
+    vi.runAllTimers();
+    expect(document.activeElement).toBe(rowsEl());
+  });
+
+  it('show() with no field moves focus to the rows, deferred acs-18.1', () => {
+    const { view } = newView();
+    view.render(gateVm());
+    view.show();
+    expect(document.activeElement).toBe(document.body);
+    vi.runAllTimers();
+    expect(document.activeElement).toBe(rowsEl());
+    expect(entryBox().hidden).toBe(true);
+  });
+
+  it('hide() empties the field acs-18.3', () => {
+    const { view } = openWithField();
+    entryField().value = TYPED;
+    view.hide();
+    expect(entryField().value).toBe('');
+  });
+
+  it('takeEntry answers the text exactly as typed acs-18.1', () => {
+    const { view } = openWithField();
+    entryField().value = TYPED;
+    expect(view.takeEntry()).toBe(TYPED);
+  });
+
+  it('takeEntry empties the field, so a second take answers nothing acs-18.3', () => {
+    const { view } = openWithField();
+    entryField().value = TYPED;
+    view.takeEntry();
+    expect(entryField().value).toBe('');
+    expect(view.takeEntry()).toBe('');
+  });
+
+  it('takeEntry answers nothing while the field is hidden acs-18.3', () => {
+    const { view } = newView();
+    view.render(gateVm());
+    entryField().value = TYPED;
+    expect(view.takeEntry()).toBe('');
+  });
+
+  it('focusEntry focuses a shown field and does nothing for a hidden one acs-18.1', () => {
+    const { view } = openWithField();
+    rowsEl().focus();
+    view.focusEntry();
+    expect(document.activeElement).toBe(entryField());
+    view.render(gateVm());
+    rowsEl().focus();
+    view.focusEntry();
+    expect(document.activeElement).toBe(rowsEl());
+  });
+
+  it('no keydown on the field reaches a window listener acs-18.1', () => {
+    openWithField();
+    const heard = vi.fn();
+    window.addEventListener('keydown', heard);
+    try {
+      keydown(rowsEl(), { code: 'KeyM', key: 'm' });
+      expect(heard, 'control: a key on the rows reaches window').toHaveBeenCalledTimes(1);
+      heard.mockClear();
+      const keys: ReadonlyArray<readonly [string, string]> = [
+        ['KeyA', 'a'],
+        ['KeyM', 'm'],
+        ['KeyW', 'w'],
+        ['Enter', 'Enter'],
+        ['NumpadEnter', 'Enter'],
+        ['Escape', 'Escape'],
+        ['ArrowUp', 'ArrowUp'],
+        ['ArrowDown', 'ArrowDown'],
+        ['ArrowLeft', 'ArrowLeft'],
+        ['ArrowRight', 'ArrowRight'],
+      ];
+      for (const [code, key] of keys) keydown(entryField(), { code, key });
+      keydown(entryField(), { code: 'Enter', key: 'Enter', repeat: true });
+      keydown(entryField(), { code: 'Enter', key: 'Enter', isComposing: true });
+      expect(heard).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('keydown', heard);
+    }
+  });
+
+  it.each([
+    'Enter',
+    'NumpadEnter',
+  ])('%s in the field picks the field`s row once acs-18.1', (code) => {
+    const { onInput } = openWithField();
+    const event = keydown(entryField(), { code, key: 'Enter' });
+    expect(onInput.mock.calls).toEqual([[{ kind: 'pick', key: 'door' }]]);
+    expect(event.defaultPrevented).toBe(true);
+  });
+
+  it('Enter picks the row the view model names for the field acs-18.1', () => {
+    const { view, onInput } = openWithField();
+    view.render({ ...gateVm(), entry: { label: LABEL, row: 'other-row' } });
+    keydown(entryField(), { code: 'Enter', key: 'Enter' });
+    expect(onInput.mock.calls).toEqual([[{ kind: 'pick', key: 'other-row' }]]);
+  });
+
+  it.each<readonly [string, KeyboardEventInit]>([
+    ['a held Enter', { code: 'Enter', key: 'Enter', repeat: true }],
+    ['a composing Enter', { code: 'Enter', key: 'Enter', isComposing: true }],
+    ['a letter', { code: 'KeyA', key: 'a' }],
+  ])('%s in the field picks nothing acs-18.1', (_name, init) => {
+    const { onInput } = openWithField();
+    keydown(entryField(), init);
+    expect(onInput).not.toHaveBeenCalled();
+    keydown(entryField(), { code: 'Enter', key: 'Enter' });
+    expect(onInput, 'control: a plain Enter picks').toHaveBeenCalledTimes(1);
+  });
+
+  it('a letter typed in the field is not prevented acs-18.1', () => {
+    openWithField();
+    expect(keydown(entryField(), { code: 'KeyA', key: 'a' }).defaultPrevented).toBe(false);
+  });
+
+  it('the typed text is never handed to onInput and Enter leaves it in the field acs-18.3', () => {
+    const { onInput } = openWithField();
+    entryField().value = TYPED;
+    keydown(entryField(), { code: 'KeyA', key: 'a' });
+    keydown(entryField(), { code: 'Enter', key: 'Enter' });
+    expect(onInput).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(onInput.mock.calls)).not.toContain(TYPED.trim());
+    expect(entryField().value).toBe(TYPED);
+  });
+
+  describe('with the console watched', () => {
+    const METHODS = ['log', 'info', 'warn', 'error', 'debug'] as const;
+
+    beforeEach(() => {
+      for (const method of METHODS) vi.spyOn(console, method).mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('typing, Enter, a take and a hide write nothing to the console acs-18.3', () => {
+      const { view } = openWithField();
+      entryField().value = TYPED;
+      keydown(entryField(), { code: 'Enter', key: 'Enter' });
+      expect(view.takeEntry()).toBe(TYPED);
+      entryField().value = TYPED;
+      view.hide();
+      expect(entryField().value).toBe('');
+      for (const method of METHODS) expect(console[method], method).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('MenuView — the notice line', () => {
+  const NOTICE = 'Notice text';
+
+  beforeEach(() => {
+    mountMenuOverlay();
+  });
+
+  afterEach(() => {
+    teardown();
+  });
+
+  it('construction builds one hidden notice line in the frame body after the rows, also for a second view acs-18.5', () => {
+    newView();
+    newView();
+    expect(document.querySelectorAll('[id="menu-notice"]').length).toBe(1);
+    const body = frameEl().querySelector('.mr-frame-body') as HTMLElement;
+    const ids = Array.from(body.children).map((el) => el.id);
+    expect(ids.indexOf('menu-notice')).toBeGreaterThan(ids.indexOf('menu-rows'));
+    expect(noticeEl().tagName).toBe('P');
+    expect(noticeEl().hasAttribute('hidden')).toBe(true);
+  });
+
+  it('a notice shows beside the feedback line, each with its own text acs-18.5', () => {
+    const { view } = newView();
+    view.render({ ...gateVm(), notice: NOTICE });
+    expect(noticeEl().hidden).toBe(false);
+    expect(noticeEl().textContent).toBe(NOTICE);
+    expect(feedbackEl().textContent).toBe('Gate line');
+    view.render({ ...gateVm(), feedback: { kind: 'none' }, notice: NOTICE });
+    expect(noticeEl().textContent, 'the notice stays without a feedback line').toBe(NOTICE);
+    expect(feedbackEl().textContent).toBe('');
+  });
+
+  it('a notice holding markup is painted as text acs-18.5', () => {
+    const { view } = newView();
+    view.render({ ...gateVm(), notice: MARKUP });
+    expect(noticeEl().textContent).toBe(MARKUP);
+    expect(noticeEl().querySelector('img')).toBeNull();
+  });
+
+  it.each<readonly [string, string | undefined]>([
+    ['undefined', undefined],
+    ['empty', ''],
+  ])('a notice that is %s hides and empties the line acs-18.5', (_name, notice) => {
+    const { view } = newView();
+    view.render({ ...gateVm(), notice: NOTICE });
+    expect(noticeEl().hidden, 'precondition: the notice shows').toBe(false);
+    view.render({ ...gateVm(), notice });
+    expect(noticeEl().hidden).toBe(true);
+    expect(noticeEl().textContent).toBe('');
+    expect(feedbackEl().textContent, 'the feedback line stays').toBe('Gate line');
+  });
+});

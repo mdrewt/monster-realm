@@ -1190,3 +1190,65 @@ describe('mainMenu as the sign-in gate', () => {
     }
   });
 });
+
+describe('mainMenu as the gate of a server that has a password', () => {
+  const DOOR_EFFECT: MenuEffect = { kind: 'door' };
+  const RETRY_GATE: SignInGateView = {
+    title: 'Door title',
+    line: { kind: 'error', text: 'Door line' },
+    rows: [{ key: 'door', label: 'Door row', description: 'Door description' }],
+    stays: 'Door stays',
+  };
+  const DOOR_GATE: SignInGateView = { ...RETRY_GATE, entry: { label: 'Door field', row: 'door' } };
+  const onDoor = (): MainMenuState => openSignInGate(EMPTY_NAV_MEMORY, DOOR_GATE);
+
+  it('A on the door row answers door and leaves the state as it is acs-18.1', () => {
+    const s = onDoor();
+    const a = press(s, 'A');
+    expect(a.effect).toEqual(DOOR_EFFECT);
+    expect(a.state).toBe(s);
+  });
+
+  it('a repeat A on the door row answers nothing acs-18.1', () => {
+    const s = onDoor();
+    expect(press(s, 'A').effect, 'control: a fresh A knocks').toEqual(DOOR_EFFECT);
+    const repeat = press(s, 'A', true);
+    expect(repeat.effect).toEqual(NONE);
+    expect(repeat.state).toBe(s);
+  });
+
+  it('a pick of the door row answers door, and a pick of a row it does not show answers nothing acs-18.1', () => {
+    expect(mainMenuPick(onDoor(), 'door').effect).toEqual(DOOR_EFFECT);
+    expect(mainMenuPick(onDoor(), 'signIn').effect).toEqual(NONE);
+  });
+
+  it('the view model carries the field the gate asks for acs-18.1', () => {
+    expect(menuViewModel(onDoor()).entry).toEqual({ label: 'Door field', row: 'door' });
+  });
+
+  it('the view model has no field for a gate that asks for none, nor outside the gate acs-18.1', () => {
+    expect(menuViewModel(onDoor()).entry, 'control: this gate asks').toBeDefined();
+    expect(menuViewModel(openSignInGate(EMPTY_NAV_MEMORY, RETRY_GATE)).entry).toBeUndefined();
+    expect(menuViewModel(openMainMenu(EMPTY_NAV_MEMORY)).entry).toBeUndefined();
+  });
+
+  it('B on the door gate shows its stays line, closes nothing and keeps the field acs-18.1', () => {
+    const b = press(onDoor(), 'B');
+    expect(b.effect).toEqual(NONE);
+    const vm = menuViewModel(b.state);
+    expect(vm.feedback).toEqual({ kind: 'info', text: 'Door stays' });
+    expect(vm.entry).toEqual({ label: 'Door field', row: 'door' });
+  });
+
+  it('the screen state has no place for the typed text acs-18.1', () => {
+    const states = [
+      onDoor(),
+      press(onDoor(), 'A').state,
+      press(onDoor(), 'B').state,
+      mainMenuPick(onDoor(), 'door').state,
+    ];
+    for (const state of states) {
+      expect(Object.keys(state).sort()).toEqual(['battle', 'feedback', 'gate', 'memory', 'nav']);
+    }
+  });
+});

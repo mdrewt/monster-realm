@@ -35,6 +35,7 @@ import {
 } from '../test-util/mainBootHarness';
 import type { ConnectionOptions } from './net/connection';
 import { SHELL_CONFIG_GLOBAL, type ShellDocument, type TargetKind } from './net/shellDocument';
+import type { WorldGateEvent } from './net/worldTicket';
 import { hostNoticeStorageKey } from './ui/hostNoticeModel';
 
 const H = vi.hoisted(() => ({
@@ -425,5 +426,93 @@ describe('the booted client shows a friends server`s host notice once per server
     expect(statusText(), 'the line stands on #status').toBe(NOTICE_EN);
     expect(timesSaid(NOTICE_EN), 'and the live region said it').toBe(1);
     expect(marksIn(localStorage), 'no write landed').toEqual([]);
+  }, 30_000);
+});
+
+// --- the host notice beside a world's own gate ----------------------------------------------------
+
+describe('the booted client shows the host notice and the sentence of a friends server`s gate together', () => {
+  const REQUIRED_EN = 'This server has a password. Type it to come in.';
+  const SIGN_IN_EN = 'This world checks that your account owns the game. Sign in to play.';
+  const UNREACHABLE_EN =
+    'A first visit to this world needs the account service, and it cannot be reached.';
+  /** The origin of the page PRIVATE_A's own gate serves. */
+  const FRIEND_ORIGIN = 'https://friend.example:4443';
+  const HOME_URL = window.location.href;
+
+  function pageAt(url: string): void {
+    (globalThis as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(url);
+    expect(window.location.origin, 'precondition: the page`s origin').toBe(new URL(url).origin);
+  }
+
+  function gate(event: WorldGateEvent): void {
+    if (opts.onWorldGate === undefined) throw new Error('main() hands connect() no onWorldGate');
+    opts.onWorldGate(event);
+    frames(2_000);
+  }
+
+  const menuShown = (): boolean => byId('menu-overlay').style.display !== 'none';
+  const gateLine = (): string =>
+    document.querySelector('#menu-overlay .mr-frame-feedback')?.textContent ?? '';
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    sessionStorage.clear();
+    localStorage.clear();
+    pageAt(HOME_URL);
+  });
+
+  it('a first visit shows the notice under the door`s prompt, before any join acs-18.5', async () => {
+    pageAt(FRIEND_ORIGIN);
+    await boot(PRIVATE_A);
+    gate({ kind: 'door', why: 'required' });
+    expect(menuShown(), 'the gate is up').toBe(true);
+    expect(gateLine()).toBe(REQUIRED_EN);
+    expect(byId('menu-notice').hidden).toBe(false);
+    expect(byId('menu-notice').textContent).toBe(NOTICE_EN);
+  }, 30_000);
+
+  it('the notice shown at the door is marked seen by the join and not before it acs-18.5', async () => {
+    pageAt(FRIEND_ORIGIN);
+    await boot(PRIVATE_A);
+    gate({ kind: 'door', why: 'required' });
+    expect(byId('menu-notice').textContent, 'precondition: shown').toBe(NOTICE_EN);
+    expect(marksIn(localStorage), 'not seen at the door').toEqual([]);
+    gate({ kind: 'door-passed' });
+    expect(marksIn(localStorage), 'nor at the pass').toEqual([]);
+    join();
+    expect(marksIn(localStorage), 'seen at the join').toEqual([[KEY_A, '1']]);
+  }, 30_000);
+
+  it('a first visit shows the sign-in gate`s own sentence and the notice under it acs-18.5', async () => {
+    vi.stubEnv('VITE_MR_WORLD_TICKET_ISSUER', 'https://auth.example.test');
+    pageAt(FRIEND_ORIGIN);
+    await boot(PRIVATE_A);
+    expect(opts.world, 'precondition: the page has a ticket source').toBeDefined();
+    gate({ kind: 'sign-in-needed' });
+    join();
+    expect(menuShown(), 'the gate is up').toBe(true);
+    expect(gateLine()).toBe(SIGN_IN_EN);
+    expect(byId('menu-notice').hidden).toBe(false);
+    expect(byId('menu-notice').textContent).toBe(NOTICE_EN);
+  }, 30_000);
+
+  it('a first visit whose gate is a status line reads the gate`s line, then the notice acs-18.5', async () => {
+    await boot(PRIVATE_A);
+    expect(opts.world, 'precondition: no ticket source').toBeUndefined();
+    gate({ kind: 'unreachable' });
+    join();
+    expect(menuShown(), 'no frame').toBe(false);
+    expect(statusText()).toBe(`${UNREACHABLE_EN} ${NOTICE_EN}`);
+  }, 30_000);
+
+  it('a server whose notice this device has seen shows its door`s prompt with no notice acs-18.5', async () => {
+    pageAt(FRIEND_ORIGIN);
+    localStorage.setItem(hostNoticeStorageKey(FRIEND_URI, FRIEND_DB), '1');
+    await boot(PRIVATE_A);
+    gate({ kind: 'door', why: 'required' });
+    expect(gateLine()).toBe(REQUIRED_EN);
+    expect(byId('menu-notice').hidden).toBe(true);
+    expect(byId('menu-notice').textContent).toBe('');
   }, 30_000);
 });
