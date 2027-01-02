@@ -4765,19 +4765,23 @@ mod character_move {
 
         /// An answer that is not entitled moves the row and the character as an entitled one
         /// does: the check answers `false`, and the account's one row is the caller's under the
-        /// answered handle, not entitled.
+        /// answered handle, not entitled. The host's list holds the answered handle in place of
+        /// the source's other one.
         ///
         /// kills: a row under an other handle adopted only for an answer that is entitled, which
-        /// stores a fresh row beside it and moves no character.
+        /// stores a fresh row beside it and moves no character; the list replaced only for an
+        /// answer that is entitled.
         #[test]
         fn a_negative_answer_moves_the_row_under_an_other_handle_rb189_1() {
             let fx = fixture();
             let m = entitled_world(&fx);
+            list(&m.c, &[HANDLE_B]);
             assert_eq!(check_in(&fx, alice(), NOW, negative_answer()), Ok(false));
             assert_eq!(
                 accounts(&m.c),
                 vec![row(alice(), HANDLE_B2, false, NOW, true)]
             );
+            assert_eq!(listed(&m.c), strings(&[HANDLE_B2]));
             assert_eq!(character_rows(&m, alice()), character_expected(alice()));
             assert_holds_nothing(&m, bob(), "the source");
             assert_eq!(moves(&m.c), vec![(bob().to_byte_array(), NOW)]);
@@ -4957,19 +4961,23 @@ mod character_move {
         }
 
         /// An answer that is not entitled puts the caller's own row under the answered handle as
-        /// an entitled one does: the check answers `false` and the row is not entitled.
+        /// an entitled one does: the check answers `false` and the row is not entitled. The
+        /// host's list holds the answered handle in place of the caller's other one.
         ///
         /// kills: a row under an other handle adopted only for an answer that is entitled, which
-        /// refuses the caller as holding another account.
+        /// refuses the caller as holding another account; the list replaced only for an answer
+        /// that is entitled.
         #[test]
         fn a_negative_answer_re_keys_the_callers_own_row_rb189_2() {
             let fx = fixture();
             let m = entitled_world(&fx);
+            list(&m.c, &[HANDLE_B]);
             assert_eq!(check_in(&fx, bob(), NOW, negative_answer()), Ok(false));
             assert_eq!(
                 accounts(&m.c),
                 vec![row(bob(), HANDLE_B2, false, NOW, true)]
             );
+            assert_eq!(listed(&m.c), strings(&[HANDLE_B2]));
             assert_eq!(character_rows(&m, bob()), character_expected(bob()));
         }
 
