@@ -22,7 +22,7 @@ import {
 } from './settings';
 
 const MARKER = 'mr.carried';
-const SECRET = 'reconnectsecret';
+const RECONNECT = 'of-one-world-alone';
 
 /** The text a client store writes. */
 function saved(save: (storage: StorageLike) => boolean): string {
@@ -226,13 +226,13 @@ describe('what the shell refuses', () => {
   it('unknown members of valid records are neither kept nor written [rb-196.5]', () => {
     const { disk, start } = shell();
     const settings = start();
-    const extra = { token: SECRET };
+    const extra = { token: RECONNECT };
     const record = JSON.parse(CONTROLS) as Record<string, object>;
     const controls = JSON.stringify({
       ...record,
       ...extra,
-      buttons: { ...record.buttons, token: [SECRET] },
-      accels: { ...record.accels, token: [SECRET] },
+      buttons: { ...record.buttons, token: [RECONNECT] },
+      accels: { ...record.accels, token: [RECONNECT] },
       pad: { ...record.pad, ...extra },
     });
     const withProto = (text: string): string =>
@@ -378,7 +378,7 @@ describe('the file of the shell', () => {
   });
 
   it('nothing but the two records is read from the file [rb-196.4]', () => {
-    const file = `{"token":"${SECRET}","controls":${CONTROLS},"display":${DISPLAY}}`;
+    const file = `{"token":"${RECONNECT}","controls":${CONTROLS},"display":${DISPLAY}}`;
     expect(shell(file).start().kept()).toStrictEqual(HELD);
   });
 });
@@ -542,7 +542,7 @@ describe('what the preload carries', () => {
   });
 
   it('no key of the page`s storage but the two is read, written or handed [rb-196.4]', () => {
-    const { local, session, handed, load } = page({ ...OLD, 'mr.token': SECRET }, {});
+    const { local, session, handed, load } = page({ ...OLD, 'mr.token': RECONNECT }, {});
     load()();
     expect([...local.read].sort()).toEqual([CONTROLS_STORAGE_KEY, DISPLAY_STORAGE_KEY].sort());
     expect(local.written.size).toBe(0);
