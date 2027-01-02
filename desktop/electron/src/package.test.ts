@@ -525,17 +525,23 @@ describe('build.mjs', () => {
   it.each([
     ['desktop', `${DIST}/main.cjs`],
     ['server', LICENCE],
+    ['server', 'desktop/shell-core-wasm/pkg/shell_core_wasm_bg.wasm'],
+    ['server', 'a host that is a file'],
   ])(
     '[rb-193.2] refuses a %s package without %s and leaves the earlier one',
     (kind, part) => {
       const repo = buildRepo();
-      rmSync(join(repo, part));
+      const host = hostFile();
+      const missing = part === 'a host that is a file' ? host : join(repo, part);
+      rmSync(missing);
+      // A directory stands where the host should be.
+      if (missing === host) mkdirSync(host);
       const out = earlierPackage(outDir(`monster-realm-${kind}`));
       const before = tree(dirname(out));
-      const run = build(repo, `--${kind}-package=${out}`, `--host=${hostFile()}`);
+      const run = build(repo, `--${kind}-package=${out}`, `--host=${host}`);
       expect(run.status, run.stderr).toBe(1);
       expect(run.stderr).toMatch(/^desktop build: /);
-      expect(run.stderr).toContain(join(repo, part));
+      expect(run.stderr).toContain(`${missing} is missing`);
       expect(tree(dirname(out))).toEqual(before);
     },
     CHILD_MS,
