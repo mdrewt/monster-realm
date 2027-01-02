@@ -13,6 +13,11 @@ export interface HandleCodec {
    * that is not 1 to 255 visible ASCII characters or a world that is not a database identity.
    */
   seal(account: string, world: string): string;
+  /**
+   * The handle of `account` in `world` under every key but the first, in the keys' order: what a
+   * world may hold for that account from the time another key sealed. Throws as `seal` does.
+   */
+  otherHandles(account: string, world: string): readonly string[];
   /** What `handle` holds, whichever of the keys sealed it; undefined for anything else. Never throws. */
   open(handle: unknown): OpenedHandle | undefined;
 }
@@ -41,6 +46,7 @@ const MAX_BODY_LENGTH = Math.ceil(((TAG_BYTES + WORLD_BYTES + MAX_ACCOUNT_LENGTH
  * The encryption is deterministic, so one account in one world has one handle under one key, and
  * the service needs no table of who joined where. The first key seals. Every key opens, so a
  * handle sealed before a rotation still opens, and sealing what it holds gives its replacement.
+ * `otherHandles` gives the same account and world under each other key.
  *
  * Only the one spelling `seal` writes opens: an account and a world have no second handle under a
  * key.
@@ -58,25 +64,27 @@ export function createHandleCodec(keys: HandleKeys): HandleCodec {
     throw new TypeError('a handle codec needs at least one key');
   }
 
+  /** The handle of a checked `account` and `world` under the key `key`, whose id is `kid`. */
+  const sealUnder = (kid: string, key: Buffer, account: string, world: string): string => {
+    // Node's types name its other authenticated modes one by one and have none for SIV.
+    const cipher = createCipheriv(CIPHER, key, null) as CipherGCM;
+    // SIV takes the whole plaintext in one update.
+    const plaintext = Buffer.concat([Buffer.from(world, 'hex'), Buffer.from(account, 'latin1')]);
+    const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+    const body = Buffer.concat([cipher.getAuthTag(), ciphertext]).toString('base64url');
+    return `${kid}.${body}`;
+  };
+
   return {
     seal(account, world) {
-      if (
-        typeof account !== 'string' ||
-        account.length > MAX_ACCOUNT_LENGTH ||
-        !ACCOUNT.test(account)
-      ) {
-        throw new TypeError(`an account is 1 to ${MAX_ACCOUNT_LENGTH} characters of visible ASCII`);
-      }
-      if (typeof world !== 'string' || !WORLD_IDENTITY.test(world)) {
-        throw new TypeError('a world is 64 lower-case hex digits');
-      }
-      // Node's types name its other authenticated modes one by one and have none for SIV.
-      const cipher = createCipheriv(CIPHER, currentKey, null) as CipherGCM;
-      // SIV takes the whole plaintext in one update.
-      const plaintext = Buffer.concat([Buffer.from(world, 'hex'), Buffer.from(account, 'latin1')]);
-      const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-      const body = Buffer.concat([cipher.getAuthTag(), ciphertext]).toString('base64url');
-      return `${current.kid}.${body}`;
+      requireAccountAndWorld(account, world);
+      return sealUnder(current.kid, currentKey, account, world);
+    },
+    otherHandles(account, world) {
+      requireAccountAndWorld(account, world);
+      return [...keyByKid]
+        .filter(([kid]) => kid !== current.kid)
+        .map(([kid, key]) => sealUnder(kid, key, account, world));
     },
     open(handle) {
       if (typeof handle !== 'string') return undefined;
@@ -103,4 +111,18 @@ export function createHandleCodec(keys: HandleKeys): HandleCodec {
       return { account, world: plaintext.subarray(0, WORLD_BYTES).toString('hex') };
     },
   };
+}
+
+/** Throws a `TypeError` unless `account` and `world` are what a handle can hold. */
+function requireAccountAndWorld(account: string, world: string): void {
+  if (
+    typeof account !== 'string' ||
+    account.length > MAX_ACCOUNT_LENGTH ||
+    !ACCOUNT.test(account)
+  ) {
+    throw new TypeError(`an account is 1 to ${MAX_ACCOUNT_LENGTH} characters of visible ASCII`);
+  }
+  if (typeof world !== 'string' || !WORLD_IDENTITY.test(world)) {
+    throw new TypeError('a world is 64 lower-case hex digits');
+  }
 }
