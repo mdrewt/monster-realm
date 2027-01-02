@@ -110,6 +110,8 @@ const PRIVACY_HANDLERS = [
   'onCancelDeletion',
   'onExportRequested',
   'onExportDownload',
+  'onUnbindRequested',
+  'onUnbindConfirmed',
   'onDismissed',
 ] as const;
 type PrivacyHandlerName = (typeof PRIVACY_HANDLERS)[number];
@@ -342,6 +344,10 @@ function pvm(overrides: Partial<PrivacyViewModel> = {}): PrivacyViewModel {
     exportStatusLabel: undefined,
     downloadLabel: 'SYNTHETIC DOWNLOAD',
     downloadEnabled: false,
+    unbindShown: false,
+    unbindLabel: 'SYNTHETIC UNBIND',
+    unbindEnabled: false,
+    unbindPrompt: undefined,
     ...overrides,
   };
 }

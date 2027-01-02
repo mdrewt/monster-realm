@@ -101,7 +101,9 @@ export type Command =
   | { readonly kind: 'claimDecline' }
   | { readonly kind: 'deleteAccount' }
   | { readonly kind: 'cancelAccountDeletion' }
-  | { readonly kind: 'requestDataExport' };
+  | { readonly kind: 'requestDataExport' }
+  // The confirmed request to leave this world: it erases the character (`unbind_world_account`).
+  | { readonly kind: 'unbindWorldAccount' };
 
 /** What an adapter answers for one button: a command, `consumed` (swallowed, nothing to do) or
  *  `unhandled` (not the screen's: the page or the legacy ladder keeps the key). */

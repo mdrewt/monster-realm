@@ -134,12 +134,13 @@ export function deriveDeletionCountdown(input: DeletionStatusInput): DeletionCou
   };
 }
 
-/** Is a delete confirmation armed? The first step of the two-step confirmation must write nothing
- *  and emit nothing (the repo's own irreversible-action rule). */
-export type PrivacyConfirm = 'none' | 'delete-armed';
+/** Which two-step confirmation is armed, one at a time: the account's deletion, or the removal from
+ *  this world. The first step must write nothing and emit nothing (the repo's own
+ *  irreversible-action rule). */
+export type PrivacyConfirm = 'none' | 'delete-armed' | 'unbind-armed';
 
 /** Which request is awaiting its result. `none` is the only value from which a new one may start. */
-export type PrivacyRequest = 'none' | 'delete' | 'cancel' | 'export';
+export type PrivacyRequest = 'none' | 'delete' | 'cancel' | 'export' | 'unbind';
 
 /**
  * What the shell should tell the player about, as a CODE — the copy lives in the view.
@@ -154,6 +155,9 @@ export interface PrivacyModelState {
    *  event is what makes "an armed delete confirmation on an already-erased account"
    *  unrepresentable instead of merely guarded. */
   readonly countdown: DeletionCountdown;
+  /** Whether the world this page is connected to holds an account row of the player's identity, so
+   *  there is a link to remove. Written ONLY by `world-link-changed`. */
+  readonly worldLinked: boolean;
   readonly confirm: PrivacyConfirm;
   readonly inFlight: PrivacyRequest;
   readonly notice: PrivacyNotice;
@@ -171,6 +175,7 @@ const INITIAL_COUNTDOWN: DeletionCountdown = deriveDeletionCountdown({
 
 export const PRIVACY_INITIAL: PrivacyModelState = {
   countdown: INITIAL_COUNTDOWN,
+  worldLinked: false,
   confirm: 'none',
   inFlight: 'none',
   notice: 'none',
@@ -184,6 +189,9 @@ export type PrivacyEvent =
   | { readonly kind: 'confirm-cancelled' }
   | { readonly kind: 'cancel-deletion-requested'; readonly hasLiveConnection: boolean }
   | { readonly kind: 'export-requested'; readonly hasLiveConnection: boolean }
+  | { readonly kind: 'world-link-changed'; readonly held: boolean }
+  | { readonly kind: 'unbind-requested' }
+  | { readonly kind: 'unbind-confirmed'; readonly hasLiveConnection: boolean }
   | { readonly kind: 'request-succeeded'; readonly which: PrivacyRequest }
   | { readonly kind: 'request-failed'; readonly which: PrivacyRequest; readonly message: string };
 
@@ -191,7 +199,8 @@ export type PrivacyEffect =
   | 'none'
   | 'call-delete-account'
   | 'call-cancel-account-deletion'
-  | 'call-request-data-export';
+  | 'call-request-data-export'
+  | 'call-unbind-world-account';
 
 export interface PrivacyStep {
   readonly next: PrivacyModelState;
@@ -216,8 +225,8 @@ function isAlreadyDeletedMessage(message: string): boolean {
   return typeof message === 'string' && message.endsWith(SERVER_ALREADY_DELETED_MESSAGE);
 }
 
-/** Start a request, or explain why it did not start. Shared by all three emitters so the
- *  double-submit guard is uniform — a guard applied to one of three is not a guard.
+/** Start a request, or explain why it did not start. Shared by every emitter so the
+ *  double-submit guard is uniform — a guard applied to some of them is not a guard.
  *
  *  `confirmOnDelivery` is the confirmation state to write ON THE DELIVERED PATH ONLY — the name is
  *  the guard: there is no value for a caller to spend on a path that delivered nothing. */
@@ -257,23 +266,23 @@ function begin(
 
 /**
  * Pure reducer. Total (never throws), never mutates its input, and takes exactly
- * `(state, event)` — no clock. It does NOT promise a fresh object on every step: the two paths
+ * `(state, event)` — no clock. It does NOT promise a fresh object on every step: the paths
  * that exist to say "nothing happened" — a dark control (`'delete-requested'` while the delete is
- * not permitted) and a refused emitter (`begin`'s guard) — return the input state itself. So
+ * not permitted, `'unbind-requested'` with no link) and a refused emitter (`begin`'s guard) — return the input state itself. So
  * `next === state` is a SUFFICIENT signal that nothing happened, never a necessary one.
  */
 export function privacyStep(state: PrivacyModelState, event: PrivacyEvent): PrivacyStep {
   switch (event.kind) {
     case 'account-changed': {
-      // The SOLE writer of `countdown`. Leaving `active` disarms any pending confirmation: an
+      // The SOLE writer of `countdown`. Leaving `active` disarms a pending delete confirmation: an
       // armed delete on an account that is already pending or terminal is not a state this model
-      // may hold.
+      // may hold. An armed removal from the world does not turn on the account's phase.
       const stillActive = event.countdown.phase === 'active';
       return {
         next: {
           ...state,
           countdown: event.countdown,
-          confirm: stillActive ? state.confirm : 'none',
+          confirm: state.confirm === 'delete-armed' && !stillActive ? 'none' : state.confirm,
           inFlight: 'none',
         },
         effect: 'none',
@@ -323,6 +332,28 @@ export function privacyStep(state: PrivacyModelState, event: PrivacyEvent): Priv
         'export',
         'call-request-data-export',
         state.confirm,
+      );
+    case 'world-link-changed':
+      // The SOLE writer of `worldLinked`. With no link left there is nothing to confirm.
+      return {
+        next: {
+          ...state,
+          worldLinked: event.held,
+          confirm: state.confirm === 'unbind-armed' && !event.held ? 'none' : state.confirm,
+        },
+        effect: 'none',
+      };
+    case 'unbind-requested':
+      if (!state.worldLinked) return { next: state, effect: 'none' };
+      return { next: { ...state, confirm: 'unbind-armed' }, effect: 'none' };
+    case 'unbind-confirmed':
+      return begin(
+        state,
+        state.confirm === 'unbind-armed' && state.worldLinked,
+        event.hasLiveConnection,
+        'unbind',
+        'call-unbind-world-account',
+        'none',
       );
     case 'request-succeeded':
       return {

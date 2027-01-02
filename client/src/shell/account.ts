@@ -32,6 +32,7 @@ import {
   PRIVACY_INITIAL,
   type PrivacyEvent,
   type PrivacyModelState,
+  type PrivacyRequest,
   privacyStep,
 } from '../ui/privacyModel';
 import { buildRenameViewModel, type RenameViewModel } from '../ui/renameModel';
@@ -206,8 +207,18 @@ export function applyPrivacy(event: PrivacyEvent): void {
         conn?.live()?.reducers.requestDataExport({}),
       );
       break;
+    case 'call-unbind-world-account':
+      // Through the connection: once the world has answered, it raises the gate and joins nothing.
+      sendPrivacy('unbind-world-account', 'unbind', () => conn?.unbindWorldAccount());
+      break;
   }
   renderPrivacy();
+}
+
+/** Whether this world holds an account row of the player's identity: what the Privacy section's
+ *  "Remove me from this world" needs. */
+export function noteWorldLink(held: boolean): void {
+  applyPrivacy({ kind: 'world-link-changed', held });
 }
 
 // Like sendGuarded, but the rejection is routed BACK INTO THE MODEL as well as to the error ring:
@@ -215,7 +226,7 @@ export function applyPrivacy(event: PrivacyEvent): void {
 // composes exactly the `${where}: ${message}` shape its `endsWith` guard expects.
 function sendPrivacy(
   where: string,
-  which: 'delete' | 'cancel' | 'export',
+  which: Exclude<PrivacyRequest, 'none'>,
   call: () => Promise<void> | undefined,
 ): void {
   call()?.then(

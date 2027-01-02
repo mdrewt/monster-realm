@@ -405,6 +405,8 @@ const OPENERS: Readonly<Record<OverlayId, () => Opened>> = {
       onCancelDeletion: noop,
       onExportRequested: noop,
       onExportDownload: noop,
+      onUnbindRequested: noop,
+      onUnbindConfirmed: noop,
       onDismissed: noop,
       fallbackRow: () => frame?.closeRow,
     } as ConstructorParameters<typeof PrivacyView>[0]);

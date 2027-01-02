@@ -116,6 +116,7 @@ export const COMMAND_BATTLE_POLICY: Readonly<Record<ScreenCommand['kind'], 'safe
   deleteAccount: 'refuse',
   cancelAccountDeletion: 'refuse',
   requestDataExport: 'refuse',
+  unbindWorldAccount: 'refuse',
 };
 
 /** Whether a battle base allows `command`: the one read of the policy table. */

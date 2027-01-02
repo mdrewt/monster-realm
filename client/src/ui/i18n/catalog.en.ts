@@ -1279,6 +1279,21 @@ export const CATALOG_EN: Catalog = Object.freeze({
   // the game. `time` is a date and time already written for the player's locale. One sentence.
   'world.gate.moved.body': (p) =>
     `This character has been playing on another client since ${p.time}.`,
+  // @desc: Title of that screen once the world has removed the player at their own request. Short
+  // heading.
+  'world.gate.removed.title': 'Removed from this world',
+  // @desc: Line under the rows of that screen after such a removal, and the status line of a client
+  // that has no such screen: the character in this world is deleted, and nothing else is touched.
+  // Two sentences.
+  'world.gate.removed.body':
+    'You were removed from this world and your character here is deleted. Your account and your ' +
+    'other worlds are not touched.',
+  // @desc: Row on that screen after such a removal: joins this world again, from nothing. Short
+  // phrase.
+  'world.gate.removed.row': 'Start again here',
+  // @desc: Description of the start-again row, shown when the player asks what the row does. One
+  // sentence.
+  'world.gate.removed.desc': 'Checks your account, then starts a new character in this world.',
   // @desc: Line under the rows of that screen when the account check failed and there is no reason
   // to show. One sentence.
   'world.gate.failed.body': 'The account check failed.',
@@ -1475,6 +1490,28 @@ export const CATALOG_EN: Catalog = Object.freeze({
   // Short phrase, distinct from privacy.action.export.
   // privacyBanner.ts:164
   'privacy.action.download': 'Download my data export',
+  // @desc: Button on the privacy overlay, shown in a single-player world or a friends server that
+  // holds a link to the player's account: starts the two-step removal from that one world. It must
+  // not read like privacy.action.delete, which deletes the account itself. Short phrase, fits a
+  // narrow button.
+  // privacyBanner.ts (resolved in buildPrivacyViewModel)
+  'privacy.action.unbind': 'Remove me from this world',
+  // @desc: Prompt shown above that removal's two answers: what is deleted for good in this world,
+  // what is not touched, and that coming back starts over. A short paragraph.
+  // privacyBanner.ts (resolved in buildPrivacyViewModel)
+  'privacy.unbind.prompt':
+    'This deletes your character in this world for good, with its monsters, items, money, quests ' +
+    'and rank. Your account and your other worlds are not touched. If you come back, or load this ' +
+    "page again, you start over with a new character, and this world's host may have to let you " +
+    'in again.',
+  // @desc: Second-step button that confirms the removal from this world. Short phrase, fits a
+  // narrow button.
+  // privacyView.ts (resolved in render())
+  'privacy.unbind.confirm': 'Delete my character here',
+  // @desc: Second-step button that backs out of the removal from this world. Short phrase, fits a
+  // narrow button.
+  // privacyView.ts (resolved in render())
+  'privacy.unbind.keep': 'Keep my character',
   // @desc: Dismiss button of the small evolution-reveal banner near the bottom of the screen.
   // Very short — one or two characters wide.
   // evolutionNotice.ts:209 (resolved in render())

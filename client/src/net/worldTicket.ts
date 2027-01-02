@@ -335,6 +335,8 @@ export type WorldGateEvent =
   /** The own player row arrived. The shell does not report it while the world says that the account
    *  does not own the game (`lowerGateOnJoin`, shell/menu.ts). */
   | { readonly kind: 'joined' }
+  /** The world erased the player at their own request (`Connection.unbindWorldAccount`). */
+  | { readonly kind: 'removed' }
   /** The world's door let nobody in. */
   | { readonly kind: 'door'; readonly why: DoorWhy }
   /** A knock at the world's door is in flight. */
@@ -359,6 +361,7 @@ export type WorldGateState =
   | { readonly phase: 'not-owned' }
   | { readonly phase: 'refused'; readonly reason: string }
   | { readonly phase: 'moved'; readonly movedAtMs: number }
+  | { readonly phase: 'removed' }
   /** The world's door keeps the page out; `knocking` while a knock is in flight. */
   | { readonly phase: 'door'; readonly why: DoorWhy; readonly knocking: boolean };
 
@@ -367,7 +370,8 @@ export const WORLD_GATE_INITIAL: WorldGateState = { phase: 'hidden' };
 /**
  * Pure reducer of the gate. The last report wins. An account the world accepted lowers the gate
  * from every phase. The own player row lowers it too, except while the character plays on
- * another client: that row can still be in the store when the move is reported. A door's report
+ * another client or the world erased it: that row can still be in the store when either is
+ * reported. A door's report
  * raises the door's phase from every phase; a knock in flight and a pass change that phase alone.
  */
 export function worldGateStep(state: WorldGateState, event: WorldGateEvent): WorldGateState {
@@ -375,7 +379,7 @@ export function worldGateStep(state: WorldGateState, event: WorldGateEvent): Wor
     case 'entitled':
       return WORLD_GATE_INITIAL;
     case 'joined':
-      return state.phase === 'moved' ? state : WORLD_GATE_INITIAL;
+      return state.phase === 'moved' || state.phase === 'removed' ? state : WORLD_GATE_INITIAL;
     case 'sign-in-needed':
       return { phase: 'sign-in' };
     case 'unreachable':
@@ -386,6 +390,8 @@ export function worldGateStep(state: WorldGateState, event: WorldGateEvent): Wor
       return { phase: 'refused', reason: event.reason };
     case 'moved':
       return { phase: 'moved', movedAtMs: event.movedAtMs };
+    case 'removed':
+      return { phase: 'removed' };
     case 'door':
       return { phase: 'door', why: event.why, knocking: false };
     case 'door-asked':

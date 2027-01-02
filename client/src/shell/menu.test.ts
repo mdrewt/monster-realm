@@ -1258,6 +1258,19 @@ describe('shell/menu: the menu and the account gates, reached through the module
     expect(m.menu.menuState.gate).toBeUndefined();
   });
 
+  // A removal ends the not-owned hold: the world no longer says the account does not own the game.
+  it('after a not-owned report and a removal, a join lowers the unreachable gate that follows rb-195.5', async () => {
+    const m = await fresh({ host: EN_WORLD });
+    m.session.store.upsertPlayer(player(ME, 7n));
+    m.menu.applyWorldGate({ kind: 'not-entitled' });
+    m.menu.applyWorldGate({ kind: 'removed' });
+    m.menu.applyWorldGate({ kind: 'unreachable' });
+    expect(m.fakes.menu.visible, 'precondition: the unreachable gate is up').toBe(true);
+    m.menu.lowerGateOnJoin();
+    expect(m.fakes.menu.visible).toBe(false);
+    expect(m.menu.menuState.gate).toBeUndefined();
+  });
+
   it('without world access a removed report closes the player`s frames and says its line with no gate frame rb-195.5', async () => {
     consoleErrorExpected = true;
     const m = await fresh({ host: EN_HOST });

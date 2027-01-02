@@ -2174,7 +2174,7 @@ describe('a player who asks the world to remove them', () => {
     expect(document.activeElement?.id).toBe('privacy-unbind-keep-btn');
   });
 
-  it.each<readonly [string, () => void | Promise<unknown>]>([
+  it.each<readonly [string, () => unknown]>([
     ['Keep', () => press('privacy-unbind-keep-btn')],
     ['B', () => tap('Backspace')],
     ['the Close row', () => press('profile-close-btn')],

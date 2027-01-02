@@ -415,13 +415,18 @@ export function applySignInGate(event: SignInGateEvent): void {
 }
 
 /** One event of a world's gate. A step that changes nothing (the own player row while the
- *  character plays elsewhere) repaints nothing. */
+ *  character plays elsewhere) repaints nothing. A removal closes the player's frames as it is first
+ *  reported, also on a client whose gate is one status line. */
 export function applyWorldGate(event: WorldGateEvent): void {
   if (event.kind === 'not-entitled') worldNotOwned = true;
-  else if (event.kind === 'entitled' || event.kind === 'moved') worldNotOwned = false;
+  else if (event.kind === 'entitled' || event.kind === 'moved' || event.kind === 'removed') {
+    worldNotOwned = false;
+  }
   const next = worldGateStep(worldGate, event);
   if (next === worldGate) return;
+  const justRemoved = next.phase === 'removed' && worldGate.phase !== 'removed';
   worldGate = next;
+  if (justRemoved) commandPort.applyStack(contextStack, popPlayerFrames(contextStack));
   syncGateFrame();
 }
 

@@ -46,6 +46,7 @@ import {
   downloadExportBundle,
   dropExportAssembly,
   forgetPrivacyCountdown,
+  noteWorldLink,
   pumpPrivacyCountdown,
   recomputeExportAssembly,
   renderClaim,
@@ -705,6 +706,8 @@ async function main(): Promise<void> {
       onCancelDeletion: () => void dispatch({ kind: 'cancelAccountDeletion' }),
       onExportRequested: () => void dispatch({ kind: 'requestDataExport' }),
       onExportDownload: () => downloadExportBundle(),
+      onUnbindRequested: () => applyPrivacy({ kind: 'unbind-requested' }),
+      onUnbindConfirmed: () => void dispatch({ kind: 'unbindWorldAccount' }),
       onDismissed: () => applyPrivacy({ kind: 'confirm-cancelled' }),
       // Where focus goes when a render refuses the focused control: the frame's Close.
       fallbackRow: () => profileView?.closeRow,
@@ -937,6 +940,7 @@ async function main(): Promise<void> {
         reportPaintError(err);
       }
     },
+    onWorldLink: noteWorldLink,
     clientProtocol: PROTOCOL_VERSION,
     clientContentVersion: CONTENT_VERSION,
     authIssuer: OIDC_ISSUER,

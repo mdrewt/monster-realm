@@ -1081,7 +1081,7 @@ describe('privacyModel: purity and totality', () => {
     let deleteCalls = 0;
     let cancelCalls = 0;
     let exportCalls = 0;
-    const unbindCalls = 0;
+    let unbindCalls = 0;
     for (const state of SWEEP_STATES) {
       for (const event of ALL_EVENTS) {
         const { effect } = privacyStep(state, event);
@@ -1259,7 +1259,7 @@ describe('privacyModel: purity and totality', () => {
     ];
 
     let sawArmedBusyDeleteConfirmed = false;
-    const sawArmedBusyUnbindConfirmed = false;
+    let sawArmedBusyUnbindConfirmed = false;
 
     fc.assert(
       fc.property(stateArb, eventArb, (state, event) => {
