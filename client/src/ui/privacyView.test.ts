@@ -138,6 +138,11 @@ const EXPORT_BTN_ID = 'privacy-export-btn';
 // is a prefix of the other — so a substring-based census cannot confuse the two export nodes.
 const DOWNLOAD_BTN_ID = 'privacy-download-btn';
 const EXPORT_STATUS_ID = 'privacy-export-status';
+// The control that removes the player from this world, and its own confirm.
+const UNBIND_BTN_ID = 'privacy-unbind-btn';
+const UNBIND_PROMPT_ID = 'privacy-unbind-prompt';
+const UNBIND_CONFIRM_BTN_ID = 'privacy-unbind-confirm-btn';
+const UNBIND_KEEP_BTN_ID = 'privacy-unbind-keep-btn';
 
 /** Every id the shell owns, so a census can assert none of them leaked into index.html and
  *  every one of them really exists after construction. */
@@ -156,6 +161,10 @@ const ALL_PRIVACY_IDS: readonly string[] = [
   EXPORT_BTN_ID,
   DOWNLOAD_BTN_ID,
   EXPORT_STATUS_ID,
+  UNBIND_BTN_ID,
+  UNBIND_PROMPT_ID,
+  UNBIND_CONFIRM_BTN_ID,
+  UNBIND_KEEP_BTN_ID,
 ];
 
 // ---------------------------------------------------------------------------
@@ -208,7 +217,8 @@ const REJECTED_CANCEL_STATE = rb52State([
   { kind: 'request-failed', which: 'cancel', message: RB52_TERMINAL_REJECT_MESSAGE },
 ]);
 
-/** Every reachable phase x notice x confirm shape, each REACHED by running events. */
+/** Every reachable phase x notice x confirm shape, each REACHED by running events (the world-link
+ *  rows are literals: `privacyModel.test.ts` proves that events reach them). */
 const RB52_MATRIX: ReadonlyArray<readonly [string, PrivacyModelState]> = [
   ['dark: no account row yet', PRIVACY_INITIAL],
   ['active', rb52State([{ kind: 'account-changed', countdown: RB52_ACTIVE }])],
@@ -234,6 +244,15 @@ const RB52_MATRIX: ReadonlyArray<readonly [string, PrivacyModelState]> = [
     ]),
   ],
   ['grace + a REJECTED cancel', REJECTED_CANCEL_STATE],
+  ['terminal + world link', { ...TERMINAL_ROW_STATE, worldLinked: true }],
+  [
+    'dark + world link + unbind armed',
+    { ...PRIVACY_INITIAL, worldLinked: true, confirm: 'unbind-armed' },
+  ],
+  [
+    'dark + world link + unbind in flight',
+    { ...PRIVACY_INITIAL, worldLinked: true, inFlight: 'unbind' },
+  ],
 ];
 
 /** A synthetic view model, for the tests that need an arbitrary enabled/label combination
@@ -258,6 +277,11 @@ function vmOf(overrides: Partial<PrivacyViewModel> = {}): PrivacyViewModel {
     exportStatusLabel: undefined,
     downloadLabel: 'SYNTHETIC DOWNLOAD',
     downloadEnabled: false,
+    // The leave-this-world fields default to a player who holds no world link.
+    unbindShown: false,
+    unbindLabel: 'SYNTHETIC UNBIND',
+    unbindEnabled: false,
+    unbindPrompt: undefined,
     ...overrides,
   };
 }
@@ -284,6 +308,8 @@ const HANDLER_NAMES: readonly HandlerName[] = [
   // which is the misrouting this surface can least afford: `onExportRequested` asks the SERVER
   // to build a new export, `onExportDownload` saves the one already in the client.
   'onExportDownload',
+  'onUnbindRequested',
+  'onUnbindConfirmed',
 ];
 
 let spies: Record<HandlerName, ReturnType<typeof vi.fn>>;
@@ -298,6 +324,8 @@ function freshSpies(): Record<HandlerName, ReturnType<typeof vi.fn>> {
     onExportRequested: vi.fn(),
     onDismissed: vi.fn(),
     onExportDownload: vi.fn(),
+    onUnbindRequested: vi.fn(),
+    onUnbindConfirmed: vi.fn(),
   };
 }
 
@@ -1520,6 +1548,202 @@ describe('PrivacyView ctl-8h: rows, default-No and B3', () => {
     bare.render(vmOf({ exportEnabled: false }));
     expect(focusedId(), 'no fallback: never the first action').not.toBe(DELETE_BTN_ID);
     expect(focusedId(), 'nor the next action').not.toBe(CANCEL_BTN_ID);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The control that removes the player from this world: its nodes, its own confirm and its focus.
+// ---------------------------------------------------------------------------
+
+describe('PrivacyView: the control that removes the player from this world', () => {
+  const PROMPT = 'SYNTHETIC UNBIND PROMPT';
+  const DELETE_PROMPT = 'SYNTHETIC CONFIRM PROMPT';
+  const linked = (overrides: Partial<PrivacyViewModel> = {}): PrivacyViewModel =>
+    vmOf({ unbindShown: true, unbindEnabled: true, ...overrides });
+  const armedVm = (overrides: Partial<PrivacyViewModel> = {}): PrivacyViewModel =>
+    linked({ unbindPrompt: PROMPT, ...overrides });
+  const deleteArmedVm = (): PrivacyViewModel => linked({ confirmPrompt: DELETE_PROMPT });
+  const focusedId = (): string => (document.activeElement as HTMLElement | null)?.id ?? '';
+  const rowIds = (): string[] => view.sectionRows().map((row) => row.id);
+  const copy = (key: string): string => {
+    const value = (CATALOG_EN as unknown as Readonly<Record<string, unknown>>)[key];
+    if (typeof value !== 'string') throw new Error(`catalog.en has no plain entry for '${key}'`);
+    return value;
+  };
+
+  beforeEach(() => {
+    document.body.replaceChildren();
+    spies = freshSpies();
+    view = makePrivacyView(spies);
+    view.show();
+    view.render(linked());
+  });
+
+  afterEach(() => {
+    sweepA11y();
+    document.body.replaceChildren();
+  });
+
+  it('the control is on screen only while the view model shows it, and is a row only then rb-195.1', () => {
+    view.render(vmOf());
+    expect(el(UNBIND_BTN_ID).style.display, 'no world link').toBe('none');
+    expect(rowIds()).not.toContain(UNBIND_BTN_ID);
+    view.render(linked());
+    expectReachableControl(UNBIND_BTN_ID, 'SYNTHETIC UNBIND', true);
+    expect(rowIds()).toContain(UNBIND_BTN_ID);
+    view.render(vmOf());
+    expect(el(UNBIND_BTN_ID).style.display, 'the link is gone').toBe('none');
+  });
+
+  it('the control and its confirm stand between the download button and the notice, in order rb-195.1', () => {
+    const ids = Array.from(el(OVERLAY_ID).children).map((child) => child.id);
+    expect(ids.slice(ids.indexOf(DOWNLOAD_BTN_ID), ids.indexOf(NOTICE_ID) + 1)).toEqual([
+      DOWNLOAD_BTN_ID,
+      UNBIND_BTN_ID,
+      UNBIND_PROMPT_ID,
+      UNBIND_CONFIRM_BTN_ID,
+      UNBIND_KEEP_BTN_ID,
+      NOTICE_ID,
+    ]);
+  });
+
+  it('a link lost under a focused control moves the focus to the fallback row, never to an action rb-195.1', () => {
+    btn(UNBIND_BTN_ID).focus();
+    view.render(vmOf());
+    expect(focusedId()).toBe(FALLBACK_ID);
+  });
+
+  it('pressing the control asks for the confirm and nothing else rb-195.2', () => {
+    clearSpies();
+    btn(UNBIND_BTN_ID).click();
+    expectOnly('onUnbindRequested');
+  });
+
+  it('the prompt and its two answers are on screen only while the unbind is armed, and the deletion confirm stays hidden rb-195.2', () => {
+    const parts = [UNBIND_PROMPT_ID, UNBIND_CONFIRM_BTN_ID, UNBIND_KEEP_BTN_ID];
+    const shown = (): boolean[] => parts.map((id) => hiddenAncestorOf(el(id)) === null);
+    expect(shown(), 'idle').toEqual([false, false, false]);
+
+    view.render(armedVm());
+    expect(shown(), 'armed').toEqual([true, true, true]);
+    expect(el(UNBIND_PROMPT_ID).tagName).toBe('P');
+    expect(el(UNBIND_PROMPT_ID).textContent).toBe(PROMPT);
+    expectReachableControl(UNBIND_CONFIRM_BTN_ID, copy('privacy.unbind.confirm'), true);
+    expectReachableControl(UNBIND_KEEP_BTN_ID, copy('privacy.unbind.keep'), true);
+    for (const id of [CONFIRM_ID, CONFIRM_BTN_ID, CONFIRM_CANCEL_BTN_ID]) {
+      expect(el(id).style.display, `#${id} belongs to the deletion`).toBe('none');
+    }
+
+    view.render(deleteArmedVm());
+    expect(shown(), 'the deletion is the armed one').toEqual([false, false, false]);
+    expect(el(CONFIRM_ID).style.display, 'control: the deletion prompt is shown').toBe('');
+  });
+
+  it('Keep disarms and fires nothing else rb-195.2', () => {
+    view.render(armedVm());
+    clearSpies();
+    btn(UNBIND_KEEP_BTN_ID).click();
+    expectOnly('onConfirmCancelled');
+  });
+
+  it('the confirm button fires the unbind confirm and nothing else rb-195.3', () => {
+    view.render(armedVm());
+    clearSpies();
+    btn(UNBIND_CONFIRM_BTN_ID).click();
+    expectOnly('onUnbindConfirmed');
+  });
+
+  it('while the unbind is armed the section counts as armed and its default row is that Keep rb-195.2', () => {
+    expect(view.armed, 'idle').toBe(false);
+    view.render(armedVm());
+    expect(view.armed).toBe(true);
+    expect(view.defaultRow()).toBe(el(UNBIND_KEEP_BTN_ID));
+    view.render(deleteArmedVm());
+    expect(view.armed, 'the deletion armed').toBe(true);
+    expect(view.defaultRow()).toBe(el(CONFIRM_CANCEL_BTN_ID));
+    view.render(linked());
+    expect(view.armed, 'disarmed').toBe(false);
+  });
+
+  it.each([
+    ['the control', UNBIND_BTN_ID],
+    ['another control', EXPORT_BTN_ID],
+    ['the page', undefined],
+  ])('arming from %s moves the focus to that Keep rb-195.2', (_label, from) => {
+    if (from !== undefined) btn(from).focus();
+    view.render(armedVm());
+    expect(focusedId()).toBe(UNBIND_KEEP_BTN_ID);
+  });
+
+  it('going from one armed confirm to the other, either way, moves the focus to the new Keep rb-195.2', () => {
+    view.render(deleteArmedVm());
+    expect(focusedId(), 'precondition: the deletion Keep').toBe(CONFIRM_CANCEL_BTN_ID);
+    btn(UNBIND_BTN_ID).focus();
+    view.render(armedVm());
+    expect(focusedId(), 'deletion to unbind').toBe(UNBIND_KEEP_BTN_ID);
+    btn(DELETE_BTN_ID).focus();
+    view.render(deleteArmedVm());
+    expect(focusedId(), 'unbind to deletion').toBe(CONFIRM_CANCEL_BTN_ID);
+  });
+
+  it('a re-render of an armed unbind leaves the focus where the player moved it rb-195.2', () => {
+    view.render(armedVm());
+    btn(UNBIND_CONFIRM_BTN_ID).focus();
+    view.render(armedVm({ statusLabel: 'SYNTHETIC TICK' }));
+    expect(focusedId()).toBe(UNBIND_CONFIRM_BTN_ID);
+  });
+
+  it('disarming moves the focus back to the control that armed the confirm, also after a switch rb-195.2', () => {
+    view.render(armedVm());
+    view.render(linked());
+    expect(focusedId(), 'the unbind was armed').toBe(UNBIND_BTN_ID);
+    view.render(deleteArmedVm());
+    view.render(armedVm());
+    view.render(linked());
+    expect(focusedId(), 'deletion, then unbind').toBe(UNBIND_BTN_ID);
+    view.render(armedVm());
+    view.render(deleteArmedVm());
+    view.render(linked());
+    expect(focusedId(), 'unbind, then deletion').toBe(DELETE_BTN_ID);
+  });
+
+  it.each([
+    ['disabled by the call in flight', linked({ unbindEnabled: false })],
+    ['hidden with the lost link', vmOf()],
+  ])('disarming with the control %s moves the focus to no other row rb-195.3', (_label, vm) => {
+    view.render(armedVm());
+    btn(UNBIND_CONFIRM_BTN_ID).focus();
+    const focusSpies = [
+      DELETE_BTN_ID,
+      CANCEL_BTN_ID,
+      EXPORT_BTN_ID,
+      UNBIND_BTN_ID,
+      CONFIRM_CANCEL_BTN_ID,
+      UNBIND_KEEP_BTN_ID,
+    ].map((id) => vi.spyOn(btn(id), 'focus'));
+    const fallbackFocus = vi.spyOn(fallbackStandin(), 'focus');
+    view.render(vm);
+    for (const spy of [...focusSpies, fallbackFocus]) expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('hiding the section disarms the model, and a re-open shows no unbind confirm rb-195.2', () => {
+    let state = rb52State([
+      { kind: 'world-link-changed', held: true },
+      { kind: 'unbind-requested' },
+    ]);
+    spies.onDismissed.mockImplementation(() => {
+      state = privacyStep(state, { kind: 'confirm-cancelled' }).next;
+    });
+    view.render(buildPrivacyViewModel(state));
+    expect(view.armed, 'precondition: armed on screen').toBe(true);
+    clearSpies();
+    view.hide();
+    expectOnly('onDismissed');
+    view.show();
+    view.render(buildPrivacyViewModel(state));
+    expect(view.armed).toBe(false);
+    expect(hiddenAncestorOf(el(UNBIND_CONFIRM_BTN_ID))).toBe(`#${UNBIND_CONFIRM_BTN_ID}`);
+    expect(hiddenAncestorOf(el(UNBIND_BTN_ID)), 'the control is still offered').toBeNull();
   });
 });
 

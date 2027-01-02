@@ -1206,6 +1206,84 @@ describe('shell/menu: the menu and the account gates, reached through the module
     expect(m.frames.menuPlace()).toBe('absent');
   });
 
+  // --- the gate after the player was removed from the world ------------------------------------
+
+  /** The menu with Profile open over it, as the player who confirmed had it. */
+  function openProfileFrame(m: Loaded): void {
+    m.menu.openMenu();
+    m.menu.applyMenuStep(openStep(m, 'profileView'));
+    expect(m.fakes.profile.visible, 'precondition: Profile is open').toBe(true);
+  }
+
+  it('with world access a removed report closes the player`s frames and shows its gate on top rb-195.5', async () => {
+    const m = await fresh({ host: EN_WORLD });
+    openProfileFrame(m);
+    m.screens.openHelp();
+    m.menu.applyWorldGate({ kind: 'removed' });
+    expect(m.fakes.profile.visible).toBe(false);
+    expect(m.fakes.help.visible).toBe(false);
+    expect(m.fakes.menu.visible).toBe(true);
+    expect(topFrame(m)).toEqual({ kind: 'screen', id: 'menuView' });
+    expect(lastVm(m)?.title).toBe(m.i18n.t('world.gate.removed.title'));
+    expect(lastVm(m)?.labels).toEqual({ signIn: m.i18n.t('world.gate.removed.row') });
+    expect(lastVm(m)?.feedback).toEqual({
+      kind: 'info',
+      text: m.i18n.t('world.gate.removed.body'),
+    });
+  });
+
+  it('the row of the removed gate runs the connection`s account check once rb-195.5', async () => {
+    const m = await fresh({ host: EN_WORLD });
+    m.menu.applyWorldGate({ kind: 'removed' });
+    expect(m.checkIn, 'nothing before the press').not.toHaveBeenCalled();
+    pick(m, 'signIn');
+    expect(m.checkIn).toHaveBeenCalledTimes(1);
+    expect(m.dispatched).toEqual([]);
+  });
+
+  it.each<readonly [string, readonly WorldGateEvent[]]>([
+    ['on its own', []],
+    ['after a not-owned report', [{ kind: 'not-entitled' }]],
+  ])('a removed gate %s stays over batches that hold the own player, and an entitled event lowers it rb-195.5', async (_name, earlier) => {
+    const m = await fresh({ host: EN_WORLD });
+    m.session.store.upsertPlayer(player(ME, 7n));
+    for (const event of earlier) m.menu.applyWorldGate(event);
+    m.menu.applyWorldGate({ kind: 'removed' });
+    m.menu.lowerGateOnJoin();
+    m.menu.lowerGateOnJoin();
+    expect(m.fakes.menu.visible).toBe(true);
+    expect(m.menu.menuState.gate?.title).toBe(m.i18n.t('world.gate.removed.title'));
+    m.menu.applyWorldGate({ kind: 'entitled' });
+    expect(m.fakes.menu.visible).toBe(false);
+    expect(m.menu.menuState.gate).toBeUndefined();
+  });
+
+  it('without world access a removed report closes the player`s frames and says its line with no gate frame rb-195.5', async () => {
+    consoleErrorExpected = true;
+    const m = await fresh({ host: EN_HOST });
+    openProfileFrame(m);
+    m.menu.applyWorldGate({ kind: 'removed' });
+    expect(m.fakes.profile.visible).toBe(false);
+    expect(m.fakes.menu.visible).toBe(false);
+    expect(m.frames.menuPlace()).toBe('absent');
+    expect(m.menu.signInGateView()).toBeUndefined();
+    expect(m.feedback.worldHints).toEqual([
+      { kind: 'connect-failure', text: m.i18n.t('world.gate.removed.body') },
+    ]);
+  });
+
+  it('without world access a repeated removed report closes no frame the player opened since rb-195.5', async () => {
+    consoleErrorExpected = true;
+    const m = await fresh({ host: EN_HOST });
+    openProfileFrame(m);
+    m.menu.applyWorldGate({ kind: 'removed' });
+    expect(m.fakes.profile.visible, 'precondition: the first report closed it').toBe(false);
+    openProfileFrame(m);
+    m.menu.applyWorldGate({ kind: 'removed' });
+    expect(m.fakes.profile.visible).toBe(true);
+    expect(m.fakes.menu.visible).toBe(true);
+  });
+
   // --- round 2: review gaps --------------------------------------------------------------------
 
   // KILLS: showgate-noview-swap (the not-owned line tried before the world's status line)

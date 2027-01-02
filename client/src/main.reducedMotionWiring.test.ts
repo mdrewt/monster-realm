@@ -112,6 +112,7 @@ vi.mock('./net/connection', () => {
     startSignIn: () => undefined,
     reconnectNow: () => undefined,
     checkIn: () => undefined,
+    unbindWorldAccount: () => undefined,
     knock: () => undefined,
     join: () => undefined,
     worldScope: () => ({

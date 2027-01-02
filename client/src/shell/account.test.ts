@@ -65,6 +65,7 @@ const EXPORTS = [
   'downloadExportBundle',
   'dropExportAssembly',
   'forgetPrivacyCountdown',
+  'noteWorldLink',
   'openProfile',
   'pumpPrivacyCountdown',
   'recomputeExportAssembly',
@@ -145,7 +146,11 @@ function makeViews(): Fakes {
 
 // --- the fake connection ---------------------------------------------------------------------
 
-type ReducerName = 'deleteAccount' | 'cancelAccountDeletion' | 'requestDataExport';
+type ReducerName =
+  | 'deleteAccount'
+  | 'cancelAccountDeletion'
+  | 'requestDataExport'
+  | 'unbindWorldAccount';
 interface ReducerCall {
   readonly name: ReducerName;
   readonly args: unknown;
@@ -173,6 +178,8 @@ function makeLink() {
     linkFrozen: () => false,
     sessionState: () => 'hidden',
     live: () => ({ reducers }),
+    // The connection's own method, not one of its reducers.
+    unbindWorldAccount: (args?: unknown) => reducer('unbindWorldAccount')(args),
   };
   return { link, calls };
 }
@@ -349,7 +356,8 @@ afterEach(() => {
 describe('shell/account: the account screens, reached through the module', () => {
   // --- roster, types, inertness, fresh state ---------------------------------------------------
 
-  it('exports exactly the fourteen contracted names, with the contracted types', async () => {
+  it('exports exactly the fifteen contracted names, with the contracted types', async () => {
+    expectTypeOf<AccountModule['noteWorldLink']>().toEqualTypeOf<(held: boolean) => void>();
     expectTypeOf<AccountModule['SIGN_IN_OFFER']>().toEqualTypeOf<SignInOffer>();
     expectTypeOf<AccountModule['sessionModelState']>().toEqualTypeOf<SessionModelState>();
     expectTypeOf<AccountModule['applySession']>().toEqualTypeOf<(event: SessionEvent) => void>();
@@ -787,6 +795,53 @@ describe('shell/account: the account screens, reached through the module', () =>
       expect(vm?.noticeLabel).toBe(`${send.where}: refused-sentinel`);
     });
   }
+
+  const UNBIND_LINE = 'unbind-world-account: refused-sentinel';
+  /** The world holds this player and they have pressed the control and confirmed. */
+  function confirmUnbind(m: Loaded): void {
+    m.acc.noteWorldLink(true);
+    m.acc.applyPrivacy({ kind: 'unbind-requested' });
+    m.acc.applyPrivacy({ kind: 'unbind-confirmed', hasLiveConnection: true });
+  }
+
+  it('noteWorldLink repaints the section with the control shown while the world holds the player rb-195.1', async () => {
+    const m = await fresh();
+    m.acc.noteWorldLink(true);
+    expect(lastPrivacyVm(m)?.unbindShown).toBe(true);
+    m.acc.noteWorldLink(false);
+    expect(lastPrivacyVm(m)?.unbindShown).toBe(false);
+  });
+
+  it('a confirmed unbind calls the connection once, and no other request goes out until it is answered rb-195.3', async () => {
+    const m = await fresh();
+    confirmUnbind(m);
+    expect(m.calls.map((c) => [c.name, c.args])).toEqual([['unbindWorldAccount', undefined]]);
+    expect(lastPrivacyVm(m)?.unbindEnabled, 'locked while it is in flight').toBe(false);
+    confirmUnbind(m);
+    m.acc.applyPrivacy({ kind: 'export-requested', hasLiveConnection: true });
+    expect(m.calls, 'nothing beside it').toHaveLength(1);
+    m.calls[0]?.resolve();
+    await settle();
+    m.acc.applyPrivacy({ kind: 'export-requested', hasLiveConnection: true });
+    expect(callsOf(m, 'requestDataExport'), 'control: the answer frees the section').toHaveLength(
+      1,
+    );
+  });
+
+  it('a refused unbind shows the world`s reason in the notice, reports it once and can be asked again rb-195.4', async () => {
+    const m = await fresh();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    confirmUnbind(m);
+    m.calls[0]?.reject({ name: 'SenderError', message: 'refused-sentinel' });
+    await settle();
+    const vm = lastPrivacyVm(m);
+    expect(vm?.noticeKind).toBe('request-rejected');
+    expect(vm?.noticeLabel).toBe(UNBIND_LINE);
+    expect(vm?.unbindEnabled).toBe(true);
+    expect(reducerErrors(m)).toEqual([{ source: 'reducer', message: UNBIND_LINE }]);
+    confirmUnbind(m);
+    expect(callsOf(m, 'unbindWorldAccount')).toHaveLength(2);
+  });
 
   // kills: a rejected send reported under the download-blocked kind, landing as a world hint (X11)
   it('a rejected privacy send shows its line on the toast, not as a world hint', async () => {

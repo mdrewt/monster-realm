@@ -854,6 +854,7 @@ const ALL_STATES: readonly WorldGateState[] = [
   Object.freeze({ phase: 'not-owned' }),
   Object.freeze({ phase: 'refused', reason: 'earlier' }),
   Object.freeze({ phase: 'moved', movedAtMs: 5 }),
+  Object.freeze({ phase: 'removed' }),
 ];
 
 function stepFromEvery(event: WorldGateEvent, expected: WorldGateState): void {
@@ -867,8 +868,8 @@ describe('worldGateStep', () => {
     stepFromEvery({ kind: 'entitled' }, { phase: 'hidden' });
   });
 
-  it('joined hides the gate from every phase but moved [lpw-24.1]', () => {
-    for (const state of ALL_STATES.filter((s) => s.phase !== 'moved')) {
+  it('joined hides the gate from every phase but moved and removed [lpw-24.1]', () => {
+    for (const state of ALL_STATES.filter((s) => s.phase !== 'moved' && s.phase !== 'removed')) {
       expect(worldGateStep(state, { kind: 'joined' }), state.phase).toStrictEqual({
         phase: 'hidden',
       });
@@ -880,6 +881,17 @@ describe('worldGateStep', () => {
       phase: 'moved',
       movedAtMs: 5,
     });
+  });
+
+  it('removed raises the removed phase from every phase, a door`s among them rb-195.5', () => {
+    stepFromEvery({ kind: 'removed' }, { phase: 'removed' });
+    const door: WorldGateState = { phase: 'door', why: 'wrong', knocking: true };
+    expect(worldGateStep(door, { kind: 'removed' })).toStrictEqual({ phase: 'removed' });
+  });
+
+  it('joined leaves the removed phase as it is rb-195.5', () => {
+    const removed: WorldGateState = Object.freeze({ phase: 'removed' });
+    expect(worldGateStep(removed, { kind: 'joined' })).toBe(removed);
   });
 
   it('sign-in-needed raises the sign-in phase from every phase [lpw-24.1]', () => {

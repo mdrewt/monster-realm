@@ -156,6 +156,7 @@ const COMMAND_KINDS = [
   'deleteAccount',
   'cancelAccountDeletion',
   'requestDataExport',
+  'unbindWorldAccount',
   // uif-14b (UIF14B.3): saving the bug bundle.
   'reportProblem',
 ] as const;
@@ -222,6 +223,10 @@ describe('battlePolicy: no 1v1 command, no 1v1 renderer (bt-17, BT17.1)', () => 
     for (const kind of sessionKinds) {
       expect(COMMAND_BATTLE_POLICY[kind], `${kind} is refused over a battle`).toBe('refuse');
     }
+  });
+
+  it('asking the world to erase the player is refused over a battle rb-195.3', () => {
+    expect(COMMAND_BATTLE_POLICY.unbindWorldAccount).toBe('refuse');
   });
 
   it('ts-4.6 the policy table has no respondTrade, confirmTrade or cancelTrade row and no Command kind is one of them', () => {

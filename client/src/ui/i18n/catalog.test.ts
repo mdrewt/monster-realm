@@ -751,6 +751,21 @@ const EXPECTED_PLAIN: Record<string, string> = {
   'world.gate.again.desc': 'Checks your account again so you can play on this client.',
   'world.gate.moved.title': 'Playing on another client',
   'world.gate.failed.body': 'The account check failed.',
+  // The gate of a player who asked this world to erase them, and the confirm they answered.
+  'world.gate.removed.title': 'Removed from this world',
+  'world.gate.removed.body':
+    'You were removed from this world and your character here is deleted. Your account and your ' +
+    'other worlds are not touched.',
+  'world.gate.removed.row': 'Start again here',
+  'world.gate.removed.desc': 'Checks your account, then starts a new character in this world.',
+  'privacy.action.unbind': 'Remove me from this world',
+  'privacy.unbind.prompt':
+    'This deletes your character in this world for good, with its monsters, items, money, quests ' +
+    'and rank. Your account and your other worlds are not touched. If you come back, or load this ' +
+    "page again, you start over with a new character, and this world's host may have to let you in " +
+    'again.',
+  'privacy.unbind.confirm': 'Delete my character here',
+  'privacy.unbind.keep': 'Keep my character',
   // The fourteen `world.gate.door.*` lines, all plain: the gate a friends server shows when its door
   // keeps a browser out (the title, one line per answer, the field and the two rows' texts).
   'world.gate.door.title': 'Server password',
@@ -4928,6 +4943,46 @@ describe('the world gate lines in the French catalog', () => {
         `fr: ${JSON.stringify(out)}`,
       ).toContain(out);
     }
+  });
+});
+
+// =============================================================================
+// The lines of a player who asks a world to erase them, in the French catalog. The English bytes are
+// pinned in EXPECTED_PLAIN; the French accents and apostrophes are built by code point.
+// =============================================================================
+
+describe('the lines for leaving a world in the French catalog', () => {
+  const E_CIRCUMFLEX = String.fromCharCode(0x00ea);
+  const O_CIRCUMFLEX = String.fromCharCode(0x00f4);
+
+  it.each([
+    ['privacy.action.unbind', 'Me retirer de ce monde'],
+    [
+      'privacy.unbind.prompt',
+      `Votre personnage dans ce monde sera d${E_ACUTE}finitivement supprim${E_ACUTE}, avec ses monstres, ses objets, son argent, ses qu${E_CIRCUMFLEX}tes et son classement. ` +
+        `Votre compte et vos autres mondes ne sont pas concern${E_ACUTE}s. ` +
+        `Si vous revenez, ou si vous rechargez cette page, vous recommencerez avec un nouveau personnage, et l${RIGHT_QUOTE}h${O_CIRCUMFLEX}te de ce monde devra peut-${E_CIRCUMFLEX}tre vous laisser entrer ${A_GRAVE} nouveau.`,
+    ],
+    ['privacy.unbind.confirm', 'Supprimer mon personnage ici'],
+    ['privacy.unbind.keep', 'Garder mon personnage'],
+  ])('%s is its exact French text rb-195.2', (key, text) => {
+    expect((CATALOG_FR as Record<string, unknown>)[key]).toBe(text);
+  });
+
+  it.each([
+    ['world.gate.removed.title', `Vous avez quitt${E_ACUTE} ce monde`],
+    [
+      'world.gate.removed.body',
+      `Vous ne faites plus partie de ce monde, et votre personnage ici est supprim${E_ACUTE}. ` +
+        `Votre compte et vos autres mondes ne sont pas concern${E_ACUTE}s.`,
+    ],
+    ['world.gate.removed.row', 'Recommencer ici'],
+    [
+      'world.gate.removed.desc',
+      `V${E_ACUTE}rifie votre compte, puis cr${E_ACUTE}e un nouveau personnage dans ce monde.`,
+    ],
+  ])('%s is its exact French text rb-195.5', (key, text) => {
+    expect((CATALOG_FR as Record<string, unknown>)[key]).toBe(text);
   });
 });
 

@@ -2317,6 +2317,7 @@ describe('context stack: battle semantics (ctl-6c)', () => {
       ['deleteAccount', { kind: 'deleteAccount' }],
       ['cancelAccountDeletion', { kind: 'cancelAccountDeletion' }],
       ['requestDataExport', { kind: 'requestDataExport' }],
+      ['unbindWorldAccount', { kind: 'unbindWorldAccount' }],
     ];
     const kindsOf = (rows: ReadonlyArray<readonly [string, ScreenCommand]>): string[] =>
       rows.map(([, c]) => c.kind);
