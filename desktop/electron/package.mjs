@@ -25,7 +25,8 @@ import { fileURLToPath } from 'node:url';
 
 const REPO = fileURLToPath(new URL('../../', import.meta.url));
 
-/** The Steamworks binding's directory for each system, and what the app loads from it. */
+/** The Steamworks binding's directory for each system, and the files it must hold: Steam's library
+ *  and, but for macOS, whose file is named by its processor, the native module. */
 const BINDINGS = {
   win32: { directory: 'win64', files: ['steamworksjs.win32-x64-msvc.node', 'steam_api64.dll'] },
   linux: { directory: 'linux64', files: ['steamworksjs.linux-x64-gnu.node', 'libsteam_api.so'] },

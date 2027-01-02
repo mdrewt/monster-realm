@@ -48,7 +48,7 @@ such a loss happens was not measured.
 This section quotes the licence files, records the licensor's clarification the operator received
 (the last bullet), and lists what is still open.
 
-|                | Default-branch text                                                                                | Host this repository pins                       |
+|                | Default-branch text                                                                                | Host this repository pinned then                |
 | -------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
 | Source         | `LICENSE.txt` on the SpacetimeDB repository's default branch, read 2026-11-12 and again 2026-11-14 | `LICENSE.txt` at tag `v2.11.0`, read 2026-11-14 |
 | Licence        | Business Source License 1.1                                                                        | Business Source License 1.1                     |
@@ -60,7 +60,8 @@ This section quotes the licence files, records the licensor's clarification the 
 - **The two files differ only in the version and the Change Date** (compared byte for byte).
   2.16.0 is the default branch's version and has no release tag; the newest release, v2.15.0 of
   2026-11-10, carries the Change Date 2031-11-05. The Change Date is a parameter of each version's
-  file.
+  file. The text of the host pinned now, 2.16.1, is `desktop/electron/licenses/SpacetimeDB-LICENSE.txt`
+  (Change Date 2031-11-19).
 - **The Additional Use Grant** reads, in both: "You may make use of the Licensed Work provided your
   application or service uses the Licensed Work with
   no more than one SpacetimeDB instance in production and provided that you do not use the

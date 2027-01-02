@@ -21,6 +21,7 @@ import { commandLine, endAll, processesHolding, quit } from './quit';
 // root, so every process of the app and of its host names that root. Linux only (/proc).
 
 test.skip(shellDriver().shell !== 'electron', 'the package holds the Electron app');
+test.skip(process.platform !== 'linux', 'the processes are read from /proc');
 
 const PROGRAM = 'monster-realm-desktop';
 const BUILT = fileURLToPath(new URL('../dist/monster-realm-desktop', import.meta.url));

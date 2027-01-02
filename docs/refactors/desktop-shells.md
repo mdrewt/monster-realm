@@ -322,9 +322,10 @@ package stays until the new tree is whole. The host is the `spacetimedb-standalo
 text is for. That text (`desktop/electron/licenses/`) is the vendor's file at the tag `v2.16.1`,
 unchanged, and a test fails when the pinned version is another.
 
-The module is the `world` build, which enforces game ownership. An app built with it and with no
-`MR_WORLD_ISSUER` creates and opens worlds its own player cannot enter play in; the build prints
-that no account service is named for worlds, and does not refuse. `just desktop-package open_join`
+The module is the `world` build, which enforces game ownership. An app built with it and without
+`MR_WORLD_ISSUER` and `MR_WORLD_CLIENT_ID` creates and opens worlds its own player cannot enter play
+in, so a package to give out is built with both. The build does not refuse: it prints only that no
+account service is named for worlds. `just desktop-package open_join`
 embeds the module for anonymous play instead. The tests use that package; it checks no ownership
 and is not one to give out. `just desktop-e2e electron` leaves its own test build in the same
 directory.

@@ -301,6 +301,21 @@ describe('packageElectron', () => {
     expect(readdirSync(dirname(out))).toEqual([basename(out)]);
   });
 
+  it('[rb-193.1] packages twice into a directory named with a trailing slash', () => {
+    const repo = builtRepo();
+    const host = hostFile();
+    const fresh = outDir();
+    packageElectron(fresh, repo, 'linux', host);
+    const out = outDir();
+    packageElectron(`${out}/`, repo, 'linux', host);
+    expect(tree(out)).toEqual(tree(fresh));
+    put(out, 'resources/app/stale.txt', 'stale');
+    packageElectron(`${out}/`, repo, 'linux', host);
+    // The whole tree is compared, so a `.partial` left inside it shows too.
+    expect(tree(out)).toEqual(tree(fresh));
+    expect(readdirSync(dirname(out))).toEqual([basename(out)]);
+  });
+
   it('[rb-193.1] takes a host from the earlier package it replaces', () => {
     const repo = builtRepo();
     const out = outDir();
@@ -464,6 +479,21 @@ describe('build.mjs', () => {
         `--desktop-package=${join(dirname(desktop), 'other')}`,
         `--host=${host}`,
       ],
+    ],
+    [
+      'a server package in a directory of another name',
+      (_desktop, server, host) => [
+        `--server-package=${join(dirname(server), 'other')}`,
+        `--host=${host}`,
+      ],
+    ],
+    [
+      'a desktop package in the directory of the server package',
+      (_desktop, server, host) => [`--desktop-package=${server}`, `--host=${host}`],
+    ],
+    [
+      'a server package in the directory of the desktop package',
+      (desktop, _server, host) => [`--server-package=${desktop}`, `--host=${host}`],
     ],
     [
       'both packages at once',

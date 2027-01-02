@@ -311,8 +311,9 @@ server-package module="world": (desktop-build module) (_package "server")
 # The Electron app as a player has it installed (docs/refactors/desktop-shells.md section 4.1), a
 # plain tree in desktop/dist/monster-realm-desktop/ with the host binary beside the app, so that it
 # can run worlds. Start it with `monster-realm-desktop` there. `module` is as for `server-package`.
-# The `world` module enforces ownership: an app built with it and with no `MR_WORLD_ISSUER` makes
-# worlds its own player cannot enter play in, and only the build's output says so.
+# The `world` module enforces ownership: an app built with it and without `MR_WORLD_ISSUER` and
+# `MR_WORLD_CLIENT_ID` makes worlds its own player cannot enter play in. That is not refused: the
+# build prints only that no account service is named for worlds.
 # `desktop-e2e electron` leaves its own test build there, in place of an earlier package.
 desktop-package module="world": (desktop-build module) (_package "desktop")
 
