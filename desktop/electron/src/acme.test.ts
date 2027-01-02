@@ -543,7 +543,7 @@ describe('certificateRefusal, for an address', () => {
     );
   });
 
-  it('[lpw-49.2] keeps the dates of a certificate for a domain unjudged', () => {
+  it('[lpw-49.2] holds no certificate for a domain to the life or beginning of one', () => {
     const cert = mint(KEY, { from: FROM + 30 * DAY, to: FROM + 120 * DAY });
     const expected = { identifier: IDENTIFIER, keyPem: KEY, nowMs: FROM };
     expect(certificateRefusal(cert, expected)).toBeUndefined();
@@ -723,6 +723,37 @@ describe('certificateRefusal', () => {
   it('[lpw-48.1] refuses, and does not throw, when the key is none', () => {
     const cert = opensslCertificate(KEY, `DNS:${NAME}`);
     expectRefused(judge(cert, 'not a key'), cert);
+  });
+
+  /** The text of one name that spells an entry for the domain. */
+  const SPELLED = `a, DNS:${NAME}, b`;
+
+  it.each([
+    { label: 'a DNS name', entry: dnsEntry(SPELLED) },
+    { label: 'an e-mail address', entry: tlv(0x81, Buffer.from(SPELLED, 'ascii')) },
+    { label: 'a URI', entry: tlv(0x86, Buffer.from(SPELLED, 'ascii')) },
+  ])('[rb-194.3] refuses $label whose text spells an entry for the name', ({ entry }) => {
+    expect(judge(mint(KEY, { altNames: [entry] }))).toBe(`it is not for ${NAME}`);
+  });
+
+  it('[rb-194.3] passes the name itself beside an entry whose text spells it', () => {
+    const altNames = [dnsEntry(SPELLED), dnsEntry(NAME)];
+    expect(judge(mint(KEY, { altNames }))).toBeUndefined();
+  });
+
+  it('[rb-194.3] passes the name in capitals', () => {
+    expect(judge(mint(KEY, { name: NAME.toUpperCase() }))).toBeUndefined();
+  });
+
+  // At FROM none of these has expired; at END the expiry rule applies as well.
+  it.each([
+    { label: 'whose first date is of month 13', over: { fromText: '261301000000Z' } },
+    { label: 'whose last date is of month 13', over: { toText: '261301000000Z' } },
+    { label: 'that ends before it begins', over: { from: FROM + 2 * HOUR, to: FROM + HOUR } },
+  ])('[rb-194.3] refuses the dates of a certificate $label', ({ over }) => {
+    const cert = mint(KEY, over);
+    expect(judge(cert, KEY, FROM)).toBe('its dates cannot be read');
+    expect(judge(cert, KEY, END)).toBe('its dates cannot be read');
   });
 });
 
@@ -2407,18 +2438,77 @@ describe('start, the order fails', () => {
     expect((await refused(starting)).startsWith(NONE)).toBe(true);
     expect(said).toEqual([TERMS_LINE]);
   });
+});
 
-  it.each([
+describe('start, what the order gave cannot be written', () => {
+  /** A first start at `FROM` whose order gave a certificate, with one of its files unwritable. */
+  async function unkept(write: string, terms?: string) {
+    const running = rig();
+    // A record that cannot be written places no order, so its fault begins after that.
+    if (write !== 'state.json') running.faults.write = write;
+    const starting = running.begin();
+    const asked = await running.placed();
+    running.faults.write = write;
+    const certPem = mint(running.keyPem);
+    asked.resolve({ certPem, ...(terms === undefined ? {} : { terms }) });
+    return { ...running, certPem, ...(await starting) };
+  }
+
+  const FILES = [
     { label: 'certificate', write: 'cert.pem' },
     { label: 'record', write: 'state.json' },
-  ])('[lpw-48.1] says the address of the terms when its $label cannot be kept', async (fault) => {
-    const { keyPem, begin, placed, refused, said, faults } = rig();
-    const starting = begin();
-    const asked = await placed();
-    faults.write = fault.write;
-    asked.resolve({ certPem: mint(keyPem), terms: TERMS });
-    expect((await refused(starting)).startsWith(NONE)).toBe(true);
+  ];
+
+  it.each(FILES)('[lpw-48.1] says the address of the terms when its $label cannot be kept', async ({
+    write,
+  }) => {
+    const { certified, certPem, keyPem, said } = await unkept(write, TERMS);
+    expect(certified).toEqual({ certPem, keyPem, named: true });
     expect(said.filter((line) => line === TERMS_LINE)).toHaveLength(1);
+  });
+
+  it.each(FILES)('[rb-194.2] serves and names it without its $label', async ({ write }) => {
+    const { certified, certPem, keyPem } = await unkept(write);
+    expect(certified).toEqual({ certPem, keyPem, named: true });
+  });
+
+  it.each(FILES)('[rb-194.2] warns once that the $label is unwritten', async ({ write }) => {
+    const { warned, said } = await unkept(write);
+    expect(warned).toEqual([`${LINE} ${NAME} could not be kept: disk full`]);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain('issued, valid until');
+  });
+
+  it.each(FILES)('[rb-194.2] is looked after without its $label', async ({ write }) => {
+    const running = await unkept(write);
+    const { certifier, hooks, faults, wake, orders, events } = running;
+    faults.write = undefined;
+    certifier.keep(hooks);
+    await wake(DUE - 1);
+    expect(events).toEqual(['name true']);
+    expect(orders).toHaveLength(1);
+    await wake(DUE);
+    expect(orders).toHaveLength(2);
+  });
+
+  it('[rb-194.2] lets no start ask again within 15 minutes, and says none is kept', async () => {
+    const { dir, certifier } = await unkept('cert.pem');
+    await certifier.stop();
+    const { refused, orders } = rig({ dir, now: FROM + RETRY_FIRST_MS - 1 });
+    const message = await refused();
+    expect(message).toContain('none is kept');
+    expect(message).toContain('can be asked again in');
+    expect(orders).toEqual([]);
+  });
+
+  it('[rb-194.2] lets a start ask again after 15 minutes', async () => {
+    const { dir, certifier } = await unkept('cert.pem');
+    await certifier.stop();
+    const { begin, placed, keyPem } = rig({ dir, now: FROM + RETRY_FIRST_MS });
+    const starting = begin();
+    const certPem = mint(keyPem);
+    (await placed()).resolve({ certPem });
+    expect((await starting).certified?.certPem).toBe(certPem);
   });
 });
 
@@ -2545,11 +2635,12 @@ describe('keep, a renewal', () => {
     expect(next.orders).toEqual([]);
   });
 
-  // Each is due a minute after it was asked for: the spacing alone holds the next order back.
+  // Each falls due within its wait: the spacing alone holds the next order back.
   it.each([
     {
       label: 'an hour',
-      life: { from: FROM + MINUTE, to: END + MINUTE },
+      // 6 hours, due 40 minutes after it was asked for: over a tenth of its life.
+      life: { from: DUE - 200 * MINUTE, to: DUE + 160 * MINUTE },
       wait: ISSUED_WAIT_MAX_MS,
     },
     {
@@ -2703,6 +2794,75 @@ describe('a certificate that is due the moment it is issued', () => {
     await again.certifier.start();
     again.certifier.keep(again.hooks);
     await expectNextAt(again, SHORT_NEXT);
+  });
+
+  /** The day's certificate asked for a tenth of its life before it is due: the next order waits
+   *  for half of the 624 minutes left of it then, which is past the time it is due. */
+  const SHORT_DUE = FROM + 16 * HOUR;
+  const NEAR_ASKED = SHORT_DUE - 144 * MINUTE;
+  const NEAR_NEXT = NEAR_ASKED + 312 * MINUTE;
+
+  /** No order just after the certificate asked for at `NEAR_ASKED` is due; one at `NEAR_NEXT`. */
+  async function expectHeldBack(running: ReturnType<typeof rig>): Promise<void> {
+    const before = running.orders.length;
+    await running.wake(SHORT_DUE + 1);
+    expect(running.orders).toHaveLength(before);
+    await expectNextAt(running, NEAR_NEXT);
+  }
+
+  it.each([
+    { label: '30 days', life: { from: FROM, to: END }, asked: DUE - 3 * DAY },
+    { label: 'a day', life: SHORT, asked: NEAR_ASKED },
+  ])('[rb-194.4] warns of the clock from a tenth of $label before due', async ({ life, asked }) => {
+    expectWarnedOfTheClock((await begun(life, asked)).warned);
+    expect((await begun(life, asked - 1)).warned).toEqual([]);
+  });
+
+  it('[rb-194.4] says it is due too soon, and the earliest time of the next order', async () => {
+    const { warned } = await begun(SHORT, NEAR_ASKED);
+    expect(warned).toEqual([
+      `${LINE} ${NAME} is due for renewal too soon after it was issued: is this computer's clock right? The next is asked for in 312 minutes at the earliest`,
+    ]);
+  });
+
+  it('[rb-194.4] holds the next order back after a start, and warns no more', async () => {
+    const running = await begun(SHORT, NEAR_ASKED);
+    running.certifier.keep(running.hooks);
+    await expectHeldBack(running);
+    expectWarnedOfTheClock(running.warned);
+  });
+
+  it('[rb-194.4] asks at the due time when asked for a moment earlier than that', async () => {
+    const running = await begun(SHORT, NEAR_ASKED - 1);
+    running.certifier.keep(running.hooks);
+    await expectNextAt(running, SHORT_DUE);
+  });
+
+  it('[rb-194.4] holds the next order back after a renewal, and warns once', async () => {
+    // The certificate held lives 20 hours, so it is due 13 h 20 min after FROM: before NEAR_ASKED.
+    const running = await keeping(NEAR_ASKED, {}, { to: FROM + 20 * HOUR });
+    await running.wake(NEAR_ASKED);
+    (await running.placed()).resolve({ certPem: mint(running.keyPem, SHORT) });
+    await running.settle();
+    expectWarnedOfTheClock(running.warned);
+    await expectHeldBack(running);
+    expect(running.warned).toHaveLength(1);
+  });
+
+  it('[rb-194.4] holds the next order back when the server starts again', async () => {
+    const { dir, certifier } = await begun(SHORT, NEAR_ASKED);
+    await certifier.stop();
+    const again = rig({ dir, now: NEAR_ASKED + MINUTE });
+    await again.certifier.start();
+    again.certifier.keep(again.hooks);
+    await expectHeldBack(again);
+  });
+
+  it('[rb-194.4] holds the next order back for a day at the most', async () => {
+    const asked = FROM + 60 * DAY - HOUR;
+    const running = await begun(LIFE, asked);
+    running.certifier.keep(running.hooks);
+    await expectNextAt(running, asked + RETRY_MAX_MS);
   });
 });
 
@@ -2960,6 +3120,136 @@ describe('keep, the name is told one call at a time', () => {
     await settle();
     expect(events).toEqual(['name true', 'name true', 'serve']);
     await stopping;
+  });
+});
+
+describe('keep, what is said of an expiry', () => {
+  const EXPIRED = `${LINE} ${NAME} has expired and is still served`;
+  const WITHDRAWN = `the world no longer lists ${NAME}`;
+
+  /** The loop a millisecond before the expiry, over an ask that holds back every order of a test
+   *  that does not say otherwise. */
+  async function expiring(record: Partial<AcmeRecord> = {}) {
+    const running = await keeping(END - 1, { askedAt: END - 1, failures: 1, ...record });
+    /** Run the wake at `now` with its telling left open. */
+    const wakeOpen = async (now: number): Promise<void> => {
+      running.clock.now = now;
+      running.fire(running.armed()[0]);
+      await running.settle();
+    };
+    return { ...running, wakeOpen };
+  }
+
+  it('[rb-194.5] says the name is gone once the world has answered, and both once', async () => {
+    const { wakeOpen, wake, faults, settle, warned } = await expiring();
+    const tellings = holdNames(faults);
+    await wakeOpen(END);
+    expect(tellings).toHaveLength(1);
+    expect(warned).toEqual([EXPIRED]);
+    tellings[0].resolve();
+    await settle();
+    expect(warned).toEqual([EXPIRED, WITHDRAWN]);
+    faults.name = undefined;
+    await wake(END + MINUTE);
+    expect(warned).toEqual([EXPIRED, WITHDRAWN]);
+  });
+
+  it('[rb-194.5] does not say the name is gone until a telling succeeds', async () => {
+    const { wake, faults, warned } = await expiring();
+    faults.name = () => Promise.reject(new Error('the host is busy (test)'));
+    await wake(END);
+    expect(warned).toContain(EXPIRED);
+    expect(warned).not.toContain(WITHDRAWN);
+    faults.name = undefined;
+    await wake(END + MINUTE);
+    await wake(END + 2 * MINUTE);
+    expect(warned.filter((line) => line === WITHDRAWN)).toHaveLength(1);
+    expect(warned.filter((line) => line === EXPIRED)).toHaveLength(1);
+  });
+
+  it('[rb-194.5] does not take the answer to a listing for a withdrawal', async () => {
+    const { wakeOpen, faults, settle, events, warned } = await expiring();
+    const tellings = holdNames(faults);
+    await wakeOpen(END - 1);
+    await wakeOpen(END);
+    tellings[0].resolve();
+    await eventually(() => expect(tellings).toHaveLength(2));
+    await settle();
+    expect(events).toEqual(['name true', 'name false']);
+    expect(warned).toEqual([EXPIRED]);
+    tellings[1].resolve();
+    await settle();
+    expect(warned).toEqual([EXPIRED, WITHDRAWN]);
+  });
+
+  it('[rb-194.5] says both at the expiry of a name a refusal withdrew before', async () => {
+    const { wake, events, warned } = await expiring({ refused: true });
+    await wake(END - 1);
+    expect(events).toEqual(['name false']);
+    expect(warned).toEqual([]);
+    await wake(END);
+    await wake(END + MINUTE);
+    expect(warned).toEqual([EXPIRED, WITHDRAWN]);
+  });
+
+  it('[rb-194.5] does not count a withdrawal made before the expiry', async () => {
+    const { wakeOpen, faults, clock, settle, events, warned } = await expiring({ refused: true });
+    const tellings = holdNames(faults);
+    await wakeOpen(END - 1);
+    expect(events).toEqual(['name false']);
+    clock.now = END;
+    tellings[0].resolve();
+    await settle();
+    expect(warned).toEqual([]);
+    await wakeOpen(END);
+    expect(warned).toEqual([EXPIRED]);
+    tellings[1].resolve();
+    await settle();
+    expect(warned).toEqual([EXPIRED, WITHDRAWN]);
+  });
+
+  it('[rb-194.5] never says the name is gone when a renewal gives it back', async () => {
+    const allowed = { askedAt: END - RETRY_FIRST_MS };
+    const { wakeOpen, faults, placed, keyPem, settle, events, warned } = await expiring(allowed);
+    const tellings = holdNames(faults);
+    await wakeOpen(END);
+    (await placed()).resolve({ certPem: mint(keyPem, { from: END, to: END + 30 * DAY }) });
+    await eventually(() => expect(events).toContain('serve'));
+    await settle();
+    tellings[0].resolve();
+    await eventually(() => expect(tellings).toHaveLength(2));
+    tellings[1].resolve();
+    await settle();
+    expect(events).toEqual(['name false', 'serve', 'name true']);
+    expect(warned).toEqual([EXPIRED]);
+  });
+
+  it('[rb-194.5] never says the name is gone after a stop', async () => {
+    const { wakeOpen, faults, certifier, settle, warned } = await expiring();
+    const tellings = holdNames(faults);
+    await wakeOpen(END);
+    const stopping = certifier.stop();
+    tellings[0].resolve();
+    await stopping;
+    await settle();
+    expect(warned).toEqual([EXPIRED]);
+  });
+
+  it('[rb-194.5] does not say the name is gone when the clock went back and it is listed', async () => {
+    const { wakeOpen, wake, faults, clock, settle, events, warned } = await expiring();
+    const tellings = holdNames(faults);
+    await wakeOpen(END - 1);
+    await wakeOpen(END);
+    clock.now = END - 1;
+    tellings[0].resolve();
+    await eventually(() => expect(tellings).toHaveLength(2));
+    tellings[1].resolve();
+    await settle();
+    expect(events).toEqual(['name true', 'name true']);
+    expect(warned).toEqual([EXPIRED]);
+    faults.name = undefined;
+    await wake(END);
+    expect(warned).toEqual([EXPIRED, WITHDRAWN]);
   });
 });
 
@@ -3364,6 +3654,35 @@ describe('stop', () => {
     await expect(stopping).resolves.toBeUndefined();
   });
 
+  it.each([
+    { label: 'is done', fails: false },
+    { label: 'fails', fails: true },
+  ])("[rb-194.6] waits until a wake's write of the record $label", async ({ fails }) => {
+    const future = { askedAt: FROM + 2 * DAY };
+    const { dir, certifier, faults, armed, fire, settle, warned } = await keeping(
+      FROM + DAY,
+      future,
+    );
+    const { reached, release } = holdRecord(faults);
+    const hold = faults.beforeWrite;
+    faults.beforeWrite = async (path) => {
+      await hold?.(path);
+      if (fails && path.endsWith('state.json')) throw new Error('disk full');
+    };
+    fire(armed()[0]);
+    await eventually(() => expect(reached()).toBe(true));
+    let done = false;
+    const stopping = certifier.stop().then(() => {
+      done = true;
+    });
+    await settle();
+    expect(done).toBe(false);
+    release();
+    await stopping;
+    expect(recordAt(dir).askedAt).toBe(fails ? future.askedAt : FROM + DAY);
+    expect(warned).toEqual([]);
+  });
+
   /** A first order asked at `FROM` and ended by a stop a minute later. */
   async function stoppedStart() {
     const running = rig();
@@ -3646,7 +3965,8 @@ describe('keep, for an address', () => {
     await wake(ADDRESS_END + MINUTE);
     expect(events).toEqual(['name true', 'name false', 'name false']);
     expect(warned).toEqual([
-      `${LINE} ${PUBLIC} has expired; it is still served, and the world no longer lists ${PUBLIC}`,
+      `${LINE} ${PUBLIC} has expired and is still served`,
+      `the world no longer lists ${PUBLIC}`,
     ]);
     expect(served).toEqual([]);
   });

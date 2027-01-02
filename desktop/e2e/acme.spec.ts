@@ -1711,9 +1711,12 @@ test('[lpw-49.2] a certificate for the address that expires takes the name with 
 
   const removedAt = await untilKeyNameAlone(world, run, RENEW_MS);
   expect(removedAt, 'kept until the expiry').toBeGreaterThanOrEqual(expiryOf(first));
-  const expired = `the certificate for ${PUBLIC} has expired; it is still served, and the world no longer lists ${PUBLIC}`;
+  const expired = `the certificate for ${PUBLIC} has expired and is still served`;
+  const withdrawn = `the world no longer lists ${PUBLIC}`;
   await until(
-    () => run.stderr().includes(`${SAID}${expired}\n`),
+    () =>
+      run.stderr().includes(`${SAID}${expired}\n`) &&
+      run.stderr().includes(`${SAID}${withdrawn}\n`),
     EXIT_MS,
     () => `the expiry is logged. stderr: ${run.stderr()}`,
   );
