@@ -84,7 +84,7 @@ test:
     door "ops node suites" 227 ops/observability/relay/*.test.mjs ops/observability/checks/stack-config-checks.test.mjs ops/observability/validate.test.mjs
     door "scripts node suites" 531 scripts/*.test.mjs
     door "net-experiment node suites" 217 scripts/net-experiment/*.test.mjs
-    door "justfile node suite" 90 justfile.test.mjs
+    door "justfile node suite" 96 justfile.test.mjs
     door "steam binding node suite" 46 desktop/electron/steamworks/binding.test.mjs
     guard() {
         local hook=$1 ok=$2 floor=$3 out n
@@ -289,20 +289,32 @@ desktop-modules:
             "target/desktop-modules/$feature.wasm"
     done
 
-# The standalone server package (docs/hosting.md): the server command, the module it creates and
-# upgrades worlds with, the `spacetimedb-standalone` binary from the directory of the `spacetime`
-# CLI on PATH, the client's production bundle and the rules crate's wasm build, put together in
-# desktop/dist/monster-realm-server/. Run it with `node monster-realm-server.cjs`. `module` is
-# `world` (the default: a package to give out) or `open_join` (anonymous play, for tests), as for
-# `desktop-build`, which runs first.
-server-package module="world": (desktop-build module)
+# Put the last build of the app together as a package in desktop/dist/monster-realm-<kind>/, in
+# place of an earlier one: `kind` is `server` or `desktop`. Both take the `spacetimedb-standalone`
+# binary from the directory of the `spacetime` CLI on PATH, and put its licence beside it.
+_package kind:
     #!/usr/bin/env bash
     set -euo pipefail
     cli="$(spacetime --version | sed -n 's/^spacetime Path: //p')"
-    [ -n "$cli" ] || { echo "server-package: \`spacetime --version\` prints no path" >&2; exit 1; }
+    [ -n "$cli" ] || { echo "{{kind}}-package: \`spacetime --version\` prints no path" >&2; exit 1; }
     host="$(dirname "$cli")/spacetimedb-standalone"
     case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) host="$host.exe" ;; esac
-    node desktop/electron/build.mjs --server-package={{quote(justfile_directory() / "desktop" / "dist" / "monster-realm-server")}} --host="$host"
+    node desktop/electron/build.mjs --{{kind}}-package={{quote(justfile_directory() / "desktop" / "dist" / ("monster-realm-" + kind))}} --host="$host"
+
+# The standalone server package (docs/hosting.md): the server command, the module it creates and
+# upgrades worlds with, the host binary, the client's production bundle and the rules crate's wasm
+# build, put together in desktop/dist/monster-realm-server/. Run it with
+# `node monster-realm-server.cjs`. `module` is `world` (the default: a package to give out) or
+# `open_join` (anonymous play, for tests), as for `desktop-build`, which runs first.
+server-package module="world": (desktop-build module) (_package "server")
+
+# The Electron app as a player has it installed (docs/refactors/desktop-shells.md section 4.1), a
+# plain tree in desktop/dist/monster-realm-desktop/ with the host binary beside the app, so that it
+# can run worlds. Start it with `monster-realm-desktop` there. `module` is as for `server-package`.
+# The `world` module enforces ownership: an app built with it and with no `MR_WORLD_ISSUER` makes
+# worlds its own player cannot enter play in, and only the build's output says so.
+# `desktop-e2e electron` leaves its own test build there, in place of an earlier package.
+desktop-package module="world": (desktop-build module) (_package "desktop")
 
 # The Tauri app (desktop/tauri/src-tauri, a Cargo workspace of its own with its own lock file).
 # It links the system webview: on Linux that is WebKitGTK 4.1 (Debian and Ubuntu:
@@ -390,7 +402,10 @@ desktop-e2e shell *args:
     env "${built[@]}" MR_WORLD_ISSUER= MR_WORLD_CLIENT_ID= \
         {{quote(just_executable())}} --justfile {{quote(justfile())}} server-package open_join
     case "$shell" in
-        electron) {{quote(just_executable())}} --justfile {{quote(justfile())}} desktop-modules ;;
+        electron)
+            {{quote(just_executable())}} --justfile {{quote(justfile())}} _package desktop
+            {{quote(just_executable())}} --justfile {{quote(justfile())}} desktop-modules
+            ;;
         tauri)
             for tool in tauri-driver WebKitWebDriver; do
                 command -v "$tool" >/dev/null 2>&1 || { echo "desktop-e2e: no $tool on PATH" >&2; exit 1; }

@@ -13,9 +13,11 @@
 // Every build also bundles the standalone server command (src/serverCli.ts) to dist/server.cjs,
 // and fails if anything it imports reaches `electron` or `steamworks.js`: the command runs under
 // plain Node. `--server-package=<dir> --host=<spacetimedb-standalone>` builds nothing: it puts
-// what the last build left, the host binary, the client's production bundle and the rules crate's
-// wasm build together in <dir> as the server package (docs/hosting.md), and refuses when that
-// build embedded no module or a part is missing.
+// what the last build left, the host binary with its licence, the client's production bundle and
+// the rules crate's wasm build together in <dir> as the server package (docs/hosting.md), and
+// refuses when that build embedded no module or a part is missing. `--desktop-package=<dir>
+// --host=<spacetimedb-standalone>` does the same for the Electron app, laid out as installed
+// (package.mjs).
 //
 // The telemetry endpoint is the client build's own value, `VITE_MR_OTLP_ENDPOINT`, read as that
 // build reads it (the environment, then the client's `.env` files), so the page and its policy
@@ -50,13 +52,13 @@
 // so a build that names an official server too must name the same service for both.
 import { createHash } from 'node:crypto';
 import {
-  chmodSync,
   copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -65,6 +67,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { build } from 'esbuild';
 import { loadEnv } from 'vite';
+import { packageElectron, placeHost } from './package.mjs';
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 
@@ -87,6 +90,7 @@ const { values: named } = parseArgs({
     'module-sha256': { type: 'string' },
     'module-profile': { type: 'string' },
     'server-package': { type: 'string' },
+    'desktop-package': { type: 'string' },
     host: { type: 'string' },
   },
 });
@@ -97,18 +101,13 @@ const moduleDir = here('./dist/module');
  *  (src/serverCli.ts). The rules crate's wasm build sits where the bundle resolves it from: two
  *  directories above the bundle (src/core.ts). */
 function assembleServerPackage(dir, host) {
-  if (host === undefined)
-    refuse('--server-package needs --host=<the spacetimedb-standalone binary>');
-  // The directory is emptied first, so it is one of that name and no other.
-  if (basename(dir) !== 'monster-realm-server') {
-    refuse('--server-package takes a directory named monster-realm-server');
-  }
   const parts = {
     bundle: here('./dist/server.cjs'),
     module: moduleDir,
     host,
     page: here('../../client/dist'),
     rules: here('../shell-core-wasm/pkg'),
+    licence: here('./licenses/SpacetimeDB-LICENSE.txt'),
   };
   for (const part of [parts.bundle, `${moduleDir}/module.json`, `${moduleDir}/module.wasm`]) {
     if (!existsSync(part)) {
@@ -117,31 +116,53 @@ function assembleServerPackage(dir, host) {
   }
   for (const part of [
     parts.host,
+    parts.licence,
     `${parts.page}/index.html`,
     `${parts.rules}/shell_core_wasm.js`,
+    `${parts.rules}/shell_core_wasm_bg.wasm`,
   ]) {
-    if (!existsSync(part)) refuse(`${part} is missing`);
+    if (!statSync(part, { throwIfNoEntry: false })?.isFile()) refuse(`${part} is missing`);
   }
   const lib = join(dir, 'lib', 'server');
   rmSync(dir, { recursive: true, force: true });
-  mkdirSync(join(lib, 'host'), { recursive: true });
+  mkdirSync(lib, { recursive: true });
   copyFileSync(parts.bundle, join(lib, 'server.cjs'));
   cpSync(parts.module, join(lib, 'module'), { recursive: true });
-  const binary = join(lib, 'host', basename(host));
-  copyFileSync(host, binary);
-  chmodSync(binary, 0o755);
+  placeHost(host, join(lib, 'host'), basename(host), parts.licence);
   cpSync(parts.page, join(lib, 'page'), { recursive: true });
   cpSync(parts.rules, join(dir, 'shell-core-wasm', 'pkg'), { recursive: true });
   writeFileSync(join(dir, 'monster-realm-server.cjs'), "require('./lib/server/server.cjs');\n");
-  const { sha256, profile } = JSON.parse(readFileSync(`${moduleDir}/module.json`, 'utf8'));
-  console.log(`desktop build: server package in ${dir}, with the ${profile} module ${sha256}`);
 }
 
-if (named['server-package'] !== undefined) {
-  assembleServerPackage(named['server-package'], named.host);
+/** The Electron app laid out in `dir` as installed, with the host beside it. */
+function assembleDesktopPackage(dir, host) {
+  try {
+    packageElectron(dir, undefined, undefined, host);
+  } catch (error) {
+    refuse(error instanceof Error ? error.message : String(error));
+  }
+}
+
+const packages = { server: assembleServerPackage, desktop: assembleDesktopPackage };
+const [kind, other] = Object.keys(packages).filter((k) => named[`${k}-package`] !== undefined);
+if (other !== undefined) refuse('--server-package and --desktop-package are given one at a time');
+if (kind !== undefined) {
+  const dir = named[`${kind}-package`];
+  if (named.host === undefined) {
+    refuse(`--${kind}-package needs --host=<the spacetimedb-standalone binary>`);
+  }
+  // What is in the directory is replaced, so it is one of that name and no other.
+  if (basename(dir) !== `monster-realm-${kind}`) {
+    refuse(`--${kind}-package takes a directory named monster-realm-${kind}`);
+  }
+  packages[kind](dir, named.host);
+  const { sha256, profile } = JSON.parse(readFileSync(`${moduleDir}/module.json`, 'utf8'));
+  console.log(`desktop build: ${kind} package in ${dir}, with the ${profile} module ${sha256}`);
   process.exit(0);
 }
-if (named.host !== undefined) refuse('--host was given with no --server-package');
+if (named.host !== undefined) {
+  refuse('--host was given with no --server-package and no --desktop-package');
+}
 
 /** The checked module, written last of all: a build that fails leaves none beside the app. */
 let embed;
