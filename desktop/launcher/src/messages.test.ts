@@ -190,7 +190,6 @@ describe("the shell's messages", () => {
     expect(shownTitles()).toEqual([REFUSED.title]);
   });
 
-  // Last: the first page's frames keep their listeners on the window, over a frame that is gone.
   it('a page loaded again shows the message the last one had not closed [rb-198.5]', async () => {
     const shell = fakeShell(CLOSED);
     mountMessages(shell.bridge, createFrames(document));

@@ -925,13 +925,14 @@ const framesShown = (launcher: Page): Promise<FrameShown[]> =>
     }),
   );
 
-/** Press Delete on the world's focused button and click `answer` in the question. The list may be
- *  drawn again under the focus, so the key is pressed until the question is shown. Returns the
- *  question. */
+/** Press Delete on the world's focused button and give `answer` in the question, with a click or
+ *  with Tab and Enter. The list may be drawn again under the focus, so Delete is pressed until the
+ *  question is shown. Returns the question. */
 async function askRemoval(
   launcher: Page,
   world: CreatedWorld,
   answer: 'cancel-delete' | 'confirm-delete',
+  by: 'pointer' | 'keys' = 'pointer',
 ): Promise<FrameShown> {
   const button = worldButton(launcher, world);
   const shown = async (): Promise<number> => {
@@ -946,11 +947,26 @@ async function askRemoval(
     .toBe(1);
   const [question] = await framesShown(launcher);
   if (question === undefined) throw new Error('the question is gone');
-  await launcher.locator(`[data-frame] button[data-action="${answer}"]`).click({ timeout: KEY_MS });
+  if (by === 'pointer') {
+    const choice = launcher.locator(`[data-frame] button[data-action="${answer}"]`);
+    await choice.click({ timeout: KEY_MS });
+    return question;
+  }
+  const focus = async () => (await framesShown(launcher)).map((frame) => frame.focus);
+  await expect
+    .poll(focus, { message: 'the question opens on Cancel', timeout: KEY_MS })
+    .toEqual(['cancel-delete']);
+  if (answer === 'confirm-delete') {
+    await press(launcher, 'Tab');
+    await expect
+      .poll(focus, { message: 'Tab brings the focus to Delete', timeout: KEY_MS })
+      .toEqual(['confirm-delete']);
+  }
+  await press(launcher, 'Enter');
   return question;
 }
 
-test('[lpw-13.6] a confirmed removal ends the host and takes the world and its copy, nothing else', async () => {
+test('[lpw-13.6] a confirmed removal ends the host and takes the world and its copy, nothing else [rb-198.2]', async () => {
   test.setTimeout(420_000);
   const userDataDir = freshUserDataDir();
   const bystander = await createdEarlier(userDataDir, 'Tidewater');
@@ -992,7 +1008,7 @@ test('[lpw-13.6] a confirmed removal ends the host and takes the world and its c
   expect(snapshot(doomed.backup), 'the copy stays').toEqual(doomedBackup);
   expect((await listedWorlds(launcher)).sort()).toEqual([bystander.id, doomed.id].sort());
 
-  const question = await askRemoval(launcher, doomed, 'confirm-delete');
+  const question = await askRemoval(launcher, doomed, 'confirm-delete', 'keys');
   expect(question.title, 'the question names the world').toContain(doomed.name);
   expect(question.buttons, 'its buttons').toEqual(['Cancel', 'Delete']);
   await expect
@@ -1494,7 +1510,7 @@ function besideData({ dir }: CreatedWorld): Record<string, unknown> {
   };
 }
 
-test("[wr261225-a.5] a newer world's leftover host keeps running, with its record, when the list refuses it", async () => {
+test("[wr261225-a.5] a newer world's leftover host keeps running, with its record, when the list refuses it [rb-198.2]", async () => {
   test.setTimeout(300_000);
   const userDataDir = freshUserDataDir();
   const killed = await startApp(userDataDir);
