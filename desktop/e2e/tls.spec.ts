@@ -1,10 +1,18 @@
 import { type ChildProcess, execFile } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { get as httpsGet } from 'node:https';
 import { createServer, connect as netConnect, type Socket } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { type SecureVersion, connect as tlsConnect } from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -17,10 +25,20 @@ import {
   test,
 } from '@playwright/test';
 import { sqlRows } from '../../client/e2e/stdb';
+import { CONTROLS_STORAGE_KEY } from '../../client/src/input/bindingStore';
+import { DEFAULT_BINDINGS, type KeyCode } from '../../client/src/input/bindings';
+import { glyph } from '../../client/src/input/glyphs';
+import {
+  DISPLAY_STORAGE_KEY,
+  TEXT_STEP_PROP,
+  TEXT_STEP_SCALE,
+  type TextStep,
+} from '../../client/src/ui/displayPrefs';
+import { t, tf } from '../../client/src/ui/i18n/resolver';
 import type { BeyondListener, HostGate } from '../electron/src/hostGate';
 import type { WorldCert } from '../electron/src/worldCert';
 import { shellDriver } from './driver';
-import { quitApp } from './quit';
+import { endAll, quitApp } from './quit';
 
 // tls.spec.ts: the gate's listener beyond loopback, the Electron shell's pin and a browser joiner,
 // from outside. No path of the app opens that listener, so the gate runs in this process, in front
@@ -796,6 +814,489 @@ test('[lpw-18.3] a server away when the window opens is refused once it shows an
   } finally {
     await listenAnew();
   }
+});
+
+// --- The player's settings --------------------------------------------------------------------
+
+/** Where the built app looks for its host. */
+const HOST_BINARY = join(dirname(MAIN), 'host', 'spacetimedb-standalone');
+/** How long an opening that publishes the module may take. */
+const PUBLISH_MS = 120_000;
+/** How long a page may take to answer a press. */
+const PRESS_MS = 10_000;
+/** The keys of a page with the default table. */
+const [START_KEY = ''] = DEFAULT_BINDINGS.buttons.Start;
+const [CONFIRM_KEY = ''] = DEFAULT_BINDINGS.buttons.A;
+const [DOWN_KEY = ''] = DEFAULT_BINDINGS.buttons.Down;
+const [NEXT_TAB_KEY = ''] = DEFAULT_BINDINGS.buttons.RB;
+/** Two keys the default table binds to nothing. */
+const FIRST_KEY: KeyCode = 'KeyK';
+const SECOND_KEY: KeyCode = 'KeyG';
+/** A stored string with the shape of a reconnect token. */
+const TOKEN = /^[\w-]+\.[\w-]+\.[\w-]+$/;
+
+test.describe("the player's settings", () => {
+  /** The world of the rig with no gate before it. */
+  const unpinned = (): Invite => ({ uri: process.env.MR_DESKTOP_URI ?? '', db: world().db });
+
+  /** Press a key, and wait two animation frames, so the page has drawn what it did. */
+  async function pressKey(game: Page, code: KeyCode): Promise<void> {
+    await game.keyboard.press(code);
+    await game.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        }),
+    );
+  }
+
+  /** How many menus, screens and sheets the game page shows. */
+  const framesShown = (game: Page): Promise<number> =>
+    game.evaluate<number>(
+      `[...document.querySelectorAll('[aria-modal="true"], [data-context-sheet]')]
+        .filter((el) => el.checkVisibility({ visibilityProperty: true })).length`,
+    );
+
+  const expectWorldDrawn = (game: Page, label: string): Promise<void> =>
+    expect(game.locator('canvas.mr-world-canvas'), `${label}: the world is drawn`).toBeVisible({
+      timeout: JOIN_MS,
+    });
+
+  /** Press Down until the cursor of `list` is on `key`, once through the list at most. */
+  async function downTo(game: Page, list: string, key: string, label: string): Promise<void> {
+    const cursor = (): Promise<string | null> =>
+      game.evaluate<string | null>(
+        `document.querySelector('${list} [aria-selected="true"]')?.getAttribute('data-nav-key') ?? null`,
+      );
+    await expect
+      .poll(cursor, { message: `${label}: ${list} has a cursor`, timeout: PRESS_MS })
+      .not.toBeNull();
+    const rows = await game.locator(`${list} [data-nav-key]`).count();
+    let at = await cursor();
+    for (let presses = 0; at !== key && presses < rows; presses += 1) {
+      const from = at;
+      await pressKey(game, DOWN_KEY);
+      await expect
+        .poll(cursor, { message: `${label}: Down moves off ${from}`, timeout: PRESS_MS })
+        .not.toBe(from);
+      at = await cursor();
+    }
+    expect(at, `${label}: the cursor is on ${key}`).toBe(key);
+  }
+
+  /** Open Controls from the main menu with the keyboard, `confirm` the key that confirms. */
+  async function openControls(game: Page, confirm: KeyCode, label: string): Promise<void> {
+    await expectWorldDrawn(game, label);
+    const entry = game.locator('#menu-rows [data-nav-key="controls"]');
+    // Start also closes the menu, so it is pressed only while nothing is shown.
+    const menuOpen = async (): Promise<boolean> => {
+      if ((await framesShown(game)) === 0) await pressKey(game, START_KEY);
+      return entry.isVisible();
+    };
+    await expect
+      .poll(menuOpen, { message: `${label}: Start opens the main menu`, timeout: JOIN_MS })
+      .toBe(true);
+    await downTo(game, '#menu-rows', 'controls', label);
+    await pressKey(game, confirm);
+    await expect(
+      game.locator('#controls-overlay'),
+      `${label}: ${confirm} confirms: Controls opens`,
+    ).toBeVisible({ timeout: PRESS_MS });
+  }
+
+  /** The open Controls shows `key` in Confirm's primary slot. */
+  const expectConfirmSlot = (game: Page, key: KeyCode, label: string): Promise<void> =>
+    expect(
+      game.locator('#controls-rows [data-nav-key="A_0"]'),
+      `${label}: Confirm's primary slot`,
+    ).toHaveText(tf('controls.slot.primary', { label: t('controls.button.a'), key: glyph(key) }), {
+      timeout: PRESS_MS,
+    });
+
+  async function expectTextStep(game: Page, step: TextStep, label: string): Promise<void> {
+    const shown = (): Promise<string> =>
+      game.evaluate(
+        (name) => document.documentElement.style.getPropertyValue(name),
+        TEXT_STEP_PROP,
+      );
+    await expect
+      .poll(shown, { message: `${label}: the text size is ${step}`, timeout: JOIN_MS })
+      .toBe(String(TEXT_STEP_SCALE[step]));
+  }
+
+  /** In the open Controls, put `next` in the place of the key that confirms, then choose a text
+   *  size with it. */
+  async function changeSettings(
+    game: Page,
+    confirm: KeyCode,
+    next: KeyCode,
+    step: TextStep,
+    label: string,
+  ): Promise<void> {
+    await downTo(game, '#controls-rows', 'A_0', label);
+    await pressKey(game, confirm);
+    const capture = game.locator('#controls-capture');
+    await expect(capture, `${label}: the slot waits for a key`).toBeVisible({ timeout: PRESS_MS });
+    await pressKey(game, next);
+    await expect(capture, `${label}: the slot has its key`).toBeHidden({ timeout: PRESS_MS });
+    await expectConfirmSlot(game, next, label);
+
+    for (const tab of ['shortcuts', 'display']) {
+      await pressKey(game, NEXT_TAB_KEY);
+      await expect(
+        game.locator(`#controls-tab-${tab}`),
+        `${label}: the tab ${tab}`,
+      ).toHaveAttribute('aria-selected', 'true', { timeout: PRESS_MS });
+    }
+    await downTo(game, '#controls-rows', step, label);
+    await pressKey(game, next);
+    await expectTextStep(game, step, `${label}: chosen`);
+  }
+
+  /** The page plays with `confirm` and `step`. Leaves Controls open. */
+  async function expectSettings(
+    game: Page,
+    confirm: KeyCode,
+    step: TextStep,
+    label: string,
+  ): Promise<void> {
+    await expectTextStep(game, step, label);
+    await openControls(game, confirm, label);
+    await expectConfirmSlot(game, confirm, label);
+  }
+
+  const storageOf = (game: Page): Promise<Record<string, string>> =>
+    game.evaluate<Record<string, string>>('({ ...localStorage })');
+
+  /** Write `records` into the page's storage. */
+  const store = (game: Page, records: Readonly<Record<string, string>>): Promise<void> =>
+    game.evaluate((given) => {
+      for (const [key, value] of Object.entries(given)) localStorage.setItem(key, value);
+    }, records);
+
+  const displayRecord = (step: TextStep): string => JSON.stringify({ v: 1, textStep: step });
+
+  /** The one reconnect token the joined page keeps. */
+  async function keptToken(game: Page, label: string): Promise<string> {
+    let tokens: string[] = [];
+    const count = async (): Promise<number> => {
+      tokens = Object.values(await storageOf(game)).filter((value) => TOKEN.test(value));
+      return tokens.length;
+    };
+    await expect
+      .poll(count, { message: `${label}: the page keeps one token`, timeout: JOIN_MS })
+      .toBe(1);
+    return tokens[0] ?? '';
+  }
+
+  /** `text` holds no part of `secrets`. A count, so a failure prints no token. */
+  function expectHoldsNone(text: string, secrets: readonly string[], where: string): void {
+    const parts = secrets.flatMap((secret) =>
+      TOKEN.test(secret) ? [secret, secret.split('.')[2] ?? ''] : [secret],
+    );
+    expect(
+      parts.every((part) => part !== ''),
+      'every part is one to look for',
+    ).toBe(true);
+    expect(parts.filter((part) => text.includes(part)).length, where).toBe(0);
+  }
+
+  const settingsText = (dir: string): string => {
+    const path = join(dir, 'player-settings.json');
+    return existsSync(path) ? readFileSync(path, 'utf8') : '{}';
+  };
+
+  /** The shell's file holds the two records alone, the text size `step`, and none of `secrets`. */
+  async function expectFile(
+    dir: string,
+    step: TextStep,
+    secrets: readonly string[],
+    label: string,
+  ): Promise<void> {
+    const seen = (): { kinds: string[]; display: unknown } => {
+      const held = JSON.parse(settingsText(dir)) as Record<string, unknown>;
+      return { kinds: Object.keys(held).sort(), display: held.display };
+    };
+    await expect
+      .poll(seen, { message: `${label}: the shell's file`, timeout: PRESS_MS })
+      .toEqual({ kinds: ['controls', 'display'], display: { v: 1, textStep: step } });
+    expectHoldsNone(settingsText(dir), secrets, `${label}: tokens or planted keys in the file`);
+  }
+
+  test("a key and a text size changed in one world are the next world's, pinned or not, and a page loaded again keeps the newer ones [rb-196.1] [rb-196.2]", async () => {
+    test.setTimeout(420_000);
+    const before = await players();
+    await withApp(freshDir('settings'), before, 'settings', async (running) => {
+      const first = await openInvite(running, unpinned(), 'unpinned');
+      await joinedIdentity(before, 'unpinned');
+      await expectTextStep(first, 'normal', 'unpinned, at first');
+      await openControls(first, CONFIRM_KEY, 'unpinned');
+      await changeSettings(first, CONFIRM_KEY, FIRST_KEY, 'large', 'unpinned');
+      await closeGame(running, first, before, 'unpinned');
+
+      const second = await openInvite(running, pinned(), 'pinned');
+      const identity = await joinedIdentity(before, 'pinned');
+      await expectSettings(second, FIRST_KEY, 'large', 'pinned');
+      await changeSettings(second, FIRST_KEY, SECOND_KEY, 'xlarge', 'pinned');
+
+      const reached = rig().forwarder.subscribes();
+      await second.reload();
+      await expect
+        .poll(() => rig().forwarder.subscribes(), {
+          message: 'the page loaded again connects',
+          timeout: JOIN_MS,
+        })
+        .toBeGreaterThan(reached);
+      expect(await joinedIdentity(before, 'loaded again'), 'the same player').toBe(identity);
+      await expectSettings(second, SECOND_KEY, 'xlarge', 'loaded again');
+      await closeGame(running, second, before, 'pinned');
+
+      const third = await openInvite(running, unpinned(), 'unpinned again');
+      await joinedIdentity(before, 'unpinned again');
+      await expectSettings(third, SECOND_KEY, 'xlarge', 'unpinned again');
+    });
+  });
+
+  test("nothing else of a world's storage, its reconnect token first, reaches the shell's file or another world's storage [rb-196.4]", async () => {
+    test.setTimeout(300_000);
+    const before = await players();
+    const dir = freshDir('carried');
+    // No dots, which would give a name the shape of a token.
+    const planted = {
+      unpinned: { key: 'e2e-key-of-the-unpinned-world', value: 'planted-in-the-unpinned-world' },
+      pinned: { key: 'e2e-key-of-the-pinned-world', value: 'planted-in-the-pinned-world' },
+    };
+    await withApp(dir, before, 'carried', async (running) => {
+      const first = await openInvite(running, unpinned(), 'unpinned');
+      await joinedIdentity(before, 'unpinned');
+      const ofUnpinned = [
+        await keptToken(first, 'unpinned'),
+        planted.unpinned.key,
+        planted.unpinned.value,
+      ];
+      await store(first, {
+        [planted.unpinned.key]: planted.unpinned.value,
+        [CONTROLS_STORAGE_KEY]: JSON.stringify({ v: 1, ...DEFAULT_BINDINGS }),
+        [DISPLAY_STORAGE_KEY]: displayRecord('large'),
+      });
+      const keysBefore = Object.keys(await storageOf(first)).sort();
+      await closeGame(running, first, before, 'unpinned');
+      await expectFile(dir, 'large', ofUnpinned, 'after the unpinned world');
+
+      const second = await openInvite(running, pinned(), 'pinned');
+      await joinedIdentity(before, 'pinned');
+      const ofPinned = [
+        await keptToken(second, 'pinned'),
+        planted.pinned.key,
+        planted.pinned.value,
+      ];
+      expect(ofPinned[0] === ofUnpinned[0], 'each world has a token of its own').toBe(false);
+      const inPinned = await storageOf(second);
+      expect(inPinned[DISPLAY_STORAGE_KEY], 'the record did cross').toBe(displayRecord('large'));
+      expectHoldsNone(JSON.stringify(inPinned), ofUnpinned, "the unpinned world's in the pinned");
+      await store(second, {
+        [planted.pinned.key]: planted.pinned.value,
+        [DISPLAY_STORAGE_KEY]: displayRecord('xlarge'),
+      });
+      await closeGame(running, second, before, 'pinned');
+      await expectFile(dir, 'xlarge', [...ofUnpinned, ...ofPinned], 'after the pinned world');
+
+      const third = await openInvite(running, unpinned(), 'unpinned again');
+      await joinedIdentity(before, 'unpinned again');
+      const inUnpinned = await storageOf(third);
+      expect(inUnpinned[DISPLAY_STORAGE_KEY], 'the record crossed back').toBe(
+        displayRecord('xlarge'),
+      );
+      expectHoldsNone(JSON.stringify(inUnpinned), ofPinned, "the pinned world's in the unpinned");
+      expect(Object.keys(inUnpinned).sort(), 'no key the page did not have').toEqual(keysBefore);
+    });
+  });
+
+  /** What the main process keeps of the window that is not the game's. */
+  interface OtherWindow {
+    readonly win: { isDestroyed(): boolean; destroy(): void };
+    /** The text size records that arrived from it, as they were sent. */
+    readonly arrived: unknown[];
+  }
+
+  /** Open a hidden window at another path of the game's origin, with the game's preload and a
+   *  storage of its own. Returns the address it shows. */
+  async function openOtherWindow({ app }: RunningApp): Promise<string> {
+    const { PLAYER_SETTINGS_CHANNEL } = await import('../electron/src/channels');
+    return app.evaluate(
+      async ({ BrowserWindow, ipcMain, session }, { channel, preload, url }) => {
+        const partition = 'other-window';
+        const scheme = new URL(url).protocol.slice(0, -1);
+        const headers = { 'Content-Type': 'text/html' };
+        const emptyPage = () => new globalThis.Response('<!doctype html>', { headers });
+        session.fromPartition(partition).protocol.handle(scheme, emptyPage);
+        const win = new BrowserWindow({
+          show: false,
+          webPreferences: {
+            preload,
+            partition,
+            contextIsolation: true,
+            sandbox: true,
+            nodeIntegration: false,
+          },
+        });
+        const { webContents } = win;
+        const arrived: unknown[] = [];
+        (globalThis as { __mrE2eOther?: OtherWindow }).__mrE2eOther = { win, arrived };
+        // Called after the app's own listener, which writes the file before it returns.
+        ipcMain.on(channel, (event, _controls: unknown, display: unknown) => {
+          if (event.sender === webContents) arrived.push(display);
+        });
+        await win.loadURL(url);
+        return webContents.getURL();
+      },
+      {
+        channel: PLAYER_SETTINGS_CHANNEL,
+        preload: join(dirname(MAIN), 'gamePreload.cjs'),
+        url: `${APP_ORIGIN}/other`,
+      },
+    );
+  }
+
+  /** Write `value` under `key` in the other window's storage, from its page. */
+  const storeInOther = ({ app }: RunningApp, key: string, value: string): Promise<void> =>
+    app.evaluate(
+      async ({ webContents }, { url, code }) => {
+        const other = webContents.getAllWebContents().find((contents) => contents.getURL() === url);
+        if (other === undefined) throw new Error('the other window is gone');
+        await other.executeJavaScript(code);
+      },
+      {
+        url: `${APP_ORIGIN}/other`,
+        code: `localStorage.setItem(${JSON.stringify(key)}, ${JSON.stringify(value)});`,
+      },
+    );
+
+  const arrivedFromOther = ({ app }: RunningApp): Promise<unknown[]> =>
+    app.evaluate(() => (globalThis as { __mrE2eOther?: OtherWindow }).__mrE2eOther?.arrived ?? []);
+
+  const destroyOther = ({ app }: RunningApp): Promise<void> =>
+    app.evaluate(() => {
+      const win = (globalThis as { __mrE2eOther?: OtherWindow }).__mrE2eOther?.win;
+      if (win !== undefined && !win.isDestroyed()) win.destroy();
+    });
+
+  test("a text size handed over by another window at the game's origin is not kept, and the game window's next one is [rb-196.5]", async () => {
+    test.setTimeout(180_000);
+    const label = 'another window';
+    const before = await players();
+    const dir = freshDir('other-window');
+    await withApp(dir, before, label, async (running) => {
+      const game = await openInvite(running, unpinned(), label);
+      await joinedIdentity(before, label);
+      await store(game, {
+        [CONTROLS_STORAGE_KEY]: JSON.stringify({ v: 1, ...DEFAULT_BINDINGS }),
+        [DISPLAY_STORAGE_KEY]: displayRecord('large'),
+      });
+      await expectFile(dir, 'large', [], `${label}: the game window's`);
+      const held = settingsText(dir);
+
+      try {
+        expect(await openOtherWindow(running), "it is at the game's origin").toBe(
+          `${APP_ORIGIN}/other`,
+        );
+        await storeInOther(running, DISPLAY_STORAGE_KEY, displayRecord('xlarge'));
+        await expect
+          .poll(() => arrivedFromOther(running), {
+            message: `${label}: its text size reaches the main process`,
+            timeout: PRESS_MS,
+          })
+          .toEqual([displayRecord('xlarge')]);
+        expect(settingsText(dir), "the file is still the game window's").toBe(held);
+
+        // The control: the same channel still takes what the game window hands over.
+        await store(game, { [DISPLAY_STORAGE_KEY]: displayRecord('normal') });
+        await expectFile(dir, 'normal', [], `${label}: the game window's next`);
+      } finally {
+        await destroyOther(running);
+      }
+    });
+  });
+
+  /** Put the `spacetimedb-standalone` of the `spacetime` CLI on PATH where the app looks for its
+   *  host. */
+  async function placeHost(): Promise<void> {
+    const pathKey = 'spacetime Path: ';
+    const { stdout } = await run('spacetime', ['--version'], { timeout: REQUEST_MS });
+    const line = stdout.split('\n').find((l) => l.startsWith(pathKey));
+    if (line === undefined) throw new Error('`spacetime --version` prints no path');
+    mkdirSync(dirname(HOST_BINARY), { recursive: true });
+    rmSync(HOST_BINARY, { force: true });
+    symlinkSync(
+      join(dirname(line.slice(pathKey.length).trim()), 'spacetimedb-standalone'),
+      HOST_BINARY,
+    );
+  }
+
+  /** Create a world through the launcher and return its game page. A launcher that shows a refusal
+   *  instead fails the wait with the words it showed. */
+  async function createWorld(running: RunningApp, name: string): Promise<Page> {
+    const launcher = await launcherAlone(running, name);
+    const field = launcher.locator('input[data-new-world]');
+    await field.fill(name, { timeout: WINDOW_MS });
+    await field.press('Enter').catch((error: unknown) => {
+      // The launcher closes once the game page has loaded, maybe under the key.
+      if (!launcher.isClosed()) throw error;
+    });
+    let game: Page | undefined;
+    const seen = async (): Promise<string> => {
+      game = pagesAt(running, APP_ORIGIN).find((page) => page.url() === GAME_URL);
+      if (game !== undefined) return 'the game window is open';
+      return launcher
+        .evaluate<string>(`document.querySelector('[data-world-status]')?.textContent ?? ''`)
+        .catch(() => 'the launcher is gone');
+    };
+    await expect
+      .poll(seen, { message: `${name}: the game window opens`, timeout: PUBLISH_MS })
+      .toBe('the game window is open');
+    if (game === undefined) throw new Error(`${name}: no game page was kept`);
+    await game.waitForLoadState('load');
+    return game;
+  }
+
+  test("a text size changed just before the app quits, while it hosts the open world, is a pinned world's at the next start [rb-196.2]", async () => {
+    test.skip(process.platform !== 'linux', 'what a quit leaves is read from /proc');
+    test.setTimeout(360_000);
+    await placeHost();
+    const before = await players();
+    const dir = freshDir('hosting');
+    const hosting = await startApp(dir);
+    try {
+      const game = await createWorld(hosting, 'Fern Hollow');
+      await expectWorldDrawn(game, 'hosted');
+      expect(
+        await game.evaluate<unknown>(`${SHELL_CONFIG}?.connection?.db`),
+        'the app hosts the open world',
+      ).toMatch(/^world-[0-9a-f]{16}$/);
+      await expectTextStep(game, 'normal', 'hosted');
+      // The page and its preload share one sequence of timer ids. With every timer cleared in the
+      // turn of the change, only the page's going can hand the change over.
+      await game.evaluate(
+        ({ key, value }) => {
+          const last = window.setTimeout(() => {}, 0);
+          for (let id = 1; id <= last; id += 1) window.clearInterval(id);
+          localStorage.setItem(key, value);
+        },
+        { key: DISPLAY_STORAGE_KEY, value: displayRecord('xlarge') },
+      );
+      const { forced } = await quitApp(hosting);
+      expect(forced, 'the app had to be ended by force').toBe(false);
+    } finally {
+      // The host too: a process that is left fails here.
+      await endAll([{ ...hosting, userDataDir: dir }], dir, SESSION_END_MS);
+    }
+
+    await withApp(dir, before, 'started again', async (running) => {
+      const game = await openInvite(running, pinned(), 'started again');
+      await joinedIdentity(before, 'started again');
+      await expectTextStep(game, 'xlarge', 'started again');
+    });
+  });
 });
 
 // --- A browser ------------------------------------------------------------------------------

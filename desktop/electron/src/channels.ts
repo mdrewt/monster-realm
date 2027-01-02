@@ -1,5 +1,5 @@
 // The IPC channels between the preloads and the main process: one per bridge function the main
-// process answers, and one it sends on.
+// process answers, one it only listens on, and one it sends on.
 
 export const OPEN_WORLD_CHANNEL = 'mr:open-world';
 export const OPEN_EXTERNAL_CHANNEL = 'mr:open-external';
@@ -22,5 +22,8 @@ export const WORLD_TICKET_CHANNEL = 'mr:world-ticket';
 export const SHOW_KEYBOARD_CHANNEL = 'mr:show-keyboard';
 /** The same for the launcher page alone. */
 export const LAUNCHER_KEYBOARD_CHANNEL = 'mr:launcher-keyboard';
+/** The game page's preload to the main process: the player's settings (./settings). Nothing answers
+ *  on it. */
+export const PLAYER_SETTINGS_CHANNEL = 'mr:player-settings';
 /** Main process to page: Steam's overlay opened (`true`) or closed. Nothing answers on it. */
 export const OVERLAY_CHANNEL = 'mr:overlay';

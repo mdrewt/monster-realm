@@ -9,6 +9,7 @@ import {
   launcherWindowOptions,
   OVERLAY_OPEN_ARG,
   onScreen,
+  SETTINGS_ARG,
   SHELL_DOC_ARG,
 } from './windows';
 
@@ -151,6 +152,49 @@ describe('window options', () => {
   it('a launcher window created while the overlay is closed is handed no argument [sws-6.5]', () => {
     expect(launcherWindowOptions(PRELOAD, false)).toStrictEqual(launcherWindowOptions(PRELOAD));
     expect(launcherWindowOptions(PRELOAD).webPreferences).not.toHaveProperty('additionalArguments');
+  });
+
+  const settingsArguments = (options: ReturnType<typeof gameWindowOptions>): string[] =>
+    ((options.webPreferences.additionalArguments ?? []) as string[]).filter((arg) =>
+      arg.startsWith('--mr-settings='),
+    );
+
+  it.each([
+    ['both records', { controls: '{"v":1, "a":"é %"}', display: '{"v":1,"textStep":"large"}' }],
+    ['one record', { display: '{"v":1,"textStep":"large"}' }],
+  ])('a game window is handed %s as one encoded argument [rb-196.1]', (_name, settings) => {
+    expect(SETTINGS_ARG).toBe('--mr-settings=');
+    const args = settingsArguments(gameWindowOptions(PRELOAD, DOC, undefined, false, settings));
+    expect(args).toEqual([SETTINGS_ARG + encodeURIComponent(JSON.stringify(settings))]);
+    expect(JSON.parse(decodeURIComponent((args[0] ?? '').slice(SETTINGS_ARG.length)))).toEqual(
+      settings,
+    );
+  });
+
+  it('a pinned world`s window holds the records beside its other arguments [rb-196.1]', () => {
+    const settings = { display: '{"v":1,"textStep":"large"}' };
+    const { webPreferences } = gameWindowOptions(PRELOAD, DOC, 'persist:mr-pin-a1', true, settings);
+    expect(webPreferences).toMatchObject({ ...SECURE_PREFERENCES, partition: 'persist:mr-pin-a1' });
+    expect([...(webPreferences.additionalArguments as string[])].sort()).toEqual(
+      [
+        OVERLAY_OPEN_ARG,
+        SETTINGS_ARG + encodeURIComponent(JSON.stringify(settings)),
+        SHELL_DOC_ARG + encodeURIComponent(DOC),
+      ].sort(),
+    );
+  });
+
+  it('a game window is handed no settings argument when no record is kept [rb-196.3]', () => {
+    expect(SETTINGS_ARG).toBe('--mr-settings=');
+    expect(gameWindowOptions(PRELOAD, DOC, undefined, false, {})).toStrictEqual(
+      gameWindowOptions(PRELOAD, DOC),
+    );
+    expect(settingsArguments(gameWindowOptions(PRELOAD, DOC))).toEqual([]);
+  });
+
+  it('the launcher window is handed no settings argument [rb-196.4]', () => {
+    expect(SETTINGS_ARG).toBe('--mr-settings=');
+    expect(settingsArguments(launcherWindowOptions(PRELOAD, true))).toEqual([]);
   });
 });
 
