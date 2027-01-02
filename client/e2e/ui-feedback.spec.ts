@@ -8,7 +8,7 @@ import {
 } from '@playwright/test';
 import { CONTROLS_STORAGE_KEY } from '../src/input/bindingStore';
 import { t } from '../src/ui/i18n/resolver';
-import { closeAll, pressAccel, pressButton } from './controls';
+import { closeAll, liveBindings, pressAccel, pressButton } from './controls';
 
 // ui-feedback.spec.ts: uif-4b (M-ui-foundation, UIF4B.2): every per-view message goes through the
 // one seam, and showing it moves NO box of the frame that owns the flow (feedback item 058).
@@ -271,7 +271,7 @@ test.describe
       }
     });
 
-    test('UIF4B.2 N in the same task as the Escape that closes Profile after a rename opens Profile again [rb-188.1] [rb-188.2]', async () => {
+    test('after a rename, N in the same task as the Escape that closes Profile opens Profile again [rb-188.1] [rb-188.2]', async () => {
       test.setTimeout(120_000);
       const field = page.locator('#rename-input');
       try {
@@ -302,23 +302,32 @@ test.describe
           'Escape in the field moves the focus to Save',
         ).toBeFocused();
 
+        const { buttons, accels } = await liveBindings(page);
+        const startCode = buttons.Start[0];
+        const nCode = accels.N[0];
+        if (startCode === undefined || nCode === undefined) {
+          throw new Error('FIXTURE: Start or N has no key in the live table');
+        }
         // Both keys in one page task: no frame is rendered between them, and a rendered frame is
         // when the browser drops a hidden element's focus by itself.
-        const seen = await page.evaluate(() => {
-          const press = (code: string, key: string): void => {
-            for (const type of ['keydown', 'keyup']) {
-              (document.activeElement ?? document.body).dispatchEvent(
-                new KeyboardEvent(type, { code, key, bubbles: true, cancelable: true }),
-              );
-            }
-          };
-          const focusedBefore = document.activeElement?.id ?? '';
-          press('Escape', 'Escape');
-          const stack = (window as unknown as { __game: () => GameSnap }).__game().stack;
-          const kindsAfterEscape = stack.map((f) => f.kind);
-          press('KeyN', 'n');
-          return { focusedBefore, kindsAfterEscape };
-        });
+        const seen = await page.evaluate(
+          ([start, n]) => {
+            const press = (code: string): void => {
+              for (const type of ['keydown', 'keyup']) {
+                (document.activeElement ?? document.body).dispatchEvent(
+                  new KeyboardEvent(type, { code, bubbles: true, cancelable: true }),
+                );
+              }
+            };
+            const focusedBefore = document.activeElement?.id ?? '';
+            press(start);
+            const stack = (window as unknown as { __game: () => GameSnap }).__game().stack;
+            const kindsAfterEscape = stack.map((f) => f.kind);
+            press(n);
+            return { focusedBefore, kindsAfterEscape };
+          },
+          [startCode, nCode] as const,
+        );
         expect(seen.focusedBefore, 'Save has the focus before the Escape').toBe('rename-submit');
         expect(seen.kindsAfterEscape, 'Escape closes Profile on that press').toEqual(['world']);
         await expect(field, 'N opens Profile again').toBeVisible({ timeout: 10_000 });

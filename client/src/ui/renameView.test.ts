@@ -1922,8 +1922,9 @@ describe('RenameView player tag beside the current name', () => {
 });
 
 // ---------------------------------------------------------------------------
-// hide() and the keyboard focus: a hidden control keeps the focus until something blurs it, and a
-// key pressed then goes to that control, whose own listener stops it before the window.
+// hide() and the keyboard focus: in a browser a hidden control keeps the focus until the next
+// rendered frame, in happy-dom until something blurs it. A key pressed meanwhile goes to that
+// control, whose own listener stops it before the window.
 // ---------------------------------------------------------------------------
 
 describe('RenameView hide(): the focus leaves the hidden section', () => {
