@@ -2176,10 +2176,13 @@ pub struct WorldName {
 /// replaces the list. A change to `Allowlist` adds the handles of the identities the previous
 /// rule admitted, and a ticket check of the owner's identity under `Allowlist` adds that
 /// identity's. When a re-check, the host's own included, is answered under a newer handle that
-/// no other identity holds, that handle replaces the listed one. The erase sweep
-/// (`accounts::erase_all`) takes the erased identity's handle off. The owner's drop of an
-/// identity that owns a character keeps its `world_account` row, and takes its handle off
-/// unless that identity is the owner's own.
+/// no other identity holds, that handle replaces the listed one. A ticket check, under every
+/// rule, puts the answered handle in the place of a listed handle of the same account under
+/// another key, unless the world holds more than one row under the account's handles; to put an
+/// account out, the host removes every handle of it. The erase sweep (`accounts::erase_all`)
+/// takes the erased identity's handle off. The owner's drop of an identity that owns a character
+/// keeps its `world_account` row, and takes its handle off unless that identity is the owner's
+/// own.
 #[spacetimedb::table(accessor = world_allowlist)]
 pub struct WorldAllowlist {
     #[primary_key]
@@ -2387,7 +2390,7 @@ pub const DATA_LIFECYCLE_MANIFEST: &[DataLifecycleEntry] = &[
     DataLifecycleEntry {
         table: "world_account",
         policy: DeletionPolicy::Erase,
-        basis: "the handle of the account an identity plays under in this world and whether it owns the game, deleted outright at cascade time; a guest claim deletes the retired guest's row and moves none; a ticket check of the same account from another identity moves the row to that identity; the identity's own unbind deletes it too, and so does the owner's drop unless the identity owns a character: then the drop keeps the row and takes its handle off the host's list, the owner identity's own handle excepted; a re-check answered under a newer handle that no other identity holds replaces the row, and its handle where the host's list holds it; exported as what the world holds about the player's account",
+        basis: "the handle of the account an identity plays under in this world and whether it owns the game, deleted outright at cascade time; a guest claim deletes the retired guest's row and moves none; a ticket check of the same account from another identity moves the row to that identity; the identity's own unbind deletes it too, and so does the owner's drop unless the identity owns a character: then the drop keeps the row and takes its handle off the host's list, the owner identity's own handle excepted; a re-check answered under a newer handle that no other identity holds replaces the row, and its handle where the host's list holds it; a ticket check whose answer lists the account's handle under another key first puts the row held under it, and that handle where the host's list holds it, under the answered one, unless the world holds more than one row under the account's handles; exported as what the world holds about the player's account",
         exportable: true,
     },
     DataLifecycleEntry {
@@ -2579,7 +2582,7 @@ pub const DATA_LIFECYCLE_MANIFEST: &[DataLifecycleEntry] = &[
     DataLifecycleEntry {
         table: "world_allowlist",
         policy: DeletionPolicy::NotOwned,
-        basis: "the handles of the accounts the host lets in: the host's own list, no Identity column; the cascade, and the unbind of an identity that owns a character, delete the row holding the handle of that identity's world_account row; so does the owner's drop of an identity that owns a character, the owner identity's own handle excepted; a re-check answered under a newer handle that no other identity holds replaces the listed one; every other row stays until the owner removes it; a guest claim does not write it",
+        basis: "the handles of the accounts the host lets in: the host's own list, no Identity column; the cascade, and the unbind of an identity that owns a character, delete the row holding the handle of that identity's world_account row; so does the owner's drop of an identity that owns a character, the owner identity's own handle excepted; a re-check answered under a newer handle that no other identity holds replaces the listed one; a ticket check puts the answered handle in the place of a listed handle of the same account under another key, unless the world holds more than one row under the account's handles; every other row stays until the owner removes it; a guest claim does not write it",
         exportable: false,
     },
     DataLifecycleEntry {

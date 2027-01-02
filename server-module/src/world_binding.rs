@@ -17,10 +17,13 @@
 //! rule is in force each of those writes keeps the owner identity's own handle on it: the
 //! owner's list cannot leave it out, and a check of the owner's identity adds it. A re-check
 //! that is answered under a newer handle replaces the listed one ([`replace_on_allowlist`]).
-//! The list never holds more than [`MAX_ALLOWLIST_ACCOUNTS`]; a write that would exceed that
-//! is refused whole. The erase sweep (`accounts::erase_all`) takes the erased identity's handle
-//! off the list ([`delist_account_of`]), and so does the owner's drop of an identity, other
-//! than the owner's own, that owns a character.
+//! A ticket check, under every rule, does the same for a listed handle of the answered account
+//! under another of the service's keys, unless the world holds more than one row under the
+//! account's handles; so to put an account out the host removes every handle of it. The list
+//! never holds more than [`MAX_ALLOWLIST_ACCOUNTS`]; a write that would exceed that is refused
+//! whole. The erase sweep (`accounts::erase_all`) takes the erased identity's handle off the
+//! list ([`delist_account_of`]), and so does the owner's drop of an identity, other than the
+//! owner's own, that owns a character.
 //!
 //! A player erases what the world holds about its account with [`unbind_world_account`], the
 //! one client-callable reducer the access rule does not gate (it makes no ownership check
@@ -346,7 +349,9 @@ pub fn unbind_world_account(ctx: &ReducerContext) -> Result<(), String> {
 /// So under `Password` an identity other than the owner is refused until it is admitted again,
 /// and under `Allowlist` whichever identity holds the account's row is refused until the owner
 /// lists the handle again, since an admission row does not let in an identity that holds a
-/// row. Under `Open` it plays on, and a change from `Open` to `Allowlist` lists its handle like
+/// row; a handle of the account under another of the service's keys that the list still holds
+/// is put in force by the account's next ticket check, which replaces it by the answered one.
+/// Under `Open` it plays on, and a change from `Open` to `Allowlist` lists its handle like
 /// any other row's. A second drop of it answers `Ok` and writes nothing.
 #[spacetimedb::reducer]
 pub fn drop_world_binding(ctx: &ReducerContext, identity: Identity) -> Result<(), String> {

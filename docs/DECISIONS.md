@@ -3766,10 +3766,14 @@ four alternatives with a judge's scores: `docs/refactors/account-checks.md`.
 
 **Decision.** When a world's account check, the player's own or the owner's relay, is answered with
 a handle that another identity of the world holds, the two identities are one account at two
-clients, and the transaction that stores the answer moves the character to the identity the ticket
-was redeemed for: every row that makes up the character and its position, with no marker, zeroed row
-or tombstone left at the source. The source's presence rows are deleted, and the destination's own
-join makes its character. A private row records the identity the character left; until that
+clients. So are they when that identity's row is under a handle the answer lists as the account's
+under another of the service's keys, and it is the one row the world holds under the account's
+handles: the row is first put under the answered handle, so a change of the service's handle key
+leaves the account its one row. Either way the transaction that stores the answer moves the
+character to the identity the ticket was redeemed for: every row that makes up the character and its
+position, with no marker, zeroed row or tombstone left at the source. The source's presence rows
+are deleted, and the destination's own join makes its character. A private row records the
+identity the character left; until that
 identity's next successful check deletes it, the join and the guest claim's completion refuse it, so
 checking in again with the same account moves the character back. The move is refused with no write
 through an `ip:` name the world has not confirmed, for a caller that holds another account or owns a
@@ -3867,8 +3871,10 @@ Settled on <https://github.com/mdrewt/monster-realm/issues/976>, where the opera
 and left the drop as built: a drop under `Open` leaves a character owner entitled and its handle
 among those a later change to `Allowlist` lists; after the drop of a character owner whichever
 identity holds the account's row is refused under `Allowlist` until the owner lists its handle
-again, and listing it before the account has checked in from its new identity lets the dropped
-identity in.
+again (a handle of the account under another of the service's keys that the list still holds is
+replaced by the answered one at the account's next ticket check, so the host removes every handle
+of an account it puts out), and listing it before the account has checked in from its new identity
+lets the dropped identity in.
 
 What the unbind brings with it, as the operator ruled on
 <https://github.com/mdrewt/monster-realm/issues/997>:

@@ -279,7 +279,9 @@ type CheckRequest =
  *   issued for a name that is not among `names`, gets one fixed `403`. Otherwise the account is
  *   read and the answer is `{ handle, entitled, address, name }`: the account's handle in the
  *   world whose database identity is `world`, whether it owns the game now, the request's source
- *   address, and the name the ticket was issued for.
+ *   address, and the name the ticket was issued for. When the service holds more than one handle
+ *   key, the answer also has `others`: that account's handles in that world under each other
+ *   key, so a world that holds one of them knows the account it already has.
  * - `{ handle, world }` re-checks an account a world already knows. A handle that does not open,
  *   or is another world's, answers `{ entitled: false, address }`. Otherwise the limit of that
  *   account, world and source address applies, the account is read, and the answer is
@@ -429,9 +431,16 @@ export function createWorldRoutes(
         const entitled = (await options.account(sub))?.entitled === true;
         step = 'seal';
         const handle = handles.seal(sub, asked.world);
+        const others = handles.otherHandles(sub, asked.world);
         step = 'log';
         log(`account-service: world-check sub=${sub} at=${at}`);
-        answer(200, { handle, entitled, address, name: spent.world });
+        answer(200, {
+          handle,
+          entitled,
+          address,
+          name: spent.world,
+          ...(others.length > 0 && { others }),
+        });
         return;
       }
 

@@ -9,7 +9,9 @@
 //! the account service (`POST /ticket`) and calls [`check_account`]. The world presents the
 //! ticket, its names ([`name_presented`]) and its database identity at `POST /world/check`, and
 //! stores what the service answers: the account's handle in this world and whether it owns the
-//! game.
+//! game. The answer also lists the account's handles under the service's other keys, and a row or
+//! a list entry the world holds under one of them is put under the answered handle
+//! ([`adopt_other_handles`]), so an account keeps its one row when the service changes its key.
 //! An identity the access rule has not admitted cannot connect, so the world's owner relays its
 //! ticket through [`check_account_for`]. A second account for an identity that holds one is
 //! refused. A handle another identity holds is the same account at another client: its character
@@ -61,11 +63,11 @@
 //! `world_check_budget`, `recheck_schedule`, `world_move`, `world_egress` and
 //! `host_check_schedule`. Its procedures write three things else, each through the owning
 //! module: `world_allowlist` through `crate::world_binding` (the owner's own handle under the
-//! `Allowlist` rule, and a handle the service answered under a newer key), the tables of a
-//! character through `crate::accounts::move_character`, and an admission row a move would
-//! otherwise bring back into force through `crate::access`. They read the owner, the rule and
-//! the admission through `crate::access`, the world's names through `crate::world_binding`, and
-//! the deletion state and what an identity owns through `crate::accounts`.
+//! `Allowlist` rule, and a handle the service answered in place of one under another key), the
+//! tables of a character through `crate::accounts::move_character`, and an admission row a move
+//! would otherwise bring back into force through `crate::access`. They read the owner, the rule
+//! and the admission through `crate::access`, the world's names through `crate::world_binding`,
+//! and the deletion state and what an identity owns through `crate::accounts`.
 //! `crate::world_binding` writes `host_check_schedule` only through [`names_changed`].
 
 use crate::accounts::{BuildProfile, BUILD_PROFILE};
@@ -76,6 +78,7 @@ use crate::world_binding::is_visible_ascii;
 use serde::{Deserialize, Serialize};
 use spacetimedb::http::{Request, Timeout};
 use spacetimedb::{Identity, ProcedureContext, ReducerContext, ScheduleAt, Table, TimeDuration};
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 
 /// A ticket is this many base64url characters: 32 random bytes, unpadded.
@@ -257,14 +260,17 @@ struct HandleCheck<'a> {
     world: &'a str,
 }
 
-/// What the service answers a redeemed ticket. A member of another type or a repeated member is
-/// an error; every other member is ignored.
+/// What the service answers a redeemed ticket. `others` holds the account's handles in this world
+/// under the service's other keys, and is empty when the answer has no such member. A member of
+/// another type or a repeated member is an error; every other member is ignored.
 #[derive(Deserialize)]
 struct TicketAnswer {
     handle: String,
     entitled: bool,
     name: String,
     address: Option<String>,
+    #[serde(default)]
+    others: Vec<String>,
 }
 
 /// What the service answers a handle. It names no handle when it does not know the one asked
@@ -407,10 +413,11 @@ fn is_handle(text: &str) -> bool {
     is_visible_ascii(text, HANDLE_MAX_BYTES)
 }
 
-/// A redeemed ticket's answer, when its handle is one.
+/// A redeemed ticket's answer, when its handle is one and so is each of the others it lists.
 fn parse_ticket_answer(body: &[u8]) -> Option<TicketAnswer> {
     let answer: TicketAnswer = parse_answer(body)?;
-    is_handle(&answer.handle).then_some(answer)
+    let readable = is_handle(&answer.handle) && answer.others.iter().all(|other| is_handle(other));
+    readable.then_some(answer)
 }
 
 /// A handle's answer, when the handle it names, if any, is one.
@@ -694,12 +701,55 @@ fn move_gates(tx: &ReducerContext, from: Identity, who: Identity) -> Result<(), 
     Ok(())
 }
 
+/// Put what this world holds under another handle of `answer`'s account under the answered one:
+/// the account's row, and each such handle on the host's list
+/// (`world_binding::replace_on_allowlist`). The service lists the account's handles under its
+/// other keys, so a row or a list entry under one of them is that account's, kept from the time
+/// that key sealed. The row keeps its identity, standing, check time and host mark.
+///
+/// Reads and writes nothing when the answer lists no handle but the answered one. Writes nothing
+/// when more than one row is held under the account's handles, the answered handle counted with
+/// the others: the world then holds the account as two, and the redeem is stored as the answered
+/// handle alone calls for.
+fn adopt_other_handles(tx: &ReducerContext, answer: &TicketAnswer) {
+    let others: BTreeSet<&String> = answer
+        .others
+        .iter()
+        .filter(|other| **other != answer.handle)
+        .collect();
+    if others.is_empty() {
+        return;
+    }
+    let mut rows: Vec<WorldAccount> = std::iter::once(&answer.handle)
+        .chain(others.iter().copied())
+        .filter_map(|handle| tx.db.world_account().handle().find(handle.clone()))
+        .collect();
+    if rows.len() > 1 {
+        return;
+    }
+    for other in &others {
+        crate::world_binding::replace_on_allowlist(tx, other, &answer.handle);
+    }
+    if let Some(row) = rows.pop().filter(|row| row.handle != answer.handle) {
+        tx.db.world_account().handle().delete(row.handle.clone());
+        tx.db.world_account().insert(WorldAccount {
+            handle: answer.handle.clone(),
+            ..row
+        });
+    }
+}
+
 /// The transaction that stores a redeemed ticket's answer for `who`, deciding from the rows as
 /// they are now, the address the answer reported among them. Refused with no write: a gate that
 /// fails now; an answered name that is not a name this world presents now ([`name_presented`]),
 /// so an answer that shows an `ip:` name's address to be another's is not stored; `who` holding
 /// another handle; and, when `who` is the world's owner under `Allowlist`, a full list that
-/// lacks the handle.
+/// lacks the handle. A refusal aborts the transaction, so it undoes every write made before it.
+///
+/// A row and a list entry held under another handle the answer lists for the account are first
+/// put under the answered handle ([`adopt_other_handles`]), and everything below reads them
+/// there: after the service changes its key, the account's row is the row it was, whichever
+/// identity redeems.
 ///
 /// A handle another identity holds is the same account at another client, so its character
 /// moves to `who` (`accounts::move_character`) and the handle's row points at `who`, keeping its
@@ -707,8 +757,9 @@ fn move_gates(tx: &ReducerContext, from: Identity, who: Identity) -> Result<(), 
 /// ([`name_carries_move`]; an `ip:` name carries one while the stored address confirms it,
 /// [`ip_name_confirmed`]), by [`move_gates`], and when the move itself fails. The identity the
 /// character left gets a `world_move` row and loses its armed re-check, and its admission row too
-/// when the access rule was refusing it, so the move admits nobody. A holder that owns no
-/// character is re-pointed the same way.
+/// when the access rule refuses it as its row and the host's list stand once the handles above
+/// are replaced, so the move admits nobody the rule refuses then. A holder that owns no character
+/// is re-pointed the same way.
 ///
 /// Otherwise `who`'s row holds the answer. Either way the owner's handle is on the list under
 /// `Allowlist`, and `who`'s own `world_move` row is deleted: it has checked in.
@@ -723,6 +774,7 @@ fn store_redeem(
     if !standing.presents(&answer.name) {
         return Err(REJECT_TICKET_REFUSED);
     }
+    adopt_other_handles(tx, answer);
     let held = tx
         .db
         .world_account()
@@ -749,8 +801,9 @@ fn store_redeem(
         (Some(row), _) => {
             let from = row.identity;
             crate::accounts::move_character(tx, from, who).map_err(|_| REJECT_MOVE_FAILED)?;
-            // Without an account row the rule reads `from`'s admission row. One the rule was
-            // not honouring goes, so the move admits nobody.
+            // Without an account row the rule reads `from`'s admission row. One the rule is
+            // not honouring, as the row and the host's list stand here, goes, so the move
+            // admits nobody the rule refuses.
             if !crate::access::is_admitted(tx, from) {
                 crate::access::withdraw_admission(tx, from);
             }
