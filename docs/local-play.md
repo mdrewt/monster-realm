@@ -3762,9 +3762,11 @@ value for the gate (`desktop/electron/build.mjs`).
   `<issuer>/bind` with exactly `return` (its own origin), `db` and `challenge` (the base64url
   SHA-256 of the verifier). Before the press it sends the account service nothing and keeps no
   verifier.
-- _The return._ When `bindTicket.ts` is evaluated at `/bind-return`, the first module `main.ts`
-  imports, the page reads the fragment, replaces the address with `/`, and reads and removes the
-  verifier, whatever the fragment says. It holds a code only for a fragment that is exactly one
+- _The return._ The page's one module script, `client/src/entry.ts`, evaluates `bindTicket.ts` and
+  only then imports `main.ts`. At `/bind-return` that evaluation reads the fragment, replaces the
+  address with `/`, and reads and removes the verifier, whatever the fragment says. The page asks
+  for its other chunks and the wasm after that, so a client that fails to start leaves no code in
+  the address. It holds a code only for a fragment that is exactly one
   code, with a verifier the tab stored.
 - _The redemption._ On the connection's first contact the source posts `code` and `verifier` to
   `<issuer>/bind/redeem` with no credentials, once, and forgets the code before it awaits the
@@ -4078,10 +4080,11 @@ and that run has no slice.
 
 **Limits of what is built.**
 
-- The fragment is taken off when the client's first module is evaluated. In the production bundle
-  that is after the browser has loaded the page's own chunks and the wasm, so the code stays in the
-  address bar for that long, and for good if the page fails to start. Those loads go to the page's
-  own origin and carry no fragment.
+- The fragment is taken off when the page's entry script runs, which is after the document, its
+  stylesheet, `/shell-config.js` and that script have loaded. A page whose entry script never
+  arrives runs no code, and keeps the fragment.
+- The code and the verifier are held in the page's memory alone from then on. A page that fails to
+  start, or is reloaded before the redemption, loses that sign-in, and the player presses again.
 - A link drop during the redemption loses that sign-in.
 - A post the policy blocks still reads as started.
 - A clock paused by sleep can hold a lapsed code a little longer.

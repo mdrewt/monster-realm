@@ -4876,7 +4876,9 @@ run time, in the policy; keeping the verifier on the device; redeeming a code wh
 did not start.
 
 **Accepted.** A duplicated or restored tab carries the token, and a token written earlier in the
-same tab by the same origin, valid at this world, would be bound. The code stays in the address bar
-until the client's first module runs. An `http://localhost` service serves one computer. No test
-runs a join after a bind, or the world's check against a real account service. Steam's sign-in
-origin is a second copy of the service's endpoint that nothing pins.
+same tab by the same origin, valid at this world, would be bound. The page's entry script
+(`client/src/entry.ts`) takes the code off the address before the page asks for the rest of the
+client, so a reload before the redemption, or after a failed start, loses that sign-in. An
+`http://localhost` service serves one computer. No test runs a join after a bind, or the world's
+check against a real account service. Steam's sign-in origin is a second copy of the service's
+endpoint that nothing pins.
