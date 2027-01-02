@@ -1,6 +1,6 @@
 // The launcher window's preload: it gives the launcher page the shell's functions for joining a
-// world by address, for the worlds this shell hosts, for opening one of them to friends and for
-// the official server the build names. Each is checked again in the main process. One function
+// world by address, for the worlds this shell hosts, for opening one of them to friends, for the
+// official server the build names and for what the shell has to tell the player. Each is checked again in the main process. One function
 // it answers itself: `overlayOpen`, from the window's arguments and the main process's messages.
 // Of what the page hands `showKeyboard`, four finite numbers and nothing else go to the main process.
 
@@ -16,6 +16,8 @@ import {
   FRIENDS_SHOW_GAME_CHANNEL,
   FRIENDS_STATUS_CHANNEL,
   LAUNCHER_KEYBOARD_CHANNEL,
+  MESSAGE_HELD_CHANNEL,
+  MESSAGE_NEXT_CHANNEL,
   OFFICIAL_OFFERED_CHANNEL,
   OFFICIAL_OPEN_CHANNEL,
   OPEN_WORLD_CHANNEL,
@@ -52,6 +54,12 @@ const bridge: LauncherBridge = {
   official: {
     offered: () => ipcRenderer.invoke(OFFICIAL_OFFERED_CHANNEL),
     open: () => ipcRenderer.invoke(OFFICIAL_OPEN_CHANNEL),
+  },
+  messages: {
+    next: (closed) => ipcRenderer.invoke(MESSAGE_NEXT_CHANNEL, closed),
+    onHeld: (listener) => {
+      ipcRenderer.on(MESSAGE_HELD_CHANNEL, () => listener());
+    },
   },
   overlayOpen: watchOverlay({
     open: process.argv.includes(OVERLAY_OPEN_ARG),

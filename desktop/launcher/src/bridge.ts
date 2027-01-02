@@ -37,7 +37,7 @@ export interface WorldsBridge {
   create(name: string): Promise<OpenWorldResult>;
   /** Open the world `id`; resolves once it has opened, or with the refusal. */
   open(id: string): Promise<OpenWorldResult>;
-  /** Delete the world `id` once the player confirms in the shell's own dialog. */
+  /** Delete the world `id`. The page asks the player first: the shell asks nobody. */
   remove(id: string): Promise<OpenWorldResult>;
   /** Present only in a shell that opens its worlds to friends. */
   readonly friends?: FriendsBridge;
@@ -93,6 +93,24 @@ export interface FriendsBridge {
   showGame(): Promise<void>;
 }
 
+/** What happened to a world and why, as the shell tells the player. */
+export interface ShellMessage {
+  /** The shell's own number for it. */
+  readonly id: number;
+  readonly title: string;
+  readonly text: string;
+}
+
+/** The shell's messages for the player. It holds each until the page says it was closed, so a page
+ *  that is loaded again is given the one it was showing. */
+export interface MessagesBridge {
+  /** The oldest message held, or `null`. `closed` is the id of the one the player has closed: the
+   *  shell lets go of it first. */
+  next(closed?: number): Promise<ShellMessage | null>;
+  /** Call `listener` each time the shell holds another message. */
+  onHeld(listener: () => void): void;
+}
+
 export interface LauncherBridge {
   /** Open the world at `entry`: the shell checks the address again and answers with a refusal
    *  the page shows, or opens the game window. `password` is the world's, for a server whose
@@ -102,6 +120,8 @@ export interface LauncherBridge {
   readonly worlds?: WorldsBridge;
   /** Present only in a shell whose build can name an official server. */
   readonly official?: OfficialBridge;
+  /** Present only in the Electron app. */
+  readonly messages?: MessagesBridge;
   /** Whether Steam's overlay is open, as the shell last told this window; a key or pointer press
    *  the page gets makes it closed until the shell next says it opened, but for a key press while
    *  the overlay is the keyboard this page asked for (`showKeyboard`). The preload answers it

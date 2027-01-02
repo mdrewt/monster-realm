@@ -3,13 +3,16 @@
 // where the shell hosts any. Where the shell can open a world to
 // friends, a world's Friends button shows its settings panel in the place of both (who may join
 // and, where the shell keeps it, the world's telemetry setting); a launcher that opens while this
-// shell is hosting a world shows that world's panel from the start. A pad moves the focus and
+// shell is hosting a world shows that world's panel from the start. The question before a world is
+// deleted and what the shell tells the player are frames over the page. A pad moves the focus and
 // presses the page's controls (`padKeys.ts`), except while the shell says its overlay is open, and
 // types in the text fields on the shell's keyboard or on the page's own.
 
 import { overlayReason } from '../../../client/src/platform/overlay';
 import { mountAddressForm } from './addressForm';
 import { LAUNCHER_BRIDGE_GLOBAL, type LauncherBridge } from './bridge';
+import { createFrames } from './frames';
+import { mountMessages } from './messages';
 import { mountOfficialEntry } from './officialEntry';
 import { mountPadKeys } from './padKeys';
 import './style.css';
@@ -22,7 +25,7 @@ const bridge = (globalThis as unknown as Record<string, LauncherBridge | undefin
 // One way to close for every part of the page. Closing the launcher ends the app or closes the
 // world to friends, which would cut short whatever the shell is doing for the world list or the
 // friends panel, so nothing closes it meanwhile.
-let worldList: { busy(): boolean } | undefined;
+let worldList: ReturnType<typeof mountWorldList> | undefined;
 let worldSettings: { busy(): boolean } | undefined;
 const close = (): void => {
   if (worldList?.busy() !== true && worldSettings?.busy() !== true) window.close();
@@ -66,16 +69,23 @@ const showFriends = (world: { id: string; name: string }, back: boolean): void =
     ...(telemetry === undefined ? {} : { telemetry: (on) => telemetry(world.id, on) }),
   });
 };
+const frames = createFrames(document);
 const worldsRoot = document.getElementById('worlds');
 if (worldsRoot !== null && bridge?.worlds !== undefined) {
   // After the address form, which takes the focus first: the list moves it to the first world
   // only while nothing has been typed.
   worldList = mountWorldList(worldsRoot, {
     worlds: bridge.worlds,
+    frames,
     close,
     formatTime: (ms) => new Date(ms).toLocaleString(),
     ...(friends === undefined ? {} : { friends: (world) => showFriends(world, true) }),
   });
+}
+const messages = bridge?.messages;
+if (messages !== undefined) {
+  // After the first list, which gives the first world the focus a closed message goes back to.
+  void Promise.resolve(worldList?.listed).then(() => mountMessages(messages, frames));
 }
 // Through the keys and clicks the parts above already handle.
 mountPadKeys(

@@ -11,6 +11,7 @@ import type {
   FriendsStatus,
   OpenWorldResult,
   SaveFileResult,
+  ShellMessage,
   TelemetryResult,
   WorldSummary,
   WorldTicketResult,
@@ -418,6 +419,33 @@ export function namingReady(deps: {
   };
 }
 
+/**
+ * What the shell has to tell the player, held for the launcher's page, which is often opened in
+ * order to say it. A message is held until the page names it as closed, and is answered first in,
+ * first out.
+ */
+export function launcherMessages(): {
+  /** Hold that `what` happened, and `why`. */
+  hold(what: string, why: string): void;
+  /** Let go of the oldest message when `closed` is its id, then answer the oldest left, or `null`.
+   *  A caller that is not trusted is answered `null` and lets go of nothing. */
+  next(trusted: boolean, closed?: unknown): ShellMessage | null;
+} {
+  const held: ShellMessage[] = [];
+  let id = 0;
+  return {
+    hold: (what, why) => {
+      id += 1;
+      held.push({ id, title: what.charAt(0).toUpperCase() + what.slice(1), text: why });
+    },
+    next: (trusted, closed) => {
+      if (!trusted) return null;
+      if (held[0]?.id === closed) held.shift();
+      return held[0] ?? null;
+    },
+  };
+}
+
 /** What `worldsHandlers` needs to open the worlds this shell hosts to friends. */
 export interface FriendsActions {
   /** The world being played now, when this shell hosts it from its list. */
@@ -459,10 +487,9 @@ function friendsRequest(value: unknown): FriendsRequest | string {
 
 /**
  * The launcher's functions for the worlds this shell hosts. A page is believed about nothing: a
- * world is named by its id and must be one `list()` holds, a new world's name passes
- * `worldNameRefusal`, and a removal goes ahead only when `confirmRemove`, the shell's own
- * question to the player, answers yes. One create, open, remove or opening to friends runs at a
- * time, the question included.
+ * world is named by its id and must be one `list()` holds, and a new world's name passes
+ * `worldNameRefusal`. That the player was asked before a removal is the page's word. One create,
+ * open, remove or opening to friends runs at a time.
  *
  * `friends` opens a listed, readable world to friends, and only on the host's own choice: a
  * request that names neither `open` nor `password` opens nothing. The settings are checked
@@ -485,7 +512,6 @@ export function worldsHandlers(deps: {
   create(name: string): Promise<string>;
   /** Resolves once the world has opened; rejects with the reason to show. */
   open(id: string): Promise<void>;
-  confirmRemove(world: WorldSummary): Promise<boolean>;
   remove(id: string): Promise<void>;
   readonly friends?: FriendsActions;
   readonly telemetry?: {
@@ -590,7 +616,6 @@ export function worldsHandlers(deps: {
       const world = listed(id);
       if (world === undefined) return refuse('no such world');
       return act(async () => {
-        if (!(await deps.confirmRemove(world))) return refuse('cancelled');
         await deps.remove(world.id);
         return done;
       });
