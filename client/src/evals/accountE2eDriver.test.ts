@@ -1,6 +1,6 @@
 // The account-e2e eval's driver plumbing: how the orchestration tracks the spawned driver
 // process, how it waits for one NDJSON milestone (and what its error says when it gives up),
-// and the S9 wild-encounter walk direction.
+// the S9 wild-encounter walk direction, and the verdict on a token minted for another audience.
 
 import { EventEmitter } from 'node:events';
 import * as fc from 'fast-check';
@@ -38,10 +38,12 @@ interface FakeChild extends EventEmitter {
 type WaitFn = (driver: DriverView, name: string, ms: number, opts?: WaitOpts) => Promise<unknown>;
 type TrackFn = (child: FakeChild, graceMs?: number) => Tracked;
 type ShuttleFn = (n: number) => string;
+type AudienceFn = (input: unknown) => { ok: boolean; reason: string; detail: string };
 
 const waitDriverEvent = accountE2e.waitDriverEvent as WaitFn;
 const trackDriver = accountE2e.trackDriver as TrackFn;
 const s9ShuttleDir = accountE2e.s9ShuttleDir as ShuttleFn;
+const checkAudienceRefusals = accountE2e.checkAudienceRefusals as AudienceFn;
 
 const NOISE = 'INFO Connecting to SpacetimeDB WS...';
 const A_OK = '{"step":"S9-a","ok":true,"data":{"n":1}}';
@@ -576,5 +578,152 @@ describe('s9ShuttleDir', () => {
     const want = Array.from({ length: 80 }, (_, n) => s9ShuttleDir(n));
     expect(got).toEqual(want);
     expect(got.every((d) => d === 'East' || d === 'West')).toBe(true);
+  });
+});
+
+describe('checkAudienceRefusals', () => {
+  const PREFIX = '[audience/http] ';
+  const NO_ERROR_TEXT = `${PREFIX}no expected error text`;
+  const CALL = 'call join_game: ';
+  const SQL = 'sql: ';
+  const CONTROL = 'listed audience, sql: ';
+  const ACCOUNT = 'account rows: ';
+  const PLAYER = 'player rows: ';
+  const CLAUSES = [CALL, SQL, CONTROL, ACCOUNT, PLAYER];
+
+  const sqlBody = (rows: number[][]): string =>
+    JSON.stringify([
+      {
+        schema: { elements: [{ name: { some: 'id' }, algebraic_type: { U32: [] } }] },
+        rows,
+        total_duration_micros: 5,
+        stats: {},
+      },
+    ]);
+  const ERR = 'unrecognized audience';
+  const REFUSED = { status: 403, body: ERR };
+  const ONE_ROW = { status: 200, body: sqlBody([[1]]) };
+  const COUNTS = { account: 2, player: 0 };
+  const GOOD = {
+    expectedError: ERR,
+    call: REFUSED,
+    sql: REFUSED,
+    control: ONE_ROW,
+    before: COUNTS,
+    after: COUNTS,
+  };
+
+  /** Asserts that exactly `want` failed, in order, and returns the text of each failed clause. */
+  function failedClauses(input: unknown, want: string[]): string[] {
+    const got = checkAudienceRefusals(input);
+    expect(got).toMatchObject({ ok: false, detail: '' });
+    expect(got.reason.slice(0, PREFIX.length)).toBe(PREFIX);
+    const parts = got.reason.slice(PREFIX.length).split('; ');
+    const texts = parts.filter((p) => CLAUSES.some((c) => p.startsWith(c)));
+    expect(texts.map((t) => CLAUSES.find((c) => t.startsWith(c)))).toEqual(want);
+    return texts;
+  }
+
+  it.each([
+    [2, 0],
+    [3, 1],
+  ])('passes with %i account and %i player rows unchanged rb-191.1 rb-191.2', (account, player) => {
+    const counts = { account, player };
+    const got = checkAudienceRefusals({ ...GOOD, before: counts, after: { ...counts } });
+    expect(got.ok).toBe(true);
+    expect(got.detail).toBe(
+      `call=403 sql=403 listed_audience=200 account=${account}->${account} player=${player}->${player}`,
+    );
+  });
+
+  const BAD_REPLIES: [string, { status: number; body: string } | undefined][] = [
+    ['status 401 with the right body', { status: 401, body: ERR }],
+    ['status 200 with the right body', { status: 200, body: ERR }],
+    ['status 403 with another body', { status: 403, body: 'ownership required' }],
+    ['status 403 with an empty body', { status: 403, body: '' }],
+    ['a trailing newline in the body', { status: 403, body: `${ERR}\n` }],
+    ['rows after the error text', { status: 403, body: ERR + sqlBody([[1]]) }],
+    ['a missing reply', undefined],
+  ];
+
+  it.each(BAD_REPLIES)('the join_game call fails on %s rb-191.1', (_label, call) => {
+    const [text] = failedClauses({ ...GOOD, call }, [CALL]);
+    if (call) expect(text).toContain(String(call.status));
+  });
+
+  it.each(BAD_REPLIES)('the SQL query fails on %s rb-191.2', (_label, sql) => {
+    const [text] = failedClauses({ ...GOOD, sql }, [SQL]);
+    if (sql) expect(text).toContain(String(sql.status));
+  });
+
+  it.each<[string, { status: number; body: string } | undefined]>([
+    ['status 403 with a row', { status: 403, body: sqlBody([[1]]) }],
+    ['status 200 with no row', { status: 200, body: sqlBody([]) }],
+    ['status 200 with a body that is not JSON', { status: 200, body: 'not json' }],
+    ['status 200 with a null body', { status: 200, body: 'null' }],
+    ['status 200 with no statement result', { status: 200, body: '[]' }],
+    ['a missing reply', undefined],
+  ])('the listed audience query fails on %s rb-191.2', (_label, control) => {
+    const [text] = failedClauses({ ...GOOD, control }, [CONTROL]);
+    if (control) expect(text).toContain(String(control.status));
+  });
+
+  it('lists call and sql when the host no longer runs the connect reducer rb-191.1 rb-191.2', () => {
+    const call = { status: 530, body: 'ownership required' };
+    const texts = failedClauses({ ...GOOD, call, sql: ONE_ROW }, [CALL, SQL]);
+    expect(texts[0]).toContain('530');
+    expect(texts[1]).toContain('200');
+  });
+
+  it('lists call, sql and account when any audience is accepted rb-191.1 rb-191.2', () => {
+    const call = { status: 200, body: '' };
+    const after = { account: 3, player: 0 };
+    failedClauses({ ...GOOD, call, sql: ONE_ROW, after }, [CALL, SQL, ACCOUNT]);
+  });
+
+  it('lists a refused control with a non-JSON body beside a bad call rb-191.1 rb-191.2', () => {
+    const call = { status: 530, body: 'ownership required' };
+    failedClauses({ ...GOOD, call, control: REFUSED }, [CALL, CONTROL]);
+  });
+
+  it.each<[string, unknown, unknown, string[]]>([
+    ['one more account row', COUNTS, { account: 3, player: 0 }, [ACCOUNT]],
+    ['one more player row', COUNTS, { account: 2, player: 1 }, [PLAYER]],
+    ['one account row fewer', COUNTS, { account: 1, player: 0 }, [ACCOUNT]],
+    ['one player row fewer', { account: 2, player: 1 }, COUNTS, [PLAYER]],
+    [
+      'a player row in place of an account row',
+      COUNTS,
+      { account: 1, player: 1 },
+      [ACCOUNT, PLAYER],
+    ],
+    ['missing count records', undefined, undefined, [ACCOUNT, PLAYER]],
+  ])('fails on %s rb-191.1', (_label, before, after, want) => {
+    failedClauses({ ...GOOD, before, after }, want);
+  });
+
+  it.each([
+    undefined,
+    null,
+    Number.NaN,
+    -1,
+    1.5,
+    '2',
+  ])('fails on equal counts of %s, which count nothing rb-191.1', (bad) => {
+    const account = { ...COUNTS, account: bad };
+    const player = { ...COUNTS, player: bad };
+    failedClauses({ ...GOOD, before: account, after: account }, [ACCOUNT]);
+    failedClauses({ ...GOOD, before: player, after: player }, [PLAYER]);
+  });
+
+  it.each<[string, unknown, unknown]>([
+    ['missing', undefined, ERR],
+    ['missing, as are both bodies', undefined, undefined],
+    ['empty, as are both bodies', '', ''],
+    ['a number equal to both bodies', 7, 7],
+  ])('fails when the expected error is %s rb-191.1 rb-191.2', (_label, expectedError, body) => {
+    const reply = { status: 403, body };
+    const got = checkAudienceRefusals({ ...GOOD, expectedError, call: reply, sql: reply });
+    expect(got).toEqual({ ok: false, reason: NO_ERROR_TEXT, detail: '' });
   });
 });
