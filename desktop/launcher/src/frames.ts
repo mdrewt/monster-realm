@@ -32,14 +32,12 @@ export interface Frames {
   show(frame: FrameSpec): Promise<string>;
 }
 
-/** The frame that takes the input now; `null`: none is open. */
-export const topFrame = (doc: Document): HTMLElement | null =>
-  [...doc.querySelectorAll<HTMLElement>('[data-frame]')].at(-1) ?? null;
+const openFrames = (doc: Document): HTMLElement[] => [
+  ...doc.querySelectorAll<HTMLElement>('[data-frame]'),
+];
 
-interface OpenFrame {
-  readonly root: HTMLElement;
-  readonly first: HTMLButtonElement;
-}
+/** The frame that takes the input now; `null`: none is open. */
+export const topFrame = (doc: Document): HTMLElement | null => openFrames(doc).at(-1) ?? null;
 
 /**
  * The frames of the page `doc`; a page makes them once.
@@ -54,7 +52,6 @@ interface OpenFrame {
  * nobody has read, or press what stood behind the frame they closed.
  */
 export function createFrames(doc: Document): Frames {
-  const open: OpenFrame[] = [];
   let staleKey = false;
   let staleClick = false;
   const changed = (): void => {
@@ -71,15 +68,16 @@ export function createFrames(doc: Document): Frames {
     'keydown',
     (event) => {
       if (!event.repeat) staleKey = false;
-      const top = open.at(-1);
+      const top = topFrame(doc);
+      const first = top?.querySelector('button');
       if (staleKey) {
         swallow(event);
-      } else if (top !== undefined && event.key === 'Escape') {
+      } else if (top !== null && event.key === 'Escape') {
         swallow(event);
-        top.first.click();
-      } else if (top !== undefined && !top.root.contains(event.target as Node | null)) {
+        first?.click();
+      } else if (top !== null && !top.contains(event.target as Node | null)) {
         swallow(event);
-        top.first.focus();
+        first?.focus();
       }
     },
     true,
@@ -102,7 +100,7 @@ export function createFrames(doc: Document): Frames {
       root.dataset.frame = '';
       root.setAttribute('role', 'alertdialog');
       root.setAttribute('aria-modal', 'true');
-      const id = `frame-${open.length}`;
+      const id = `frame-${openFrames(doc).length}`;
       root.setAttribute('aria-labelledby', `${id}-title`);
       root.setAttribute('aria-describedby', `${id}-text`);
       // A press on the frame itself would take the focus off its buttons.
@@ -115,7 +113,6 @@ export function createFrames(doc: Document): Frames {
       said.id = `${id}-text`;
       said.textContent = text;
       const close = (action: string): void => {
-        open.pop();
         root.remove();
         for (const el of behind) el.removeAttribute('inert');
         const usable = usableControls(doc);
@@ -138,7 +135,6 @@ export function createFrames(doc: Document): Frames {
 
       for (const el of behind) el.setAttribute('inert', '');
       doc.body.append(root);
-      open.push({ root, first });
       first.focus();
       changed();
     });

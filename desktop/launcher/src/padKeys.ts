@@ -81,10 +81,9 @@ const KEYBOARD_WORDS: PadKeyboardWords = {
  * on the `SETTLE_READS` reads from the first at which none of the three holds. Everything held is let
  * go on each read where no press acts, on each of the first `SETTLE_READS` reads, as `'unavailable'`
  * arrives, when a frame has opened or closed since the last press or read, and when the window gains
- * the focus (`windowFocused`), so a button the pad source sees
- * down at any of those moments acts only once released and pressed again, and its release does
- * nothing. A pad that goes away with a button down has let go of it: its A presses and its B is
- * Escape.
+ * the focus (`windowFocused`), so a button the pad source sees down at any of those moments acts
+ * only once released and pressed again, and its release does nothing. A pad that goes away with a
+ * button down has let go of it: its A presses and its B is Escape.
  */
 export function createPadKeys({
   doc,

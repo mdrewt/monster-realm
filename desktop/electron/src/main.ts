@@ -275,7 +275,7 @@ const playerSettings = createPlayerSettings({
   forget: () => rmSync(settingsPath(), { force: true }),
   log: (line) => console.error(line),
 });
-/** What the player has to be told, until the launcher's page has shown it. */
+/** What the player has to be told, until they have closed it in the launcher's page. */
 const messages = launcherMessages();
 let quitting = false;
 /** The scheme of the window being constructed, for the hardening its contents get at creation. */
@@ -847,7 +847,7 @@ async function knockAtDoor(
           password: outcome.why,
         };
       case 'certificate':
-        // Told as a pinned window's refusal is: by name, over the launcher.
+        // Told as a pinned window's refusal is: by name, in a frame of the launcher's page.
         tellPlayer('this world could not be joined', PIN_REFUSED);
         return { enter: false, reason: PIN_REFUSED };
       case 'refused':
@@ -1060,8 +1060,9 @@ function gameBridge(
 }
 
 /** Register what the launcher page may call, each line behind `fromLauncher`. `worlds`, which the
- *  quit reads too, and `showKeyboard`, which both pages ask, are built in `main`; every other
- *  handler is built directly above its first line. */
+ *  quit reads too, and `showKeyboard`, which both pages ask, are built in `main`, and `messages`,
+ *  which `tellPlayer` fills, with this module's state; every other handler is built directly above
+ *  its first line. */
 function launcherBridge(
   account: AccountSession | undefined,
   worlds: ListedWorlds,

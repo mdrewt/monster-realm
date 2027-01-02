@@ -91,7 +91,10 @@ button:focus-visible {
   grid-template-columns: 1fr auto auto;
   gap: 0.5rem;
 }
-/* A question or a message over the page (frames.ts). */
+/* A question or a message over the page (frames.ts), which does not scroll behind it. */
+:root:has([data-frame]) {
+  overflow: hidden;
+}
 [data-frame] {
   position: fixed;
   inset: 0;
