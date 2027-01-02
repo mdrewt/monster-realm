@@ -69,6 +69,7 @@ const CONTROLS = {
   openFriends: 'button[data-action="open-friends"]',
   invite: 'textarea[data-invite]',
   back: 'button[data-action="back"]',
+  showGame: 'button[data-action="show-game"]',
   telemetry: 'input[data-telemetry-toggle]',
 } as const;
 type ControlName = keyof typeof CONTROLS;
@@ -99,6 +100,17 @@ const PANEL_ORDER: readonly ControlName[] = [
   'address',
   'openFriends',
   'back',
+  'telemetry',
+];
+/** The same while the panel's world is being played. */
+const PLAYED_PANEL_ORDER: readonly ControlName[] = [
+  'ruleOpen',
+  'ruleGuarded',
+  'hostField',
+  'address',
+  'openFriends',
+  'back',
+  'showGame',
   'telemetry',
 ];
 
@@ -147,6 +159,8 @@ interface PageOptions {
   readonly addresses?: readonly string[];
   /** The invite of a world that is open to friends; left out, it is closed to them. */
   readonly invite?: string;
+  /** The world being played; left out, there is none. */
+  readonly hosted?: WorldSummary;
 }
 
 /** The launcher's start page over a fake shell, with a world's Friends button showing its panel in
@@ -161,11 +175,12 @@ async function launcherPage(options: PageOptions = {}) {
   };
   const answer = (): Promise<FriendsResult> => Promise.resolve({ ok: true, status });
   const friends = {
-    hosted: vi.fn(() => Promise.resolve(null)),
+    hosted: vi.fn(() => Promise.resolve(options.hosted ?? null)),
     status: vi.fn((_id: string) => answer()),
     open: vi.fn((_id: string, _request: FriendsRequest) => answer()),
     close: vi.fn(answer),
     copyInvite: vi.fn(() => Promise.resolve(true)),
+    showGame: vi.fn(() => Promise.resolve()),
   } satisfies FriendsBridge;
   const open = vi.fn((_id: string) => (options.openHosted ?? accept)());
   const create = vi.fn((_name: string) => accept());
@@ -790,6 +805,55 @@ describe('pad keys: A on the focused control', () => {
       }
     }
     expect(select.value).toBe(ADDRESSES[1]);
+  });
+});
+
+describe('pad keys: the button back to the game', () => {
+  it.each([
+    { button: 'Right', expected: forwards(PLAYED_PANEL_ORDER) },
+    { button: 'Left', expected: backwards(PLAYED_PANEL_ORDER) },
+  ] as const)('$button reaches it in document order while the world is played [rb-197.3]', async ({
+    button,
+    expected,
+  }) => {
+    await friendsPanel({ hosted: FERN });
+    const { press } = padRig();
+    at('ruleOpen').focus();
+    expect(walk(press, button, PLAYED_PANEL_ORDER.length)).toEqual(expected);
+  });
+
+  it('a walk skips it while the world is not played [rb-197.3]', async () => {
+    await friendsPanel({ hosted: MOSS });
+    const { press } = padRig();
+    expect(at('showGame')).not.toBeNull();
+    at('back').focus();
+    press('Right');
+    expect(focused()).toBe('telemetry');
+  });
+
+  it('A presses it once, as it is let go [rb-197.3]', async () => {
+    const { friends } = await friendsPanel({ hosted: FERN });
+    const { keys, hold, letGo } = padRig();
+    at('showGame').focus();
+    hold('A');
+    keys.poll();
+    expect(friends.showGame).not.toHaveBeenCalled();
+    letGo('A');
+    keys.poll();
+    expect(friends.showGame).toHaveBeenCalledTimes(1);
+  });
+
+  it('A held as the window gains the focus presses nothing when it is let go [rb-197.3]', async () => {
+    const { friends } = await friendsPanel({ hosted: FERN });
+    const { pad, keys, letGo, press } = padRig();
+    at('showGame').focus();
+    setButton(pad, 'A', true);
+    keys.windowFocused();
+    keys.poll();
+    letGo('A');
+    expect(friends.showGame).not.toHaveBeenCalled();
+    press('A');
+    expect(friends.showGame, 'control: pressed again').toHaveBeenCalledTimes(1);
   });
 });
 
