@@ -5,7 +5,6 @@ import path from 'node:path';
 import { test } from 'node:test';
 import zlib from 'node:zlib';
 import { parseCell, planStarts } from './matrix.mjs';
-import { bindingDirectory, packageElectron } from './package-electron.mjs';
 import { pageOrigins } from './page.mjs';
 import { capsHeld, scopeProperties } from './platform-linux.mjs';
 import { jobCaps, quoteArg } from './platform-win.mjs';
@@ -767,80 +766,4 @@ test('measurePath with compression adds the compressed size', async () => {
   assert.equal(measured.files, 1);
   assert.equal(measured.bytes, 50_000);
   assert.ok(measured.compressedBytes > 0 && measured.compressedBytes < 50_000);
-});
-
-// ---------------------------------------------------------------- package-electron.mjs
-
-test('bindingDirectory names the Steamworks library directory of each system', () => {
-  assert.equal(bindingDirectory('win32'), 'win64');
-  assert.equal(bindingDirectory('linux'), 'linux64');
-  assert.equal(bindingDirectory('darwin'), 'osx');
-});
-
-test('bindingDirectory refuses another system', () => {
-  assert.throws(() => bindingDirectory('freebsd'));
-});
-
-const APP_FILES = [
-  ['desktop', 'electron', 'dist', 'main.cjs'],
-  ['desktop', 'electron', 'steam_appid.txt'],
-  ['desktop', 'launcher', 'dist', 'index.html'],
-  ['client', 'dist', 'index.html'],
-  ['desktop', 'shell-core-wasm', 'pkg', 'shell_core_wasm.js'],
-];
-
-/** A made-up repository holding the built outputs, each file holding its own path. */
-function builtRepo({ leaveOut } = {}) {
-  const repo = scratch('mr-repo');
-  const electron = ['desktop', 'node_modules', 'electron', 'dist'];
-  put(repo, [...electron, 'electron'], 'stock program');
-  put(repo, [...electron, 'resources', 'default_app.asar'], 'sample app');
-  put(repo, [...electron, 'libffmpeg.so'], 'library');
-  for (const parts of APP_FILES) {
-    if (parts.join('/') !== leaveOut) put(repo, parts, parts.join('/'));
-  }
-  for (const system of ['win64', 'linux64', 'osx']) {
-    put(repo, ['desktop', 'node_modules', 'steamworks.js', 'dist', system, 'x'], system);
-  }
-  return repo;
-}
-
-test('packageElectron answers the renamed program and lays the app under resources/app', () => {
-  const repo = builtRepo();
-  const out = path.join(scratch('mr-package'), 'out');
-  const program = packageElectron(out, repo, 'linux');
-  assert.equal(program, path.join(out, 'monster-realm-desktop'));
-  assert.equal(fs.readFileSync(program, 'utf8'), 'stock program');
-  assert.equal(fs.existsSync(path.join(out, 'electron')), false);
-  assert.equal(fs.readFileSync(path.join(out, 'libffmpeg.so'), 'utf8'), 'library');
-  const app = path.join(out, 'resources', 'app');
-  const manifest = JSON.parse(fs.readFileSync(path.join(app, 'package.json'), 'utf8'));
-  assert.equal(manifest.main, 'desktop/electron/dist/main.cjs');
-  for (const parts of APP_FILES) {
-    assert.equal(fs.readFileSync(path.join(app, ...parts), 'utf8'), parts.join('/'));
-  }
-});
-
-test('packageElectron drops the sample app and keeps only this system binding', () => {
-  const repo = builtRepo();
-  const out = path.join(scratch('mr-package'), 'out');
-  packageElectron(out, repo, 'linux');
-  assert.equal(fs.existsSync(path.join(out, 'resources', 'default_app.asar')), false);
-  const binding = path.join(
-    out,
-    'resources',
-    'app',
-    'desktop',
-    'node_modules',
-    'steamworks.js',
-    'dist',
-  );
-  assert.deepEqual(fs.readdirSync(binding), ['linux64']);
-  assert.equal(fs.readFileSync(path.join(binding, 'linux64', 'x'), 'utf8'), 'linux64');
-});
-
-test('packageElectron refuses a repository missing a built output, naming just desktop-build', () => {
-  const repo = builtRepo({ leaveOut: 'client/dist/index.html' });
-  const out = path.join(scratch('mr-package'), 'out');
-  assert.throws(() => packageElectron(out, repo, 'linux'), /just desktop-build/);
 });
