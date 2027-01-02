@@ -50,6 +50,8 @@ const HOST_BINARY = join(dirname(MAIN), 'host', 'spacetimedb-standalone');
 const GAME_URL = 'mr://app/';
 const LAUNCHER_URL = 'mr-shell://app/';
 const GAME_ORIGIN = 'mr://app';
+/** What Steam's Big Picture mode sets for the apps it starts. */
+const STEAM_NAMES = ['SteamTenfoot', 'SteamGamepadUI'];
 /** A recorded module hash that is no build's. */
 const OTHER_MODULE = '0'.repeat(64);
 
@@ -94,6 +96,16 @@ const HOLD_MS = 3_000;
 const REQUEST_MS = 15_000;
 /** How long the launcher page may take to answer a press. */
 const PRESS_MS = 5_000;
+/** How long a window that was brought forward may take to have the focus. */
+const FRONT_MS = 15_000;
+
+/** Buttons of a standard pad, by index. */
+const PAD_A = 0;
+const PAD_RIGHT = 15;
+const PAD_BUTTONS = 17;
+/** The pad acts in the launcher about half a second after the page loads: this many animation
+ *  frames are past that. */
+const LAUNCHER_PAD_ACTS_FRAMES = 40;
 
 type Access = 'open' | 'password';
 
@@ -488,8 +500,19 @@ function upgrade({ address, port }: Endpoint, { id }: CreatedWorld): Promise<Upg
 
 // --- The app --------------------------------------------------------------------------------
 
-async function launch(main: string, userDataDir: string): Promise<RunningApp> {
-  const app = await _electron.launch({ args: [main, `--user-data-dir=${userDataDir}`] });
+/** Start an app with `steam` as the only ones of Steam's screen variables. */
+async function launch(
+  main: string,
+  userDataDir: string,
+  steam: Readonly<Record<string, string>> = {},
+): Promise<RunningApp> {
+  const own = Object.entries(process.env).filter(
+    (entry): entry is [string, string] => entry[1] !== undefined && !STEAM_NAMES.includes(entry[0]),
+  );
+  const app = await _electron.launch({
+    args: [main, `--user-data-dir=${userDataDir}`],
+    env: { ...Object.fromEntries(own), ...steam },
+  });
   const child = app.process();
   let text = '';
   const keep = (chunk: unknown): void => {
@@ -502,7 +525,10 @@ async function launch(main: string, userDataDir: string): Promise<RunningApp> {
   return running;
 }
 
-const startApp = (userDataDir: string): Promise<RunningApp> => launch(MAIN, userDataDir);
+const startApp = (
+  userDataDir: string,
+  steam?: Readonly<Record<string, string>>,
+): Promise<RunningApp> => launch(MAIN, userDataDir, steam);
 
 /** Quit the app and wait until it and every host it started are gone. */
 const quit = (running: RunningApp): Promise<void> => sharedQuit(running, GONE_MS);
@@ -564,9 +590,12 @@ async function launcherAlone(running: RunningApp): Promise<Page> {
 // --- The host's side ------------------------------------------------------------------------
 
 /** Start an app of its own and create a world in it through the launcher. The world is played. */
-async function hostWithWorld(name: string): Promise<Host> {
+async function hostWithWorld(
+  name: string,
+  steam?: Readonly<Record<string, string>>,
+): Promise<Host> {
   const userDataDir = freshDir('host');
-  const running = await startApp(userDataDir);
+  const running = await startApp(userDataDir, steam);
   const launcher = await launcherAlone(running);
   const field = launcher.locator('input[data-new-world]');
   await field.fill(name);
@@ -1502,6 +1531,179 @@ test.describe('a world whose friends window goes while it opens', () => {
     expect(gamePages(running).length, 'the game window').toBe(1);
     expect(await connectionsOf(world, world.player), "the host's connection").toHaveLength(1);
     expect(await joinedPlayers(world), 'the players').toEqual([world.player]);
+  });
+});
+
+// --- The window in front --------------------------------------------------------------------
+
+/** The address in the window that has the focus. The main process is asked: Playwright makes every
+ *  page believe it has the focus. */
+const frontUrl = ({ app }: RunningApp): Promise<string> =>
+  app.evaluate(
+    ({ BrowserWindow }) => BrowserWindow.getFocusedWindow()?.webContents.getURL() ?? 'no window',
+  );
+
+/** The window at `url` comes to the front and stays there. */
+async function expectInFront(running: RunningApp, url: string, message: string): Promise<void> {
+  await expect.poll(() => frontUrl(running), { message, timeout: FRONT_MS }).toBe(url);
+  await hold(async () => {
+    expect(await frontUrl(running), `${message}, and stays`).toBe(url);
+  });
+}
+
+/** Bring the launcher to the front from the main process, as the player's desktop would. */
+async function launcherToFront(running: RunningApp): Promise<void> {
+  await running.app.evaluate(({ BrowserWindow }, url) => {
+    const launcher = BrowserWindow.getAllWindows().find((win) => win.webContents.getURL() === url);
+    if (launcher === undefined) throw new Error('there is no launcher to bring forward');
+    launcher.focus();
+  }, LAUNCHER_URL);
+  await expect
+    .poll(() => frontUrl(running), {
+      message: 'PRECONDITION: the launcher is in front',
+      timeout: FRONT_MS,
+    })
+    .toBe(LAUNCHER_URL);
+}
+
+/** The launcher still shows the invite it showed, and the world listens at its address. */
+async function expectStillOpen({ launcher, invite, lan }: OpenedWorld): Promise<void> {
+  await expect(action(launcher, 'close-friends')).toBeVisible();
+  await expect(launcher.locator('textarea[data-invite]')).toHaveValue(invite);
+  expect(await tcpAnswer(lan), 'the address of the invite').toBe('connected');
+}
+
+interface FakePad {
+  timestamp: number;
+  readonly buttons: { pressed: boolean; touched: boolean; value: number }[];
+}
+type FakePadWindow = Window & { __mrFakePad?: FakePad };
+
+/** Give the page one standard pad with every button up. */
+const addFakePad = (page: Page): Promise<void> =>
+  page.evaluate((count) => {
+    const pad = {
+      index: 0,
+      id: 'mr-fake-pad (STANDARD GAMEPAD)',
+      connected: true,
+      mapping: 'standard',
+      timestamp: 0,
+      buttons: Array.from({ length: count }, () => ({ pressed: false, touched: false, value: 0 })),
+      axes: [0, 0, 0, 0],
+    };
+    (window as unknown as FakePadWindow).__mrFakePad = pad;
+    Object.defineProperty(navigator, 'getGamepads', {
+      configurable: true,
+      value: () => [pad, null, null, null],
+    });
+  }, PAD_BUTTONS);
+
+/** Wait `count` animation frames in the page. */
+const frames = (page: Page, count: number): Promise<void> =>
+  page.evaluate(
+    (n) =>
+      new Promise<void>((resolve) => {
+        const wait = (left: number): void => {
+          if (left === 0) resolve();
+          else requestAnimationFrame(() => wait(left - 1));
+        };
+        wait(n);
+      }),
+    count,
+  );
+
+/** Set the button `index` of the page's pad down or up, without waiting. */
+const setButton = (page: Page, index: number, pressed: boolean): Promise<void> =>
+  page.evaluate(
+    (a) => {
+      const pad = (window as unknown as FakePadWindow).__mrFakePad;
+      const button = pad?.buttons[a.index];
+      if (pad === undefined || button === undefined) throw new Error('no such fake pad button');
+      button.pressed = a.pressed;
+      button.touched = a.pressed;
+      button.value = a.pressed ? 1 : 0;
+      pad.timestamp += 1;
+    },
+    { index, pressed },
+  );
+
+/** Press Right on the pad until the focus is on the button `name`, once through the page's
+ *  controls at most. */
+async function padRightTo(page: Page, name: string): Promise<void> {
+  const controls = 'button, input, select, textarea';
+  const focusedAt = (): Promise<number> =>
+    page.evaluate(
+      (all) => [...document.querySelectorAll(all)].findIndex((el) => el === document.activeElement),
+      controls,
+    );
+  const reached = (): Promise<boolean> =>
+    action(page, name).evaluate((el) => el === document.activeElement);
+  const limit = await page.locator(controls).count();
+  for (let presses = 0; presses < limit && !(await reached()); presses += 1) {
+    const from = await focusedAt();
+    await setButton(page, PAD_RIGHT, true);
+    await frames(page, 2);
+    await setButton(page, PAD_RIGHT, false);
+    await frames(page, 2);
+    await expect
+      .poll(focusedAt, { message: 'Right on the pad moves the focus', timeout: PRESS_MS })
+      .not.toBe(from);
+  }
+  expect(await reached(), `the focus is on ${name}`).toBe(true);
+}
+
+test.describe('the window in front once a world is open to friends', () => {
+  // The tests start the app differently, so each has an app and a world of its own.
+  test.afterEach(async () => {
+    test.setTimeout(TEST_MS);
+    await endAll();
+  });
+
+  test('from Big Picture mode the launcher comes in front with the invite, and its button brings the game back by pad with the world still open [rb-197.1] [rb-197.3]', async () => {
+    test.setTimeout(TEST_MS);
+    const host = await hostWithWorld('Fern Hollow', { SteamTenfoot: '1' });
+    const { running } = host;
+    const world = await opened(host, 'open');
+    const { launcher } = world;
+    await expectInFront(running, LAUNCHER_URL, 'the launcher is in front of the game');
+    await expect(launcher.locator('textarea[data-invite]'), 'the invite').toBeVisible();
+
+    await expect(action(launcher, 'show-game')).toBeVisible();
+    await addFakePad(launcher);
+    await frames(launcher, LAUNCHER_PAD_ACTS_FRAMES);
+    await padRightTo(launcher, 'show-game');
+    await setButton(launcher, PAD_A, true);
+    await frames(launcher, 2);
+    // The release brings the game over this window, which may then draw no more frames.
+    await setButton(launcher, PAD_A, false);
+    await expectInFront(running, GAME_URL, 'the game is in front again');
+    await expectStillOpen(world);
+
+    await test.step('a launcher that crashes in front gives way to the game', async () => {
+      await launcherToFront(running);
+      await crashLauncher(running);
+      await expectInFront(running, GAME_URL, 'the game is in front of the dead launcher');
+    });
+  });
+
+  test('from a desktop the game stays in front, and the launcher brings it back by pointer and by key with the world still open [rb-197.5] [rb-197.3]', async () => {
+    test.setTimeout(TEST_MS);
+    const host = await hostWithWorld('Fern Hollow');
+    const { running } = host;
+    const world = await opened(host, 'open');
+    const { launcher } = world;
+    await expectInFront(running, GAME_URL, 'the game is in front after the opening');
+
+    const back = action(launcher, 'show-game');
+    await launcherToFront(running);
+    await back.click({ timeout: PRESS_MS });
+    await expectInFront(running, GAME_URL, 'a click brings the game to the front');
+
+    await launcherToFront(running);
+    await back.focus({ timeout: PRESS_MS });
+    await launcher.keyboard.press('Enter');
+    await expectInFront(running, GAME_URL, 'Enter brings the game to the front');
+    await expectStillOpen(world);
   });
 });
 

@@ -74,17 +74,37 @@ export function launcherWindowOptions(preload: string, overlayOpen = false): Win
   );
 }
 
-/** `options`, made full screen where `env` says Steam's Big Picture mode (also a Steam Deck's gaming
- *  mode) started the app: it shows a window at the size it was made and offers a pad no way to change
- *  that. Elsewhere it is left a window the player can move and maximise. Steam says so only in the
- *  environment of what it starts, so a later change of its mode is not seen. */
-export function onScreen(
-  options: WindowOptions,
-  env: Readonly<Record<string, string | undefined>>,
-): WindowOptions {
-  return env.SteamTenfoot === '1' || env.SteamGamepadUI === '1'
-    ? { ...options, fullscreen: true }
-    : options;
+type Environment = Readonly<Record<string, string | undefined>>;
+
+/** Whether `env` says Steam's Big Picture mode (also a Steam Deck's gaming mode) started the app.
+ *  Steam says so only in the environment of what it starts, so a later change of its mode is not
+ *  seen. */
+export function fromBigPicture(env: Environment): boolean {
+  return env.SteamTenfoot === '1' || env.SteamGamepadUI === '1';
+}
+
+/** `options`, made full screen where `env` is a start from Big Picture mode: it shows a window at
+ *  the size it was made and offers a pad no way to change that. Elsewhere it is left a window the
+ *  player can move and maximise. */
+export function onScreen(options: WindowOptions, env: Environment): WindowOptions {
+  return fromBigPicture(env) ? { ...options, fullscreen: true } : options;
+}
+
+export interface ForwardWindow {
+  isDestroyed(): boolean;
+  readonly webContents: { isCrashed(): boolean };
+  isMinimized(): boolean;
+  restore(): void;
+  focus(): void;
+}
+
+/** Bring `win` in front of the app's other windows and give it the focus; `focus` does both, for a
+ *  full-screen window too. Nothing where there is no window, or its page has died: a dead window in
+ *  front would leave a pad no way out. */
+export function bringForward(win: ForwardWindow | undefined): void {
+  if (win === undefined || win.isDestroyed() || win.webContents.isCrashed()) return;
+  if (win.isMinimized()) win.restore();
+  win.focus();
 }
 
 export interface HardenableContents {

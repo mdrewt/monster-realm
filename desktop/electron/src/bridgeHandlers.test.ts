@@ -1581,6 +1581,8 @@ describe('worldsHandlers', () => {
       readonly refusal?: string;
       readonly start?: () => Promise<void>;
       readonly open?: () => Promise<FriendsStatus>;
+      /** Whether the game's window covers the launcher, asked at each call; left out, it does not. */
+      readonly covered?: () => boolean;
     }
 
     function friendsRig(options: FriendsOptions = {}) {
@@ -1603,6 +1605,11 @@ describe('worldsHandlers', () => {
         }),
         close: vi.fn(async (): Promise<void> => undefined),
         copy: vi.fn((_text: string): void => undefined),
+        launcherCovered: vi.fn(() => options.covered?.() ?? false),
+        showLauncher: vi.fn((): void => {
+          order.push('launcher');
+        }),
+        showGame: vi.fn((): void => undefined),
       };
       return { handlers: worldsHandlers({ ...base, friends }), friends, base, order };
     }
@@ -1624,10 +1631,12 @@ describe('worldsHandlers', () => {
       expect(await friends.open(false, FERN.id, REQUEST)).toEqual(REFUSED);
       expect(await friends.close(false)).toEqual(REFUSED);
       expect(friends.copyInvite(false)).toBe(false);
+      friends.showGame(false);
       expect(r.friends.refusal).not.toHaveBeenCalled();
       expectNothingOpened(r);
       expect(r.friends.close).not.toHaveBeenCalled();
       expect(r.friends.copy).not.toHaveBeenCalled();
+      expect(r.friends.showGame).not.toHaveBeenCalled();
     });
 
     it('[lpw-14.1] refuses everything in a shell that opens no world to friends', async () => {
@@ -1637,6 +1646,7 @@ describe('worldsHandlers', () => {
       expect(await friends.open(true, FERN.id, REQUEST)).toEqual(REFUSED);
       expect(await friends.close(true)).toEqual(REFUSED);
       expect(friends.copyInvite(true)).toBe(false);
+      expect(() => friends.showGame(true)).not.toThrow();
     });
 
     // --- what may be opened ---
@@ -1797,6 +1807,99 @@ describe('worldsHandlers', () => {
       expect(await handlers.telemetry(true, FERN.id, true)).toEqual(SHELL_BUSY);
       expect(telemetry.record).not.toHaveBeenCalled();
       step.resolve(undefined);
+      expect(await call).toEqual({ ok: true, status: OPENED });
+    });
+
+    // --- which window is in front ---
+
+    const PORT_TAKEN = 'port taken (test)';
+
+    it.each([
+      { label: 'an opened world', fails: false, tag: '[rb-197.1]' },
+      { label: 'a world that did not open', fails: true, tag: '[rb-197.2]' },
+    ])('brings a covered launcher forward once for $label, before the answer $tag', async ({
+      fails,
+    }) => {
+      const step = held<FriendsStatus>();
+      let started = false;
+      // The game's window exists, and so covers the launcher, only once the world has started.
+      const r = friendsRig({
+        start: async () => {
+          started = true;
+        },
+        open: () => step.promise,
+        covered: () => started,
+      });
+      const call = r.handlers.friends.open(true, FERN.id, REQUEST).then((answer) => {
+        r.order.push('answer');
+        return answer;
+      });
+      await drain();
+      expect(r.order, 'while it opens').toEqual(['start', 'open']);
+      if (fails) step.reject(new Error(PORT_TAKEN));
+      else step.resolve(OPENED);
+      expect(await call).toEqual(
+        fails ? { ok: false, reason: PORT_TAKEN } : { ok: true, status: OPENED },
+      );
+      expect(r.order).toEqual(['start', 'open', 'launcher', 'answer']);
+    });
+
+    it.each([
+      { label: 'opened', open: async () => OPENED },
+      { label: 'did not open', open: () => Promise.reject(new Error(PORT_TAKEN)) },
+    ])('leaves the windows alone when a world $label beside an uncovered launcher [rb-197.5]', async ({
+      open,
+    }) => {
+      let covered = false;
+      const r = friendsRig({ hosted: FERN, open, covered: () => covered });
+      await r.handlers.friends.open(true, FERN.id, REQUEST);
+      expect(r.friends.showLauncher).not.toHaveBeenCalled();
+      covered = true;
+      await r.handlers.friends.open(true, FERN.id, REQUEST);
+      expect(r.friends.showLauncher, 'control: covered').toHaveBeenCalledTimes(1);
+    });
+
+    const NOT_TRIED: {
+      label: string;
+      options?: FriendsOptions;
+      trusted?: boolean;
+      id?: string;
+      request?: unknown;
+    }[] = [
+      { label: 'an untrusted caller', trusted: false },
+      { label: 'an unlisted world', id: ABSENT_ID },
+      { label: 'a request with no choice', request: { address: ADDRESS } },
+      { label: 'settings that cannot open it', options: { refusal: 'no certificate (test)' } },
+      { label: 'another world being played', options: { hosted: MOSS } },
+      {
+        label: 'a world that did not start',
+        options: { start: () => Promise.reject(new Error('no host (test)')) },
+      },
+    ];
+    it.each(NOT_TRIED)('brings no launcher forward for $label [rb-197.1]', async ({
+      options = {},
+      trusted = true,
+      id = FERN.id,
+      request = REQUEST,
+    }) => {
+      const covered = (): boolean => true;
+      const r = friendsRig({ ...options, covered });
+      expect(await r.handlers.friends.open(trusted, id, request)).toMatchObject({ ok: false });
+      expect(r.friends.showLauncher).not.toHaveBeenCalled();
+      const control = friendsRig({ covered });
+      await control.handlers.friends.open(true, FERN.id, REQUEST);
+      expect(control.friends.showLauncher, 'control: opened').toHaveBeenCalledTimes(1);
+    });
+
+    it('shows the game once while an opening is in flight, and closes nothing [rb-197.3]', async () => {
+      const step = held<FriendsStatus>();
+      const r = friendsRig({ hosted: FERN, open: () => step.promise });
+      const call = r.handlers.friends.open(true, FERN.id, REQUEST);
+      await drain();
+      r.handlers.friends.showGame(true);
+      expect(r.friends.showGame).toHaveBeenCalledTimes(1);
+      expect(r.friends.close).not.toHaveBeenCalled();
+      step.resolve(OPENED);
       expect(await call).toEqual({ ok: true, status: OPENED });
     });
 

@@ -433,6 +433,12 @@ export interface FriendsActions {
   close(): Promise<void>;
   /** Put `text` on the clipboard. */
   copy(text: string): void;
+  /** Whether the game's window covers the launcher: both are full screen. */
+  launcherCovered(): boolean;
+  /** Bring the launcher in front of the game's window, with the focus. */
+  showLauncher(): void;
+  /** Bring the game's window, when there is one, to the front with the focus. */
+  showGame(): void;
 }
 
 /** The request a page sent, when it is one: `access` and `address`, and optionally `password`,
@@ -461,7 +467,9 @@ function friendsRequest(value: unknown): FriendsRequest | string {
  * `friends` opens a listed, readable world to friends, and only on the host's own choice: a
  * request that names neither `open` nor `password` opens nothing. The settings are checked
  * (`friends.refusal`) before anything starts; a world that is not being played is started first.
- * Closing goes through whatever is in flight. Without `deps.friends` every call is refused.
+ * Once the opening of a played world has settled, a launcher the game covers comes to the front, to
+ * show the invite or the reason. Closing goes through whatever is in flight, and so does `showGame`.
+ * Without `deps.friends` every call is refused.
  *
  * `telemetry` answers a listed, readable world's stored setting, and changes it first when the
  * page sent `true` or `false`: no other value is a setting. A change is the one action in flight
@@ -497,6 +505,8 @@ export function worldsHandlers(deps: {
     close(trusted: boolean): Promise<FriendsResult>;
     /** Put the open world's invite on the clipboard; false when none is open. */
     copyInvite(trusted: boolean): boolean;
+    /** Bring the game's window to the front; nothing for a caller that is not trusted. */
+    showGame(trusted: boolean): void;
   };
   telemetry(trusted: boolean, id: unknown, on?: unknown): Promise<TelemetryResult>;
   /** Whether a create, open, remove, opening to friends or change of a setting is in flight. */
@@ -612,7 +622,11 @@ export function worldsHandlers(deps: {
         if (!playing && deps.busy()) return refuse(WORLD_OPEN);
         return act(async () => {
           if (!playing) await friends.start(world.id);
-          return { ok: true, status: await friends.open(request) };
+          try {
+            return { ok: true, status: await friends.open(request) };
+          } finally {
+            if (friends.launcherCovered()) friends.showLauncher();
+          }
         });
       },
       close: async (trusted) => {
@@ -638,6 +652,9 @@ export function worldsHandlers(deps: {
         } catch {
           return false;
         }
+      },
+      showGame: (trusted) => {
+        if (trusted) deps.friends?.showGame();
       },
     },
     telemetry: async (trusted, id, on) => {

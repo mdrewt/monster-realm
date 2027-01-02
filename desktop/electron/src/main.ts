@@ -54,6 +54,7 @@ import {
   FRIENDS_COPY_CHANNEL,
   FRIENDS_HOSTED_CHANNEL,
   FRIENDS_OPEN_CHANNEL,
+  FRIENDS_SHOW_GAME_CHANNEL,
   FRIENDS_STATUS_CHANNEL,
   LAUNCHER_KEYBOARD_CHANNEL,
   OFFICIAL_OFFERED_CHANNEL,
@@ -123,6 +124,8 @@ import {
   toPinnedServer,
 } from './tlsPin';
 import {
+  bringForward,
+  fromBigPicture,
   gameWindowOptions,
   hardenContents,
   hardenSession,
@@ -363,7 +366,11 @@ function openLauncher(): void {
     if (launcherWindow === win) launcherWindow = undefined;
     closeToFriends();
   });
-  win.webContents.on('render-process-gone', closeToFriends);
+  win.webContents.on('render-process-gone', () => {
+    closeToFriends();
+    // Full screen, a dead launcher in front would hide the game for good.
+    if (!quitting && fromBigPicture(process.env)) bringForward(gameWindow);
+  });
   load(win, LAUNCHER);
 }
 
@@ -966,6 +973,11 @@ function listedWorlds(): ListedWorlds {
       },
       close: async () => playing?.friends.close(),
       copy: (text) => clipboard.writeText(text),
+      launcherCovered: () => fromBigPicture(process.env),
+      showLauncher: () => {
+        if (!quitting) bringForward(launcherWindow);
+      },
+      showGame: () => bringForward(gameWindow),
     },
     confirmRemove: async (summary) => {
       if (launcherWindow === undefined) return false;
@@ -1117,6 +1129,9 @@ function launcherBridge(
   );
   ipcMain.handle(FRIENDS_CLOSE_CHANNEL, (event) => worlds.friends.close(fromLauncher(event)));
   ipcMain.handle(FRIENDS_COPY_CHANNEL, (event) => worlds.friends.copyInvite(fromLauncher(event)));
+  ipcMain.handle(FRIENDS_SHOW_GAME_CHANNEL, (event) =>
+    worlds.friends.showGame(fromLauncher(event)),
+  );
   const officialServer = officialHandlers({
     address: officialAddress,
     busy: worldBusy,

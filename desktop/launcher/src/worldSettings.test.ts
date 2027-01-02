@@ -42,8 +42,14 @@ const answered = (status: FriendsStatus): Promise<FriendsResult> =>
 const refused = (reason: string): Promise<FriendsResult> => Promise.resolve({ ok: false, reason });
 const gone = (): Promise<never> => Promise.reject(new Error('ipc gone (test)'));
 
+/** The world the shell says is being played. */
+type Hosted = Awaited<ReturnType<FriendsBridge['hosted']>>;
+
 interface MountOptions {
   readonly settings?: FriendsStatus;
+  /** The world being played, asked at each call; left out, there is none. */
+  readonly hosted?: () => Promise<Hosted>;
+  readonly showGame?: () => Promise<void>;
   readonly status?: () => Promise<FriendsResult>;
   readonly open?: () => Promise<FriendsResult>;
   readonly close?: () => Promise<FriendsResult>;
@@ -59,7 +65,10 @@ async function settle(): Promise<void> {
 
 /** Mounted over a fake shell, with the first status on the page. */
 async function shown(options: MountOptions = {}) {
-  const hosted = vi.fn(() => Promise.resolve(null));
+  const hosted = vi.fn(
+    (): Promise<Hosted> =>
+      options.hosted === undefined ? Promise.resolve(null) : options.hosted(),
+  );
   const status = vi.fn(
     (_id: string): Promise<FriendsResult> =>
       options.status === undefined ? answered(options.settings ?? UNCHOSEN) : options.status(),
@@ -70,7 +79,8 @@ async function shown(options: MountOptions = {}) {
   );
   const close = vi.fn(options.close ?? (() => answered(PASSWORD_KEPT)));
   const copyInvite = vi.fn(options.copyInvite ?? (() => Promise.resolve(true)));
-  const friends: FriendsBridge = { hosted, status, open, close, copyInvite };
+  const showGame = vi.fn(options.showGame ?? (() => Promise.resolve()));
+  const friends: FriendsBridge = { hosted, status, open, close, copyInvite, showGame };
   const root = document.createElement('div');
   document.body.appendChild(root);
   const mounted = mountWorldSettings(root, {
@@ -80,10 +90,10 @@ async function shown(options: MountOptions = {}) {
     ...(options.telemetry === undefined ? {} : { telemetry: options.telemetry }),
   });
   await settle();
-  return { root, mounted, hosted, status, open, close, copyInvite };
+  return { root, mounted, hosted, status, open, close, copyInvite, showGame };
 }
 
-type Action = 'open-friends' | 'copy-invite' | 'close-friends' | 'back';
+type Action = 'open-friends' | 'copy-invite' | 'close-friends' | 'back' | 'show-game';
 
 const action = (root: HTMLElement, name: Action): HTMLButtonElement | null =>
   root.querySelector<HTMLButtonElement>(`button[data-action="${name}"]`);
@@ -126,6 +136,7 @@ async function pressed(root: HTMLElement, name: Action): Promise<void> {
 afterEach(() => {
   document.body.replaceChildren();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe('world settings: choosing who may join', () => {
@@ -138,6 +149,7 @@ describe('world settings: choosing who may join', () => {
 
   it('[lpw-14.1] opening with no rule chosen calls nothing and asks for the choice', async () => {
     const page = await shown();
+    page.hosted.mockClear();
     await pressed(page.root, 'open-friends');
     expect(statusLine(page.root).textContent).toBe(CHOOSE_FIRST);
     expect(statusLine(page.root).getAttribute('role')).toBe('alert');
@@ -337,6 +349,214 @@ describe('world settings: one call at a time', () => {
     expect(mounted.busy()).toBe(true);
     await settle();
     expect(mounted.busy()).toBe(false);
+  });
+});
+
+describe('world settings: back to the game', () => {
+  const POLL_MS = 500;
+  const playing = (): Promise<Hosted> => Promise.resolve(WORLD);
+
+  /** Whether the panel's one button back to the game is shown. */
+  function offered(root: HTMLElement): boolean {
+    expect(root.querySelectorAll('button[data-action="show-game"]')).toHaveLength(1);
+    return !action(root, 'show-game')!.hasAttribute('hidden');
+  }
+
+  /** An opening that waits for `release`. */
+  function pendingOpen() {
+    let release: (result: FriendsResult) => void = () => undefined;
+    const open = (): Promise<FriendsResult> =>
+      new Promise<FriendsResult>((resolve) => {
+        release = resolve;
+      });
+    return { open, release: (result: FriendsResult): void => release(result) };
+  }
+
+  it.each([
+    {
+      label: 'its world is played, closed to friends',
+      world: { ...WORLD, name: 'Renamed (test)' },
+      settings: UNCHOSEN,
+      expected: true,
+    },
+    {
+      label: 'its world is played, open to friends',
+      world: WORLD,
+      settings: OPENED,
+      expected: true,
+    },
+    { label: 'no world is played', world: null, settings: UNCHOSEN, expected: false },
+    {
+      label: 'another world of that name is played',
+      world: { ...WORLD, id: '00000000000000b2' },
+      settings: UNCHOSEN,
+      expected: false,
+    },
+  ])('the button is shown: $expected, when $label [rb-197.3]', async ({
+    world,
+    settings,
+    expected,
+  }) => {
+    const { root } = await shown({ settings, hosted: () => Promise.resolve(world) });
+    expect(offered(root)).toBe(expected);
+    expect(action(root, 'show-game')!.textContent).toBe('Back to the game');
+  });
+
+  it('the button is hidden until the shell first answers that this world is played [rb-197.3]', async () => {
+    let answer: (played: Hosted) => void = () => undefined;
+    const firstAnswer = new Promise<Hosted>((resolve) => {
+      answer = resolve;
+    });
+    const { root, hosted } = await shown({ hosted: () => firstAnswer });
+    expect(hosted).toHaveBeenCalled();
+    expect(offered(root)).toBe(false);
+    answer(WORLD);
+    await settle();
+    expect(offered(root)).toBe(true);
+  });
+
+  it.each([
+    { label: 'settings', settings: UNCHOSEN },
+    { label: 'invite', settings: OPENED },
+  ])('the button stands between the $label and the telemetry section [rb-197.3]', async ({
+    settings,
+  }) => {
+    const { root } = await shown({
+      settings,
+      hosted: playing,
+      telemetry: () => Promise.resolve({ ok: true, on: false }),
+    });
+    const parts = ['[data-friends-body]', '[data-action="show-game"]', 'section[data-telemetry]'];
+    const found = Array.from(root.querySelectorAll(parts.join(', ')));
+    expect(found.map((el) => parts.find((part) => el.matches(part)))).toEqual(parts);
+    expect(found[0].contains(found[1])).toBe(false);
+  });
+
+  const CALLS: { label: string; name: Action; options: MountOptions }[] = [
+    { label: 'answered', name: 'open-friends', options: { settings: PASSWORD_KEPT } },
+    {
+      label: 'refused',
+      name: 'open-friends',
+      options: { settings: PASSWORD_KEPT, open: () => refused('x') },
+    },
+    { label: 'rejected', name: 'open-friends', options: { settings: PASSWORD_KEPT, open: gone } },
+    { label: 'answered', name: 'close-friends', options: { settings: OPENED } },
+    {
+      label: 'refused',
+      name: 'close-friends',
+      options: { settings: OPENED, close: () => refused('x') },
+    },
+    { label: 'rejected', name: 'close-friends', options: { settings: OPENED, close: gone } },
+  ];
+  it.each(CALLS)('the button follows the world played after $name is $label [rb-197.3]', async ({
+    name,
+    options,
+  }) => {
+    // An opening may have started the world, and a closing may find it gone.
+    const before = name === 'open-friends' ? null : WORLD;
+    let now: Hosted = before;
+    const { root } = await shown({ ...options, hosted: () => Promise.resolve(now) });
+    expect(offered(root)).toBe(before !== null);
+    now = before === null ? WORLD : null;
+    await pressed(root, name);
+    expect(offered(root)).toBe(before === null);
+  });
+
+  it('the button appears within 500 ms of the world starting, while it still opens [rb-197.3]', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let now: Hosted = null;
+    const { open } = pendingOpen();
+    const { root } = await shown({
+      settings: PASSWORD_KEPT,
+      open,
+      hosted: () => Promise.resolve(now),
+    });
+    await pressed(root, 'open-friends');
+    // The first look finds no world yet.
+    vi.advanceTimersByTime(POLL_MS);
+    await settle();
+    expect(offered(root)).toBe(false);
+    now = WORLD;
+    vi.advanceTimersByTime(POLL_MS);
+    await settle();
+    expect(offered(root)).toBe(true);
+  });
+
+  it('the shell is asked every 500 ms while an opening is pending and not after it [rb-197.3]', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const opening = pendingOpen();
+    const { root, hosted } = await shown({ settings: PASSWORD_KEPT, open: opening.open });
+    await pressed(root, 'open-friends');
+    hosted.mockClear();
+    vi.advanceTimersByTime(POLL_MS - 1);
+    expect(hosted).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(hosted).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(POLL_MS);
+    expect(hosted).toHaveBeenCalledTimes(2);
+    opening.release({ ok: true, status: OPENED });
+    await settle();
+    expect(hosted, 'once it has opened').toHaveBeenCalledTimes(3);
+    vi.advanceTimersByTime(10 * POLL_MS);
+    expect(hosted, 'later').toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    { label: 'shown', first: WORLD },
+    { label: 'hidden', first: null },
+  ])('a $label button stays so when the shell does not say what is played [rb-197.3]', async ({
+    label,
+    first,
+  }) => {
+    let answers = true;
+    const { root, hosted } = await shown({
+      settings: PASSWORD_KEPT,
+      hosted: () => (answers ? Promise.resolve(first) : gone()),
+    });
+    answers = false;
+    hosted.mockClear();
+    await pressed(root, 'open-friends');
+    expect(hosted).toHaveBeenCalled();
+    expect(offered(root)).toBe(label === 'shown');
+  });
+
+  it('a press asks for the game alone, is no pending call and keeps the invite [rb-197.3]', async () => {
+    const page = await shown({
+      settings: OPENED,
+      hosted: playing,
+      showGame: () => new Promise<void>(() => undefined),
+    });
+    const others = [page.hosted, page.status, page.open, page.close, page.copyInvite];
+    for (const call of others) call.mockClear();
+    action(page.root, 'show-game')!.click();
+    expect(page.showGame.mock.calls).toStrictEqual([[]]);
+    expect(page.mounted.busy()).toBe(false);
+    await settle();
+    for (const call of others) expect(call).not.toHaveBeenCalled();
+    expect(invite(page.root)?.value).toBe(INVITE);
+  });
+
+  it('a press shows the game at once while an opening is pending [rb-197.3]', async () => {
+    const opening = pendingOpen();
+    const { root, mounted, showGame } = await shown({
+      settings: PASSWORD_KEPT,
+      hosted: playing,
+      open: opening.open,
+    });
+    await pressed(root, 'open-friends');
+    action(root, 'show-game')!.click();
+    expect(showGame).toHaveBeenCalledTimes(1);
+    await settle();
+    expect(mounted.busy()).toBe(true);
+    opening.release({ ok: true, status: OPENED });
+    await settle();
+    expect(invite(root)?.value).toBe(INVITE);
+  });
+
+  it('a press says so when the shell did not answer [rb-197.3]', async () => {
+    const { root } = await shown({ hosted: playing, showGame: gone });
+    await pressed(root, 'show-game');
+    expect(statusLine(root).textContent).toBe(SHELL_SILENT);
   });
 });
 

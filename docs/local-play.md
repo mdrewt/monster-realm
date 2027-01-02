@@ -1479,8 +1479,8 @@ hint (one run without the header: none arrived) or for a download the page start
 
 ### The Electron app's encrypted transport
 
-This is what is built, not a measurement: nothing here was timed or sized. A world is played alone
-until its host opens it to friends.
+This is what is built: nothing here was timed or sized, and the one measurement, of which window
+is in front, carries its date. A world is played alone until its host opens it to friends.
 
 **The world's certificate.** Each listed world has an EC P-256 key and a self-signed certificate
 over it, in `<world>/tls/key.pem` and `cert.pem` (`desktop/electron/src/worldCert.ts`). Both are
@@ -1510,6 +1510,21 @@ copies it, and closes the world to friends. A world is open to friends only besi
 closing it, or the game, stops the listener beyond loopback and closes every connection that came
 through it, while the host's own player keeps playing on loopback. A world started from its plain
 button listens on loopback alone. A world with no usable certificate is not opened and says why.
+
+**Which window is in front.** The game's window opens over the launcher. In a start from Big Picture
+mode both are full screen, so the game hides the launcher; there the main process brings the launcher
+to the front with the focus once the opening has settled, showing the invite, or the reason when the
+world started and could not be opened to friends. In any other start the order of the windows and the
+focus stay as they are. While its world is being played, open to friends or not, the panel has a
+button "Back to the game", which brings the game's window to the front and leaves the world as it is.
+A launcher whose page dies in a start from Big Picture mode gives way to the game. From the game a pad
+has no way back to the friends window; leaving the world ends the opening to friends.
+
+Measured on 2027-01-02 in the built app on Linux, under Xvfb with no window manager, by asking the
+main process, both pages and the X server: `BrowserWindow.focus()` raised either window over the other
+and gave it the focus, full screen or not, and the covered page was `hidden` and drew no frame;
+`moveTop()` alone did neither. Minimising had no effect there, so a minimised game window was not
+seen to come back. Not run: Big Picture mode itself, a Steam Deck, a window manager, Windows, macOS.
 
 **The rule.** `state.json` holds the host's choice as `access`. Every `set_world_access` call names
 the rule in force, and the calls for one world go one at a time (`worlds.ts` `inTurn`). The record

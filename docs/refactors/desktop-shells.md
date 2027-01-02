@@ -203,7 +203,7 @@ TypeScript, the vectors are the port's oracle.
 - **`bridge.ts`** declares the two page globals a shell sets and the types of their functions.
   The launcher's: `openWorld(entry, password)`; in the Electron app also `worlds` (`list`,
   `create`, `open`, `remove`, `telemetry`, and under `friends`: `hosted`, `status`, `open`,
-  `close`, `copyInvite`), `official` (`offered`, `open`), `overlayOpen()` and
+  `close`, `copyInvite`, `showGame`), `official` (`offered`, `open`), `overlayOpen()` and
   `showKeyboard(field)`. The game page's shell bridge: `openExternal(url)` and `saveFile(file)`; in
   the Electron app also `accountToken()`, `overlayOpen()`, `showKeyboard(field)` and, in a build
   that names an account service for worlds, `worldTicket()`. `overlayOpen()` is the one function a preload answers itself, from what the

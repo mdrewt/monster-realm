@@ -1,6 +1,9 @@
 // Window options and the contents/session hardening, against fakes that record what is registered.
 import { describe, expect, it, vi } from 'vitest';
 import {
+  bringForward,
+  type ForwardWindow,
+  fromBigPicture,
   gameWindowOptions,
   type HardenableContents,
   type HardenableSession,
@@ -215,6 +218,70 @@ describe('the window under Big Picture', () => {
   ])('%s leaves either window as it was', (_name, env) => {
     // `toStrictEqual`: an explicit `fullscreen: false` would take macOS's full-screen button away.
     for (const options of windows) expect(onScreen(options, env)).toStrictEqual(options);
+  });
+
+  it.each([
+    ['SteamTenfoot=1', { SteamTenfoot: '1' }, true],
+    ['SteamGamepadUI=1', { SteamGamepadUI: '1' }, true],
+    ['no Steam', {}, false],
+    ['a desktop library start', { SteamClientLaunch: '1', SteamEnv: '1' }, false],
+    ['the names with another value', { SteamTenfoot: '0', SteamGamepadUI: 'true' }, false],
+    ['a Steam Deck in its desktop mode', { SteamDeck: '1' }, false],
+  ])('a start with %s is told as one from Big Picture or not [rb-197.5]', (_name, env, expected) => {
+    expect(fromBigPicture(env)).toBe(expected);
+  });
+});
+
+describe('bringForward', () => {
+  /** A window that records what is done to it. A destroyed one throws, as Electron's does. */
+  function forwardWindow(state: {
+    readonly destroyed?: boolean;
+    readonly crashed?: boolean;
+    readonly minimized?: boolean;
+  }): { readonly win: ForwardWindow; readonly done: string[] } {
+    const done: string[] = [];
+    const alive = (): void => {
+      if (state.destroyed === true) throw new TypeError('Object has been destroyed');
+    };
+    const win: ForwardWindow = {
+      isDestroyed: () => state.destroyed === true,
+      get webContents() {
+        alive();
+        return { isCrashed: () => state.crashed === true };
+      },
+      isMinimized: () => {
+        alive();
+        return state.minimized === true;
+      },
+      restore: () => {
+        alive();
+        done.push('restore');
+      },
+      focus: () => {
+        alive();
+        done.push('focus');
+      },
+    };
+    return { win, done };
+  }
+
+  it.each([
+    { label: 'an open window', state: {}, expected: ['focus'] },
+    { label: 'a minimised window', state: { minimized: true }, expected: ['restore', 'focus'] },
+    {
+      label: 'a window whose page crashed',
+      state: { crashed: true, minimized: true },
+      expected: [],
+    },
+    { label: 'a destroyed window', state: { destroyed: true }, expected: [] },
+  ])('does $expected to $label [rb-197.1] [rb-197.3]', ({ state, expected }) => {
+    const { win, done } = forwardWindow(state);
+    bringForward(win);
+    expect(done).toEqual(expected);
+  });
+
+  it('does nothing when there is no window [rb-197.4]', () => {
+    expect(() => bringForward(undefined)).not.toThrow();
   });
 });
 
