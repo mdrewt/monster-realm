@@ -385,9 +385,9 @@ export function connect(opts: ConnectionOptions): Connection {
   // What the own `my_world_account` row said when `followAccountRow` last looked; `undefined` with no
   // such row, and on a connection that has not looked yet.
   let seenEntitled: boolean | undefined;
-  // Counts the joins sent and the turns to owned a batch brings (one found at a snapshot follows
-  // that snapshot's own join): a join refused after a later one reports nothing.
-  let joinSeq = 0;
+  // How often the account row has turned to owned under a raised gate: the refusal of a join sent
+  // before such a turn reports nothing.
+  let ownedTurns = 0;
   let identity = '';
   let hadSession = false; // distinguishes the first connect from a reconnect (survives rebuilds)
   // App-level reconnect policy: pure transitions live in
@@ -1033,7 +1033,7 @@ export function connect(opts: ConnectionOptions): Connection {
       lastRaised = { kind: 'sign-in-needed' };
       tellGate({ kind: 'entitled' });
       if (!joins) return;
-      joinSeq += 1;
+      ownedTurns += 1;
       if (store.player(identity) === undefined) attemptJoin(current, opts.onError);
     } catch (err) {
       console.error('[net] world gate handler threw', err);
@@ -1109,21 +1109,20 @@ export function connect(opts: ConnectionOptions): Connection {
    *  name the identity set, or with its own default. */
   function attemptJoin(conn: DbConnection, onError: ConnectionOptions['onError']): void {
     const gen = buildGen;
-    joinSeq += 1;
-    const seq = joinSeq;
+    const turns = ownedTurns;
     conn.reducers.joinGame({ name: '' }).catch((err) => {
       const msg = (err as Error)?.message ?? '';
       if (msg === ERR_OWNERSHIP_REQUIRED) {
         // The server admits only a player who owns the game. A refusal that settles after a newer
         // build was started reports nothing: that build's own join decides. Nor does one that
-        // settles after a later join, or after the account row turned to owned.
-        if (gen !== buildGen || seq !== joinSeq) return;
+        // settles after the account row turned to owned.
+        if (gen !== buildGen || turns !== ownedTurns) return;
         if (isWorld) {
           // A world entitles an identity by its account row alone. With no row the account was
           // never checked, which is not the same as not owning the game: the first visit needs
           // the account service. A world's refusal never turns `accountRequired` on: the world
-          // asks about a known account again by itself, so a later join or the account
-          // row's own change (`followAccountRow`) finds out.
+          // asks about a known account again by itself, so a later join or the account row's own
+          // change (`followAccountRow`) finds out.
           const raw = current === undefined ? undefined : rawConnectionOf.get(current);
           if (raw === undefined || ownEntitlement(raw) === undefined) {
             tellGate({ kind: 'unreachable' });
