@@ -4533,6 +4533,1171 @@ mod character_move {
             );
         }
     }
+
+    // ---------------------------------------------------------------------------------
+    // The account's handles under the service's other keys.
+    // ---------------------------------------------------------------------------------
+
+    /// An answer to a ticket may list, in its `others` member, the account's handles in this
+    /// world under the service's other keys. In [`moving_world`] the account's row is bob's,
+    /// under [`HANDLE_B`]; the answers below name [`HANDLE_B2`] and list [`HANDLE_B`].
+    mod other_handles {
+        use super::*;
+        use serde_json::json;
+
+        /// The account of [`HANDLE_B`] under the service's newer key.
+        const HANDLE_B2: &str = "k2.BbBbBb9876543210yx";
+        /// The account of [`HANDLE_B`] under a third key.
+        const HANDLE_B3: &str = "k3.BbBbBb5555555555zz";
+        /// The account of [`HANDLE_OWNER`] under the service's newer key.
+        const HANDLE_OWNER2: &str = "k2.OwNeR9876543210dcba";
+        /// The check time of a row [`hold`] seeds.
+        const SEEDED: i64 = T0 - 86_400_000;
+
+        // -----------------------------------------------------------------------------
+        // Answers, calls and observations.
+        // -----------------------------------------------------------------------------
+
+        /// The service's entitled answer to a ticket, whose `others` member is `others` and
+        /// which reports `address`, or none.
+        fn answer_with_others(
+            handle: &str,
+            name: &str,
+            address: Option<&str>,
+            others: serde_json::Value,
+        ) -> String {
+            json!({
+                "handle": handle,
+                "entitled": true,
+                "address": address,
+                "name": name,
+                "others": others,
+            })
+            .to_string()
+        }
+
+        /// The answer naming `handle` under the world's `spki:` name and listing `others`.
+        fn listing<'q>(handle: &str, others: &[&str]) -> HttpAnswer<'q> {
+            ok_answer(answer_with_others(
+                handle,
+                WORLD_NAME,
+                Some(ADDRESS),
+                json!(others),
+            ))
+        }
+
+        /// The answer naming [`HANDLE_B2`] and listing [`HANDLE_B`].
+        fn newer_answer<'q>() -> HttpAnswer<'q> {
+            listing(HANDLE_B2, &[HANDLE_B])
+        }
+
+        /// [`newer_answer`] under the world's `ip:` name, reporting no address: a name no
+        /// address confirms, which carries no move.
+        fn unconfirmed_answer<'q>() -> HttpAnswer<'q> {
+            ok_answer(answer_with_others(
+                HANDLE_B2,
+                IP_NAME,
+                None,
+                json!([HANDLE_B]),
+            ))
+        }
+
+        /// `who` checks [`ticket`] on the `test` build at `ms` with one stubbed answer.
+        fn check_in(
+            fx: &Fixture,
+            who: Identity,
+            ms: i64,
+            answer: HttpAnswer<'_>,
+        ) -> Result<bool, String> {
+            let mut http = HttpQueue::new();
+            http.push(answer);
+            check_as(fx, who, ms, &mut http, &test_profile(), &ticket())
+        }
+
+        /// The owner relays `who`'s ticket at [`NOW`] with one stubbed answer.
+        fn relay_in(fx: &Fixture, who: Identity, answer: HttpAnswer<'_>) -> Result<bool, String> {
+            let mut http = HttpQueue::new();
+            http.push(answer);
+            relay_as(fx, owner(), who, NOW, &mut http, &test_profile(), &ticket())
+        }
+
+        /// Runs `call` while a procedure waits for its answer. The test host refuses a second
+        /// procedure on the thread one runs on, so `call` gets a thread of its own; no
+        /// transaction is open during a wait.
+        fn meanwhile<T: Send>(call: impl FnOnce() -> T + Send) -> T {
+            std::thread::scope(|scope| scope.spawn(call).join())
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        }
+
+        fn row(
+            who: Identity,
+            handle: &str,
+            entitled: bool,
+            checked_at_ms: i64,
+            is_host: bool,
+        ) -> AccountView {
+            view(&account_row(who, handle, entitled, checked_at_ms, is_host))
+        }
+
+        /// The tables whose rows differ between two snapshots.
+        fn changed(before: &Snapshot, after: &Snapshot) -> Vec<&'static str> {
+            before
+                .iter()
+                .zip(after)
+                .filter(|(b, a)| b != a)
+                .map(|(b, _)| b.0)
+                .collect()
+        }
+
+        /// `who`'s check with `answer` is refused with `want`, and every registered table
+        /// keeps its rows with no write but the budget's charge and the answer's address.
+        fn assert_refused(
+            fx: &Fixture,
+            m: &MW<'_>,
+            who: Identity,
+            answer: HttpAnswer<'_>,
+            want: &str,
+            label: &str,
+        ) {
+            let before = snapshot(m);
+            fx.reset_writes();
+            let got = check_in(fx, who, NOW, answer);
+            assert_eq!(got, Err(want.to_string()), "{label}");
+            assert_eq!(snapshot(m), before, "{label}: every row stays");
+            assert_eq!(
+                written(fx, m),
+                Vec::<(&str, u32)>::new(),
+                "{label}: no write but the budget's and the address's"
+            );
+        }
+
+        /// [`moving_world`] with bob's row under `handle` in place of [`HANDLE_B`].
+        fn moving_world_under<'a>(fx: &'a Fixture, handle: &str) -> MW<'a> {
+            let m = moving_world(fx);
+            assert_eq!(m.c.accounts.remove(bob()), 1, "fixture: bob's row");
+            hold(&m, bob(), handle, true);
+            m
+        }
+
+        /// 255 handles of other accounts.
+        fn all_but_one() -> Vec<String> {
+            (0..255).map(|i| format!("k1.full{i:04}")).collect()
+        }
+
+        fn list_all(m: &MW<'_>, handles: &[String]) {
+            let refs: Vec<&str> = handles.iter().map(String::as_str).collect();
+            list(&m.c, &refs);
+        }
+
+        // -----------------------------------------------------------------------------
+        // Another identity's row under a listed handle.
+        // -----------------------------------------------------------------------------
+
+        /// A ticket answered under a handle no row holds, listing the handle another identity's
+        /// row holds, moves that identity's whole character to the caller: the account's one
+        /// row is the caller's under the answered handle with the answer's entitlement at the
+        /// check's time and its host mark kept, and the source holds none of the character, a
+        /// `world_move` row and no armed re-check. History and the bystander's rows stay.
+        ///
+        /// kills: the member ignored (a fresh row and no character); the row moved under its
+        /// listed handle; a second row left; the host mark dropped; the stored standing or time
+        /// kept.
+        #[test]
+        fn a_row_under_a_listed_handle_moves_with_the_whole_character_rb189_1() {
+            let fx = fixture();
+            let m = moving_world(&fx);
+            let history = history_rows(&m, bob());
+            let bystander = character_rows(&m, carol());
+            assert_eq!(check_in(&fx, alice(), NOW, newer_answer()), Ok(true));
+            assert_eq!(
+                accounts(&m.c),
+                vec![row(alice(), HANDLE_B2, true, NOW, true)],
+                "the account's one row"
+            );
+            assert_eq!(
+                character_rows(&m, alice()),
+                character_expected(alice()),
+                "every character row is under the caller, unchanged"
+            );
+            assert_holds_nothing(&m, bob(), "the source");
+            assert_eq!(moves(&m.c), vec![(bob().to_byte_array(), NOW)]);
+            assert_eq!(armed(&m), ids(&[carol()]), "the source's re-check goes");
+            assert_eq!(history_rows(&m, bob()), history, "history stays");
+            assert_eq!(
+                character_rows(&m, carol()),
+                bystander,
+                "the bystander's rows"
+            );
+        }
+
+        /// The owner's relay moves the row under a listed handle, and the character, to the
+        /// identity the ticket is relayed for.
+        ///
+        /// kills: the listed handles read only in a caller's own check; the move run for the
+        /// relay's caller.
+        #[test]
+        fn the_owners_relay_moves_the_row_under_a_listed_handle_rb189_1() {
+            let fx = fixture();
+            let m = moving_world(&fx);
+            assert_eq!(relay_in(&fx, alice(), newer_answer()), Ok(true));
+            assert_eq!(
+                accounts(&m.c),
+                vec![row(alice(), HANDLE_B2, true, NOW, true)]
+            );
+            assert_eq!(character_rows(&m, alice()), character_expected(alice()));
+            assert_holds_nothing(&m, bob(), "the source");
+            assert_holds_nothing(&m, owner(), "the relay's caller");
+            assert_eq!(moves(&m.c), vec![(bob().to_byte_array(), NOW)]);
+        }
+
+        /// With two handles listed and the row under the second, the character moves.
+        ///
+        /// kills: only the first listed handle looked up.
+        #[test]
+        fn a_row_under_the_second_listed_handle_moves_rb189_1() {
+            let fx = fixture();
+            let m = moving_world(&fx);
+            let answer = listing(HANDLE_B2, &[HANDLE_B3, HANDLE_B]);
+            assert_eq!(check_in(&fx, alice(), NOW, answer), Ok(true));
+            assert_eq!(
+                accounts(&m.c),
+                vec![row(alice(), HANDLE_B2, true, NOW, true)]
+            );
+            assert_eq!(character_rows(&m, alice()), character_expected(alice()));
+            assert_holds_nothing(&m, bob(), "the source");
+        }
+
+        /// Under `Allowlist`, a source whose listed handle is on the host's list is admitted,
+        /// so its admission row stays through the move; the list then holds the answered handle.
+        ///
+        /// kills: the row re-keyed and the list not, which withdraws the admission of a source
+        /// the rule was admitting.
+        #[test]
+        fn a_source_the_list_admits_by_its_listed_handle_keeps_its_admission_rb189_1() {
+            let fx = fixture();
+            let m = moving_world(&fx);
+            m.c.access.seed(&rule_row(WorldAccessRule::Allowlist));
+            list(&m.c, &[HANDLE_B]);
+            assert!(admitted(&fx, bob()), "fixture: admitted before the move");
+            let before = admission_of(&m, bob());
+            assert!(!before.is_empty(), "fixture: bob holds an admission row");
+            assert_eq!(relay_in(&fx, alice(), newer_answer()), Ok(true));
+            assert_eq!(character_rows(&m, alice()), character_expected(alice()));
+            assert_eq!(admission_of(&m, bob()), before, "the admission row stays");
+            assert_eq!(listed(&m.c), strings(&[HANDLE_B2]));
+        }
+
+        /// Under `Allowlist`, a source neither of whose handles is on the host's list is
+        /// refused before the move, and loses its admission row with it: it stays refused.
+        ///
+        /// kills: the stale admission row left, which admits the source once the account's row
+        /// is no longer its own; the answered handle listed by the move.
+        #[test]
+        fn a_source_the_list_refuses_loses_its_admission_rb189_1() {
+            let fx = fixture();
+            let m = moving_world(&fx);
+            m.c.access.seed(&rule_row(WorldAccessRule::Allowlist));
+            list(&m.c, &[HANDLE_A]);
+            assert!(!admission_of(&m, bob()).is_empty(), "fixture");
+            assert!(!admitted(&fx, bob()), "fixture: refused before the move");
+            assert_eq!(relay_in(&fx, alice(), newer_answer()), Ok(true));
+            assert_eq!(character_rows(&m, alice()), character_expected(alice()));
+            assert_eq!(
+                admission_of(&m, bob()),
+                Vec::<Vec<u8>>::new(),
+                "the admission row goes"
+            );
+            assert!(!admitted(&fx, bob()), "refused after the move");
+            assert_eq!(listed(&m.c), strings(&[HANDLE_A]));
+        }
+
+        /// After a move across keys, the first identity checks in again with the same answer:
+        /// the character is back under it whole, and the other identity holds the one
+        /// `world_move` row, stamped with the second check's time.
+        ///
+        /// kills: a move across keys that leaves the source a row, or a piece of a character,
+        /// that refuses it later.
+        #[test]
+        fn the_first_identity_gets_the_character_back_across_keys_rb189_1() {
+            let fx = fixture();
+            let m = moving_world(&fx);
+            assert_eq!(check_in(&fx, alice(), NOW, newer_answer()), Ok(true));
+            assert_eq!(
+                character_rows(&m, alice()),
+                character_expected(alice()),
+                "the first move"
+            );
+            assert_eq!(check_in(&fx, bob(), LATER, newer_answer()), Ok(true));
+            assert_eq!(character_rows(&m, bob()), character_expected(bob()));
+            assert_holds_nothing(&m, alice(), "the first move's caller");
+            assert_eq!(moves(&m.c), vec![(alice().to_byte_array(), LATER)]);
+            assert_eq!(
+                accounts(&m.c),
+                vec![row(bob(), HANDLE_B2, true, LATER, true)]
+            );
+        }
+
+        /// The row and the list entry are under the newer key's handle and the answer names the
+        /// older key's, as after a key change is undone: the character moves, and the row and
+        /// the entry are put under the answered handle.
+        ///
+        /// kills: a listed handle taken only when its key sorts before the answered one's.
+        #[test]
+        fn a_row_under_a_newer_keys_handle_goes_to_the_answered_older_one_rb189_1() {
+            let fx = fixture();
+            let m = moving_world_under(&fx, HANDLE_B2);
+            list(&m.c, &[HANDLE_A, HANDLE_B2]);
+            let answer = listing(HANDLE_B, &[HANDLE_B2]);
+            assert_eq!(check_in(&fx, alice(), NOW, answer), Ok(true));
+            assert_eq!(
+                accounts(&m.c),
+                vec![row(alice(), HANDLE_B, true, NOW, true)]
+            );
+            assert_eq!(listed(&m.c), strings(&[HANDLE_A, HANDLE_B]));
+            assert_eq!(character_rows(&m, alice()), character_expected(alice()));
+            assert_holds_nothing(&m, bob(), "the source");
+        }
+
+        // -----------------------------------------------------------------------------
+        // The redeemer's own row under a listed handle.
+        // -----------------------------------------------------------------------------
+
+        /// The identity whose own row is under a listed handle checks in: its row is under the
+        /// answered handle, the host mark kept, with the answer's standing at the check's time,
+        /// and no other table's rows change, the character's included.
+        ///
+        /// kills: the caller refused as holding another account; a second row; the host mark
+        /// dropped; the stored standing or time kept; the caller's own row sent down the move
+        /// path.
+        #[test]
+        fn the_callers_own_row_goes_under_the_answered_handle_rb189_2() {
+            let fx = fixture();
+            let m = moving_world(&fx);
+            let before = snapshot(&m);
+            assert_eq!(check_in(&fx, bob(), NOW, newer_answer()), Ok(true));
+            assert_eq!(accounts(&m.c), vec![row(bob(), HANDLE_B2, true, NOW, true)]);
+            assert_eq!(changed(&before, &snapshot(&m)), vec!["world_account"]);
+        }
+
+        /// That check deletes the caller's own `world_move` row, and a bystander's stays.
+        ///
+        /// kills: a re-keyed check-in that returns before the caller's record is erased.
+        #[test]
+        fn the_callers_own_world_move_row_goes_when_its_row_is_re_keyed_rb189_2() {
+            let fx = fixture();
+            let m = moving_world(&fx);
+            for (who, ms) in [(bob(), T0 - 1), (carol(), T0 - 2)] {
+                m.c.moves.seed(&WorldMove {
+                    identity: who,
+                    moved_at_ms: ms,
+                });
+            }
+            assert_eq!(check_in(&fx, bob(), NOW, newer_answer()), Ok(true));
+            assert_eq!(moves(&m.c), vec![(carol().to_byte_array(), T0 - 2)]);
+        }
+
+        /// Putting the caller's own row under the answered handle is no move, so nothing that
+        /// refuses a move refuses it: the `ip:` name no address confirms, a battle or a trade
+        /// in either role, and the character the caller owns in every case.
+        ///
+        /// kills: a name that cannot carry a move, a battle, a trade or the caller's own
+        /// character judged against the caller's own row.
+        #[test]
+        fn re_keying_the_callers_own_row_is_no_move_rb189_2() {
+            const UNCONFIRMED: &str = "an ip: name no address confirms";
+            for case in [
+                UNCONFIRMED,
+                "the source plays an ongoing battle",
+                "the source is an ongoing battle's opponent",
+                "the source opened a trade session",
+                "the source is a trade session's partner",
+            ] {
+                let fx = fixture();
+                let m = moving_world(&fx);
+                let answer = if case == UNCONFIRMED {
+                    unconfirmed_answer()
+                } else {
+                    twist(&m, case);
+                    newer_answer()
+                };
+                assert_eq!(check_in(&fx, bob(), NOW, answer), Ok(true), "{case}");
+                assert_eq!(
+                    accounts(&m.c),
+                    vec![row(bob(), HANDLE_B2, true, NOW, true)],
+                    "{case}"
+                );
+                assert_eq!(
+                    character_rows(&m, bob()),
+                    character_expected(bob()),
+                    "{case}: the character stays"
+                );
+            }
+        }
+
+        /// A re-check asks about the listed handle, and while it waits the redeem puts the row
+        /// under the answered one: the re-check's answer is not stored on the row.
+        ///
+        /// kills: a re-check's answer stored on the identity's row whatever handle it holds.
+        #[test]
+        fn a_recheck_answered_after_the_re_key_is_dropped_rb189_2() {
+            let fx = fixture();
+            let m = moving_world(&fx);
+            let mut http = HttpQueue::new();
+            http.push(
+                ok_answer(handle_answer(HANDLE_B2, false)).while_waiting(|| {
+                    let got = meanwhile(|| check_in(&fx, bob(), NOW - 1_000, newer_answer()));
+                    assert_eq!(got, Ok(true), "the redeem during the wait");
+                }),
+            );
+            let got = recheck_as(
+                &fx,
+                Caller::Database,
+                NOW,
+                &mut http,
+                &test_profile(),
+                recheck_of(bob(), 1),
+            );
+            assert_eq!(got, Ok(()));
+            assert_eq!(
+                body_of(&http.requests()[0])["handle"],
+                HANDLE_B,
+                "fixture: asked under the listed handle"
+            );
+            assert_eq!(
+                accounts(&m.c),
+                vec![row(bob(), HANDLE_B2, true, NOW - 1_000, true)],
+                "the redeem's row stays as it is"
+            );
+        }
+
+        /// The host's own check asks about the listed handle, and while it waits the redeem
+        /// puts the row under the answered one: the check's answer is not stored on the row, and
+        /// its schedule row stands with no success.
+        ///
+        /// kills: the answer stored on the marked row whatever handle it holds; a success
+        /// stamped for an answer that was not stored.
+        #[test]
+        fn a_host_check_answered_after_the_re_key_is_dropped_and_not_stamped_rb189_2() {
+            let fx = fixture();
+            let m = moving_world(&fx);
+            let schedule = fx
+                .table_keyed::<HostCheckSchedule, u64>("host_check_schedule", "scheduled_id", |r| {
+                    r.scheduled_id
+                })
+                .unique()
+                .writable()
+                .scannable()
+                .auto_inc(|r| r.scheduled_id, |r, v| r.scheduled_id = v);
+            let fired = || HostCheckSchedule {
+                scheduled_id: 100,
+                scheduled_at: ScheduleAt::Interval(TimeDuration::from_micros(3_600_000_000)),
+                last_success_ms: None,
+            };
+            schedule.seed(&fired());
+            let mut http = HttpQueue::new();
+            http.push(
+                ok_answer(handle_answer(HANDLE_B2, false)).while_waiting(|| {
+                    let got = meanwhile(|| check_in(&fx, bob(), NOW - 1_000, newer_answer()));
+                    assert_eq!(got, Ok(true), "the redeem during the wait");
+                }),
+            );
+            let got = fx.run_procedure(Caller::Database, at(NOW), &mut http, |ctx| {
+                host_account_check_under(ctx, &test_profile(), fired())
+            });
+            assert_eq!(got, Ok(()));
+            assert_eq!(
+                body_of(&http.requests()[0])["handle"],
+                HANDLE_B,
+                "fixture: asked under the listed handle"
+            );
+            assert_eq!(
+                accounts(&m.c),
+                vec![row(bob(), HANDLE_B2, true, NOW - 1_000, true)],
+                "the redeem's row stays as it is"
+            );
+            let stored: Vec<(u64, Option<i64>)> = schedule
+                .rows()
+                .iter()
+                .map(|r| (r.scheduled_id, r.last_success_ms))
+                .collect();
+            assert_eq!(stored, vec![(100, None)], "no success is stamped");
+        }
+
+        /// A re-check puts the caller's row, and its list entry, under the newer handle while
+        /// the redeem waits: the redeem finds the row under the answered handle and updates it.
+        ///
+        /// kills: the row under a listed handle looked up before the wait; a second row under
+        /// the answered handle.
+        #[test]
+        fn a_recheck_that_re_keys_the_row_during_the_redeems_wait_leaves_one_row_rb189_2() {
+            let fx = fixture();
+            let m = moving_world(&fx);
+            list(&m.c, &[HANDLE_A, HANDLE_B]);
+            let answer = newer_answer().while_waiting(|| {
+                let got = meanwhile(|| {
+                    let mut http = HttpQueue::new();
+                    http.push(ok_answer(handle_answer(HANDLE_B2, false)));
+                    recheck_as(
+                        &fx,
+                        Caller::Database,
+                        NOW - 1_000,
+                        &mut http,
+                        &test_profile(),
+                        recheck_of(bob(), 1),
+                    )
+                });
+                assert_eq!(got, Ok(()), "the re-check during the wait");
+                assert_eq!(
+                    accounts(&m.c),
+                    vec![row(bob(), HANDLE_B2, false, NOW - 1_000, true)],
+                    "fixture: the re-check re-keyed the row"
+                );
+            });
+            assert_eq!(check_in(&fx, bob(), NOW, answer), Ok(true));
+            assert_eq!(accounts(&m.c), vec![row(bob(), HANDLE_B2, true, NOW, true)]);
+            assert_eq!(listed(&m.c), strings(&[HANDLE_A, HANDLE_B2]));
+        }
+
+        // -----------------------------------------------------------------------------
+        // The host's list.
+        // -----------------------------------------------------------------------------
+
+        /// A listed handle on the host's list is replaced by the answered one under each rule,
+        /// with the caller's row under the listed handle and with no row at all; another
+        /// account's entry stays. Under `Allowlist` a caller with no row comes in through the
+        /// owner's relay.
+        ///
+        /// kills: the list replaced only for an account that has a row, or only under
+        /// `Allowlist`; the answered handle added and the listed one left.
+        #[test]
+        fn a_listed_handle_on_the_hosts_list_is_replaced_by_the_answered_one_rb189_3() {
+            for rule in [
+                WorldAccessRule::Open,
+                WorldAccessRule::Password,
+                WorldAccessRule::Allowlist,
+            ] {
+                for has_row in [true, false] {
+                    let label = format!("{rule:?}, has a row: {has_row}");
+                    let fx = fixture();
+                    let m = move_world(&fx);
+                    m.c.access.seed(&rule_row(rule));
+                    if rule == WorldAccessRule::Password {
+                        m.c.admission.seed(&admission_row(alice()));
+                    }
+                    if has_row {
+                        hold(&m, alice(), HANDLE_B, false);
+                    }
+                    list(&m.c, &[HANDLE_A, HANDLE_B]);
+                    let got = if rule == WorldAccessRule::Allowlist && !has_row {
+                        relay_in(&fx, alice(), newer_answer())
+                    } else {
+                        check_in(&fx, alice(), NOW, newer_answer())
+                    };
+                    assert_eq!(got, Ok(true), "{label}");
+                    assert_eq!(listed(&m.c), strings(&[HANDLE_A, HANDLE_B2]), "{label}");
+                    assert_eq!(
+                        accounts(&m.c),
+                        vec![row(alice(), HANDLE_B2, true, NOW, false)],
+                        "{label}"
+                    );
+                }
+            }
+        }
+
+        /// Under `Allowlist`, a full list of 256 that holds the listed handle accepts the check
+        /// and holds 256 afterwards, the answered handle in the listed one's place: for a
+        /// player, for the owner with its own row, and for the owner with none.
+        ///
+        /// kills: the owner's handle added before the listed one is replaced, which refuses the
+        /// owner on a full list; the list grown past 256; another entry dropped to make room.
+        #[test]
+        fn a_full_list_holding_the_listed_handle_takes_the_answered_one_rb189_3() {
+            for (who, held, answered, has_row) in [
+                (alice(), HANDLE_B, HANDLE_B2, true),
+                (owner(), HANDLE_OWNER, HANDLE_OWNER2, true),
+                (owner(), HANDLE_OWNER, HANDLE_OWNER2, false),
+            ] {
+                let label = format!("{held}, has a row: {has_row}");
+                let fx = fixture();
+                let m = move_world(&fx);
+                m.c.access.seed(&rule_row(WorldAccessRule::Allowlist));
+                if has_row {
+                    hold(&m, who, held, false);
+                }
+                let others = all_but_one();
+                list_all(&m, &others);
+                list(&m.c, &[held]);
+                assert_eq!(listed(&m.c).len(), 256, "fixture: {label}: a full list");
+                let got = check_in(&fx, who, NOW, listing(answered, &[held]));
+                assert_eq!(got, Ok(true), "{label}");
+                let mut want = others;
+                want.push(answered.to_string());
+                assert_eq!(listed(&m.c), sorted(want), "{label}");
+                assert_eq!(
+                    accounts(&m.c),
+                    vec![row(who, answered, true, NOW, false)],
+                    "{label}"
+                );
+            }
+        }
+
+        /// With the listed and the answered handle both on the host's list, the listed one goes
+        /// and the answered one is there once.
+        ///
+        /// kills: a second entry for the answered handle; the listed one left because the
+        /// answered one is there.
+        #[test]
+        fn a_listed_handle_goes_when_the_answered_one_is_on_the_list_too_rb189_3() {
+            for has_row in [true, false] {
+                let fx = fixture();
+                let m = move_world(&fx);
+                if has_row {
+                    hold(&m, alice(), HANDLE_B, false);
+                }
+                list(&m.c, &[HANDLE_A, HANDLE_B, HANDLE_B2]);
+                let got = check_in(&fx, alice(), NOW, newer_answer());
+                assert_eq!(got, Ok(true), "has a row: {has_row}");
+                assert_eq!(
+                    listed(&m.c),
+                    strings(&[HANDLE_A, HANDLE_B2]),
+                    "has a row: {has_row}"
+                );
+            }
+        }
+
+        /// With no listed handle on the host's list, `world_allowlist` is not written, for a
+        /// player under each rule and for the owner outside `Allowlist`, with a row under the
+        /// listed handle and with none, whether or not the list holds the answered handle.
+        ///
+        /// kills: the answered handle listed for every account whose row is re-keyed; the
+        /// answered handle's own entry deleted and written again.
+        #[test]
+        fn a_list_without_a_listed_handle_is_not_written_rb189_3() {
+            for (rule, who) in [
+                (WorldAccessRule::Open, alice()),
+                (WorldAccessRule::Password, alice()),
+                (WorldAccessRule::Allowlist, alice()),
+                (WorldAccessRule::Open, owner()),
+                (WorldAccessRule::Password, owner()),
+            ] {
+                for has_row in [true, false] {
+                    for on_list in [HANDLE_A, HANDLE_B2] {
+                        let label = format!(
+                            "{rule:?}, the owner: {}, has a row: {has_row}, lists {on_list}",
+                            who == owner()
+                        );
+                        let fx = fixture();
+                        let m = move_world(&fx);
+                        m.c.access.seed(&rule_row(rule));
+                        if has_row {
+                            hold(&m, who, HANDLE_B, false);
+                        }
+                        list(&m.c, &[on_list]);
+                        fx.reset_writes();
+                        let got = if who == owner() {
+                            check_in(&fx, who, NOW, newer_answer())
+                        } else {
+                            relay_in(&fx, who, newer_answer())
+                        };
+                        assert_eq!(got, Ok(true), "{label}");
+                        assert_eq!(
+                            accounts(&m.c),
+                            vec![row(who, HANDLE_B2, true, NOW, false)],
+                            "{label}"
+                        );
+                        assert_eq!(listed(&m.c), strings(&[on_list]), "{label}");
+                        assert_eq!(fx.writes_to("world_allowlist"), 0, "{label}: no write");
+                    }
+                }
+            }
+        }
+
+        // -----------------------------------------------------------------------------
+        // The refusals of a move from a row under a listed handle.
+        // -----------------------------------------------------------------------------
+
+        /// [`moving_world`] with [`HANDLE_B`] on the host's list, so an entry put in its place
+        /// before a refusal shows.
+        fn listed_world(fx: &Fixture) -> MW<'_> {
+            let m = moving_world(fx);
+            list(&m.c, &[HANDLE_B]);
+            m
+        }
+
+        /// A name that carries no move refuses with [`REJECT_HANDLE_HELD`] and changes nothing,
+        /// also when the caller holds another account's row, which is judged after it.
+        ///
+        /// kills: a row under a listed handle moved without judging the name; the re-keyed row
+        /// or list entry left by the refusal; the caller's own row judged first.
+        #[test]
+        fn a_name_that_carries_no_move_is_refused_and_changes_nothing_rb189_4() {
+            for other_row in [false, true] {
+                let fx = fixture();
+                let m = listed_world(&fx);
+                if other_row {
+                    twist(&m, "the caller holds another handle and owns a monster");
+                }
+                let label = format!("the caller holds another row: {other_row}");
+                assert_refused(
+                    &fx,
+                    &m,
+                    alice(),
+                    unconfirmed_answer(),
+                    REJECT_HANDLE_HELD,
+                    &label,
+                );
+                assert_eq!(
+                    egress(&m.c),
+                    Vec::<(u8, String, i64)>::new(),
+                    "{label}: the answer reports no address"
+                );
+            }
+        }
+
+        /// Each state that refuses a one-key move refuses this one with the same reason, and
+        /// every registered table keeps its rows.
+        ///
+        /// kills: a guard judged on the caller or the source alone, in one role, or after the
+        /// character moved; `owns_character` judged after the battle; the re-keyed row or list
+        /// entry left by the refusal.
+        #[test]
+        fn each_refusal_of_a_move_gives_the_one_key_reason_and_changes_nothing_rb189_4() {
+            for (case, want) in [
+                (
+                    "the caller holds another handle and owns a monster",
+                    REJECT_IDENTITY_HOLDS_ANOTHER,
+                ),
+                (
+                    "the caller has only a player row",
+                    REJECT_CALLER_OWNS_CHARACTER,
+                ),
+                ("the caller has only a handle", REJECT_CALLER_OWNS_CHARACTER),
+                (
+                    "the caller has a player row and plays an ongoing battle",
+                    REJECT_CALLER_OWNS_CHARACTER,
+                ),
+                ("the source plays an ongoing battle", REJECT_MOVE_NOT_NOW),
+                (
+                    "the source is an ongoing battle's opponent",
+                    REJECT_MOVE_NOT_NOW,
+                ),
+                ("the caller plays an ongoing battle", REJECT_MOVE_NOT_NOW),
+                (
+                    "the caller is an ongoing battle's opponent",
+                    REJECT_MOVE_NOT_NOW,
+                ),
+                ("the source opened a trade session", REJECT_MOVE_NOT_NOW),
+                (
+                    "the source is a trade session's partner",
+                    REJECT_MOVE_NOT_NOW,
+                ),
+                ("the caller opened a trade session", REJECT_MOVE_NOT_NOW),
+                (
+                    "the caller is a trade session's partner",
+                    REJECT_MOVE_NOT_NOW,
+                ),
+                (
+                    "the source's account is pending deletion",
+                    REJECT_MOVE_NOT_NOW,
+                ),
+            ] {
+                let fx = fixture();
+                let m = listed_world(&fx);
+                twist(&m, case);
+                assert_refused(&fx, &m, alice(), newer_answer(), want, case);
+                assert_answer_address_stored(&m, case);
+            }
+        }
+
+        /// A source whose second monster has lost its `monster_pub` twin cannot be moved: the
+        /// check is refused, and the row, the list entry and the first monster stay.
+        ///
+        /// kills: the move's error swallowed; the row re-keyed in a transaction of its own,
+        /// which the failed move does not undo.
+        #[test]
+        fn a_move_that_fails_from_a_listed_handle_changes_nothing_rb189_4() {
+            let fx = fixture();
+            let m = listed_world(&fx);
+            assert_eq!(
+                m.monster_pub.remove(SRC_MONSTERS[1]),
+                1,
+                "fixture: the second monster's twin goes"
+            );
+            let label = "a move that fails";
+            assert_refused(&fx, &m, alice(), newer_answer(), REJECT_MOVE_FAILED, label);
+            assert_answer_address_stored(&m, label);
+        }
+
+        /// The owner under `Allowlist` takes the account's row from another identity while a
+        /// full list holds neither of the account's handles: refused with the list's reason,
+        /// and nothing changes.
+        ///
+        /// kills: the list bound skipped for an account known by a listed handle; the row
+        /// re-keyed or the character moved before the list refuses.
+        #[test]
+        fn the_owners_move_onto_a_full_list_holding_neither_handle_is_refused_rb189_4() {
+            let fx = fixture();
+            let m = moving_world(&fx);
+            m.c.access.seed(&rule_row(WorldAccessRule::Allowlist));
+            list_all(&m, &all_but_one());
+            list(&m.c, &[HANDLE_A]);
+            assert_eq!(listed(&m.c).len(), 256, "fixture: a full list");
+            let label = "a full list";
+            assert_refused(
+                &fx,
+                &m,
+                owner(),
+                newer_answer(),
+                REJECT_TOO_MANY_ALLOWLIST_ACCOUNTS,
+                label,
+            );
+            assert_answer_address_stored(&m, label);
+        }
+
+        // -----------------------------------------------------------------------------
+        // Nothing listed, and nothing the world knows.
+        // -----------------------------------------------------------------------------
+
+        /// An answer with no `others` member and one with an empty list store the same rows with
+        /// the same writes, through a fresh row, an update of the caller's own row and a move.
+        ///
+        /// kills: the member required; an empty list read as an unusable answer; a write made
+        /// for an empty list.
+        #[test]
+        fn an_absent_member_and_an_empty_list_store_the_same_rb189_4() {
+            let bobs = || row(bob(), HANDLE_B, false, SEEDED, true);
+            for (outcome, who, handle, want) in [
+                (
+                    "a fresh row",
+                    alice(),
+                    HANDLE_A,
+                    vec![row(alice(), HANDLE_A, true, NOW, false), bobs()],
+                ),
+                (
+                    "the caller's own row",
+                    bob(),
+                    HANDLE_B,
+                    vec![row(bob(), HANDLE_B, true, NOW, true)],
+                ),
+                (
+                    "a move",
+                    alice(),
+                    HANDLE_B,
+                    vec![row(alice(), HANDLE_B, true, NOW, true)],
+                ),
+            ] {
+                let mut runs = Vec::new();
+                for body in [
+                    ticket_answer(handle, true, WORLD_NAME),
+                    answer_with_others(handle, WORLD_NAME, Some(ADDRESS), json!([])),
+                ] {
+                    let fx = fixture();
+                    let m = moving_world(&fx);
+                    list(&m.c, &[HANDLE_A, HANDLE_B]);
+                    fx.reset_writes();
+                    let got = check_in(&fx, who, NOW, ok_answer(body));
+                    assert_eq!(got, Ok(true), "{outcome}");
+                    assert_eq!(accounts(&m.c), sorted(want.clone()), "{outcome}");
+                    runs.push((snapshot(&m), written(&fx, &m), budget(&m.c), egress(&m.c)));
+                }
+                assert_eq!(runs[0], runs[1], "{outcome}: absent and empty agree");
+            }
+        }
+
+        /// Holds on a module that does not read the member: an answer listing handles that no
+        /// row and no list entry holds stores a fresh row under the answered handle for a caller
+        /// with no row, and another account's row and list entry stay.
+        ///
+        /// kills: a listed handle stored as a row or a list entry of its own; an answer refused
+        /// because the world knows none of its handles.
+        #[test]
+        fn listed_handles_the_world_does_not_know_leave_a_fresh_row_rb189_4() {
+            let fx = fixture();
+            let m = move_world(&fx);
+            hold(&m, bob(), HANDLE_B, false);
+            list(&m.c, &[HANDLE_B]);
+            fx.reset_writes();
+            let answer = listing(HANDLE_A2, &[HANDLE_A, HANDLE_B3]);
+            assert_eq!(check_in(&fx, alice(), NOW, answer), Ok(true));
+            assert_eq!(
+                accounts(&m.c),
+                sorted(vec![
+                    row(bob(), HANDLE_B, false, SEEDED, false),
+                    row(alice(), HANDLE_A2, true, NOW, false),
+                ])
+            );
+            assert_eq!(listed(&m.c), strings(&[HANDLE_B]));
+            assert_eq!(fx.writes_to("world_allowlist"), 0, "no list write");
+        }
+
+        // -----------------------------------------------------------------------------
+        // An account already split across rows.
+        // -----------------------------------------------------------------------------
+
+        /// The caller holds the answered handle and another identity a listed one: the caller's
+        /// row is updated and nothing else changes.
+        ///
+        /// kills: the other identity's row merged, moved or deleted; the entry it is admitted by
+        /// replaced.
+        #[test]
+        fn a_split_account_whose_answered_row_is_the_callers_updates_that_row_rb189_4() {
+            let fx = fixture();
+            let m = listed_world(&fx);
+            m.c.accounts
+                .seed(&account_row(alice(), HANDLE_B2, false, T0 - 1_000, false));
+            let before = snapshot(&m);
+            fx.reset_writes();
+            assert_eq!(check_in(&fx, alice(), NOW, newer_answer()), Ok(true));
+            assert_eq!(
+                accounts(&m.c),
+                sorted(vec![
+                    row(bob(), HANDLE_B, false, SEEDED, true),
+                    row(alice(), HANDLE_B2, true, NOW, false),
+                ])
+            );
+            assert_eq!(changed(&before, &snapshot(&m)), vec!["world_account"]);
+            assert_eq!(fx.writes_to("world_allowlist"), 0, "no list write");
+        }
+
+        /// One identity holds the answered handle and a second a listed one: a third identity's
+        /// ticket moves the character of the answered handle's holder, and the listed handle's
+        /// row and list entry stay.
+        ///
+        /// kills: the character of the listed handle's holder moved; the row under the listed
+        /// handle re-keyed onto a handle already held; its list entry replaced.
+        #[test]
+        fn a_split_account_whose_answered_row_is_anothers_moves_from_that_row_rb189_4() {
+            let fx = fixture();
+            let m = moving_world_under(&fx, HANDLE_B2);
+            hold(&m, carol(), HANDLE_B, false);
+            list(&m.c, &[HANDLE_B]);
+            let bystander = character_rows(&m, carol());
+            fx.reset_writes();
+            assert_eq!(check_in(&fx, alice(), NOW, newer_answer()), Ok(true));
+            assert_eq!(
+                accounts(&m.c),
+                sorted(vec![
+                    row(carol(), HANDLE_B, false, SEEDED, false),
+                    row(alice(), HANDLE_B2, true, NOW, true),
+                ])
+            );
+            assert_eq!(character_rows(&m, alice()), character_expected(alice()));
+            assert_eq!(character_rows(&m, carol()), bystander);
+            assert_eq!(moves(&m.c), vec![(bob().to_byte_array(), NOW)]);
+            assert_eq!(listed(&m.c), strings(&[HANDLE_B]));
+            assert_eq!(fx.writes_to("world_allowlist"), 0, "no list write");
+        }
+
+        /// The caller holds a listed handle and another identity the answered one: refused as
+        /// holding another account, and nothing changes.
+        ///
+        /// kills: the caller's row dropped in favour of the other identity's; the two rows
+        /// joined.
+        #[test]
+        fn a_split_account_whose_listed_row_is_the_callers_is_refused_rb189_4() {
+            let fx = fixture();
+            let m = listed_world(&fx);
+            hold(&m, alice(), HANDLE_B2, false);
+            assert_refused(
+                &fx,
+                &m,
+                bob(),
+                newer_answer(),
+                REJECT_IDENTITY_HOLDS_ANOTHER,
+                "the caller's row is under the listed handle",
+            );
+        }
+
+        /// Two identities each hold a row under a listed handle and none holds the answered one:
+        /// a caller with no row gets a fresh row, and the two rows, the character and the list
+        /// entries stay.
+        ///
+        /// kills: the first listed row found re-keyed or moved; the list entries of a split
+        /// account folded into one.
+        #[test]
+        fn rows_under_two_listed_handles_leave_a_new_caller_a_fresh_row_rb189_4() {
+            let fx = fixture();
+            let m = moving_world(&fx);
+            hold(&m, carol(), HANDLE_B3, false);
+            list(&m.c, &[HANDLE_B, HANDLE_B3]);
+            let before = snapshot(&m);
+            fx.reset_writes();
+            let answer = listing(HANDLE_B2, &[HANDLE_B, HANDLE_B3]);
+            assert_eq!(check_in(&fx, alice(), NOW, answer), Ok(true));
+            assert_eq!(
+                accounts(&m.c),
+                sorted(vec![
+                    row(bob(), HANDLE_B, false, SEEDED, true),
+                    row(carol(), HANDLE_B3, false, SEEDED, false),
+                    row(alice(), HANDLE_B2, true, NOW, false),
+                ])
+            );
+            assert_eq!(changed(&before, &snapshot(&m)), vec!["world_account"]);
+            assert_eq!(fx.writes_to("world_allowlist"), 0, "no list write");
+        }
+
+        /// Two identities each hold a row under a listed handle and one of them is the caller:
+        /// refused as holding another account, and nothing changes, whichever of the two handles
+        /// is listed first.
+        ///
+        /// kills: the caller's row re-keyed beside the other identity's, by a count that stops
+        /// at the first row found or leaves out the caller's own.
+        #[test]
+        fn rows_under_two_listed_handles_refuse_the_holder_of_one_rb189_4() {
+            for others in [[HANDLE_B, HANDLE_B3], [HANDLE_B3, HANDLE_B]] {
+                let fx = fixture();
+                let m = moving_world(&fx);
+                hold(&m, carol(), HANDLE_B3, false);
+                list(&m.c, &[HANDLE_B, HANDLE_B3]);
+                assert_refused(
+                    &fx,
+                    &m,
+                    bob(),
+                    listing(HANDLE_B2, &others),
+                    REJECT_IDENTITY_HOLDS_ANOTHER,
+                    &format!("{others:?}"),
+                );
+            }
+        }
+
+        // -----------------------------------------------------------------------------
+        // What a listed handle is.
+        // -----------------------------------------------------------------------------
+
+        /// An answer whose `others` is not an array of handles cannot be read: each is refused
+        /// with [`REJECT_CHECK_UNANSWERED`], no row changes, and the address it reports is not
+        /// stored. The bad entry stands after a good one and before it.
+        ///
+        /// kills: a bad entry skipped and the rest used; only the first entry judged; a listed
+        /// handle not judged as 1 to 1024 visible ASCII characters; `null` read as an empty
+        /// list; the address stored before the handles are judged.
+        #[test]
+        fn an_answer_with_a_bad_listed_handle_is_unanswered_and_stores_nothing_rb189_4() {
+            let over_long = format!("k1.{}", "a".repeat(1022));
+            assert_eq!(over_long.len(), 1025, "fixture");
+            let non_ascii = format!("k1.{}", char::from_u32(0xE9).expect("a letter"));
+            let delete = format!("k1.{}", char::from(0x7F_u8));
+            let mut cases = vec![
+                ("null", json!(null)),
+                ("a string", json!(HANDLE_B)),
+                ("a number in the array", json!([HANDLE_B, 7])),
+            ];
+            for (label, bad) in [
+                ("an empty entry", ""),
+                ("a 1025-byte entry", over_long.as_str()),
+                ("an entry with a space", "k1.Ab Cd"),
+                ("a non-ASCII entry", non_ascii.as_str()),
+                ("an entry with byte 0x7F", delete.as_str()),
+            ] {
+                cases.push((label, json!([HANDLE_B, bad])));
+                cases.push((label, json!([bad, HANDLE_B])));
+            }
+            for (label, others) in cases {
+                let fx = fixture();
+                let m = listed_world(&fx);
+                let body = answer_with_others(HANDLE_B2, WORLD_NAME, Some(ADDRESS), others);
+                assert_refused(
+                    &fx,
+                    &m,
+                    alice(),
+                    ok_answer(body),
+                    REJECT_CHECK_UNANSWERED,
+                    label,
+                );
+                assert_eq!(
+                    egress(&m.c),
+                    Vec::<(u8, String, i64)>::new(),
+                    "{label}: no address"
+                );
+                assert_eq!(budget(&m.c), vec![(0, T0, 1)], "{label}: the charge stays");
+            }
+        }
+
+        /// A listed handle of exactly 1024 visible ASCII characters is read: the row it holds
+        /// goes to the caller under the answered handle.
+        ///
+        /// kills: a bound below 1024 on a listed handle.
+        #[test]
+        fn a_1024_byte_listed_handle_is_read_rb189_4() {
+            let fx = fixture();
+            let m = move_world(&fx);
+            let longest = format!("k1.{}", "a".repeat(1021));
+            assert_eq!(longest.len(), 1024, "fixture");
+            hold(&m, bob(), &longest, false);
+            let answer = listing(HANDLE_B2, &[&longest]);
+            assert_eq!(check_in(&fx, alice(), NOW, answer), Ok(true));
+            assert_eq!(
+                accounts(&m.c),
+                vec![row(alice(), HANDLE_B2, true, NOW, false)]
+            );
+        }
+
+        /// A listed handle repeated, or listed beside the answered one, counts once: the
+        /// account has one row, which moves, and its list entry is replaced.
+        ///
+        /// kills: a repeated entry counted as a second row, which reads the account as split.
+        #[test]
+        fn a_repeated_listed_handle_counts_once_rb189_4() {
+            for others in [
+                vec![HANDLE_B, HANDLE_B],
+                vec![HANDLE_B2, HANDLE_B],
+                vec![HANDLE_B, HANDLE_B2, HANDLE_B],
+            ] {
+                let fx = fixture();
+                let m = moving_world(&fx);
+                list(&m.c, &[HANDLE_A, HANDLE_B]);
+                let got = check_in(&fx, alice(), NOW, listing(HANDLE_B2, &others));
+                assert_eq!(got, Ok(true), "{others:?}");
+                assert_eq!(
+                    accounts(&m.c),
+                    vec![row(alice(), HANDLE_B2, true, NOW, true)],
+                    "{others:?}"
+                );
+                assert_eq!(
+                    character_rows(&m, alice()),
+                    character_expected(alice()),
+                    "{others:?}"
+                );
+                assert_eq!(listed(&m.c), strings(&[HANDLE_A, HANDLE_B2]), "{others:?}");
+            }
+        }
+
+        /// The account's one row is under the answered handle, which the answer lists too: the
+        /// row is counted once, so the account is not split and the other listed handle's entry
+        /// on the host's list is replaced.
+        ///
+        /// kills: the answered handle's row counted again through its listing.
+        #[test]
+        fn the_answered_handle_listed_too_is_not_a_second_row_rb189_4() {
+            let fx = fixture();
+            let m = moving_world_under(&fx, HANDLE_B2);
+            list(&m.c, &[HANDLE_A, HANDLE_B]);
+            let answer = listing(HANDLE_B2, &[HANDLE_B2, HANDLE_B]);
+            assert_eq!(check_in(&fx, bob(), NOW, answer), Ok(true));
+            assert_eq!(accounts(&m.c), vec![row(bob(), HANDLE_B2, true, NOW, true)]);
+            assert_eq!(listed(&m.c), strings(&[HANDLE_A, HANDLE_B2]));
+        }
+
+        /// An answer that lists the answered handle alone lists nothing: the character moves as
+        /// under one key, and that handle's entry on the host's list is not written.
+        ///
+        /// kills: the answered handle's own entry deleted, or deleted and written again.
+        #[test]
+        fn the_answered_handle_listed_alone_lists_nothing_rb189_4() {
+            let fx = fixture();
+            let m = listed_world(&fx);
+            fx.reset_writes();
+            let answer = listing(HANDLE_B, &[HANDLE_B]);
+            assert_eq!(check_in(&fx, alice(), NOW, answer), Ok(true));
+            assert_eq!(
+                accounts(&m.c),
+                vec![row(alice(), HANDLE_B, true, NOW, true)]
+            );
+            assert_eq!(character_rows(&m, alice()), character_expected(alice()));
+            assert_eq!(listed(&m.c), strings(&[HANDLE_B]));
+            assert_eq!(fx.writes_to("world_allowlist"), 0, "no list write");
+        }
+    }
 }
 
 // =====================================================================================

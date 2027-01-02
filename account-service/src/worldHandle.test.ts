@@ -315,31 +315,115 @@ describe('open answers undefined for anything seal did not make', () => {
   });
 });
 
-describe('seal refuses what is not an account and a world', () => {
+const BAD_ACCOUNTS: ReadonlyArray<readonly [string, string]> = [
+  ['an empty account', ''],
+  ['an account of 256 characters', '~'.repeat(256)],
+  ['an account with a space', 'dev: x'],
+  ['an account with a newline', `${DEV_ACCOUNT}\n`],
+  ['an account with a control character', `dev:${BELL}`],
+  ['an account with a non-ASCII character', `dev:caf${E_ACUTE}`],
+  ['an account that is not a string', 42 as unknown as string],
+];
+
+const BAD_WORLDS: ReadonlyArray<readonly [string, string]> = [
+  ['an empty world', ''],
+  ['an upper-case world', WORLD_A.toUpperCase()],
+  ['a world of 63 digits', WORLD_A.slice(1)],
+  ['a world of 65 digits', `${WORLD_A}0`],
+  ['a world with a non-hex digit', `g${WORLD_A.slice(1)}`],
+  ['a world with a 0x prefix', `0x${WORLD_A.slice(2)}`],
+  ['a world with a trailing newline', `${WORLD_A.slice(1)}\n`],
+  ['a world name in place of an identity', 'ip:192.0.2.7'],
+  ['a world that is not a string', 7 as unknown as string],
+];
+
+describe('otherHandles lists the handle under every key but the first', () => {
+  /** The message of the `TypeError` that `act` throws. */
+  function refusalOf(act: () => unknown): string {
+    try {
+      act();
+    } catch (error) {
+      if (error instanceof TypeError) return error.message;
+      throw error;
+    }
+    throw new Error('nothing was refused');
+  }
+
+  test('a codec of one key lists none rb-189.5', () => {
+    expect(codecOf(generateHandleKey()).otherHandles(DEV_ACCOUNT, WORLD_A)).toEqual([]);
+  });
+
+  test('a codec of [k2, k1] lists exactly the handle a codec of [k1] seals rb-189.5', () => {
+    const k1 = generateHandleKey();
+    const k2 = generateHandleKey();
+    expect(codecOf(k2, k1).otherHandles(DEV_ACCOUNT, WORLD_A)).toEqual([
+      codecOf(k1).seal(DEV_ACCOUNT, WORLD_A),
+    ]);
+  });
+
+  test("a codec of [k3, k2, k1] lists k2's handle and then k1's rb-189.5", () => {
+    const k1 = generateHandleKey();
+    const k2 = generateHandleKey();
+    const k3 = generateHandleKey();
+    expect(codecOf(k3, k2, k1).otherHandles(STEAM_ACCOUNT, WORLD_B)).toEqual([
+      codecOf(k2).seal(STEAM_ACCOUNT, WORLD_B),
+      codecOf(k1).seal(STEAM_ACCOUNT, WORLD_B),
+    ]);
+  });
+
+  test('every listed handle opens to the account and world, and none is the sealed one rb-189.5', () => {
+    const codec = codecOf(generateHandleKey(), generateHandleKey(), generateHandleKey());
+    const listed = codec.otherHandles(LONGEST_ACCOUNT, WORLD_A);
+    expect(listed).toHaveLength(2);
+    for (const handle of listed) {
+      expect(codec.open(handle)).toEqual({ account: LONGEST_ACCOUNT, world: WORLD_A });
+    }
+    expect(listed).not.toContain(codec.seal(LONGEST_ACCOUNT, WORLD_A));
+  });
+
   test.each([
-    ['an empty account', ''],
-    ['an account of 256 characters', '~'.repeat(256)],
-    ['an account with a space', 'dev: x'],
-    ['an account with a newline', `${DEV_ACCOUNT}\n`],
-    ['an account with a control character', `dev:${BELL}`],
-    ['an account with a non-ASCII character', `dev:caf${E_ACUTE}`],
-    ['an account that is not a string', 42 as unknown as string],
-  ])('%s is a TypeError', (_name, account) => {
+    ['another account', STEAM_ACCOUNT, WORLD_A],
+    ['another world', DEV_ACCOUNT, WORLD_B],
+  ])('%s has a list that shares no handle with the first rb-189.5', (_name, account, world) => {
+    const codec = codecOf(generateHandleKey(), generateHandleKey(), generateHandleKey());
+    const first = codec.otherHandles(DEV_ACCOUNT, WORLD_A);
+    const second = codec.otherHandles(account, world);
+    expect(first).toHaveLength(2);
+    expect(second).toHaveLength(2);
+    expect(new Set([...first, ...second]).size).toBe(4);
+  });
+
+  // The message is compared: a call of a method that is absent throws a TypeError as well.
+  test.each(BAD_ACCOUNTS)('%s is refused as seal refuses it rb-189.5', (_name, account) => {
+    const codec = codecOf(generateHandleKey(), generateHandleKey());
+    const refusal = refusalOf(() => codec.seal(account, WORLD_A));
+    expect(refusalOf(() => codec.otherHandles(account, WORLD_A))).toBe(refusal);
+  });
+
+  test.each(BAD_WORLDS)('%s is refused as seal refuses it rb-189.5', (_name, world) => {
+    const codec = codecOf(generateHandleKey(), generateHandleKey());
+    const refusal = refusalOf(() => codec.seal(DEV_ACCOUNT, world));
+    expect(refusalOf(() => codec.otherHandles(DEV_ACCOUNT, world))).toBe(refusal);
+  });
+
+  test('a codec of one key refuses a bad account and a bad world too rb-189.5', () => {
+    const codec = codecOf(generateHandleKey());
+    expect(refusalOf(() => codec.otherHandles('', WORLD_A))).toBe(
+      refusalOf(() => codec.seal('', WORLD_A)),
+    );
+    expect(refusalOf(() => codec.otherHandles(DEV_ACCOUNT, ''))).toBe(
+      refusalOf(() => codec.seal(DEV_ACCOUNT, '')),
+    );
+  });
+});
+
+describe('seal refuses what is not an account and a world', () => {
+  test.each(BAD_ACCOUNTS)('%s is a TypeError', (_name, account) => {
     const codec = codecOf(generateHandleKey());
     expect(() => codec.seal(account, WORLD_A)).toThrow(TypeError);
   });
 
-  test.each([
-    ['an empty world', ''],
-    ['an upper-case world', WORLD_A.toUpperCase()],
-    ['a world of 63 digits', WORLD_A.slice(1)],
-    ['a world of 65 digits', `${WORLD_A}0`],
-    ['a world with a non-hex digit', `g${WORLD_A.slice(1)}`],
-    ['a world with a 0x prefix', `0x${WORLD_A.slice(2)}`],
-    ['a world with a trailing newline', `${WORLD_A.slice(1)}\n`],
-    ['a world name in place of an identity', 'ip:192.0.2.7'],
-    ['a world that is not a string', 7 as unknown as string],
-  ])('%s is a TypeError', (_name, world) => {
+  test.each(BAD_WORLDS)('%s is a TypeError', (_name, world) => {
     const codec = codecOf(generateHandleKey());
     expect(() => codec.seal(DEV_ACCOUNT, world)).toThrow(TypeError);
   });

@@ -27,6 +27,7 @@ import type { Account } from './interactions/router.ts';
 import {
   generateHandleKey,
   generateSigningKey,
+  type HandleJwk,
   type HandleKeys,
   type SigningJwk,
   type SigningKeys,
@@ -166,6 +167,8 @@ interface HarnessOptions {
   readonly issuer?: string;
   readonly loginKeys?: SigningKeys;
   readonly handleKeys?: HandleKeys;
+  /** The codec the routes get; one over `handleKeys` when absent. */
+  readonly handles?: HandleCodec;
   /** A store file; an in-memory store when absent. */
   readonly storePath?: string;
 }
@@ -209,7 +212,8 @@ function openStore(path = ':memory:'): AccountStore {
 
 async function harness(options: HarnessOptions = {}): Promise<Harness> {
   const loginKeys = options.loginKeys ?? { keys: [generateSigningKey()] };
-  const handles = createHandleCodec(options.handleKeys ?? { keys: [generateHandleKey()] });
+  const handles =
+    options.handles ?? createHandleCodec(options.handleKeys ?? { keys: [generateHandleKey()] });
   const store = openStore(options.storePath);
   const accounts = new Map<string, Account>([
     [SUB, { sub: SUB, entitled: true }],
@@ -584,6 +588,7 @@ interface Redeemed {
   readonly name: string;
 }
 
+/** The answer of a service that holds one handle key. */
 function redeemedOf(reply: Reply): Redeemed {
   expect(reply.status, reply.body).toBe(200);
   expectCheckHeaders(reply);
@@ -592,6 +597,22 @@ function redeemedOf(reply: Reply): Redeemed {
   expect(json.handle).toEqual(expect.any(String));
   expect(typeof json.entitled).toBe('boolean');
   return json as unknown as Redeemed;
+}
+
+interface RedeemedWithOthers extends Redeemed {
+  readonly others: readonly string[];
+}
+
+/** The answer of a service that holds `keys` handle keys, two or more. */
+function redeemedWithOthers(reply: Reply, keys = 2): RedeemedWithOthers {
+  expect(reply.status, reply.body).toBe(200);
+  expectCheckHeaders(reply);
+  const json = jsonOf(reply);
+  expect(Object.keys(json).sort()).toEqual(['address', 'entitled', 'handle', 'name', 'others']);
+  expect(json.handle).toEqual(expect.any(String));
+  expect(typeof json.entitled).toBe('boolean');
+  expect(json.others).toEqual(Array.from({ length: keys - 1 }, () => expect.any(String)));
+  return json as unknown as RedeemedWithOthers;
 }
 
 interface Checked {
@@ -2083,9 +2104,161 @@ describe('one account and world answer one handle under one key', () => {
     const retired = generateHandleKey();
     const current = generateHandleKey();
     const h = await harness({ handleKeys: { keys: [current, retired] } });
-    const { handle } = redeemedOf(await redeem(h, await issue(h)));
+    const { handle } = redeemedWithOthers(await redeem(h, await issue(h)));
     expect(splitHandle(handle).kid).toBe(current.kid);
     expect(handle).not.toBe(createHandleCodec({ keys: [retired] }).seal(SUB, WORLD));
+  });
+});
+
+describe("a redeemed ticket lists the account's handles in that world under the other keys", () => {
+  const sealedUnder = (key: HandleJwk, account = SUB, world = WORLD): string =>
+    createHandleCodec({ keys: [key] }).seal(account, world);
+
+  test('with two keys the answer has others, exactly the handle under the second key rb-189.5', async () => {
+    const current = generateHandleKey();
+    const retired = generateHandleKey();
+    const h = await harness({ handleKeys: { keys: [current, retired] } });
+    const { others } = redeemedWithOthers(await redeem(h, await issue(h)));
+    expect(others).toEqual([sealedUnder(retired)]);
+  });
+
+  test('beside others, the answer of two keys is the answer of the first key alone rb-189.5', async () => {
+    const current = generateHandleKey();
+    const retired = generateHandleKey();
+    const one = await harness({ handleKeys: { keys: [current] } });
+    const two = await harness({ handleKeys: { keys: [current, retired] } });
+    const ask = async (h: Harness): Promise<Reply> => {
+      const ticket = await issue(h, STEAM_SUB, OTHER_NAME);
+      return redeem(h, ticket, [NAME, OTHER_NAME], OTHER_WORLD, OTHER_ADDRESS);
+    };
+    expect(redeemedWithOthers(await ask(two))).toEqual({
+      ...redeemedOf(await ask(one)),
+      others: [sealedUnder(retired, STEAM_SUB, OTHER_WORLD)],
+    });
+  });
+
+  test("with three keys others holds two handles, in the keys' order rb-189.5", async () => {
+    const current = generateHandleKey();
+    const second = generateHandleKey();
+    const third = generateHandleKey();
+    const h = await harness({ handleKeys: { keys: [current, second, third] } });
+    const { others } = redeemedWithOthers(await redeem(h, await issue(h)), 3);
+    expect(others).toEqual([sealedUnder(second), sealedUnder(third)]);
+  });
+
+  test('a key that is published and not promoted has its handle listed, the one it seals once promoted rb-189.5', async () => {
+    const current = generateHandleKey();
+    const next = generateHandleKey();
+    const h = await harness({ handleKeys: { keys: [current, next] } });
+    const { others } = redeemedWithOthers(await redeem(h, await issue(h)));
+    const promoted = createHandleCodec({ keys: [next, current] });
+    expect(others).toEqual([promoted.seal(SUB, WORLD)]);
+  });
+
+  test('with one key the answer has no others member rb-189.5', async () => {
+    const h = await harness({ handleKeys: { keys: [generateHandleKey()] } });
+    const reply = await redeem(h, await issue(h));
+    expect(reply.status, reply.body).toBe(200);
+    const json = jsonOf(reply);
+    expect(Object.hasOwn(json, 'others')).toBe(false);
+    expect(Object.keys(json).sort()).toEqual(['address', 'entitled', 'handle', 'name']);
+  });
+
+  test('the listed handles are of the world the request states rb-189.5', async () => {
+    const keys = [generateHandleKey(), generateHandleKey(), generateHandleKey()];
+    const h = await harness({ handleKeys: { keys } });
+    const here = redeemedWithOthers(await redeem(h, await issue(h)), 3).others;
+    const there = redeemedWithOthers(
+      await redeem(h, await issue(h), [NAME], OTHER_WORLD),
+      3,
+    ).others;
+    for (const handle of here) {
+      expect(h.handles.open(handle)).toEqual({ account: SUB, world: WORLD });
+    }
+    for (const handle of there) {
+      expect(h.handles.open(handle)).toEqual({ account: SUB, world: OTHER_WORLD });
+    }
+    expect(new Set([...here, ...there]).size).toBe(4);
+  });
+
+  test('the listed handles are of the account the ticket was issued to rb-189.5', async () => {
+    const keys = [generateHandleKey(), generateHandleKey(), generateHandleKey()];
+    const h = await harness({ handleKeys: { keys } });
+    const first = await issue(h, SUB);
+    const second = await issue(h, SUB2);
+    const theirs = redeemedWithOthers(await redeem(h, second), 3).others;
+    const mine = redeemedWithOthers(await redeem(h, first), 3).others;
+    for (const handle of mine) {
+      expect(h.handles.open(handle)).toEqual({ account: SUB, world: WORLD });
+    }
+    for (const handle of theirs) {
+      expect(h.handles.open(handle)).toEqual({ account: SUB2, world: WORLD });
+    }
+    expect(new Set([...mine, ...theirs]).size).toBe(4);
+  });
+
+  test.each([
+    ['is gone', (h: Harness) => h.accounts.delete(SUB)],
+    ['is not entitled', (h: Harness) => h.accounts.set(SUB, { sub: SUB, entitled: false })],
+  ] as ReadonlyArray<
+    readonly [string, (h: Harness) => unknown]
+  >)('an account that %s is answered with the same list rb-189.5', async (_name, change) => {
+    const current = generateHandleKey();
+    const retired = generateHandleKey();
+    const h = await harness({ handleKeys: { keys: [current, retired] } });
+    const ticket = await issue(h);
+    change(h);
+    const answer = redeemedWithOthers(await redeem(h, ticket));
+    expect(answer.entitled).toBe(false);
+    expect(answer.others).toEqual([sealedUnder(retired)]);
+  });
+
+  test.each([
+    ['the current key', 0],
+    ['the retired key', 1],
+  ])('a check by a handle under %s has no others member, with two keys rb-189.5', async (_name, index) => {
+    const keys = [generateHandleKey(), generateHandleKey()];
+    const h = await harness({ handleKeys: { keys } });
+    const reply = await checkHandle(h, sealedUnder(keys[index]!));
+    expect(Object.hasOwn(jsonOf(reply), 'others')).toBe(false);
+    expect(checkedOf(reply)).toEqual({
+      handle: sealedUnder(keys[0]!),
+      entitled: true,
+      address: ADDRESS,
+    });
+  });
+
+  test('no log line holds a listed handle or its body rb-189.5', async () => {
+    const keys = [generateHandleKey(), generateHandleKey(), generateHandleKey()];
+    const h = await harness({ handleKeys: { keys } });
+    const { others } = redeemedWithOthers(await redeem(h, await issue(h)), 3);
+    // The control: the ticket and its redemption each wrote their line.
+    expect(h.lines).toHaveLength(2);
+    for (const line of h.lines) {
+      for (const handle of others) {
+        expect(line).not.toContain(handle);
+        expect(line).not.toContain(splitHandle(handle).body);
+      }
+    }
+  });
+
+  test('a list that cannot be sealed is a 500 that logs the seal step and no redemption rb-189.5', async () => {
+    const handles: HandleCodec = {
+      ...createHandleCodec({ keys: [generateHandleKey(), generateHandleKey()] }),
+      otherHandles: () => {
+        throw new RangeError('ERRMARK the list cannot be sealed');
+      },
+    };
+    const h = await harness({ handles });
+    const ticket = await issue(h);
+    const before = h.lines.length;
+    const reply = await redeem(h, ticket);
+    expectError(reply, 500);
+    expectCheckHeaders(reply);
+    expect(jsonOf(reply)).toEqual({ error: 'server_error' });
+    expect(h.lines.slice(before)).toEqual([
+      `account-service: world-check failed sub=${SUB} at=${iso(T0)} step=seal error=RangeError`,
+    ]);
   });
 });
 
