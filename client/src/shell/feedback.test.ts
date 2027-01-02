@@ -917,6 +917,55 @@ describe('shell/feedback owner functions', { sequential: true }, () => {
     expect(fb.statusNotice).toBe(STATUS_NOTICE_INITIAL);
   });
 
+  // KILLS: a dropped text that outlives its reset, its speaking or the next notice
+  it.each<readonly [string, string | null, (fb: Feedback) => void]>([
+    [
+      'the text of a notice still waiting',
+      'notice-d',
+      (fb) => {
+        fb.queueNotice('notice-d', 1000);
+        fb.resetStatusNotice();
+      },
+    ],
+    [
+      'null when nothing waited, also after a reset that dropped one',
+      null,
+      (fb) => {
+        fb.queueNotice('notice-d', 1000);
+        fb.resetStatusNotice();
+        fb.resetStatusNotice();
+      },
+    ],
+    [
+      'null when the notice was spoken before the reset',
+      null,
+      (fb) => {
+        fb.queueNotice('notice-d', 1000);
+        fb.pumpAnnouncements({
+          now: 1500,
+          topOverlay: () => null,
+          countdownSaid: null,
+          returnFocus: () => undefined,
+        });
+        fb.resetStatusNotice();
+      },
+    ],
+    [
+      'null once another notice is queued after the reset',
+      null,
+      (fb) => {
+        fb.queueNotice('notice-d', 1000);
+        fb.resetStatusNotice();
+        fb.queueNotice('notice-e', 1100);
+      },
+    ],
+  ])('droppedNotice is %s rb-190.5', async (_name, dropped, act) => {
+    const fb = await fresh();
+    expect(fb.droppedNotice, 'precondition: nothing was dropped yet').toBeNull();
+    act(fb);
+    expect(fb.droppedNotice).toBe(dropped);
+  });
+
   it('pumpAnnouncements reads the top overlay once per call, announces one coming to the top, and on the world edge announces the world region, then returns focus once, then advances the snapshot, all on the frame`s clock', async () => {
     const fb = await fresh();
     const copy = await import('../ui/a11yCopy');

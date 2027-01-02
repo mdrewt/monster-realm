@@ -1410,6 +1410,17 @@ describe('shell/menu: the door of a server that has a password', () => {
     expect(said).toEqual([wrong, asking, wrong]);
   });
 
+  // KILLS: a line held to be a repeat because it is the one last heard
+  it('a second wrong answer that comes before the asking line was said is heard once acs-18.2', async () => {
+    const m = await atDoor('wrong', TYPED);
+    const wrong = m.i18n.t('world.gate.door.wrong.body');
+    expect(hear(m), 'precondition: the first answer was heard').toEqual([LABEL, wrong]);
+    m.menu.applyWorldGate({ kind: 'door-asked' });
+    clock.now += COALESCE_WINDOW_MS / 2;
+    m.menu.applyWorldGate({ kind: 'door', why: 'wrong' });
+    expect(hear(m)).toEqual([wrong]);
+  });
+
   describe('with the console watched', () => {
     const METHODS = ['log', 'info', 'warn', 'error', 'debug'] as const;
 
@@ -1674,6 +1685,98 @@ describe('shell/menu: the host notice beside the gate', () => {
       m.feedback.queueNotice('toast-sentinel', clock.now);
       m.menu.applyWorldGate({ kind: 'entitled' });
       expect(hear(m)).toContain('toast-sentinel');
+    });
+
+    // KILLS: a line held to be spoken because its window passed, though no frame ran
+    it('a line that waited far past the window with no frame, and that a reconnect dropped, is heard once with the host notice rb-190.5', async () => {
+      const m = await fresh({ host: EN_WORLD });
+      m.menu.standHostNotice(NOTICE);
+      m.menu.applyWorldGate({ kind: 'not-entitled' });
+      clock.now += 100 * COALESCE_WINDOW_MS;
+      m.feedback.resetStatusNotice();
+      m.menu.showSignInGate();
+      m.menu.showSignInGate();
+      expect(hear(m)).toEqual([LABEL, `${m.i18n.t('claim.gate.notOwned.body')} ${NOTICE}`]);
+      m.menu.showSignInGate();
+      expect(hear(m), 'shown again with no further reset').toEqual([]);
+    });
+
+    describe('with another announcement joined onto the waiting line', () => {
+      const JOINED = 'joined-sentinel';
+
+      /** The sign-in gate up with the host notice, its message still waiting with JOINED behind it. */
+      async function joined(): Promise<{ readonly m: Loaded; readonly message: string }> {
+        const m = await fresh({ host: EN_WORLD });
+        const message = `${m.i18n.t('world.gate.signIn.body')} ${NOTICE}`;
+        m.menu.standHostNotice(NOTICE);
+        m.menu.applyWorldGate({ kind: 'sign-in-needed' });
+        expect(m.feedback.statusNotice.queued?.text, 'precondition: the line waits').toBe(message);
+        m.feedback.queueNotice(`${message} ${JOINED}`, clock.now);
+        return { m, message };
+      }
+
+      // KILLS: a lowering that drops the joined text with the line, or that leaves both
+      it('a lowered gate leaves the joined text alone to be heard rb-190.5', async () => {
+        const { m } = await joined();
+        m.menu.applyWorldGate({ kind: 'entitled' });
+        expect(hear(m)).toEqual([JOINED]);
+      });
+
+      // KILLS: a new line that overwrites the joined text, or that is joined onto the old line
+      it('a changed line is heard with the joined text and without the old line rb-190.5', async () => {
+        const { m } = await joined();
+        m.menu.applyWorldGate({ kind: 'unreachable' });
+        const next = m.i18n.t('world.gate.unreachable.body');
+        expect(hear(m)).toEqual([LABEL, `${next} ${NOTICE} ${JOINED}`]);
+      });
+
+      // KILLS: a repaint that queues the line again over the joined text
+      it('a repaint with the same line adds nothing and loses nothing rb-190.5', async () => {
+        const { m, message } = await joined();
+        m.menu.showSignInGate();
+        expect(hear(m)).toEqual([LABEL, `${message} ${JOINED}`]);
+        expect(hear(m), 'and nothing more').toEqual([]);
+      });
+    });
+
+    describe('with the line handed over less than a window ago', () => {
+      const OTHER = 'other-sentinel';
+
+      /** Run frames until `text` is handed to the live region, and no further. */
+      function pumpUntilSaid(m: Loaded, text: string): void {
+        for (let i = 0; i < 20 && saidCount(m, text) === 0; i += 1) hear(m, 1);
+        expect(saidCount(m, text), `precondition: ${text} was just said`).toBe(1);
+      }
+
+      /** The not-owned gate up, its line handed over on the last frame. */
+      async function justSaid(): Promise<{ readonly m: Loaded; readonly line: string }> {
+        const m = await fresh({ host: EN_WORLD });
+        const line = m.i18n.t('claim.gate.notOwned.body');
+        m.menu.applyWorldGate({ kind: 'not-entitled' });
+        pumpUntilSaid(m, line);
+        return { m, line };
+      }
+
+      // KILLS: a lowering that leaves the spoken line to be said again after the next announcement
+      it('a lowered gate`s line is not said again when something else is announced at once rb-190.5', async () => {
+        const { m, line } = await justSaid();
+        m.menu.applyWorldGate({ kind: 'entitled' });
+        m.feedback.announceNow(OTHER);
+        expect(hear(m)).not.toContain(line);
+        expect(saidCount(m, line)).toBe(1);
+      });
+
+      // KILLS: a lowering that empties the queue whenever the gate's line was ever spoken
+      it.each<readonly [string, (m: Loaded) => void]>([
+        ['still waits', () => undefined],
+        ['was just said after the line', (m) => pumpUntilSaid(m, OTHER)],
+      ])('another notice that %s as the gate goes down is heard once rb-190.5', async (_name, before) => {
+        const { m } = await justSaid();
+        m.feedback.queueNotice(OTHER, clock.now);
+        before(m);
+        m.menu.applyWorldGate({ kind: 'entitled' });
+        expect(hear(m).filter((s) => s === OTHER)).toEqual([OTHER]);
+      });
     });
   });
 

@@ -8527,7 +8527,89 @@ describe('connect(): the world account gate', { sequential: true }, () => {
     expect(events).toEqual([NOT_ENTITLED, ENTITLED]);
   });
 
+  it('the account row coming back not owned after a move reports not-entitled again rb-190.3', async () => {
+    const { opts, events } = wgOpts('local');
+    const { b } = await wgPlay(opts, { account: [wgOwns(false)] }, { ownPlayer: true });
+    await wgBatch(b, { move: [wgMove(MOVED_AT)] }, [
+      ['myWorldAccount', 'delete', wgOwns(false)],
+      ['myWorldMove', 'insert', wgMove(MOVED_AT)],
+    ]);
+    expect(events, 'precondition: moved').toEqual([NOT_ENTITLED, MOVED]);
+    await wgBatch(b, { account: [wgOwns(false, 1n)] }, [
+      ['myWorldMove', 'delete', wgMove(MOVED_AT)],
+      ['myWorldAccount', 'insert', wgOwns(false, 1n)],
+    ]);
+    expect(events).toEqual([NOT_ENTITLED, MOVED, NOT_ENTITLED]);
+  });
+
+  // --- one view's callback alone: no other row changes in the batch ------------------------------
+
+  it('a move row arriving alone over an owned account row has that row judged anew once the move is gone rb-190.3', async () => {
+    const { opts, events } = wgOpts('local');
+    const { b } = await wgPlay(opts, { account: [wgOwns(true)] }, { ownPlayer: true });
+    await wgBatch(b, { account: [wgOwns(true)], move: [wgMove(MOVED_AT)] }, [
+      ['myWorldMove', 'insert', wgMove(MOVED_AT)],
+    ]);
+    expect(events, 'precondition: moved').toEqual([MOVED]);
+    await wgBatch(b, { account: [wgOwns(true)] }, [['myWorldMove', 'delete', wgMove(MOVED_AT)]]);
+    // A flush of its own, so that only the arrival is under test.
+    await wgOtherBatch();
+    expect(events).toEqual([MOVED, ENTITLED]);
+  });
+
+  it('a move row leaving alone uncovers the owned account row: entitled and one join rb-190.3', async () => {
+    const { opts, events } = wgOpts('local');
+    const { b } = await wgPlay(opts, { account: [wgOwns(true)], move: [wgMove(MOVED_AT)] });
+    expect(events, 'precondition: moved').toEqual([MOVED]);
+    expect(b.joinGame, 'precondition: no join').not.toHaveBeenCalled();
+    await wgBatch(b, { account: [wgOwns(true)] }, [['myWorldMove', 'delete', wgMove(MOVED_AT)]]);
+    expect(events).toEqual([MOVED, ENTITLED]);
+    expect(b.joinGame).toHaveBeenCalledTimes(1);
+  });
+
+  it('an owned account row that left alone and came back lowers the gate a failed check raised rb-190.2', async () => {
+    const { opts, tickets, events } = wgOpts('local');
+    tickets.ticket.mockResolvedValue({ kind: 'unreachable' });
+    const { handle, b } = await wgPlay(opts, { account: [wgOwns(true)] }, { ownPlayer: true });
+    handle.checkIn();
+    await wgFlush();
+    await wgBatch(b, {}, [['myWorldAccount', 'delete', wgOwns(true)]]);
+    expect(events, 'the row leaving says nothing').toEqual([{ kind: 'unreachable' }]);
+    await wgBatch(b, { account: [wgOwns(true, 1n)] }, [
+      ['myWorldAccount', 'insert', wgOwns(true, 1n)],
+    ]);
+    expect(events).toEqual([{ kind: 'unreachable' }, ENTITLED]);
+  });
+
   // --- the row beside an account check ----------------------------------------------------------
+
+  it('a check that settles judges the row that turned under it with no further batch rb-190.2', async () => {
+    const { opts, tickets, events } = wgOpts('local');
+    const { handle, b } = await wgPlay(opts, { account: [wgOwns(false)] });
+    const pending = wgDeferred<TicketOutcome>();
+    tickets.ticket.mockImplementation(() => pending.promise);
+    handle.checkIn();
+    await wgFlush();
+    await wgTurn(b, wgOwns(false), wgOwns(true, 1n));
+    expect(events, 'nothing while the check is in flight').toEqual([NOT_ENTITLED]);
+    pending.resolve({ kind: 'unreachable' });
+    await wgFlush();
+    expect(events).toEqual([NOT_ENTITLED, { kind: 'unreachable' }, ENTITLED]);
+    expect(b.joinGame, 'the snapshot`s join and the row`s').toHaveBeenCalledTimes(2);
+  });
+
+  it('a check left unsettled on a dropped link does not hide the row turning on the next connection rb-190.1', async () => {
+    const { opts, tickets, events } = wgOpts('local');
+    const { handle } = await wgPlay(opts, { account: [wgOwns(true)] });
+    tickets.ticket.mockImplementation(() => wgDeferred<TicketOutcome>().promise);
+    handle.checkIn();
+    await wgFlush();
+    expect(tickets.ticket, 'precondition: the check is out').toHaveBeenCalledTimes(1);
+    const b1 = await wgReplay(opts, 0, { account: [wgOwns(true)] });
+    expect(events, 'precondition: no gate').toEqual([]);
+    await wgTurn(b1, wgOwns(true), wgOwns(false, 1n));
+    expect(events).toEqual([NOT_ENTITLED]);
+  });
 
   it('a check answered owned before the row`s own update lowers the gate once and joins once rb-190.2', async () => {
     const { opts, events } = wgOpts('local');
@@ -8658,7 +8740,77 @@ describe('connect(): the world account gate', { sequential: true }, () => {
     expect(opts.onOwnershipRefused).not.toHaveBeenCalled();
   });
 
+  it('an older join refused for ownership after the row turned to owned, with the own player in the store and no newer join, reports nothing rb-190.2', async () => {
+    const { opts, events } = wgOpts('local');
+    let refuse: (err: Error) => void = () => undefined;
+    const { b } = await wgPlay(
+      opts,
+      { account: [wgOwns(false)] },
+      {
+        ownPlayer: true,
+        prime: (b0) => {
+          b0.joinGame.mockImplementationOnce(
+            () =>
+              new Promise((_resolve, reject) => {
+                refuse = reject;
+              }),
+          );
+        },
+      },
+    );
+    await wgTurn(b, wgOwns(false), wgOwns(true, 1n));
+    expect(events, 'precondition: let in').toEqual([NOT_ENTITLED, ENTITLED]);
+    expect(b.joinGame, 'precondition: no newer join').toHaveBeenCalledTimes(1);
+    refuse(new Error('ownership required'));
+    await wgFlush();
+    expect(events).toEqual([NOT_ENTITLED, ENTITLED]);
+  });
+
+  it('a join refused with no account row reports unreachable, and the row then arriving owned reports entitled and joins rb-190.2', async () => {
+    const { opts, tickets, events } = wgOpts('local');
+    tickets.ticket.mockResolvedValue({ kind: 'none' });
+    const { b } = await wgPlay(
+      opts,
+      {},
+      {
+        prime: (b0) => {
+          b0.joinGame.mockImplementationOnce(() => Promise.reject(new Error('ownership required')));
+        },
+      },
+    );
+    expect(events, 'precondition: the refusal alone spoke').toEqual([{ kind: 'unreachable' }]);
+    await wgBatch(b, { account: [wgOwns(true)] }, [['myWorldAccount', 'insert', wgOwns(true)]]);
+    expect(events).toEqual([{ kind: 'unreachable' }, ENTITLED]);
+    expect(b.joinGame).toHaveBeenCalledTimes(2);
+  });
+
   // --- the row across a reconnect ----------------------------------------------------------------
+
+  it('the gate a rebuilt snapshot with neither row raises is lowered by the row arriving owned rb-190.2', async () => {
+    const { opts, tickets, events } = wgOpts('local');
+    // The first visit's check never settles, so the rebuilt snapshot is the first to report.
+    tickets.ticket.mockImplementation(() => wgDeferred<TicketOutcome>().promise);
+    await wgPlay(opts, {});
+    expect(events, 'precondition: nothing said yet').toEqual([]);
+    const b1 = await wgReplay(opts, 0, {});
+    expect(events, 'precondition: the gate').toEqual([{ kind: 'sign-in-needed' }]);
+    await wgBatch(b1, { account: [wgOwns(true)] }, [['myWorldAccount', 'insert', wgOwns(true)]]);
+    expect(events).toEqual([{ kind: 'sign-in-needed' }, ENTITLED]);
+    expect(b1.joinGame).toHaveBeenCalledTimes(1);
+  });
+
+  it('once the row lowered a gate, a rebuilt snapshot with neither row asks for a sign-in and does not say the old gate again rb-190.2', async () => {
+    const { opts, tickets, events } = wgOpts('local');
+    tickets.ticket.mockResolvedValue({ kind: 'unreachable' });
+    const { b } = await wgPlay(opts, {});
+    await wgBatch(b, { account: [wgOwns(true)] }, [['myWorldAccount', 'insert', wgOwns(true)]]);
+    expect(events, 'precondition: raised, then lowered').toEqual([
+      { kind: 'unreachable' },
+      ENTITLED,
+    ]);
+    await wgReplay(opts, 0, {});
+    expect(events).toEqual([{ kind: 'unreachable' }, ENTITLED, { kind: 'sign-in-needed' }]);
+  });
 
   const RAISED: ReadonlyArray<readonly [string, WgRows, WorldGateEvent]> = [
     ['not-entitled', { account: [wgOwns(false)] }, NOT_ENTITLED],
