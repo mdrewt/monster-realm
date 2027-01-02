@@ -212,13 +212,17 @@ friends server's own gate serves to a browser starts one (`client/src/net/bindTi
     ticket_refused`, and the ticket is gone whichever it was. Otherwise the answer is `{
     "handle", "entitled", "address", "name" }`: the account's handle in that world, whether the
     account owns the game now (read afresh), the request's source address, and the name the
-    ticket was issued for. Of two presentations of one ticket at once, at most one gets that
-    answer and the other the `403`.
+    ticket was issued for. When the handle key file holds more than one key, the answer also has
+    `others`: the account's handle in that world under each other key of the file, in the file's
+    order, and no handle of another account or world. A world puts what it holds under one of
+    them under `handle`, unless it holds more than one row under the account's handles; a world
+    that does not read `others` ignores it. Of two presentations of one ticket at once, at most one
+    gets that answer and the other the `403`.
   - *A handle:* `{ "handle": "…", "world": "…" }`, a re-check of an account the world already
     knows. The answer is `{ "handle", "entitled", "address" }`, with the handle under the current
-    key. A handle that does not open, or is another world's, answers `{ "entitled": false,
-    "address" }` and no handle: the world can tell "this is no handle of yours" from "this
-    account does not own the game".
+    key and never an `others`. A handle that does not open, or is another world's, answers
+    `{ "entitled": false, "address" }` and no handle: the world can tell "this is no handle of
+    yours" from "this account does not own the game".
   - An account that is gone answers exactly as one that does not own the game, in both forms, so
     the route tells nobody that an account was deleted. An account that cannot be read is `500
     server_error`, never "not entitled". A ticket presented in that request is spent all the same.
@@ -234,9 +238,11 @@ friends server's own gate serves to a browser starts one (`client/src/net/bindTi
     (`421`). No answer carries a CORS header: a page has no business here.
   - *What a caller can learn.* Whoever redeems a ticket states the world's identity itself, so a
     host can state another world's and receive the player's handle there; it tells that host
-    something only beside that world's own data (`docs/refactors/account-checks.md` §3.2).
-    Whoever holds a handle can ask whether its account owns the game now, and sees `429` after
-    12 answers in an hour, which an invented handle never gets. A handle's length is its
+    something only beside that world's own data (`docs/refactors/account-checks.md` §3.2). It
+    receives one handle per handle key, so it also learns how many keys the file holds and their
+    `kid`s, a key published and not yet promoted among them; a handle is a pseudonym and grants
+    nothing. Whoever holds a handle can ask whether its account owns the game now, and sees `429`
+    after 12 answers in an hour, which an invented handle never gets. A handle's length is its
     subject's length plus a constant.
   - *What is logged, by both routes.* One line per ticket issued and one per ticket redeemed,
     with the account and the time, and one per failure of the service, with the account when it
@@ -369,8 +375,9 @@ friends server's own gate serves to a browser starts one (`client/src/net/bindTi
   followed by the subject. The encryption is deterministic, so one account in one world has one
   handle under one key, another world or account has another, and the service keeps no table of
   who joined which world. The first handle key seals; every key in the file opens, and what a
-  handle under any other key holds is answered sealed under the first. Only the one spelling the
-  service writes opens.
+  handle under any other key holds is answered sealed under the first. A redeemed ticket's answer
+  also lists the account's handle in that world under each other key (`otherHandles`). Only the
+  one spelling the service writes opens.
 - **Source address.** `address` in an answer, and the address a limit counts (a world check's,
   a Steam ticket exchange's, the sign-in's (sign-ins started and password attempts) and the
   bind's starts), is the address at the other end of the request's socket. When that address is inside `MR_ACCOUNT_TRUSTED_PROXY`
@@ -439,8 +446,9 @@ friends server's own gate serves to a browser starts one (`client/src/net/bindTi
 - **Handle keys.** A handle key is 64 random bytes with a `kid`, held in a handle key file of the
   login key file's form: `{ "profile": "<profile>", "keys": [ { "kty": "oct", "kid": …, "k": … },
   … ] }`, marked with its profile, the first key sealing. A handle key is never replaced by a
-  new one: under another key every account has another handle in every world, and a world takes
-  an account it knows for one it has never seen, with the character it keeps out of reach. So
+  new one: with the old key gone, every account has another handle in every world, and a world
+  takes an account it knows for one it has never seen, with the character it keeps out of reach. A
+  new first key added beside the old one is a rotation (Key rotation). So
   only `local-dev` makes the file when it is absent; any other profile refuses to start without
   it, and a key that has sealed handles stays in the file for as long as a world may hold one.
 - **Storage.** One SQLite file, opened with Node's built-in `node:sqlite`.
@@ -954,11 +962,16 @@ takes effect at the next start. The service and the admin command never edit the
 runbook's rotation steps do.
 
 The handle key file is an ordered list too: its first key seals and every key opens. A new first
-key changes no account's standing, because a world that presents a handle under an older key is
-answered with the new one and stores it. A key taken out of the file strands every handle still
-under it: a world that presents one is told it is no handle of ours, and the account behind it
-reaches that world's character again only if the key is put back. Keep every key that has ever
-sealed.
+key changes no account's standing in a world whose module reads `others`: the world replaces the
+stored handle at the account's next ticket check or at its re-check, whichever comes first, because
+a redeemed ticket's answer lists the account's handles under the other keys and a world that
+presents a handle under an older key is answered with the new one. A world whose module does not
+read `others` replaces handles at the re-check only: there, a player who opens the world from a
+second client after the key change and before the world has re-checked the first is taken for a
+new account and starts with no character. A key taken out of the file strands every
+handle still under it: a world that presents one is told it is no handle of ours, and the account
+behind it reaches that world's character again only if the key is put back. Keep every key that has
+ever sealed.
 
 ### Backup and restore
 

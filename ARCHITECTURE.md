@@ -778,14 +778,25 @@ same at every check, and not a credential.
   three sends anything. Otherwise it presents the ticket, the names the world presents and its
   database identity at `POST /world/check` under a 3 s timeout, and stores the answered handle and
   entitlement, a negative answer included, in one transaction; `Ok` carries whether the account owns
-  the game. A `403` (`the account service refused the ticket`) and any other failure, a timeout
+  the game. The answer also lists, as `others`, the account's handles in this world under the
+  service's other keys, when it has any. The transaction that stores the answer first puts a row and
+  any list entry the world holds under one of them under the answered handle
+  (`adopt_other_handles`): the row keeps its identity, standing, check time and host mark, and the
+  list never grows. So an account keeps its one row and one character when the service changes its
+  handle key, whichever client checks in first. When the world holds more than one row under the
+  account's handles, the answered one among them, nothing is put under the answered handle and the
+  redeem is stored as the answered handle alone calls for. A refused redeem leaves rows and list as
+  they were. A `403` (`the account service refused the ticket`) and any other failure, a timeout
   included (`the account service gave no answer`), refuse the call and change no `world_account`
-  row. An identity the access rule has not admitted cannot connect, so the world's owner relays its
-  ticket through `check_account_for(who, ticket)`; the relay counts in the budget and is never
-  refused by it. A handle another identity holds moves that identity's character to the caller
-  (`docs/DECISIONS.md`, "One character per account in a world: a check under a handle another
-  identity holds moves the character"). A second account for an identity that holds one is refused:
-  the identity unbinds first, which erases any character it plays under the account it holds.
+  row; an answer whose `others` is not a list of strings, or that lists a handle that is not 1 to
+  1024 visible ASCII characters, is such a failure. A world that reads `others` takes an answer
+  without it as listing none. An identity the access rule has not admitted cannot connect, so the
+  world's owner relays its ticket through `check_account_for(who, ticket)`; the relay counts in the
+  budget and is never refused by it. A handle another identity holds moves that identity's
+  character to the caller (`docs/DECISIONS.md`, "One character per account in a world: a check
+  under a handle another identity holds moves the character"). A second account for an identity
+  that holds one is refused: the identity unbinds first, which erases any character it plays under
+  the account it holds.
 - **Each later connection.** The connect reducer arms one one-shot `recheck_schedule` row for an
   identity whose row was last checked 10 minutes ago or more, that has none armed and whose account
   is not pending deletion, and stamps the row's `checked_at_ms` as it arms: the world asks about one
@@ -1056,7 +1067,10 @@ that would add past that, a `set_world_allowlist` that would store the owner's h
 others, and an owner's check under `Allowlist` of a handle a full list lacks are each refused with
 the list's too-many error and no write. Under `Open` and `Password` the list is kept, stored as the
 owner names it, and not read; the next change to `Allowlist` adds to it. A re-check that the service
-answers under a newer handle puts that handle in the listed one's place. An account's deletion takes
+answers under a newer handle puts that handle in the listed one's place. So does an account's next
+ticket check, under every rule, for a listed handle of the account under another key, unless the
+world holds more than one row under the account's handles; so to put an account out the host removes
+every handle of it from the list. An account's deletion takes
 the handle of the deleted identity's `world_account` row off the list; an identity with no row takes
 nothing off, and a row the host typed that equals the handle goes too, because it names the same
 account (`world_binding::delist_account_of`, called by the erase sweep `accounts::erase_all` before

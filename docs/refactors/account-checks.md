@@ -391,7 +391,8 @@ unsupported, about seven matters. The sections above state the corrected facts:
   - `{ "ticket", "names", "world" }`. The service spends the ticket. It answers `403` when the
     ticket is unknown, spent or expired, or when its world is not one of `names`. Otherwise it
     answers `{ "handle", "entitled", "address", "name" }`, where `name` is the name the ticket was
-    issued for.
+    issued for. When the service holds more than one handle key, the answer also has `others`: the
+    account's handle in that world under each other key, in the key file's order.
   - `{ "handle", "world" }`. It answers `{ "handle", "entitled", "address" }`. An account that is
     gone answers `entitled: false`, the same as an account that is not entitled, so the route tells
     no one that an account was deleted. A handle that does not decrypt to an account and that
@@ -399,7 +400,8 @@ unsupported, about seven matters. The sections above state the corrected facts:
 
   `address` is the request's source address as the service saw it. `handle` is under the service's
   current key. When the key rotates, a world replaces the stored handle in `world_account` and in
-  `world_allowlist` in the same transaction. The service keeps
+  `world_allowlist` in the same transaction, at the account's next ticket check (from `others`) or
+  at its re-check, whichever comes first. The service keeps
   retired keys for decryption. Limits apply per source address and per handle-and-source pair, so
   harvested handles cannot lock a player out of an honest world. A log line holds the account and
   the time, never a world, name, handle or address.
