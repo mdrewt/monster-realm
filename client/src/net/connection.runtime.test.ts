@@ -8859,7 +8859,37 @@ describe('connect(): the door of a friends server', { sequential: true }, () => 
     expect(door).toHaveBeenCalledTimes(1);
   });
 
-  // --- what is kept and said --------------------------------------------------------------------
+  // The same in a tab that holds a token: having one is not a pass.
+  it.each(
+    DP_ROUND,
+  )('%s in a tab that holds a token builds nothing while the first knock is in flight, and the pass then builds once acs-18.4', async (_label, press) => {
+    sessionStorage.setItem(DP_KEY, DP_HELD);
+    const { opts, door, answer } = dpOpts();
+    const handle = connect(opts);
+    await settle();
+    press(handle);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(H.builds).toHaveLength(0);
+    expect(door.mock.calls).toStrictEqual([[{ token: DP_HELD }]]);
+    await answer({ kind: 'enter' });
+    expect(handedTokens()).toEqual([DP_HELD]);
+  });
+
+  it.each(
+    DP_ROUND,
+  )('%s in a tab that holds a token builds nothing and knocks no more once the door asked for a password acs-18.4', async (_label, press) => {
+    sessionStorage.setItem(DP_KEY, DP_HELD);
+    const { opts, door, answer } = dpOpts();
+    const handle = connect(opts);
+    await settle();
+    await answer({ kind: 'password', why: 'required' });
+    press(handle);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(H.builds).toHaveLength(0);
+    expect(door.mock.calls).toStrictEqual([[{ token: DP_HELD }]]);
+  });
+
+  // --- what is kept and said--------------------------------------------------------------------
 
   describe('keeps the password and the token to itself', () => {
     let consoleSpies: MockInstance[] = [];
