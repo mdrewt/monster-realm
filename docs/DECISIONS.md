@@ -4105,9 +4105,9 @@ reconnect key, and in the Electron app each listed world's key and certificate, 
 gate's TLS listener, and opening a world to friends with its door; in the standalone server, the
 same listener with the world's certificate, with a certificate and key the host gives as files, or
 with a certificate it obtains and renews for a domain or a public IPv4 address over ACME
-(`docs/hosting.md`). The Tauri app refuses an address with a fingerprint. Not built: a browser
-joiner's password prompt, a certificate from a certificate authority in the app, and the page's
-half of a browser's bind (`docs/local-play.md` §2, "The Electron app's encrypted transport").
+(`docs/hosting.md`). The Tauri app refuses an address with a fingerprint. Not built: a certificate
+from a certificate authority in the app (`docs/local-play.md` §2, "The Electron app's encrypted
+transport").
 
 **Why.** The case that matters is a player hosting for friends over the internet, by bare IP or
 domain, the way Minecraft servers are run. A home host has no certificate a browser trusts, so
@@ -4637,11 +4637,15 @@ thread, and a check is counted, or refused, before it is hashed. The salt and ha
 world's directory under the owner credential's protection, outside `data/`. A world is open to
 friends only beside its friends window and only after its host chose the rule (`openToFriends.ts`,
 `main.ts`). `state.json` holds that choice, and a listed world recorded as `password` is told `open`
-again at each start (`worlds.ts` `worldSteps`). The joiner's shell knocks from its main process over
-a pin-checked connection (`tlsPin.ts` `pinnedPost`). A player is told once per `private` server,
-before playing there, that its host can read and change their data in that world; a server is the raw
-`(uri, db)` pair (`client/src/ui/hostNoticeModel.ts`). An invite is text the address form takes: the
-app registers no URL scheme. Those two are defaults the operator may overrule.
+again at each start (`worlds.ts` `worldSteps`). Two joiners knock, and read the answers with one
+function (`knockAt`, `client/src/net/worldDoor.ts`): the shell from its main process over a
+pin-checked connection (`tlsPin.ts` `pinnedPost`), and the world's own page in a browser, at its own
+origin, before it connects (`client/src/main.ts` `WORLD_DOOR`). The page keeps the door's token per
+tab (`sessionStorage`), keeps the password nowhere, and knocks again only on the player's press or a
+reload. A player is told once per `private` server, by their first join there, that its host can
+read and change their data in that world; a server is the raw `(uri, db)` pair
+(`client/src/ui/hostNoticeModel.ts`). An invite is text the address form takes: the app registers no
+URL scheme. Those two are defaults the operator may overrule.
 
 **Why.** The module never receives a password ("The gate checks a world's password; the module never
 receives one"), so the gate answers the request itself. Electron's own crypto cannot compute Argon2id,
@@ -4650,14 +4654,20 @@ at most four checks waiting or running, keeps a flood of guesses from filling me
 change of rule to `password` admits whoever is connected, so the shell waits for the host's own
 player and refuses while another is connected. The host must be able to enter their own world after
 a restart, whatever rule a shell that died left in force. Without its friends window nobody could
-close a world to friends again. The pin is checked before any HTTP byte, so a password or token goes
-to no other server.
+close a world to friends again. The shell checks the pin before any HTTP byte, so its password or
+token goes to no other server. A `password` world refuses the connection of an identity the door has
+not admitted, so a browser's page knocks first. A browser may be anyone's, so its token lasts a tab.
 
 **Rules out.** Hashing on the main thread; a count taken after the hash; refunding a count on a right
 password (a holder of the password could then have identities made without limit); forwarding the
 door to the host, or letting the module check the password; the host itself listening beyond
 loopback; leaving a world on `password` across restarts; keeping the listener when the friends window
-is gone.
+is gone; a page knocking at any origin but its own, or keeping a password or a door token in
+`localStorage`. Accepted limits: a browser trusts the certificate by its own check, not a pin, so a
+friend who clicks through a warning sends the password to whoever answers; a page load the door let
+in does not knock again, so a password set mid-play shows no prompt until a reload; a return from a
+sign-in that finds the door busy or closed waits for a press while its one-use code (60 s) runs;
+`Allowlist` is not built for a browser.
 
 ## The standalone server is the app's hosting code with no window; it takes no password as an argument, and its backups hold no credential
 

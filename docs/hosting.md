@@ -29,9 +29,9 @@ clarification on redistributing it for private servers is in [`local-play.md`](l
 
 The module in the package is the `world` build of `just release-module`. It enforces game
 ownership. A friend can enter play only from a desktop app whose build names the account service for
-worlds, and no run has had a world redeem a ticket the app got. A friend in a browser can connect to
-a world served from this package and cannot enter play: the browser's sign-in toward a friends server
-is not built. `just server-package
+worlds, and no run has had a world redeem a ticket the app got. A friend in a browser can enter play
+only where [Which servers a browser can bind](#which-servers-a-browser-can-bind) allows it.
+`just server-package
 open_join` embeds the module for anonymous play instead. The tests use that package; it checks no
 ownership and is not one to give out.
 
@@ -157,7 +157,9 @@ kinds every app of the game connects to), the key is too short for TLS 1.3, the 
 parsed, it has expired or it is not valid yet. It does not check the name.
 Under `Open` the invite then carries no fingerprint and a friend's app checks the certificate as a
 browser does. Under `Password` the invite carries the fingerprint of the certificate you gave: the
-app sends a password only to a server it has pinned. A renewed certificate over the same key keeps
+app sends a password only to a server it has pinned. A browser checks no pin: it trusts the
+certificate by its own check, and a friend who clicks through a certificate warning sends the
+password to whoever answers. A renewed certificate over the same key keeps
 that fingerprint; one over a new key needs the new invite given out. The files are read at start:
 restart the command after renewing.
 
@@ -263,8 +265,8 @@ own key, the spacing of orders, what a failure does and the files in `tls/acme/`
   port 80 here. `--name` may add a port (`--name <ipv4>:443`) when friends reach the world's port
   through another one; any other `--name` is refused.
 - **A fourth line is printed**, the address a friend opens in a browser, after the invite:
-  `browser: https://<ipv4>:<port>/`. It is printed under `Password` too, where a friend who joins
-  in a browser is refused ([What a public host is exposed to](#what-a-public-host-is-exposed-to)).
+  `browser: https://<ipv4>:<port>/`. It is printed under `Password` too, where the page asks for
+  the world's password before it connects ([Friends in a browser](#friends-in-a-browser)).
   The invite carries the address and the fingerprint of the world's key, as under a domain.
 - **The certificate is short-lived.** The command orders under the authority's `shortlived`
   profile, the one Let's Encrypt certifies an address under: such a certificate lives 160 hours
@@ -304,6 +306,20 @@ sign-in, and a browser joins only a world that checks no account. A service on `
 serves only a browser on the host's own machine
 ([`local-play.md`](local-play.md) §3, "A browser binds a friends server it reached by address").
 
+### Friends in a browser
+
+Under `Password` the server's page asks for the world's password before it connects. A right
+password makes the friend an identity, and that tab keeps its token until the tab is closed: a
+reload, or the return from a sign-in, does not ask again. A browser's certificate check is its own,
+not a pin ([Encryption](#encryption)).
+
+- After the door let a tab in, that page load does not knock again. If the world then stops
+  admitting the identity (a password is set while the friend plays), the page retries its
+  connection and shows no prompt; a reload knocks again.
+- A return from a sign-in that finds the door busy or the world closed waits for the friend's
+  press, and the sign-in's one-use code lives 60 seconds.
+- `Allowlist` is not built for a browser: no host can open a world under it.
+
 ## What a public host is exposed to
 
 The port answers anyone who can reach it. What stands in front of the world's host is the gate:
@@ -325,8 +341,6 @@ Known gaps, each open to anyone who can reach the port:
   256 valid tokens of the world can keep its four places busy. A friend's right password can then
   be answered "busy" after the attempt was counted, and five of those lock that friend out for ten
   minutes.
-- A friend who joins in a browser is never asked for the password: under `Password` the page loads
-  and the world refuses them. Under `Password`, friends join with the desktop app.
 - Changing the password removes nobody who was already admitted: a player let in by a password
   that has since been changed stays let in.
 - With `--domain` or `--public-address`, the port the authority's check arrives on answers anyone
