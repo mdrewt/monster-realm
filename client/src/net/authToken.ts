@@ -83,8 +83,8 @@ export interface AuthTokenGate {
   /** A friends server's door made this tab an identity: persist its token like a connection's
    *  own, reset the rejection state, and hold the token in memory, where it answers
    *  `tokenForNextAttempt` ahead of the storage area until a build connects with another token
-   *  or the page ends. An area that takes no write, or still holds a token the server no longer
-   *  knows, then cannot keep an admitted tab out. */
+   *  or the page ends. An area that takes no write, or holds a token the server does not know,
+   *  then cannot keep an admitted tab out. */
   keepFromDoor(token: string): void;
 }
 
