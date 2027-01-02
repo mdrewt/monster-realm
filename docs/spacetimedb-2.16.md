@@ -124,7 +124,7 @@ reads").
 
 | Fact                                                                                                     | 2.16.1                                                                                                                                                                                       | Where it is recorded                                        |
 | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| Every route that reads a row or calls a reducer runs the connect reducer first                           | holds on the routes probed: an identity never admitted gets 403 on eight reducers and on all 72 tables, a WebSocket that closes with no message and an MCP `sql` error; `/schema` answers, and `/route/…` is 404. Not probed: the MCP `call` tool, and `…/call-from-database/<reducer>` (2.14.0), which by its source also goes through the connect reducer and needs a token the host signed | `docs/local-play.md` §3                                     |
+| Every route that reads a row or calls a reducer runs the connect reducer first                           | holds on the routes probed: an identity never admitted gets 403 on eight reducers and on all 72 tables, a WebSocket that closes with no message and an MCP `sql` error; `/schema` answers, and `/route/…` is 404. Not probed: the MCP `call` tool, and `…/call-from-database/<reducer>` (2.14.0), which by its source also goes through the connect reducer and needs a token the host signed. A token minted for another audience gets 403 from `call` and `sql` on every `just ci` (`evals/account-e2e.eval.mjs`) | `docs/local-play.md` §3                                     |
 | The commit log keeps a committed call's arguments in the clear                                           | holds: the argument sits in the transaction's inputs record                                                                                                                                  | `docs/local-play.md` §3, fork (a)                           |
 | A row filter is enforced                                                                                 | holds for a one-table filter: a stranger read 1 of 20 `species_row` rows over `/sql` and in a subscription                                                                                     | `docs/local-play.md` §3, fork (a); the runbook's standing facts |
 | A client whose bindings predate an appended column cannot read the table                                  | does not hold at 2.16.1: with SDK 2.16.1 such a client receives its applied callback and the row's known fields (`module_info` with a trailing `u32`)                                                 | `docs/DECISIONS.md`, the protocol-number entry               |
@@ -135,9 +135,9 @@ reads").
 
 Not measured again, so each keeps the version it was measured on: the query sharing and pruning
 "World rows are subscribed by zone" rests on, the local-play budgets of `docs/local-play.md` §6,
-the host's key-set refresh interval (`docs/runbooks/account-service.md`), and the token rows of the
-route table (the same connect refusal, exercised over a WebSocket by `evals/account-e2e.eval.mjs`
-on every `just ci`).
+the host's key-set refresh interval (`docs/runbooks/account-service.md`), and, in the token rows of
+the route table, the MCP tools and `/schema` with an account token and every route but the WebSocket
+with a token from an unlisted issuer (`docs/local-play.md` §3).
 
 ## The vendor's unit-test harness
 

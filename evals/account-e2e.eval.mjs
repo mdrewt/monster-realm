@@ -69,6 +69,8 @@ export const HOSTED_DEV_ISSUER = `https:${'//'}auth.monster-realm.spookyowltech.
 export const PRODUCTION_LOGIN_ISSUER = `https:${'//'}auth.monster-realm.invalid/`;
 // accounts.rs — the one error `join_game` answers a caller it does not entitle.
 export const ERR_OWNERSHIP_REQUIRED_E2E = 'ownership required';
+// accounts.rs — what the connect reducer answers a listed issuer's token minted for another audience.
+const ERR_UNRECOGNIZED_AUDIENCE_E2E = 'unrecognized audience';
 // The databases the enforcing side is proved on, beside DB_NAME on the same host.
 const ENFORCING_DB_NAME = 'mr-acct-e2e-enforcing';
 const OFFICIAL_DB_NAME = 'mr-acct-e2e-official';
@@ -566,6 +568,59 @@ export function checkOwnershipRefusals(input) {
     reason:
       'ownership refused on both enforcing builds, the entitled join admitted on dev-enforcing',
     detail: 'anon=refused no_claim=refused other_claim=refused entitled=joined',
+  };
+}
+
+/**
+ * The connect reducer's audience refusal over the recorded HTTP replies (status
+ * and whole body) to one token minted for another audience, and the row counts
+ * read around its two requests.
+ *   input.expectedError: the one refusal text;
+ *   input.call, input.sql: the replies to `join_game` and to a query on a public table;
+ *   input.control: the reply to the same query from a token of the listed audience;
+ *   input.before, input.after: counts of { account, player }.
+ * Both refusals are 403 with exactly the error as the body, the control is 200
+ * with at least one row, and no count changed. `reason` names every clause that
+ * failed, so one run shows which routes let the token in.
+ * Returns { ok, reason, detail }.
+ */
+export function checkAudienceRefusals(input) {
+  const { expectedError: err, call, sql, control, before, after } = input;
+  const bad = (reason) => ({ ok: false, reason: '[audience/http] ' + reason, detail: '' });
+  if (typeof err !== 'string' || err === '') return bad('no expected error text');
+  const shown = (r) => (r ? r.status + ' ' + JSON.stringify(r.body).slice(0, 200) : 'no reply');
+  const failed = [];
+  for (const [label, r] of [
+    ['call join_game', call],
+    ['sql', sql],
+  ]) {
+    if (!r || r.status !== 403 || r.body !== err) {
+      failed.push(label + ': got ' + shown(r) + ', expected 403 ' + JSON.stringify(err));
+    }
+  }
+  let rows = 0;
+  try {
+    if (control.status === 200) rows = decodeSqlJson(control.body).length;
+  } catch {
+    // No reply, or a body that is not a query result: no rows, so the clause below fails.
+  }
+  if (rows === 0) {
+    failed.push('listed audience, sql: got ' + shown(control) + ', expected 200 with a row');
+  }
+  const counts = [];
+  for (const table of ['account', 'player']) {
+    const was = before ? before[table] : undefined;
+    const now = after ? after[table] : undefined;
+    if (!Number.isInteger(was) || was < 0 || now !== was) {
+      failed.push(table + ' rows: ' + was + ' before the two requests, ' + now + ' after');
+    }
+    counts.push(table + '=' + was + '->' + now);
+  }
+  if (failed.length > 0) return bad(failed.join('; '));
+  return {
+    ok: true,
+    reason: 'a token minted for another audience is refused on the call and sql routes',
+    detail: 'call=403 sql=403 listed_audience=200 ' + counts.join(' '),
   };
 }
 
@@ -2772,6 +2827,16 @@ async function callJoinGame(dbUrl, db, bearer) {
   return callReducer(dbUrl, db, 'join_game', bearer, ['Ada']);
 }
 
+// `query` over the host's HTTP SQL route, with `bearer` as the connection's token.
+async function querySql(dbUrl, db, bearer, query) {
+  const res = await fetch(dbUrl + '/v1/database/' + db + '/sql', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + bearer },
+    body: query,
+  });
+  return { status: res.status, body: await res.text() };
+}
+
 // A token the host mints for a new identity of its own (no login issuer).
 async function hostMintedToken(dbUrl) {
   const res = await fetch(dbUrl + '/v1/identity', { method: 'POST' });
@@ -2805,17 +2870,39 @@ function requireArtefactProfile(repoRoot, wasmPath, label, want) {
   return section;
 }
 
+// Sends the two tokens, alike but for subject and audience, to database `db`: the one of
+// another audience to the call and sql routes, with the row counts read around both, then the
+// listed one to the sql route with the same query. Throws the failed verdict. Returns the
+// audience token of the pass detail.
+async function requireAudienceRefusals({ cliConfig, dbUrl, db, wrongAudience, listedAudience }) {
+  const query = 'SELECT * FROM module_info';
+  const counts = async () => ({
+    account: await sqlCountIn(cliConfig, dbUrl, db, 'account'),
+    player: await sqlCountIn(cliConfig, dbUrl, db, 'player'),
+  });
+  const before = await counts();
+  const call = await callJoinGame(dbUrl, db, wrongAudience);
+  const sql = await querySql(dbUrl, db, wrongAudience, query);
+  const after = await counts();
+  const control = await querySql(dbUrl, db, listedAudience, query);
+  const expectedError = ERR_UNRECOGNIZED_AUDIENCE_E2E;
+  const verdict = checkAudienceRefusals({ expectedError, call, sql, control, before, after });
+  if (!verdict.ok) throw new Error(verdict.reason);
+  return 'HTTP-AUDIENCE-VERIFIED(' + verdict.detail + ')';
+}
+
 // The enforcing side, on the same host before the driver starts: a dev-enforcing
 // build of the patched copy refuses an anonymous caller, a stub token without the
-// claim and one naming another entitlement, and admits the entitled stub token;
-// then the official artefact `just release-module official` builds is read back,
-// hashed and published, and refuses the anonymous and the entitled stub token
-// alike; then a build of the patched copy that names no cargo feature carries
-// the `default` profile (enforcing, no dev reducers, no login issuer) and, on a
-// database of its own, refuses the anonymous and the entitled stub token at the
-// join and refuses the anonymous caller's unbind because it names no account
-// service. Returns the ownership tokens the pass detail begins with, then the
-// no-feature token.
+// claim and one naming another entitlement, and admits the entitled stub token,
+// while an entitled token minted for another audience is refused at connect on the
+// call and sql routes; then the official artefact `just release-module official`
+// builds is read back, hashed and published, and refuses the anonymous and the
+// entitled stub token alike; then a build of the patched copy that names no cargo
+// feature carries the `default` profile (enforcing, no dev reducers, no login
+// issuer) and, on a database of its own, refuses the anonymous and the entitled
+// stub token at the join and refuses the anonymous caller's unbind because it names
+// no account service. Returns the ownership tokens the pass detail begins with, then
+// the no-feature token, then the audience token.
 async function runOwnershipPhase({ repoRoot, tmp, targetDir, wasm, dbUrl, stub, cliConfig }) {
   // a. The dev-enforcing build overwrites the wasm the first publish used.
   const enforcingBuild = run(
@@ -2868,9 +2955,17 @@ async function runOwnershipPhase({ repoRoot, tmp, targetDir, wasm, dbUrl, stub, 
 
   // b. The tokens.
   const aud = [E2E_CLIENT_ID];
-  const entitled = await mintJwt(stub.k1, 'e2e-k1', stub.iss1, 'acs6-entitled', aud, {
-    mr_ent: ['base-game'],
-  });
+  const baseGame = { mr_ent: ['base-game'] };
+  const entitled = await mintJwt(stub.k1, 'e2e-k1', stub.iss1, 'acs6-entitled', aud, baseGame);
+  // `entitled` but for its subject and its audience, so only the audience can refuse it.
+  const wrongAudience = await mintJwt(
+    stub.k1,
+    'e2e-k1',
+    stub.iss1,
+    'acs6-wrong-audience',
+    [WRONG_AUDIENCE],
+    baseGame,
+  );
   const noClaim = await mintJwt(stub.k1, 'e2e-k1', stub.iss1, 'acs6-no-claim', aud);
   const otherClaim = await mintJwt(stub.k1, 'e2e-k1', stub.iss1, 'acs6-other-claim', aud, {
     mr_ent: ['soundtrack'],
@@ -2882,6 +2977,15 @@ async function runOwnershipPhase({ repoRoot, tmp, targetDir, wasm, dbUrl, stub, 
   enforcing.anon = await callJoinGame(dbUrl, ENFORCING_DB_NAME, anon);
   enforcing.noClaim = await callJoinGame(dbUrl, ENFORCING_DB_NAME, noClaim);
   enforcing.otherClaim = await callJoinGame(dbUrl, ENFORCING_DB_NAME, otherClaim);
+  // Before `countsBefore`, whose zero handles and monsters cover these requests too:
+  // a `player` row is deleted at disconnect, those two stay.
+  const audienceToken = await requireAudienceRefusals({
+    cliConfig,
+    dbUrl,
+    db: ENFORCING_DB_NAME,
+    wrongAudience,
+    listedAudience: entitled,
+  });
   enforcing.countsBefore = {
     monster: await sqlCountIn(cliConfig, dbUrl, ENFORCING_DB_NAME, 'monster'),
     player_handle: await sqlCountIn(cliConfig, dbUrl, ENFORCING_DB_NAME, 'player_handle'),
@@ -3046,7 +3150,11 @@ async function runOwnershipPhase({ repoRoot, tmp, targetDir, wasm, dbUrl, stub, 
   // four artefacts (test, dev-enforcing, official, no-feature) carried its own
   // profile: the tokens formatAcs6Tokens renders (names beginning ACS6-) name the first
   // three, and the no-feature token (NO-FEATURE-BUILD-VERIFIED(...)) names the fourth.
-  return formatAcs6Tokens(parsed, line.sha256, refusals.detail, true) + ' ' + noFeatureToken;
+  return [
+    formatAcs6Tokens(parsed, line.sha256, refusals.detail, true),
+    noFeatureToken,
+    audienceToken,
+  ].join(' ');
 }
 
 async function runLivePhase() {
