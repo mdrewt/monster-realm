@@ -83,6 +83,12 @@ interface PolicyCase extends NamedCase {
   readonly telemetry?: string;
   readonly refused?: boolean;
   readonly expect?: string;
+  /** An account service; the case is about it alone when there is one. */
+  readonly account_service?: string;
+  /** That service's origin, written again. */
+  readonly origin?: string;
+  /** The referrer policy of a page that names it. */
+  readonly referrer?: string;
 }
 interface PrivateDocumentCase extends NamedCase {
   readonly uri: string;
@@ -167,6 +173,7 @@ describe('shell-core vectors through the wasm build', () => {
 
   it('[lpw-11.3] the game policy names only its world in connect-src and the launcher policy connects nowhere', () => {
     expectAllPass<PolicyCase>('policy', (c) => {
+      if (c.account_service !== undefined) return undefined;
       if (c.launcher === true) return same(c.expect, core.launcher_policy());
       const { uri, telemetry } = c;
       if (uri === undefined) return 'the case has neither uri nor launcher';
@@ -182,7 +189,7 @@ describe('shell-core vectors through the wasm build', () => {
 
   it('[lpw-16.4] a policy asked for without an endpoint is the original text', () => {
     const originals = readCases<PolicyCase>('policy').filter(
-      (c) => c.uri !== undefined && c.telemetry === undefined,
+      (c) => c.uri !== undefined && c.telemetry === undefined && c.account_service === undefined,
     );
     expect(originals).toHaveLength(3);
     expect(
@@ -293,6 +300,82 @@ describe('shell-core vectors through the wasm build', () => {
         c.expect ?? undefined,
         core.saved_file_refusal(c.file_name, c.mime_type, BigInt(c.byte_len)),
       ),
+    );
+  });
+});
+
+describe('the account service through the wasm build', () => {
+  const SERVICE_REFUSED =
+    'the account service must be https://host[:port], or http:// on localhost or 127.0.0.1';
+  const WORLD = 'wss://friends.example.com:8443';
+
+  /** The refused, or the accepted, account services of the policy vectors. */
+  function serviceCases(refused: boolean): (PolicyCase & { readonly account_service: string })[] {
+    return readCases<PolicyCase>('policy').flatMap((c) =>
+      c.account_service !== undefined && (c.refused === true) === refused
+        ? [{ ...c, account_service: c.account_service }]
+        : [],
+    );
+  }
+
+  /** What `ask` is refused with, or what it answered. */
+  function refusedWith(ask: () => string): string {
+    try {
+      return `<answered: ${ask()}>`;
+    } catch (error) {
+      return reasonOf(error);
+    }
+  }
+
+  it('account_service_origin answers the origin written again acs-17.6', () => {
+    const cases = serviceCases(false);
+    expect(cases.length).toBeGreaterThan(0);
+    expect(
+      failures(cases, (c) => same(c.origin, core.account_service_origin(c.account_service))),
+    ).toEqual([]);
+  });
+
+  it('browser_page_policy names the world and the service acs-17.6', () => {
+    const cases = serviceCases(false).filter(({ uri }) => uri !== undefined);
+    expect(cases.length).toBeGreaterThan(0);
+    expect(
+      failures(cases, ({ uri = '', account_service, expect: text }) =>
+        same(text, core.browser_page_policy(uri, account_service)),
+      ),
+    ).toEqual([]);
+  });
+
+  it('referrer_policy follows the scheme of the service acs-17.6', () => {
+    const cases = serviceCases(false);
+    expect(new Set(cases.map(({ referrer }) => referrer)).size).toBe(2);
+    expect(
+      failures(cases, (c) => same(c.referrer, core.referrer_policy(c.account_service))),
+    ).toEqual([]);
+  });
+
+  it.each<{ label: string; ask: (service: string) => string }>([
+    { label: 'account_service_origin', ask: (service) => core.account_service_origin(service) },
+    { label: 'browser_page_policy', ask: (service) => core.browser_page_policy(WORLD, service) },
+    { label: 'referrer_policy', ask: (service) => core.referrer_policy(service) },
+  ])('$label throws the one reason for a refused service acs-17.6', ({ ask }) => {
+    const cases = serviceCases(true);
+    expect(cases.length).toBeGreaterThan(0);
+    expect(
+      failures(cases, (c) =>
+        same(
+          SERVICE_REFUSED,
+          refusedWith(() => ask(c.account_service)),
+        ),
+      ),
+    ).toEqual([]);
+  });
+
+  it("browser_page_policy throws world_origin's reason for a refused world acs-17.6", () => {
+    const service = 'https://auth.example.com';
+    const world = 'wss://a;x';
+    expect(core.browser_page_policy(WORLD, service)).toContain(` ${service};`);
+    expect(refusedWith(() => core.browser_page_policy(world, service))).toBe(
+      refusedWith(() => core.world_origin(world)),
     );
   });
 });

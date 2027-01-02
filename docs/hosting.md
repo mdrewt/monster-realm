@@ -295,8 +295,13 @@ unexpired certificate the authority issued and the authority's last answer about
 not a refusal. Only such a server is one a browser can bind: a browser authenticates a server by
 its address and a publicly trusted certificate, and by nothing else. The domain's or address's
 name is taken off the world when the authority refuses a renewal and when the certificate
-expires, and put back by the next certificate; the key's name stays throughout. Of the sign-in a
-browser binds with, the account service's half is built and no page starts it
+expires, and put back by the next certificate; the key's name stays throughout.
+
+For a browser to enter play, the package must be built with the account service's origin in the
+client build's `VITE_MR_WORLD_TICKET_ISSUER`. The desktop build reads it, refuses a value that is
+not an account service's origin, and prints what it found. A package that names none serves no
+sign-in, and a browser joins only a world that checks no account. A service on `http://localhost`
+serves only a browser on the host's own machine
 ([`local-play.md`](local-play.md) §3, "A browser binds a friends server it reached by address").
 
 ## What a public host is exposed to

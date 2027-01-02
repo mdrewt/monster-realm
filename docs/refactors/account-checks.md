@@ -23,7 +23,9 @@ The base:
   `entitled(ctx, profile)` (`server-module/src/accounts.rs`) reads that row. The binding is checked
   once and kept.
 - **The browser bind** (lpw-19) is designed in `docs/local-play.md` §3, forks (f) and (g). The
-  account service's half is built, with a ticket (`docs/account-service.md`); no page starts one.
+  account service's half is built, with a ticket (`docs/account-service.md`), and so are the
+  page's and the gate's halves for a world under `Open` (`client/src/net/bindTicket.ts`,
+  `desktop/electron/src/hostGate.ts`).
 
 Specced and not built: lpw-23 and lpw-24 (the client fetches a new attestation at every connection,
 and the host's client re-checks the host once a day) and lpw-36 (every reducer gated on
@@ -382,8 +384,8 @@ unsupported, about seven matters. The sections above state the corrected facts:
   It keeps the account, the world and an expiry 60 s later, under the ticket's SHA-256. It issues a
   ticket whether or not the account is entitled, because the redeem answers either way (lpw-23.5's
   negative answer).
-- **Fork (f)'s code redemption** (`POST /bind/redeem`, built; no page calls it) returns such a
-  ticket. The page a gate serves never holds an ID token.
+- **Fork (f)'s code redemption** (`POST /bind/redeem`) returns such a ticket, and the page of a
+  friends server calls it. The page a gate serves never holds an ID token.
 - **`POST /world/check`** is called by a world. It takes no token, and the caller is not
   authenticated. It accepts one of two bodies:
   - `{ "ticket", "names", "world" }`. The service spends the ticket. It answers `403` when the
@@ -492,7 +494,7 @@ differs from the request's source address. That would close the window at once a
 | lpw-2 | In a browser, `local` and `private` targets keep their token per tab. The desktop shell keeps it on the device. lpw-2.1 and lpw-2.5 hold for the shell only. |
 | lpw-23 | Rewritten as the module half of section 5: the four procedures and `set_host_identity`; the tables of section 5.3; the character move; the check address per build profile; the definition-check and census allow-lists; and the address check. `entitled(ctx, profile)` reads `world_account`. It is a schema slice, and it runs after lpw-41 and acs-14. |
 | lpw-24 | Rewritten as the client half. The client asks for a ticket and calls `check_account` only when the world does not know its identity. The host's daily re-check (lpw-24.3) moves to the server. The client shows "playing on another client" and the not-owned message (lpw-15.8, unchanged). |
-| lpw-19 | The browser bind redeems its one-use code for a ticket in place of an attestation. Its post carries no nonce, and a page asks at every browser session instead of "once a day otherwise". The return path, consent and `Origin` rules are unchanged. The account service's half is built; the page's is not. |
+| lpw-19 | The browser bind redeems its one-use code for a ticket in place of an attestation. Its post carries no nonce, and a page asks at every browser session instead of "once a day otherwise". The return path, consent and `Origin` rules are unchanged. The account service's, the page's and the gate's halves are built; the door's relay is not. |
 | lpw-22 | `unbind_world_account` deletes the caller's `world_account` row and, as now, its admission row. |
 | lpw-36 | The gate reads `entitled(ctx, profile)` unchanged. Its exempt list loses the four nonce and bind reducers and gains `set_host_identity`. `check_account` and `check_account_for` are procedures, not reducers, so lpw-36 does not gate them. |
 | acs-3 | Superseded: acs-14 adds the routes, and acs-15 removes `POST /attest` and the attestation keys. |

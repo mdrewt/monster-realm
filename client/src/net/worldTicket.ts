@@ -100,11 +100,11 @@ export interface IdTokenTicketSourceOptions {
 
 const TICKET_ROUTE = '/ticket';
 /** A ticket is 32 random bytes as unpadded base64url. */
-const TICKET = /^[A-Za-z0-9_-]{43}$/;
+export const TICKET_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 const STATUS_UNAUTHORIZED = 401;
 /** How long a ticket may take, sign-in renewal included, before the service counts as out of
  *  reach. A request that never answers would otherwise leave the player with no gate at all. */
-const TICKET_DEADLINE_MS = 15_000;
+export const TICKET_DEADLINE_MS = 15_000;
 
 /** What one request to the ticket route gave: a ticket, a token it does not take, or nothing. */
 type Posted = { readonly ticket: string } | 'token-refused' | 'none';
@@ -136,7 +136,7 @@ export function createIdTokenTicketSource(
     const body: unknown = await res.json();
     if (typeof body !== 'object' || body === null || Array.isArray(body)) return 'none';
     const ticket = Object.hasOwn(body, 'ticket') ? (body as { ticket: unknown }).ticket : undefined;
-    return typeof ticket === 'string' && TICKET.test(ticket) ? { ticket } : 'none';
+    return typeof ticket === 'string' && TICKET_SHAPE.test(ticket) ? { ticket } : 'none';
   }
 
   async function ask(world: string): Promise<TicketOutcome> {
@@ -206,7 +206,7 @@ function shellTicketOutcome(answer: unknown): TicketOutcome {
   const kind = own(answer, 'kind');
   if (kind === 'ticket') {
     const ticket = own(answer, 'ticket');
-    return typeof ticket === 'string' && TICKET.test(ticket)
+    return typeof ticket === 'string' && TICKET_SHAPE.test(ticket)
       ? { kind: 'ticket', ticket }
       : { kind: 'unreachable' };
   }

@@ -13,7 +13,14 @@ import * as tls from 'node:tls';
 import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderShellConfigScript } from '../../../client/src/net/shellDocument';
-import { content_security_policy, content_type, permissions_policy } from './core';
+import {
+  account_service_origin,
+  browser_page_policy,
+  content_security_policy,
+  content_type,
+  permissions_policy,
+  referrer_policy,
+} from './core';
 import {
   type BeyondFace,
   type BeyondListener,
@@ -3615,5 +3622,234 @@ describe('listenBeyond, a second name', () => {
     expect(reply.status).toBe(403);
     expect(host.requests).toEqual([]);
     expect((await askTls(port, '/v1/ping', { Host: SECOND })).status).toBe(200);
+  });
+});
+
+// --- the account service the page signs a browser in at -----------------------------------------
+
+const SERVICE = 'https://auth.example.com';
+const LOCAL_SERVICE = 'http://localhost:4455';
+const BOUND: BeyondFace = { ...FACE, accountService: SERVICE };
+const RETURN_PATH = '/bind-return';
+const HTML_TYPE = 'text/html; charset=utf-8';
+
+const boundHeaders = (name: string, type: string | undefined, service = SERVICE) => ({
+  ...servedHeaders(name, type),
+  'Content-Security-Policy': browser_page_policy(`wss://${name}`, service),
+  'Referrer-Policy': referrer_policy(service),
+});
+
+const boundTo = (sent: Sent): GateAnswer => beyondTo(sent, BOUND);
+
+describe.each([
+  { service: SERVICE, referrer: 'strict-origin-when-cross-origin' },
+  { service: LOCAL_SERVICE, referrer: 'origin' },
+])('gateAnswer beyond loopback, with the account service $service', ({ service, referrer }) => {
+  const face: BeyondFace = { ...FACE, accountService: service };
+
+  it.each([
+    { target: '/', file: 'index.html' },
+    { target: '/assets/app.js', file: 'assets/app.js' },
+  ])('serves $target with its two policies acs-17.6', ({ target, file }) => {
+    expect(beyondTo(visit(target), face)).toEqual({
+      kind: 'page',
+      file,
+      headers: boundHeaders(NAME, content_type(file), service),
+    });
+  });
+
+  it('serves the shell document with its two policies acs-17.6', () => {
+    expect(beyondTo(visit('/shell-config.js'), face)).toEqual({
+      kind: 'document',
+      body: documentFor(NAME),
+      headers: boundHeaders(NAME, SCRIPT_TYPE, service),
+    });
+  });
+
+  it.each([
+    RETURN_PATH,
+    `${RETURN_PATH}?a=1`,
+  ])('serves the client page itself at %s, with no redirect acs-17.6', (target) => {
+    expect(beyondTo(visit(target), face)).toEqual({
+      kind: 'page',
+      file: 'index.html',
+      headers: boundHeaders(NAME, HTML_TYPE, service),
+    });
+  });
+
+  it.each([
+    '/',
+    '/shell-config.js',
+    RETURN_PATH,
+  ])('sends %s with a Referrer-Policy that discloses the origin acs-17.6', (target) => {
+    expect(headersServed(beyondTo(visit(target), face))['Referrer-Policy']).toBe(referrer);
+  });
+
+  it.each([
+    '/',
+    '/shell-config.js',
+    RETURN_PATH,
+  ])('names exactly that service in the policy of %s acs-17.6', (target) => {
+    const policy = headersServed(beyondTo(visit(target), face))['Content-Security-Policy'];
+    expect(directives(policy, 'connect-src')).toEqual([
+      `connect-src 'self' wss://${NAME} https://${NAME} ${service}`,
+    ]);
+    expect(directives(policy, 'form-action')).toEqual([
+      `form-action ${service} https://steamcommunity.com`,
+    ]);
+  });
+});
+
+describe('gateAnswer beyond loopback, /bind-return', () => {
+  it.each(FACE.names)('names the world at %s in its policy acs-17.6', (name) => {
+    expect(headersServed(boundTo(visit(RETURN_PATH, name)))).toEqual(boundHeaders(name, HTML_TYPE));
+  });
+
+  it('is served whatever its Origin acs-17.6', () => {
+    const plain = boundTo(visit(RETURN_PATH));
+    expect(plain.kind).toBe('page');
+    for (const origin of [`https://${NAME}`, SERVICE]) {
+      expect(boundTo(plus(visit(RETURN_PATH), ['Origin', origin]))).toEqual(plain);
+    }
+  });
+
+  it('is not there when the build names no account service acs-17.6', () => {
+    expect(boundTo(visit(RETURN_PATH)).kind).toBe('page');
+    for (const target of [RETURN_PATH, `${RETURN_PATH}?a=1`]) {
+      expect(beyondTo(visit(target))).toEqual({
+        ...refusal(404, NO_STORE),
+        reason: 'not a request the gate forwards',
+      });
+    }
+  });
+
+  it('is not there when the bundle lists no index.html acs-17.6', () => {
+    expect(boundTo(visit(RETURN_PATH)).kind).toBe('page');
+    const files = FACE.files.filter((file) => file !== 'index.html');
+    expect(beyondTo(visit(RETURN_PATH), { ...BOUND, files })).toEqual(refusal(404, NO_STORE));
+  });
+
+  it.each<{ label: string; change: Partial<Sent> }>([
+    { label: 'a final slash', change: { target: `${RETURN_PATH}/` } },
+    { label: 'a path below it', change: { target: `${RETURN_PATH}/x` } },
+    { label: 'another letter case', change: { target: '/Bind-Return' } },
+    { label: 'a POST', change: { method: 'POST' } },
+    { label: 'an upgrade', change: { upgrade: true } },
+  ])('is not named by $label acs-17.6', ({ change }) => {
+    expect(boundTo(visit(RETURN_PATH)).kind).toBe('page');
+    expect(boundTo({ ...visit(RETURN_PATH), ...change })).toEqual(refusal(404, NO_STORE));
+  });
+
+  it.each<{ label: string; status: number; header: Header }>([
+    { label: 'a body length', status: 400, header: ['Content-Length', '5'] },
+    { label: 'a Transfer-Encoding', status: 400, header: ['Transfer-Encoding', 'chunked'] },
+    { label: 'an Authorization', status: 401, header: ['Authorization', `Bearer ${GOOD}`] },
+  ])('refuses $label with $status acs-17.6', ({ status, header }) => {
+    expect(boundTo(plus(visit(RETURN_PATH), ['Content-Length', '0'])).kind).toBe('page');
+    expect(boundTo(plus(visit(RETURN_PATH), header))).toEqual(refusal(status, NO_STORE));
+  });
+
+  it('is refused for a Host that is not one of the names acs-17.6', () => {
+    expect(boundTo(visit(RETURN_PATH)).kind).toBe('page');
+    expect(boundTo(visit(RETURN_PATH, 'rebind.evil:40124'))).toEqual(refusal(403, NO_STORE));
+  });
+
+  it('is not there on loopback acs-17.6', () => {
+    const local = visit(RETURN_PATH, HOST[1]);
+    expect(beyondTo(local, { ...BOUND, names: [HOST[1]] }).kind).toBe('page');
+    expect(answerTo(local)).toEqual(refusal(404));
+    expect(answerTo(plus(local, ORIGIN))).toEqual(refusal(404));
+  });
+});
+
+describe('gateAnswer beyond loopback, what an account service leaves as it is', () => {
+  it.each<{ label: string; kind: GateAnswer['kind']; sent: Sent }>([
+    { label: 'the ping', kind: 'forward', sent: at(PING) },
+    { label: 'the preflight', kind: 'preflight', sent: at(PREFLIGHT) },
+    { label: 'the token exchange', kind: 'forward', sent: at(EXCHANGE) },
+    { label: 'the subscribe upgrade', kind: 'forward', sent: at(SUBSCRIBE) },
+    { label: 'the door', kind: 'door', sent: DOOR },
+    { label: 'an unknown target', kind: 'refuse', sent: visit('/missing.js') },
+    { label: 'a foreign Host', kind: 'refuse', sent: visit('/', 'rebind.evil') },
+  ])('answers $label the same acs-17.6', ({ kind, sent }) => {
+    const face = { ...DOOR_FACE, accountService: SERVICE };
+    expect(headersServed(beyondTo(visit('/'), face))).toHaveProperty('Referrer-Policy');
+    const answer = beyondTo(sent, face);
+    expect(answer.kind).toBe(kind);
+    expect(answer).toEqual(doorTo(sent));
+    expect(answer).not.toHaveProperty('headers.Referrer-Policy');
+    expect(answer).not.toHaveProperty('responseHeaders.Referrer-Policy');
+  });
+
+  it.each([
+    '/',
+    '/assets/app.js',
+    '/shell-config.js',
+  ])('sends %s as before when the build names none acs-17.6', (target) => {
+    const type = target === '/' ? HTML_TYPE : SCRIPT_TYPE;
+    expect(headersServed(boundTo(visit(target)))).toEqual(boundHeaders(NAME, type));
+    expect(headersServed(beyondTo(visit(target)))).toEqual(servedHeaders(NAME, type));
+  });
+});
+
+describe('listenBeyond, with an account service', () => {
+  /** A listener whose page signs a browser in at SERVICE. */
+  async function openBound(host: Endpoint): Promise<{ gate: OpenGate; port: number }> {
+    const gate = await openGate(host);
+    const options = await beyondOptions();
+    await gate.listenBeyond({ ...options, accountService: SERVICE });
+    return { gate, port: options.port };
+  }
+
+  it('serves the bytes of index.html at /bind-return with the two policies acs-17.6', async () => {
+    const host = await standInHost();
+    const { port } = await openBound(host.endpoint);
+    const reply = await askTls(port, RETURN_PATH);
+    expect(reply.status).toBe(200);
+    expect(reply.body).toBe(INDEX_HTML);
+    expect(valuesOf(reply.headers, 'location')).toEqual([]);
+    expect(valuesOf(reply.headers, 'content-security-policy')).toEqual([
+      browser_page_policy(`wss://127.0.0.1:${port}`, SERVICE),
+    ]);
+    expect(valuesOf(reply.headers, 'referrer-policy')).toEqual([referrer_policy(SERVICE)]);
+    expect(host.requests).toEqual([]);
+  });
+
+  it('leaves the loopback listener as it was acs-17.6', async () => {
+    const host = await standInHost();
+    const { gate, port } = await openBound(host.endpoint);
+    expect((await askTls(port, RETURN_PATH)).status).toBe(200);
+    const replies = [
+      await ask(gate.port, 'GET', RETURN_PATH),
+      await ask(gate.port, 'GET', '/'),
+      await ask(gate.port, 'GET', '/v1/ping'),
+    ];
+    expect(replies.map(({ status }) => status)).toEqual([404, 404, 200]);
+    expect(replies.flatMap(({ headers }) => valuesOf(headers, 'referrer-policy'))).toEqual([]);
+  });
+
+  /** The rules' reason for refusing `issuer`. */
+  function reasonFor(issuer: string): string {
+    try {
+      account_service_origin(issuer);
+    } catch (error) {
+      return (error as Error).message;
+    }
+    throw new Error('expected the account service to be refused');
+  }
+
+  it.each([
+    'http://example.com',
+    'https://a.example/path',
+  ])('rejects %s with the reason and opens nothing acs-17.6', async (accountService) => {
+    const host = await standInHost();
+    const gate = await openGate(host.endpoint);
+    const good = await beyondOptions();
+    await expect(gate.listenBeyond({ ...good, accountService })).rejects.toThrow(
+      reasonFor(accountService),
+    );
+    await expectNoListener(good.port);
+    await gate.listenBeyond({ ...good, accountService: SERVICE });
+    expect((await askTls(good.port, RETURN_PATH)).status).toBe(200);
   });
 });

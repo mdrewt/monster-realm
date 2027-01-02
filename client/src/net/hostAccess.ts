@@ -1,8 +1,9 @@
 // net/hostAccess.ts — five stateless helpers for reaching an injected browser host.
 //
-// authToken.ts, claimCode.ts and oidc.ts each take the host as a parameter (never an ambient
-// global) and each fails in its own direction: an anonymous connect, no claim code, a transient
-// sign-in error. What they have in common is here because it carries none of that. Every
+// authToken.ts, claimCode.ts, oidc.ts and bindTicket.ts each take the host as a parameter (never
+// an ambient global) and each fails in its own direction: an anonymous connect, no claim code, a
+// transient sign-in error, no bind. What they have in common is here because it carries none of
+// that. Every
 // function below holds no state, imports nothing, reaches no ambient host surface (the host is
 // a parameter), and answers a bound method, a list of keys, bytes, a string or nothing. The `try`
 // around a storage call and the answer on failure stay with each caller, except for the key

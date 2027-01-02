@@ -1681,6 +1681,62 @@ describe('Friends.open with a name friends dial', () => {
   });
 });
 
+describe('Friends.open, the account service the build names', () => {
+  const SERVICE = 'https://auth.example.com';
+
+  /** Make `service` the one this build names, until the test ends. */
+  function buildNames(service: string): void {
+    vi.stubGlobal('__MR_WORLD_TICKET_ISSUER__', service);
+    cleanups.push(() => {
+      vi.unstubAllGlobals();
+    });
+  }
+
+  it.each([
+    { label: 'the shell', rig: rigFor },
+    { label: 'a world served alone', rig: aloneFor },
+  ])('is given to the listener of $label acs-17.6', async ({ rig }) => {
+    buildNames(SERVICE);
+    const r = rig(makeWorld());
+    await r.friends.open(OPEN);
+    expect(r.asked.map(({ accountService }) => accountService)).toEqual([SERVICE]);
+  });
+
+  it.each([
+    { label: 'the empty text', none: () => buildNames('') },
+    { label: 'nothing at all', none: () => undefined },
+  ])('is none when the build defines $label acs-17.6', async ({ none }) => {
+    none();
+    const r = rigFor(makeWorld());
+    await r.friends.open(OPEN);
+    await r.friends.close();
+    buildNames(SERVICE);
+    await r.friends.open(OPEN);
+    expect(r.asked.map(({ accountService }) => accountService)).toEqual([undefined, SERVICE]);
+  });
+
+  it('is read at each opening, not before acs-17.6', async () => {
+    const other = 'http://localhost:4455';
+    const r = rigFor(makeWorld());
+    for (const service of [SERVICE, other]) {
+      buildNames(service);
+      await r.friends.open(OPEN);
+      await r.friends.close();
+    }
+    expect(r.asked.map(({ accountService }) => accountService)).toEqual([SERVICE, other]);
+  });
+
+  it('changes nothing else the listener is given acs-17.6', async () => {
+    const r = rigFor(makeWorld());
+    await r.friends.open(OPEN);
+    await r.friends.close();
+    buildNames(SERVICE);
+    await r.friends.open(OPEN);
+    const [before, after] = r.asked;
+    expect(after).toEqual({ ...before, accountService: SERVICE });
+  });
+});
+
 describe('FriendsDeps, as the shell gives them', () => {
   it('[lpw-17.1] opens only beside the friends window it was given', async () => {
     const { deps, listeners } = aloneFor(makeWorld());

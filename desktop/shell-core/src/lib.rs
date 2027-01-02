@@ -36,6 +36,9 @@ const ORIGIN_PORT: Refusal = Refusal("the server's port must be a number from 1 
 const ENDPOINT: Refusal = Refusal(
     "the telemetry endpoint must be https://, a host name or an IPv4 address and optionally a port, with nothing after it but one slash",
 );
+const ACCOUNT_SERVICE: Refusal = Refusal(
+    "the account service must be https://host[:port], or http:// on localhost or 127.0.0.1",
+);
 const SAVED_NAME: Refusal =
     Refusal("the file name must be letters, digits, dots, hyphens and underscores ending in .json");
 const SAVED_TYPE: Refusal = Refusal("the file type must be application/json");
@@ -325,13 +328,62 @@ pub fn telemetry_origin(endpoint: &str) -> Result<TelemetryOrigin, Refusal> {
     Ok(TelemetryOrigin(origin))
 }
 
-/// The game page's policy, whose `connect-src` names `sources`.
-fn game_policy(sources: &str) -> String {
+/// An account service's origin, `https://host[:port]` or `http://` on this computer, as
+/// `account_service_origin` wrote it. Only that function makes one, so a policy never holds
+/// text that was not checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountServiceOrigin(String);
+
+impl AccountServiceOrigin {
+    /// The origin's text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Steam's sign-in origin, which a sign-in that starts at the account service may be redirected
+/// to: a browser holds every redirect of a form's post to the page's `form-action`.
+pub const STEAM_SIGN_IN_ORIGIN: &str = "https://steamcommunity.com";
+
+/// The origin of the account service a build's page signs a browser in at, for the policy of a
+/// page the gate serves.
+///
+/// The text is `https://`, a host and optionally a port, and optionally one final `/`, as
+/// `telemetry_origin` takes an endpoint; or the same under `http://` when the host is
+/// `localhost` or `127.0.0.1`, where a developer's account service listens. The answer is
+/// written again from those parts, in lower case and with no slash. Anything else is refused.
+pub fn account_service_origin(issuer: &str) -> Result<AccountServiceOrigin, Refusal> {
+    let (scheme, rest) = issuer.split_once("://").ok_or(ACCOUNT_SERVICE)?;
+    let scheme = scheme.to_ascii_lowercase();
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    if !is_host(host) || !port.is_none_or(is_port) {
+        return Err(ACCOUNT_SERVICE);
+    }
+    let host = host.to_ascii_lowercase();
+    let this_computer = host == "localhost" || host == "127.0.0.1";
+    if scheme != "https" && !(scheme == "http" && this_computer) {
+        return Err(ACCOUNT_SERVICE);
+    }
+    let mut origin = format!("{scheme}://{host}");
+    if let Some(port) = port {
+        origin.push(':');
+        origin.push_str(port);
+    }
+    Ok(AccountServiceOrigin(origin))
+}
+
+/// The game page's policy, whose `connect-src` names `sources` and whose `form-action` is
+/// `form_action`.
+fn game_policy(sources: &str, form_action: &str) -> String {
     format!(
         "default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self'; \
          style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; \
          connect-src 'self' {sources}; worker-src blob:; base-uri 'none'; \
-         form-action 'none'; frame-ancestors 'none'; object-src 'none'"
+         form-action {form_action}; frame-ancestors 'none'; object-src 'none'"
     )
 }
 
@@ -349,7 +401,7 @@ fn world_sources(origin: &WorldOrigin) -> String {
 /// port over `http:` (`https:` for `wss:`), where the SDK exchanges a kept reconnect token before
 /// it opens the socket. A webview does not let a `ws:` source stand for `http:`.
 pub fn content_security_policy(origin: &WorldOrigin) -> String {
-    game_policy(&world_sources(origin))
+    game_policy(&world_sources(origin), "'none'")
 }
 
 /// `content_security_policy` for a world whose player turned telemetry on: `connect-src` also
@@ -359,7 +411,38 @@ pub fn content_security_policy_with_telemetry(
     origin: &WorldOrigin,
     telemetry: &TelemetryOrigin,
 ) -> String {
-    game_policy(&format!("{} {}", world_sources(origin), telemetry.as_str()))
+    game_policy(
+        &format!("{} {}", world_sources(origin), telemetry.as_str()),
+        "'none'",
+    )
+}
+
+/// `content_security_policy` for a page the gate serves to a browser, which signs in at the
+/// account service `service`: `connect-src` also names the service, where the page redeems the
+/// code a sign-in came back with, and `form-action` names the service, where the page posts the
+/// sign-in's start, and Steam's sign-in origin, where the service may redirect that post.
+/// Nothing else differs.
+pub fn content_security_policy_with_account_service(
+    origin: &WorldOrigin,
+    service: &AccountServiceOrigin,
+) -> String {
+    let service = service.as_str();
+    game_policy(
+        &format!("{} {service}", world_sources(origin)),
+        &format!("{service} {STEAM_SIGN_IN_ORIGIN}"),
+    )
+}
+
+/// The `Referrer-Policy` of a page that posts a sign-in's start to `service`: the browser must
+/// send the page's origin with that post. Toward an `https:` service the policy is the one a
+/// browser applies by default. Toward an `http:` one, which is on this computer, an `https:`
+/// page sends its origin only under `origin`.
+pub fn referrer_policy(service: &AccountServiceOrigin) -> &'static str {
+    if service.as_str().starts_with("https://") {
+        "strict-origin-when-cross-origin"
+    } else {
+        "origin"
+    }
 }
 
 /// The launcher page's content security policy: it runs no wasm and opens no connection.

@@ -238,6 +238,17 @@ export function doorOwner(
   };
 }
 
+/** The account service the client bundle signs a browser in at (`VITE_MR_WORLD_TICKET_ISSUER`),
+ *  as the build checked it (build.mjs); `""`: the build names none. */
+declare const __MR_WORLD_TICKET_ISSUER__: string | undefined;
+
+/** That account service, read when a world is opened; `undefined` when the build names none, and
+ *  where nothing defines the constant (a run that is not a build). */
+function builtAccountService(): string | undefined {
+  const named = typeof __MR_WORLD_TICKET_ISSUER__ === 'string' ? __MR_WORLD_TICKET_ISSUER__ : '';
+  return named === '' ? undefined : named;
+}
+
 const CLOSED_MEANWHILE = 'the world was closed to friends while it was opening';
 export const NO_FRIENDS_WINDOW =
   'this world is being played without its friends window; close the game and open it to friends from the list';
@@ -338,6 +349,7 @@ export function createFriends(deps: FriendsDeps): Friends {
     stillWanted();
     const listened = `${address}:${port}`;
     const dialled = deps.dialled ?? listened;
+    const accountService = builtAccountService();
     const made = await deps.gate.listenBeyond({
       address,
       port,
@@ -346,6 +358,7 @@ export function createFriends(deps: FriendsDeps): Friends {
       keyPem,
       page: deps.page,
       door,
+      ...(accountService === undefined ? {} : { accountService }),
     });
     try {
       stillWanted();

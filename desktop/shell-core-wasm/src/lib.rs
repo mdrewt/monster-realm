@@ -84,6 +84,34 @@ pub fn content_security_policy(uri: &str, telemetry: Option<String>) -> Result<S
     }
 }
 
+/// The origin of the account service a build's page signs a browser in at; throws an `Error`
+/// whose message is the refusal's reason.
+#[wasm_bindgen]
+pub fn account_service_origin(issuer: &str) -> Result<String, JsError> {
+    shell_core::account_service_origin(issuer)
+        .map(|origin| origin.as_str().to_owned())
+        .map_err(refused)
+}
+
+/// The policy of a page the gate serves to a browser for the world at `uri`, which signs in at
+/// `account_service`; throws as `world_origin` and `account_service_origin` do.
+#[wasm_bindgen]
+pub fn browser_page_policy(uri: &str, account_service: &str) -> Result<String, JsError> {
+    let origin = shell_core::world_origin(uri).map_err(refused)?;
+    shell_core::account_service_origin(account_service)
+        .map(|service| shell_core::content_security_policy_with_account_service(&origin, &service))
+        .map_err(refused)
+}
+
+/// The `Referrer-Policy` of a page that signs in at `account_service`; throws as
+/// `account_service_origin` does.
+#[wasm_bindgen]
+pub fn referrer_policy(account_service: &str) -> Result<String, JsError> {
+    shell_core::account_service_origin(account_service)
+        .map(|service| shell_core::referrer_policy(&service).to_owned())
+        .map_err(refused)
+}
+
 /// The telemetry endpoint's origin; throws an `Error` whose message is the refusal's reason.
 #[wasm_bindgen]
 pub fn telemetry_origin(endpoint: &str) -> Result<String, JsError> {

@@ -1594,8 +1594,7 @@ target keeps its `(uri, db)` key.
 door by the shell; a public name or address for a host behind a router; closing an admitted
 identity's connections when its admission is withdrawn (changing the password removes nobody); in
 the app, a certificate from a certificate authority (the standalone server serves one its host gives
-it as files, or obtains one over ACME for a domain or a public IPv4 address: `docs/hosting.md`); a
-page's half of a browser's bind.
+it as files, or obtains one over ACME for a domain or a public IPv4 address: `docs/hosting.md`).
 
 **Run:** opening, joining and closing against the Electron app on Linux
 (`desktop/e2e/friends.spec.ts`).
@@ -3501,8 +3500,8 @@ own software authenticated it:
   account's login token, which the official server accepts, must never reach it. It never signs
   in and never names the server: it sends the browser to the account service, which returns an
   attestation for the address it sends the browser back to ("A browser binds a friends server it
-  reached by address"). The account service's half of that flow is built, with a ticket; no page
-  starts it, and until one does, such a page tells the player to bind from the desktop app.
+  reached by address"). That flow is built with a ticket in the attestation's place, for a world
+  under `Open`.
 - _Before the shell exists._ The only target a build can bind is a `local` one whose shell document
   carries a fingerprint. That optional field is therefore needed by the first slice that binds;
   the pin that enforces it for a `private` target is built. A development world's fingerprint is
@@ -3545,7 +3544,7 @@ this fork has it, and a browser as the browser design below has it.
 name is refused with no write. The module takes no bind. The
 client's half, that the name the client asks for is a function of the authenticated target alone,
 is built for tickets (`worldNameFor`, `client/src/net/worldTicket.ts`); `client/src/net/attestation.ts`,
-the bind flow and the not-owned message for a bind do not exist. The run over two real hosts and their certificates (a relay, a
+the attestation's bind flow and its not-owned message do not exist. The run over two real hosts and their certificates (a relay, a
 proxy, invites that mix one world's fingerprint with the other's address) needs the gate, the pin
 and a world opened to friends, which are built; no slice's criterion asks for the run. Until it has
 run,
@@ -3722,8 +3721,51 @@ Of the bind, the account service's half is built (`POST /bind`, its sign-in and 
 `POST /bind/redeem`; `docs/account-service.md`): it takes no nonce and redeems the code for a
 ticket, made at the redemption, not an attestation; an account that does not own the game gets the
 not-owned page instead of the consent; and the account is not read again after the sign-in. The
-passages below record the design with the attestation. No page starts a bind: the client has no
-bind flow, the gate no `/bind-return`, and its door relays no bind. The module takes no bind either:
+passages below record the design with the attestation.
+
+The page's half and the gate's half are built for a world under the rule `Open`. The client build
+names the account service (`VITE_MR_WORLD_TICKET_ISSUER`), and the desktop build reads the same
+value for the gate (`desktop/electron/build.mjs`).
+
+- _The page_ (`client/src/net/bindTicket.ts`, chosen in `client/src/main.ts`). A browser page on a
+  `private` target gets this source only when it is the world's own page (an `https:` page and a
+  `wss:` world on one host and port). It never gets the OIDC source, so it holds no ID token,
+  authorization code or refresh token. Any other browser page on a `private` target has no source,
+  and joins as it would a server that checks nothing. A `local` target keeps the OIDC source, and a
+  desktop shell its own verb.
+- _The press_ is the world gate's row. The page makes a verifier (32 random bytes, base64url),
+  keeps it in the tab's `sessionStorage` under `mr.bindVerifier.v1`, and posts a form to
+  `<issuer>/bind` with exactly `return` (its own origin), `db` and `challenge` (the base64url
+  SHA-256 of the verifier). Before the press it sends the account service nothing and keeps no
+  verifier.
+- _The return._ When `bindTicket.ts` is evaluated at `/bind-return`, the first module `main.ts`
+  imports, the page reads the fragment, replaces the address with `/`, and reads and removes the
+  verifier, whatever the fragment says. It holds a code only for a fragment that is exactly one
+  code, with a verifier the tab stored.
+- _The redemption._ On the connection's first contact the source posts `code` and `verifier` to
+  `<issuer>/bind/redeem` with no credentials, once, and forgets the code before it awaits the
+  answer. A `200` with a ticket-shaped `ticket` goes to the world's `check_account`. Anything else,
+  or no answer in 15 s, shows "the account service is out of reach" on the world's gate, and the
+  next press starts a new bind.
+- _A world that already knows the identity_ (not owned, or the character plays on another client)
+  asks for no ticket by itself, so a page that came back with a code runs the account check once
+  without a second press: only while the code is under 60 s old by the page's clock, and only until
+  the identity has joined on that page load.
+- Nothing is logged, no cookie or `localStorage` holds any of it, and `?locale=` is not kept across
+  the round trip.
+- _The gate_ (`desktop/electron/src/hostGate.ts`). A listener beyond loopback whose build names an
+  account service serves `GET /bind-return`, with or without a query, as the client page, with a
+  page's refusals. Every page and the shell document carry the world's content security policy with
+  the service added to `connect-src` and `form-action <service> https://steamcommunity.com`, and a
+  `Referrer-Policy`: `strict-origin-when-cross-origin` for an `https:` service, `origin` for an
+  `http:` one. With no service named, `/bind-return` is `404` and no `Referrer-Policy` is sent.
+  The rules are `account_service_origin`, `content_security_policy_with_account_service` and
+  `referrer_policy` (`desktop/shell-core/src/lib.rs`): the service is `https://host[:port]`, or
+  `http://` on `localhost` or `127.0.0.1`. The loopback listener and the Tauri shell send no such
+  policy.
+
+Not built: the gate's door relays no bind, and the page asks for no world password. The module
+takes no bind either:
 it holds the world's names (`server-module/src/world_binding.rs`) and no reducer that takes an
 attestation, so where the passages below speak of the module's bind they record the design. The one
 rule the design wants from it, refusing a second account for a bound identity, is the lpw-23 row of
@@ -3731,7 +3773,7 @@ the last table.
 
 | Fork                                      | Chosen                                                                                                                                                                                                                                                                   | Rejected                                                                                                                                                                                                                                         | Proved by                                                                                                                                                                                                                                              |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| (f) A page a gate serves                  | F6: the page sends the browser to the account service's own origin; the player signs in and consents there; the service redirects back with a one-use code, and the page redeems it for an attestation whose `aud` the service derived from the address it redirected to | F1: the redirect carries the attestation itself. F5: a window on the account service's origin posts it back. F3: the page signs in with a token scoped to its origin. F2: the page signs in and calls `/attest`. F4: approval on a second device | `account-service/src/bind.test.ts`, `bind.redeem.test.ts` and `bindName.test.ts`; `client/src/net/attestation.test.ts` and `client/e2e/browser-bind.spec.ts`, neither built                                                                             |
+| (f) A page a gate serves                  | F6: the page sends the browser to the account service's own origin; the player signs in and consents there; the service redirects back with a one-use code, and the page redeems it for an attestation whose `aud` the service derived from the address it redirected to | F1: the redirect carries the attestation itself. F5: a window on the account service's origin posts it back. F3: the page signs in with a token scoped to its origin. F2: the page signs in and calls `/attest`. F4: approval on a second device | `account-service/src/bind.test.ts`, `bind.redeem.test.ts` and `bindName.test.ts`; `client/src/net/bindTicket.test.ts`, `client/src/main.worldAccount.test.ts` and `client/e2e/browser-bind.spec.ts`                                                      |
 | (g) A server reached by a bare IP address | G1: a publicly trusted certificate for the address, issued for the world's own key; the name is `ip:<address>:<port>/<db>`                                                                                                                                               | G4b: a public address named under the world's self-signed certificate. G2: a DNS name we issue for the server's key. G5: desktop only. G4: any address under any certificate. G3: the account service connects and names the key it saw          | `desktop/electron/src/acme.test.ts` and `desktop/e2e/acme.spec.ts`; `account-service/src/bindName.test.ts` over `bindName.vectors.json`                                                                                                                |
 
 | The server                                                                                                             | How the joiner obtains an attestation                                                                                                                                                                          | The attestation's `aud`                                       | What authenticated it                                                                                                                                                                                                                                                                      |
@@ -3884,6 +3926,18 @@ Three more rules keep an honest page from binding what it should not:
   is the choice it offers first. In a browser whatever held the origin before can write its
   storage, and a planted token would bind the planter's identity to the player's account (fork
   (c), "Stored tokens").
+
+  As built, the rule is met by where the token is kept, with no set-aside step and no dialog, and
+  the verifier is not stored with the identity. A browser keeps a `private` world's token per tab
+  (`tokenPersistenceFor`, `client/src/net/authToken.ts`: `sessionStorage`, keyed by the world's
+  address and database), and `forgetDeviceTokens` removes the origin's device tokens. A token
+  another host signed is refused by the world, and the client then connects anonymously. The module
+  refuses an identity that already holds another account. So the identity a bind checks is the one
+  this tab connected with. Three residuals: a duplicated tab copies `sessionStorage`; a browser's
+  session restore can bring a tab's storage back; and whatever held the same origin earlier in the
+  same tab could have written a token valid at this world (a world that kept its key), which a
+  sign-in from that tab would then bind. The last is the planted token narrowed from the device to
+  one tab.
 - _A later bind never changes the account._ The page presents a new attestation for a bound
   identity only when its `sub` is the binding's account; otherwise it says the stored player
   belongs to another account and offers a new one. Under a bind that replaces a binding with
@@ -3971,23 +4025,44 @@ such a request (F1 then wins on burden); or if Steam's pages are shown to keep a
 bind before every connection is required (F5's kept page then counts for more, though it still
 cannot send `Cross-Origin-Opener-Policy`).
 
-**Proved by.** The account service's tests exist; the two client ones do not, and each is named
-for the work that builds it. `account-service/src/bindName.test.ts`: the name for every row of
+**Proved by.** `account-service/src/bindName.test.ts`: the name for every row of
 `account-service/src/bindName.vectors.json` (192 rows, read by `client/src/net/worldTicket.test.ts`
 too; a label that is not valid Punycode is signed). `account-service/src/bind.test.ts`: the start,
 the pages and the consent. `account-service/src/bind.redeem.test.ts`: a code redeems once, only
 with its verifier and from its origin, under the account's ticket limit, and what a bind logs and
 stores. `account-service/src/server.test.ts`: the bind through the running service, which issues no
-login. `client/src/net/attestation.test.ts`: the page starts a bind only from a press, toward its own
-origin, with a fresh identity when the stored one is unbound; it presents no attestation whose
-`sub` differs from its binding's; it makes no request to the account service but the redemption.
-`client/e2e/browser-bind.spec.ts`: in a real browser, against the `local-dev` account service and
-a world that lists the derived name, the round trip binds and joins; an attestation obtained for
-one origin is refused by a world that lists another (`mod bind_refuses` holds the module's half
-of that); a code delivered to a page that did not start the bind is not redeemed. No test
-above runs over TLS: a `dns:` and an `ip:` bind in a browser, under certificates from a test
-certificate authority the browser is made to trust, and the relay and proxy rows of the table
-above, belong to the run over two real hosts that fork (c) still lacks, and that run has no slice.
+login. `client/src/net/bindTicket.test.ts` and `client/src/main.worldAccount.test.ts`: the page's
+half, as built above. `client/e2e/browser-bind.spec.ts`: one Chromium flow against the real gate
+(in the test process, TLS under a public-looking name mapped to loopback) and the real
+`local-dev` account service: press, sign-in, consent, return, redemption, and the service's
+`POST /world/check` answering the ticket for that account under the page's own name. The suite's
+module names an account service on the internet and its world has no name, so `check_account`
+refuses before it sends anything: no join after a bind, and no world's own check against a real
+account service, runs end to end. Also not measured: Steam's pages, a certificate from a public
+authority, an `ip:` name, a browser on another machine, any browser but Chromium. The relay and
+proxy rows of the table above belong to the run over two real hosts that fork (c) still lacks,
+and that run has no slice.
+
+**Measured in Chromium 159**, for the gate's headers:
+
+| What was tried | Result |
+| --- | --- |
+| An `https:` page posts a form to `http://localhost:<port>` | under the default referrer policy `Origin: null`, which the service refuses; under `origin` the page's origin |
+| A form post under a `form-action` that names the account service alone, redirected to Steam's sign-in | the hop to Steam is blocked; naming both origins lets it through |
+
+**Limits of what is built.**
+
+- The fragment is taken off when the client's first module is evaluated. In the production bundle
+  that is after the browser has loaded the page's own chunks and the wasm, so the code stays in the
+  address bar for that long, and for good if the page fails to start. Those loads go to the page's
+  own origin and carry no fragment.
+- A link drop during the redemption loses that sign-in.
+- A post the policy blocks still reads as started.
+- A clock paused by sleep can hold a lapsed code a little longer.
+- An `http://localhost` account service serves only a browser on the host's own machine. The build
+  says so, and cannot check that the service it names is the one the embedded module asks.
+- `STEAM_SIGN_IN_ORIGIN` is a second copy of the account service's `STEAM_OPENID_ENDPOINT` origin,
+  and no test pins the two.
 
 #### (g) What names a server a browser reached by a bare IP address
 
@@ -4159,12 +4234,11 @@ holds no attestation key. The module holds no verifier and takes no attestation:
 account itself (DECISIONS.md, "A private world checks an account itself: a one-use ticket at first
 contact, then the account's handle"). The name function `spki:`/`dns:`/`ip:` is built for tickets
 (`worldNameFor`, `client/src/net/worldTicket.ts`). What is not built: the module's bind, the
-client's bind flow (asking for an attestation, `client/src/net/attestation.ts`, the not-owned
-message for a bind), the shell and gate halves beyond the certificate, the pin, the
+client's attestation bind flow (asking for an attestation, `client/src/net/attestation.ts`, the
+not-owned message for a bind), the shell and gate halves beyond the certificate, the pin, the
 shell's naming of its world and opening a world to friends, the development recipe that writes a
 world's names,
-the run over two real hosts, and the page's half of a browser's bind (the account service's half
-is built). On a `world` build no account exists, so `delete_account` and
+and the run over two real hosts. On a `world` build no account exists, so `delete_account` and
 `request_data_export` cannot be reached by a bound player there; the host owns that data and
 deletes rows over SQL or drops an identity's account with `drop_world_binding`, and a player erases their own link with `unbind_world_account`, which also erases the character their identity owns there (and is refused during a battle or a trade). The audience-scoped fallback
 (tokens from the account issuer addressed to one server, with the official module's audience
@@ -5391,7 +5465,10 @@ argument a WebSocket call carries; an Ed25519 key in any key service, and a JOSE
 either `alg` name (read, not tried); the access design of section 3 beyond the module half of fork (a), which is measured above (its gate half and forks (b), (c) and (e) are unmeasured);
 what a row filter costs a subscription; a host version other than 2.11.0 on an access measurement
 that §3 does not mark as measured again on 2.16.1; whether the ownership features leave the schema and the generated bindings
-unchanged; and, of a browser's bind, anything end to end (no page starts one), any browser but
-Chromium, an ACME order for an IP address at a public certificate authority (the standalone
-server's is run against Pebble), what Steam's sign-in pages do with an opener, and when
+unchanged; and, of a browser's bind, a join after it and the world's own check against a real
+account service (one flow runs to the service's answer for the ticket,
+`client/e2e/browser-bind.spec.ts`), a certificate from a public authority, an `ip:` name, a browser
+on another machine, any browser but Chromium, an ACME order for an IP address at a public
+certificate authority (the standalone server's is run against Pebble), what Steam's sign-in pages
+do with an opener, and when
 a browser drops a service worker whose script has stopped answering.
