@@ -104,6 +104,7 @@ export function showToast(text: string): void {
 /** Queue `text` for the live region: the frame pump speaks it clear of the announcements that land
  *  beside it (ui/statusModel.ts statusNoticeStep). */
 export function queueNotice(text: string, nowMs: number): void {
+  droppedNotice = null;
   statusNotice = statusNoticeStep(
     statusNotice,
     { kind: 'queue', text, nowMs },
@@ -181,6 +182,9 @@ export function resetFeedbackSinks(): void {
 // for the live region, spoken by the frame pump clear of the announcements that land beside it
 // (ui/statusModel.ts statusNoticeStep: why and when).
 export let statusNotice: StatusNoticeState = STATUS_NOTICE_INITIAL;
+/** The text `resetStatusNotice` dropped before it was spoken, until the next one is queued; null when
+ *  nothing waited. A caller whose line still stands says it again (shell/menu.ts's gate). */
+export let droppedNotice: string | null = null;
 /** An announcement made outside the frame pump since its last frame: the pump treats it as a
  *  transition, so a queued notice is held clear of it and a notice it clobbered is said again. */
 export let announcedSinceFrame = false;
@@ -314,7 +318,9 @@ export function mountFeedback(mounts: Partial<FeedbackMounts>): void {
   if (mounts.toastChrome !== undefined) toastChrome = mounts.toastChrome;
 }
 
-/** On reconnect: a notice queued on the dropped link is stale. */
+/** Drop what waits for the live region: on a reconnect, where a notice queued on the dropped link is
+ *  stale, and as a gate goes down, whose line no longer holds. */
 export function resetStatusNotice(): void {
+  droppedNotice = statusNotice.queued?.text ?? null;
   statusNotice = STATUS_NOTICE_INITIAL;
 }

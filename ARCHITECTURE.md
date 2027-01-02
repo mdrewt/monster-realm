@@ -2033,10 +2033,11 @@ The third source is `net/bindTicket.ts`'s, for a `private` world's own page in a
 "The client's half"). The page's one module script, `entry.ts`, evaluates that module and then
 imports `main.ts`, so a return's fragment is off the address before any other chunk or the wasm is
 asked for. A connection
-to a `local` or `private` target subscribes `my_world_account` and `my_world_move`, reads its own rows at each
-applied snapshot and at each later batch ("The client's half"). At a snapshot, as `decideJoin` rules, with neither row and a ticket source runs first contact
-(a ticket, then `check_account(ticket)`) before `join_game`; only the page's first snapshot does so
-by itself, a later one waits for `Connection.checkIn()`. `buildWorldGateView` (`shell/session.ts`)
+to a `local` or `private` target subscribes `my_world_account` and `my_world_move` and reads its own
+rows at each applied snapshot and at each later batch ("The client's half"). At a snapshot, as
+`decideJoin` rules, a connection with neither row and a ticket source runs first contact (a ticket,
+then `check_account(ticket)`) before `join_game`; only the page's first snapshot does so by itself,
+a later one waits for `Connection.checkIn()`. `buildWorldGateView` (`shell/session.ts`)
 drives the same menu frame's gate mode; with no ticket source the account check's facts are one
 status line, while the door's phase has a view with or without one. While the world says that the
 account does not own the game, the own `player` row does not lower its gate (`lowerGateOnJoin`).

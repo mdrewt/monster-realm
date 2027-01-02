@@ -31,7 +31,6 @@ import {
 } from '../ui/claimModel';
 import { popPlayerFrames } from '../ui/contextStack';
 import { feedbackAnnouncement } from '../ui/frame';
-import { COALESCE_WINDOW_MS } from '../ui/liveRegion';
 import { type MenuTarget, withRequestBadge } from '../ui/menuModel';
 import type { MenuPointerInput } from '../ui/menuView';
 import { EMPTY_NAV_MEMORY } from '../ui/nav';
@@ -49,6 +48,7 @@ import { openProfile, SIGN_IN_OFFER } from './account';
 import { commandPort } from './commandPort';
 import {
   announceNow,
+  droppedNotice,
   hintOnMenu,
   queueNotice,
   reportError,
@@ -297,10 +297,9 @@ let worldGate: WorldGateState = WORLD_GATE_INITIAL;
 // the own player row, in every phase: the player's own re-check can fail and change the phase while
 // the world still refuses them.
 let worldNotOwned = false;
-/** The gate's line last queued for the live region, the message that carried it and when, so a
- *  repaint that changes nothing says nothing; null while the gate is down. */
-let gateLine: { readonly line: string; readonly message: string; readonly atMs: number } | null =
-  null;
+/** The gate's line last queued for the live region and the message that carried it, so a repaint that
+ *  changes nothing says nothing; null while the gate is down. */
+let gateLine: { readonly line: string; readonly message: string } | null = null;
 
 /** When a character moved to another client, written for the page's locale. */
 const formatGateTime = (ms: number): string =>
@@ -319,38 +318,48 @@ export const signInGateView = () =>
     ? buildWorldGateView(worldGate, formatGateTime)
     : undefined) ?? buildSignInGateView(signInGate, SIGN_IN_OFFER);
 
-/** Whether the gate's line has not been spoken: it waits in the queue, or a reconnect emptied the
- *  queue sooner than the frame pump speaks a message. */
-function gateLineUnsaid(now: number): 'waits' | 'dropped' | undefined {
-  if (gateLine === null) return undefined;
-  const { queued } = statusNotice;
-  if (queued?.text === gateLine.message) return 'waits';
-  return queued === null && now - gateLine.atMs < COALESCE_WINDOW_MS ? 'dropped' : undefined;
+/** What another announcement joined onto the gate's message in `text` (shell/battleFrame.ts
+ *  `announce`), '' for none; undefined when `text` does not carry that message. */
+function behindGateLine(text: string | null | undefined): string | undefined {
+  if (gateLine === null || text == null) return undefined;
+  if (text === gateLine.message) return '';
+  return text.startsWith(`${gateLine.message} `)
+    ? text.slice(gateLine.message.length + 1)
+    : undefined;
 }
 
-/** Queue the gate's line for the live region, once. A gate that opens is followed by its frame's own
- *  label, and the live region says only the last message of a short window (ui/liveRegion.ts), so a
- *  line said at once would be lost: the frame pump speaks a queued one clear of the label. */
+/** Queue the gate's line for the live region, once, and again when a reconnect emptied the queue
+ *  before the line was spoken. A gate that opens is followed by its frame's own label, and the live
+ *  region says only the last message of a short window (ui/liveRegion.ts), so a line said at once
+ *  would be lost: the frame pump speaks a queued one clear of the label. */
 function sayGateLine(line: string): void {
-  const now = performance.now();
-  const unsaid = gateLineUnsaid(now);
-  if (gateLine?.line === line && unsaid !== 'dropped') return;
+  const dropped = behindGateLine(droppedNotice);
+  if (gateLine?.line === line && dropped === undefined) return;
+  const waiting = behindGateLine(statusNotice.queued?.text);
   // The host notice goes with the first line that is spoken, not with one this line replaces.
-  if (unsaid !== undefined && gateLine?.message !== gateLine?.line) hostNoticeQueued = false;
+  if ((waiting ?? dropped) !== undefined && gateLine?.message !== gateLine?.line) {
+    hostNoticeQueued = false;
+  }
   const withNotice = hostNotice !== undefined && !hostNoticeQueued;
   if (withNotice) hostNoticeQueued = true;
-  gateLine = { line, message: withNotice ? `${line} ${hostNotice}` : line, atMs: now };
-  queueNotice(gateLine.message, now);
+  const message = withNotice ? `${line} ${hostNotice}` : line;
+  gateLine = { line, message };
+  queueNotice(waiting ? `${message} ${waiting}` : message, performance.now());
 }
 
-/** The gate is down: its line is not said any more. The queue speaks a message a second time when an
- *  announcement follows it closely, so one just spoken goes too. */
+/** The gate is down: its line is not said any more, and what another announcement joined onto it
+ *  still is. The queue speaks a message a second time when an announcement follows it closely, so
+ *  one just spoken goes too. */
 function dropGateLine(): void {
   if (gateLine === null) return;
-  const waits = gateLineUnsaid(performance.now()) === 'waits';
-  if (waits && gateLine.message !== gateLine.line) hostNoticeQueued = false;
   const { queued, spoken } = statusNotice;
-  if (waits || (queued === null && spoken?.text === gateLine.message)) resetStatusNotice();
+  const waiting = behindGateLine(queued?.text);
+  const unsaid = waiting ?? behindGateLine(droppedNotice);
+  if (unsaid !== undefined && gateLine.message !== gateLine.line) hostNoticeQueued = false;
+  if (waiting !== undefined || (queued === null && spoken?.text === gateLine.message)) {
+    resetStatusNotice();
+  }
+  if (waiting) queueNotice(waiting, performance.now());
   gateLine = null;
 }
 

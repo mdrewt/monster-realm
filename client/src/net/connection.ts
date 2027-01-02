@@ -385,7 +385,8 @@ export function connect(opts: ConnectionOptions): Connection {
   // What the own `my_world_account` row said when `followAccountRow` last looked; `undefined` with no
   // such row, and on a connection that has not looked yet.
   let seenEntitled: boolean | undefined;
-  // Counts the joins sent and the turns to owned: a join refused after a later one reports nothing.
+  // Counts the joins sent and the turns to owned a batch brings (one found at a snapshot follows
+  // that snapshot's own join): a join refused after a later one reports nothing.
   let joinSeq = 0;
   let identity = '';
   let hadSession = false; // distinguishes the first connect from a reconnect (survives rebuilds)
@@ -1121,7 +1122,8 @@ export function connect(opts: ConnectionOptions): Connection {
           // A world entitles an identity by its account row alone. With no row the account was
           // never checked, which is not the same as not owning the game: the first visit needs
           // the account service. A world's refusal never turns `accountRequired` on: the world
-          // asks about a known account again by itself, so the next snapshot's join finds out.
+          // asks about a known account again by itself, so a later join or the account
+          // row's own change (`followAccountRow`) finds out.
           const raw = current === undefined ? undefined : rawConnectionOf.get(current);
           if (raw === undefined || ownEntitlement(raw) === undefined) {
             tellGate({ kind: 'unreachable' });

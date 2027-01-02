@@ -77,7 +77,7 @@ const overlayProbes: Readonly<Record<MirroredId, () => boolean>> = {
 
 // the force-hide handle table, the WRITE mirror of `overlayProbes`. `dialogueView` is the SOLE
 // `undefined` entry and must stay that way: hiding a live conversation client-side strands the
-// server `player_conversation` row. Only the stack's `close` commands reach it, through `hideFrame`.
+// server `player_conversation` row. Only the stack's `close` commands reach it, through `hideShown`.
 const overlayHandles: Readonly<Record<MirroredId, (() => void) | undefined>> = {
   battleView: () => hideAllBattleViews(),
   dialogueView: undefined,
