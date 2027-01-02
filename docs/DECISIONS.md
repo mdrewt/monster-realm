@@ -3336,6 +3336,31 @@ the shell's `main.ts`: no module-level binding there changes owner.
 The facts and the four remedies with a judge's scores: the plan `desktop-bridge.md` under
 `docs/refactors/`, kept in history at `9d172b21`.
 
+## The launcher's page asks before a world is deleted and shows the shell's messages; the main process keeps its checks
+
+**Decision.** In the Electron app the question before a world is deleted, and what the shell tells the
+player about a world that closed, did not open or could not be joined, are frames of the launcher's
+page, not message boxes of the operating system's. The page calls `worlds.remove` once the player has
+chosen Delete. The main process still refuses a call that does not come from the launcher's page, names
+no listed world, or comes while a world is open or another action is in flight; that the player was
+asked is the page's word. A message is held in the main process until the page names it as closed.
+
+**Why.** A pad cannot answer a box of the operating system's, and a player in Steam's Big Picture mode
+may have nothing else. The launcher is the app's own bundled page under a policy that runs only its own
+scripts and lets it connect to nothing, and what a player types or another computer sends reaches it as
+text. The launcher is often opened in order to say a message, and the launcher beside a world that is
+open to friends is loaded again as that world closes: a message handed over at the first asking would
+be lost with the page that took it.
+
+**Given up.** A launcher page that had been taken over could delete a listed world with no box in its
+way. It could already open any listed world and open one to friends.
+
+**Rules out.** A verb on the game page's bridge (`__MR_SHELL_HOST__`) that deletes a world or answers
+the question: the game page renders what other players send, and gets neither. A second confirmation in
+the main process beside the page's: it would be the box again. A message the main process forgets as it
+sends it. Two boxes stay the operating system's: the app that cannot start has no page to say so in
+(`dialog.showErrorBox`), and the game page's save box asks for a path, which is its own question.
+
 ## Local-play budgets are measured medians with stated headroom, on one machine profile
 
 **Decision.** A single-player world and a friends server hold these budgets, each about one and a

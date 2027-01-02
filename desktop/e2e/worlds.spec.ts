@@ -1033,6 +1033,42 @@ const spotsBehind = (launcher: Page): Promise<Spot[]> =>
     BEHIND,
   );
 
+/** Give the app's one window a content size, wait until its page has it, and return the old one. */
+async function resizeLauncher(
+  { app }: RunningApp,
+  launcher: Page,
+  size: readonly [width: number, height: number],
+): Promise<[width: number, height: number]> {
+  const old = await app.evaluate(
+    ({ BrowserWindow }, { width, height }) => {
+      const [win] = BrowserWindow.getAllWindows();
+      if (win === undefined) throw new Error('the app has no window');
+      const [oldWidth = 0, oldHeight = 0] = win.getContentSize();
+      win.setContentSize(width, height);
+      return { width: oldWidth, height: oldHeight };
+    },
+    { width: size[0], height: size[1] },
+  );
+  await expect
+    .poll(() => launcher.evaluate(() => [window.innerWidth, window.innerHeight]), {
+      message: 'PRECONDITION: the launcher has its new size',
+      timeout: KEY_MS,
+    })
+    .toEqual([...size]);
+  return [old.width, old.height];
+}
+
+/** How far down the page is at each of the next 30 frames, enough for a smooth scroll to show. */
+const scrolledTo = (launcher: Page): Promise<number[]> =>
+  launcher.evaluate(async () => {
+    const seen: number[] = [];
+    while (seen.length < 30) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      seen.push(window.scrollY);
+    }
+    return seen;
+  });
+
 test('while the page asks whether to delete a world, clicks and Tab act on nothing behind the question, and a double click on Delete or a launcher closed then deletes nothing [rb-198.6] [rb-198.3]', async () => {
   test.setTimeout(240_000);
   const userDataDir = freshUserDataDir();
@@ -1085,6 +1121,22 @@ test('while the page asks whether to delete a world, clicks and Tab act on nothi
     expect(launcher.isClosed(), `read ${read + 1}: the launcher is closed`).toBe(false);
     expect(existsSync(statePath(world.dir)), `read ${read + 1}: the world stays`).toBe(true);
   });
+
+  // In a window too small for the page, no key or wheel scrolls it behind the question.
+  const oldSize = await resizeLauncher(running, launcher, [500, 300]);
+  const page = await launcher.evaluate(() => ({
+    hidden: document.documentElement.scrollHeight - window.innerHeight,
+    scrollY: window.scrollY,
+  }));
+  expect(page.hidden, 'PRECONDITION: the page is taller than its window').toBeGreaterThan(0);
+  expect(page.scrollY, 'PRECONDITION: the page can scroll down').toBeLessThan(page.hidden);
+  await press(launcher, 'PageDown');
+  expect(new Set(await scrolledTo(launcher)), 'PageDown').toEqual(new Set([page.scrollY]));
+  // The window's corner is the backdrop's.
+  await launcher.mouse.move(4, 4);
+  await launcher.mouse.wheel(0, 200);
+  expect(new Set(await scrolledTo(launcher)), 'the wheel').toEqual(new Set([page.scrollY]));
+  await resizeLauncher(running, launcher, oldSize);
 
   expect(await framesShown(launcher), 'the question is still open').toHaveLength(1);
   await launcher.evaluate('window.close()').catch(() => undefined);

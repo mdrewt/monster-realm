@@ -1303,7 +1303,8 @@ test('on the pad alone, a player reads why the world named at the start did not 
   const running = await startApp(userDataDir, undefined, [`--mr-world=${world.dir}`]);
   await running.app.context().addInitScript(fakePadScript, FAKE_PAD);
   const launcher = await launcherReady(running);
-  // The app's words on stderr, which may be written before this process reads that stream.
+  // The message shows what the app also says on stderr. The words are written out here, as
+  // Playwright may miss the first lines of that stream.
   await expect
     .poll(() => launcherFrames(launcher), {
       message: 'the launcher says why the world did not open',
