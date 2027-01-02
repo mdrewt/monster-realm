@@ -27,6 +27,9 @@ import { closeAll, pressAccel, pressButton } from './controls';
 // design (anchored above every frame), so overlapping a control at a 240px window is legal; the
 // clause UIF4B.2 states is that no box MOVES, and that is what is measured.
 //
+// KEYS AFTER A RENAME. One test measures no box: after a rename, the Escape that closes Profile and
+// an N right behind it are both answered.
+//
 // ORACLE RULE. Every rect is read with `getBoundingClientRect` in one synchronous in-page pass, right
 // after the state under test is reached (the toast or the strip is proven visible with its exact text
 // first, so the "after" is never a vacuous no-op), and no control is clicked or focused between the
@@ -249,10 +252,90 @@ test.describe
             await page.locator('[data-testid="rename-feedback"]').count(),
             `${label}: the retired rename line is not on the page`,
           ).toBe(0);
+
+          // Leave in two presses: Escape in the field stops typing (the focus moves to Save, the
+          // frame stays), then Start closes the frames on that press, so one read is enough.
+          await page.keyboard.press('Escape');
+          await expect(
+            page.locator('#rename-submit'),
+            `${label}: Escape in the field moves the focus to Save`,
+          ).toBeFocused();
+          await pressButton(page, 'Start');
+          expect(await stackNames(page), `${label}: Start closes Profile on that press`).toEqual([
+            'world',
+          ]);
         }
       } finally {
         await closeAll(page);
         await setWindow({ width: 1280, height: 720 });
+      }
+    });
+
+    test('UIF4B.2 N in the same task as the Escape that closes Profile after a rename opens Profile again [rb-188.1] [rb-188.2]', async () => {
+      test.setTimeout(120_000);
+      const field = page.locator('#rename-input');
+      try {
+        await setWindow({ width: 1280, height: 720 });
+        // A fresh page opens its first frame from <body>, which cannot take the focus back when
+        // the frame closes (the canvas can).
+        await page.reload();
+        await ready(page);
+        expect(
+          await page.evaluate(() => document.activeElement === document.body),
+          'FIXTURE: the focus is on <body> before the first frame opens',
+        ).toBe(true);
+
+        await pressAccel(page, 'N');
+        await expect(field, 'N opens Profile').toBeVisible({ timeout: 10_000 });
+        await expect(field, 'the field has the focus').toBeFocused();
+        await field.fill(`UFeedN${String(Date.now() % 100_000)}`);
+        await page.keyboard.press('Enter');
+        await expect(page.locator('#toast'), 'the success toast shows').toBeVisible({
+          timeout: 15_000,
+        });
+        await expect(page.locator('#toast'), 'its exact text').toHaveText(
+          t('chrome.rename.updated'),
+        );
+        await page.keyboard.press('Escape');
+        await expect(
+          page.locator('#rename-submit'),
+          'Escape in the field moves the focus to Save',
+        ).toBeFocused();
+
+        // Both keys in one page task: no frame is rendered between them, and a rendered frame is
+        // when the browser drops a hidden element's focus by itself.
+        const seen = await page.evaluate(() => {
+          const press = (code: string, key: string): void => {
+            for (const type of ['keydown', 'keyup']) {
+              (document.activeElement ?? document.body).dispatchEvent(
+                new KeyboardEvent(type, { code, key, bubbles: true, cancelable: true }),
+              );
+            }
+          };
+          const focusedBefore = document.activeElement?.id ?? '';
+          press('Escape', 'Escape');
+          const stack = (window as unknown as { __game: () => GameSnap }).__game().stack;
+          const kindsAfterEscape = stack.map((f) => f.kind);
+          press('KeyN', 'n');
+          return { focusedBefore, kindsAfterEscape };
+        });
+        expect(seen.focusedBefore, 'Save has the focus before the Escape').toBe('rename-submit');
+        expect(seen.kindsAfterEscape, 'Escape closes Profile on that press').toEqual(['world']);
+        await expect(field, 'N opens Profile again').toBeVisible({ timeout: 10_000 });
+        await expect(field, 'the field has the focus again').toBeFocused();
+        expect(await stackNames(page), 'Profile is open over the menu').toEqual([
+          'world',
+          'menuView',
+          'profileView',
+        ]);
+        await expect(field, 'the field starts empty').toHaveValue('');
+      } finally {
+        // In the field the first Escape only stops typing, so it is pressed before the close.
+        if (await page.evaluate(() => document.activeElement?.id === 'rename-input')) {
+          await page.keyboard.press('Escape');
+          await expect(field).not.toBeFocused();
+        }
+        await closeAll(page);
       }
     });
 

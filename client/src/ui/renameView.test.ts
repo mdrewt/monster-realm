@@ -1920,3 +1920,73 @@ describe('RenameView player tag beside the current name', () => {
     expect(current.querySelectorAll('b').length, 'no b element').toBe(0);
   });
 });
+
+// ---------------------------------------------------------------------------
+// hide() and the keyboard focus: a hidden control keeps the focus until something blurs it, and a
+// key pressed then goes to that control, whose own listener stops it before the window.
+// ---------------------------------------------------------------------------
+
+describe('RenameView hide(): the focus leaves the hidden section', () => {
+  let view: RenameView;
+  let section: HTMLElement;
+  let input: HTMLInputElement;
+  let submit: HTMLButtonElement;
+
+  beforeEach(() => {
+    const dom = mountRenameOverlay();
+    section = dom.overlay;
+    input = dom.input;
+    submit = dom.submitBtn;
+    view = new RenameView({ onSubmit: async () => {} });
+    view.show();
+    input.value = 'Bob';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  afterEach(() => {
+    teardown();
+  });
+
+  /** How many KeyN keydowns reach the window when one is pressed on the focused element. */
+  function keyNReachingWindow(): number {
+    const spy = vi.fn();
+    window.addEventListener('keydown', spy);
+    try {
+      (document.activeElement ?? document.body).dispatchEvent(
+        new KeyboardEvent('keydown', { code: 'KeyN', key: 'n', bubbles: true, cancelable: true }),
+      );
+    } finally {
+      window.removeEventListener('keydown', spy);
+    }
+    return spy.mock.calls.length;
+  }
+
+  it('hide() with Save focused takes the focus out of the section, and the next KeyN reaches the window [rb-188.2]', () => {
+    expect(submit.disabled, 'precondition: Save is enabled').toBe(false);
+    submit.focus();
+    expect(document.activeElement, 'precondition: Save has the focus').toBe(submit);
+    view.hide();
+    expect(section.contains(document.activeElement), 'the focus is outside the section').toBe(
+      false,
+    );
+    expect(keyNReachingWindow(), 'KeyN reaches the window').toBe(1);
+  });
+
+  it('hide() with the name field focused takes the focus out of the section, and the next KeyN reaches the window [rb-188.2]', () => {
+    input.focus();
+    expect(document.activeElement, 'precondition: the field has the focus').toBe(input);
+    view.hide();
+    expect(section.contains(document.activeElement), 'the focus is outside the section').toBe(
+      false,
+    );
+    expect(keyNReachingWindow(), 'KeyN reaches the window').toBe(1);
+  });
+
+  it('hide() leaves the focus on an element outside the section [rb-188.2]', () => {
+    const outside = document.createElement('button');
+    document.body.appendChild(outside);
+    outside.focus();
+    expect(document.activeElement, 'precondition: the outside button has the focus').toBe(outside);
+    view.hide();
+    expect(document.activeElement, 'it keeps the focus').toBe(outside);
+  });
+});
