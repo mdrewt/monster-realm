@@ -304,7 +304,8 @@ world when the authority refuses a renewal and when the certificate expires, and
 next certificate; the key's name stays throughout. A world started without `--domain` and
 `--public-address` loses the name an earlier start gave it. When the world cannot be told its names
 at a start, it opens with a line on the error output and may list an earlier start's name until it
-has been told: the command tells it again at least once a minute, and says when it has.
+has been told: the command tells it again at least once a minute (and, without those options, says
+when it has).
 
 For a browser to enter play, the package must be built with the account service's origin in the
 client build's `VITE_MR_WORLD_TICKET_ISSUER`. The desktop build reads it, refuses a value that is

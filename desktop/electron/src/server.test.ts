@@ -2772,13 +2772,25 @@ describe('serve, a world that could not be told its names', () => {
     r.script.failing.set('nameWorld', new PublishRefusal(UNTOLD));
   };
 
-  /** An open world whose start could not tell it its name. */
-  async function untold(): Promise<{ r: Rig; serving: Serving }> {
+  /** An open world whose start could not tell it its name. `writes` counts its writes of
+   *  `tls/named`, the last step of a telling that was answered; each waits for `held`. */
+  async function untold(held: Promise<void> = Promise.resolve()) {
     const r = await newWorld();
     refuseNames(r);
-    const serving = start(r, { access: 'open' });
+    const writes = { begun: 0, done: 0 };
+    const { files } = r.deps.prepare;
+    const deps = withFiles(r, {
+      writeWhole: async (path, text) => {
+        if (path !== join(r.dir, 'tls', 'named')) return files.writeWhole(path, text);
+        writes.begun += 1;
+        await held;
+        await files.writeWhole(path, text);
+        writes.done += 1;
+      },
+    });
+    const serving = serve(deps, ID, { access: 'open' });
     await serving.opened;
-    return { r, serving };
+    return { r, serving, writes };
   }
 
   it('[rb-194.1] is told again within each minute while it refuses', async () => {
@@ -2839,7 +2851,7 @@ describe('serve, a world that could not be told its names', () => {
   });
 
   it('[rb-194.1] is told again while an earlier telling is unanswered', async () => {
-    const { r } = await untold();
+    const { r, writes } = await untold();
     r.script.failing.clear();
     const slow = waiting();
     r.script.holds.set('nameWorld', slow.promise);
@@ -2852,8 +2864,12 @@ describe('serve, a world that could not be told its names', () => {
       expect(toldLines(r)).toHaveLength(1);
       expect(armed(r)).toEqual([]);
     });
-    // The late answer of the earlier telling changes nothing.
+    expect(writes.done).toBe(1);
+    // The earlier telling succeeds late, to its last write, and changes nothing.
     slow.resolve();
+    await soon(() => {
+      expect(writes.done).toBe(2);
+    });
     await settle();
     expect(toldLines(r)).toHaveLength(1);
     expect(armed(r)).toEqual([]);
@@ -2914,21 +2930,25 @@ describe('serve, a world that could not be told its names', () => {
   it.each([
     'stop',
     'abort',
-  ] as const)('[rb-194.1] says nothing of an answer that comes during a %s', async (how) => {
-    const { r, serving } = await untold();
+  ] as const)('[rb-194.1] says nothing of a telling that succeeds during a %s', async (how) => {
+    const writing = waiting();
+    const { r, serving, writes } = await untold(writing.promise);
     r.script.failing.clear();
-    const answer = waiting();
-    r.script.holds.set('nameWorld', answer.promise);
     await tick(r);
-    await toldTimes(r, 2);
+    await soon(() => {
+      expect(writes.begun).toBe(1);
+    });
     const closing = waiting();
     r.script.gateClosing = closing.promise;
     const ended = serving[how]();
     await soon(() => {
       expect(r.calls('gate.close')).toHaveLength(1);
     });
-    // The host still runs, so the answer reaches the telling.
-    answer.resolve();
+    // The world has answered: the telling succeeds once its write is done.
+    writing.resolve();
+    await soon(() => {
+      expect(writes.done).toBe(1);
+    });
     await settle();
     closing.resolve();
     await ended;

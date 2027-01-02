@@ -755,6 +755,11 @@ describe('certificateRefusal', () => {
     expect(judge(cert, KEY, FROM)).toBe('its dates cannot be read');
     expect(judge(cert, KEY, END)).toBe('its dates cannot be read');
   });
+
+  it('[rb-194.3] passes a certificate that ends the moment it begins', () => {
+    const cert = mint(KEY, { from: FROM + HOUR, to: FROM + HOUR });
+    expect(judge(cert, KEY, FROM)).toBeUndefined();
+  });
 });
 
 // --- one order ------------------------------------------------------------------------------
@@ -2635,21 +2640,23 @@ describe('keep, a renewal', () => {
     expect(next.orders).toEqual([]);
   });
 
-  // Each falls due within its wait: the spacing alone holds the next order back.
+  // Each falls due within its wait, so the spacing alone holds the next order back, and over a
+  // tenth of its life after it was asked for, so the spacing is the usual one.
   it.each([
     {
       label: 'an hour',
-      // 6 hours, due 40 minutes after it was asked for: over a tenth of its life.
+      // 6 hours, due 40 minutes after it was asked for.
       life: { from: DUE - 200 * MINUTE, to: DUE + 160 * MINUTE },
       wait: ISSUED_WAIT_MAX_MS,
     },
     {
       label: "a third of a short certificate's life",
-      life: { from: DUE - 79 * MINUTE, to: DUE + 41 * MINUTE },
+      // 2 hours, due 20 minutes after it was asked for.
+      life: { from: DUE - 60 * MINUTE, to: DUE + 60 * MINUTE },
       wait: 40 * MINUTE,
     },
   ])('[lpw-48.2] is followed by no order for $label', async ({ life, wait }) => {
-    const { wake, placed, orders, keyPem, settle } = await keeping(DUE - 1);
+    const { wake, placed, orders, keyPem, settle, warned } = await keeping(DUE - 1);
     await wake(DUE);
     (await placed()).resolve({ certPem: mint(keyPem, life) });
     await settle();
@@ -2657,10 +2664,11 @@ describe('keep, a renewal', () => {
     expect(orders).toHaveLength(1);
     await wake(DUE + wait);
     expect(orders).toHaveLength(2);
+    expect(warned).toEqual([]);
   });
 });
 
-describe('a certificate that is due the moment it is issued', () => {
+describe('a certificate that is due too soon after it is issued', () => {
   /** 90 days, of which 70 are gone by this computer's clock. */
   const LIFE = { from: FROM, to: FROM + 90 * DAY };
   const LATE = FROM + 70 * DAY;

@@ -4717,12 +4717,12 @@ an issue the next is `min(1 h, a third of the certificate's life)` away, or half
 its life (no less than that, 24 h at most) when the certificate was due already as it was asked for,
 or within a tenth of its life of then (a clock far ahead: under a right one it is two thirds of its
 life away). A record that cannot be written places no order and counts nothing. A certificate that
-was issued and cannot be written is served, by a start as by a renewal: refusing it would spend
-another at each restart. A renewal is due at two thirds of the certificate's life. A renewal that
-fails leaves the certificate held being served, past its expiry too, and the world is never served
-in plaintext; the world's `dns:` name is removed when the authority refuses the name and when the
-certificate expires. The challenge answerer is open only while an authorization is pending and
-answers one path for one `Host`.
+was issued and cannot be written is served, by a start as by a renewal: a refusal ends the command,
+and a supervisor that restarts it would spend another each time. A renewal is due at two thirds of
+the certificate's life. A renewal that fails leaves the certificate held being served, past its
+expiry too, and the world is never served in plaintext; the world's `dns:` name is removed when the
+authority refuses the name and when the certificate expires. The challenge answerer is open only
+while an authorization is pending and answers one path for one `Host`.
 
 **Why.** The flow needed is one order for one name: a JWS over ES256, a certificate request with one
 name, and polling, all of which Node's `crypto` does. The maintained libraries bring an HTTP client

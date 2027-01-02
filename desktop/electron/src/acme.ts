@@ -920,8 +920,9 @@ const minutes = (ms: number): number => Math.max(1, Math.ceil(ms / 60_000));
  *  when it was asked for, or within a tenth of its life (which is warned), half of what was left
  *  of its life then, no less than that and no more than `RETRY_MAX_MS`. A start with no
  *  certificate to serve waits `RETRY_FIRST_MS` at most. A record made at a time the clock has
- *  since gone back behind counts from now. One order is given `ORDER_LIMIT_MS`. An order ended by `stop` stays counted as a failure, and a certificate it
- *  still gives is kept. So does one whose certificate could not be written, for the next start.
+ *  since gone back behind counts from now. One order is given `ORDER_LIMIT_MS`. An order ended by
+ *  `stop` stays counted as a failure, and a certificate it still gives is kept. An order whose
+ *  certificate or record could not be written afterwards counts as a failure for the next start.
  *
  *  An order that registered a new account has the address of the authority's terms said. */
 export function createCertifier(deps: CertifierDeps, request: CertifyRequest): Certifier {
