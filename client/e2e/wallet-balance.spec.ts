@@ -457,7 +457,7 @@ const installShopBalanceRecorder = (): void => {
     if (overlay === null) {
       // #shop-overlay is static markup in index.html, but at document-start the body is
       // not parsed yet. Retry until it exists — this arms during parsing, long before
-      // main.ts (a deferred module script) constructs ShopView and creates #shop-balance.
+      // main.ts (imported by the page's module script) constructs ShopView and creates #shop-balance.
       setTimeout(arm, 25);
       return;
     }

@@ -114,8 +114,8 @@ export function takeBindReturn(host: BindHost | undefined): BindReturn {
   }
 }
 
-/** What this page load came back with, taken once, when this module is evaluated: before the
- *  client connects or sends anything of its own. */
+/** What this page load came back with, taken once, when this module is evaluated: `entry.ts` does
+ *  that before the page asks for the rest of the client or for the wasm. */
 export const PAGE_BIND_RETURN: BindReturn = takeBindReturn(globalThis as BindHost);
 
 /**

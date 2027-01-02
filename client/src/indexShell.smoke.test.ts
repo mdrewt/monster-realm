@@ -84,7 +84,7 @@ describe('index.html shell contract', () => {
       'the shell-config script carries src and vite-ignore and nothing else',
     ).toEqual(['src', 'vite-ignore']);
     expect(main.getAttribute('type')).toBe('module');
-    expect(main.getAttribute('src')).toBeTruthy();
+    expect(main.getAttribute('src')).toBe('/src/entry.ts');
   });
 
   it('has exactly one live region: #a11y-live, polite + atomic, a direct empty <body> child outside #app', () => {

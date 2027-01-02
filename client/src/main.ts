@@ -12,9 +12,8 @@
 // assert on STATE (predicted vs authoritative tiles, presence, the zone map), never
 // pixels.
 
-// net/bindTicket.ts is the first module this file evaluates: a page load that came back from the
-// account service carries a code in its address, and evaluating that module takes it off before
-// the client connects or sends anything of its own.
+// A page load that came back from the account service carries a code in its address. entry.ts has
+// evaluated net/bindTicket.ts, which takes it off, before it asks for this file.
 import { createBindTicketSource, PAGE_BIND_RETURN, pageIsWorld } from './net/bindTicket';
 
 // client-wasm (built `wasm-pack build client-wasm --target bundler`; resolved by
