@@ -43,8 +43,8 @@ because a user scope's cpuset holds only where that controller is delegated.
 
 Build first: `just desktop-build`, then the Tauri app (`tauri build` in `desktop/tauri`, which
 also makes the packages the sizes read) and the Electron tree
-(`node package-electron.mjs <dir>`). A world to
-join: a `spacetimedb-standalone` with the module published under `open_join`, by default at
+(`node package-electron.mjs <dir>`, the shipped package's layout with no host beside the app). A
+world to join: a `spacetimedb-standalone` with the module published under `open_join`, by default at
 `ws://127.0.0.1:3961` with the database `mr-shell-compare`.
 
 ```sh
@@ -64,7 +64,7 @@ shell under a profile) `--runs` times, the cells in turn.
 profile directory of its own (`@low-end` after the name keeps it to one profile).
 
 - **Windows.** Copy this directory and the built apps to the machine's own disk and run with its
-  Node. A start takes the foreground. It refuses to begin while the cursor or the window in front
+  Node. `package-electron.mjs` alone needs more: it imports `../../desktop/electron/package.mjs`. A start takes the foreground. It refuses to begin while the cursor or the window in front
   is changing, and a run during which either changed is marked `disturbed`, left out, and run
   again. A key or a click is synthesized only while the window in front is the app's. The job
   ends the app's whole tree when the helper goes, however it goes. The Steam client decides

@@ -1942,3 +1942,88 @@ test('module-profile refuses an artefact with no profile section or with two', (
     assert.ok(run.stderr.trim().length > 0, `${label}: a line on stderr`);
   }
 });
+
+// ---------------------------------------------------------------------------
+// The desktop and server packages: how the host is found and what build.mjs is handed.
+// ---------------------------------------------------------------------------
+
+// Records the directory it runs in and each argument, one per line.
+const NODE_STAND_IN = '#!/bin/sh\n{ pwd -P; printf \'%s\\n\' "$@"; } >> "$MR_FAKE_LOG"\n';
+
+// Run `just _package <kind>` with stand-ins for `spacetime` and `node`; `version` is the
+// `spacetime` stand-in's answer. `handed` is what `node` recorded, null when it did not run.
+async function runPackage(kind, version = 'ok') {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mr-package-just-')));
+  try {
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'spacetime'), SPACETIME_VERSION_STAND_IN, { mode: 0o755 });
+    writeFileSync(join(bin, 'node'), NODE_STAND_IN, { mode: 0o755 });
+    const log = join(dir, 'node.log');
+    const cliDir = join(dir, 'the cli');
+    const env = {
+      ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('JUST_'))),
+      PATH: `${bin}${delimiter}${process.env.PATH ?? ''}`,
+      MR_FAKE_LOG: log,
+      MR_FAKE_SPACETIME_VERSION: version,
+      MR_FAKE_SPACETIME_CLI: join(cliDir, 'spacetimedb-cli'),
+    };
+    const run = await spawnJust(['_package', kind], { cwd: ROOT, env });
+    const handed = existsSync(log) ? readFileSync(log, 'utf8').trimEnd().split('\n') : null;
+    return { ...run, cliDir, handed };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+for (const kind of ['desktop', 'server']) {
+  test(`_package ${kind} hands build.mjs its directory and the host beside the CLI [rb-193.1]`, async () => {
+    const run = await runPackage(kind);
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(run.handed, [
+      ROOT,
+      'desktop/electron/build.mjs',
+      `--${kind}-package=${join(ROOT, 'desktop', 'dist', `monster-realm-${kind}`)}`,
+      `--host=${join(run.cliDir, 'spacetimedb-standalone')}`,
+    ]);
+  });
+}
+
+test('_package builds nothing when spacetime --version prints no path [rb-193.1]', async () => {
+  // The same run with a path reaches node, so the missing path is what stops it.
+  assert.notEqual((await runPackage('desktop')).handed, null);
+  const run = await runPackage('desktop', 'no-path');
+  assert.ok(run.status > 0, `exit ${run.status}`);
+  assert.equal(run.handed, null);
+});
+
+// The commands `just` would run for these arguments, as `--dry-run` prints them.
+function dryRun(...args) {
+  const run = spawnSync('just', ['--justfile', JUSTFILE, '--dry-run', ...args], {
+    encoding: 'utf8',
+    timeout: 120_000,
+  });
+  assert.equal(run.status, 0, `${run.error ?? run.stderr}`);
+  return run.stderr;
+}
+
+for (const [args, kind, module] of [
+  [['desktop-package'], 'desktop', 'world'],
+  [['server-package'], 'server', 'world'],
+  [['desktop-package', 'open_join'], 'desktop', 'open_join'],
+]) {
+  test(`just ${args.join(' ')} builds the app with the ${module} module, then packages it [rb-193.1]`, () => {
+    const printed = dryRun(...args);
+    const packaging = dryRun('_package', kind);
+    assert.ok(printed.endsWith(packaging), 'the packaging comes last');
+    const before = printed
+      .slice(0, -packaging.length)
+      .split('\n')
+      .map((line) => line.trim());
+    assert.ok(before.includes(`module='${module}'`), `embeds ${module}`);
+    assert.ok(
+      before.some((line) => line.startsWith('node electron/build.mjs')),
+      'the app is built first',
+    );
+  });
+}

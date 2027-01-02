@@ -20,11 +20,12 @@ one; for an address, the authority's check was switched off in the test.
 | `lib/server/server.cjs`                  | The command's code, one file                                            |
 | `lib/server/module/`                     | The server module a world is created with and upgraded to, and its hash |
 | `lib/server/host/spacetimedb-standalone` | The SpacetimeDB host the command starts for a world                     |
+| `lib/server/host/SpacetimeDB-LICENSE.txt` | That host's licence text, which stays beside it                         |
 | `lib/server/page/`                       | The game's page, served to a friend who joins in a browser              |
 | `shell-core-wasm/pkg/`                   | The rules the gate and the door run                                     |
 
 Copy the whole directory to the computer that will host; it needs Node 24 and nothing else from
-this repository. The host binary is SpacetimeDB under its Business Source License; the licensor's
+this repository. The host binary is SpacetimeDB under its Business Source License 1.1; the licensor's
 clarification on redistributing it for private servers is in [`local-play.md`](local-play.md) §1.
 
 The module in the package is the `world` build of `just release-module`. It enforces game
