@@ -409,6 +409,7 @@ vi.mock('./net/connection', () => {
     join: () => {
       if (!H.frozen) void live.reducers.joinGame({ name: '' });
     },
+    unbindWorldAccount: () => (H.frozen ? undefined : live.reducers.unbindWorldAccount({})),
     sessionState: () => 'hidden',
     startSignIn: () => {
       H.signIns += 1;
@@ -1505,6 +1506,8 @@ describe('main.ts view callbacks reach dispatch (ctl-6b)', { sequential: true },
     handlerOf('ClaimView', 'onDeclineRequested')();
     expect(claimVm().actions.declineConfirm, 'precondition: the decline is armed').toBe(true);
     expect(claimVm().actions.join, 'precondition: join is not offered while armed').toBe(false);
+    must(opts.onWorldLink, 'onWorldLink')(true);
+    handlerOf('PrivacyView', 'onUnbindRequested')();
     putBattle(102n, 1500);
     expect(stackBase(), 'precondition: the base is the second battle').toEqual({
       kind: 'battle',
@@ -1520,12 +1523,20 @@ describe('main.ts view callbacks reach dispatch (ctl-6b)', { sequential: true },
     expect(H.calls, 'privacy cancel: no cancelAccountDeletion at a battle base').toEqual([]);
     expect(toastText(), 'privacy cancel: the reason').toBe(reason);
     refused.push('cancelAccountDeletion');
+    await act('PrivacyView', 'onUnbindConfirmed');
+    expect(H.calls, 'privacy unbind: no unbindWorldAccount at a battle base').toEqual([]);
+    expect(toastText(), 'privacy unbind: the reason').toBe(reason);
+    refused.push('unbindWorldAccount');
 
     dropBattle(102n, 1600);
     expect(stackBase(), 'precondition: the base is the world again').toEqual({ kind: 'world' });
     await act('ClaimView', 'onDeclineConfirmed');
     expect(claimVm().actions.join, 'control: at the world the decline lifts the veto').toBe(true);
     expect(claimVm().actions.declineConfirm, 'control: and spends the confirmation').toBe(false);
+    await act('PrivacyView', 'onUnbindConfirmed');
+    expect(H.calls, 'control: the unbind armed before the battle is still armed').toEqual([
+      { name: 'unbindWorldAccount', args: {} },
+    ]);
     await act('PrivacyView', 'onCancelDeletion');
     expect(H.calls, 'control: at the world the cancel is sent').toEqual([
       { name: 'cancelAccountDeletion', args: {} },

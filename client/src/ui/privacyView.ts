@@ -14,7 +14,9 @@
 // chain rather than by clicking.
 //
 // ★ FOCUS: the OPEN edge is the frame's. This shell moves focus only on a render of the shown
-// section (ctl-8h, CTL8H.4): the arm/disarm edge (Keep — a confirm defaults to No — then Delete),
+// section (ctl-8h, CTL8H.4): the arm/disarm edge (Keep — a confirm defaults to No — then the
+// control that armed it, Delete or the removal from this world, whose two steps have nodes of their
+// own so that no button ever confirms the other request),
 // or a FOCUSED control the render hid or disabled (`reseatRow`, ui/screens/profileScreen.ts). That
 // last case seats `fallbackRow` (the frame's Close, always enabled) when one is wired: every
 // control here can be refused at once (a request in flight, the terminal phase), and the section's
@@ -27,13 +29,13 @@
 // NO aria-live / role="status" / role="alert" on the notice: exactly one live region exists and
 // `ui/liveRegion.ts` owns it (this applies to the notice too).
 //
-// The four strings this view owns are resolved through the i18n resolver
+// The strings this view owns are resolved through the i18n resolver
 // (`t()`, ui/i18n/resolver.ts), never in the constructor (S6 may negotiate the locale after this
 // view is constructed): the section header (`privacy.title`) and the pseudonymization disclosure
 // (`privacy.disclosure`, whose English is `privacyBanner.ts`'s pinned
-// `PRIVACY_PSEUDONYMIZATION_DISCLOSURE`) in show(), and the two second-step labels
-// (`privacy.confirm.delete` / `privacy.confirm.keep`) in render(). Every vm label is
-// `privacyBanner.ts` copy, rendered raw.
+// `PRIVACY_PSEUDONYMIZATION_DISCLOSURE`) in show(), and each confirm's two second-step labels
+// (`privacy.confirm.delete` / `.keep`, `privacy.unbind.confirm` / `.keep`) in render(). Every vm
+// label is `privacyBanner.ts` copy, rendered raw.
 
 import { ensureElement, frameAnchor } from './domParts';
 import { t } from './i18n/resolver';
@@ -44,17 +46,27 @@ export interface PrivacyViewHandlers {
   /** Step one of the two-step confirmation: arm it. Writes nothing, sends nothing. */
   readonly onDeleteRequested: () => void;
   readonly onDeleteConfirmed: () => void;
+  /** Keep, of either confirm. */
   readonly onConfirmCancelled: () => void;
   readonly onCancelDeletion: () => void;
   readonly onExportRequested: () => void;
   /** Save the artifact that has already ARRIVED. Distinct from `onExportRequested`,
    *  which asks the server to build a new one. */
   readonly onExportDownload: () => void;
+  /** Step one of the removal from this world: arm it. Writes nothing, sends nothing. */
+  readonly onUnbindRequested: () => void;
+  readonly onUnbindConfirmed: () => void;
   /** Called from `hide()` — every close path, including the battle force-hide. */
   readonly onDismissed: () => void;
   /** A row outside this section that is always enabled (the frame's Close): where focus goes
    *  when a render refuses the focused control (header). Absent, focus is left where it is. */
   readonly fallbackRow?: () => HTMLElement | undefined;
+}
+
+/** One two-step confirm: the control that arms it, and its Keep. */
+interface Confirm {
+  readonly armer: HTMLButtonElement;
+  readonly keep: HTMLButtonElement;
 }
 
 export class PrivacyView implements RowSection {
@@ -77,6 +89,14 @@ export class PrivacyView implements RowSection {
   // walks the page behind the dialog (the hazard overlayRegistry.ts:275-279 records).
   readonly #downloadBtn: HTMLButtonElement;
   readonly #exportStatus: HTMLElement;
+  readonly #unbindBtn: HTMLButtonElement;
+  readonly #unbindPrompt: HTMLElement;
+  readonly #unbindConfirmBtn: HTMLButtonElement;
+  readonly #unbindKeepBtn: HTMLButtonElement;
+  readonly #deletion: Confirm;
+  readonly #removal: Confirm;
+  /** The confirm the last render armed. */
+  #armed: Confirm | undefined;
   readonly #onDismissed: () => void;
   readonly #fallbackRow: (() => HTMLElement | undefined) | undefined;
 
@@ -100,6 +120,18 @@ export class PrivacyView implements RowSection {
     this.#exportBtn = this.#ensureButton('privacy-export-btn', handlers.onExportRequested);
     this.#downloadBtn = this.#ensureButton('privacy-download-btn', handlers.onExportDownload);
     this.#exportStatus = ensureElement('privacy-export-status', 'p');
+    this.#unbindBtn = this.#ensureButton('privacy-unbind-btn', handlers.onUnbindRequested);
+    this.#unbindPrompt = ensureElement('privacy-unbind-prompt', 'p');
+    this.#unbindConfirmBtn = this.#ensureButton(
+      'privacy-unbind-confirm-btn',
+      handlers.onUnbindConfirmed,
+    );
+    this.#unbindKeepBtn = this.#ensureButton(
+      'privacy-unbind-keep-btn',
+      handlers.onConfirmCancelled,
+    );
+    this.#deletion = { armer: this.#deleteBtn, keep: this.#confirmCancelBtn };
+    this.#removal = { armer: this.#unbindBtn, keep: this.#unbindKeepBtn };
     this.#onDismissed = handlers.onDismissed;
     this.#fallbackRow = handlers.fallbackRow;
 
@@ -114,6 +146,10 @@ export class PrivacyView implements RowSection {
       this.#exportBtn,
       this.#exportStatus,
       this.#downloadBtn,
+      this.#unbindBtn,
+      this.#unbindPrompt,
+      this.#unbindConfirmBtn,
+      this.#unbindKeepBtn,
       this.#notice,
       this.#disclosure,
     ]) {
@@ -144,7 +180,7 @@ export class PrivacyView implements RowSection {
 
   /** Render from the pure VM. Every branch below is a write — nothing is decided here. */
   render(vm: PrivacyViewModel): void {
-    const wasArmed = this.armed;
+    const was = this.#armed;
     this.#status.textContent = vm.statusLabel;
     this.#status.style.display = '';
     this.#paintButton(this.#deleteBtn, vm.deleteLabel, vm.deleteEnabled);
@@ -157,25 +193,48 @@ export class PrivacyView implements RowSection {
     this.#exportStatus.textContent = vm.exportStatusLabel ?? '';
     this.#exportStatus.style.display = vm.exportStatusLabel === undefined ? 'none' : '';
 
-    const armed = vm.confirmPrompt !== undefined;
-    this.#confirm.textContent = vm.confirmPrompt ?? '';
-    this.#confirm.style.display = armed ? '' : 'none';
-    // Step two only exists while step one is armed. Painting them unconditionally would put a bare
-    // "Confirm" beside "Delete my account" at all times, which is the opposite of a two-step gate.
-    this.#paintButton(this.#confirmBtn, t('privacy.confirm.delete'), armed);
-    this.#paintButton(this.#confirmCancelBtn, t('privacy.confirm.keep'), armed);
-    this.#confirmBtn.style.display = armed ? '' : 'none';
-    this.#confirmCancelBtn.style.display = armed ? '' : 'none';
+    // The control that removes the player from this world exists only while the world holds a link.
+    this.#paintButton(this.#unbindBtn, vm.unbindLabel, vm.unbindEnabled);
+    if (!vm.unbindShown) this.#unbindBtn.style.display = 'none';
+
+    this.#paintStepTwo(this.#confirm, vm.confirmPrompt, [
+      [this.#confirmBtn, t('privacy.confirm.delete')],
+      [this.#confirmCancelBtn, t('privacy.confirm.keep')],
+    ]);
+    this.#paintStepTwo(this.#unbindPrompt, vm.unbindPrompt, [
+      [this.#unbindConfirmBtn, t('privacy.unbind.confirm')],
+      [this.#unbindKeepBtn, t('privacy.unbind.keep')],
+    ]);
+    this.#armed = undefined;
+    if (vm.confirmPrompt !== undefined) this.#armed = this.#deletion;
+    else if (vm.unbindPrompt !== undefined) this.#armed = this.#removal;
 
     this.#notice.textContent = vm.noticeLabel ?? '';
     this.#notice.style.display = vm.noticeLabel === undefined ? 'none' : '';
     // Only while the section shows: the open edge's focus is the frame's.
-    if (this.visible) this.#reseat(wasArmed);
+    if (this.visible) this.#reseat(was);
   }
 
-  /** The deletion confirm is armed: Keep is shown. */
+  /** Paint one confirm's second step: its prompt and its two buttons. Step two only exists while
+   *  step one is armed (`prompt` set): painting it unconditionally would put a bare "Confirm" beside
+   *  the control at all times, which is the opposite of a two-step gate. */
+  #paintStepTwo(
+    line: HTMLElement,
+    prompt: string | undefined,
+    buttons: readonly (readonly [HTMLButtonElement, string])[],
+  ): void {
+    const display = prompt === undefined ? 'none' : '';
+    line.textContent = prompt ?? '';
+    line.style.display = display;
+    for (const [btn, label] of buttons) {
+      this.#paintButton(btn, label, prompt !== undefined);
+      btn.style.display = display;
+    }
+  }
+
+  /** A confirm is armed, the deletion's or the removal's: its Keep is shown. */
   get armed(): boolean {
-    return this.#confirmCancelBtn.style.display !== 'none';
+    return this.#armed !== undefined;
   }
 
   /** The section root. */
@@ -190,29 +249,32 @@ export class PrivacyView implements RowSection {
     );
   }
 
-  /** Keep while the deletion confirm is armed, else the first row (none when every control is
+  /** Keep while a confirm is armed, else the first row (none when every control is
    *  refused). */
   defaultRow(): HTMLElement | undefined {
-    return this.armed ? this.#confirmCancelBtn : this.sectionRows()[0];
+    return this.#armed?.keep ?? this.sectionRows()[0];
   }
 
-  /** A render moves focus only on the arm and disarm edges (Keep, then Delete: `reseatRow`), or
+  /** A render moves focus only on the arm and disarm edges (Keep, then the control that armed it:
+   *  `reseatRow`; one confirm replacing the other arms anew), or
    *  off a control it hid or disabled, to the fallback row (header); never focus that is outside
    *  this section. */
-  #reseat(wasArmed: boolean): void {
+  #reseat(was: Confirm | undefined): void {
     const active = document.activeElement;
     const onPage = !(active instanceof HTMLElement) || active === document.body;
     if (!onPage && !this.#overlay.contains(active)) return;
     const focused = onPage ? null : active;
     const rows = this.sectionRows();
-    const armed = { was: wasArmed, now: this.armed };
-    // Unarmed on both sides and the focused control is no longer a row: `reseatRow` would answer
-    // the section's first row, an action here. The fallback row instead, or nothing.
-    const refused = !armed.was && !armed.now && focused !== null && !rows.includes(focused);
-    const target = refused
-      ? this.#fallbackRow?.()
-      : reseatRow(rows, focused, armed, this.#confirmCancelBtn, this.#deleteBtn);
-    target?.focus();
+    const now = this.#armed;
+    const confirm = now ?? was;
+    if (confirm === undefined) {
+      // The focused control is no longer a row: `reseatRow` would answer the section's first row,
+      // an action here. The fallback row instead, or nothing.
+      if (focused !== null && !rows.includes(focused)) this.#fallbackRow?.()?.focus();
+      return;
+    }
+    const armed = { was: was === confirm, now: now !== undefined };
+    reseatRow(rows, focused, armed, confirm.keep, confirm.armer)?.focus();
   }
 
   get visible(): boolean {

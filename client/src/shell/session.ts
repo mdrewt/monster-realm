@@ -307,6 +307,13 @@ export function buildWorldGateView(
         rows: [again()],
         stays,
       };
+    case 'removed':
+      return {
+        title: t('world.gate.removed.title'),
+        line: { kind: 'info', text: t('world.gate.removed.body') },
+        rows: [worldGateAction(t('world.gate.removed.row'), t('world.gate.removed.desc'))],
+        stays,
+      };
     case 'door': {
       const asks = doorAsksPassword(state.why);
       return {
@@ -329,13 +336,14 @@ export function buildWorldGateView(
 }
 
 /** The gate as one status line, for a client that has no ticket source and so nothing to offer:
- *  where the character plays, or that a first visit needs the account service. `undefined` in
- *  every other phase. */
+ *  where the character plays, that the world erased it at the player's request, or that a first
+ *  visit needs the account service. `undefined` in every other phase. */
 export function worldStatusLine(
   state: WorldGateState,
   formatTime: (ms: number) => string,
 ): string | undefined {
   if (state.phase === 'moved') return worldMovedBody(state.movedAtMs, formatTime);
+  if (state.phase === 'removed') return t('world.gate.removed.body');
   if (state.phase === 'unreachable') return t('world.gate.unreachable.body');
   return undefined;
 }

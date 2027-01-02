@@ -98,6 +98,10 @@ function adoptRecordingLink(session: SessionModule): RecordingLink {
     linkFrozen: () => link.frozen,
     live: () => ({ reducers }),
     sessionState: () => 'hidden',
+    unbindWorldAccount: (args?: unknown): Promise<void> => {
+      link.calls.push(['unbindWorldAccount', args]);
+      return Promise.resolve();
+    },
   } as unknown as ConnLink);
   return link;
 }
@@ -1489,5 +1493,38 @@ describe('shell/commands: the dispatcher, the stack move and the care guard, rea
     expect(m.link.calls).toEqual([['cancelChallenge', { challengeId: 9n }]]);
     expect(pendingKeys(m)).toEqual(['challenge-9']);
     expect(m.notices.answeredRequests.has('challenge-9')).toBe(false);
+  });
+
+  // --- unbindWorldAccount ----------------------------------------------------------------------
+
+  /** The world holds this player and the control's confirmation is up. */
+  async function armUnbind(): Promise<void> {
+    const account = await import('./account');
+    account.noteWorldLink(true);
+    account.applyPrivacy({ kind: 'unbind-requested' });
+  }
+
+  it('unbindWorldAccount sends nothing before its confirmation is armed, and one call after rb-195.3', async () => {
+    const m = await fresh();
+    await m.cmd.dispatch({ kind: 'unbindWorldAccount' });
+    expect(m.link.calls, 'not armed').toEqual([]);
+    await armUnbind();
+    const done = m.cmd.dispatch({ kind: 'unbindWorldAccount' });
+    void m.cmd.dispatch({ kind: 'unbindWorldAccount' });
+    expect(await settlesAtOnce(done)).toBe(true);
+    expect(m.link.calls).toEqual([['unbindWorldAccount', undefined]]);
+  });
+
+  it('unbindWorldAccount on a frozen link sends nothing and stays armed rb-195.3', async () => {
+    const m = await fresh();
+    await armUnbind();
+    m.link.frozen = true;
+    await m.cmd.dispatch({ kind: 'unbindWorldAccount' });
+    expect(m.link.calls).toEqual([]);
+    m.link.frozen = false;
+    await m.cmd.dispatch({ kind: 'unbindWorldAccount' });
+    expect(m.link.calls, 'the same confirmation on a live link').toEqual([
+      ['unbindWorldAccount', undefined],
+    ]);
   });
 });

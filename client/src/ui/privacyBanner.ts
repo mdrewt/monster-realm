@@ -95,7 +95,7 @@ export function privacyBannerLabel(countdown: DeletionCountdown): string | null 
 }
 
 // ===========================================================================
-// The delete / cancel / export surface's copy and view model.
+// The delete / cancel / export / removal surface's copy and view model.
 // ===========================================================================
 
 /**
@@ -181,8 +181,14 @@ export interface PrivacyViewModel {
   readonly deleteEnabled: boolean;
   readonly cancelEnabled: boolean;
   readonly exportEnabled: boolean;
-  /** Step two of the two-step confirmation, or `undefined` when nothing is armed. */
+  /** Step two of the deletion's two-step confirmation, or `undefined` while it is not armed. */
   readonly confirmPrompt: string | undefined;
+  /** The control that removes the player from this world: shown while the world holds a link. */
+  readonly unbindShown: boolean;
+  readonly unbindLabel: string;
+  readonly unbindEnabled: boolean;
+  /** Step two of the removal's own confirmation, or `undefined` while it is not armed. */
+  readonly unbindPrompt: string | undefined;
   readonly noticeKind: PrivacyNoticeKind;
   readonly noticeLabel: string | undefined;
   /** What the surface says about the data export, or `undefined` when NO assembly has
@@ -292,6 +298,10 @@ export function buildPrivacyViewModel(
     cancelEnabled: state.countdown.cancelPermitted && state.inFlight === 'none',
     exportEnabled: state.countdown.exportPermitted && state.inFlight === 'none',
     confirmPrompt: state.confirm === 'delete-armed' ? t('privacy.confirm.prompt') : undefined,
+    unbindShown: state.worldLinked,
+    unbindLabel: t('privacy.action.unbind'),
+    unbindEnabled: state.worldLinked && state.inFlight === 'none',
+    unbindPrompt: state.confirm === 'unbind-armed' ? t('privacy.unbind.prompt') : undefined,
     noticeKind: kind,
     noticeLabel: noticeLabelFor(kind, state.rejectMessage),
     exportStatusLabel: exportStatusLabelFor(exportAssembly),

@@ -213,6 +213,10 @@ export interface ConnectionOptions {
    *  it stopped accepting it while the player is connected.
    *  Never `joined`: the caller sees the own player row itself. */
   readonly onWorldGate?: (event: WorldGateEvent) => void;
+  /** Whether a `local` or `private` world holds an account row of this identity, owned or not:
+   *  told when it changes, `false` until the first time. A dropped link tells nothing; the next
+   *  snapshot says what the world holds then. Never called toward another target. */
+  readonly onWorldLink?: (held: boolean) => void;
   /** One knock at the door of the page's own origin (net/worldDoor.ts). Present only for a
    *  friends server's own page in a browser. With it the connection knocks once in place of its
    *  cold start and builds nothing until the door lets the tab in; what the door says on the way
@@ -280,6 +284,12 @@ export interface Connection {
    *  player's sign-in. A no-op while frozen or unbuilt, with no `world`, toward a target that is
    *  not `local` or `private`, and while a check is in flight on this connection. */
   checkIn(): void;
+  /** The player asked the world to erase its link to their account, and their character with it:
+   *  one `unbind_world_account`, settled as the world answers it. `undefined`, with nothing sent,
+   *  while frozen or unbuilt and toward a target that is not `local` or `private`. Once the world
+   *  has answered without an error `onWorldGate` is told `removed`, and the page joins nothing and
+   *  checks no account until `checkIn()`, also over reconnects. */
+  unbindWorldAccount(): Promise<void> | undefined;
   /** The player's knock at the world's door, with the password typed if the door asked for one.
    *  A no-op without a `door`, while a knock is in flight, and once the door let the tab in. */
   knock(password?: string): void;
@@ -334,6 +344,7 @@ export function connect(opts: ConnectionOptions): Connection {
       opts.onHydrated();
     }
     store.flushBatch();
+    followWorldLink();
     followAccountRow(true);
   });
   // Reconnect-credential gate. Built ONCE per connect() — NEVER inside
@@ -369,9 +380,16 @@ export function connect(opts: ConnectionOptions): Connection {
   // Whether this page has already run a first contact nobody asked for. One can cost the
   // account a ticket, and a host that drops the link would otherwise draw one per reconnect.
   let firstContactSpent = false;
-  // What the world's gate was last told to raise by a first contact: said again on each later
-  // snapshot of an identity the world still does not know.
-  let lastRaised: WorldGateEvent = { kind: 'sign-in-needed' };
+  // What the world's gate was last told to raise by a first contact or by the player's removal:
+  // said again on each later snapshot of an identity the world still does not know. A client with no
+  // ticket source can ask for no sign-in, so there it starts as the check that cannot be made.
+  // While it is `removed` nothing joins and nothing is checked until the player asks (`wasRemoved`).
+  let lastRaised: WorldGateEvent = { kind: world === undefined ? 'unreachable' : 'sign-in-needed' };
+  // Whether this page asked the world to erase the player, and the world has neither refused nor
+  // accepted the account since. An identity the world does not know is then neither joined nor
+  // checked by a snapshot: a link that dropped before the answer must not start the player anew. It
+  // stays on over a snapshot that still knows the player, since the call may run after it.
+  let unbound = false;
   // Whether the last first contact to settle found no account check to pass (the world checks
   // none, or the source gets no ticket for it). Every later snapshot then joins as one with no
   // ticket source does: the world drops the player row with the link, so a reconnect has to join
@@ -385,9 +403,11 @@ export function connect(opts: ConnectionOptions): Connection {
   // What the own `my_world_account` row said when `followAccountRow` last looked; `undefined` with no
   // such row, and on a connection that has not looked yet.
   let seenEntitled: boolean | undefined;
-  // How often the account row has turned to owned under a raised gate: the refusal of a join sent
-  // before such a turn reports nothing.
-  let ownedTurns = 0;
+  // What `onWorldLink` was last told.
+  let linkTold = false;
+  // How often the account row has turned to owned under a raised gate, or the world has erased the
+  // player: the refusal of a join sent before such a turn reports nothing.
+  let accountTurns = 0;
   let identity = '';
   let hadSession = false; // distinguishes the first connect from a reconnect (survives rebuilds)
   // App-level reconnect policy: pure transitions live in
@@ -1000,6 +1020,55 @@ export function connect(opts: ConnectionOptions): Connection {
     return undefined;
   }
 
+  /** Whether the world erased the player at their request and they have not asked back in. */
+  function wasRemoved(): boolean {
+    return lastRaised.kind === 'removed';
+  }
+
+  /** Tell the caller whether the world holds an account row of this identity, by the live cache.
+   *  TOTAL: a failure in the caller's handler costs the batch nothing. */
+  function followWorldLink(): void {
+    const raw = current === undefined ? undefined : rawConnectionOf.get(current);
+    if (!isWorld || raw === undefined || linkFrozen(state)) return;
+    const held = ownEntitlement(raw) !== undefined;
+    if (held === linkTold) return;
+    linkTold = held;
+    try {
+      opts.onWorldLink?.(held);
+    } catch (err) {
+      console.error('[net] world link handler threw', err);
+    }
+  }
+
+  /** The world erased the player at their request: raise the gate that says so. TOTAL: a failure in
+   *  the caller's gate is no refusal of the call. */
+  function raiseRemoved(): void {
+    accountTurns += 1;
+    lastRaised = { kind: 'removed' };
+    try {
+      tellGate(lastRaised);
+    } catch (err) {
+      console.error('[net] world gate handler threw', err);
+    }
+  }
+
+  /** `Connection.unbindWorldAccount`. An answer that settles once a newer build was started raises
+   *  nothing: that build's snapshot says what the world holds. */
+  function unbindWorldAccount(): Promise<void> | undefined {
+    if (!isWorld || current === undefined || linkFrozen(state)) return undefined;
+    const gen = buildGen;
+    unbound = true;
+    return current.reducers.unbindWorldAccount({}).then(
+      () => {
+        if (gen === buildGen) raiseRemoved();
+      },
+      (err) => {
+        if (gen === buildGen && !linkFrozen(state)) unbound = false;
+        throw err;
+      },
+    );
+  }
+
   /** One report about the account to the world's gate. */
   function tellGate(event: WorldGateEvent): void {
     gateTold = event.kind;
@@ -1013,13 +1082,14 @@ export function connect(opts: ConnectionOptions): Connection {
    * in, because the view delivers a change as a delete and an insert in either order. Only a
    * changed value acts, so a check's answer that came ahead of the row it wrote is not undone by
    * the stale one. Nothing acts beside a move row, whose own report has the gate, nor while a first
-   * contact is in flight, whose answer comes first. Only for a client that can ask for a ticket.
+   * contact is in flight, whose answer comes first, nor once the world erased the player at their
+   * request. Only for a client that can ask for a ticket.
    * TOTAL: a failure in the caller's gate costs the batch nothing.
    */
   function followAccountRow(joins: boolean): void {
     const raw = current === undefined ? undefined : rawConnectionOf.get(current);
     if (world === undefined || current === undefined || raw === undefined) return;
-    if (linkFrozen(state) || contactGen === buildGen) return;
+    if (linkFrozen(state) || contactGen === buildGen || wasRemoved()) return;
     const entitled = ownMoveTime(raw) === undefined ? ownEntitlement(raw) : undefined;
     if (entitled === seenEntitled) return;
     seenEntitled = entitled;
@@ -1033,7 +1103,7 @@ export function connect(opts: ConnectionOptions): Connection {
       lastRaised = { kind: 'sign-in-needed' };
       tellGate({ kind: 'entitled' });
       if (!joins) return;
-      ownedTurns += 1;
+      accountTurns += 1;
       if (store.player(identity) === undefined) attemptJoin(current, opts.onError);
     } catch (err) {
       console.error('[net] world gate handler threw', err);
@@ -1055,14 +1125,16 @@ export function connect(opts: ConnectionOptions): Connection {
    * an accepted one joins. `asked` is whether the player asked: only then does a source with no
    * session start the sign-in, and a sign-in that cannot start is reported as the service out of
    * reach. One runs at a time per build, the sign-in's start included, and an outcome that
-   * settles after the link dropped or a newer build started reports nothing and joins nothing.
+   * settles after the link dropped, a newer build started or the world erased the player reports
+   * nothing and joins nothing. The player's own ask is what ends a removal.
    */
   function runFirstContact(raw: DbConnection, asked: boolean): void {
     if (world === undefined || contactGen === buildGen) return;
     const gen = buildGen;
     contactGen = gen;
+    if (asked && wasRemoved()) lastRaised = { kind: 'sign-in-needed' };
     const { tickets } = world;
-    const live = (): boolean => gen === buildGen && !linkFrozen(state);
+    const live = (): boolean => gen === buildGen && !linkFrozen(state) && !wasRemoved();
     void firstContact({
       tickets,
       world: world.name,
@@ -1073,10 +1145,12 @@ export function connect(opts: ConnectionOptions): Connection {
         if (outcome.kind === 'superseded' || !live()) return;
         joinsUnchecked = outcome.kind === 'no-check';
         if (outcome.kind === 'entitled' || outcome.kind === 'no-check') {
-          // A build that checks no account answers the join itself.
-          if (outcome.kind === 'entitled') {
+          unbound = false;
+          // A build that checks no account answers the join itself. The gate of a removal is lowered
+          // here on such a build too: the own player row does not lower it.
+          if (outcome.kind === 'entitled' || gateTold === 'removed') {
             lastRaised = { kind: 'sign-in-needed' };
-            tellGate(outcome);
+            tellGate({ kind: 'entitled' });
           }
           if (current !== undefined) attemptJoin(current, opts.onError);
           return;
@@ -1105,18 +1179,20 @@ export function connect(opts: ConnectionOptions): Connection {
    *  whichever of them asked. A `local` or `private` world's refusal turns nothing on and goes to
    *  the world's gate, or to onOwnershipRefused when the world knows the identity and this client
    *  has no ticket source.
+   *  Nothing is sent once the world erased the player at their request, until they ask back in.
    *  The join offers no name (an empty `name`): the server names the player with the profile
    *  name the identity set, or with its own default. */
   function attemptJoin(conn: DbConnection, onError: ConnectionOptions['onError']): void {
+    if (wasRemoved()) return;
     const gen = buildGen;
-    const turns = ownedTurns;
+    const turns = accountTurns;
     conn.reducers.joinGame({ name: '' }).catch((err) => {
       const msg = (err as Error)?.message ?? '';
       if (msg === ERR_OWNERSHIP_REQUIRED) {
         // The server admits only a player who owns the game. A refusal that settles after a newer
         // build was started reports nothing: that build's own join decides. Nor does one that
-        // settles after the account row turned to owned.
-        if (gen !== buildGen || turns !== ownedTurns) return;
+        // settles after the account row turned to owned or the world erased the player.
+        if (gen !== buildGen || turns !== accountTurns) return;
         if (isWorld) {
           // A world entitles an identity by its account row alone. With no row the account was
           // never checked, which is not the same as not owning the game: the first visit needs
@@ -1394,24 +1470,29 @@ export function connect(opts: ConnectionOptions): Connection {
               sessionMode = 'hidden';
               // Join gate, re-evaluated FRESH every applied snapshot: these are the facts, the rule is
               // decideJoin's. The claim code is read first, then the world's two rows, which are in
-              // the cache of `conn` by now.
+              // the cache of `conn` by now. A player who asked the world to erase them comes first:
+              // once it has, and while it does not know them, the gate is repeated and nothing is sent.
               const codeUnconsumed = claimCode.hasUnconsumed(globalThis, opts.uri, opts.db);
+              const entry = isWorld
+                ? worldEntryFor({
+                    known: ownEntitlement(conn) !== undefined,
+                    movedAtMs: ownMoveTime(conn),
+                  })
+                : undefined;
+              const erased = wasRemoved() || (unbound && entry?.kind === 'first-contact');
               runJoinStep(
                 c,
-                decideJoin({
-                  entry: isWorld
-                    ? worldEntryFor({
-                        known: ownEntitlement(conn) !== undefined,
-                        movedAtMs: ownMoveTime(conn),
-                      })
-                    : undefined,
-                  ticketSource: world !== undefined,
-                  joinsUnchecked,
-                  firstContactSpent,
-                  accountRequired,
-                  isAccount: credential.kind === 'account',
-                  codeUnconsumed,
-                }),
+                erased
+                  ? { kind: 'repeat-gate' }
+                  : decideJoin({
+                      entry,
+                      ticketSource: world !== undefined,
+                      joinsUnchecked,
+                      firstContactSpent,
+                      accountRequired,
+                      isAccount: credential.kind === 'account',
+                      codeUnconsumed,
+                    }),
               );
               // What the snapshot says of the account, judged as a row not seen before. An identity
               // the world lets on has had its join just above.
@@ -1925,6 +2006,7 @@ export function connect(opts: ConnectionOptions): Connection {
       const raw = rawConnectionOf.get(current);
       if (raw !== undefined) runFirstContact(raw, true);
     },
+    unbindWorldAccount,
     knock: (password) => doorPass?.knock(password),
   };
 }

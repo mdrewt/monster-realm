@@ -106,6 +106,11 @@ when the world was created (20000 to 32767) and written in its `world.json`.
   directory). Under `Password` the server admits nobody who has not given it; changing it removes
   nobody already admitted.
 
+A friend who asks to be removed does it themself, in Profile's Privacy section, with "Remove me from
+this world" (shown where the world holds their account). It deletes their link to the account and
+their character with its monsters, items, money, quests and rank, not the account. To come back they
+start over with a new character, and under `Password` they give the password again.
+
 A build whose module differs from the one the world's data is on upgrades the world at `start`:
 the data is copied first, to `world-backups/<id>/` beside the worlds, and an upgrade that does not
 finish is undone from that copy at the next `start`. A world that a newer build created or upgraded

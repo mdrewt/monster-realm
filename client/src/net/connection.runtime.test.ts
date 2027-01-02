@@ -83,6 +83,9 @@ interface BuildRec {
   /** `procedures.checkAccount` of this build, the same function on the built connection and on
    *  the one handed to onConnect (default: resolves `{ ok: true }`). */
   readonly checkAccount: ReturnType<typeof vi.fn>;
+  /** `reducers.unbindWorldAccount` of this build, on either connection object (default:
+   *  resolves). */
+  readonly unbindWorldAccount: ReturnType<typeof vi.fn>;
   /** Every `onInsert` handler registered on this build's `my_world_move` view, from either
    *  connection object and under either accessor spelling. */
   readonly moveInserts: Cb[];
@@ -341,6 +344,7 @@ vi.mock('../module_bindings', () => {
           completeGuestClaim: vi.fn(() => Promise.resolve()),
           startGuestClaim: vi.fn(() => (H.startGuestClaimImpl ?? (() => Promise.resolve()))()),
           checkAccount: vi.fn(() => Promise.resolve({ ok: true })),
+          unbindWorldAccount: vi.fn(() => Promise.resolve()),
           moveInserts: [],
           worldRows: {
             myWorldAccount: { insert: [], delete: [] },
@@ -383,6 +387,7 @@ vi.mock('../module_bindings', () => {
             joinGame: rec.joinGame,
             completeGuestClaim: rec.completeGuestClaim,
             startGuestClaim: rec.startGuestClaim,
+            unbindWorldAccount: rec.unbindWorldAccount,
           },
           procedures: { checkAccount: rec.checkAccount },
           subscriptionBuilder: () => sub,
@@ -4778,6 +4783,7 @@ function conn0(rec: BuildRec) {
       joinGame: rec.joinGame,
       completeGuestClaim: rec.completeGuestClaim,
       startGuestClaim: rec.startGuestClaim,
+      unbindWorldAccount: rec.unbindWorldAccount,
     },
     procedures: { checkAccount: rec.checkAccount },
   };
@@ -8873,6 +8879,580 @@ describe('connect(): the world account gate', { sequential: true }, () => {
       ],
     );
     expect(events, 'the own row alone').toEqual([NOT_ENTITLED]);
+  });
+
+  // --- whether the world holds a row about the player -------------------------------------------
+
+  /** `wgOpts` that also records what `onWorldLink` is told. */
+  function wgLinkOpts(kind: unknown, overrides: Record<string, unknown> = {}) {
+    const told: boolean[] = [];
+    const onWorldLink = (held: boolean): void => {
+      told.push(held);
+    };
+    return { ...wgOpts(kind, { onWorldLink, ...overrides }), told };
+  }
+
+  it.each([
+    ['a local target, an owned row', 'local', true, {}],
+    ['a private target, a row that says not owned', 'private', false, {}],
+    ['a local target with no ticket source', 'local', true, { world: undefined }],
+    [
+      'a private target with no ticket source, a row that says not owned',
+      'private',
+      false,
+      { world: undefined },
+    ],
+  ] as const)('the own account row is told held once, then gone once: %s rb-195.1', async (_name, kind, owned, overrides) => {
+    const { opts, told } = wgLinkOpts(kind, overrides);
+    const { b } = await wgPlay(opts, { account: [wgOwns(owned)] });
+    await wgTurn(b, wgOwns(owned), wgOwns(!owned, 1n));
+    await wgOtherBatch();
+    expect(told, 'held, and nothing more as the row is written again').toEqual([true]);
+    await wgBatch(b, {}, [['myWorldAccount', 'delete', wgOwns(!owned, 1n)]]);
+    await wgOtherBatch();
+    expect(told).toEqual([true, false]);
+  });
+
+  it('another identity`s account row tells nothing; the own row beside it is held rb-195.1', async () => {
+    const other = wgAccount(WG_OTHER_ID);
+    const { opts, told } = wgLinkOpts('local', { world: undefined });
+    const { b } = await wgPlay(opts, { account: [other] });
+    await wgOtherBatch();
+    expect(told).toEqual([]);
+    await wgBatch(b, { account: [other, wgOwns(true)] }, [
+      ['myWorldAccount', 'insert', wgOwns(true)],
+    ]);
+    expect(told).toEqual([true]);
+  });
+
+  it('the row a first visit`s check writes is told held before the check answers rb-195.1', async () => {
+    const { opts, told } = wgLinkOpts('local');
+    const { b } = await wgPlay(
+      opts,
+      {},
+      {
+        prime: (b0) => {
+          b0.checkAccount.mockImplementation(() => wgDeferred<unknown>().promise);
+        },
+      },
+    );
+    await wgBatch(b, { account: [wgOwns(true)] }, [['myWorldAccount', 'insert', wgOwns(true)]]);
+    expect(told).toEqual([true]);
+  });
+
+  it('a dropped link tells nothing, and the next snapshot tells only a change rb-195.1', async () => {
+    const { opts, told } = wgLinkOpts('local');
+    const { b } = await wgPlay(opts, { account: [wgOwns(true)] });
+    b.onDisconnect?.();
+    b.viewRows = { ...b.viewRows, myWorldAccount: [] };
+    await wgOtherBatch();
+    expect(told, 'nothing from the dead cache').toEqual([true]);
+    await wgReplay(opts, 0, { account: [wgOwns(true)] });
+    await wgOtherBatch();
+    expect(told, 'still held').toEqual([true]);
+    await wgReplay(opts, 1, {});
+    await wgOtherBatch();
+    expect(told).toEqual([true, false]);
+  });
+
+  it('a link handler that throws costs the batch nothing: the gate is lowered and the join goes out rb-195.1', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const onWorldLink = vi.fn(() => {
+        throw new Error('link handler failed (test)');
+      });
+      const { opts, events } = wgOpts('local', { onWorldLink });
+      const { b } = await wgPlay(opts, { move: [wgMove(MOVED_AT)] });
+      await wgBatch(b, { account: [wgOwns(true)] }, [
+        ['myWorldMove', 'delete', wgMove(MOVED_AT)],
+        ['myWorldAccount', 'insert', wgOwns(true)],
+      ]);
+      expect(onWorldLink, 'precondition: told').toHaveBeenCalledWith(true);
+      expect(events).toEqual([MOVED, ENTITLED]);
+      expect(b.joinGame).toHaveBeenCalledTimes(1);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it.each([
+    'official',
+    'test',
+  ] as const)('toward a %s target the link is never told, whatever the cache holds rb-195.1', async (kind) => {
+    const { opts, told } = wgLinkOpts(kind);
+    await wgPlay(opts, { account: [wgOwns(true)] });
+    await wgOtherBatch();
+    expect(told).toEqual([]);
+  });
+
+  // --- asking the world to remove the player: the one call --------------------------------------
+
+  const REMOVED: WorldGateEvent = { kind: 'removed' };
+  /** With a ticket source, and with none. */
+  const SOURCES: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+    ['a ticket source', {}],
+    ['no ticket source', { world: undefined }],
+  ];
+
+  it.each(
+    SOURCES,
+  )('with %s, unbindWorldAccount() sends one call and settles when the world answers rb-195.3', async (_name, overrides) => {
+    const { opts } = wgOpts('private', overrides);
+    const { handle, b } = await wgPlay(opts, { account: [wgOwns(false)] });
+    const answer = wcDeferred();
+    b.unbindWorldAccount.mockImplementation(() => answer.promise);
+    let settled = false;
+    const sent = handle.unbindWorldAccount();
+    expect(sent).toBeInstanceOf(Promise);
+    void sent?.then(() => {
+      settled = true;
+    });
+    await wgFlush();
+    expect(b.unbindWorldAccount.mock.calls).toEqual([[{}]]);
+    expect(settled, 'the world has not answered').toBe(false);
+    answer.resolve();
+    await wgFlush();
+    expect(settled).toBe(true);
+    expect(b.unbindWorldAccount).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    'official',
+    'test',
+  ] as const)('toward a %s target, unbindWorldAccount() is undefined and sends nothing rb-195.3', async (kind) => {
+    const { opts } = wgOpts(kind);
+    const { handle, b } = await wgPlay(opts, { account: [wgOwns(true)] });
+    expect(handle.unbindWorldAccount()).toBeUndefined();
+    await wgFlush();
+    expect(b.unbindWorldAccount).not.toHaveBeenCalled();
+  });
+
+  it('with no connection built, and on a dropped link, unbindWorldAccount() is undefined and sends nothing; the rebuilt link alone sends it rb-195.3', async () => {
+    const { opts } = wgOpts('local');
+    const rows: WgRows = { account: [wgOwns(true)] };
+    const handle = connect(opts);
+    expect(handle.unbindWorldAccount(), 'nothing built').toBeUndefined();
+    await settle();
+    const b = H.builds[0];
+    await wgSnapshot(opts, b, rows, false);
+    b.onDisconnect?.();
+    expect(handle.linkFrozen(), 'precondition: the link is down').toBe(true);
+    expect(handle.unbindWorldAccount(), 'frozen').toBeUndefined();
+    const b1 = await wgReplay(opts, 0, rows);
+    expect(b1.unbindWorldAccount, 'nothing was kept to send').not.toHaveBeenCalled();
+    expect(handle.unbindWorldAccount()).toBeInstanceOf(Promise);
+    expect(b1.unbindWorldAccount).toHaveBeenCalledTimes(1);
+    expect(b.unbindWorldAccount).not.toHaveBeenCalled();
+  });
+
+  // --- a call whose answer the link lost --------------------------------------------------------
+
+  /** A player in the world whose call to leave it is sent and not answered yet. */
+  async function wgLeaving(opts: ConnectionOptions) {
+    const { handle, b } = await wgPlay(opts, { account: [wgOwns(true)] });
+    const answer = wcDeferred();
+    b.unbindWorldAccount.mockImplementation(() => answer.promise);
+    const sent = handle.unbindWorldAccount();
+    await wgFlush();
+    return { handle, b, answer, sent };
+  }
+
+  it.each([
+    ['a ticket source', {}, { kind: 'sign-in-needed' }],
+    ['no ticket source', { world: undefined }, { kind: 'unreachable' }],
+  ] as const)('with %s and the answer lost, a snapshot with neither row joins and checks nothing and never says removed rb-195.3', async (_name, overrides, gate) => {
+    const { opts, tickets, events } = wgOpts('local', overrides);
+    await wgLeaving(opts);
+    for (const from of [0, 1]) {
+      const next = await wgReplay(opts, from, {});
+      await wgOtherBatch();
+      expect(next.joinGame).not.toHaveBeenCalled();
+      expect(next.checkAccount).not.toHaveBeenCalled();
+    }
+    expect(events).toEqual([gate, gate]);
+    expect(tickets.ticket).not.toHaveBeenCalled();
+  });
+
+  it.each(
+    SOURCES,
+  )('with %s and the answer lost, a snapshot that still holds the own row joins and raises nothing rb-195.3', async (_name, overrides) => {
+    const { opts, tickets, events } = wgOpts('local', overrides);
+    await wgLeaving(opts);
+    const b1 = await wgReplay(opts, 0, { account: [wgOwns(true)] });
+    await wgOtherBatch();
+    expect(b1.joinGame).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([]);
+    expect(tickets.ticket).not.toHaveBeenCalled();
+  });
+
+  it.each<readonly [string, WgRows, readonly WorldGateEvent[]]>([
+    ['the own row', { account: [wgOwns(true)] }, []],
+    ['neither row', {}, [{ kind: 'sign-in-needed' }]],
+  ])('an answer that settles after a newer build found %s tells nothing rb-195.3', async (_name, rows, want) => {
+    const { opts, events } = wgOpts('local');
+    const { answer } = await wgLeaving(opts);
+    await wgReplay(opts, 0, rows);
+    answer.resolve();
+    await wgFlush();
+    await wgOtherBatch();
+    expect(events).toEqual(want);
+    const b2 = await wgReplay(opts, 1, { account: [wgOwns(true)] });
+    expect(b2.joinGame, 'the player is not held out').toHaveBeenCalledTimes(1);
+    expect(events).not.toContainEqual(REMOVED);
+  });
+
+  it('a call rejected after the link dropped and before the rebuild counts as a lost answer: a snapshot with neither row joins and checks nothing rb-195.3', async () => {
+    const { opts, tickets, events } = wgOpts('local');
+    const { b, answer, sent } = await wgLeaving(opts);
+    const caught = vi.fn();
+    void sent?.catch(caught);
+    b.onDisconnect?.();
+    answer.reject(new Error('the connection closed (test)'));
+    await wgFlush();
+    expect(caught, 'precondition: rejected').toHaveBeenCalledTimes(1);
+    expect(H.builds, 'precondition: not rebuilt yet').toHaveLength(1);
+    await nextAttempt();
+    const b1 = H.builds[1];
+    await wgSnapshot(opts, b1, {}, false);
+    await wgOtherBatch();
+    expect(b1.joinGame).not.toHaveBeenCalled();
+    expect(b1.checkAccount).not.toHaveBeenCalled();
+    expect(tickets.ticket).not.toHaveBeenCalled();
+    expect(events).toEqual([{ kind: 'sign-in-needed' }]);
+  });
+
+  it('a call rejected once a newer build is live still counts as a lost answer: the snapshot after it with neither row joins and checks nothing rb-195.3', async () => {
+    const { opts, tickets, events } = wgOpts('local');
+    const { answer, sent } = await wgLeaving(opts);
+    const caught = vi.fn();
+    void sent?.catch(caught);
+    const b1 = await wgReplay(opts, 0, { account: [wgOwns(true)] });
+    expect(b1.joinGame, 'the own row still joins').toHaveBeenCalledTimes(1);
+    answer.reject(new Error('the connection closed (test)'));
+    await wgFlush();
+    expect(caught, 'precondition: rejected').toHaveBeenCalledTimes(1);
+    const b2 = await wgReplay(opts, 1, {});
+    await wgOtherBatch();
+    expect(b2.joinGame).not.toHaveBeenCalled();
+    expect(b2.checkAccount).not.toHaveBeenCalled();
+    expect(tickets.ticket).not.toHaveBeenCalled();
+    expect(events).toEqual([{ kind: 'sign-in-needed' }]);
+  });
+
+  // --- a call the world refuses -----------------------------------------------------------------
+
+  it('a refused call rejects with the world`s own error, tells the gate nothing, and the next snapshot joins rb-195.4', async () => {
+    const { opts, events } = wgOpts('local');
+    const { b, answer, sent } = await wgLeaving(opts);
+    const refusal = new Error('too many requests (test)');
+    const caught = vi.fn();
+    void sent?.catch(caught);
+    answer.reject(refusal);
+    await wgFlush();
+    await wgOtherBatch();
+    expect(caught).toHaveBeenCalledTimes(1);
+    expect(caught.mock.calls[0]?.[0]).toBe(refusal);
+    expect(b.joinGame, 'the snapshot`s join').toHaveBeenCalledTimes(1);
+    const b1 = await wgReplay(opts, 0, { account: [wgOwns(true)] });
+    expect(b1.joinGame).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([]);
+  });
+
+  it.each([
+    ['a ticket source, runs its first contact and joins', {}, 1, [ENTITLED]],
+    ['no ticket source, joins', { world: undefined }, 0, []],
+  ] as const)('after a refused call a snapshot with neither row, with %s rb-195.4', async (_name, overrides, checks, want) => {
+    const { opts, tickets, events } = wgOpts('local', overrides);
+    const { answer, sent } = await wgLeaving(opts);
+    void sent?.catch(() => undefined);
+    answer.reject(new Error('refused (test)'));
+    await wgFlush();
+    const b1 = await wgReplay(opts, 0, {});
+    expect(tickets.ticket).toHaveBeenCalledTimes(checks);
+    expect(b1.checkAccount).toHaveBeenCalledTimes(checks);
+    expect(b1.joinGame).toHaveBeenCalledTimes(1);
+    expect(events).toEqual(want);
+  });
+
+  // --- a call the world answered: nothing until the player asks ---------------------------------
+
+  const ROW_GONE: WgCall = ['myWorldAccount', 'delete', wgOwns(true)];
+
+  /** A player the world has removed at their own ask: the call answered and the own row gone. */
+  async function wgRemoved(opts: ConnectionOptions) {
+    const { handle, b, answer } = await wgLeaving(opts);
+    await wgBatch(b, {}, [ROW_GONE]);
+    answer.resolve();
+    await wgFlush();
+    return { handle, b };
+  }
+
+  for (const [source, overrides] of SOURCES) {
+    it.each([
+      ['the row leaving first', true],
+      ['the answer first', false],
+    ] as const)(`with ${source}, an answered call says removed once, %s rb-195.5`, async (_name, rowFirst) => {
+      const { opts, events } = wgOpts('local', overrides);
+      const { b, answer } = await wgLeaving(opts);
+      if (rowFirst) await wgBatch(b, {}, [ROW_GONE]);
+      expect(events, 'nothing before the answer').toEqual([]);
+      answer.resolve();
+      await wgFlush();
+      await wgOtherBatch();
+      if (!rowFirst) await wgBatch(b, {}, [ROW_GONE]);
+      await wgOtherBatch();
+      expect(events).toEqual([REMOVED]);
+      expect(b.joinGame, 'the snapshot`s join').toHaveBeenCalledTimes(1);
+    });
+
+    it.each<readonly [string, WgRows]>([
+      ['neither row', {}],
+      ['the own row back, owned', { account: [wgOwns(true, 1n)] }],
+      ['the own row back, not owned', { account: [wgOwns(false, 1n)] }],
+    ])(`with ${source}, each later snapshot says removed again and joins and checks nothing: %s rb-195.5`, async (_name, rows) => {
+      const { opts, tickets, events } = wgOpts('local', overrides);
+      await wgRemoved(opts);
+      for (const from of [0, 1]) {
+        const next = await wgReplay(opts, from, rows);
+        await wgOtherBatch();
+        expect(next.joinGame).not.toHaveBeenCalled();
+        expect(next.checkAccount).not.toHaveBeenCalled();
+      }
+      expect(events).toEqual([REMOVED, REMOVED, REMOVED]);
+      expect(tickets.ticket).not.toHaveBeenCalled();
+    });
+
+    it(`with ${source}, a join sent before and refused for ownership after the removal reports nothing rb-195.5`, async () => {
+      const { opts, events } = wgOpts('local', overrides);
+      const join = wcDeferred();
+      const { handle, b } = await wgPlay(
+        opts,
+        { account: [wgOwns(true)] },
+        {
+          prime: (b0) => {
+            b0.joinGame.mockImplementationOnce(() => join.promise);
+          },
+        },
+      );
+      void handle.unbindWorldAccount();
+      await wgBatch(b, {}, [ROW_GONE]);
+      expect(events, 'precondition: removed').toEqual([REMOVED]);
+      join.reject(new Error('ownership required'));
+      await wgFlush();
+      expect(events).toEqual([REMOVED]);
+      expect(opts.onOwnershipRefused).not.toHaveBeenCalled();
+      expect(wgJoinErrors(opts)).toEqual([]);
+    });
+  }
+
+  it('a gate handler that throws on the removal costs the call nothing: it resolves, and a later snapshot joins nothing rb-195.5', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const onWorldGate = vi.fn((_event: WorldGateEvent): void => undefined);
+      onWorldGate.mockImplementationOnce(() => {
+        throw new Error('gate handler failed (test)');
+      });
+      const { opts } = wgOpts('local', { onWorldGate });
+      const { answer, sent } = await wgLeaving(opts);
+      const resolved = vi.fn();
+      const rejected = vi.fn();
+      void sent?.then(resolved, rejected);
+      answer.resolve();
+      await wgFlush();
+      expect(onWorldGate.mock.calls, 'precondition: told, and it threw').toEqual([[REMOVED]]);
+      expect(rejected).not.toHaveBeenCalled();
+      expect(resolved).toHaveBeenCalledTimes(1);
+      const b1 = await wgReplay(opts, 0, {});
+      await wgOtherBatch();
+      expect(b1.joinGame).not.toHaveBeenCalled();
+      expect(onWorldGate.mock.calls).toEqual([[REMOVED], [REMOVED]]);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it('join() sends a join before the removal and none after it rb-195.5', async () => {
+    const { opts } = wgOpts('local');
+    const { handle, b, answer } = await wgLeaving(opts);
+    handle.join();
+    expect(b.joinGame, 'the snapshot`s and this one').toHaveBeenCalledTimes(2);
+    answer.resolve();
+    await wgFlush();
+    handle.join();
+    await wgFlush();
+    expect(b.joinGame).toHaveBeenCalledTimes(2);
+  });
+
+  it('the own account row coming back raises and lowers nothing and joins nothing after the removal rb-195.5', async () => {
+    const { opts, events } = wgOpts('local');
+    const { b } = await wgRemoved(opts);
+    await wgBatch(b, { account: [wgOwns(false, 1n)] }, [
+      ['myWorldAccount', 'insert', wgOwns(false, 1n)],
+    ]);
+    await wgTurn(b, wgOwns(false, 1n), wgOwns(true, 2n));
+    await wgOtherBatch();
+    expect(events).toEqual([REMOVED]);
+    expect(b.joinGame, 'the snapshot`s join').toHaveBeenCalledTimes(1);
+  });
+
+  it('a cancelled account deletion joins before the removal and not after it rb-195.5', async () => {
+    const { opts } = wgOpts('local');
+    const { b, answer } = await wgLeaving(opts);
+    const cancelDeletion = async (): Promise<void> => {
+      wcFire('insert', { ...wcRow(), status: { tag: 'PendingDeletion' } });
+      wcFire('insert', wcRow());
+      await wgFlush();
+    };
+    await cancelDeletion();
+    expect(b.joinGame, 'the snapshot`s and the cancelled deletion`s').toHaveBeenCalledTimes(2);
+    answer.resolve();
+    await wgFlush();
+    await cancelDeletion();
+    expect(b.joinGame).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['owned', { ok: true }],
+    ['not owned', { ok: false }],
+    ['that the world checks none', { err: 'this server checks no account' }],
+  ] as const)('a check in flight at the removal that answers %s is dropped, and a later checkIn() starts anew rb-195.5', async (_name, answered) => {
+    const { opts, events } = wgOpts('local');
+    const { handle, b, answer } = await wgLeaving(opts);
+    const check = wgDeferred<unknown>();
+    b.checkAccount.mockImplementationOnce(() => check.promise);
+    handle.checkIn();
+    await wgFlush();
+    expect(b.checkAccount, 'precondition: the check is out').toHaveBeenCalledTimes(1);
+    answer.resolve();
+    await wgBatch(b, {}, [ROW_GONE]);
+    check.resolve(answered);
+    await wgFlush();
+    await wgOtherBatch();
+    expect(events).toEqual([REMOVED]);
+    expect(b.joinGame, 'the snapshot`s join').toHaveBeenCalledTimes(1);
+    handle.checkIn();
+    await wgFlush();
+    expect(events).toEqual([REMOVED, ENTITLED]);
+    expect(b.joinGame).toHaveBeenCalledTimes(2);
+  });
+
+  it('a ticket asked before the removal and given after it is not checked rb-195.5', async () => {
+    const { opts, tickets, events } = wgOpts('local');
+    const { handle, b, answer } = await wgLeaving(opts);
+    const ticket = wgDeferred<TicketOutcome>();
+    tickets.ticket.mockImplementationOnce(() => ticket.promise);
+    handle.checkIn();
+    await wgFlush();
+    expect(tickets.ticket, 'precondition: the ticket is asked').toHaveBeenCalledTimes(1);
+    answer.resolve();
+    await wgBatch(b, {}, [ROW_GONE]);
+    ticket.resolve({ kind: 'ticket', ticket: WG_TICKET });
+    await wgFlush();
+    expect(b.checkAccount).not.toHaveBeenCalled();
+    expect(events).toEqual([REMOVED]);
+  });
+
+  // --- the player asks to start again -----------------------------------------------------------
+
+  it('checkIn() after the removal asks a ticket, checks the account, says entitled and joins once; the next snapshot joins as ever rb-195.5', async () => {
+    const { opts, events, order } = wgOpts('local');
+    const { handle, b } = await wgRemoved(opts);
+    b.checkAccount.mockImplementation(() => {
+      order.push('check');
+      return Promise.resolve({ ok: true });
+    });
+    b.joinGame.mockImplementation(() => {
+      order.push('join');
+      return Promise.resolve();
+    });
+    order.length = 0;
+    handle.checkIn();
+    await wgFlush();
+    await wgBatch(b, { account: [wgOwns(true, 1n)] }, [
+      ['myWorldAccount', 'insert', wgOwns(true, 1n)],
+    ]);
+    expect(order).toEqual(['ticket', 'check', 'gate:entitled', 'join']);
+    const b1 = await wgReplay(opts, 0, { account: [wgOwns(true, 1n)] });
+    await wgOtherBatch();
+    expect(b1.joinGame).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([REMOVED, ENTITLED]);
+  });
+
+  it('checkIn() after the removal on a world that checks no account says entitled, then joins once; the next snapshot joins rb-195.5', async () => {
+    const { opts, events, order } = wgOpts('local');
+    const { handle, b } = await wgRemoved(opts);
+    b.checkAccount.mockResolvedValue({ err: 'this server checks no account' });
+    b.joinGame.mockImplementation(() => {
+      order.push('join');
+      return Promise.resolve();
+    });
+    order.length = 0;
+    handle.checkIn();
+    await wgFlush();
+    expect(order).toEqual(['ticket', 'gate:entitled', 'join']);
+    const b1 = await wgReplay(opts, 0, {});
+    expect(b1.joinGame).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([REMOVED, ENTITLED]);
+  });
+
+  it.each<readonly [TicketOutcome, unknown, WorldGateEvent]>([
+    [{ kind: 'unreachable' }, { ok: true }, { kind: 'unreachable' }],
+    [{ kind: 'sign-in-needed' }, { ok: true }, { kind: 'sign-in-needed' }],
+    [{ kind: 'ticket', ticket: WG_TICKET }, { ok: false }, NOT_ENTITLED],
+    [
+      { kind: 'ticket', ticket: WG_TICKET },
+      { err: 'not on the list' },
+      { kind: 'refused', reason: 'not on the list' },
+    ],
+  ])('checkIn() after the removal with a ticket of %j and an answer of %j says its own gate, and so does the next snapshot, with no join and no check rb-195.5', async (ticket, answered, gate) => {
+    const { opts, tickets, events } = wgOpts('local');
+    const { handle, b } = await wgRemoved(opts);
+    tickets.ticket.mockResolvedValue(ticket);
+    b.checkAccount.mockResolvedValue(answered);
+    handle.checkIn();
+    await wgFlush();
+    expect(events).toEqual([REMOVED, gate]);
+    expect(b.joinGame, 'the snapshot`s join').toHaveBeenCalledTimes(1);
+    const b1 = await wgReplay(opts, 0, {});
+    await wgOtherBatch();
+    expect(events).toEqual([REMOVED, gate, gate]);
+    expect(b1.joinGame).not.toHaveBeenCalled();
+    expect(b1.checkAccount).not.toHaveBeenCalled();
+    expect(tickets.ticket, 'the player`s ask alone').toHaveBeenCalledTimes(1);
+  });
+
+  it.each<readonly [string, WgRows, WorldGateEvent, number]>([
+    ['no own row asks for a sign-in and joins nothing', {}, { kind: 'sign-in-needed' }, 0],
+    ['the own row says entitled and joins', { account: [wgOwns(true, 1n)] }, ENTITLED, 1],
+  ])('a link dropped in the middle of the player`s ask: the next snapshot with %s rb-195.5', async (_name, rows, gate, joins) => {
+    const { opts, tickets, events } = wgOpts('local');
+    const { handle, b } = await wgRemoved(opts);
+    const check = wgDeferred<unknown>();
+    b.checkAccount.mockImplementation(() => check.promise);
+    handle.checkIn();
+    await wgFlush();
+    expect(b.checkAccount, 'precondition: the ask is out').toHaveBeenCalledTimes(1);
+    const b1 = await wgReplay(opts, 0, rows);
+    check.resolve({ ok: true });
+    await wgFlush();
+    await wgOtherBatch();
+    expect(events).toEqual([REMOVED, gate]);
+    expect(b1.joinGame).toHaveBeenCalledTimes(joins);
+    expect(b1.checkAccount).not.toHaveBeenCalled();
+    expect(tickets.ticket).toHaveBeenCalledTimes(1);
+  });
+
+  it('with no ticket source checkIn() after the removal does nothing, and the next snapshot says removed again rb-195.5', async () => {
+    const { opts, events } = wgOpts('local', { world: undefined });
+    const { handle, b } = await wgRemoved(opts);
+    handle.checkIn();
+    await wgFlush();
+    expect(events).toEqual([REMOVED]);
+    expect(b.checkAccount).not.toHaveBeenCalled();
+    expect(b.joinGame, 'the snapshot`s join').toHaveBeenCalledTimes(1);
+    const b1 = await wgReplay(opts, 0, {});
+    expect(events).toEqual([REMOVED, REMOVED]);
+    expect(b1.joinGame).not.toHaveBeenCalled();
   });
 });
 

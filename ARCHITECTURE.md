@@ -856,7 +856,9 @@ same at every check, and not a credential.
   `access::is_admitted`, which admits an identity that holds a row exactly while its handle is on
   the host's list (Access, below).
 - **Erasing it.** `unbind_world_account()` erases the caller's row with its armed re-check, and the
-  owner's `drop_world_binding(identity)` does the same for a named identity. The unbind is the one
+  owner's `drop_world_binding(identity)` does the same for a named identity. The player calls the
+  unbind from Profile's Privacy section, on a client connected to a `local` or `private` world that
+  holds their account row (The client's half, below). The unbind is the one
   reducer of the client roster the access rule does not gate, so a player whose handle the host took
   off the list can still erase its account's link, over a connection the connect reducer let in
   while the player was admitted. When a row goes, that identity's `world_admission` row goes with
@@ -915,7 +917,16 @@ same at every check, and not a credential.
   `connection.ts`), because the world can stop letting a player on whose account it asked about
   again. A row that says not owned raises the gate a refused join raises, before any reducer is
   refused; one that says owned again lowers the gate last raised and joins an identity with no
-  `player` row. A move row beside it wins, and a row that leaves alone raises nothing. A ticket source
+  `player` row. A move row beside it wins, and a row that leaves alone raises nothing.
+  The connection tells `onWorldLink` whether the world holds an own account row (`followWorldLink`),
+  which is what shows "Remove me from this world" in Profile's Privacy section; its confirm calls
+  `Connection.unbindWorldAccount()`. Once the world answers that without an error, the gate is told
+  `removed`, the player's frames close, and nothing is joined or checked, over reconnects too, until
+  the player asks with `checkIn()` (the gate's "Start again here" row). With no ticket source the
+  page shows one status line instead and joins nothing until it is loaded again. A link that drops
+  before the answer is not taken as a removal: if the world then knows the identity, it joins as
+  above; if not, the page repeats the gate last raised (with no ticket source, the "cannot check"
+  line) and runs no first contact by itself. A ticket source
   is one interface, `TicketSource { ticket(world), signIn() }`, with three builds.
   `createIdTokenTicketSource` is a page that signs in to the account service itself and holds the
   ID token in memory; `main.ts` builds it only for a `local` target outside the desktop shell when
@@ -1584,7 +1595,7 @@ claim prompt (`applyClaim`, `renderClaim`) and the Account section's Sign In off
 (`SIGN_IN_OFFER`, built at import: `shellSignInOffer` where the desktop shell signs in, else
 `signInOffer` from `OIDC_ISSUER` and the build's `VITE_MR_OIDC_PROVIDER_NAME`), Profile's open
 (`openProfile`) with its Name, Account and Privacy
-sections, the privacy model and the three requests it sends (`applyPrivacy`), and the export
+sections, the privacy model and the four requests it sends (`applyPrivacy`), and the export
 transport's client end: the assembly of the moment and its download (`downloadExportBundle`,
 through `saveFile`). Only that module assigns their state. `shell/input.ts` reads the session
 terminal's model (`sessionModelState`, for the pad's terminal phase) through its import and opens

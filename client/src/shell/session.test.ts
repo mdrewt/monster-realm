@@ -1282,6 +1282,27 @@ describe('shell/session world gate projections', { sequential: true }, () => {
     expect(formatTime.mock.calls.every((c) => c[0] === MOVED_AT_MS)).toBe(true);
   });
 
+  it('the removed phase says the player was removed, with one row to start again rb-195.5', async () => {
+    const { s, t } = await gateModules();
+    expect(s.buildWorldGateView({ phase: 'removed' }, stamp())).toEqual({
+      title: t('world.gate.removed.title'),
+      line: { kind: 'info', text: t('world.gate.removed.body') },
+      rows: [
+        {
+          key: 'signIn',
+          label: t('world.gate.removed.row'),
+          description: t('world.gate.removed.desc'),
+        },
+      ],
+      stays: t('claim.gate.stays'),
+    });
+  });
+
+  it('worldStatusLine for the removed phase is the gate`s own line rb-195.5', async () => {
+    const { s, t } = await gateModules();
+    expect(s.worldStatusLine({ phase: 'removed' }, stamp())).toBe(t('world.gate.removed.body'));
+  });
+
   // --- the door phase: a friends server that has a password ------------------------------------
   describe('the door phase', () => {
     const ELLIPSIS = String.fromCharCode(0x2026);

@@ -444,6 +444,9 @@ export function dispatch(command: Command, line?: OutcomeLine): Promise<void> {
     case 'requestDataExport':
       applyPrivacy({ kind: 'export-requested', hasLiveConnection: privacyLinkLive() });
       return DONE;
+    case 'unbindWorldAccount':
+      applyPrivacy({ kind: 'unbind-confirmed', hasLiveConnection: privacyLinkLive() });
+      return DONE;
     default:
       return command satisfies never;
   }

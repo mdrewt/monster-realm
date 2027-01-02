@@ -614,7 +614,8 @@ function rb52State(events: readonly PrivacyEvent[]): PrivacyModelState {
 }
 
 /** Every reachable (phase x notice x confirm) shape, each REACHED by running events. The
- *  labels are diagnostic only — the assertions read the states. */
+ *  labels are diagnostic only — the assertions read the states. The world-link rows are literals:
+ *  `privacyModel.test.ts` proves that events reach each of them. */
 const RB52_MATRIX: ReadonlyArray<readonly [string, PrivacyModelState]> = [
   ['dark: no account row yet', PRIVACY_INITIAL],
   ['active', rb52State([{ kind: 'account-changed', countdown: RB52_ACTIVE }])],
@@ -650,6 +651,24 @@ const RB52_MATRIX: ReadonlyArray<readonly [string, PrivacyModelState]> = [
       { kind: 'request-failed', which: 'cancel', message: RB52_TERMINAL_REJECT_MESSAGE },
     ]),
   ],
+  ['dark + world link', { ...PRIVACY_INITIAL, worldLinked: true }],
+  [
+    'dark + world link + unbind armed',
+    { ...PRIVACY_INITIAL, worldLinked: true, confirm: 'unbind-armed' },
+  ],
+  [
+    'active + world link + unbind armed',
+    {
+      ...PRIVACY_INITIAL,
+      countdown: RB52_ACTIVE,
+      worldLinked: true,
+      confirm: 'unbind-armed',
+    },
+  ],
+  [
+    'dark + world link + unbind in flight',
+    { ...PRIVACY_INITIAL, worldLinked: true, inFlight: 'unbind' },
+  ],
 ];
 
 /** Occurrences of `needle` in `haystack`. indexOf only — no regex literal, no `new RegExp`. */
@@ -667,8 +686,9 @@ function rb52Count(haystack: string, needle: string): number {
 /** Every player-facing string a VM can put on screen, in one array. */
 function rb52VmStrings(state: PrivacyModelState): string[] {
   const vm = buildPrivacyViewModel(state);
-  const out = [vm.statusLabel, vm.deleteLabel, vm.cancelLabel, vm.exportLabel];
+  const out = [vm.statusLabel, vm.deleteLabel, vm.cancelLabel, vm.exportLabel, vm.unbindLabel];
   if (vm.confirmPrompt !== undefined) out.push(vm.confirmPrompt);
+  if (vm.unbindPrompt !== undefined) out.push(vm.unbindPrompt);
   if (vm.noticeLabel !== undefined) out.push(vm.noticeLabel);
   return out;
 }
@@ -742,6 +762,11 @@ describe('rb-52 privacy copy: the section 9 pseudonymization disclosure', () => 
       'ANTI-VACUITY: the non-disclosure copy corpus must be non-empty, or the zero-count ' +
         'assertion below is satisfied by measuring nothing',
     ).toBeGreaterThan(RB52_MATRIX.length);
+    for (const key of ['privacy.action.unbind', 'privacy.unbind.prompt']) {
+      expect(elsewhere, `ANTI-VACUITY: the corpus must contain '${key}'`).toContain(
+        catalogString(EN_CATALOG, 'en', key),
+      );
+    }
     for (const text of elsewhere) {
       expect(
         rb52Count(text, 'erasure'),
@@ -1081,6 +1106,114 @@ describe('rb-52 privacy view model: status line, labels and enabled state', () =
 });
 
 // ===========================================================================
+// The leave-this-world control: shown with the link, confirmed in two steps.
+// ===========================================================================
+
+describe('privacy view model: the control that removes the player from this world', () => {
+  afterEach(() => {
+    setLocale('en');
+  });
+
+  const COUNTDOWNS: readonly (readonly [string, DeletionCountdown])[] = [
+    ['unknown', PRIVACY_INITIAL.countdown],
+    ['active', RB52_ACTIVE],
+    ['grace', RB52_GRACE_EARLY],
+    ['due', RB52_DUE],
+    ['terminal', RB52_TERMINAL],
+  ];
+
+  it.each(
+    COUNTDOWNS,
+  )('on a %s account the control is shown and enabled with the world link, and neither without it rb-195.1', (_label, countdown) => {
+    const linked = buildPrivacyViewModel({ ...PRIVACY_INITIAL, countdown, worldLinked: true });
+    expect([linked.unbindShown, linked.unbindEnabled]).toEqual([true, true]);
+    const unlinked = buildPrivacyViewModel({ ...PRIVACY_INITIAL, countdown, worldLinked: false });
+    expect([unlinked.unbindShown, unlinked.unbindEnabled]).toEqual([false, false]);
+  });
+
+  it.each([
+    'delete',
+    'cancel',
+    'export',
+    'unbind',
+  ] as const)('while a request is in flight (%s) the control stays shown but disabled rb-195.3', (inFlight) => {
+    const vm = buildPrivacyViewModel({ ...PRIVACY_INITIAL, worldLinked: true, inFlight });
+    expect([vm.unbindShown, vm.unbindEnabled]).toEqual([true, false]);
+  });
+
+  it('an unbind in flight disables delete, cancel and export rb-195.3', () => {
+    const vmWith = (countdown: DeletionCountdown, inFlight: PrivacyModelState['inFlight']) =>
+      buildPrivacyViewModel({ ...PRIVACY_INITIAL, countdown, worldLinked: true, inFlight });
+    const active = vmWith(RB52_ACTIVE, 'unbind');
+    expect([active.deleteEnabled, active.exportEnabled]).toEqual([false, false]);
+    expect(vmWith(RB52_GRACE_EARLY, 'unbind').cancelEnabled).toBe(false);
+    expect(vmWith(RB52_ACTIVE, 'none').deleteEnabled, 'control: idle').toBe(true);
+  });
+
+  it('each confirm has its own prompt: the unbind prompt only while the unbind is armed, the deletion prompt only while the deletion is rb-195.2', () => {
+    const promptsOf = (confirm: PrivacyModelState['confirm']) => {
+      const vm = buildPrivacyViewModel({
+        ...PRIVACY_INITIAL,
+        countdown: RB52_ACTIVE,
+        worldLinked: true,
+        confirm,
+      });
+      return { deletion: vm.confirmPrompt, unbind: vm.unbindPrompt };
+    };
+    expect(promptsOf('none')).toEqual({ deletion: undefined, unbind: undefined });
+    expect(promptsOf('unbind-armed')).toEqual({
+      deletion: undefined,
+      unbind: catalogString(EN_CATALOG, 'en', 'privacy.unbind.prompt'),
+    });
+    expect(promptsOf('delete-armed')).toEqual({
+      deletion: catalogString(EN_CATALOG, 'en', 'privacy.confirm.prompt'),
+      unbind: undefined,
+    });
+  });
+
+  it.each([
+    ['en', EN_CATALOG],
+    ['fr', FR_CATALOG],
+  ] as const)('the control and its prompt read the %s catalog at render time rb-195.2', (locale, catalog) => {
+    setLocale(locale);
+    const vm = buildPrivacyViewModel({
+      ...PRIVACY_INITIAL,
+      worldLinked: true,
+      confirm: 'unbind-armed',
+    });
+    expect(vm.unbindLabel).toBe(catalogString(catalog, locale, 'privacy.action.unbind'));
+    expect(vm.unbindPrompt).toBe(catalogString(catalog, locale, 'privacy.unbind.prompt'));
+  });
+
+  it('a refused unbind shows the server text verbatim and never the deleted-account notice rb-195.4', () => {
+    const message = `unbind-world-account: ${SERVER_ALREADY_DELETED_MESSAGE}`;
+    const vm = buildPrivacyViewModel(
+      rb52State([
+        { kind: 'world-link-changed', held: true },
+        { kind: 'unbind-requested' },
+        { kind: 'unbind-confirmed', hasLiveConnection: true },
+        { kind: 'request-failed', which: 'unbind', message },
+      ]),
+    );
+    expect(vm.noticeKind).toBe('request-rejected');
+    expect(vm.noticeLabel).toBe(message);
+    expect([vm.unbindShown, vm.unbindEnabled], 'and the player may ask again').toEqual([
+      true,
+      true,
+    ]);
+  });
+
+  it('a world link with no account row keeps the data export enabled, and the request is sent rb-195.6', () => {
+    const linked = { ...PRIVACY_INITIAL, worldLinked: true };
+    expect(linked.countdown.phase, 'precondition: no account row').toBe('unknown');
+    expect(buildPrivacyViewModel(linked).exportEnabled).toBe(true);
+    expect(privacyStep(linked, { kind: 'export-requested', hasLiveConnection: true }).effect).toBe(
+      'call-request-data-export',
+    );
+  });
+});
+
+// ===========================================================================
 // The double-submit guard (pure model tier).
 // ===========================================================================
 
@@ -1245,8 +1378,16 @@ const RB52_VM_KEYS: readonly string[] = [
   'noticeLabel',
 ];
 
-/** The THREE fields rb-53 adds — and the whole roster is ten plus three, never fourteen. */
+/** The THREE fields the export argument writes. */
 const RB53_VM_KEYS: readonly string[] = ['exportStatusLabel', 'downloadLabel', 'downloadEnabled'];
+
+/** The FOUR fields of the leave-this-world control — the whole roster is ten plus three plus four. */
+const UNBIND_VM_KEYS: readonly string[] = [
+  'unbindShown',
+  'unbindLabel',
+  'unbindEnabled',
+  'unbindPrompt',
+];
 
 /** A representative model state for the export teeth: an ACTIVE account, which is the state a
  *  player who has just requested an export is in. Built by RUNNING the reducer, per this file's
@@ -1273,14 +1414,14 @@ function rb53AllVmStrings(vm: ReturnType<typeof buildPrivacyViewModel>): string[
 // ===========================================================================
 
 describe('rb-53 privacy view model: the export argument adds EXACTLY three fields and moves nothing else', () => {
-  it('★★ RB53C-VM-WHOLE-SHAPE BITES: the key roster is exactly ten + three, for every status AND for the no-argument call', () => {
+  it('★★ RB53C-VM-WHOLE-SHAPE BITES: the key roster is exactly ten + three + the four world-link fields, for every status AND for the no-argument call', () => {
     // ★ WHY THE WHOLE OBJECT AND NOT THE FLAG UNDER TEST. This repo has already been bitten by
     // a five-mutant acceptance gate that pinned an `effect` and a field and MISSED a fabricated
     // `notice` / `rejectMessage` invented alongside them. A VM that also grew, say, an
     // `exportArtifact` or an `exportRequestId` field would satisfy every behavioural assertion
     // below AND would put the player's whole personal-data dump one `JSON.stringify` away from
     // anything that serialises a view model. The roster is the only assertion that sees it.
-    // WRONG IMPL KILLED (1) ★: any fabricated fourteenth field.
+    // WRONG IMPL KILLED (1) ★: any fabricated field beyond the roster.
     // WRONG IMPL KILLED (2): a field DROPPED on one status arm (an early `return` that omits
     //   `downloadLabel` on `none`) — the loop covers all four plus the no-argument call.
     // WRONG IMPL KILLED (3): `exportStatusLabel` OMITTED rather than present-as-undefined when
@@ -1288,7 +1429,7 @@ describe('rb-53 privacy view model: the export argument adds EXACTLY three field
     //   not — and `privacyView` keys the <p>'s visibility on `=== undefined`, so an absent key
     //   and a present-undefined one must be the same thing to the shell but are NOT the same
     //   thing to a consumer that spreads the VM.
-    const expectedKeys = [...RB52_VM_KEYS, ...RB53_VM_KEYS].sort();
+    const expectedKeys = [...RB52_VM_KEYS, ...RB53_VM_KEYS, ...UNBIND_VM_KEYS].sort();
     expect(
       new Set(expectedKeys).size,
       'ANTI-VACUITY: the expected roster must have no duplicates',
@@ -1298,12 +1439,12 @@ describe('rb-53 privacy view model: the export argument adds EXACTLY three field
       expect(
         Object.keys(rb53Vm(status) as unknown as Record<string, unknown>).sort(),
         `status '${status}': the view model must carry EXACTLY the ten rb-52 fields plus the ` +
-          'three rb-53 ones',
+          'three rb-53 ones and the four world-link ones',
       ).toEqual(expectedKeys);
     }
     expect(
       Object.keys(buildPrivacyViewModel(RB53_STATE) as unknown as Record<string, unknown>).sort(),
-      'the NO-ARGUMENT call must return the same thirteen-key shape — the second parameter is ' +
+      'the NO-ARGUMENT call must return the same seventeen-key shape — the second parameter is ' +
         'OPTIONAL (A3-D6), and ~29 spec call sites plus one main.ts frame-body call still use ' +
         'the one-argument form',
     ).toEqual(expectedKeys);
@@ -1321,7 +1462,7 @@ describe('rb-53 privacy view model: the export argument adds EXACTLY three field
     const base = buildPrivacyViewModel(RB53_STATE) as unknown as Record<string, unknown>;
     for (const status of RB53_STATUSES) {
       const withExport = rb53Vm(status) as unknown as Record<string, unknown>;
-      for (const key of RB52_VM_KEYS) {
+      for (const key of [...RB52_VM_KEYS, ...UNBIND_VM_KEYS]) {
         expect(
           withExport[key],
           `status '${status}': \`${key}\` must be UNCHANGED by the export argument. The ` +
@@ -1984,6 +2125,8 @@ describe('21r-b2 privacy copy: every privacy-surface string resolves through the
       'privacy.notice.terminal',
       'privacy.status.terminal',
       'privacy.confirm.prompt',
+      'privacy.action.unbind',
+      'privacy.unbind.prompt',
     ]) {
       expect(corpus, `ANTI-VACUITY: the fr corpus must contain the fr '${key}' line`).toContain(
         catalogString(FR_CATALOG, 'fr', key),

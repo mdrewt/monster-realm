@@ -67,6 +67,10 @@ function vmOf(overrides: Partial<PrivacyViewModel> = {}): PrivacyViewModel {
     exportStatusLabel: undefined,
     downloadLabel: 'SYNTHETIC DOWNLOAD',
     downloadEnabled: false,
+    unbindShown: false,
+    unbindLabel: 'SYNTHETIC UNBIND',
+    unbindEnabled: false,
+    unbindPrompt: undefined,
     ...overrides,
   };
 }
@@ -79,6 +83,8 @@ function freshHandlers(): PrivacyViewHandlers {
     onCancelDeletion: vi.fn(),
     onExportRequested: vi.fn(),
     onExportDownload: vi.fn(),
+    onUnbindRequested: vi.fn(),
+    onUnbindConfirmed: vi.fn(),
     onDismissed: vi.fn(),
   };
 }
@@ -109,6 +115,8 @@ const PV_PLAIN_KEYS = new Set([
   'privacy.close',
   'privacy.confirm.delete',
   'privacy.confirm.keep',
+  'privacy.unbind.confirm',
+  'privacy.unbind.keep',
 ]);
 
 function pvIsExpectedSentinelSpan(content: string): boolean {
@@ -157,7 +165,14 @@ function pvWalkSubtree(root: HTMLElement): string[] {
   return texts;
 }
 
-const PV_ROSTER = ['Privacy & Account Data', 'Close', 'Confirm deletion', 'Keep my account'];
+const PV_ROSTER = [
+  'Privacy & Account Data',
+  'Close',
+  'Confirm deletion',
+  'Keep my account',
+  'Delete my character here',
+  'Keep my character',
+];
 
 function pvAssertNoRosterWord(texts: readonly string[], label: string): void {
   const { stripped, unexpectedSpans } = pvSplitSentinels(texts.join('\n'));
@@ -294,6 +309,49 @@ describe('m24s5 (ADR-0261): privacyView.ts routes title/close through show() and
 
     // Post-restore call-through control (an existing S1 key).
     expect(i18nT('chrome.help.title')).toBe('How to Play');
+  });
+
+  it('the two answers of the leave-this-world confirm are resolved at each render in the current locale, and its label and prompt are painted as given rb-195.2', () => {
+    const plain = (catalog: object, key: string): string => {
+      const entry = (catalog as Record<string, unknown>)[key];
+      if (typeof entry !== 'string') throw new Error(`${key} must be a plain message`);
+      return entry;
+    };
+    const view = new PrivacyView(freshHandlers());
+    for (const key of ['privacy.unbind.confirm', 'privacy.unbind.keep']) {
+      expect(i18nT, `the constructor does not resolve ${key}`).not.toHaveBeenCalledWith(key);
+    }
+    view.show();
+    const armed = vmOf({
+      unbindShown: true,
+      unbindEnabled: true,
+      unbindPrompt: 'SYNTHETIC UNBIND PROMPT',
+    });
+    const textOf = (id: string): string | null | undefined =>
+      document.getElementById(id)?.textContent;
+    try {
+      for (const [locale, catalog] of [
+        ['en', CATALOG_EN],
+        ['fr', CATALOG_FR],
+      ] as const) {
+        setLocale(locale);
+        view.render(armed);
+        expect(textOf('privacy-unbind-confirm-btn'), `${locale}: confirm`).toBe(
+          plain(catalog, 'privacy.unbind.confirm'),
+        );
+        expect(textOf('privacy-unbind-keep-btn'), `${locale}: keep`).toBe(
+          plain(catalog, 'privacy.unbind.keep'),
+        );
+        expect(textOf('privacy-unbind-btn'), `${locale}: the label is the model's`).toBe(
+          'SYNTHETIC UNBIND',
+        );
+        expect(textOf('privacy-unbind-prompt'), `${locale}: the prompt is the model's`).toBe(
+          'SYNTHETIC UNBIND PROMPT',
+        );
+      }
+    } finally {
+      setLocale('en');
+    }
   });
 
   it('the privacy disclosure follows the locale', () => {

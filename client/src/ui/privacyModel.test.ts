@@ -123,6 +123,7 @@ function stateOf(overrides: Partial<PrivacyModelState> = {}): PrivacyModelState 
     inFlight: 'none',
     notice: 'none',
     rejectMessage: undefined,
+    worldLinked: false,
     ...overrides,
   };
 }
@@ -152,6 +153,13 @@ const ALL_EVENTS: readonly PrivacyEvent[] = [
   { kind: 'request-failed', which: 'cancel', message: 'no account' },
   { kind: 'request-failed', which: 'delete', message: 'sign in required' },
   { kind: 'request-failed', which: 'export', message: 'export already in progress' },
+  { kind: 'world-link-changed', held: true },
+  { kind: 'world-link-changed', held: false },
+  { kind: 'unbind-requested' },
+  { kind: 'unbind-confirmed', hasLiveConnection: true },
+  { kind: 'unbind-confirmed', hasLiveConnection: false },
+  { kind: 'request-succeeded', which: 'unbind' },
+  { kind: 'request-failed', which: 'unbind', message: 'not while in a battle' },
 ];
 
 const SWEEP_STATES: readonly PrivacyModelState[] = (
@@ -163,9 +171,9 @@ const SWEEP_STATES: readonly PrivacyModelState[] = (
     ['terminal', TERMINAL_COUNTDOWN],
   ] as const
 ).flatMap(([, countdown]) =>
-  (['none', 'delete-armed'] as const).flatMap((confirm) =>
-    (['none', 'delete', 'cancel', 'export'] as const).map((inFlight) =>
-      stateOf({ countdown, confirm, inFlight }),
+  (['none', 'delete-armed', 'unbind-armed'] as const).flatMap((confirm) =>
+    (['none', 'delete', 'cancel', 'export', 'unbind'] as const).flatMap((inFlight) =>
+      [false, true].map((worldLinked) => stateOf({ countdown, confirm, inFlight, worldLinked })),
     ),
   ),
 );
@@ -1073,6 +1081,7 @@ describe('privacyModel: purity and totality', () => {
     let deleteCalls = 0;
     let cancelCalls = 0;
     let exportCalls = 0;
+    let unbindCalls = 0;
     for (const state of SWEEP_STATES) {
       for (const event of ALL_EVENTS) {
         const { effect } = privacyStep(state, event);
@@ -1096,6 +1105,13 @@ describe('privacyModel: purity and totality', () => {
           expect(state.countdown.exportPermitted, where).toBe(true);
           expect(state.inFlight, where).toBe('none');
           expect((event as { hasLiveConnection?: boolean }).hasLiveConnection, where).toBe(true);
+        } else if (effect === 'call-unbind-world-account') {
+          unbindCalls += 1;
+          expect(event.kind, where).toBe('unbind-confirmed');
+          expect(state.confirm, where).toBe('unbind-armed');
+          expect(state.worldLinked, where).toBe(true);
+          expect(state.inFlight, where).toBe('none');
+          expect((event as { hasLiveConnection?: boolean }).hasLiveConnection, where).toBe(true);
         } else {
           expect(['none'], where).toContain(effect);
         }
@@ -1104,6 +1120,9 @@ describe('privacyModel: purity and totality', () => {
     expect(deleteCalls, 'anti-vacuity: the sweep must observe a delete emitted').toBeGreaterThan(0);
     expect(cancelCalls, 'anti-vacuity: the sweep must observe a cancel emitted').toBeGreaterThan(0);
     expect(exportCalls, 'anti-vacuity: the sweep must observe an export emitted').toBeGreaterThan(
+      0,
+    );
+    expect(unbindCalls, 'anti-vacuity: the sweep must observe an unbind emitted').toBeGreaterThan(
       0,
     );
   });
@@ -1118,8 +1137,10 @@ describe('privacyModel: purity and totality', () => {
         const step = privacyStep(state, event);
         expect(show(state), `mutated by ${event.kind}`).toBe(before);
         expect(ALL_PHASES, show(event)).toContain(step.next.countdown.phase);
-        expect(['none', 'delete-armed'], show(event)).toContain(step.next.confirm);
-        expect(['none', 'delete', 'cancel', 'export'], show(event)).toContain(step.next.inFlight);
+        expect(['none', 'delete-armed', 'unbind-armed'], show(event)).toContain(step.next.confirm);
+        expect(['none', 'delete', 'cancel', 'export', 'unbind'], show(event)).toContain(
+          step.next.inFlight,
+        );
         expect(
           ['none', 'disconnected', 'permanently-deleted', 'request-rejected'],
           show(event),
@@ -1130,6 +1151,7 @@ describe('privacyModel: purity and totality', () => {
             'call-delete-account',
             'call-cancel-account-deletion',
             'call-request-data-export',
+            'call-unbind-world-account',
           ],
           show(event),
         ).toContain(step.effect);
@@ -1143,9 +1165,10 @@ describe('privacyModel: purity and totality', () => {
   });
 
   it('★★ S8T-NOOP-NEVER-SPENDS BITES (property): a no-op effect never spends confirm', () => {
-    // ★ THE B1 DEFECT, QUANTIFIED. Only three arms of `privacyStep` may legitimately WRITE
-    // `confirm`: `confirm-cancelled` (disarm), `delete-requested` (arm) and `account-changed`
-    // (disarm on any phase leave). Every other event that resolves to `effect: 'none'` — a
+    // ★ THE B1 DEFECT, QUANTIFIED. Only five arms of `privacyStep` may legitimately WRITE
+    // `confirm`: `confirm-cancelled` (disarm), `delete-requested` and `unbind-requested` (arm),
+    // `account-changed` (disarms a deletion on any phase leave) and `world-link-changed` (disarms an
+    // unbind once the link is gone). Every other event that resolves to `effect: 'none'` — a
     // busy-guard refusal, a permission refusal, a settled request, a rejected request — must
     // leave `confirm` exactly as it found it. MEASURED by this slice's red-team, with a
     // throwaway 20 000-run config: the property fails on 1112 of those cases against the pre-fix
@@ -1164,12 +1187,17 @@ describe('privacyModel: purity and totality', () => {
       DUE_COUNTDOWN,
       TERMINAL_COUNTDOWN,
     );
-    const confirmArb = fc.constantFrom('none' as const, 'delete-armed' as const);
+    const confirmArb = fc.constantFrom(
+      'none' as const,
+      'delete-armed' as const,
+      'unbind-armed' as const,
+    );
     const inFlightArb = fc.constantFrom(
       'none' as const,
       'delete' as const,
       'cancel' as const,
       'export' as const,
+      'unbind' as const,
     );
     const noticeArb = fc.constantFrom(
       'none' as const,
@@ -1183,11 +1211,17 @@ describe('privacyModel: purity and totality', () => {
         confirm: confirmArb,
         inFlight: inFlightArb,
         notice: noticeArb,
+        worldLinked: fc.boolean(),
       })
       .map((partial) => stateOf(partial));
 
     const liveArb = fc.boolean();
-    const whichArb = fc.constantFrom('delete' as const, 'cancel' as const, 'export' as const);
+    const whichArb = fc.constantFrom(
+      'delete' as const,
+      'cancel' as const,
+      'export' as const,
+      'unbind' as const,
+    );
     const eventArb: fc.Arbitrary<PrivacyEvent> = fc.oneof(
       countdownArb.map((countdown): PrivacyEvent => ({ kind: 'account-changed', countdown })),
       fc.constant<PrivacyEvent>({ kind: 'delete-requested' }),
@@ -1208,16 +1242,24 @@ describe('privacyModel: purity and totality', () => {
       fc
         .tuple(whichArb, fc.constantFrom('no account', SERVER_ALREADY_DELETED_MESSAGE))
         .map(([which, message]): PrivacyEvent => ({ kind: 'request-failed', which, message })),
+      liveArb.map((held): PrivacyEvent => ({ kind: 'world-link-changed', held })),
+      fc.constant<PrivacyEvent>({ kind: 'unbind-requested' }),
+      liveArb.map(
+        (hasLiveConnection): PrivacyEvent => ({ kind: 'unbind-confirmed', hasLiveConnection }),
+      ),
     );
 
-    // The three arms that legitimately WRITE `confirm` — everything else is a no-op on it.
+    // The five arms that legitimately WRITE `confirm` — everything else is a no-op on it.
     const CONFIRM_WRITERS: readonly PrivacyEvent['kind'][] = [
       'confirm-cancelled',
       'delete-requested',
       'account-changed',
+      'unbind-requested',
+      'world-link-changed',
     ];
 
     let sawArmedBusyDeleteConfirmed = false;
+    let sawArmedBusyUnbindConfirmed = false;
 
     fc.assert(
       fc.property(stateArb, eventArb, (state, event) => {
@@ -1227,6 +1269,13 @@ describe('privacyModel: purity and totality', () => {
           event.kind === 'delete-confirmed'
         ) {
           sawArmedBusyDeleteConfirmed = true;
+        }
+        if (
+          state.confirm === 'unbind-armed' &&
+          state.inFlight !== 'none' &&
+          event.kind === 'unbind-confirmed'
+        ) {
+          sawArmedBusyUnbindConfirmed = true;
         }
         const step = privacyStep(state, event);
         if (step.effect === 'none' && !CONFIRM_WRITERS.includes(event.kind)) {
@@ -1246,6 +1295,199 @@ describe('privacyModel: purity and totality', () => {
       sawArmedBusyDeleteConfirmed,
       'the generator never produced armed + busy + delete-confirmed — the property is vacuous',
     ).toBe(true);
+    expect(
+      sawArmedBusyUnbindConfirmed,
+      'the generator never produced armed + busy + unbind-confirmed — the property is vacuous',
+    ).toBe(true);
+  });
+});
+
+// ===========================================================================
+// Leaving a world: the player asks it to erase their link and their character.
+// ===========================================================================
+
+describe('privacyStep: leaving a world takes the link, two explicit steps and one call', () => {
+  const ARMED = stateOf({ worldLinked: true, confirm: 'unbind-armed' });
+  const CONFIRM: PrivacyEvent = { kind: 'unbind-confirmed', hasLiveConnection: true };
+  const ALL_COUNTDOWNS: readonly (readonly [string, DeletionCountdown])[] = [
+    ['active', ACTIVE_COUNTDOWN],
+    ...NON_ACTIVE_COUNTDOWNS,
+  ];
+
+  it('no world link is held at the start, and world-link-changed alone writes it, both ways rb-195.1', () => {
+    expect(PRIVACY_INITIAL.worldLinked).toBe(false);
+    const held = privacyStep(PRIVACY_INITIAL, { kind: 'world-link-changed', held: true });
+    expect(held).toEqual({ next: { ...PRIVACY_INITIAL, worldLinked: true }, effect: 'none' });
+    const lost = privacyStep(held.next, { kind: 'world-link-changed', held: false });
+    expect(lost).toEqual({ next: PRIVACY_INITIAL, effect: 'none' });
+    for (const state of SWEEP_STATES) {
+      for (const event of ALL_EVENTS) {
+        if (event.kind === 'world-link-changed') continue;
+        expect(privacyStep(state, event).next.worldLinked, show({ state, event })).toBe(
+          state.worldLinked,
+        );
+      }
+    }
+  });
+
+  it('losing the world link disarms an armed unbind and leaves an armed deletion rb-195.1', () => {
+    const lost: PrivacyEvent = { kind: 'world-link-changed', held: false };
+    expect(privacyStep(ARMED, lost).next.confirm).toBe('none');
+    const deletion = stateOf({
+      countdown: ACTIVE_COUNTDOWN,
+      worldLinked: true,
+      confirm: 'delete-armed',
+    });
+    expect(privacyStep(deletion, lost).next.confirm).toBe('delete-armed');
+  });
+
+  it('a repeated held link keeps an armed unbind rb-195.2', () => {
+    expect(privacyStep(ARMED, { kind: 'world-link-changed', held: true }).next.confirm).toBe(
+      'unbind-armed',
+    );
+  });
+
+  it.each(
+    ALL_COUNTDOWNS,
+  )('on a %s account, asking to leave arms the confirm and sends nothing rb-195.2', (_label, countdown) => {
+    const linked = stateOf({ countdown, worldLinked: true });
+    const step = privacyStep(linked, { kind: 'unbind-requested' });
+    expect(step).toEqual({ next: { ...linked, confirm: 'unbind-armed' }, effect: 'none' });
+  });
+
+  it('asking to leave without a world link changes nothing rb-195.1', () => {
+    const unlinked = stateOf({ countdown: ACTIVE_COUNTDOWN });
+    const step = privacyStep(unlinked, { kind: 'unbind-requested' });
+    expect(step.next, 'the same state object').toBe(unlinked);
+    expect(step.effect).toBe('none');
+  });
+
+  it('arming either confirm replaces the other rb-195.2', () => {
+    const linked = stateOf({ countdown: ACTIVE_COUNTDOWN, worldLinked: true });
+    const deletion = privacyStep(linked, { kind: 'delete-requested' }).next;
+    const unbind = privacyStep(deletion, { kind: 'unbind-requested' }).next;
+    expect(unbind.confirm).toBe('unbind-armed');
+    expect(privacyStep(unbind, { kind: 'delete-requested' }).next.confirm).toBe('delete-armed');
+  });
+
+  it('confirm-cancelled disarms the unbind and keeps the link rb-195.2', () => {
+    const step = privacyStep(ARMED, { kind: 'confirm-cancelled' });
+    expect(step).toEqual({ next: { ...ARMED, confirm: 'none' }, effect: 'none' });
+  });
+
+  it.each(
+    ALL_COUNTDOWNS,
+  )('an account row turning %s keeps an armed unbind and clears the in-flight request rb-195.2', (_label, countdown) => {
+    const step = privacyStep(
+      { ...ARMED, countdown: ACTIVE_COUNTDOWN, inFlight: 'export' },
+      { kind: 'account-changed', countdown },
+    );
+    expect(step.next.confirm).toBe('unbind-armed');
+    expect(step.next.inFlight).toBe('none');
+    expect(step.next.countdown).toEqual(countdown);
+  });
+
+  it('the confirmed step on a live link sends one call, and a second press sends none rb-195.3', () => {
+    const sent = privacyStep(
+      { ...ARMED, notice: 'request-rejected', rejectMessage: 'an older refusal' },
+      CONFIRM,
+    );
+    expect(sent).toEqual({
+      next: { ...ARMED, confirm: 'none', inFlight: 'unbind' },
+      effect: 'call-unbind-world-account',
+    });
+    const again = privacyStep(sent.next, CONFIRM);
+    expect(again.next, 'the same state object').toBe(sent.next);
+    expect(again.effect).toBe('none');
+    const afterRefresh = privacyStep(sent.next, {
+      kind: 'account-changed',
+      countdown: UNKNOWN_COUNTDOWN,
+    });
+    expect(privacyStep(afterRefresh.next, CONFIRM).effect, 'the confirm was spent').toBe('none');
+  });
+
+  it.each([
+    ['nothing is armed', { confirm: 'none' }],
+    ['the deletion confirm is the armed one', { confirm: 'delete-armed' }],
+    ['no world link is held', { worldLinked: false }],
+    ['a deletion is in flight', { inFlight: 'delete' }],
+    ['a deletion cancel is in flight', { inFlight: 'cancel' }],
+    ['an export is in flight', { inFlight: 'export' }],
+    ['another unbind is in flight', { inFlight: 'unbind' }],
+  ] as const)('the confirmed step sends nothing while %s rb-195.3', (_label, overrides) => {
+    const state = { ...ARMED, countdown: ACTIVE_COUNTDOWN, ...overrides };
+    for (const hasLiveConnection of [true, false]) {
+      const step = privacyStep(state, { kind: 'unbind-confirmed', hasLiveConnection });
+      expect(step.next, 'the same state object').toBe(state);
+      expect(step.effect).toBe('none');
+    }
+  });
+
+  it('with no live link the confirmed step sends nothing, says so and stays armed for the retry rb-195.3', () => {
+    const offline = privacyStep(ARMED, { kind: 'unbind-confirmed', hasLiveConnection: false });
+    expect(offline).toEqual({ next: { ...ARMED, notice: 'disconnected' }, effect: 'none' });
+    expect(privacyStep(offline.next, CONFIRM).effect, 'the retry is sent').toBe(
+      'call-unbind-world-account',
+    );
+  });
+
+  it('confirming a deletion never fires on an armed unbind rb-195.3', () => {
+    const state = { ...ARMED, countdown: ACTIVE_COUNTDOWN };
+    const step = privacyStep(state, { kind: 'delete-confirmed', hasLiveConnection: true });
+    expect(step.next, 'the same state object').toBe(state);
+    expect(step.effect).toBe('none');
+  });
+
+  it.each([
+    [
+      'deletion',
+      { countdown: ACTIVE_COUNTDOWN, confirm: 'delete-armed' },
+      { kind: 'delete-confirmed', hasLiveConnection: true },
+      'call-delete-account',
+    ],
+    [
+      'deletion cancel',
+      { countdown: GRACE_COUNTDOWN },
+      { kind: 'cancel-deletion-requested', hasLiveConnection: true },
+      'call-cancel-account-deletion',
+    ],
+    [
+      'export',
+      { countdown: ACTIVE_COUNTDOWN },
+      { kind: 'export-requested', hasLiveConnection: true },
+      'call-request-data-export',
+    ],
+  ] as const)('no %s starts until the unbind is answered rb-195.3', (_label, overrides, event, effect) => {
+    const waiting = stateOf({ worldLinked: true, ...overrides, inFlight: 'unbind' });
+    expect(privacyStep(waiting, event).effect, 'while it is in flight').toBe('none');
+    const answered = privacyStep(waiting, { kind: 'request-succeeded', which: 'unbind' });
+    expect(answered.next.inFlight).toBe('none');
+    expect(privacyStep(answered.next, event).effect, 'once it is answered').toBe(effect);
+  });
+
+  it.each([
+    'unbind-world-account: not while in a battle',
+    `unbind-world-account: ${SERVER_ALREADY_DELETED_MESSAGE}`,
+  ])('a refused unbind keeps the link and shows the server text as a rejection: %s rb-195.4', (message) => {
+    const waiting = stateOf({ worldLinked: true, inFlight: 'unbind' });
+    const step = privacyStep(waiting, { kind: 'request-failed', which: 'unbind', message });
+    expect(step).toEqual({
+      next: {
+        ...waiting,
+        inFlight: 'none',
+        notice: 'request-rejected',
+        rejectMessage: message,
+      },
+      effect: 'none',
+    });
+  });
+
+  it('a world link with no account row still sends the data export rb-195.6', () => {
+    const linked = { ...PRIVACY_INITIAL, worldLinked: true };
+    expect(linked.countdown.phase, 'precondition: no account row').toBe('unknown');
+    const step = privacyStep(linked, { kind: 'export-requested', hasLiveConnection: true });
+    expect(step.effect).toBe('call-request-data-export');
+    expect(step.next.inFlight).toBe('export');
   });
 });
 

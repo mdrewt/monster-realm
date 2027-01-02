@@ -9,7 +9,8 @@
  * out. The connection is the recording one: it captures the options main.ts hands `connect()`,
  * counts `checkIn()` and `startSignIn()`, and a case drives the lifecycle through those options'
  * callbacks (`onReady`, `onWorldGate`) and by putting the own player row into the store. `fetch`
- * is a spy on the page global.
+ * is a spy on the page global. The last describe runs on the real `connect()` instead, over a faked
+ * SDK builder whose rows and answers the case supplies.
  *
  * Harness: main.signInGate.test.ts's boot and frame readers, and main.targetKindGate.test.ts's
  * shell document and stubbed env (vi.resetModules and a fresh import per boot, the recorded
@@ -54,7 +55,41 @@ const H = vi.hoisted(() => ({
   knocks: [] as Array<string | undefined>,
   /** Whether `connect()` reports its first knock to the world's gate before it returns. */
   asksInConnect: false,
+  /** The REAL `connect`, put here before a boot that runs on it; null: the recording connection. */
+  realConnect: null as ((opts: ConnectionOptions) => Connection) | null,
+  realConn: null as Connection | null,
+  /** Every connection the real `connect()` built through the faked SDK builder, in order. */
+  sdkBuilds: [] as SdkBuild[],
 }));
+
+type SdkCallback = (...args: unknown[]) => void;
+/** A table of a built connection: its cached rows and the callbacks registered on it. */
+interface SdkTable {
+  rows: unknown[];
+  readonly insert: SdkCallback[];
+  readonly delete: SdkCallback[];
+}
+/** One connection the real `connect()` built. */
+interface SdkBuild {
+  conn?: unknown;
+  onConnect?: SdkCallback;
+  onDisconnect?: SdkCallback;
+  readonly subs: Array<{ query?: unknown; onApplied?: SdkCallback }>;
+  readonly tables: Record<string, SdkTable | undefined>;
+  /** Every reducer call, in order. */
+  readonly calls: Array<{ name: string; args: unknown }>;
+  /** How the test answers each `unbindWorldAccount` call; every other reducer resolves at once. */
+  readonly unbinds: Array<{ resolve: () => void; reject: (err: unknown) => void }>;
+  /** What each `checkAccount` call was given; each is answered with an account that owns the game. */
+  readonly checks: unknown[];
+}
+
+/** A reducer refusal as the SDK raises it. */
+function senderError(message: string): Error {
+  const err = new Error(message);
+  err.name = 'SenderError';
+  return err;
+}
 
 // The tactics exports let a battle show its deploy and results panels (the rules port refuses a pkg
 // that misses any of them): a small map, three deploy slots, no options.
@@ -102,12 +137,17 @@ vi.mock('../../client-wasm/pkg/client_wasm.js', () => ({
 }));
 
 // The connection: capture the options; every reducer records its call and resolves at once;
-// startSignIn and checkIn are counted on H.
+// startSignIn and checkIn are counted on H. While H.realConnect is set, the real connect() instead.
 vi.mock('./net/connection', () => {
   const recording = connectionRecordingMock(H);
   return {
     connect: (opts: ConnectionOptions): Connection => {
       H.order.push('connect');
+      if (H.realConnect !== null) {
+        H.connectOpts = opts;
+        H.realConn = H.realConnect(opts);
+        return H.realConn;
+      }
       const stub = recording.connect(opts) as unknown as Record<string, unknown>;
       if (H.asksInConnect) opts.onWorldGate?.({ kind: 'door-asked' });
       return {
@@ -126,6 +166,111 @@ vi.mock('./net/connection', () => {
     },
   };
 });
+
+// The SDK's DbConnection builder for the real connect(): a server that runs the booted client's
+// protocol and content.
+vi.mock('./module_bindings', () => ({
+  DbConnection: {
+    builder: () => {
+      const build: SdkBuild = {
+        subs: [],
+        tables: {
+          moduleInfo: {
+            rows: [{ id: 0, protocol: 1, minClientProtocol: 1 }],
+            insert: [],
+            delete: [],
+          },
+          config: {
+            rows: [
+              {
+                id: 0,
+                contentVersion: 1,
+                ownerIdentity: { toHexString: (): string => 'ef'.repeat(32) },
+              },
+            ],
+            insert: [],
+            delete: [],
+          },
+        },
+        calls: [],
+        unbinds: [],
+        checks: [],
+      };
+      H.sdkBuilds.push(build);
+      const tableNamed = (name: string) => {
+        const table = build.tables[name] ?? { rows: [], insert: [], delete: [] };
+        build.tables[name] = table;
+        return {
+          iter: () => [...table.rows][Symbol.iterator](),
+          count: () => table.rows.length,
+          onInsert: (cb: SdkCallback) => {
+            table.insert.push(cb);
+          },
+          onUpdate: () => undefined,
+          onDelete: (cb: SdkCallback) => {
+            table.delete.push(cb);
+          },
+        };
+      };
+      const conn = {
+        db: new Proxy({}, { get: (_t, name) => tableNamed(String(name)) }),
+        reducers: new Proxy(
+          {},
+          {
+            get: (_t, name) => (args: unknown) => {
+              build.calls.push({ name: String(name), args });
+              if (name !== 'unbindWorldAccount') return Promise.resolve();
+              return new Promise<void>((resolve, reject) => {
+                build.unbinds.push({ resolve, reject });
+              });
+            },
+          },
+        ),
+        procedures: {
+          checkAccount: (args: unknown) => {
+            build.checks.push(args);
+            return Promise.resolve({ ok: true });
+          },
+        },
+        subscriptionBuilder: () => {
+          const sub: SdkBuild['subs'][number] = {};
+          const builder = {
+            onApplied: (cb: SdkCallback) => {
+              sub.onApplied = cb;
+              return builder;
+            },
+            onError: () => builder,
+            subscribe: (query: unknown) => {
+              sub.query = query;
+              build.subs.push(sub);
+              return { isActive: () => true, unsubscribe: () => undefined };
+            },
+          };
+          return builder;
+        },
+        disconnect: () => undefined,
+      };
+      build.conn = conn;
+      const b = {
+        withUri: () => b,
+        withDatabaseName: () => b,
+        withConfirmedReads: () => b,
+        withToken: () => b,
+        onConnect: (cb: SdkCallback) => {
+          build.onConnect = cb;
+          return b;
+        },
+        onConnectError: () => b,
+        onDisconnect: (cb: SdkCallback) => {
+          build.onDisconnect = cb;
+          return b;
+        },
+        build: () => conn,
+      };
+      return b;
+    },
+  },
+}));
 
 // The real OIDC client, counted.
 vi.mock('./net/oidc', async (importOriginal) => {
@@ -1834,5 +1979,337 @@ describe('a browser at the door of a friends server', () => {
     typeIn(TYPED);
     pressEnterInField();
     expect(H.knocks).toEqual([TYPED]);
+  });
+});
+
+// --- a player who leaves a world for good, over the real connection ----------------------------------
+
+describe('a player who asks the world to remove them', () => {
+  const TICKET = 't'.repeat(43);
+  /** The page the desktop shell opens for its own world: its bridge answers tickets. */
+  const SHELL_DOC: ShellDocument = {
+    connection: { uri: LOOPBACK_URI, db: DB, kind: 'local' },
+    host: 'desktop',
+  };
+  const ACCOUNT = 'myWorldAccount';
+  const idOf = (hex: string) => ({ toHexString: (): string => hex });
+  const accountRow = (hex: string, entitled = true) => ({
+    handle: 'handle',
+    identity: idOf(hex),
+    entitled,
+    checkedAtMs: 0n,
+    isHost: false,
+  });
+  const playerRow = (hex: string, entityId: bigint) => ({
+    identity: idOf(hex),
+    entityId,
+    name: 'P',
+    online: true,
+    discriminator: 0,
+    leadLevel: 0,
+  });
+  const OTHER = 'ef'.repeat(32);
+  const OWN_ACCOUNT = accountRow(H.identity);
+  const OWN_PLAYER = playerRow(H.identity, 7n);
+
+  const ticketVerb = () =>
+    vi.fn((): unknown => Promise.resolve({ kind: 'ticket', ticket: TICKET }));
+  let worldTicket = ticketVerb();
+
+  beforeEach(() => {
+    H.sdkBuilds = [];
+    worldTicket = ticketVerb();
+  });
+  afterEach(() => {
+    // Ends the connection while its listeners are attached: no timer of it outlives the case.
+    window.dispatchEvent(new Event('pagehide'));
+    H.realConnect = null;
+    H.realConn = null;
+    delete (globalThis as Record<string, unknown>)[SHELL_HOST_GLOBAL];
+  });
+
+  function buildAt(index: number): SdkBuild {
+    const build = H.sdkBuilds[index];
+    if (build === undefined) throw new Error(`no connection ${index} was built`);
+    return build;
+  }
+  function tableOf(b: SdkBuild, name: string): SdkTable {
+    const table = b.tables[name] ?? { rows: [], insert: [], delete: [] };
+    b.tables[name] = table;
+    return table;
+  }
+
+  /** Connection `b` opens, passes the server checks, and its snapshot of `rows` applies. */
+  async function snapshot(b: SdkBuild, rows: Record<string, unknown[]>): Promise<void> {
+    const apply = (is: (query: unknown) => boolean): void => {
+      const sub = b.subs.find((s) => is(s.query));
+      if (sub?.onApplied === undefined) throw new Error('a subscription was not opened');
+      sub.onApplied({});
+    };
+    b.onConnect?.(b.conn, idOf(H.identity), 'rb195-anon');
+    apply((query) => query === 'SELECT * FROM module_info');
+    apply((query) => query === 'SELECT * FROM config');
+    for (const [name, list] of Object.entries(rows)) tableOf(b, name).rows = [...list];
+    apply(Array.isArray);
+    for (const [name, list] of Object.entries(rows)) {
+      for (const row of list) for (const cb of tableOf(b, name).insert) cb({}, row);
+    }
+    await drainPendingWork();
+  }
+
+  /** One transaction that leaves each named table holding the given rows. */
+  async function transact(b: SdkBuild, rows: Record<string, unknown[]>): Promise<void> {
+    const before = new Map(Object.keys(rows).map((name) => [name, tableOf(b, name).rows]));
+    for (const [name, list] of Object.entries(rows)) tableOf(b, name).rows = [...list];
+    for (const [name, list] of Object.entries(rows)) {
+      const was = before.get(name) ?? [];
+      const table = tableOf(b, name);
+      for (const row of was.filter((r) => !list.includes(r))) {
+        for (const cb of table.delete) cb({}, row);
+      }
+      for (const row of list.filter((r) => !was.includes(r))) {
+        for (const cb of table.insert) cb({}, row);
+      }
+    }
+    await drainPendingWork();
+  }
+
+  const callsTo = (name: string): unknown[] =>
+    H.sdkBuilds.flatMap((b) => b.calls.filter((c) => c.name === name).map((c) => c.args));
+  const checks = (): unknown[] => H.sdkBuilds.flatMap((b) => b.checks);
+
+  function frames(count = 4): void {
+    for (let i = 0; i < count; i += 1) frame(clock.t + 50);
+  }
+
+  /** Boot toward `doc` with the real connection, the own player in the world. */
+  async function enter(doc: ShellDocument, account: unknown[] = [OWN_ACCOUNT]): Promise<SdkBuild> {
+    const actual = await vi.importActual<typeof import('./net/connection')>('./net/connection');
+    H.realConnect = actual.connect;
+    if (doc.host === 'desktop') {
+      (globalThis as Record<string, unknown>)[SHELL_HOST_GLOBAL] = { worldTicket };
+    }
+    await boot(doc, NO_ISSUER);
+    const b = buildAt(0);
+    await snapshot(b, { [ACCOUNT]: account });
+    expect(callsTo('joinGame'), 'precondition: joined once').toHaveLength(1);
+    await transact(b, { player: [OWN_PLAYER] });
+    frames();
+    return b;
+  }
+
+  /** The link drops and the next connection's snapshot holds `rows`. */
+  async function reconnect(rows: Record<string, unknown[]>): Promise<SdkBuild> {
+    const from = H.sdkBuilds.length;
+    buildAt(from - 1).onDisconnect?.();
+    H.realConn?.reconnectNow();
+    await drainPendingWork();
+    const next = buildAt(from);
+    await snapshot(next, rows);
+    frames();
+    return next;
+  }
+
+  function byId(id: string): HTMLElement {
+    const node = document.getElementById(id);
+    if (node === null) throw new Error(`#${id} is not in the document`);
+    return node;
+  }
+  const shown = (id: string): boolean => isShown(byId(id));
+  const press = (id: string): void => {
+    byId(id).focus();
+    byId(id).click();
+  };
+  const profileShown = (): boolean => !['', 'none'].includes(byId('profile-overlay').style.display);
+
+  function openPrivacy(): void {
+    if (!profileShown()) tap('KeyC');
+    expect(profileShown(), 'precondition: Profile is open').toBe(true);
+    expect(shown('privacy-delete-btn'), 'precondition: its Privacy section shows').toBe(true);
+  }
+  function arm(): void {
+    openPrivacy();
+    press('privacy-unbind-btn');
+    expect(shown('privacy-unbind-confirm-btn'), 'precondition: the confirm is armed').toBe(true);
+  }
+
+  // --- the control
+
+  it.each([
+    ['a single-player world', LOCAL_DOC],
+    ['a friends server', PRIVATE_LOOPBACK_DOC],
+  ])('on %s the control shows while the world holds the own account row, and no longer rb-195.1', async (_name, doc) => {
+    const b = await enter(doc);
+    const { t } = await resolver();
+    openPrivacy();
+    expect(shown('privacy-unbind-btn')).toBe(true);
+    expect(byId('privacy-unbind-btn').textContent).toBe(t('privacy.action.unbind'));
+    await transact(b, { [ACCOUNT]: [accountRow(OTHER)] });
+    expect(shown('privacy-unbind-btn'), 'only another player`s row is left').toBe(false);
+  });
+
+  it('a player the world says does not own the game has the control rb-195.1', async () => {
+    await enter(LOCAL_DOC, [accountRow(H.identity, false)]);
+    openPrivacy();
+    expect(shown('privacy-unbind-btn')).toBe(true);
+  });
+
+  it('an official server shows no control, even beside an own account row rb-195.1', async () => {
+    const b = await enter(operatedDoc('official'), [OWN_ACCOUNT]);
+    openPrivacy();
+    expect(shown('privacy-unbind-btn')).toBe(false);
+    await transact(b, { player: [OWN_PLAYER, playerRow(OTHER, 8n)] });
+    expect(shown('privacy-unbind-btn'), 'after another batch').toBe(false);
+  });
+
+  // --- the confirmation
+
+  it('a press sends nothing, says what is lost and puts the focus on Keep rb-195.2', async () => {
+    await enter(LOCAL_DOC);
+    const { t } = await resolver();
+    arm();
+    expect(callsTo('unbindWorldAccount')).toEqual([]);
+    expect(shown('privacy-unbind-prompt')).toBe(true);
+    expect(byId('privacy-unbind-prompt').textContent).toBe(t('privacy.unbind.prompt'));
+    expect(document.activeElement?.id).toBe('privacy-unbind-keep-btn');
+  });
+
+  it.each<readonly [string, () => unknown]>([
+    ['Keep', () => press('privacy-unbind-keep-btn')],
+    ['B', () => tap('Backspace')],
+    ['the Close row', () => press('profile-close-btn')],
+    ['a reconnect', () => reconnect({ [ACCOUNT]: [OWN_ACCOUNT], player: [OWN_PLAYER] })],
+  ])('%s disarms the confirmation rb-195.2', async (_name, leave) => {
+    await enter(LOCAL_DOC);
+    arm();
+    await leave();
+    openPrivacy();
+    expect(shown('privacy-unbind-btn'), 'the control is still there').toBe(true);
+    expect(shown('privacy-unbind-prompt')).toBe(false);
+    expect(shown('privacy-unbind-confirm-btn')).toBe(false);
+    press('privacy-unbind-confirm-btn');
+    expect(callsTo('unbindWorldAccount'), 'a press on the old confirm').toEqual([]);
+  });
+
+  // --- the call
+
+  it('the confirm calls the world once, and no other request starts until it answers rb-195.3', async () => {
+    const b = await enter(LOCAL_DOC);
+    arm();
+    press('privacy-unbind-confirm-btn');
+    expect(callsTo('unbindWorldAccount')).toEqual([{}]);
+    press('privacy-unbind-confirm-btn');
+    press('privacy-unbind-btn');
+    press('privacy-unbind-confirm-btn');
+    press('privacy-export-btn');
+    await drainPendingWork();
+    expect(callsTo('unbindWorldAccount'), 'after more presses').toEqual([{}]);
+    expect(callsTo('requestDataExport'), 'an export beside it').toEqual([]);
+    b.unbinds[0]?.reject(senderError('refused-sentinel'));
+    await drainPendingWork();
+    press('privacy-export-btn');
+    expect(callsTo('requestDataExport'), 'control: once answered, it is sent').toEqual([{}]);
+  });
+
+  it('with the link down the confirm sends nothing, says so and stays armed rb-195.3', async () => {
+    const b = await enter(LOCAL_DOC);
+    const { t } = await resolver();
+    arm();
+    b.onDisconnect?.();
+    press('privacy-unbind-confirm-btn');
+    await drainPendingWork();
+    expect(callsTo('unbindWorldAccount')).toEqual([]);
+    expect(byId('privacy-notice').textContent).toBe(t('privacy.notice.disconnected'));
+    expect(shown('privacy-unbind-confirm-btn')).toBe(true);
+  });
+
+  it('a refusal shows in the section and leaves the player in the world with no gate rb-195.4', async () => {
+    const b = await enter(SHELL_DOC);
+    const { t } = await resolver();
+    arm();
+    press('privacy-unbind-confirm-btn');
+    b.unbinds[0]?.reject(senderError('refused-sentinel'));
+    await drainPendingWork();
+    expect(shown('privacy-notice')).toBe(true);
+    expect(byId('privacy-notice').textContent).toBe('unbind-world-account: refused-sentinel');
+    expect(profileShown(), 'Profile stays open').toBe(true);
+    await transact(b, { player: [OWN_PLAYER, playerRow(OTHER, 8n)] });
+    // The menu Profile opened from stays beneath it; a gate would close Profile and take that frame.
+    expect(profileShown(), 'Profile is still open after a batch').toBe(true);
+    expect(frameTitle(), 'the ordinary menu, no gate').toBe(t('menu.title'));
+  });
+
+  // --- after the answer
+
+  /** The player confirmed on `b` and the world answered; its rows have not left yet. */
+  async function beRemoved(b: SdkBuild): Promise<void> {
+    arm();
+    press('privacy-unbind-confirm-btn');
+    const [call] = b.unbinds;
+    if (call === undefined) throw new Error('the confirm called nothing');
+    call.resolve();
+    await drainPendingWork();
+  }
+  async function expectRemovedGate(step: string): Promise<void> {
+    const { t } = await resolver();
+    expect(menuShown(), `${step}: the gate is shown`).toBe(true);
+    expect(frameTitle(), `${step}: its title`).toBe(t('world.gate.removed.title'));
+    expect(frameLine(), `${step}: its line`).toBe(t('world.gate.removed.body'));
+    expect(rowTexts(), `${step}: its row`).toEqual([t('world.gate.removed.row')]);
+  }
+
+  it('the answer closes Profile and shows the gate, and a batch that still holds the own player leaves it rb-195.5', async () => {
+    const b = await enter(SHELL_DOC);
+    await beRemoved(b);
+    expect(profileShown()).toBe(false);
+    await expectRemovedGate('after the answer');
+    await transact(b, { player: [OWN_PLAYER, playerRow(OTHER, 8n)] });
+    frames();
+    await expectRemovedGate('with the own player still there');
+  });
+
+  it('a dropped link and a new snapshot keep the gate and send no join and no check rb-195.5', async () => {
+    const b = await enter(SHELL_DOC);
+    await beRemoved(b);
+    await transact(b, { [ACCOUNT]: [], player: [] });
+    const joined = callsTo('joinGame').length;
+    await reconnect({});
+    await expectRemovedGate('after the reconnect');
+    expect(callsTo('joinGame')).toHaveLength(joined);
+    expect(worldTicket).not.toHaveBeenCalled();
+    expect(checks()).toEqual([]);
+  });
+
+  it('Enter on the gate`s row checks the account once, joins once and lowers the gate rb-195.5', async () => {
+    const b = await enter(SHELL_DOC);
+    await beRemoved(b);
+    await transact(b, { [ACCOUNT]: [], player: [] });
+    const next = await reconnect({});
+    await expectRemovedGate('precondition');
+    const joined = callsTo('joinGame').length;
+    tap('Enter');
+    await drainPendingWork();
+    expect(worldTicket).toHaveBeenCalledTimes(1);
+    expect(checks()).toEqual([{ ticket: TICKET }]);
+    expect(callsTo('joinGame').slice(joined)).toEqual([{ name: '' }]);
+    expect(menuShown(), 'the accepted account lowers the gate').toBe(false);
+    await transact(next, { [ACCOUNT]: [OWN_ACCOUNT], player: [OWN_PLAYER] });
+    frames();
+    expect(menuShown(), 'in the world again').toBe(false);
+  });
+
+  it('a page with no ticket source closes Profile, says it on the status line and joins no more after a reconnect rb-195.5', async () => {
+    const b = await enter(LOCAL_DOC);
+    const { t } = await resolver();
+    await beRemoved(b);
+    expect(profileShown()).toBe(false);
+    expect(menuShown(), 'no frame').toBe(false);
+    expect(statusText()).toBe(t('world.gate.removed.body'));
+    await transact(b, { [ACCOUNT]: [], player: [] });
+    const joined = callsTo('joinGame').length;
+    await reconnect({});
+    expect(callsTo('joinGame')).toHaveLength(joined);
+    expect(menuShown(), 'no frame after the reconnect').toBe(false);
+    expect(statusText(), 'after the reconnect').toBe(t('world.gate.removed.body'));
   });
 });
