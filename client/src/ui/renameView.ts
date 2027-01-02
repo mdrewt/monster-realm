@@ -11,8 +11,9 @@
 //      `initialFocusSelector` is this field (#rename-input, OVERLAY_A11Y.profileView). The defer
 //      is load-bearing: it lets the opening key event (KeyN) fully complete so the `n` does not
 //      land in the field it just opened.
-//   3. hide() resets the input value so a stale draft never survives a re-open. The view owns
-//      no message line: a rename's outcome is a toast, routed by shell/commands.ts.
+//   3. hide() resets the input value so a stale draft never survives a re-open, and takes the focus
+//      out of the section, so the next key is the game's. The view owns no message line: a
+//      rename's outcome is a toast, routed by shell/commands.ts.
 //
 // Fully unit-covered via happy-dom (leaderboardView/errorOverlayView precedent) — this
 // file is therefore NOT in vite.config.ts coverage.exclude.
@@ -152,6 +153,10 @@ export class RenameView implements RowSection {
 
   hide(): void {
     this.#overlay.style.display = 'none';
+    // Leave now: the browser takes the focus off a hidden control only at its next rendered frame,
+    // and until then a key pressed goes to that control, whose listener keeps it from the game.
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && this.#overlay.contains(active)) active.blur();
     // Stale-draft guard (RT-RN-02): a value from a prior open must not survive.
     this.#input.value = '';
     // Release the in-flight lock (shopView/tradeView precedent): onReconnect and the
