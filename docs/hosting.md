@@ -221,19 +221,22 @@ The command asks the authority sparingly, and keeps count across restarts:
   to serve asks once in 15 minutes at most, however many orders failed before it.
 - After a certificate is issued the running command does not ask for another for an hour (a
   third of the certificate's life, for one that lives under three hours). A certificate that is
-  due for renewal the moment it is issued, as happens when this computer's clock is far ahead,
-  is followed by none for half of what is left of its life, 24 hours at most, with a line on the
-  error output.
+  due for renewal when it is asked for, or within a tenth of its life after that, as happens when
+  this computer's clock is far ahead, is followed by none for half of what is left of its life, 24
+  hours at most, with a line on the error output.
 
 **When it fails.** A `start` with no certificate it can serve that does not obtain one is refused
 with the authority's reason, and nothing was served; a `start` within 15 minutes of such a failure
 is refused without asking again, and says when it can be. Start without `--domain` and
-`--public-address` to serve the world under its own certificate meanwhile. A renewal that fails is
-written to the error output with the reason, the certificate held stays served, and the next attempt
-follows the spacing above. The world is never served in plaintext. A certificate that expires before
-a renewal succeeds is still served by the running command, with a line on the error output: browsers
-then warn, and the desktop app, which checks the key and not the dates, still connects. A `start`
-does not serve an expired certificate: it asks for a new one.
+`--public-address` to serve the world under its own certificate meanwhile. A certificate that was
+issued and cannot be written to `tls/acme/` is served all the same, with a line on the error output;
+the next `start` does not have it, and asks for another when it has none to serve, 15 minutes after
+that order at the earliest. A renewal that fails is written to the error output with the reason, the
+certificate held stays served, and the next attempt follows the spacing above. The world is never
+served in plaintext. A certificate that expires before a renewal succeeds is still served by the
+running command, with a line on the error output: browsers then warn, and the desktop app, which
+checks the key and not the dates, still connects. A second line says when the world no longer lists
+the name. A `start` does not serve an expired certificate: it asks for a new one.
 
 **Starting again.** The certificate, the key of the account the authority knows the command by
 and the record of its orders are in `tls/acme/` in the world's directory. A `start` with the same
@@ -281,24 +284,28 @@ own key, the spacing of orders, what a failure does and the files in `tls/acme/`
   behind one address fit and four do not. A `start` with another address or another authority, or
   with `--domain` in between, drops the kept certificate, and coming back to the address orders a
   new one; so does a `start` after `tls/acme/` was lost. A computer whose clock runs about three
-  days or more ahead renews too soon to stay within the 5, and one more than 53 hours behind renews
-  after the certificate has expired.
+  days or more ahead renews too soon to stay within the 5 (the command says so from about 3 days 19
+  hours ahead), and one more than 53 hours behind renews after the certificate has expired.
 - **An address can pass to someone else.** While the command runs it holds a certificate for the
   address it was given, whoever answers there now. Stop it, or start it with the new address,
   when the address changes.
 
 ### Which servers a browser can bind
 
-A world lists the names it may be signed in to under. Every world lists the name of its key,
-which the desktop app binds by: that is all a world under its own certificate, or under
-`--cert` and `--key`, lists. A world started with `--domain` also lists its domain's name
+A world lists the names it may be signed in to under. Every world lists the name of its key, which
+the desktop app binds by: that is all a world under its own certificate, or under `--cert` and
+`--key`, lists. A world started with `--domain` also lists its domain's name
 (`dns:<domain>:<port>/<database>`, the port being the one friends dial), and one started with
-`--public-address` its address's (`ip:<address>:<port>/<database>`), while it holds an
-unexpired certificate the authority issued and the authority's last answer about the name was
-not a refusal. Only such a server is one a browser can bind: a browser authenticates a server by
-its address and a publicly trusted certificate, and by nothing else. The domain's or address's
-name is taken off the world when the authority refuses a renewal and when the certificate
-expires, and put back by the next certificate; the key's name stays throughout.
+`--public-address` its address's (`ip:<address>:<port>/<database>`), while it holds an unexpired
+certificate the authority issued and the authority's last answer about the name was not a refusal.
+Only such a server is one a browser can bind: a browser authenticates a server by its address and a
+publicly trusted certificate, and by nothing else. The domain's or address's name is taken off the
+world when the authority refuses a renewal and when the certificate expires, and put back by the
+next certificate; the key's name stays throughout. A world started without `--domain` and
+`--public-address` loses the name an earlier start gave it. When the world cannot be told its names
+at a start, it opens with a line on the error output and may list an earlier start's name until it
+has been told: the command tells it again at least once a minute (and, without those options, says
+when it has).
 
 For a browser to enter play, the package must be built with the account service's origin in the
 client build's `VITE_MR_WORLD_TICKET_ISSUER`. The desktop build reads it, refuses a value that is

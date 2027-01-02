@@ -4712,15 +4712,17 @@ start with no certificate to serve that cannot obtain one is refused with the au
 Every order is recorded before its first request and counts as failed until it yields a certificate
 for that name and key: after n failures in a row the running server waits `min(24 h, 15 min *
 2^(n-1))` (for a certificate that lives under 20 days, a twentieth of its life at most: the next
-entry), a start with nothing to serve asks once in 15 minutes at most, an order has 120 s, and
-after an issue the next is `min(1 h, a third of the certificate's life)` away, or half of what is
-left of its life (no less than that, 24 h at most) when the certificate was due already as it was
-issued (a clock far ahead). A record that cannot be written places no order and counts nothing. A
-renewal is due at two thirds of the certificate's life. A renewal that fails leaves the certificate
-held being served, past its expiry too, and the world is never served in plaintext; the world's
-`dns:` name is removed when the authority refuses the name and when the certificate expires. The
-challenge answerer is open only while an authorization is pending and answers one path for one
-`Host`.
+entry), a start with nothing to serve asks once in 15 minutes at most, an order has 120 s, and after
+an issue the next is `min(1 h, a third of the certificate's life)` away, or half of what is left of
+its life (no less than that, 24 h at most) when the certificate was due already as it was asked for,
+or within a tenth of its life of then (a clock far ahead: under a right one it is two thirds of its
+life away). A record that cannot be written places no order and counts nothing. A certificate that
+was issued and cannot be written is served, by a start as by a renewal: a refusal ends the command,
+and a supervisor that restarts it would spend another each time. A renewal is due at two thirds of
+the certificate's life. A renewal that fails leaves the certificate held being served, past its
+expiry too, and the world is never served in plaintext; the world's `dns:` name is removed when the
+authority refuses the name and when the certificate expires. The challenge answerer is open only
+while an authorization is pending and answers one path for one `Host`.
 
 **Why.** The flow needed is one order for one name: a JWS over ES256, a certificate request with one
 name, and polling, all of which Node's `crypto` does. The maintained libraries bring an HTTP client
@@ -4771,10 +4773,12 @@ own address, and Let's Encrypt refuses the whole registry); a cap of our own on 
 (the authority's limit refills sooner than a local count could know, and failed asks back off
 instead); an `ip:` name under the world's self-signed certificate (fork (g), G4b).
 
-**Not defended.** A clock about three days or more ahead renews sooner than 5 in 7 days allow, and
-one more than 53 hours behind renews after the certificate has expired. A certificate the command
-cannot write to its directory is asked for again at the next start. An authority named by
-`--acme-directory` that no browser trusts still gets the name listed, as for a domain.
+**Not defended.** A clock about three days or more ahead renews sooner than 5 in 7 days allow (it is
+warned of, and the orders spaced, from about 3 days 19 hours), and one more than 53 hours behind
+renews after the certificate has expired. A certificate the command cannot write to its directory is
+served while it runs and asked for again at the next start, 15 minutes after its order at the
+earliest. An authority named by `--acme-directory` that no browser trusts still gets the name
+listed, as for a domain.
 
 ## The desktop shell signs its player in to the official server in its main process: Steam's ticket is exchanged there, the page is handed only the account token, and the server's address is the build's
 

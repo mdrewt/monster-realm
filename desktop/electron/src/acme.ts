@@ -199,30 +199,29 @@ export function challengeAnswer(
   return host === pending.name ? pending.keyAuthorization : undefined;
 }
 
-/** The DNS names a certificate's subjectAltName holds, as Node prints them. */
-function dnsNamesOf(certificate: X509Certificate): string[] {
-  return (certificate.subjectAltName ?? '')
-    .split(', ')
-    .filter((entry) => entry.startsWith('DNS:'))
-    .map((entry) => entry.slice('DNS:'.length));
-}
-
 /** Whether `leaf` is a certificate for `identifier`: its subjectAltName has a DNS entry equal to
- *  the domain, or an IP address entry equal to the address. A wildcard does not count, nor a
- *  common name, nor a DNS entry that spells an address. */
+ *  the domain, in any letter case as a browser compares them, or an IP address entry equal to the
+ *  address. A wildcard does not count, nor a common name, nor a DNS entry that spells an address. */
 function isFor(leaf: X509Certificate, { type, value }: Identifier): boolean {
-  if (type === 'dns') return dnsNamesOf(leaf).includes(value);
+  if (type === 'dns') {
+    return leaf.checkHost(value, { wildcards: false, subject: 'never' }) !== undefined;
+  }
   return ipv4Bytes(value) !== undefined && leaf.checkIP(value) !== undefined;
 }
 
-/** Why the dates of `leaf` are not those of a certificate for an address at `nowMs`: dates that
- *  cannot be read, or that end before they begin; a life over `ADDRESS_LIFE_MAX_MS`; a beginning
- *  more than that ahead of now. So the name of an address is never listed for longer than one
- *  short certificate allows, whatever an authority issues. */
-function addressDatesRefusal(leaf: X509Certificate, nowMs: number): string | undefined {
+/** Why the dates of `leaf` are not those of a certificate for a `type` at `nowMs`: dates that
+ *  cannot be read, or that end before they begin; for an address, a life over
+ *  `ADDRESS_LIFE_MAX_MS` or a beginning more than that ahead of now. So the name of an address is
+ *  never listed for longer than one short certificate allows, whatever an authority issues. */
+function datesRefusal(
+  leaf: X509Certificate,
+  type: Identifier['type'],
+  nowMs: number,
+): string | undefined {
   const from = leaf.validFromDate.getTime();
   const life = leaf.validToDate.getTime() - from;
   if (!(life >= 0)) return 'its dates cannot be read';
+  if (type === 'dns') return undefined;
   if (life > ADDRESS_LIFE_MAX_MS) return 'it lives longer than a certificate for an address may';
   if (from - nowMs > ADDRESS_LIFE_MAX_MS) {
     return 'it begins too far ahead for a certificate for an address';
@@ -234,8 +233,8 @@ function addressDatesRefusal(leaf: X509Certificate, nowMs: number): string | und
  *  serve for `identifier` with the key `keyPem` at the wall-clock time `nowMs`; `undefined` when
  *  it is. Refused: text of more bytes than a record kept in the world's directory is read back
  *  with (./worlds `recordOf`); text with no PEM certificate; a leaf over another key; a leaf
- *  that is not for the identifier (`isFor`); a leaf for an address with dates such a certificate
- *  may not have (`addressDatesRefusal`); a leaf that has expired; a pair the listener's TLS 1.3
+ *  that is not for the identifier (`isFor`); a leaf with dates a certificate for its kind of
+ *  identifier may not have (`datesRefusal`); a leaf that has expired; a pair the listener's TLS 1.3
  *  server cannot be made from (./hostGate `listenBeyond`). A leaf that is not valid yet is
  *  served: the authority's clock may run ahead. Never throws, and quotes neither the key nor the
  *  certificate. */
@@ -259,7 +258,7 @@ export function certificateRefusal(
   }
   if (!pair) return "it is not for the world's key";
   if (!isFor(leaf, identifier)) return `it is not for ${identifier.value}`;
-  const dates = identifier.type === 'ip' ? addressDatesRefusal(leaf, nowMs) : undefined;
+  const dates = datesRefusal(leaf, identifier.type, nowMs);
   if (dates !== undefined) return dates;
   if (leaf.validToDate.getTime() <= nowMs) return 'it has expired';
   try {
@@ -806,8 +805,9 @@ export interface Certifier {
   /** The certificate to serve now: the one kept in `<dir>/tls/acme/` for this authority and
    *  name when it can be served and has not expired (no order is placed, not even for one that
    *  is due: the loop renews it), else one order's. Rejects with a `WorldRefusal`, serving
-   *  nothing, when the world's key or the account's cannot be used, when the last ask failed
-   *  less than `RETRY_FIRST_MS` ago, and when the order gives no certificate to serve. */
+   *  nothing, when the world's key or the account's cannot be used, when the last ask counts as
+   *  failed and is less than `RETRY_FIRST_MS` old, and when the order gives no certificate to
+   *  serve. One it gives that cannot be written is served all the same, with a warning. */
   start(): Promise<Certified>;
   /** Keep the certificate current from now on, once `start` resolved. It wakes at least every
    *  `WAKE_MAX_MS`. A wake has the world told whether it lists the name (it does while the
@@ -817,12 +817,14 @@ export interface Certifier {
    *  that was not renewed leaves the certificate held being served. A renewal and a refusal
    *  have the world told as well. The world is told one call at a time, and no wake and no
    *  order waits for its answer: all the tellings that fall due before the world has answered
-   *  one are made as one call once it has, which says what holds then. Nothing it does throws:
-   *  each fault is warned. */
+   *  one are made as one call once it has, which says what holds then. An expiry is warned as a
+   *  wake finds it, and the name's end once the world has answered the telling that took it off.
+   *  Nothing it does throws: each fault is warned. */
   keep(hooks: CertifierHooks): void;
   /** Stop at once: no timer stays armed, an order in flight is given up, and nothing is served,
-   *  named, said or warned for what settles afterwards. Resolves once the order given up and any
-   *  hook that was running have settled. Safe to call at any time, and more than once. */
+   *  named, said or warned for what settles afterwards. Resolves once the order given up, a wake
+   *  that was running (it may be writing the record) and any hook that was have settled. Safe to
+   *  call at any time, and more than once. */
   stop(): Promise<void>;
 }
 
@@ -869,6 +871,10 @@ function heldOf(certPem: string): Held {
 /** When a certificate is due for renewal: two thirds of its life gone. */
 const dueAt = ({ from, to }: Held): number => from + Math.floor(((to - from) * 2) / 3);
 
+/** A certificate that falls due within one part in this of its life of being asked for is due too
+ *  soon: under a right clock it has two thirds of its life before it. */
+const TOO_SOON_LIFE_SHARE = 10;
+
 /** `<dir>/tls/acme`, a real directory for the user alone, made when it is missing. */
 function keptDirectory(dir: string): string {
   const path = join(dir, 'tls', 'acme');
@@ -911,12 +917,12 @@ const minutes = (ms: number): number => Math.max(1, Math.ceil(ms / 60_000));
  *  `min(RETRY_MAX_MS, max(RETRY_FIRST_MS, life / RETRY_LIFE_SHARE), RETRY_FIRST_MS * 2^(n-1))`
  *  after the last, `life` being the held certificate's; after a certificate, no sooner
  *  than `min(ISSUED_WAIT_MAX_MS, a third of its life)`; for a certificate that was due already
- *  when it was asked for (which is warned), half of what was left of its life then, no less
- *  than that and no more than `RETRY_MAX_MS`. A start with no certificate to serve waits
- *  `RETRY_FIRST_MS` at most. A record made at a time the clock has since gone back behind
- *  counts from now. One order is given
- *  `ORDER_LIMIT_MS`. An order ended by `stop` stays counted as a failure, and a certificate it
- *  still gives is kept.
+ *  when it was asked for, or within a tenth of its life (which is warned), half of what was left
+ *  of its life then, no less than that and no more than `RETRY_MAX_MS`. A start with no
+ *  certificate to serve waits `RETRY_FIRST_MS` at most. A record made at a time the clock has
+ *  since gone back behind counts from now. One order is given `ORDER_LIMIT_MS`. An order ended by
+ *  `stop` stays counted as a failure, and a certificate it still gives is kept. An order whose
+ *  certificate or record could not be written afterwards counts as a failure for the next start.
  *
  *  An order that registered a new account has the address of the authority's terms said. */
 export function createCertifier(deps: CertifierDeps, request: CertifyRequest): Certifier {
@@ -931,9 +937,10 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
   let hooks: CertifierHooks | undefined;
   let cancelWake: () => void = () => undefined;
   let giveUp: () => void = () => undefined;
-  /** The certificate whose expiry was said. */
-  let expirySaid: string | undefined;
-  /** What `stop` waits for: an order in flight, hooks that are running. */
+  /** The certificate whose expiry was said, and the one whose name was said to be off the world. */
+  let expirySaid: Held | undefined;
+  let unlistedSaid: Held | undefined;
+  /** What `stop` waits for: a start, a wake, an order in flight, hooks that are running. */
   const inFlight = new Set<Promise<unknown>>();
   let ordering = false;
 
@@ -1025,13 +1032,18 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
     }
   };
 
-  /** Keep `issued` as the certificate held. */
+  /** Keep `issued`, and resolve with it as the certificate to hold: one that cannot be written is
+   *  still the one to serve, until the next start asks again. */
   const keepIssued = async (issued: Issued): Promise<Held> => {
     const cleared = asks === undefined ? undefined : { ...asks, failures: 0, refused: false };
     // The authority's answer holds whether or not the files can be written.
     asks = cleared;
-    await deps.files.writeWhole(certPath(), issued.certPem);
-    if (cleared !== undefined) await record(cleared);
+    try {
+      await deps.files.writeWhole(certPath(), issued.certPem);
+      if (cleared !== undefined) await record(cleared);
+    } catch (error) {
+      warn(`the certificate for ${name} could not be kept: ${words(messageOf(error))}`);
+    }
     return heldOf(issued.certPem);
   };
 
@@ -1048,12 +1060,19 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
       .catch(() => undefined)
       .then(async () => {
         tellingDue = false;
-        const hook = hooks;
-        if (stopped || hook === undefined || held === undefined) return;
-        const listed = deps.nowMs() < held.to && asks?.refused !== true;
-        await (async () => hook.name(listed))().catch((error: unknown) => {
+        const told = held;
+        if (stopped || hooks === undefined || told === undefined) return;
+        const expired = deps.nowMs() >= told.to;
+        try {
+          await hooks.name(!expired && asks?.refused !== true);
+        } catch (error) {
           warn(`the world was not told its names: ${words(messageOf(error))}`);
-        });
+          return;
+        }
+        // A certificate renewed meanwhile has its name put back by the next telling.
+        if (!expired || held !== told || unlistedSaid === told) return;
+        unlistedSaid = told;
+        warn(`the world no longer lists ${name}`);
       });
     void tracked(telling);
   };
@@ -1062,11 +1081,7 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
     try {
       const issued = await asked();
       sayTerms(issued.terms);
-      // A certificate that cannot be kept is still the one to serve: the next start asks again.
-      const next = await keepIssued(issued).catch((error: unknown) => {
-        warn(`the certificate for ${name} could not be kept: ${words(messageOf(error))}`);
-        return heldOf(issued.certPem);
-      });
+      const next = await keepIssued(issued);
       if (stopped) return;
       held = next;
       try {
@@ -1089,10 +1104,11 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
     }
   };
 
-  /** Whether `certificate` was due already when it was asked for: this computer's clock is far
-   *  ahead, or the authority gave the dates of the one before again. */
-  const dueWhenAsked = (certificate: Held, made: Asks): boolean =>
-    made.failures === 0 && made.askedAt >= dueAt(certificate);
+  /** Whether `certificate` was due when it was asked for, or is within a tenth of its life of then:
+   *  this computer's clock is far ahead, or the authority gave the dates of the one before again. */
+  const dueTooSoon = (certificate: Held, made: Asks): boolean =>
+    made.failures === 0 &&
+    made.askedAt >= dueAt(certificate) - (certificate.to - certificate.from) / TOO_SOON_LIFE_SHARE;
 
   /** How long after an ask the next may follow. */
   const spacing = (certificate: Held, made: Asks): number => {
@@ -1102,15 +1118,15 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
       return Math.min(RETRY_MAX_MS, longest, RETRY_FIRST_MS * 2 ** (made.failures - 1));
     }
     const usual = Math.min(ISSUED_WAIT_MAX_MS, Math.floor(life / 3));
-    if (!dueWhenAsked(certificate, made)) return usual;
+    if (!dueTooSoon(certificate, made)) return usual;
     // Asking at the usual spacing would ask for as long as the clock is wrong.
     const left = Math.floor((certificate.to - made.askedAt) / 2);
     return Math.min(RETRY_MAX_MS, Math.max(usual, left));
   };
   const warnOfClock = (certificate: Held): void => {
-    if (asks === undefined || !dueWhenAsked(certificate, asks)) return;
+    if (asks === undefined || !dueTooSoon(certificate, asks)) return;
     warn(
-      `the certificate for ${name} was due for renewal the moment it was issued: is this computer's clock right? The next is asked for in ${minutes(spacing(certificate, asks))} minutes`,
+      `the certificate for ${name} is due for renewal too soon after it was issued: is this computer's clock right? The next is asked for in ${minutes(spacing(certificate, asks))} minutes at the earliest`,
     );
   };
   /** The earliest wall-clock time the next order may be placed. */
@@ -1131,7 +1147,7 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
       .filter((time) => time > now)
       .reduce((soonest, time) => Math.min(soonest, time), now + WAKE_MAX_MS);
     cancelWake = deps.timer(Math.min(WAKE_MAX_MS, Math.max(WAKE_MIN_MS, next - now)), () => {
-      void wake();
+      void tracked(wake());
     });
   };
 
@@ -1145,12 +1161,9 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
           warn(`the certificate's record could not be written: ${words(messageOf(error))}`);
         });
       }
-      const expired = now >= held.to;
-      if (expired && expirySaid !== held.certPem) {
-        expirySaid = held.certPem;
-        warn(
-          `the certificate for ${name} has expired; it is still served, and the world no longer lists ${name}`,
-        );
+      if (now >= held.to && expirySaid !== held) {
+        expirySaid = held;
+        warn(`the certificate for ${name} has expired and is still served`);
       }
       tell();
       if (stopped || ordering || asks === undefined) return;
@@ -1182,7 +1195,7 @@ export function createCertifier(deps: CertifierDeps, request: CertifyRequest): C
     await settleClock(now);
     if (asks !== undefined && asks.failures >= 1 && now < asks.askedAt + RETRY_FIRST_MS) {
       throw new WorldRefusal(
-        `the certificate authority was asked for a certificate for ${name} ${minutes(now - asks.askedAt)} minutes ago and gave none; it can be asked again in ${minutes(asks.askedAt + RETRY_FIRST_MS - now)} minutes`,
+        `the certificate authority was asked for a certificate for ${name} ${minutes(now - asks.askedAt)} minutes ago and none is kept; it can be asked again in ${minutes(asks.askedAt + RETRY_FIRST_MS - now)} minutes`,
       );
     }
     const issued = await asked().catch((error: unknown) => {

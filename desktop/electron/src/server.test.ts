@@ -2730,6 +2730,286 @@ describe('serve, the end of a certified serving', () => {
   });
 });
 
+// --- a world that could not be told its names ---------------------------------------------------
+
+const TOLD = 'this world was told its name';
+const UNTOLD = 'naming refused (test)';
+const OPEN_ENDS = CERTIFIED_ENDS.filter(({ pending }) => !pending);
+
+describe('serve, a world that could not be told its names', () => {
+  /** The timers a test has run: the rig does not mark them. */
+  const ran = new WeakSet<Timer>();
+
+  const armed = (r: Rig): Timer[] =>
+    r.timers.filter((timer) => !timer.cancelled && !ran.has(timer));
+
+  /** Resolves with the one timer that is armed, due within a minute. */
+  async function nextTelling(r: Rig): Promise<Timer> {
+    await soon(() => {
+      expect(armed(r), 'one timer is armed').toHaveLength(1);
+    });
+    const [timer] = armed(r);
+    expect(timer.ms).toBeLessThanOrEqual(60_000);
+    return timer;
+  }
+
+  /** Run the armed timer. */
+  async function tick(r: Rig): Promise<void> {
+    const timer = await nextTelling(r);
+    ran.add(timer);
+    timer.run();
+  }
+
+  async function toldTimes(r: Rig, times: number): Promise<void> {
+    await soon(() => {
+      expect(r.calls('nameWorld')).toHaveLength(times);
+    });
+  }
+
+  const toldLines = (r: Rig): string[] => r.said.filter((line) => line === TOLD);
+
+  const refuseNames = (r: Rig): void => {
+    r.script.failing.set('nameWorld', new PublishRefusal(UNTOLD));
+  };
+
+  /** An open world whose start could not tell it its name. `writes` counts its writes of
+   *  `tls/named`, the last step of a telling that was answered; each waits for `held`. */
+  async function untold(held: Promise<void> = Promise.resolve()) {
+    const r = await newWorld();
+    refuseNames(r);
+    const writes = { begun: 0, done: 0 };
+    const { files } = r.deps.prepare;
+    const deps = withFiles(r, {
+      writeWhole: async (path, text) => {
+        if (path !== join(r.dir, 'tls', 'named')) return files.writeWhole(path, text);
+        writes.begun += 1;
+        await held;
+        await files.writeWhole(path, text);
+        writes.done += 1;
+      },
+    });
+    const serving = serve(deps, ID, { access: 'open' });
+    await serving.opened;
+    return { r, serving, writes };
+  }
+
+  it('[rb-194.1] is told again within each minute while it refuses', async () => {
+    const { r } = await untold();
+    for (const times of [2, 3, 4]) {
+      await tick(r);
+      await toldTimes(r, times);
+      await settle();
+      expect(r.calls('nameWorld')).toHaveLength(times);
+    }
+    await nextTelling(r);
+    const own = [`spki:${ownFingerprint(r)}/${DB}`];
+    expect(namesTold(r)).toEqual([own, own, own, own]);
+  });
+
+  it('[rb-194.1] is warned of once, however often it refuses', async () => {
+    const { r } = await untold();
+    await tick(r);
+    await toldTimes(r, 2);
+    await tick(r);
+    await toldTimes(r, 3);
+    await settle();
+    expect(r.warned).toEqual([expect.stringContaining(UNTOLD)]);
+    expect(toldLines(r)).toEqual([]);
+  });
+
+  it('[rb-194.1] is told no more once it has answered, which is said once', async () => {
+    const { r } = await untold();
+    r.script.failing.clear();
+    await tick(r);
+    await soon(() => {
+      expect(toldLines(r)).toHaveLength(1);
+      expect(armed(r)).toEqual([]);
+    });
+    await settle();
+    expect(armed(r)).toEqual([]);
+    expect(toldLines(r)).toHaveLength(1);
+    expect(r.calls('nameWorld')).toHaveLength(2);
+  });
+
+  it('[rb-194.1] loses the dns: name of an earlier start under a domain', async () => {
+    const r = await newWorld();
+    certifying(r);
+    const before = start(r, { domain: DOMAIN, access: 'open' });
+    await before.opened;
+    await before.stop();
+    const spki = `spki:${ownFingerprint(r)}/${DB}`;
+    expect(namesTold(r)).toEqual([[spki, `dns:${DOMAIN}:${PORT}/${DB}`]]);
+    r.forget();
+    refuseNames(r);
+    await start(r, {}).opened;
+    r.script.failing.clear();
+    await tick(r);
+    await soon(() => {
+      expect(toldLines(r)).toHaveLength(1);
+    });
+    expect(namesTold(r)).toEqual([[spki], [spki]]);
+  });
+
+  it('[rb-194.1] is told again while an earlier telling is unanswered', async () => {
+    const { r, writes } = await untold();
+    r.script.failing.clear();
+    const slow = waiting();
+    r.script.holds.set('nameWorld', slow.promise);
+    await tick(r);
+    await toldTimes(r, 2);
+    r.script.holds.clear();
+    await tick(r);
+    await toldTimes(r, 3);
+    await soon(() => {
+      expect(toldLines(r)).toHaveLength(1);
+      expect(armed(r)).toEqual([]);
+    });
+    expect(writes.done).toBe(1);
+    // The earlier telling succeeds late, to its last write, and changes nothing.
+    slow.resolve();
+    await soon(() => {
+      expect(writes.done).toBe(2);
+    });
+    await settle();
+    expect(toldLines(r)).toHaveLength(1);
+    expect(armed(r)).toEqual([]);
+    expect(r.warned).toHaveLength(1);
+  });
+
+  it('[rb-194.1] is told under a given certificate once its own key can be used', async () => {
+    const r = await playedWorld();
+    const keyAt = join(r.dir, 'tls', 'key.pem');
+    const keyPem = readFileSync(keyAt, 'utf8');
+    rmSync(join(r.dir, 'tls', 'named'));
+    writeFileSync(keyAt, 'not a key');
+    give(r, newPair());
+    await start(r, GIVEN).opened;
+    await tick(r);
+    await nextTelling(r);
+    await settle();
+    expect(r.calls('nameWorld')).toEqual([]);
+    writeFileSync(keyAt, keyPem);
+    await tick(r);
+    await soon(() => {
+      expect(toldLines(r)).toHaveLength(1);
+      expect(armed(r)).toEqual([]);
+    });
+    expect(namesTold(r)).toEqual([[`spki:${ownFingerprint(r)}/${DB}`]]);
+    expect(r.warned).toHaveLength(1);
+  });
+
+  it.each(OPEN_ENDS)('[rb-194.1] leaves no timer after $label', async ({ end }) => {
+    const { r, serving } = await untold();
+    await nextTelling(r);
+    end(r, serving);
+    await serving.ended;
+    await settle();
+    expect(armed(r)).toEqual([]);
+    expect(r.calls('nameWorld')).toHaveLength(1);
+  });
+
+  it.each(OPEN_ENDS)('[rb-194.1] leaves an unanswered telling behind at $label', async ({
+    end,
+  }) => {
+    const { r, serving } = await untold();
+    r.script.failing.clear();
+    r.script.holds.set('nameWorld', never());
+    await tick(r);
+    await toldTimes(r, 2);
+    await nextTelling(r);
+    end(r, serving);
+    await resolvesSoon(serving.ended, 'the serving ended without the answer of the host');
+    await settle();
+    expect(armed(r)).toEqual([]);
+    expect(r.calls('nameWorld')).toHaveLength(2);
+    expect(r.warned).toHaveLength(1);
+    expect(toldLines(r)).toEqual([]);
+    expectAllStopped(r);
+  });
+
+  it.each([
+    'stop',
+    'abort',
+  ] as const)('[rb-194.1] says nothing of a telling that succeeds during a %s', async (how) => {
+    const writing = waiting();
+    const { r, serving, writes } = await untold(writing.promise);
+    r.script.failing.clear();
+    await tick(r);
+    await soon(() => {
+      expect(writes.begun).toBe(1);
+    });
+    const closing = waiting();
+    r.script.gateClosing = closing.promise;
+    const ended = serving[how]();
+    await soon(() => {
+      expect(r.calls('gate.close')).toHaveLength(1);
+    });
+    // The world has answered: the telling succeeds once its write is done.
+    writing.resolve();
+    await soon(() => {
+      expect(writes.done).toBe(1);
+    });
+    await settle();
+    closing.resolve();
+    await ended;
+    await settle();
+    expect(toldLines(r)).toEqual([]);
+    expect(r.warned).toHaveLength(1);
+    expect(armed(r)).toEqual([]);
+  });
+
+  it.each([
+    'stop',
+    'abort',
+  ] as const)('[rb-194.1] arms no timer when a %s ends the telling of the start', async (how) => {
+    const r = await newWorld();
+    r.script.holds.set('nameWorld', never());
+    const serving = start(r, { access: 'open' });
+    await toldTimes(r, 1);
+    await resolvesSoon(serving[how](), `the ${how} finished without the answer of the host`);
+    await refusalOf(serving.opened);
+    await settle();
+    expect(armed(r)).toEqual([]);
+    expect(r.calls('nameWorld')).toHaveLength(1);
+  });
+
+  it('[rb-194.1] leaves no timer when a stop ends the opening after the telling failed', async () => {
+    const r = await newWorld();
+    refuseNames(r);
+    const listen = waiting();
+    r.script.listening = () => listen.promise;
+    const serving = start(r, { access: 'open' });
+    await soon(() => {
+      expect(r.calls('listenBeyond')).toHaveLength(1);
+    });
+    const stopped = serving.stop();
+    listen.resolve();
+    await refusalOf(serving.opened);
+    await stopped;
+    await settle();
+    expect(armed(r)).toEqual([]);
+  });
+
+  it('[rb-194.1] is left to the certifier when one runs', async () => {
+    const r = await newWorld();
+    certifying(r);
+    refuseNames(r);
+    await start(r, { domain: DOMAIN, access: 'open' }).opened;
+    await settle();
+    expect(r.calls('certifier.keep')).toHaveLength(1);
+    expect(r.warned).toEqual([expect.stringContaining(UNTOLD)]);
+    expect(armed(r)).toEqual([]);
+  });
+
+  it('[rb-194.1] a world told its name at once is told once', async () => {
+    const r = await newWorld();
+    await start(r, { access: 'open' }).opened;
+    await settle();
+    expect(r.calls('nameWorld')).toHaveLength(1);
+    expect(armed(r)).toEqual([]);
+  });
+});
+
 // --- a public address certified over ACME -------------------------------------------------------
 
 const PUBLIC_ADDRESS = '8.8.8.8';
