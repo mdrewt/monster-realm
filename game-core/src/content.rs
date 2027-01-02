@@ -1640,8 +1640,9 @@ pub fn validate_npc_content(
     Ok(())
 }
 
-/// Refuse a grant or a reward that does not fit even an empty bag and wallet: the server checks
-/// one effect list, or one quest reward, as a whole, and refuses the call when it does not fit.
+/// Refuse an effect list or a quest reward that does not fit even an empty bag and wallet: the
+/// server refuses the call that would credit it, every time. One talk can also complete several
+/// quests, and the server sums their rewards; rewards over a cap only together pass here.
 fn check_reward_caps(
     dialogue_trees: &[crate::dialogue::DialogueTree],
     quests: &[crate::quest::QuestDef],
