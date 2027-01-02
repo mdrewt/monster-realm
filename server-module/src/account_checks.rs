@@ -78,6 +78,7 @@ use crate::world_binding::is_visible_ascii;
 use serde::{Deserialize, Serialize};
 use spacetimedb::http::{Request, Timeout};
 use spacetimedb::{Identity, ProcedureContext, ReducerContext, ScheduleAt, Table, TimeDuration};
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 
 /// A ticket is this many base64url characters: 32 random bytes, unpadded.
@@ -711,13 +712,11 @@ fn move_gates(tx: &ReducerContext, from: Identity, who: Identity) -> Result<(), 
 /// the others: the world then holds the account as two, and the redeem is stored as the answered
 /// handle alone calls for.
 fn adopt_other_handles(tx: &ReducerContext, answer: &TicketAnswer) {
-    let mut others: Vec<&String> = answer
+    let others: BTreeSet<&String> = answer
         .others
         .iter()
         .filter(|other| **other != answer.handle)
         .collect();
-    others.sort_unstable();
-    others.dedup();
     if others.is_empty() {
         return;
     }
