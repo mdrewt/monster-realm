@@ -89,6 +89,8 @@ export interface FriendsBridge {
   close(): Promise<FriendsResult>;
   /** Put the open world's invite on the clipboard; `false` when none is open. */
   copyInvite(): Promise<boolean>;
+  /** Bring the game's window to the front with the focus; nothing when none is open. */
+  showGame(): Promise<void>;
 }
 
 export interface LauncherBridge {

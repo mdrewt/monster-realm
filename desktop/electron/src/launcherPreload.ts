@@ -13,6 +13,7 @@ import {
   FRIENDS_COPY_CHANNEL,
   FRIENDS_HOSTED_CHANNEL,
   FRIENDS_OPEN_CHANNEL,
+  FRIENDS_SHOW_GAME_CHANNEL,
   FRIENDS_STATUS_CHANNEL,
   LAUNCHER_KEYBOARD_CHANNEL,
   OFFICIAL_OFFERED_CHANNEL,
@@ -45,6 +46,7 @@ const bridge: LauncherBridge = {
       open: (id, request) => ipcRenderer.invoke(FRIENDS_OPEN_CHANNEL, id, request),
       close: () => ipcRenderer.invoke(FRIENDS_CLOSE_CHANNEL),
       copyInvite: () => ipcRenderer.invoke(FRIENDS_COPY_CHANNEL),
+      showGame: () => ipcRenderer.invoke(FRIENDS_SHOW_GAME_CHANNEL),
     },
   },
   official: {
