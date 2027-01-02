@@ -3789,10 +3789,11 @@ value for the gate (`desktop/electron/build.mjs`).
   `http://` on `localhost` or `127.0.0.1`. The loopback listener and the Tauri shell send no such
   policy.
 
-Not built: the gate's door relays no bind. The module takes no bind either: it holds the world's
-names (`server-module/src/world_binding.rs`) and no reducer that takes an attestation, so where
-the passages below speak of the module's bind they record the design. The one rule the design
-wants from it, refusing a second account for a bound identity, is the lpw-23 row of
+Not built: the gate's door relays no bind. The module
+takes no bind either:
+it holds the world's names (`server-module/src/world_binding.rs`) and no reducer that takes an
+attestation, so where the passages below speak of the module's bind they record the design. The one
+rule the design wants from it, refusing a second account for a bound identity, is the lpw-23 row of
 the last table.
 
 | Fork                                      | Chosen                                                                                                                                                                                                                                                                   | Rejected                                                                                                                                                                                                                                         | Proved by                                                                                                                                                                                                                                              |
