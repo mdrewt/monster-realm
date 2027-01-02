@@ -4083,8 +4083,9 @@ and that run has no slice.
 - The fragment is taken off when the page's entry script runs, which is after the document, its
   stylesheet, `/shell-config.js` and that script have loaded. A page whose entry script never
   arrives runs no code, and keeps the fragment.
-- The code and the verifier are held in the page's memory alone from then on. A page that fails to
-  start, or is reloaded before the redemption, loses that sign-in, and the player presses again.
+- From then on the page holds the code and the verifier in its memory alone (the browser's history
+  database keeps the returned address, as measured above). A page that fails to start, or is
+  reloaded before the redemption, loses that sign-in, and the player presses again.
 - A link drop during the redemption loses that sign-in.
 - A post the policy blocks still reads as started.
 - A clock paused by sleep can hold a lapsed code a little longer.

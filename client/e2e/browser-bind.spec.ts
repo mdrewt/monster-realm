@@ -1084,7 +1084,9 @@ test.describe('a browser on a page that a friends server serves', () => {
         visit.on('console', (message) => {
           messages.push(message.text());
         });
+        let uncaught = 0;
         visit.on('pageerror', (error) => {
+          uncaught += 1;
           messages.push(`${error.message}\n${error.stack ?? ''}`);
         });
         let asked = 0;
@@ -1128,10 +1130,11 @@ test.describe('a browser on a page that a friends server serves', () => {
           (await sessionValue(visit, VERIFIER_KEY)) === null,
           `${at}: the verifier is gone from the tab`,
         ).toBe(true);
-        // The failed load is reported, so the checks below follow the failure.
+        // The failed start is an uncaught error of the page, so the checks below follow the failure.
+        // The browser's own console line for a failed request can come earlier and does not count.
         await expect
-          .poll(() => messages.length > 0, {
-            message: `${at}: the browser reports the failed load`,
+          .poll(() => uncaught > 0, {
+            message: `${at}: the page reports the failed start`,
             timeout: 10_000,
           })
           .toBe(true);
@@ -1140,8 +1143,8 @@ test.describe('a browser on a page that a friends server serves', () => {
           `${at}: the client did not start`,
         ).not.toBeVisible();
         expect(
-          messages.some((text) => text.includes(code)),
-          `${at}: no console message holds the code`,
+          messages.some((text) => text.includes(code) || text.includes(verifier)),
+          `${at}: no message of the page holds the code or the verifier`,
         ).toBe(false);
         expect(asked, `${at}: nothing went to the account service`).toBe(0);
         await visit.close();

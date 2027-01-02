@@ -2178,7 +2178,7 @@ The router's hold edge and the battle base's list: `ARCHITECTURE.md` "Client", U
 state as module-level `export let` bindings. Another module reads a binding through its import,
 which is live, and changes it only by calling a function the owner exports; a `Set` or `Map` that
 several modules mutate is exported read-only with an owner function per mutation. `main.ts` remains
-the entry. Of `main.ts` and the shell modules, only `main.ts` registers a listener on the store, the
+the composition root. Of `main.ts` and the shell modules, only `main.ts` registers a listener on the store, the
 window or the document, installs the DEV hooks, writes the DOM at import or constructs a boot-built
 view; its registrations keep the order the plan lists, and the locale block stays in it. A shell
 module imports only the shell modules below it. A lower module reaches upward through a typed port

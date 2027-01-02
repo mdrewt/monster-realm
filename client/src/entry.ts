@@ -2,7 +2,7 @@
 // address bar, and only then asks for the client.
 //
 // The document names no other module and preloads none, so the browser asks for no other chunk and
-// for no wasm before this module has run: the code is off the address while they load, and stays
+// for no wasm until this module has run: the code is off the address while they load, and stays
 // off when one of them never does. A static import here loads before the code is taken, so there is
 // one: net/bindTicket.ts, which takes the code and holds it for main.ts.
 import './net/bindTicket';
