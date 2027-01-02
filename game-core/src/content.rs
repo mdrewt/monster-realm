@@ -1763,8 +1763,8 @@ pub fn validate_placements(
             x: npc.home_x,
             y: npc.home_y,
         };
-        let spawn_name = placement_name(&format!("NPC '{}' spawn", npc.npc_id), spawn);
-        let home_name = placement_name(&format!("NPC '{}' home", npc.npc_id), home);
+        let spawn_name = format!("NPC '{}' spawn tile ({},{})", npc.npc_id, spawn.x, spawn.y);
+        let home_name = format!("NPC '{}' home tile ({},{})", npc.npc_id, home.x, home.y);
         standable_map(&maps, &spawn_name, npc.zone_id, spawn)?;
         let map = standable_map(&maps, &home_name, npc.zone_id, home)?;
         for (name, tile) in [(&spawn_name, spawn), (&home_name, home)] {
@@ -1801,7 +1801,10 @@ pub fn validate_placements(
 
     for hl in heal_locations {
         let tile = heal_tile(hl);
-        let name = placement_name(&format!("heal location {}", hl.location_id), tile);
+        let name = format!(
+            "heal location {} tile ({},{})",
+            hl.location_id, tile.x, tile.y
+        );
         let map = standable_map(&maps, &name, hl.zone_id, tile)?;
         check_beside_is_reachable(map, &reachable, &name, tile)?;
     }
@@ -1814,11 +1817,6 @@ fn heal_tile(hl: &HealLocationDef) -> TilePos {
         x: hl.tile_x,
         y: hl.tile_y,
     }
-}
-
-/// How `validate_placements` names a placed thing in its errors.
-fn placement_name(what: &str, tile: TilePos) -> String {
-    format!("{what} tile ({},{})", tile.x, tile.y)
 }
 
 /// The map of `zone_id`, when `tile` is a walkable tile of it.
