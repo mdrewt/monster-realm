@@ -3223,10 +3223,11 @@ belongs to one world.
 **Accepted.** Where two sessions held different tables before the shell kept any, the first world
 opened decides. A change is looked for every second and when the page goes, so one made in the last
 second before a window is destroyed (its host died, its server showed another certificate, or the
-page hangs while the app quits) or its page crashes is lost to the kept record. A key's name is any short run of letters and digits, as the
-client's parser has it, so a script running in the game page could spell data into a table. What
-keeps one out is the shell's own bundle and the page's policy; a list of the keys that exist would
-still let their order spell it, and would drop the remap of a player whose key it missed.
+page hangs while the app quits) or its page crashes is lost to the kept record. A key's name is any
+short run of letters and digits, as the client's parser has it, so a script running in the game
+page could spell data into a table. What keeps one out is the shell's own bundle and the page's
+policy; a list of the keys that exist would still let their order spell it, and would drop the
+remap of a player whose key it missed.
 
 **Rules out.** One shared session whose check is swapped; a pin compared by prefix, in another
 encoding or as an empty value; reading the certificate's name or issuer; a new key when the

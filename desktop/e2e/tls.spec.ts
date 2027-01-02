@@ -1112,6 +1112,112 @@ test.describe("the player's settings", () => {
     });
   });
 
+  /** What the main process keeps of the window that is not the game's. */
+  interface OtherWindow {
+    readonly win: { isDestroyed(): boolean; destroy(): void };
+    /** The text size records that arrived from it, as they were sent. */
+    readonly arrived: unknown[];
+  }
+
+  /** Open a hidden window at another path of the game's origin, with the game's preload and a
+   *  storage of its own. Returns the address it shows. */
+  async function openOtherWindow({ app }: RunningApp): Promise<string> {
+    const { PLAYER_SETTINGS_CHANNEL } = await import('../electron/src/channels');
+    return app.evaluate(
+      async ({ BrowserWindow, ipcMain, session }, { channel, preload, url }) => {
+        const partition = 'other-window';
+        const scheme = new URL(url).protocol.slice(0, -1);
+        const headers = { 'Content-Type': 'text/html' };
+        const emptyPage = () => new globalThis.Response('<!doctype html>', { headers });
+        session.fromPartition(partition).protocol.handle(scheme, emptyPage);
+        const win = new BrowserWindow({
+          show: false,
+          webPreferences: {
+            preload,
+            partition,
+            contextIsolation: true,
+            sandbox: true,
+            nodeIntegration: false,
+          },
+        });
+        const { webContents } = win;
+        const arrived: unknown[] = [];
+        (globalThis as { __mrE2eOther?: OtherWindow }).__mrE2eOther = { win, arrived };
+        // Called after the app's own listener, which writes the file before it returns.
+        ipcMain.on(channel, (event, _controls: unknown, display: unknown) => {
+          if (event.sender === webContents) arrived.push(display);
+        });
+        await win.loadURL(url);
+        return webContents.getURL();
+      },
+      {
+        channel: PLAYER_SETTINGS_CHANNEL,
+        preload: join(dirname(MAIN), 'gamePreload.cjs'),
+        url: `${APP_ORIGIN}/other`,
+      },
+    );
+  }
+
+  /** Write `value` under `key` in the other window's storage, from its page. */
+  const storeInOther = ({ app }: RunningApp, key: string, value: string): Promise<void> =>
+    app.evaluate(
+      async ({ webContents }, { url, code }) => {
+        const other = webContents.getAllWebContents().find((contents) => contents.getURL() === url);
+        if (other === undefined) throw new Error('the other window is gone');
+        await other.executeJavaScript(code);
+      },
+      {
+        url: `${APP_ORIGIN}/other`,
+        code: `localStorage.setItem(${JSON.stringify(key)}, ${JSON.stringify(value)});`,
+      },
+    );
+
+  const arrivedFromOther = ({ app }: RunningApp): Promise<unknown[]> =>
+    app.evaluate(() => (globalThis as { __mrE2eOther?: OtherWindow }).__mrE2eOther?.arrived ?? []);
+
+  const destroyOther = ({ app }: RunningApp): Promise<void> =>
+    app.evaluate(() => {
+      const win = (globalThis as { __mrE2eOther?: OtherWindow }).__mrE2eOther?.win;
+      if (win !== undefined && !win.isDestroyed()) win.destroy();
+    });
+
+  test("a text size handed over by another window at the game's origin is not kept, and the game window's next one is [rb-196.5]", async () => {
+    test.setTimeout(180_000);
+    const label = 'another window';
+    const before = await players();
+    const dir = freshDir('other-window');
+    await withApp(dir, before, label, async (running) => {
+      const game = await openInvite(running, unpinned(), label);
+      await joinedIdentity(before, label);
+      await store(game, {
+        [CONTROLS_STORAGE_KEY]: JSON.stringify({ v: 1, ...DEFAULT_BINDINGS }),
+        [DISPLAY_STORAGE_KEY]: displayRecord('large'),
+      });
+      await expectFile(dir, 'large', [], `${label}: the game window's`);
+      const held = settingsText(dir);
+
+      try {
+        expect(await openOtherWindow(running), "it is at the game's origin").toBe(
+          `${APP_ORIGIN}/other`,
+        );
+        await storeInOther(running, DISPLAY_STORAGE_KEY, displayRecord('xlarge'));
+        await expect
+          .poll(() => arrivedFromOther(running), {
+            message: `${label}: its text size reaches the main process`,
+            timeout: PRESS_MS,
+          })
+          .toEqual([displayRecord('xlarge')]);
+        expect(settingsText(dir), "the file is still the game window's").toBe(held);
+
+        // The control: the same channel still takes what the game window hands over.
+        await store(game, { [DISPLAY_STORAGE_KEY]: displayRecord('normal') });
+        await expectFile(dir, 'normal', [], `${label}: the game window's next`);
+      } finally {
+        await destroyOther(running);
+      }
+    });
+  });
+
   /** Put the `spacetimedb-standalone` of the `spacetime` CLI on PATH where the app looks for its
    *  host. */
   async function placeHost(): Promise<void> {
