@@ -1318,15 +1318,13 @@ pub fn load_heal_locations() -> Result<Vec<HealLocationDef>, String> {
 ///    the same node's `auto_effects` (or choice's `effects`) — same flag name required.
 ///    This prevents unlimited item farming via `talk()` re-entry.
 ///
-/// 6d. Each effect list (a node's `auto_effects`, a choice's `effects`) grants at most
-///    `MAX_ITEM_STACK` of one item over all its GrantItem effects
-///
 /// 7. Each QuestDef has ≥1 step
 /// 8. Each quest Collect step's item_id references an existing item
 /// 9. Each quest reward item_id references an existing item
 ///
-/// 9b. Each quest reward gives at most `MAX_ITEM_STACK` of one item over all its entries, and at
-///    most `MAX_BALANCE` currency
+/// 9b. Each quest reward, each node's `auto_effects` and each choice's `effects` gives at most
+///    `MAX_ITEM_STACK` of one item over all its entries, and a quest reward at most `MAX_BALANCE`
+///    currency (`check_reward_caps`)
 ///
 /// 10. Unique heal location ids
 /// 11. Each heal location's zone_id references an existing zone
@@ -1516,32 +1514,6 @@ pub fn validate_npc_content(
         }
     }
 
-    // 6d. What one effect list grants fits an empty stack: the server checks a list as a whole
-    // and refuses the talk or the choice when it does not fit.
-    for tree in dialogue_trees {
-        for node in &tree.nodes {
-            for effects in std::iter::once(&node.auto_effects)
-                .chain(node.choices.iter().map(|choice| &choice.effects))
-            {
-                let grants = effects.iter().filter_map(|e| match e {
-                    crate::dialogue::DialogueEffect::GrantItem(item_id, qty) => {
-                        Some((*item_id, *qty))
-                    }
-                    _ => None,
-                });
-                if let Some(item_id) = item_over_stack(grants) {
-                    return Err(format!(
-                        "dialogue tree '{}' node '{}' grants more than {} of item id {item_id} \
-                         in one effect list",
-                        tree.id,
-                        node.id,
-                        crate::MAX_ITEM_STACK
-                    ));
-                }
-            }
-        }
-    }
-
     // 7. Each QuestDef has ≥1 step
     for quest in quests {
         if quest.steps.is_empty() {
@@ -1588,25 +1560,8 @@ pub fn validate_npc_content(
         }
     }
 
-    // 9b. A quest reward fits an empty stack and an empty wallet
-    for quest in quests {
-        let items = quest.reward.items.iter().map(|r| (r.item_id, r.qty));
-        if let Some(item_id) = item_over_stack(items) {
-            return Err(format!(
-                "quest '{}' reward gives more than {} of item id {item_id}",
-                quest.id,
-                crate::MAX_ITEM_STACK
-            ));
-        }
-        if crate::trading::check_currency_headroom(0, quest.reward.currency).is_err() {
-            return Err(format!(
-                "quest '{}' reward currency {} exceeds the maximum balance {}",
-                quest.id,
-                quest.reward.currency,
-                crate::currency::MAX_BALANCE
-            ));
-        }
-    }
+    // 9b. No grant or reward is over a cap by itself
+    check_reward_caps(dialogue_trees, quests)?;
 
     // 10. Unique heal location ids
     let mut seen_heal_ids: BTreeSet<u32> = BTreeSet::new();
@@ -1685,6 +1640,56 @@ pub fn validate_npc_content(
     Ok(())
 }
 
+/// Refuse a grant or a reward that does not fit even an empty bag and wallet: the server checks
+/// one effect list, or one quest reward, as a whole, and refuses the call when it does not fit.
+fn check_reward_caps(
+    dialogue_trees: &[crate::dialogue::DialogueTree],
+    quests: &[crate::quest::QuestDef],
+) -> Result<(), String> {
+    for tree in dialogue_trees {
+        for node in &tree.nodes {
+            for effects in std::iter::once(&node.auto_effects)
+                .chain(node.choices.iter().map(|choice| &choice.effects))
+            {
+                let grants = effects.iter().filter_map(|e| match e {
+                    crate::dialogue::DialogueEffect::GrantItem(item_id, qty) => {
+                        Some((*item_id, *qty))
+                    }
+                    _ => None,
+                });
+                if let Some(item_id) = item_over_stack(grants) {
+                    return Err(format!(
+                        "dialogue tree '{}' node '{}' grants more than {} of item id {item_id} \
+                         in one effect list",
+                        tree.id,
+                        node.id,
+                        crate::MAX_ITEM_STACK
+                    ));
+                }
+            }
+        }
+    }
+    for quest in quests {
+        let items = quest.reward.items.iter().map(|r| (r.item_id, r.qty));
+        if let Some(item_id) = item_over_stack(items) {
+            return Err(format!(
+                "quest '{}' reward gives more than {} of item id {item_id}",
+                quest.id,
+                crate::MAX_ITEM_STACK
+            ));
+        }
+        if crate::trading::check_currency_headroom(0, quest.reward.currency).is_err() {
+            return Err(format!(
+                "quest '{}' reward currency {} exceeds the maximum balance {}",
+                quest.id,
+                quest.reward.currency,
+                crate::currency::MAX_BALANCE
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The lowest item id whose quantities in `credits`, summed, do not fit an empty stack.
 fn item_over_stack(credits: impl Iterator<Item = (u32, u32)>) -> Option<u32> {
     let mut totals: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
@@ -1720,13 +1725,15 @@ fn reserved_flag<'a>(
         .find(|f| is_system_flag(f))
 }
 
-/// Check that every NPC and every heal location is placed where a player can use it.
+/// Check that every NPC keeps to tiles it may stand on, and that a player can walk up to every
+/// NPC's home and every heal location.
 ///
 /// Checks (deterministic order: npcs in slice order, then heal locations in slice order):
 /// 1. An NPC's spawn and home tiles are walkable tiles of its zone's map, and not shallow water
 ///    (`npc_decide` never steps onto it)
 /// 2. An NPC's spawn is at most `wander_radius` from its home (Manhattan)
-/// 3. A player can reach a walkable tile beside an NPC's home (`reachable_tiles`)
+/// 3. A player can reach a walkable tile beside an NPC's home (`reachable_tiles`). The spawn tile
+///    is not asked: an NPC that starts in a walled-off part of its wander disc passes
 /// 4. A player beside a `Heal(id)` NPC, wherever it wanders, is within `TALK_RANGE` of that heal
 ///    location's tile: the same zone, and the distance from home plus `wander_radius` at most 1.
 ///    `validate_npc_interactions` refuses an id that names no heal location; this check skips it
@@ -1757,8 +1764,10 @@ pub fn validate_placements(
         };
         let spawn_name = placement_name(&format!("NPC '{}' spawn", npc.npc_id), spawn);
         let home_name = placement_name(&format!("NPC '{}' home", npc.npc_id), home);
+        standable_map(&maps, &spawn_name, npc.zone_id, spawn)?;
+        let map = standable_map(&maps, &home_name, npc.zone_id, home)?;
         for (name, tile) in [(&spawn_name, spawn), (&home_name, home)] {
-            if is_shallow_water(standable_map(&maps, name, npc.zone_id, tile)?, tile) {
+            if is_shallow_water(map, tile) {
                 return Err(format!("{name} is shallow water, which an NPC keeps off"));
             }
         }
@@ -1768,7 +1777,7 @@ pub fn validate_placements(
                 "{spawn_name} is further from its home than its wander_radius {radius}"
             ));
         }
-        check_beside_is_reachable(&maps, &reachable, &home_name, npc.zone_id, home)?;
+        check_beside_is_reachable(map, &reachable, &home_name, home)?;
         let crate::types::NpcInteraction::Heal(location_id) = npc.interaction else {
             continue;
         };
@@ -1792,8 +1801,8 @@ pub fn validate_placements(
     for hl in heal_locations {
         let tile = heal_tile(hl);
         let name = placement_name(&format!("heal location {}", hl.location_id), tile);
-        standable_map(&maps, &name, hl.zone_id, tile)?;
-        check_beside_is_reachable(&maps, &reachable, &name, hl.zone_id, tile)?;
+        let map = standable_map(&maps, &name, hl.zone_id, tile)?;
+        check_beside_is_reachable(map, &reachable, &name, tile)?;
     }
 
     Ok(())
@@ -1830,22 +1839,21 @@ fn standable_map<'a>(
 
 /// Refuse unless a walkable tile beside `tile` is one of the `reachable` ones.
 fn check_beside_is_reachable(
-    maps: &ZoneTileMaps,
+    map: &TileMap,
     reachable: &std::collections::HashSet<(u32, TilePos)>,
     name: &str,
-    zone_id: u32,
     tile: TilePos,
 ) -> Result<(), String> {
-    let map = maps.get(zone_id)?;
     let reached = DIRECTION_ORDER.iter().any(|&dir| {
         let beside = tile.step(dir);
-        map.is_walkable(beside) && reachable.contains(&(zone_id, beside))
+        map.is_walkable(beside) && reachable.contains(&(map.zone_id, beside))
     });
     if reached {
         Ok(())
     } else {
         Err(format!(
-            "{name} in zone {zone_id}: a player cannot reach any tile beside it"
+            "{name} in zone {}: a player cannot reach any tile beside it",
+            map.zone_id
         ))
     }
 }
@@ -10021,6 +10029,21 @@ mod tests {
         // (1,1) touches (2,2) only by a corner; (3,2) is beside it and cut off.
         let corner = vec![art_zone(0, &["#####", "#.###", "##..#", "#####"], &[])];
         assert_reach("joined by a corner", &corner, 0, (2, 2), false);
+    }
+
+    /// The tile that must be reached is beside an NPC's home: one beside its spawn is not enough.
+    #[test]
+    fn an_npc_home_in_a_walled_pocket_is_refused_although_its_spawn_is_reached_rb192_2() {
+        let (home, spawn) = ((6, 1), (4, 1));
+        let npcs = [strayed_npc("pocketed", home, spawn, 2)];
+
+        let walled = [art_lane(0, "#....#..#", &[])];
+        let result = validate_placements(&npcs, &[], &walled);
+        assert_placement_refused("a walled pocket", &result, "pocketed", &[home]);
+
+        let open = [art_lane(0, "#.......#", &[])];
+        let result = validate_placements(&npcs, &[], &open);
+        assert_eq!(result, Ok(()), "the same NPC without the wall");
     }
 
     /// A warp carries the walk into its target zone; without one, a zone is out of reach.
